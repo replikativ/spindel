@@ -1163,7 +1163,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   outside the gate, never inside a slice. Host callbacks (`observe`,
   `value-async`, and the like) run between items, each isolated: a throw is
   reported, the other callbacks still run, and it never reaches the thread
-  that drives the turn (Z#78).
+  that drives the turn (Z#78). Each observe registration retains only its
+  newest pending delivery, at its original place in the callback queue.
+  With callbacks pending, the last budget unit is available for delivery
+  even while internal work remains. If the time slice or a single-unit
+  budget ends before any callback runs, the next turn serves one first.
 - **H4 – cross-world delivery.** A continuation or callback belonging to
   another world is delivered as an ingress item of that world. This replaces
   `in-callers-world`, which ran caller-world code inline on another world's

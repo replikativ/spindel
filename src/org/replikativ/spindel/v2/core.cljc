@@ -8,7 +8,7 @@
    One world executes one slice at a time (D0). Every host entry takes the
    world gate, performs its transition, then drains: task starts,
    resumptions, eligible dispatches and Rule R, until nothing is left. Host
-   callbacks run after the drain."
+   callbacks run between items within the same bounded turns."
   (:refer-clojure :exclude [await atom])
   (:require [org.replikativ.spindel.v2.rows :as rw
              #?@(:clj [:refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]])]
@@ -1153,7 +1153,11 @@
       ;; Z#45: an observe edge a fork inherited keeps its demand, but its
       ;; callback belongs to the parent's host and is not called here
       (when (= (g e rw/E-ORIGIN) (g w rw/ID))
-        (aadd! (g w rw/W-CALLBACKS) [(rv w (g e rw/E-CRED)) (debtor-result d)])))))
+        (let [id (id-of e)
+              pending (g w rw/W-OBS-DELIVERIES)]
+          (when-not (contains? pending id)
+            (aadd! (g w rw/W-CALLBACKS) [(g e rw/E-CRED) nil id]))
+          (s! w rw/W-OBS-DELIVERIES (assoc pending id (debtor-result d))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Runs and scopes
@@ -3110,7 +3114,13 @@
         (loop [i 0]
           (if (and (< i k)
                    (or (zero? i) (not (and (pos? slice) (>= (- (hs/now) t0) slice)))))
-            (let [[cb [v err?]] (rv w (anth batch i))]
+            (let [[cb result observe-id] (anth batch i)
+                  [v err?] (if observe-id
+                             (let [pending (g w rw/W-OBS-DELIVERIES)]
+                               ;; Clear before invoking user code: a reentrant write queues again.
+                               (s! w rw/W-OBS-DELIVERIES (dissoc pending observe-id))
+                               (get pending observe-id))
+                             result)]
               (isolated! "host callback" #(cb v err?))
               (recur (inc i)))
             (do (when (< i k) (hs/put-first! cbs batch i))
@@ -3142,17 +3152,26 @@
     (when (and (not unborn?) (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
     (when (and (not unborn?) (g w rw/W-NORMALIZE)) (normalize! w))
     (try
-      (loop [n budget unborn? unborn?]
+      (loop [n budget unborn? unborn? delivered? false]
         (if (or (zero? n)
                 (and (pos? slice) (< n budget) (>= (- (hs/now) t0) slice)))
-          true
-          (if-let [item (hs/mpsc-poll! (ingress w))]
-            ;; a queued item is another caller's: its throw is reported, not
-            ;; raised into this turn's driver (an item run inline by its own
-            ;; caller, ingress-body's fast and held paths, throws to that caller)
-            (do (isolated! "host item" item) (recur (dec n) (and unborn? (g w rw/W-UNBORN))))
-            (cond (and (not unborn?) (drain-step! w)) (recur (dec n) false)
-                  :else (if-let [k (run-callbacks! w n slice t0)] (recur (- n (long k)) unborn?) false)))))
+          (do (s! w rw/W-CALLBACK-DUE
+                  (and (not delivered?) (pos? (acount (g w rw/W-CALLBACKS)))))
+              true)
+          (if (and (or (g w rw/W-CALLBACK-DUE) (and (= n 1) (< n budget)))
+                   (pos? (acount (g w rw/W-CALLBACKS))))
+            ;; Reserve the final unit for delivery. If the clock or a one-unit
+            ;; budget cut the last turn short, pay that unit on entry instead.
+            (do (s! w rw/W-CALLBACK-DUE false)
+                (run-callbacks! w 1 slice t0)
+                (recur (dec n) unborn? true))
+            (if-let [item (hs/mpsc-poll! (ingress w))]
+              (do (isolated! "host item" item)
+                  (recur (dec n) (and unborn? (g w rw/W-UNBORN)) delivered?))
+              (cond (and (not unborn?) (drain-step! w)) (recur (dec n) false delivered?)
+                    :else (if-let [k (run-callbacks! w n slice t0)]
+                            (recur (- n (long k)) unborn? true)
+                            false))))))
       (finally (finish-metadata! w) (maybe-finish-token! w) (s! w rw/W-DRAINING false)))))
 
 (declare handoff! activate-dormant!)
@@ -4009,7 +4028,7 @@
     (if (in-calling-frame? m) (throw (released-ex)) true)))
 
 (defn observe!
-  "T8: `cb` receives (value err?) on each change. Returns an unobserve fn."
+  "T8: `cb` receives (value err?) with its newest pending result. Returns an unobserve fn."
   [h cb]
   (let [w (world-of h)
         ev (volatile! nil)
@@ -5318,6 +5337,8 @@
      (s! c rw/W-SCHEDULED (hs/flag false))
      (s! c rw/W-DRAINING false)
      (s! c rw/W-CALLBACKS (alist))
+     (s! c rw/W-OBS-DELIVERIES nil)
+     (s! c rw/W-CALLBACK-DUE false)
     ;; lifecycle state is the world's own, never inherited (spec §8.1 D3)
      (s! c rw/W-OWNED nil)
     ;; C1c stage B: the parent's counts are the child's to normalize, with
@@ -5395,6 +5416,8 @@
     (s! c rw/W-SCHEDULED (hs/flag false))
     (s! c rw/W-DRAINING false)
     (s! c rw/W-CALLBACKS (alist))
+    (s! c rw/W-OBS-DELIVERIES nil)
+    (s! c rw/W-CALLBACK-DUE false)
     (s! c rw/W-OWNED nil)
     (s! c rw/W-OWNED-N nil)             ; a basis never runs: it has no counts, only W-NORMALIZE
     (s! c rw/W-HOLDER nil)

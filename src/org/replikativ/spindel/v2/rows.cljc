@@ -199,7 +199,9 @@
 (def ^:const W-SHUT 60)      ; host admission shut: nil, :frozen (a savepoint basis: never run or changed, S1)
                              ; or :released (a fork effect's unpublished child, before and after its queued T21)
 (def ^:const W-SLICE 61)     ; H2: a turn's time slice in host/now ticks, 0 for none
-(def ^:const W-SIZE 62)
+(def ^:const W-OBS-DELIVERIES 62) ; queued observe edge id -> newest result, host-local
+(def ^:const W-CALLBACK-DUE 63)   ; turn exhausted its budget before delivering any callback
+(def ^:const W-SIZE 64)
 
 ;; Scope
 (def ^:const S-PARENT 2)

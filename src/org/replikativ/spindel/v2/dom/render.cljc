@@ -7,8 +7,7 @@
   (`send-world!`), and the flush commits the newest delivery the mount
   holds when it runs. So a mount commits at most once per flush, every
   delivery is committed or superseded, and after exhaustion the committed
-  tree is the newest delivery. Ordinary observers keep \"each change\";
-  only the mount coalesces.
+  tree is the newest delivery.
 
   Every lifecycle step runs under the world's gate: the flush, the
   commit, a stop and a teardown. A mount's host state, never world state:

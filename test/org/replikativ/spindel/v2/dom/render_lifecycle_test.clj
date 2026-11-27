@@ -444,7 +444,7 @@
        (is (= [[:div {} "3"]] (dom env)))
        (fx/unmount! env ctl)))))
 
-(deftest cb3d-a-callback-batch-split-across-turns
+(deftest cb3d-a-burst-coalesces-before-the-mount-flush
   (fx/with-world
     {:inline? false :budget 8}
     (fn [env]
@@ -452,28 +452,19 @@
             ;; each committed tree records itself: its hook fn is new every time
             node (fn [i] (el/div {:id (str "v" i) :on-commit (fn [_] (swap! commits conj i) nil)} (str i)))
             v (v2/signal (node 0))
-            {:keys [state] :as ctl} (fx/render! env v)
-            ^java.util.concurrent.LinkedBlockingQueue q (:q env)]
+            {:keys [state] :as ctl} (fx/render! env v)]
         (v2/host! (:w env) #(dotimes [i 10] (reset! v (node (inc i)))))
-        ;; step the drainer one turn at a time
-        (let [turns (loop [acc [] n 0]
-                      (if-let [r (when (< n 100) (.poll q))]
-                        (do (.run ^Runnable r) (recur (conj acc @commits) (inc n)))
-                        acc))]
-          (is (= [0] (first turns)) "the first turn runs the item and 7 callbacks: no commit yet")
-          (is (= [0 7 10] @commits)
-              (str "budget 8: the item and 7 callbacks fill the first turn (#364 splits the batch);"
-                   " the next turn's ingress commits that part's newest delivery, then the rest of"
-                   " the batch posts a second flush, which commits the newest")))
+        (fx/settle! env)
+        (is (= [0 10] @commits) "the mount receives the newest pending tree")
         (is (= [[:div {:id "v10"} "10"]] (dom env)) "the final committed tree is the newest delivery")
-        (is (= 3 (render/revision state)))
+        (is (= 2 (render/revision state)))
         (fx/unmount! env ctl)
         (v2/host! (:w env) #(dotimes [i 10] (reset! v (node (+ 20 i)))))
         (fx/settle! env)
-        (is (= [0 7 10] @commits) "no commit after :unmount!")
+        (is (= [0 10] @commits) "no commit after :unmount!")
         (is (empty? (fx/leftovers env state)))))))
 
-(deftest cb4-ordinary-observers-are-untouched
+(deftest cb4-observers-deliver-the-latest-value-and-accumulated-deltas
   (fx/each-world
    (fn [env]
      (let [s (v2/signal [])
@@ -487,7 +478,7 @@
        (fx/settle! env)
        (v2/host! (:w env) #(do (swap! s conj :a) (swap! s conj :b)))
        (fx/settle! env)
-       (is (= [[] [:a] [:a :b]] @seen) "a plain observer sees each value")
+       (is (= [[] [:a :b]] @seen) "a plain observer sees the latest pending value")
        (is (= [[{:delta :add :path [0] :value :a} {:delta :add :path [1] :value :b}]] @deltas)
            "a delta-valued observer sees both deltas")
        (is (= [:a :b] (fx/read! env s)) "value-async is unchanged")

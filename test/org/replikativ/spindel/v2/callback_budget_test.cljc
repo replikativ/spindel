@@ -219,3 +219,42 @@
        (v2/write! @s 5)
        (is (= [[0 0] [0 1] [0 5]] @seen))
        (v2/release-world! w))))
+
+(deftest coalescing-is-per-registration
+  (let [w (v2/world {:slice-ms nil})
+        s (v2/signal w 0)
+        seen (atom [])
+        cb (fn [v _] (swap! seen conj v))]
+    (v2/observe! s cb)
+    (v2/observe! s cb)
+    (v2/host! w #(do (v2/write! s 1) (v2/write! s 2)))
+    (is (= [0 0 2 2] @seen))
+    (v2/release-world! w)))
+
+#?(:clj
+   (deftest a-pending-observer-runs-while-unrelated-work-remains
+     (doseq [units [1 4]]
+       (let [[ex ^java.util.concurrent.LinkedBlockingQueue q] (manual-executor)
+             w (v2/world {:executor ex :budget units :slice-ms nil})
+             s (v2/signal w 0)
+             items (atom 0)
+             delivery (atom nil)]
+         (v2/observe! s (fn [v _] (when (= 1 v) (reset! delivery @items))))
+         (v2/host! w #(do (v2/write! s 1)
+                          (dotimes [_ 30] (v2/send-world! w (fn [] (swap! items inc))))))
+         (loop [] (when-let [r (.poll q)] (.run ^Runnable r) (recur)))
+         (is (= 30 @items))
+         (is (and (number? @delivery) (< @delivery 30)))
+         (v2/release-world! w)))))
+
+(deftest an-observer-gets-a-turn-before-unrelated-tasks-finish
+  (let [w (v2/world {:budget 4 :slice-ms nil})
+        s (v2/signal w 0)
+        ran (atom 0)
+        seen (atom nil)]
+    (v2/observe! s (fn [v _] (when (= 1 v) (reset! seen @ran))))
+    (binding [v2/*world* w]
+      (v2/host! w #(do (v2/write! s 1)
+                       (dotimes [_ 20] (v2/task (swap! ran inc))))))
+    (is (and (number? @seen) (< @seen 20)))
+    (v2/release-world! w)))

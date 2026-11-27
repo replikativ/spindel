@@ -90,7 +90,7 @@
        (fx/settle! env)
        (batch (reset! v (vnode 1)) (reset! v (vnode 2)))
        (fx/settle! env)
-       (is (= [{:id "v0"} {:id "v1"} {:id "v2"}] @seen) "a plain observer sees both callbacks")
+       (is (= [{:id "v0"} {:id "v2"}] @seen) "a plain observer sees the newest delivery")
        (is (= 2 (render/revision state)) "the mount commits once")
        (is (= [[:div {:id "v2"} "2"]] (mock/dom (d env) :container)) "the newest")
        (fx/unmount! env ctl)))))
