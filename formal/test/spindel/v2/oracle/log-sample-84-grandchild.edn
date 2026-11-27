@@ -1,0 +1,25 @@
+[{:item [:resource-ack 6],
+  :accepted true,
+  :proj
+  {:scopes {2 {:parent nil, :kind :root, :open true}},
+   :pubs {},
+   :pins {},
+   :next-id 11,
+   :sources {},
+   :pending-act nil,
+   :tasks
+   {3
+    {:owner 2,
+     :run nil,
+     :inputs [],
+     :result [:err 1],
+     :handles 1,
+     :local false}},
+   :comps {},
+   :released false,
+   :forks {},
+   :res {},
+   :runs {},
+   :acts {},
+   :edges {},
+   :cleanup {}}}]

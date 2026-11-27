@@ -1094,3 +1094,15 @@
 (deftest projection-roundtrip-keyed
   (doseq [n ["75-w" "76-w" "77-root" "77-child" "78-w" "79-w" "81-w" "82-w" "83-w"]]
     (is (= [] (o/roundtrip (log n))) (str "sample " n))))
+
+(deftest a-fork-at-a-queued-resource-ack
+  (let [root (log "84-root")
+        child (log "84-child")
+        fork-at (fn [entries] (c1-idx entries #(= :fork-host (first %))))
+        spec {:root {:log root :kind :root}
+              :child {:log child :kind :fork-host :from :root :at (fork-at root)}
+              :grandchild {:log (log "84-grandchild") :kind :fork-host :from :child :at (fork-at child)}}]
+    (doseq [[world {:keys [res]}] (o/replay-family spec)]
+      (let [entries (:log (spec world))]
+        (is (= [(count entries) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str world))
+        (is (= 1 (count (filter #(= :resource-ack (first (:item %))) entries))))))))
