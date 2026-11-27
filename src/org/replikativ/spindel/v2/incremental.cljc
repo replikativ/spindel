@@ -19,11 +19,24 @@
   `for-keyed` is the keyed memo map: one computation per item, created
   under `v2/with-key`, so a later run adopts each item's computation by
   its key, in any order, and reruns only the items whose captures changed."
+  (:refer-clojure :exclude [swap!])
   (:require [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.algebra :as a]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.incremental.sequence-algebra :as sa])
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.incremental])))
+
+(defn swap!
+  "Apply f and args to a shallow delta-tracking view of the signal or cell.
+   Store and return the plain result. A replacement without a delta log
+   records unknown deltas for this write."
+  [h f & args]
+  (v2/swap-deltas! h (fn [old]
+                       (let [n (apply f (d/wrap-deltaable old) args)]
+                         (if (d/deltaable? n)
+                           [(d/unwrap-deltaable n) (d/get-deltas n)]
+                           [n nil])))))
 
 (defn- typed
   "The typed interval of `algebra` from the endpoints `old` and `new` of an

@@ -13,7 +13,6 @@
   (:require [org.replikativ.spindel.v2.rows :as rw
              #?@(:clj [:refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]])]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.incremental.deltaable :as dl]
             [org.replikativ.spindel.v2.host :as hs]
             [org.replikativ.spindel.v2.lifetime :as lt]
             [is.simm.partial-cps.runtime :as pr]
@@ -4217,29 +4216,32 @@
      (new-handle w x))))
 
 (defn- handle-swap!
-  "swap! on a signal or cell handle: read and write in one host item. With
-   `deltas?`, `f` sees the old value shallowly wrapped as a deltaable
-   collection, and the operations it records become the write's deltas
-   (§4.4); the stored value is always the plain one."
-  ([h f] (handle-swap! h f (fn [_ n] n) true))
+  "Apply f to the plain source value in one host item. With deltas?, f
+   returns [new-value operations] for the source's bounded delta log."
+  ([h f] (handle-swap! h f (fn [_ n] n) false))
   ([h f ret deltas?]
    (let [w (world-of h)]
      (host-call! w #(let [x (row-of h)]
                       (when-not (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
                         (throw (invalid-op :swap "swap!/reset! is for signals and cells")))
                       (let [old (g x rw/X-VALUE)
-                            n (f (if deltas? (dl/wrap-deltaable old) old))
-                            [n ds] (if (and deltas? (dl/deltaable? n))
-                                     [(dl/unwrap-deltaable n) (dl/get-deltas n)]
-                                     [n nil])]
-                        (write-d! h n ds)
+                            result (f old)
+                            n (if deltas? (nth result 0) result)]
+                        (write-d! h n (when deltas? (nth result 1)))
                         (ret old n)))))))
+
+(defn swap-deltas!
+  "Update a signal or cell in one host item. f receives its plain value
+   and returns [new-value ops]. ops is a vector of operations that compose
+   by concatenation, or nil for unknown deltas. Returns the new value."
+  [h f]
+  (handle-swap! h f (fn [_ n] n) true))
 
 (defn swap-changed?
   "swap! on a signal or cell, returning whether its value changed (old
    swap-signal-changed?)."
   [h f & args]
-  (handle-swap! h #(apply f % args) (fn [old n] (not= old n)) true))
+  (handle-swap! h #(apply f % args) (fn [old n] (not= old n)) false))
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
