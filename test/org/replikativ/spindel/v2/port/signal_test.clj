@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await]]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.v2.incremental :as ic]
             [org.replikativ.spindel.v2.port.helpers :refer [checked-fixture api hot-spin]]))
 
 (use-fixtures :each checked-fixture)
@@ -47,7 +48,7 @@
           (is (nil? (:old result))))
 
            ;; After conj
-        (swap! todos conj {:text "Spin 1"})
+        (ic/swap! todos conj {:text "Spin 1"})
 
         (let [result @spin-result
               new-val (identity (:new result))
@@ -68,13 +69,13 @@
         @deltas-spin
 
            ;; Conj operation
-        (swap! items conj :a)
+        (ic/swap! items conj :a)
 
         (let [deltas @deltas-spin]
           (is (some? deltas) "Should have deltas after conj"))
 
            ;; Multiple operations
-        (swap! items conj :b)
+        (ic/swap! items conj :b)
 
         (let [deltas @deltas-spin]
           (is (some? deltas) "Should have deltas after multiple operations"))))))

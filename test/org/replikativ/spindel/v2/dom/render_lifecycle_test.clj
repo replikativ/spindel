@@ -10,6 +10,7 @@
    the committed render revision."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.v2.incremental :as ic]
             [org.replikativ.spindel.v2.core :as v2 :refer [spin track await]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.verify :as verify]
@@ -476,7 +477,7 @@
        (v2/observe! s (fn [x _] (swap! seen conj x)))
        (v2/observe! dc (fn [x _] (when x (swap! deltas conj x))))
        (fx/settle! env)
-       (v2/host! (:w env) #(do (swap! s conj :a) (swap! s conj :b)))
+       (v2/host! (:w env) #(do (ic/swap! s conj :a) (ic/swap! s conj :b)))
        (fx/settle! env)
        (is (= [[] [:a :b]] @seen) "a plain observer sees the latest pending value")
        (is (= [[{:delta :add :path [0] :value :a} {:delta :add :path [1] :value :b}]] @deltas)

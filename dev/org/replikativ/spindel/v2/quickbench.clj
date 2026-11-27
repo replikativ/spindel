@@ -2,6 +2,7 @@
   "Quick v2 perf probe (ns/update), same graphs as missionary_comparison."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await]]
+            [org.replikativ.spindel.v2.incremental :as ic]
             [org.replikativ.spindel.incremental.interval :as iv])
   (:import [java.lang.management ManagementFactory]))
 
@@ -165,3 +166,41 @@
             run1 (fn [i] (let [c (v2/instantiate p)] (v2/activate! c i) (v2/value (v2/in-world c t))))]
         (dotimes [i 2000] (run1 i))
         {:particle (long (/ (instructions #(dotimes [i n] (run1 i))) n))}))))
+
+(defn swap-trial
+  "One P7 arm. Use the same kind, warmup and n in each arm, alternating
+   delta-aware? across trials. Set instructions? for a separate perf pass."
+  [kind delta-aware? warmup n instructions?]
+  (let [w (v2/world {:budget 100000 :slice-ms nil})
+        update! (if delta-aware? ic/swap! swap!)
+        initial (case kind
+                  :swap-scalar 0
+                  :swap-map (zipmap (range 1000) (range))
+                  (mapv #(hash-map :v %) (range 1000)))]
+    (binding [v2/*world* w]
+      (let [s (v2/signal initial)
+            root (spin (iv/get-new (track s)))
+            deliveries (volatile! 0)
+            stop (v2/observe! root (fn [_ _] (vswap! deliveries inc)))
+            step (case kind
+                   :swap-scalar (fn [_] (update! s inc))
+                   :swap-vec-conj (fn [i] (if (even? i) (update! s conj {:v i}) (update! s pop)))
+                   :swap-vec-assoc (fn [i] (update! s assoc (mod i 1000) {:v i}))
+                   :swap-map (fn [i] (update! s assoc (mod i 1000) i)))
+            bean ^com.sun.management.ThreadMXBean (ManagementFactory/getThreadMXBean)]
+        (try
+          (dotimes [i warmup] (step i))
+          (let [before @deliveries
+                caller (.getCurrentThreadAllocatedBytes bean)
+                all (.getTotalThreadAllocatedBytes bean)
+                t (System/nanoTime)]
+            (dotimes [i n] (step (+ warmup i)))
+            (let [elapsed (- (System/nanoTime) t)
+                  b (- (.getCurrentThreadAllocatedBytes bean) caller)
+                  total (- (.getTotalThreadAllocatedBytes bean) all)]
+              (assert (= n (- @deliveries before)))
+              (cond-> {:kind kind :delta-aware? delta-aware? :updates n
+                       :ns (/ (double elapsed) n) :caller-bytes (/ (double b) n)
+                       :jvm-bytes (/ (double total) n)}
+                instructions? (assoc :instructions (/ (instructions #(dotimes [i n] (step i))) n)))))
+          (finally (stop) (v2/release-world! w)))))))
