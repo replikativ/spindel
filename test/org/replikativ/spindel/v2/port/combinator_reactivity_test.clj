@@ -4,6 +4,7 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [spin task await track]]
             [org.replikativ.spindel.v2.combinators :as comb]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.v2.incremental :as ic]
             [org.replikativ.spindel.v2.port.support2 :as h]))
 
 (use-fixtures :each h/fixture)
@@ -91,16 +92,15 @@
       (is (= [:a :b :c] @order))
       (finally (stop)))))
 
-;; v2 source writes currently provide no deltas to accumulate.
 (deftest test-accumulate-merges-intervals
   (let [s (v2/signal []) a (comb/accumulate s iv/merge-intervals)
         outer (spin (let [i (await a)] {:new (:new i) :old (:old i) :deltas (:deltas i)}))
         stop (v2/observe! outer (fn [_ _]))]
     (try
       (is (= [] (:new (h/result outer))))
-      (swap! s conj :a)
+      (ic/swap! s conj :a)
       (is (= [:a] (:new (h/result outer)))) (is (some? (:deltas (h/result outer))))
-      (swap! s conj :b)
+      (ic/swap! s conj :b)
       (is (= [:a :b] (:new (h/result outer))))
       (finally (stop)))))
 
