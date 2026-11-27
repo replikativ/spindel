@@ -5362,6 +5362,10 @@
      (s! c rw/W-RETIRE (let [l (g w rw/W-LOCAL)] (if l (cons l (g w rw/W-RETIRE)) (g w rw/W-RETIRE))))
      (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ]]
        (s! c i (hs/lcopy (g w i))))
+     ;; Resource joins are host-local. The child's first turn acknowledges
+     ;; every inherited non-armed resource through W-DISCHARGE. Only
+     ;; finalizer slices have work to replay from the parent's cleanup queue.
+     (drop-entries! (g c rw/W-CLEANUP) #(nil? (second %)))
      (s! c rw/W-PINS (hs/mcopy (g w rw/W-PINS)))
      (s! c rw/W-ROOTS (hs/mcopy (g w rw/W-ROOTS)))
      (s! c rw/W-ARMED nil)
@@ -5374,9 +5378,9 @@
      (let [o (g w rw/W-OUTSTANDING)
            o (when (and o (pos? (hs/oset-count o))) o)]
        (s! c rw/W-OUTSTANDING (when o (hs/oset-copy o)))
-       (s! c rw/W-DISCHARGE (seq (concat (when o (remove #(and armed (some? (hs/oset-get armed (id-of %))))
-                                                         (hs/oset-vals o)))
-                                         (g w rw/W-DISCHARGE)))))
+       ;; W-OUTSTANDING already includes the parent's pending discharges.
+       (s! c rw/W-DISCHARGE (when o (seq (remove #(and armed (some? (hs/oset-get armed (id-of %))))
+                                                 (hs/oset-vals o))))))
      (s! c rw/W-KIDS nil)
      (s! c rw/W-KID-TOKEN (hs/kid-cell))
      (s! c rw/W-COMPLETE false)
