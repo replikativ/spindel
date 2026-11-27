@@ -326,3 +326,25 @@
            (is (= [true true] (deref got 2000 ::timeout)) "the observer receives ::released"))
          (is (not-any? #(#{:observe :pin} (first (:item %))) (verify/log w)) "no root item")
          (is (true? (v2/await-complete w 2000 ::timeout))))))))
+
+(deftest a-fork-at-a-queued-cancellation-acknowledges-only-once
+  (let [queue (java.util.concurrent.LinkedBlockingQueue.)
+        acks (atom {})
+        w (v2/world {:executor (reify java.util.concurrent.Executor
+                                 (execute [_ r] (.add queue r)))
+                     :verify? true
+                     :hook (fn [world [op]]
+                             (when (= :resource-ack op)
+                               (swap! acks update (v2/world-id world) (fnil inc 0))))})
+        child (binding [v2/*world* w]
+                (let [t (task (v2/sleep 60000))]
+                  (v2/host-call! w #(do (v2/cancel-task! t) (v2/fork! w)))))
+        ;; The next host fork can cut the child's state before its first drain.
+        grandchild (v2/fork! child)
+        worlds [grandchild child w]]
+    (try
+      (doseq [world worlds] (v2/host! world (fn [] nil)))
+      (loop [] (when-let [r (.poll queue)] (.run ^Runnable r) (recur)))
+      (is (= (zipmap (map v2/world-id worlds) (repeat 1)) @acks))
+      (finally (doseq [world worlds] (v2/release-world! world))))
+    (doseq [world worlds] (is (true? (v2/await-complete world 2000 ::timeout))))))
