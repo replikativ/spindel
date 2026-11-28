@@ -70,6 +70,7 @@
   (:require [cljs.test :refer-macros [deftest is async]]
             [clojure.string :as str]
             [org.replikativ.spindel.dom.differential-fuzz-harness :as h]
+            [org.replikativ.spindel.dom.differential-fuzz-v1-runtime :as legacy]
             [org.replikativ.spindel.engine.core :as ec]))
 
 ;; =============================================================================
@@ -107,7 +108,7 @@
   (async done
          (let [k (knobs)
                saved-ctx ec/*execution-context*]
-           (-> (h/quick-check-async k)
+           (-> (h/quick-check-async legacy/runtime k)
                (.then (fn [r]
                         (set! ec/*execution-context* saved-ctx)
                         (when (:verbose? k)

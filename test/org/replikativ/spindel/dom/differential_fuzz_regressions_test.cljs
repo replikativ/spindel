@@ -19,8 +19,10 @@
    `node --expose-gc`; without `gc` they are skipped."
   (:refer-clojure :exclude [await])
   (:require [cljs.test :refer-macros [deftest is async]]
+            [org.replikativ.spindel.dom.differential-fuzz-cases :as cases]
             [org.replikativ.spindel.dom.browser :as browser]
             [org.replikativ.spindel.dom.differential-fuzz-harness :as h]
+            [org.replikativ.spindel.dom.differential-fuzz-v1-runtime :as legacy]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.effects.await :refer [await]]
@@ -54,7 +56,7 @@
    open, passes once it is fixed."
   [fuzz-case done]
   (let [saved ec/*execution-context*]
-    (.then (h/run-case fuzz-case)
+    (.then (h/run-case legacy/runtime fuzz-case)
            (fn [r]
              (set! ec/*execution-context* saved)
              (if expect-fixed?
@@ -67,7 +69,7 @@
   "A fuzzer minimal case of a FIXED defect through the oracle: must pass."
   [fuzz-case done]
   (let [saved ec/*execution-context*]
-    (.then (h/run-case fuzz-case)
+    (.then (h/run-case legacy/runtime fuzz-case)
            (fn [r]
              (set! ec/*execution-context* saved)
              (is (:pass? r) (pr-str (:failures r)))
@@ -83,8 +85,8 @@
         body (h/fresh-body)
         root (make-root c)]
     (render/render-spin! body root (browser/make-dom-discharge (.-ownerDocument body)))
-    (-> (reduce (fn [p step] (.then p (fn [_] (step) (h/settle! c))))
-                (h/settle! c)
+    (-> (reduce (fn [p step] (.then p (fn [_] (step) (legacy/settle! c))))
+                (legacy/settle! c)
                 steps)
         (.then (fn [_]
                  (let [html (.-innerHTML body)]
@@ -150,18 +152,7 @@
 
 (deftest defect-1-fuzzer-minimal-case
   (async done
-         (fixed-case
-          {:program {:op :spin :tracks [0] :dfr nil
-                     :body {:op :for :sig 0 :key? false
-                            :item {:op :el :tag :div :attr nil
-                                   :children [{:op :spin :tracks [0] :dfr 0
-                                               :body {:op :for :sig 0 :key? false
-                                                      :item {:op :text :kind :lit :ref 0}}}]}}}
-           :init [{:b false :n 0 :xs [{:id 0 :v 0}]}
-                  {:b false :n 0 :xs []}
-                  {:b false :n 0 :xs []}]
-           :ops [[:ins 0 1 0 0]]}
-          done)))
+         (fixed-case (get cases/regressions :defect-1-fuzzer-minimal-case) done)))
 
 ;; Nested: the same shape one level down, with a prepend at BOTH levels in
 ;; one change. Groups are spins that track A and render an inner ifor-each
@@ -242,21 +233,7 @@
 
 (deftest defect-1-fuzzer-case-stale-sibling-slot
   (async done
-         (fixed-case
-          {:program {:op :spin :tracks [0] :dfr nil
-                     :body {:op :for :sig 0 :key? false
-                            :item {:op :el :tag :div :attr nil
-                                   :children [{:op :el :tag :div :attr nil
-                                               :children [{:op :spin :tracks [0] :dfr nil
-                                                           :body {:op :el :tag :div :attr [:sig 0] :children []}}
-                                                          {:op :spin :tracks [] :dfr 0
-                                                           :body {:op :text :kind :lit :ref 0}}]}
-                                              {:op :text :kind :lit :ref 0}]}}}
-           :init [{:b false :n 0 :xs [{:id 0 :v 0} {:id 1 :v 0}]}
-                  {:b false :n 0 :xs []}
-                  {:b false :n 0 :xs []}]
-           :ops [[:flip 0] [:move 0 0 3]]}
-          done)))
+         (fixed-case (get cases/regressions :defect-1-fuzzer-case-stale-sibling-slot) done)))
 
 ;; =============================================================================
 ;; Defect 2 — ifor-each items without :key: updates silently corrupt the list
@@ -308,16 +285,7 @@
 
 (deftest defect-2-fuzzer-minimal-case
   (async done
-         (known-defect-case
-          {:program {:op :spin :tracks [0] :dfr nil
-                     :body {:op :for :sig 0 :key? false
-                            :item {:op :text :kind :lit :ref 0}}}
-           :init [{:b false :n 0 :xs [{:id 0 :v 0}]}
-                  {:b false :n 0 :xs []}
-                  {:b false :n 0 :xs []}]
-           :ops [[:ins 0 1 0 0]]
-           :profile #{:unkeyed}}
-          done)))
+         (known-defect-case (get cases/regressions :defect-2-fuzzer-minimal-case) done)))
 
 ;; =============================================================================
 ;; Defect 3 — a fragment beside a sibling grows from EMPTY at the wrong index
@@ -364,18 +332,7 @@
 
 (deftest defect-3-fuzzer-minimal-case
   (async done
-         (known-defect-case
-          {:program {:op :spin :tracks [0] :dfr nil
-                     :body {:op :el :tag :div :attr nil
-                            :children [{:op :text :kind :lit :ref 0}
-                                       {:op :for :sig 0 :key? false
-                                        :item {:op :text :kind :lit :ref 0}}]}}
-           :init [{:b false :n 0 :xs []}
-                  {:b false :n 0 :xs []}
-                  {:b false :n 0 :xs []}]
-           :ops [[:ins 0 0 0 0]]
-           :profile #{:siblings}}
-          done)))
+         (known-defect-case (get cases/regressions :defect-3-fuzzer-minimal-case) done)))
 
 ;; =============================================================================
 ;; Defect 4 (FIXED) — a context that awaited a Deferred was never collected
@@ -482,7 +439,7 @@
   [c rounds]
   (if (pos? rounds)
     (-> (gc-turns!)
-        (.then (fn [_] (h/settle! c)))
+        (.then (fn [_] (legacy/settle! c)))
         (.then (fn [_] (collect-and-settle! c (dec rounds)))))
     (js/Promise.resolve nil)))
 
@@ -497,10 +454,10 @@
         a (sig/signal {:xs (mapv (fn [i] {:id i}) xs0)})]
     (render/render-spin! body (removal-root a)
                          (browser/make-dom-discharge (.-ownerDocument body)))
-    (-> (h/settle! c)
+    (-> (legacy/settle! c)
         (.then (fn [_]
                  (when xs1 (reset! a {:xs (mapv (fn [i] {:id i}) xs1)}))
-                 (h/settle! c)))
+                 (legacy/settle! c)))
         (.then (fn [_] (collect-and-settle! c 4)))
         (.then (fn [_]
                  (let [r [(.-innerHTML body) (engine-footprint c a)]]

@@ -9,6 +9,7 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.dom.elements :as el]
+            [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.v2.dom.render :as render :refer [batch]]
             [org.replikativ.spindel.v2.dom.browser :as browser]
             [org.replikativ.spindel.dom.fragment :as frag]
@@ -350,5 +351,140 @@
         (is (= "<div><li>G</li><li>F</li><li>H</li></div>" (html p)) "a swap")
         (reset! order ["F" "H" "G"])
         (is (= "<div><li>F</li><li>H</li><li>G</li></div>" (html p)) "a rotation")
+        ((:unmount! ctl))
+        (done)))))
+
+(deftest refs-follow-the-connected-subtree-across-insert-flip-and-replacement
+  (with-world {}
+    (fn [_ p done]
+      (let [events (atom [])
+            ref-for (fn [label]
+                      (fn [el]
+                        (when el
+                          (swap! events conj [label (.-isConnected el) (some? (.closest el ".shell"))]))
+                        (fn [] nil)))
+            section-ref (ref-for :section)
+            leaf-ref (ref-for :leaf)
+            shell-ref (ref-for :shell)
+            ids (v2/signal [])
+            show (v2/signal true)
+            tag (v2/signal :main)
+            root (spin (el/element (iv/get-new (track tag)) {:class "shell" :ref shell-ref}
+                                   (when (iv/get-new (track show))
+                                     (el/section {:ref section-ref}
+                                                 (el/span {:ref leaf-ref} "leaf")))
+                                   (el/ul (ifor-each identity (track ids)
+                                                     (fn [k] (el/li {:ref (ref-for k)} (str k)))))))
+            ctl (render/render! (:container p) root (:d p))]
+        (is (= [[:leaf true true] [:section true true] [:shell true true]] @events))
+        (reset! events [])
+        (reset! ids [1])
+        (is (= [[1 true true]] @events))
+        (let [item (.querySelector (:container p) "li")]
+          (reset! events [])
+          (reset! show false)
+          (reset! show true)
+          (is (= [[:leaf true true] [:section true true]] @events))
+          (is (identical? item (.querySelector (:container p) "li")))
+          (reset! events [])
+          (reset! tag :aside)
+          (is (= [[:leaf true true] [:section true true] [1 true true] [:shell true true]] @events))
+          (is (false? (.-isConnected item))))
+        ((:unmount! ctl))
+        (is (= "" (html p)))
+        (done)))))
+
+(deftest superseded-panel-never-attaches-or-fires-its-ref
+  (with-world {}
+    (fn [_ p done]
+      (let [panel (v2/signal :a)
+            gate (v2/deferred)
+            mounted (atom [])
+            content (fn []
+                      (el/component
+                       (let [tab (iv/get-new (track panel))]
+                         (when (= tab :pending) (v2/await gate))
+                         (el/article {:key tab :ref (fn [node]
+                                                      (when node (swap! mounted conj [tab (.-isConnected node)]))
+                                                      (fn [] nil))}
+                                     (name tab)))))
+            root (spin (el/main (el/nav "survivor") (v2/await (content))))
+            ctl (render/render! (:container p) root (:d p))
+            query #(.querySelector (:container p) %)
+            nav (query "nav")
+            first-panel (query "article")]
+        (reset! panel :pending)
+        (is (identical? first-panel (query "article")))
+        (reset! panel :b)
+        (v2/deliver! gate true)
+        (is (= "<main><nav>survivor</nav><article>b</article></main>" (html p)))
+        (is (false? (.-isConnected first-panel)))
+        (reset! panel :a)
+        (is (identical? nav (query "nav")))
+        (is (= [[:a true] [:b true] [:a true]] @mounted))
+        ((:unmount! ctl))
+        (done)))))
+
+(deftest removing-managed-attributes-clears-the-browser-state
+  (with-world {}
+    (fn [_ p done]
+      (let [enabled (v2/signal true)
+            calls (atom 0)
+            handler (fn [_] (swap! calls inc))
+            root (spin (let [on (iv/get-new (track enabled))]
+                         (el/input {:type "checkbox" :checked on :disabled (when on true)
+                                    :title (when on "on") :on-change (when on handler)})))
+            ctl (render/render! (:container p) root (:d p))
+            input (.querySelector (:container p) "input")]
+        (is (.-checked input))
+        (is (.-disabled input))
+        (fire! p input "change")
+        (reset! enabled false)
+        (is (false? (.-checked input)))
+        (is (false? (.-disabled input)))
+        (is (false? (.hasAttribute input "title")))
+        (fire! p input "change")
+        (is (= 1 @calls))
+        (is (identical? input (.querySelector (:container p) "input")))
+        ((:unmount! ctl))
+        (done)))))
+
+(deftest collapse-and-reopen-during-a-pending-list-build
+  (with-world {}
+    (fn [_ p done]
+      (let [show (v2/signal true)
+            gate (v2/deferred)
+            rows (v2/signal [1 2])
+            root (spin (el/main (el/header "heading")
+                                (when (iv/get-new (track show))
+                                  (el/section
+                                   (v2/await gate)
+                                   (el/ul (ifor-each identity (track rows)
+                                                     (fn [n] (el/li (str n)))))))
+                                (el/footer "footer")))
+            ctl (render/render! (:container p) root (:d p))
+            query #(.querySelector (:container p) %)]
+        (reset! show false)
+        (let [header (query "header")
+              footer (query "footer")]
+          (is (some? header))
+          (reset! show true)
+          (reset! show false)
+          (reset! show true)
+          (v2/deliver! gate nil)
+          (let [list-node (query "ul")
+                first-row (query "li")]
+            (is (= "<main><header>heading</header><section><ul><li>1</li><li>2</li></ul></section><footer>footer</footer></main>"
+                   (html p)))
+            (reset! rows [2 1])
+            (is (identical? list-node (query "ul")))
+            (is (identical? first-row (.-lastElementChild list-node)))
+            (dotimes [_ 3]
+              (reset! show false)
+              (is (nil? (query "li")))
+              (reset! show true)
+              (is (= ["2" "1"] (mapv #(.-textContent %) (array-seq (.querySelectorAll (:container p) "li"))))))
+            (is (identical? header (query "header")))
+            (is (identical? footer (query "footer")))))
         ((:unmount! ctl))
         (done)))))

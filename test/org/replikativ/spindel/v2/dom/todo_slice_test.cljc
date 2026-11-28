@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.v2.dom.todo-slice-test
-  "The todo vertical slice on the JVM (phase-d design §6, acceptance
+  "The todo vertical slice (phase-d design §6, acceptance
    A1-A8): a todo app rendered with `render!` into the mock discharge, on an
    inline world and on `{:inline? false :budget 8}`, in verify mode with the
    Rule R hook and check-writes.
@@ -12,7 +12,8 @@
    A2 runs the same steps on the old engine (old namespaces, its
    MockDischarge) and compares the normalized operation logs step by step."
   (:refer-clojure :exclude [await])
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require #?(:clj [clojure.test :refer [deftest is testing]]
+               :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
             [org.replikativ.spindel.v2.rows :as rw]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -23,17 +24,17 @@
             [org.replikativ.spindel.v2.dom.mock :as mock]
             [org.replikativ.spindel.v2.dom.render-fixture :as fx]
             [org.replikativ.spindel.dom.ssr :as ssr]
-            ;; the old engine, for the differential (A2)
-            [org.replikativ.spindel.dom.elements :as oel]
-            [org.replikativ.spindel.dom.foreach :as ofe]
-            [org.replikativ.spindel.dom.render :as orender]
-            [org.replikativ.spindel.dom.discharge :as disch]
-            [org.replikativ.spindel.incremental.combinators :as oic]
-            [org.replikativ.spindel.signal :as osig]
-            [org.replikativ.spindel.effects.track :as otrack]
-            [org.replikativ.spindel.spin.cps :as ocps]
-            [org.replikativ.spindel.test-helpers :refer [with-ctx]]
-            [org.replikativ.spindel.test-async :refer [await-drain]]))
+            ;; The v1 operation-log comparison uses the JVM's blocking drain.
+            #?@(:clj [[org.replikativ.spindel.dom.elements :as oel]
+                      [org.replikativ.spindel.dom.foreach :as ofe]
+                      [org.replikativ.spindel.dom.render :as orender]
+                      [org.replikativ.spindel.dom.discharge :as disch]
+                      [org.replikativ.spindel.incremental.combinators :as oic]
+                      [org.replikativ.spindel.signal :as osig]
+                      [org.replikativ.spindel.effects.track :as otrack]
+                      [org.replikativ.spindel.spin.cps :as ocps]
+                      [org.replikativ.spindel.test-helpers :refer [with-ctx]]
+                      [org.replikativ.spindel.test-async :refer [await-drain]]])))
 
 ;; ---------------------------------------------------------------------------
 ;; The app, v2
@@ -61,21 +62,23 @@
 ;; ---------------------------------------------------------------------------
 ;; The app, old engine: the item root carries the :key the old ifor-each needs
 
-(defn old-todo-item [t]
-  (oel/li {:key (:id t) :class (if (:done t) "done" "pending")}
-          (oel/span {:class "text"} (:text t))
-          (oel/button {:class "toggle"} (if (:done t) "Undo" "Done"))))
+#?(:clj
+   (defn old-todo-item [t]
+     (oel/li {:key (:id t) :class (if (:done t) "done" "pending")}
+             (oel/span {:class "text"} (:text t))
+             (oel/button {:class "toggle"} (if (:done t) "Undo" "Done")))))
 
-(defn old-app [todos mode]
-  (ocps/spin (let [tiv (otrack/track todos)
-                   m (iv/get-new (otrack/track mode))
-                   all (iv/get-new tiv)
-                   visible (if (= m :active) (oic/ifilter (complement :done) tiv) tiv)]
-               (oel/div {:class "todo-app"}
-                        (oel/h1 "Todos")
-                        (oel/span {:class "count"} (str (count (remove :done all)) " left"))
-                        (oel/ul {:class "list"}
-                                (ofe/ifor-each :id visible (fn [t] (old-todo-item t))))))))
+#?(:clj
+   (defn old-app [todos mode]
+     (ocps/spin (let [tiv (otrack/track todos)
+                      m (iv/get-new (otrack/track mode))
+                      all (iv/get-new tiv)
+                      visible (if (= m :active) (oic/ifilter (complement :done) tiv) tiv)]
+                  (oel/div {:class "todo-app"}
+                           (oel/h1 "Todos")
+                           (oel/span {:class "count"} (str (count (remove :done all)) " left"))
+                           (oel/ul {:class "list"}
+                                   (ofe/ifor-each :id visible (fn [t] (old-todo-item t)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Steps
@@ -133,14 +136,15 @@
     (is (identical? v (render/committed state)) "the step's commit is the root's value")
     v))
 
-(defn- census
-  "Row counts by type, after collection (the census gate)."
-  [env]
-  (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-  (fx/call! env #(v2/call-in! (:w env) (fn [] nil)))
-  (Thread/sleep 20)
-  (fx/call! env #(v2/call-in! (:w env) (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
-                                                                (vals (aget ^objects (:w env) rw/W-REG))))))))
+#?(:clj
+   (defn- census
+     "Row counts by type, after collection (the census gate)."
+     [env]
+     (dotimes [_ 3] (System/gc) (Thread/sleep 20))
+     (fx/call! env #(v2/call-in! (:w env) (fn [] nil)))
+     (Thread/sleep 20)
+     (fx/call! env #(v2/call-in! (:w env) (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
+                                                                   (vals (aget ^objects (:w env) rw/W-REG)))))))))
 
 (defn- v2-run
   "Runs every step; returns {:steps [{:step :ops :ssr :runs :item-runs}] ...}
@@ -174,7 +178,7 @@
        :s8-ops s8-ops
        :ctl ctl
        :sources [todos mode]                ; the host holds them through the census
-       :census (census env)
+       :census #?(:clj (census env) :cljs nil)
        :idle? (fx/call! env #(v2/idle? w))
        :leftovers (fx/leftovers env state)
        :violations (fx/violations)})))
@@ -182,25 +186,26 @@
 ;; ---------------------------------------------------------------------------
 ;; The old run
 
-(defn- old-run
-  "The old engine's normalized operation log per step (s0-s7)."
-  []
-  (with-ctx [rt]
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
-          ids (atom {})
-          todos (osig/signal [])
-          mode (osig/signal :all)
-          app-spin (old-app todos mode)
-          _ (orender/render-spin! nil app-spin discharge)
-          _ @app-spin
-          _ (await-drain rt)
-          s0 {:step :s0 :ops (normalize ids (take-ops! log))}]
-      (loop [out [s0] [[step [k f]] & more] steps]
-        (if-not step
-          out
-          (do (if (= k :todos) (swap! todos f) (reset! mode f))
-              (await-drain rt)
-              (recur (conj out {:step step :ops (normalize ids (take-ops! log))}) more)))))))
+#?(:clj
+   (defn- old-run
+     "The old engine's normalized operation log per step (s0-s7)."
+     []
+     (with-ctx [rt]
+       (let [{:keys [discharge log]} (disch/make-mock-discharge)
+             ids (atom {})
+             todos (osig/signal [])
+             mode (osig/signal :all)
+             app-spin (old-app todos mode)
+             _ (orender/render-spin! nil app-spin discharge)
+             _ @app-spin
+             _ (await-drain rt)
+             s0 {:step :s0 :ops (normalize ids (take-ops! log))}]
+         (loop [out [s0] [[step [k f]] & more] steps]
+           (if-not step
+             out
+             (do (if (= k :todos) (swap! todos f) (reset! mode f))
+                 (await-drain rt)
+                 (recur (conj out {:step step :ops (normalize ids (take-ops! log))}) more))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Facts
@@ -255,11 +260,12 @@
            (is (empty? (ops-of s6 :create-element)) "s6: nothing created")
            (is (empty? (ops-of s6 :remove-child)) "s6: nothing removed")))
        (testing "A4 rows after unmount and dropping the root"
-         (let [c (:census run)]
-           (is (zero? (get c rw/T-RUN 0)) (str "runs " c))
-           (is (zero? (get c rw/T-EDGE 0)) (str "edges " c))
-           (is (zero? (get c rw/T-COMP 0)) (str "computations " c))
-           (is (= 2 (get c rw/T-SOURCE 0)) "todos and mode, held by the host"))
+         #?(:clj
+            (let [c (:census run)]
+              (is (zero? (get c rw/T-RUN 0)) (str "runs " c))
+              (is (zero? (get c rw/T-EDGE 0)) (str "edges " c))
+              (is (zero? (get c rw/T-COMP 0)) (str "computations " c))
+              (is (= 2 (get c rw/T-SOURCE 0)) "todos and mode, held by the host")))
          (is (true? (:idle? run))))
        (testing "A5 host state, the control object kept"
          (let [state (:state (:ctl run))]
@@ -278,15 +284,16 @@
 ;; not: the old render has no unmount (its stop! cancels the spin and
 ;; writes nothing), so only the v2 side has operations there (A5).
 
-(deftest a2-the-op-logs-match-the-old-engine
-  (let [old-ops (into {} (map (juxt :step :ops)) (old-run))]
-    (fx/each-world
-     (fn [env]
-       (let [ids (atom {})
-             v2-ops (into {} (map (fn [s] [(:step s) (normalize ids (:ops s))])) (:steps (v2-run env)))]
-         (doseq [step (into [:s0] (map first) steps)]
-           (testing (name step)
-             (is (= (old-ops step) (v2-ops step))))))))))
+#?(:clj
+   (deftest a2-the-op-logs-match-the-old-engine
+     (let [old-ops (into {} (map (juxt :step :ops)) (old-run))]
+       (fx/each-world
+        (fn [env]
+          (let [ids (atom {})
+                v2-ops (into {} (map (fn [s] [(:step s) (normalize ids (:ops s))])) (:steps (v2-run env)))]
+            (doseq [step (into [:s0] (map first) steps)]
+              (testing (name step)
+                (is (= (old-ops step) (v2-ops step)))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; A8: SSR from a fork of a warm world
@@ -301,16 +308,18 @@
        (fx/write! env todos [todo-a])
        (fx/write! env todos [todo-a todo-b])
        (fx/read! env root)
-       (let [before (census env)
+       (let [before #?(:clj (census env) :cljs nil)
              f (fx/call! env #(v2/fork! (:w env)))
              s (ssr/render-to-string (fx/read! env (v2/in-world f root)))]
          (fx/call! env #(v2/release-world! f))
-         (is (fx/call! env #(v2/await-complete f fx/wait-ms false)) "the fork completes")
+         #?(:clj
+            (is (fx/call! env #(v2/await-complete f fx/wait-ms false)) "the fork completes"))
          (is (= (str "<div class=\"todo-app\"><h1>Todos</h1><span class=\"count\">2 left</span>"
                      "<ul class=\"list\">"
                      "<li class=\"pending\"><span class=\"text\">a</span><button class=\"toggle\">Done</button></li>"
                      "<li class=\"pending\"><span class=\"text\">b</span><button class=\"toggle\">Done</button></li>"
                      "</ul></div>")
                 s))
-         (is (= before (census env)) "the parent's census is unchanged"))
+         #?(:clj
+            (is (= before (census env)) "the parent's census is unchanged")))
        (u)))))

@@ -9,19 +9,10 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.random :as random]
             [clojure.test.check.rose-tree :as rose]
-            [org.replikativ.spindel.dom.browser :as browser]
             [org.replikativ.spindel.dom.differential-fuzz :as fz]
             [org.replikativ.spindel.dom.discharge :as disch]
-            [org.replikativ.spindel.dom.render :as render]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.engine.impl.simple :as simple]
-            [org.replikativ.spindel.engine.protocols :as rtp]
-            [org.replikativ.spindel.signal :as sig]
-            [org.replikativ.spindel.spin.sync :as sync]
             [taoensso.trove :as trove]
-            ["jsdom" :refer [JSDOM]])
-  (:require-macros [org.replikativ.spindel.signal]))
+            ["jsdom" :refer [JSDOM]]))
 
 (def coverage
   "What the trials actually exercised — a passing run that compared nothing
@@ -34,34 +25,17 @@
 ;; Coordination
 ;; =============================================================================
 
-(defn- next-task
+(defn next-task
   "A promise that resolves after the event-loop tasks queued before it ran.
    The EventLoopExecutor schedules every drain and spin execution as one
    such task, so this is the engine's own unit of progress."
   []
   (js/Promise. (fn [resolve _] (js/setTimeout resolve 0))))
 
-(def ^:private max-settle-tasks
+(def max-settle-tasks
   "How many event-loop tasks a context may stay busy before `settle!` calls
    it a livelock. A healthy trial settles in tens."
   5000)
-
-(defn settle!
-  "Resolve once `c` is quiescent: no event queued or draining, and its state
-   value unchanged across a whole event-loop task. Rejects on livelock."
-  [c]
-  (js/Promise.
-   (fn [resolve reject]
-     ((fn step [prev n]
-        (if (> n max-settle-tasks)
-          (reject (ex-info "context did not quiesce" {:tasks n}))
-          (.then (next-task)
-                 (fn []
-                   (let [now (rtp/get-state c [])]
-                     (if (and (simple/events-settled? c) (identical? now prev))
-                       (resolve n)
-                       (step now (inc n))))))))
-      nil 0))))
 
 ;; =============================================================================
 ;; Observation
@@ -186,47 +160,30 @@
 ;; One trial
 ;; =============================================================================
 
-(defn- mount!
-  "Create signals + deferreds in `c` from model `state`, mount `program`.
-   Returns {:body :sigs :dfrs :stop!}."
-  [c program {:keys [vals delivered]}]
-  (set! ec/*execution-context* c)
-  (let [sigs (mapv (fn [v] (sig/signal c v)) vals)
-        ;; only the deferreds the program awaits: a context that holds a
-        ;; Deferred is never collected (regressions ns, defect 4)
-        used (fz/deferreds-used program)
-        dfrs (mapv (fn [d] (when (used d) (sync/create-deferred c))) (range fz/n-deferreds))
-        _ (doseq [[d v] delivered :when (nth dfrs d)] (sync/deliver! (nth dfrs d) v))
-        body (fresh-body)
-        handle (render/render-spin! body
-                                    (fz/render program {:sigs sigs :dfrs dfrs :vals {} :dvals {}
-                                                        :ref ref-probe})
-                                    (browser/make-dom-discharge (.-ownerDocument body)))]
-    {:body body :sigs sigs :dfrs dfrs :stop! (:stop! handle)}))
-
 (defn- fresh-canonical
   "Canonical DOM of `program` mounted from scratch at model `state`, in a NEW
    execution context. Resolves to {:dom :html :violations}."
-  [program state]
-  (let [c (ctx/create-execution-context)
-        {:keys [body]} (mount! c program state)]
-    (-> (settle! c)
+  [runtime program state]
+  (let [c ((:world runtime))]
+    (-> (js/Promise.resolve nil)
         (.then (fn [_]
-                 (let [r {:dom (when-let [root (.-firstElementChild body)] (canonical root))
-                          :html (.-innerHTML body)
-                          :violations (disch/drain-violations!)
-                          :ref-failures (drain-ref-failures! body)}]
-                   (ctx/stop-context! c)
-                   r))))))
+                 (let [{:keys [body]} ((:mount! runtime) c program state)]
+                   (.then ((:settle! runtime) c)
+                          (fn [_]
+                            {:dom (canonical body)
+                             :html (.-innerHTML body)
+                             :violations (disch/drain-violations!)
+                             :ref-failures (drain-ref-failures! body)})))))
+        (.finally (fn [] ((:close! runtime) c))))))
 
 (defn- apply-to-engine!
   "Mirror one model transition onto the mounted signals/deferreds. A
    deferred is delivered once — a repeated delivery is a model no-op."
-  [{:keys [sigs dfrs]} state state' [kind s]]
+  [runtime {:keys [sigs dfrs]} state state' [kind s]]
   (case kind
     (:flip :set-n :ins :del :move :upd) (reset! (nth sigs s) (get-in state' [:vals s]))
     :deliver (when (and (nth dfrs s) (not (contains? (:delivered state) s)))
-               (sync/deliver! (nth dfrs s) (get-in state' [:delivered s])))
+               ((:deliver! runtime) (nth dfrs s) (get-in state' [:delivered s])))
     nil))
 
 (defn- identity-failures
@@ -246,7 +203,7 @@
 
 (defn- observe!
   "All checks at one quiescent point. Resolves to the failures found."
-  [program state {:keys [body] :as mounted} prev-fks disturbed logs]
+  [runtime c program state {:keys [body]} prev-fks disturbed logs]
   (let [violations (disch/drain-violations!)
         errors (filter #(#{:error :fatal} (:level %)) @logs)
         _ (reset! logs [])
@@ -266,12 +223,11 @@
       (js/Promise.resolve {:failures (vec base) :fks now-fks})
       (let [_ (count! :differential-checks 1)
             _ (count! :elements-compared (.-length (.querySelectorAll body "*")))
-            mounted-ctx ec/*execution-context*
-            inc-dom (when-let [root (.-firstElementChild body)] (canonical root))
+            inc-dom (canonical body)
             inc-html (.-innerHTML body)]
-        (-> (fresh-canonical program state)
+        (-> (fresh-canonical runtime program state)
             (.then (fn [{:keys [dom html violations ref-failures]}]
-                     (set! ec/*execution-context* mounted-ctx)
+                     ((:activate! runtime) c)
                      {:fks now-fks
                       :failures (vec (concat
                                       base
@@ -286,7 +242,7 @@
 (defn- run-steps
   "Apply `steps` from index `i` on, observing at every `[:settle]`. Resolves
    to the trial result."
-  [c program mounted logs n-ops steps]
+  [runtime c program mounted logs n-ops steps]
   ((fn step [i state fks disturbed]
      (if (= i (count steps))
        (js/Promise.resolve {:pass? true})
@@ -294,11 +250,11 @@
              [state' d] (fz/apply-op state op)
              disturbed' (merge-with into disturbed d)
              at (if (< i n-ops) i :final)]
-         (apply-to-engine! mounted state state' op)
+         (apply-to-engine! runtime mounted state state' op)
          (case (first op)
            :tick (.then (next-task) (fn [_] (step (inc i) state' fks disturbed')))
-           :settle (-> (settle! c)
-                       (.then (fn [_] (observe! program state' mounted fks disturbed' logs)))
+           :settle (-> ((:settle! runtime) c)
+                       (.then (fn [_] (observe! runtime c program state' mounted fks disturbed' logs)))
                        (.then (fn [{:keys [failures fks]}]
                                 (if (seq failures)
                                   {:pass? false :failures failures :at at}
@@ -310,7 +266,7 @@
   "Run one fuzz case `{:program raw :init vals :ops [...]}` end to end.
    Resolves to {:pass? bool :failures [...] :at <op index, :mount or
    :final>}; the first observation point with failures ends the trial."
-  [{:keys [program init ops profile]}]
+  [runtime {:keys [program init ops profile]}]
   (let [program (fz/normalize program profile)
         ;; every deferred still undelivered at the end is delivered (in index
         ;; order) before the final observation, so the final state is total
@@ -318,12 +274,12 @@
         steps (vec (concat ops tail))
         logs (atom [])
         saved-log-fn trove/*log-fn*
-        c (ctx/create-execution-context)
+        c ((:world runtime))
         state0 {:vals init :delivered {}}
         finish (fn [r]
-                 (ctx/stop-context! c)
+                 ((:close! runtime) c)
                  (release-containers!)
-                 (set! ec/*execution-context* nil)
+                 ((:activate! runtime) nil)
                  (set! trove/*log-fn* saved-log-fn)
                  r)]
     (capture-logs! logs)
@@ -331,13 +287,13 @@
     (reset! ref-violations [])
     (-> (js/Promise.resolve nil)
         (.then (fn [_]
-                 (let [mounted (mount! c program state0)]
-                   (-> (settle! c)
-                       (.then (fn [_] (observe! program state0 mounted nil {} logs)))
+                 (let [mounted ((:mount! runtime) c program state0)]
+                   (-> ((:settle! runtime) c)
+                       (.then (fn [_] (observe! runtime c program state0 mounted nil {} logs)))
                        (.then (fn [{:keys [failures fks]}]
                                 (if (seq failures)
                                   {:pass? false :failures failures :at :mount}
-                                  (run-steps c program
+                                  (run-steps runtime c program
                                              (assoc mounted :state0 state0 :fks0 fks)
                                              logs (count ops) steps))))))))
         (.then finish
@@ -359,7 +315,7 @@
 (defn- shrink!
   "Resolve to the smallest failing case reachable from `tree`, greedily.
    `with-opts` completes a generated value into a runnable case."
-  [tree result budget with-opts]
+  [runtime tree result budget with-opts]
   (js/Promise.
    (fn [resolve _]
      ((fn descend [tree result used]
@@ -369,7 +325,7 @@
              (resolve {:case (with-opts (rose/root tree)) :result result :shrinks used})
              :else
              (let [child (first children)]
-               (.then (run-case (with-opts (rose/root child)))
+               (.then (run-case runtime (with-opts (rose/root child)))
                       (fn [r]
                         (if (:pass? r)
                           (try-children (rest children) (inc used))
@@ -380,7 +336,7 @@
 (defn quick-check-async
   "Resolve to {:pass? true :trials n} or a failure report with the shrunk
    case."
-  [{:keys [trials seed max-size max-shrinks profile]}]
+  [runtime {:keys [trials seed max-size max-shrinks profile]}]
   (js/Promise.
    (fn [resolve _]
      ((fn trial [i rnd]
@@ -390,11 +346,11 @@
                 [r1 r2] (random/split rnd)
                 size (min max-size (+ 2 i))
                 tree (gen/call-gen fz/gen-case r1 size)]
-            (.then (run-case (with-opts (rose/root tree)))
+            (.then (run-case runtime (with-opts (rose/root tree)))
                    (fn [r]
                      (if (:pass? r)
                        (trial (inc i) r2)
-                       (.then (shrink! tree r max-shrinks with-opts)
+                       (.then (shrink! runtime tree r max-shrinks with-opts)
                               (fn [shrunk]
                                 (resolve (assoc shrunk :pass? false :seed seed
                                                 :trial i
