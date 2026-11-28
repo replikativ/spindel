@@ -701,6 +701,13 @@
            (if (released? t) (f) (throw t))))
     nil))
 
+(defn- controller [m]
+  ;; On JS these callbacks share their enclosing lexical environment.
+  ;; Capture the mount state in a scope without render!'s root handle.
+  {:state m
+   :stop! (fn [] (in-world! m #(request! m :stop)))
+   :unmount! (fn [] (in-world! m #(request! m :unmount)))})
+
 (defn render!
   "Renders root handle `h` (a computation or source whose value is a vnode)
    into `container` through `discharge`, in the world `(:world opts)` or
@@ -730,9 +737,7 @@
          ;; the fn holds the root's row (through its edge): dropped once used
          [old _] (swap-vals! m #(if (:unobserved? %) % (assoc % :unobserve u)))]
      (when (:unobserved? old) (u))
-     {:state m
-      :stop! (fn [] (in-world! m #(request! m :stop)))
-      :unmount! (fn [] (in-world! m #(request! m :unmount)))})))
+     (controller m))))
 
 #?(:clj
    (defmacro batch
