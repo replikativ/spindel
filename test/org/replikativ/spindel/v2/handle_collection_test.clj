@@ -197,3 +197,21 @@
         (deliver finish true)
         (hs/fence! [model sh work])
         (doseq [w [c sibling p]] (v2/release-world! w))))))
+
+(defn- closed-world-and-cleaner []
+  (let [w (v2/world {:verify? true})
+        [h action] (capture-handle w #(binding [v2/*world* w] (v2/deferred)))]
+    ;; A retained row would reach the world through its delivered value.
+    (v2/deliver! h w)
+    (v2/release-world! w)
+    (is (true? (v2/await-complete w 3000 false)))
+    [(hs/weak w) action]))
+
+(deftest a-registered-cleaner-allows-a-closed-world-to-collect
+  (let [[world action] (closed-world-and-cleaner)]
+    (dotimes [_ 100]
+      (when (hs/deref-weak world)
+        (System/gc)
+        (Thread/sleep 20)))
+    (is (nil? (hs/deref-weak world)))
+    (is (nil? (action)))))

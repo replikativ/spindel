@@ -2443,15 +2443,17 @@
     ;; Cleaner traffic competes for the gate (§1, G1).
     (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
       (let [ww (hs/weak w)
-            row-cell (object-array [row])]
-        ;; Do not capture cell: its source watch token may capture the handle.
-        ;; Top handles bind the separate cleaning cell when their row commits.
-        (aset cell 2 {:drop-row row-cell})
+            id-cell (object-array [(when row (g row rw/ID))])]
+        ;; A row can reach the world through its value or callbacks. Keep only
+        ;; its ID here and resolve the current row under the owning world's gate.
+        (aset cell 2 {:drop-id id-cell})
         (hs/on-collect! h (fn []
-                            (when-let [row (aget row-cell 0)]
+                            (when-let [id (aget id-cell 0)]
                               (when (hs/flag-cas! dropped false true)
                                 (when-let [w (hs/deref-weak ww)]
-                                  (host! w #(handle-drop! w row)))))))))
+                                  (host! w #(if-let [row (hs/mget (g w rw/W-REG) id)]
+                                              (handle-drop! w row)
+                                              (refuse! w [:handle-drop id]))))))))))
     h))
 
 (defn- handle!
@@ -2495,8 +2497,8 @@
   [h row]
   (let [cell (.-cell ^Handle h)]
     (aset ^objects cell 0 row)
-    (when-let [drop-row (:drop-row (aget ^objects cell 2))]
-      (aset ^objects drop-row 0 (when-not (watchable-source? row) row)))
+    (when-let [drop-id (:drop-id (aget ^objects cell 2))]
+      (aset ^objects drop-id 0 (when-not (watchable-source? row) (g row rw/ID))))
     (when (:ref-cells (aget ^objects cell 2))
       (lt/locked #(let [m (aget ^objects cell 2)]
                     (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
