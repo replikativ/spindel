@@ -246,7 +246,7 @@
                           :handles (f k rw/HANDLES)
                           :local (boolean (f k rw/K-LOCAL))}))   ; Z#77
      :comps (tbl rw/T-COMP
-                 (fn [c] {:owner (owner-id w (f c rw/OWNER)) :inputs (mapv #(intern! w %) (f c rw/C-INPUTS))
+                 (fn [c] {:owner (let [o (f c rw/OWNER)] (if (number? o) o (owner-id w o))) :inputs (mapv #(intern! w %) (f c rw/C-INPUTS))
                           :body (intern! w (f c rw/C-BODY)) :run (id (f c rw/C-RUN))
                           :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)

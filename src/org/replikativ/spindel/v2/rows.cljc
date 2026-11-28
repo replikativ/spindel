@@ -224,7 +224,7 @@
 (def ^:const REFS 4)         ; retention count: out-edges + basis memberships + pins (§10.10)
 (def ^:const HOT 5)          ; demand: observe/wait edges + dep edges of hot creditors (Q2)
 (def ^:const HANDLES 6)
-(def ^:const OWNER 7)
+(def ^:const OWNER 7)        ; a computation created by a computation stores its creator ID
 (def ^:const VERSION 8)
 (def ^:const KEY 9)          ; creation key in the creator's basis
 (def ^:const AT 10)          ; creation site index in the creator's run

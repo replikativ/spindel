@@ -1189,8 +1189,8 @@
   [w r]
   (or (rv w (g r rw/R-SROW))
       (let [x (rv w (g r rw/R-OF))
-            owner (rv w (g x rw/OWNER))
-            parent (when (and (task? x) owner (== rw/T-SCOPE (gl owner rw/TYPE))) owner)
+            owner (when (task? x) (rv w (g x rw/OWNER)))
+            parent (when (and owner (== rw/T-SCOPE (gl owner rw/TYPE))) owner)
             s (new-scope w (g r rw/R-SCOPE) :run parent)]
         (s! s rw/S-HELD true)
         (s! r rw/R-SROW s)
@@ -2750,7 +2750,8 @@
                       ;; handle (a dead one replaced) follows as its own [:handle-new]
                       (handle! w child)))
               ;; A body creation gets the body's weak handle (Z#13): +1 in handle!
-              (let [child (set-origin! (new-comp! w c key at inputs body 0) (conj (frame-of c) key) r)]
+              ;; The creator's identity is model data, not a retention edge.
+              (let [child (set-origin! (new-comp! w (g c rw/ID) key at inputs body 0) (conj (frame-of c) key) r)]
                 (aadd! (gm c rw/C-BASIS) child)
                 (ref-inc! child)
                 (let [h (handle! w child)]

@@ -258,12 +258,7 @@
           (is tree-gone? "with the child dropped too, the vnode tree is collectable"))
         (is (= :unmounted (render/phase (:state ctl))))))))
 
-(deftest ^:gap m4-a-retained-child-keeps-its-ancestors-result
-  ;; GAP, owned by P11 (the census and heap-reachability gate): a child
-  ;; computation stores its creator as owner, and demotion drops the
-  ;; creator's run but not its cached result, so while the application keeps
-  ;; the child's handle the ancestor's vnode result stays reachable after
-  ;; unmount, though no row of the world needs it. No engine change in P4.
+(deftest m4-a-retained-child-releases-its-ancestors-result
   (fx/with-world
     {:verify? false}
     (fn [env]
