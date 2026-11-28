@@ -70,62 +70,62 @@
 ;; ---------------------------------------------------------------------------
 ;; Flags, the gate lock (H2), scheduling
 
-(defn flag [v] #?(:clj (java.util.concurrent.atomic.AtomicBoolean. (boolean v)) :cljs #js {:v (boolean v)}))
+(defn flag [v] #?(:clj (java.util.concurrent.atomic.AtomicBoolean. (boolean v)) :cljs (array (boolean v))))
 (defn flag-cas! [f old new]
   #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicBoolean f (boolean old) (boolean new))
-     :cljs (if (= (.-v ^js f) old) (do (set! (.-v ^js f) new) true) false)))
-(defn flag? [f] #?(:clj (.get ^java.util.concurrent.atomic.AtomicBoolean f) :cljs (.-v ^js f)))
-(defn flag-set! [f v] #?(:clj (.set ^java.util.concurrent.atomic.AtomicBoolean f (boolean v)) :cljs (set! (.-v ^js f) v)) nil)
+     :cljs (if (= (aget f 0) old) (do (aset f 0 new) true) false)))
+(defn flag? [f] #?(:clj (.get ^java.util.concurrent.atomic.AtomicBoolean f) :cljs (aget f 0)))
+(defn flag-set! [f v] #?(:clj (.set ^java.util.concurrent.atomic.AtomicBoolean f (boolean v)) :cljs (aset f 0 v)) nil)
 ;; A world's child-completion obligations (C1 R2): a count changed from any
 ;; thread, and a released flag, both sequentially consistent, so a child's
 ;; decrement to zero and its owner's release never both miss each other.
 (defn kids [] #?(:clj (object-array [(java.util.concurrent.atomic.AtomicLong. 0) (flag false)])
-                 :cljs (object-array [#js {:v 0} (flag false)])))
+                 :cljs (object-array [(array 0) (flag false)])))
 (defn kids-add! [k d]
   #?(:clj (.addAndGet ^java.util.concurrent.atomic.AtomicLong (aget ^objects k 0) (long d))
-     :cljs (let [c (aget k 0)] (set! (.-v c) (+ (.-v c) d)) (.-v c))))
+     :cljs (let [c (aget k 0)] (aset c 0 (+ (aget c 0) d)))))
 (defn kids-count [k]
-  #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects k 0)) :cljs (.-v (aget k 0))))
+  #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects k 0)) :cljs (aget (aget k 0) 0)))
 (defn kids-released! [k] (flag-set! (aget ^objects k 1) true))
 (defn kids-released? [k] (flag? (aget ^objects k 1)))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted) or :done (the world completed or was collected).
 ;; Whichever of acceptance and completion comes second acknowledges.
-(defn kid-cell [] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs #js {:v nil}))
+(defn kid-cell [] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
 (defn kid-accept!
   "Installs token `t`; false when the world was already done."
   [c t]
   #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicReference c nil t)
-     :cljs (if (nil? (.-v c)) (do (set! (.-v c) t) true) false)))
+     :cljs (if (nil? (aget c 0)) (do (aset c 0 t) true) false)))
 (defn kid-token
   "The installed token, :done, or nil."
   [c]
-  #?(:clj (.get ^java.util.concurrent.atomic.AtomicReference c) :cljs (.-v c)))
+  #?(:clj (.get ^java.util.concurrent.atomic.AtomicReference c) :cljs (aget c 0)))
 (defn kid-move!
   "C2 transfer: replaces the installed token `old` by `new`; false when the
    world was done (or `old` is not installed)."
   [c old new]
   #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicReference c old new)
-     :cljs (if (identical? (.-v c) old) (do (set! (.-v c) new) true) false)))
+     :cljs (if (identical? (aget c 0) old) (do (aset c 0 new) true) false)))
 (defn kid-finish!
   "Marks the world done; returns the token installed before, if any."
   [c]
   #?(:clj (let [old (.getAndSet ^java.util.concurrent.atomic.AtomicReference c :done)] (when-not (keyword? old) old))
-     :cljs (let [old (.-v c)] (set! (.-v c) :done) (when-not (keyword? old) old))))
+     :cljs (let [old (aget c 0)] (aset c 0 :done) (when-not (keyword? old) old))))
 
-(defn lock [] #?(:clj (java.util.concurrent.locks.ReentrantLock.) :cljs #js {:held false}))
-(defn held? [lk] #?(:clj (.isHeldByCurrentThread ^java.util.concurrent.locks.ReentrantLock lk) :cljs (.-held ^js lk)))
+(defn lock [] #?(:clj (java.util.concurrent.locks.ReentrantLock.) :cljs (array false)))
+(defn held? [lk] #?(:clj (.isHeldByCurrentThread ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aget lk 0)))
 (defn try-lock! [lk]
   #?(:clj (.tryLock ^java.util.concurrent.locks.ReentrantLock lk)
-     :cljs (if (.-held ^js lk) false (do (set! (.-held ^js lk) true) true))))
+     :cljs (if (aget lk 0) false (do (aset lk 0 true) true))))
 (defn lock!
   "Waits for the lock. Only where no cycle can form: the caller holds no gate
    a holder of `lk` could wait for (B7)."
   [lk]
   #?(:clj (.lock ^java.util.concurrent.locks.ReentrantLock lk)
-     :cljs (if (.-held ^js lk) (throw (js/Error. "lock! on a held gate")) (set! (.-held ^js lk) true)))
+     :cljs (if (aget lk 0) (throw (js/Error. "lock! on a held gate")) (aset lk 0 true)))
   nil)
-(defn unlock! [lk] #?(:clj (.unlock ^java.util.concurrent.locks.ReentrantLock lk) :cljs (set! (.-held ^js lk) false)) nil)
+(defn unlock! [lk] #?(:clj (.unlock ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aset lk 0 false)) nil)
 
 #?(:clj (def default-executor
           (delay (java.util.concurrent.Executors/newVirtualThreadPerTaskExecutor))))
@@ -294,7 +294,7 @@
 ;; Offload control (JVM threads; JS runs the function as a macrotask)
 
 (defn offload-ctl [] #?(:clj {:state (java.util.concurrent.atomic.AtomicInteger. 0) :thread (volatile! nil)}
-                        :cljs {:state #js {:v 0}}))
+                        :cljs {:state (array 0)}))
 
 (defn ctl-start!
   "0 -> 1: the function may run now."
@@ -302,7 +302,7 @@
   #?(:clj (when (.compareAndSet ^java.util.concurrent.atomic.AtomicInteger state 0 1)
             (vreset! thread (Thread/currentThread))
             true)
-     :cljs (when (zero? (.-v ^js state)) (set! (.-v ^js state) 1) true)))
+     :cljs (when (zero? (aget state 0)) (aset state 0 1) true)))
 
 (defn ctl-finish! [{:keys [thread]}]
   #?(:clj (do (vreset! thread nil) (Thread/interrupted)) :cljs nil)
@@ -315,7 +315,7 @@
   #?(:clj (if (.compareAndSet ^java.util.concurrent.atomic.AtomicInteger state 0 2)
             true
             (do (some-> ^Thread @thread .interrupt) false))
-     :cljs (if (zero? (.-v ^js state)) (do (set! (.-v ^js state) 2) true) false)))
+     :cljs (if (zero? (aget state 0)) (do (aset state 0 2) true) false)))
 
 ;; ---------------------------------------------------------------------------
 ;; Insertion-ordered sets of rows keyed by row ID (scope task lists): O(1) add
