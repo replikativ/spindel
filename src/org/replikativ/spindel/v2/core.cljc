@@ -828,8 +828,8 @@
                 d (when e (rv w (g e rw/E-DEBTOR)))
                 known (when (and d (not (source? d)) (not (res? d))) (get @memo (g d rw/ID) ::none))]
             (cond
-              (nil? e) (do (aset f 2 (inc i)) (recur stack))
-              (or (source? d) (res? d) (true? known)) (do (aset f 2 (inc i)) (aset f 3 true) (recur stack))
+              (nil? e) (do (aset f 2 (#?(:clj num :cljs identity) (inc i))) (recur stack))
+              (or (source? d) (res? d) (true? known)) (do (aset f 2 (#?(:clj num :cljs identity) (inc i))) (aset f 3 true) (recur stack))
               (= ::none known) (recur (conj stack (frame d)))   ; resumes at i with d's result
               :else (do (aset f 1 nil) (aset f 3 false) (recur stack))))   ; false or a cycle
           ;; done: blocked iff it had members and all were blocked
@@ -840,7 +840,7 @@
               ok
               (let [^objects p (peek stack)]
                 (if ok
-                  (do (aset p 2 (inc (long (aget p 2)))) (aset p 3 true))
+                  (do (aset p 2 (#?(:clj num :cljs identity) (inc (long (aget p 2))))) (aset p 3 true))
                   (do (aset p 1 nil) (aset p 3 false)))
                 (recur stack)))))))))
 
@@ -4828,7 +4828,7 @@
   (try (f) (catch #?(:clj Throwable :cljs :default) t
              #?(:clj (binding [*out* *err*] (println "await-op cancel hook failed:" t))
                 :cljs (js/console.error "await-op cancel hook failed:" t))))
-  (rw/locking-row c (aset c 5 (dec (long (aget c 5)))))
+  (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
   (op-finish! c))
 
 (defn- op-settle!
@@ -4851,7 +4851,7 @@
   (let [^objects c (or *op-ctl* (throw (ex-info "on-cancel! outside an await-op start" {:spindel/invalid :on-cancel})))
         now? (rw/locking-row c
                              (if (aget c 1)
-                               (do (aset c 5 (inc (long (aget c 5)))) true)
+                               (do (aset c 5 (#?(:clj num :cljs identity) (inc (long (aget c 5))))) true)
                                (do (aset c 4 (conj (aget c 4) f)) false)))]
     (when now? (op-run-hook! c f))
     nil))
@@ -4869,7 +4869,7 @@
                                     hooks (aget c 4)]
                                 (when before? (aset c 0 :never))
                                 (aset c 4 [])
-                                (aset c 5 (+ (long (aget c 5)) (count hooks)))
+                                (aset c 5 (#?(:clj num :cljs identity) (+ (long (aget c 5)) (count hooks))))
                                 (if (or before? (aget c 7))
                                   (do (aset c 6 true) (aset c 8 nil) (aset c 9 nil) [hooks true])
                                   [hooks false])))))]
