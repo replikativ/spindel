@@ -12,6 +12,7 @@
             [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.v2.dom.render :as render :refer [batch]]
             [org.replikativ.spindel.v2.dom.browser :as browser]
+            [org.replikativ.spindel.dom.discharge :as disch]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.v2.dom.render-fixture :as fx]
             ["jsdom" :refer [JSDOM]]))
@@ -488,3 +489,13 @@
             (is (identical? footer (query "footer")))))
         ((:unmount! ctl))
         (done)))))
+
+(deftest browser-discharge-batch-operations-preserve-siblings
+  (let [{:keys [doc container d]} (page)
+        nodes (mapv #(.createTextNode doc %) ["a" "b" "c" "d"])]
+    (disch/insert-children! d container [(first nodes) (last nodes)] 0)
+    (disch/insert-children! d container (subvec nodes 1 3) 1)
+    (is (= "abcd" (.-textContent container)))
+    (disch/remove-children-range! d container 1 2)
+    (is (= "ad" (.-textContent container)))
+    (is (identical? (last nodes) (.-lastChild container)))))

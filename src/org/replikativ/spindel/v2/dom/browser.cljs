@@ -233,7 +233,13 @@
     (swap! elements assoc addr el))
 
   (remove-element! [_ addr]
-    (swap! elements dissoc addr)))
+    (swap! elements dissoc addr))
+
+  (remove-children-range! [this parent start n]
+    (disch/default-remove-children-range! this parent start n))
+
+  (insert-children! [this parent children start]
+    (disch/default-insert-children! this parent children start)))
 
 ;; =============================================================================
 ;; Constructor
