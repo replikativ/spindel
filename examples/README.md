@@ -6,7 +6,7 @@ namespace in `src/examples/`.
 
 | Demo | What it shows |
 | --- | --- |
-| `todo_demo` | TODO MVC. Add / remove / toggle / filter items with `d/deltaable-vector` + `ifilter`; per-row updates flow as `:update` deltas through `ifor-each`. |
+| `todo_demo` | TODO MVC on v2. A signal holds a vector of todos. `ic/ifilter` selects visible rows and `ifor-each` preserves their keyed identity. |
 | `block_editor_demo` | Hierarchical block editor. `:focused` / `:collapsed` / `:hidden` live on each block, so every interaction emits per-block `:update` deltas. `:ref` registers the live DOM element of each row and a focus-spin focuses the currently focused block reactively. |
 | `infinite_scroll_demo` | 10 000-item virtual list with `islice`. Scroll → only the entering/exiting items hit the DOM; the visible window is one `:seq-diff` per change. |
 | `tiptap_demo` | TipTap (ProseMirror) integration via `foreign-node`. Spindel manages the parent, TipTap owns the editor subtree; signal feedback loops keep a live HTML preview in sync. |
@@ -41,8 +41,8 @@ The page's reactive root is a single `(spin …)` that takes signal
 *refs* as args and returns the full vnode tree. Helper renderers are
 plain functions of values, not spins. `block_editor` adds a second
 side-effect-only spin (`make-focus-spin`) for focus management;
-`infinite_scroll` and `todo` add a `make-stats-spin` for the
-diagnostic panel. These auxiliary spins have no vnode output —
+`infinite_scroll` adds a `make-stats-spin` for its diagnostic panel.
+The v2 todo demo updates its totals from the root’s commit hook. These auxiliary spins have no vnode output —
 they're kicked once with `(focus-spin identity identity)` and
 self-schedule from there via `track`.
 

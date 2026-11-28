@@ -9,7 +9,8 @@
 
    Key insight: Each scroll operation only produces deltas for items
    entering and exiting the visible window - NOT a full re-render."
-  (:require [org.replikativ.spindel.dom.elements :as el]
+  (:require [org.replikativ.spindel.dom.browser :as browser]
+            [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.dom.foreach :as foreach]
             [org.replikativ.spindel.incremental.combinators :as ic]
@@ -386,7 +387,7 @@
 
   ;; Get container and set up rendering
   (let [container (js/document.getElementById "scroll-container")
-        discharge (logging/make-logging-discharge js/document op-log)]
+        discharge (logging/->LoggingDischarge (browser/make-dom-discharge js/document) op-log)]
 
     ;; Set up reactive rendering - pass SignalRefs directly (make-app-spin tracks them)
     (binding [ec/*execution-context* runtime]
