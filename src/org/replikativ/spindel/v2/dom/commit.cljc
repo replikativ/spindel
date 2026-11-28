@@ -160,7 +160,8 @@
     (when fa (cache/set-keyed-cache! store fa {:order order :by-key by-key}))
     (doseq [k order
             :let [item (get by-key k)
-                  prev (get prev-by-key k ::none)]]
+                  prev (get prev-by-key k ::none)]
+            :when (not (identical? prev item))]
       (if (and (not= ::none prev) (disch/reconcilable? prev item))
         (commit-reconcile* discharge store item)
         ;; a new key, or a surviving key whose element the diff replaced
@@ -224,7 +225,8 @@
                   (case (:type slot)
                     :keyed (commit-keyed-slot! discharge store el (:value slot) base)
                     :single (let [child (:value slot)]
-                              (when (and (core/vnode? child) (not (core/text-node? child)) (:addr child))
+                              (when (and (not (identical? child (:value (get prev-slots i))))
+                                         (core/vnode? child) (not (core/text-node? child)) (:addr child))
                                 (commit-reconcile* discharge store child)))
                     nil))
               ;; a single slot the delta reconciled in place (:update of a

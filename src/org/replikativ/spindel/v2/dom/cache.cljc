@@ -87,7 +87,7 @@
    effect comparison."
   [a b]
   (cond
-    (and (nil? a) (nil? b)) true
+    (identical? a b) true
     (or (nil? a) (nil? b)) false
     (and (core/text-node? a) (core/text-node? b)) (= (:content a) (:content b))
     (and (:tag a) (:tag b))
