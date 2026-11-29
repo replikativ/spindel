@@ -1041,6 +1041,55 @@
   (rw [e])
   (exact (l2-measure-cascade x 0 0 1 _ (job-apply w (Job.jretire x)) _ (l2-measure-job-retire-gone x w h))))
 
+(a/theorem retirement-job-append [x :- Nat, js :- (List Job), more :- (List Job)]
+  (=> (List.Mem (Job.jretire x) js) (List.Mem (Job.jretire x) (List.append Job js more)))
+  (intro h)
+  (induction h)
+  (case [head tail] (simp only [List.append]) (exact (List.Mem.head _)))
+  (case [tail j tail hm ih] (simp only [List.append]) (exact (List.Mem.tail j ih))))
+
+;; Earlier jobs can retire the run themselves. Otherwise the selected job still
+;; finds a done run with no finalizers, slice or acknowledgements to wait for.
+(a/theorem l2-measure-cascade-retirement [x :- Nat, fuel :- (List Nat)]
+  (forall [w :- World, js :- (List Job)]
+    (=> (= (l2-measure x 0 0 0 w) true) (List.Mem (Job.jretire x) js)
+        (= (jobs-empty (:rest (cascade fuel w js))) true)
+        (= (l2-measure x 0 0 1 (:world (cascade fuel w js))) true)))
+  (induction fuel)
+  (case [nil]
+    (intros w js bound queued drained)
+    (cases js)
+    (case [nil] (cases queued))
+    (case [cons j js] (change (= false true) at drained) (cases drained)))
+  (case [cons f fuel ih]
+    (intros w js bound queued drained)
+    (cases queued)
+    (case [head rest]
+      (simp only [cascade])
+      (exact (l2-measure-cascade x 0 0 1 fuel (job-apply w (Job.jretire x)) _
+               (l2-measure-job-retire-gone x w bound))))
+    (case [tail j rest member]
+      (simp only [cascade] at drained)
+      (simp only [cascade])
+      (exact (ih (job-apply w j) (List.append Job rest (job-next w j))
+               (l2-measure-job-apply x 0 0 0 w j bound)
+               (retirement-job-append x rest (job-next w j) member) drained)))))
+
+(a/theorem l2-measure-run-cascade-retirement [x :- Nat, w :- World, js :- (List Job)]
+  (=> (= (l2-measure x 0 0 0 w) true) (= (acts-alive w) true) (List.Mem (Job.jretire x) js)
+      (= (l2-measure x 0 0 1 (run-cascade w js)) true))
+  (intros bound alive queued)
+  (exact (l2-measure-cascade-retirement x (cascade-fuel w js) w js bound queued
+           (cascade-done-ok w js (l2-measure-well-formed x 0 0 0 w bound) alive))))
+
+(a/theorem retire-fold-keeps-absence [x :- Nat, v :- Nat, w :- World, order :- (List Nat)]
+  (=> (= (l2-measure x 0 0 1 w) true)
+      (= (l2-measure x 0 0 1 (nat-fold (retire-one v) w order)) true))
+  (intro h)
+  (exact (l2-measure-nat-fold x 0 0 1 (retire-one v)
+           (fn [q :- World, r :- Nat, hq :- (= (l2-measure x 0 0 1 q) true)]
+             (l2-measure-retire-one x 0 0 1 v q r hq)) order w h)))
+
 ;; ---- slice-exit (Z#35/Z#49): the cleanup slice returns, with no region left
 
 (a/theorem fe-true-nil [fs :- (List Finalizer)] (=> (= (fins-empty fs) true) (= fs (List.nil Finalizer)))
