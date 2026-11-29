@@ -475,8 +475,13 @@ supplies the inherited values and versions recorded by first touch in the engine
 (`fork-records-merge-basis`, `merge-wrong-parent-refused`). A fork and a
 fork effect of a released world are excluded by a premise of `SysReach`'s `fork` and `fork-effect`
 (`(:released (:world (cells k)))` is false); `MReach`'s fork has no such premise (`MSt` has no
-released flag). `layer2.mvcc` refines its ghost value-copy tables. The correspondence between
-those tables and `layer2.sys`'s cells remains open.
+released flag). `layer2.mvcc` refines its ghost value-copy tables.
+`layer2.mvcc-refinement` relates those tables to the row domains and encodings of active
+incomplete cells and live publication bases. Under `mv-system-rep`, `mv-related-cell-read`
+and `mv-related-publication-read` give physical read correspondence. The empty world has a
+representation, a physical fork copies it to the child, and pruning preserves the relation
+(`mv-initial-world-rep`, `mv-related-fork-copy`, `mv-related-system-prune`). Preservation across
+the full semantic and physical operation sequences, including release and row removal, remains open.
 
 ### Progress obligations
 
