@@ -185,6 +185,62 @@
     (have old := (scope-local-filter-back w K (:owner f) hs))
     (simp [loc2-fork old] at hf)))
 
+(a/theorem scope-local-scope-del-back [w :- World, removed :- Nat, s :- Nat]
+  (=> (= (scope-local (scope-del w removed) s) true) (= (scope-local w s) true))
+  (intro h)
+  (apply (scope-local-back w (scope-del w removed) s))
+  (intros x y parent)
+  (rw [(cy-up (scope-del w removed) x)] at parent)
+  (rw [(cy-up w x)])
+  (exact (cy-par-del removed x y (:scopes w) parent))
+  (intros x local) (exact local)
+  (exact h))
+
+(a/theorem loc1-loc2-scope-del [w :- World, removed :- Nat]
+  (=> (= (loc1 w) true) (= (loc2 w) true)
+      (And (= (loc1 (scope-del w removed)) true) (= (loc2 (scope-del w removed)) true)))
+  (intros h1 h2)
+  (apply And.intro)
+  (simp only [loc1 Bool.and_eq_true] at h1)
+  (simp only [loc1 Bool.and_eq_true])
+  (apply And.intro)
+  (apply (tbl-all-mono TaskRow (loc1-task w) (loc1-task (scope-del w removed)) _ (:tasks w) (And.left h1)))
+  (intros t ht)
+  (cases local (scope-local (scope-del w removed) (:owner t)))
+  (case [false] (simp only [loc1-task local Bool.not_false Bool.true_or]))
+  (case [true]
+    (have old := (scope-local-scope-del-back w removed (:owner t) local))
+    (simp only [loc1-task old Bool.not_true Bool.false_or] at ht)
+    (simp only [loc1-task local Bool.not_true Bool.false_or ht]))
+  (exact (loc1-runs (scope-del w removed)))
+  (apply (tbl-all-mono ForkRow (loc2-fork w) (loc2-fork (scope-del w removed)) _ (:forks w) h2))
+  (intros f hf)
+  (cases local (scope-local (scope-del w removed) (:owner f)))
+  (case [false] (simp only [loc2-fork local Bool.not_false]))
+  (case [true]
+    (have old := (scope-local-scope-del-back w removed (:owner f) local))
+    (simp [loc2-fork old] at hf)))
+
+(a/theorem loc1-loc2-delete-scopes [ids :- (List Nat)]
+  (forall [w :- World]
+    (=> (= (loc1 w) true) (= (loc2 w) true)
+        (And (= (loc1 (nat-fold scope-del w ids)) true) (= (loc2 (nat-fold scope-del w ids)) true))))
+  (induction ids)
+  (case [nil] (intros w h1 h2) (exact (And.intro h1 h2)))
+  (case [cons id ids ih]
+    (intros w h1 h2)
+    (have del := (loc1-loc2-scope-del w id h1 h2))
+    (simp only [nat-fold])
+    (exact (ih (scope-del w id) (And.left del) (And.right del)))))
+
+(a/theorem loc1-loc2-remove-if-empty [w :- World, sub :- (List Nat)]
+  (=> (= (loc1 w) true) (= (loc2 w) true)
+      (And (= (loc1 (remove-if-empty w sub)) true) (= (loc2 (remove-if-empty w sub)) true)))
+  (intros h1 h2)
+  (cases empty (subtree-empty w sub))
+  (case [false] (simp only [remove-if-empty empty]) (exact (And.intro h1 h2)))
+  (case [true] (simp only [remove-if-empty empty]) (exact (loc1-loc2-delete-scopes sub w h1 h2))))
+
 (a/theorem t6-private-resource-refused [w :- World, st :- Nat, ds :- (List Nat), d :- Nat,
                                         mode :- Nat, k :- Nat, fresh :- Nat, mine :- (List Nat)]
   (=> (List.Mem d ds) (= (resource-has w d) true)
