@@ -68,8 +68,9 @@
   Paper argument for the third disjunct: a parked, non-Blocked task has a member that is neither a
   leaf nor Blocked; in a quiescent world that member is a parked task or a waiting computation, and
   following such members never ends in a source or resource; the cone is finite, so the walk
-  revisits an entity: a cyclic wait, i.e. a user deadlock (X#8). The liveness half (a fair
-  scheduler eventually starts every eligible computation) stays a paper argument (A#8).
+  revisits an entity: a cyclic wait, i.e. a user deadlock (X#8).
+  Under weak fairness of T11 selection, a continuously eligible computation gets an accepted
+  dispatch (`l5-eventually-dispatches`).
 
   How: the bundle `l2-measure mux mf mz mg w` = well-formed w, mux < next-id, and every run row satisfies
   `slice-ok` and the tracking constraint `mu-at` on the rows with id mux (mode mg: 0 = such rows are
@@ -1533,3 +1534,46 @@
       (none-blocked w c0) (none-eligible w c0) (tasks-blocked w c0) False)
   (intros h hq hc hk hme hf hd n1 n2 n3)
   (exact (l5-safety w c0 c h hq hc hk hme hf (dirty-waiting c hd) n1 n2 n3)))
+
+(a/defn l5-dispatchable [w :- World, cid :- Nat] Bool
+  (match (comp-find w cid)
+    none false
+    (some c) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+
+(a/theorem l5-dispatch-accepted [w :- World, cid :- Nat]
+  (=> (= (l5-dispatchable w cid) true)
+      (= (:accepted (world-step w (Item.dispatch-comp cid (:next-id w)))) true))
+  (intro h)
+  (cases hc (comp-find w cid))
+  (case [none] (simp [l5-dispatchable hc] at h))
+  (case [some c]
+    (simp only [l5-dispatchable hc] at h)
+    (have hr (= (:accepted (transition w (Item.dispatch-comp cid (:next-id w)))) true))
+    (simp only [transition t11-dispatch hc Nat.beq_refl Bool.true_and h accept])
+    (have hh (= (host-item (Item.dispatch-comp cid (:next-id w))) false)) (rfl)
+    (simp only [world-step then-rule-r raw (host-guarded-transition-non-host w _ hh) then-cancel-losers hr accept])))
+
+;; Weak fairness of T11 selection for one computation: continuous eligibility
+;; from a suffix implies that the scheduler selects its correctly addressed item.
+(a/defn l5-fair-selection [worlds :- (=> Nat World), items :- (=> Nat Item), cid :- Nat] Prop
+  (forall [n :- Nat]
+    (=> (forall [m :- Nat] (=> (<= n m) (= (l5-dispatchable (worlds m) cid) true)))
+        (Exists (fn [m :- Nat]
+          (And (<= n m) (= (items m) (Item.dispatch-comp cid (:next-id (worlds m))))))))))
+
+(a/theorem l5-eventually-dispatches [worlds :- (=> Nat World), items :- (=> Nat Item), cid :- Nat, n :- Nat]
+  (=> (l5-fair-selection worlds items cid)
+      (forall [m :- Nat] (=> (<= n m) (= (l5-dispatchable (worlds m) cid) true)))
+      (Exists (fn [m :- Nat]
+        (And (<= n m)
+             (And (= (items m) (Item.dispatch-comp cid (:next-id (worlds m))))
+                  (= (:accepted (world-step (worlds m) (items m))) true))))))
+  (intros fair enabled)
+  (have chosen := (fair n enabled))
+  (cases chosen)
+  (case [intro m hm]
+    (apply (Exists.intro m))
+    (have ha (= (:accepted (world-step (worlds m) (items m))) true))
+    (rw [(And.right hm)])
+    (exact (l5-dispatch-accepted (worlds m) cid (enabled m (And.left hm))))
+    (exact (And.intro (And.left hm) (And.intro (And.right hm) ha)))))
