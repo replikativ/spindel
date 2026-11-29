@@ -1980,6 +1980,15 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    replay exercises the fork cut with a queued success. The existing `SysReach`
    induction still quantifies over its original dispatcher.
 
+   The slice-1 implementation accepts a descendant world or a native
+   `await-op` resource witnessed by its active registration controller in an
+   owned descendant. The latter descriptor carries the owning world and
+   resource row IDs. The adapter arbitration model covers shared registration,
+   first terminal claim, late withdrawal and cached delivery separately from
+   `SysReach`. The four adapter lemmas are kernel-checked on 0.2.654 and
+   in the isolated cleanup namespace on 0.2.683. Strict T26 replay compares
+   the delivered cause and ordered cleanup failures.
+
    On ansatz 0.2.683 the boundary, cancellation, I9, family and retirement lemmas
    were kernel-checked, using isolated checks for downstream declarations. The
    integrated check stopped at `dn2-of-ncw`; the I11a proofs remain verified
