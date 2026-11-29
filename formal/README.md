@@ -496,7 +496,7 @@ the full semantic and physical operation sequences, including release and row re
 | P7 | settle worklist within fuel | proved | `settle-done-ok` (`progress.l5`) |
 | P8 | reactivation worklist within fuel | proved | `react-done-ok` (`progress.react`) |
 | P9 | Rule R's loop ends with no orphans | proved | `rule-r-no-orphans` (`inv.i1-owners`) |
-| P10 | the transition guard `cur-closed` never fires | **open**; reduced to `rso` (an alive normal task run's run scope is open), which the tests check | `cur-open-of-run-scope`, `cur-open-of-rso` (`inv.i14`) |
+| P10 | the transition guard `cur-closed` never fires | **open**. Empty-subtree deletion preserves the run scope row lookup under the subtree emptiness premise. Preserving `rso` (an alive normal task run has an open scope) across close, detach, and cascade remains open. | `cur-open-of-run-scope`, `cur-open-of-rso`, `empty-subtree-keeps-run-scope` (`inv.i14`) |
 | P11 | h-mark and h-mem2 are step invariants | proved | `step-h-mark-total` (`inv.marks-step`), `step-h-mem2-total`, `l5-safety-total` (`inv.members.step`) |
 | P12 | I14 acyclic | proved | `step-i14-total` (`inv.i14`) |
 

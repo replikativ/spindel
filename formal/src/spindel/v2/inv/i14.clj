@@ -2661,3 +2661,48 @@
     (cases hr)
     (case [inl c1] (simp only [run-cur-ok run-cur-closed c1 ha Bool.not_true Bool.false_and Bool.not_false Bool.or_true]))
     (case [inr c2] (simp only [run-cur-ok ha (cur-open-of-run-scope w r hs c2) Bool.not_false Bool.or_true]))))
+
+(a/theorem find-scope-after-other-deletion [removed :- Nat, target :- Nat, scopes :- (List ScopeRow)]
+  (=> (= (Nat.beq removed target) false)
+      (= (tbl-find scope-id target (tbl-del scope-id removed scopes)) (tbl-find scope-id target scopes)))
+  (intro different)
+  (induction scopes)
+  (case [nil] (rfl))
+  (case [cons s scopes ih]
+    (cases drop (Nat.beq (scope-id s) removed))
+    (case [false]
+      (cases same (Nat.beq (scope-id s) target))
+      (all_goals (simp only [tbl-del drop tbl-find same ih])))
+    (case [true]
+      (have other (= (Nat.beq (scope-id s) target) false))
+      (rw [(Nat.eq_of_beq_eq_true drop)]) (exact different)
+      (simp only [tbl-del drop tbl-find other ih]))))
+
+(a/theorem find-scope-outside-deletions [target :- Nat, sub :- (List Nat)]
+  (forall [w :- World]
+    (=> (= (reach-mem target sub) false)
+        (= (scope-find (nat-fold scope-del w sub) target) (scope-find w target))))
+  (induction sub)
+  (case [nil] (intros w outside) (rfl))
+  (case [cons removed sub ih]
+    (intros w outside)
+    (simp only [reach-mem-cons Bool.or_eq_false_iff] at outside)
+    (simp only [nat-fold])
+    (have neq := (beq-symm-false target removed (And.left outside)))
+    (exact (Eq.trans (ih (scope-del w removed) (And.right outside))
+             (find-scope-after-other-deletion removed target (:scopes w) neq)))))
+
+(a/theorem empty-subtree-keeps-run-scope [w :- World, r :- RunRow, sub :- (List Nat)]
+  (=> (List.Mem r (:runs w))
+      (= (scope-open-at (remove-if-empty w sub) (:scope r)) (scope-open-at w (:scope r))))
+  (intro member)
+  (cases empty (subtree-empty w sub))
+  (case [false] (simp only [remove-if-empty empty]))
+  (case [true]
+    (have parts := empty)
+    (simp only [subtree-empty Bool.and_eq_true] at parts)
+    (have absent := (bnot-true _ (And.left (And.right (And.right (And.right (And.right parts)))))))
+    (have n := (tbl-all-mem RunRow (bnot-of (run-scoped-in sub)) r (:runs w)
+                (any-false-all RunRow (run-scoped-in sub) (:runs w) absent) member))
+    (have outside (= (reach-mem (:scope r) sub) false)) (exact (bnot-true _ n))
+    (simp only [remove-if-empty empty scope-open-at (find-scope-outside-deletions (:scope r) sub w outside)])))
