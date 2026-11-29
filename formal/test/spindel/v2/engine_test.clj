@@ -170,6 +170,38 @@
       (is (:accepted cancelled))
       (is (= s/act-active (:act (find-row (:world cancelled) :runs rid)))))))
 
+(deftest unblocked-task-in-a-dirty-cone-can-lead-to-eligible-work
+  (let [signal (:next-id s/empty-world)
+        w (step! s/empty-world (create-source-top root s/sk-signal 0 signal))
+        comp (:next-id w)
+        w (step! w (create-comp-top root comp [] 0))
+        w (step! w (observe comp 0 (:next-id w)))
+        first-run (:next-id w)
+        w (step! w (start comp first-run))
+        w (step! w (schedule first-run))
+        token (stamp w first-run)
+        w (step! w (track token signal s/cont-restart (:next-id w)))
+        w (step! w (complete token s/res-ok 42))
+        debtor (:next-id w)
+        w (step! w (create-comp-top root debtor [] 0))
+        [task task-run w] (task-with-slice w)
+        w (step! w (await* (stamp w task-run) [debtor] s/am-one 0 (:next-id w) []))
+        w (step! w (write signal 1))
+        current (:next-id w)
+        w (step! w (dispatch-comp comp current))
+        w (step! w (schedule current))
+        w (step! w (await* (stamp w current) [task] s/am-one 0 (:next-id w) []))
+        successors (fn [id] (set (concat (en/dep-debtors (:edges w) id) (en/blocked-deps w id))))
+        graph (into {} (map (juxt identity successors)) [comp task debtor signal])
+        ready (find-row w :comps debtor)]
+    (is (en/comp-dirty (find-row w :comps comp)))
+    (is (every? #(and (not (:slice %)) (#{s/act-parked s/act-done} (:act %))) (:runs w)))
+    (is (en/blocked-base w task))
+    (is (not (some #{task} (en/blocked-set w))))
+    (is (= {comp #{signal task} task #{debtor} debtor #{} signal #{}} graph))
+    (is (en/needs-run w ready))
+    (is (en/eligible w ready))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scenarios
 

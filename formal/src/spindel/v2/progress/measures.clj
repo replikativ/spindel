@@ -67,10 +67,10 @@
   on every chain world: h-cur from i10-current (spindel.v2.progress.l5 `l5-h-cur`), h-mark (spindel.v2.inv.marks-step), and
   h-mem at a quiescent point from the step invariant h-mem2 (spindel.v2.inv.members.step); the result is
   `l5-safety-total` (spindel.v2.inv.members.step).
-  Paper argument for the third disjunct: a parked, non-Blocked task has a member that is neither a
-  leaf nor Blocked; in a quiescent world that member is a parked task or a waiting computation, and
-  following such members never ends in a source or resource; the cone is finite, so the walk
-  revisits an entity: a cyclic wait, i.e. a user deadlock (X#8).
+  The third disjunct can coexist with eligible work. The engine_test trace
+  `unblocked-task-in-a-dirty-cone-can-lead-to-eligible-work` ends at an eligible fresh debtor.
+  The finite-cycle argument needs a successor in the remaining cone when the first two
+  alternatives are absent. That successor property and the cycle consequence remain open.
   Under weak fairness of T11 selection, a continuously eligible computation gets an accepted
   dispatch (`l5-eventually-dispatches`).
 
