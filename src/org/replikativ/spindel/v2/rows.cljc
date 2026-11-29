@@ -204,7 +204,8 @@
 (def ^:const W-WAITING-FINALIZERS 64) ; run id -> run, persistent fork-time descriptor index
 (def ^:const W-INHERITED-WAITS 65)    ; inherited index needs first-activation failure
 (def ^:const W-CLOSE-FAILURES 66) ; current close report, ordered by run and lexical unwind
-(def ^:const W-SIZE 67)
+(def ^:const W-HANDLE-DROPS 67) ; weak keys for T19 receipts in this world
+(def ^:const W-SIZE 68)
 
 ;; Scope
 (def ^:const S-PARENT 2)

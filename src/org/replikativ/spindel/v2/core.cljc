@@ -2436,11 +2436,11 @@
                (and (same-capture? (aget a i) (aget b i)) (recur (inc i))))))))
 
 ;; A host handle (§1): weak, never a liveness reason. `cell` holds the row
-;; (set when the creating item commits); `dropped` makes T19 happen once,
-;; by `release!` or by the Cleaner after the handle is collected (M3c).
+;; (set when the creating item commits). The detached drop key carries only
+;; the Cleaner row id. Each world records its own T19 receipt.
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [w ^objects cell dropped]
+(deftype Handle [w ^objects cell ^objects drop-key]
   ;; @h is the host read (B7 outside bodies). On a signal or cell, reset! and
   ;; swap! write it; invoking a deferred delivers it (true when this call won),
   ;; invoking a mailbox posts to it (M6 R8).
@@ -2562,11 +2562,11 @@
 
 (defn- new-handle
   "A fresh handle object for `w`; T19 is enqueued when it is collected. The
-   cleaning action holds the cell and the flag, never the handle."
+   cleaning action holds only the detached drop key and a weak world."
   [w row]
   (let [cell (object-array 3)
-        dropped (hs/flag false)
-        h (Handle. w cell dropped)]
+        drop-key (object-array 1)
+        h (Handle. w cell drop-key)]
     (aset cell 0 row)
     (attach-watch-token! w cell row)
     ;; T19 on collection matters only where the engine keeps rows that have no
@@ -2574,18 +2574,13 @@
     ;; their handles alone, so the host GC frees them with the handle, and no
     ;; Cleaner traffic competes for the gate (§1, G1).
     (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
-      (let [ww (hs/weak w)
-            id-cell (object-array [(when row (g row rw/ID))])]
-        ;; A row can reach the world through its value or callbacks. Keep only
-        ;; its ID here and resolve the current row under the owning world's gate.
-        (aset cell 2 {:drop-id id-cell})
+      (let [ww (hs/weak w)]
+        (when row (aset drop-key 0 (g row rw/ID)))
         (hs/on-collect! h (fn []
-                            (when-let [id (aget id-cell 0)]
-                              (when (hs/flag-cas! dropped false true)
-                                (when-let [w (hs/deref-weak ww)]
-                                  (host! w #(if-let [row (hs/mget (g w rw/W-REG) id)]
-                                              (handle-drop! w row)
-                                              (refuse! w [:handle-drop id]))))))))))
+                            (when-let [id (aget drop-key 0)]
+                              (when-let [w (hs/deref-weak ww)]
+                                (host! w #(when-let [x (hs/mget (g w rw/W-REG) id)]
+                                            (handle-drop! w x drop-key)))))))))
     h))
 
 (defn- handle!
@@ -2629,8 +2624,8 @@
   [h row]
   (let [cell (.-cell ^Handle h)]
     (aset ^objects cell 0 row)
-    (when-let [drop-id (:drop-id (aget ^objects cell 2))]
-      (aset ^objects drop-id 0 (when-not (watchable-source? row) (g row rw/ID))))
+    (when-not (watchable-source? row)
+      (aset ^objects (.-drop-key ^Handle h) 0 (g row rw/ID)))
     (when (:ref-cells (aget ^objects cell 2))
       (lt/locked #(let [m (aget ^objects cell 2)]
                     (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
@@ -2652,7 +2647,7 @@
 
 (defn- lineage-ex [x]
   (ex-info "the row belongs to a world outside this world's lineage"
-           {:spindel/invalid :lineage :row (g x rw/ID)}))
+           {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
 
 (defn row-of
   "The row behind a handle, as the processed world sees it. A handle of
@@ -2661,7 +2656,9 @@
   ([h] (let [w (cw)
              hd? (instance? Handle h)
              x (if hd? (aget ^objects (.-cell ^Handle h) 0) h)]
-         (when (and w hd? (not (identical? w (.-w ^Handle h))) (not (inherited? w x)))
+         (when (and w hd? (not (identical? w (.-w ^Handle h)))
+                    (not (and x (identical? (g w rw/W-FAMILY) (g (.-w ^Handle h) rw/W-FAMILY))
+                              (inherited? w x))))
            (throw (lineage-ex x)))
          (if w (rv w x) x))))
 
@@ -4279,33 +4276,26 @@
   h)
 
 (defn- handle-drop!
-  "T19: `handles -= 1`; Rule R applies §3.4. The Cleaner can retain a
-   pre-fork row, so resolve it under the receiving world's gate first."
-  [w x]
-  (let [x (rv w x)]
-    (if (zero? (gl x rw/HANDLES))
-      (refuse! w [:handle-drop (g x rw/ID)])
-      (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-          (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
-          (commit! w [:handle-drop (g x rw/ID)])))))
-
-(declare internal-after!)
+  "Consume this handle's allowance once in the receiving world, under its
+   gate. The Cleaner and explicit release use the same detached weak key."
+  [w x drop-key]
+  (let [drops (or (g w rw/W-HANDLE-DROPS)
+                  (let [m (hs/weak-key-map)] (s! w rw/W-HANDLE-DROPS m) m))]
+    (when-not (hs/mget drops drop-key)
+      (hs/mput! drops drop-key true)
+      (let [x (rv w x)]
+        (if (zero? (gl x rw/HANDLES))
+          (refuse! w [:handle-drop (g x rw/ID)])
+          (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+              (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
+              (commit! w [:handle-drop (g x rw/ID)])))))))
 
 (defn release!
-  "T19 by hand: drops this handle now instead of at collection."
+  "T19 by hand. A running slice drops its world's allowance for the handle."
   [h]
   (require-handle :release-handle h)
-  (let [^Handle h h
-        w (.-w h)
-        dropped (.-dropped h)]
-    (when-not (hs/flag? dropped)
-      (let [drop! #(when (hs/flag-cas! dropped false true)
-                     (when-let [x (row-of h)] (handle-drop! w x)))]
-        ;; Cross-world cleanup discharges only this existing allowance.
-        ;; Defer to the origin gate; T21 may already have revoked it.
-        (if (and (not (identical? w (cw))) (running-finalizer?))
-          (internal-after! w #(when-not (g w rw/W-RELEASED) (drop!)))
-          (host! w drop!)))))
+  (let [w (world-of h)]
+    (host! w #(when-let [x (row-of h)] (handle-drop! w x (.-drop-key ^Handle h)))))
   nil)
 
 (defn cancel-task!
@@ -5621,6 +5611,7 @@
      (s! c rw/W-SHUT nil)
      (s! c rw/W-PUB-WORLD nil)
      (s! c rw/W-WATCHES (lt/index))
+     (s! c rw/W-HANDLE-DROPS nil)
      (s! c rw/W-SWEEP-PENDING (hs/flag false))
      (s! c rw/W-META-CLOSED false)
     ;; Z#77: the fork-local runs are retired at the child's first gate entry
@@ -5704,6 +5695,7 @@
     (s! c rw/W-PUB-WORLD nil)
     (s! c rw/W-STATE state)
     (s! c rw/W-WATCHES (lt/index))
+    (s! c rw/W-HANDLE-DROPS nil)
     (s! c rw/W-SWEEP-PENDING (hs/flag false))
     (s! c rw/W-META-CLOSED false)
     (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ]]

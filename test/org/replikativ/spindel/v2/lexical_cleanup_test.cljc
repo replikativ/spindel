@@ -814,10 +814,10 @@
           (flush! result some?)
           (if (= op :release)
             (let [handles (atom nil)]
-              (is (= [:body false] @result))
+              (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
               (v2/host! owner #(reset! handles (rows/gl (v2/row-of target) rows/HANDLES)))
               (flush! handles some?)
-              (is (zero? @handles)))
+              (is (= 1 @handles)))
             (do (is (= :finalizer (some-> @result first ex-data :spindel/invalid)) (name op))
                 (is (= :pending @(:state pub)) (name op))
                 (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
@@ -920,3 +920,56 @@
         (flush! w)))))
 
 (deftest finalizer-can-close-session (check-session-close finally-call))
+
+(defn check-copied-release [make-task]
+  (doseq [mode [:finalizer :body :instance :cleaner]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v2/world {:verify? true :slice-ms 0})
+              actions (atom []) on-collect host/on-collect!
+              s (if (= mode :cleaner)
+                  (with-redefs [host/on-collect! (fn [ref f]
+                                                   (swap! actions conj f)
+                                                   (on-collect ref f))]
+                    (v2/deferred w))
+                  (v2/signal w :parent))
+              d (v2/deferred w)
+              pub (atom nil)
+              _ (v2/install-handlers! w {:p #(reset! pub %)})
+              _ (flush!)
+              id (rows/g (v2/row-of s) rows/ID)
+              handles #(v2/host-call! % (fn [] (some-> (host/mget (rows/g (v2/cw) rows/W-REG) id)
+                                                       (rows/gl rows/HANDLES))))
+              seen (atom nil)
+              drop-it (fn [] (v2/release! s) (v2/release! s) (reset! seen (v2/cw)))
+              t (make-task w mode d drop-it)
+              _ (flush!)
+              child (if (= mode :instance)
+                      (let [c (v2/instantiate @pub)] (v2/activate! c :go) c)
+                      (v2/fork! w))]
+          (case mode
+            :instance nil
+            :finalizer (v2/release-world! child)
+            (v2/deliver! (v2/in-world child d) :go))
+          (flush! seen some?)
+          (is (identical? child @seen))
+          (if (= mode :finalizer) (flush! child) (is (nil? (handles child))))
+          (is (= 1 (handles w)) (name mode))
+          (if (= mode :cleaner)
+            (do (is (= 1 (count @actions))) ((first @actions)) ((first @actions)))
+            (do (is (= :parent (v2/value s))) (v2/release! s)))
+          (flush!)
+          (is (nil? (handles w)))
+          (when @pub (v2/dispose! @pub))
+          (v2/release-world! w)
+          (flush! w)
+          (host/fence! t))))))
+
+(deftest copied-release-is-world-local
+  (check-copied-release
+   (fn [w mode d drop-it]
+     (binding [v2/*world* w]
+       (case mode
+         :instance (task (v2/savepoint :p nil) (drop-it))
+         :finalizer (task (try (v2/await d) (finally (drop-it))))
+         (task (v2/await d) (drop-it)))))))

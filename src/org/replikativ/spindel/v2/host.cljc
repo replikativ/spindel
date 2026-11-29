@@ -7,6 +7,7 @@
 ;; Maps: identity maps (rows as keys) and value maps (ints, values)
 
 (defn imap [] #?(:clj (java.util.IdentityHashMap.) :cljs (js/Map.)))
+(defn weak-key-map [] #?(:clj (java.util.WeakHashMap.) :cljs (js/WeakMap.)))
 (defn vmap [] #?(:clj (java.util.HashMap.) :cljs (js/Map.)))
 (defn lmap "Insertion-ordered." [] #?(:clj (java.util.LinkedHashMap.) :cljs (js/Map.)))
 

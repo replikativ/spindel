@@ -188,3 +188,12 @@
     (v2/release-world! w)))
 
 (deftest interpreted-session-close (lexical/check-session-close interpreted-finally))
+
+(deftest interpreted-copied-release
+  (lexical/check-copied-release
+   (fn [w mode d drop-it]
+     (ev w (s/interpreter {:bindings {'d d 'drop-it drop-it}})
+         (case mode
+           :instance "(task (savepoint :p nil) (drop-it))"
+           :finalizer "(task (try (await d) (finally (drop-it))))"
+           "(task (await d) (drop-it))")))))
