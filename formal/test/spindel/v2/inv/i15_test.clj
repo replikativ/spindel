@@ -71,15 +71,14 @@
   (into await-any-program [(t/write 3 31) (t/dispatch-comp 5 12)
                            (t/schedule 12) (t/complete 12 s/res-ok 31)]))
 
-(deftest restart-retains-a-stale-delivered-read
+(deftest restart-releases-a-skipped-delivered-read
   (let [states (reductions step init skipped-read-program)
         {:keys [world ghost]} (last states)
         c (s/comp-find world 5)
         e (s/edge-find world 10)]
-    (is (every? coherent? (butlast states)))
-    (is (false? (coherent? (last states))))
+    (is (every? coherent? states))
     (is (st/comp-live c))
-    (is (= [3 true 0] ((juxt :debtor :has-seen :seen) e)))
+    (is (nil? e))
     (is (= 1 (st/deb-version world 3)))
     (is (empty? (:reads (first (:results ghost)))))))
 

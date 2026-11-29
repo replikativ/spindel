@@ -34,8 +34,7 @@
         n (count items)
         before (name-at (dec n))
         after (name-at n)
-        c (literal (s/comp-find (peek worlds) 5))
-        e (literal (s/edge-find (peek worlds) 10))]
+        ghost-at #(if (zero? %) 'i15-init (symbol (str "i15-trace-ghost-" %)))]
     `(do
        ~@(mapcat (fn [i]
                    [`(a/defn ~(name-at (inc i)) [] ~'World ~(literal (worlds (inc i))))
@@ -56,41 +55,22 @@
                       `(~'rw [~(step-at i)] ~'at ~(reachable-at (inc i)))])
                    (range (dec n)))
          (~'exact ~(reachable-at (dec n))))
+       ~@(for [i (range n)]
+           `(a/defn ~(ghost-at (inc i)) [] ~'I15Ghost
+              (~'i15-track-step ~(ghost-at i) ~(name-at i) ~(item-term (items i))
+                                (~'Outcome.mk ~(name-at (inc i)) true))))
        (a/defn ~'i15-restart-pre [] ~'World ~before)
        (a/defn ~'i15-restart-post [] ~'World ~after)
-       (a/defn ~'i15-restart-comp [] ~'CompRow ~c)
-       (a/defn ~'i15-restart-edge [] ~'EdgeRow ~e))))
+       (a/theorem ~'i15-restart-completion-regression []
+         (~'= (~'i15 ~after (:results ~(ghost-at n))) true)
+         (~'rfl)))))
 
 (certify-restart)
 
 (a/theorem i15-before-restart-completion [ps :- (List I15Result)]
   (= (i15 i15-restart-pre ps) true) (rfl))
 
-(a/theorem i15-after-restart-completion [ps :- (List I15Result)]
-  (= (i15 i15-restart-post ps) false)
-  (cases h (i15 i15-restart-post ps))
-  (case [false] (rfl))
-  (case [true]
-    (have bad := (i15-live-dep-seen i15-restart-post ps i15-restart-comp i15-restart-edge h
-                 (List.Mem.head _) (Eq.refl true) (Eq.refl false)
-                 (List.Mem.head _) (Eq.refl true)))
-    (change (= 0 1) at bad)
-    (cases bad)))
-
-(a/theorem i15-restart-completion-counterexample [P :- (=> World Prop), g :- I15Ghost]
-  (=> (P empty-world)
-      (forall [w :- World, it :- Item] (=> (P w) (P (:world (world-step w it)))))
-      (And (P i15-restart-pre)
-        (And (= (i15 i15-restart-pre (:results g)) true)
-             (= (i15 (:world (world-step i15-restart-pre (Item.complete 12 res-ok 31)))
-                     (:results (i15-track-step g i15-restart-pre (Item.complete 12 res-ok 31)
-                                    (world-step i15-restart-pre (Item.complete 12 res-ok 31))))) false))))
-  (intros initial closed)
-  (simp only [i15-restart-pre i15-trace-step-11])
-  (exact (And.intro (i15-before-restart-completion-reachable P initial closed)
-           (And.intro (i15-before-restart-completion (:results g))
-                      (i15-after-restart-completion _)))))
-
 (deftest kernel
-  (doseq [n '[i15-before-restart-completion-reachable i15-before-restart-completion i15-after-restart-completion i15-restart-completion-counterexample]]
+  (doseq [n '[i15-before-restart-completion-reachable i15-before-restart-completion
+              i15-restart-completion-regression]]
     (is (some? (.lookup ^ansatz.kernel.Env @a/ansatz-env (ansatz.kernel.Name/fromString (str n)))))))

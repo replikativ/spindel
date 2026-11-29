@@ -880,9 +880,7 @@
     (is (= {:a 1 :b 1} @runs))
     (u)))
 
-(deftest a-key-missing-from-the-restarted-run-stays-a-prefix-creation
-  ;; the keys come from a host atom the list does not track. Model B11: T12
-  ;; releases only the adoption basis; prefix creations stay in the basis
+(deftest a-key-missing-from-the-restarted-run-leaves-the-basis
   (let [w v2/*world*
         ks (atom [1 2 3])
         sel (v2/signal 1)
@@ -900,7 +898,7 @@
           a (adoption w c)]
       (is (= (dissoc before 2) after) "the remaining keys keep their rows")
       (is (= {1 1 2 1 3 1} @runs))
-      (is (= (set (vals before)) (:basis a)) "the missing key's row stays in the basis, once")
+      (is (= (set (vals after)) (:basis a)) "T12 releases the skipped key")
       (is (empty? (:adopt a))))
     (u)))
 
@@ -1150,7 +1148,7 @@
     (is (= 2 @fins) "both tasks were cancelled")
     (is (empty? @acc) (str "Rule R divergences: " (vec (take 3 @acc))))))
 
-(deftest distinct-vanished-prefix-keys-accumulate-until-demotion
+(deftest distinct-vanished-prefix-keys-release-at-each-completion
   (let [w v2/*world* key-input (atom 0) trigger (v2/signal 0)
         c (spin (v2/with-key (deref key-input) (spin :child))
                 ;; Tracking inside an open region forces a restart from the body.
@@ -1160,6 +1158,25 @@
       (reset! key-input i)
       (v2/write! trigger i)
       (is (= i (now c)))
-      (is (= (inc i) (count (:basis (adoption w c))))))
+      (is (= 1 (count (:basis (adoption w c))))))
     (stop)
     (is (empty? (:basis (adoption w c))))))
+
+(deftest a-restarted-body-releases-a-skipped-read
+  (let [w v2/*world*
+        read? (atom true)
+        trigger (v2/signal 0)
+        c (spin (try (if (deref read?) (iv/get-new (track trigger)) :skipped)
+                     (finally nil)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= 0 (now c)))
+      (reset! read? false)
+      (v2/write! trigger 1)
+      (is (= :skipped (now c)))
+      (let [cid (hid w c)]
+        (is (empty? (filter #(= cid (:creditor %)) (vals (:edges (proj w)))))))
+      (reset! read? true)
+      (v2/write! trigger 2)
+      (is (= :skipped (now c)))
+      (finally (stop)))))
