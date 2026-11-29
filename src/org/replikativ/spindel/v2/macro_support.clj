@@ -128,13 +128,16 @@
       (with-meta (list* head cls binding (list guard) body) (meta clause)))
     clause))
 
+(defn- protected-body [body clauses]
+  (if (next clauses)
+    (list* 'try (concat body (butlast clauses)))
+    (cons 'do body)))
+
 (defn lexical-finally
   "Keep the clause as compiler input until its outer continuations are known.
    The protected body and the finalizer each capture their own outcome."
   [form body clauses catch-type enter intrinsic]
-  (let [protected (if (next clauses)
-                    (list* 'try (concat body (butlast clauses)))
-                    (cons 'do body))
+  (let [protected (protected-body body clauses)
         capture (fn [expr]
                   `(~'try [~expr false]
                           (~'catch ~catch-type error# [error# true])))
@@ -176,25 +179,8 @@
    Each nested spin/closure owns its body. An inline synchronous try inside
    cleanup has ordinary language semantics when it contains no engine call."
   [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic]}]
-  (letfn [(admit-bindings [outer effects installation]
-            (if (and effects @effects)
-              (do (vreset! outer true) (list 'do (list check-domain) installation))
-              installation))
-          (walk-body [env forms obligations]
-            ;; JVM and SCI binding expand to a primitive push followed by
-            ;; the protected try. Guard the installation, including when a
-            ;; user macro has already expanded away the binding symbol.
-            (loop [forms (seq forms) out []]
-              (if-not forms out
-                      (let [[push protected] forms]
-                        (if (and obligations (seq? push)
-                                 (= 'clojure.core/push-thread-bindings (resolve-head env (first push)))
-                                 (seq? protected) (= 'try (first protected)))
-                          (let [effects (volatile! false)
-                                install (walk env push effects)
-                                body (walk env protected effects)]
-                            (recur (nnext forms) (conj out (admit-bindings obligations effects install) body)))
-                          (recur (next forms) (conj out (walk env push obligations))))))))
+  (letfn [(walk-body [env forms obligations]
+            (mapv #(walk env % obligations) forms))
           (walk [env x obligations]
             (let [rf #(walk env % obligations)]
               (cond
@@ -214,8 +200,11 @@
                           [_ pairs & body] x
                           pairs (with-meta (vec (mapcat (fn [[v e]] [v (walk-part e)]) (partition 2 pairs))) (meta pairs))
                           parts (with-meta (list* h pairs (mapv walk-part body)) (meta x))]
-                      (if (and effects (not @effects)) parts
-                          (admit-bindings obligations effects (binding-rewrite parts))))
+                      (cond
+                        (nil? effects) (binding-rewrite parts)
+                        @effects (do (vreset! obligations true)
+                                     (with-meta (list* h pairs (list check-domain) (drop 2 parts)) (meta x)))
+                        :else parts))
                     (= h 'do) (with-meta (cons h (walk-body env args obligations)) (meta x))
                     (= h 'try)
                     (let [[body clauses] (split-with #(not (and (seq? %) (#{'catch 'finally} (first %)))) args)
@@ -230,9 +219,15 @@
                           bs (walk-body env body (or contained obligations))
                           expr (with-meta (list* 'try (concat bs cs)) (meta x))]
                       (when (and obligations contained @contained) (vreset! obligations true))
-                      (if (and fin? (or (nil? obligations) @contained))
-                        (lexical-finally x bs cs catch-type enter intrinsic)
-                        expr))
+                      (cond
+                        ;; This try is lexically inside a finalizer. Refuse the
+                        ;; engine boundary inside the language protection: a
+                        ;; macro may already have acquired a resource before
+                        ;; entering its try. No engine region was installed.
+                        (and fin? contained @contained)
+                        (with-meta (list 'try (list check-domain) (protected-body bs cs) (last cs)) (meta x))
+                        (and fin? (nil? obligations)) (lexical-finally x bs cs catch-type enter intrinsic)
+                        :else expr))
                     (#{'let* 'loop*} h)
                     (loop [scope env ps (seq (partition 2 (first args))) bindings []]
                       (if-let [[[b init] & more] ps]
