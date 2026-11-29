@@ -59,21 +59,25 @@
   (checked
    (let [log (atom [])
          w (vworld)
+         entered (promise)
+         reply (promise)
          h (binding [v2/*world* w]
-             (ltask (try (v2/offload (fn [] (Thread/sleep 150) :reply))
+             (ltask (try (v2/offload (fn [] (deliver entered true) (deref reply 15000 ::timeout)))
                          (swap! log conj [:replied (wid)])
                          (catch Throwable e (swap! log conj [:caught (wid) (ex-data e)]))
                          (finally (swap! log conj [:finally (wid)])))))
-         _ (settle)
+         _ (is (true? (deref entered 5000 false)) "the parent offload entered before the fork")
          c (v2/fork! w)]
-     (v2/swap-world! c assoc :x 1)
-     (let [r (try (v2/value (v2/in-world c h) 1000 ::timeout)
-                  (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-       (is (= {:spindel/forked true :spindel/fork-local true} r) "NEGATIVE: the child's copy is retired"))
-     (Thread/sleep 250)
+     (try
+       (v2/swap-world! c assoc :x 1)
+       (let [r (try (v2/value (v2/in-world c h) 1000 ::timeout)
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+         (is (= {:spindel/forked true :spindel/fork-local true} r) "NEGATIVE: the child's copy is retired"))
+       (finally (deliver reply :reply)))
+     (is (true? (v2/await-joined h 5000 ::timeout)))
+     (done! c w)
      (is (not-any? #(in-child? c %) @log) "NEGATIVE: no catch or finally in the child")
-     (is (= [[:replied (v2/world-id w)] [:finally (v2/world-id w)]] @log) "the parent replies")
-     (done! c w))))
+     (is (= [[:replied (v2/world-id w)] [:finally (v2/world-id w)]] @log) "the parent replies"))))
 
 (deftest an-untouched-fork-runs-no-local-finalizer-at-release
   (checked
