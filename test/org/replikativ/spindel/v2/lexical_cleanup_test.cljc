@@ -324,7 +324,7 @@
                                 (try (binding [*cleanup-test-binding* :inside] (swap! events conj *cleanup-test-binding*))
                                      (catch :default _ (swap! events conj *cleanup-test-binding*))))))
                       (finally (swap! events conj :outer)))))]
-            (flush!)
+            (flush! r some?)
             (is (= [:body false] @r))
             (is (= #?(:clj [:refused :outer] :cljs [:refused :inside :outer]) @events))))
         (v2/release-world! w)
@@ -471,9 +471,13 @@
   (with-turns
     (fn [flush!]
       (let [root (v2/world {:slice-ms 0}) w (v2/fork! root) child (v2/fork! w)
-            op (v2/cleanup-operation w child (fn [ok _] (v2/on-complete child #(ok :closed))))
+            registered (atom false)
+            op (v2/cleanup-operation w child (fn [ok _]
+                                               (let [withdraw (v2/on-complete child #(ok :closed))]
+                                                 (reset! registered true)
+                                                 withdraw)))
             r (binding [v2/*world* w] (reply (task (try :body (finally (v2/await-finalization op))))))]
-        (flush!)
+        (flush! registered true?)
         (is (v2/transfer! child root))
         (is (false? (v2/transfer! w child)))
         (v2/release-world! child)
@@ -500,7 +504,7 @@
                              [:activate #(v2/activate! instance :value)]
                              [:consume #(v2/consume p 0)]]]
             (let [r (reply (body w f))]
-              (flush!)
+              (flush! r some?)
               (is (= :finalizer (:spindel/invalid (ex-data (first @r)))) (name label))))
           (v2/release-world! instance)
           (v2/dispose! p)
@@ -519,7 +523,7 @@
             observe (fn [] (reply (task (try :body (finally (v2/await-finalization op))))))]
         (binding [v2/*world* w]
           (let [first-wait (observe)]
-            (flush!)
+            (flush! callback some?)
             (v2/release-world! child)
             (flush! child)
             (let [second-wait (observe)]
@@ -540,7 +544,7 @@
         (doseq [[submit target] [[v2/send-world! w] [v2/send-world! other] [v2/host! other] [v2/host-call! other] [v2/call-in! other]]]
           (let [ran (atom false)
                 result (reply (clause w #(submit target (fn [] (reset! ran true)))))]
-            (flush!)
+            (flush! result some?)
             (is (= :finalizer (:spindel/invalid (ex-data (first @result)))))
             (is (false? @ran))))
         (v2/release-world! w)
@@ -551,12 +555,17 @@
     (fn [flush!]
       (let [root (v2/world {:slice-ms 0}) w (v2/fork! root) target (v2/fork! w)
             pub (atom nil) accept (atom nil)
-            op (v2/cleanup-operation w target (fn [ok _] (v2/on-complete target #(ok :done))))
+            registered (atom false)
+            op (v2/cleanup-operation w target (fn [ok _]
+                                                (let [withdraw (v2/on-complete target #(ok :done))]
+                                                  (reset! registered true)
+                                                  withdraw)))
             waiting (reply (wait-task w op))
             host! v2/host!]
         (v2/install-handlers! root {:p #(reset! pub %)})
         (let [source (binding [v2/*world* root] (task (v2/savepoint :p 0)))]
-          (flush!)
+          (flush! registered true?)
+          (flush! pub some?)
           (let [candidate (case kind
                             :instance (v2/instantiate @pub target)
                             :consume (first (v2/consume @pub 1 target))
@@ -585,7 +594,7 @@
               cap (atom nil) settle (atom nil) starts (atom 0)
               physical (atom []) during-start (atom nil)
               run-next! (fn [] (let [f (first @physical)] (swap! physical subvec 1) (f)))
-              observe (fn [] (let [result (reply (wait-task w @cap))] (flush!) @result))
+              observe (fn [] (let [result (reply (wait-task w @cap))] (flush! result some?) @result))
               start (fn [ok err]
                       (reset! settle (if (= last-event :reject) err ok))
                       (reset! cap (v2/cleanup-operation w (fn [notify _] (swap! starts inc) (notify :closed) nil)))
@@ -620,7 +629,7 @@
                                                (v2/assoc-in-world! w [:hook] tag)))})
             t (v2/fork! w) op (v2/cleanup-operation w t (fn [ok _] (ok :done) nil))
             r (reply (wait-task w op))]
-        (flush!)
+        (flush! r some?)
         (is (= [:body false] @r))
         (doseq [[field tag] [[:adapter-starts :await-finalization] [:handoff :finalizer-exit]]]
           (is (= [tag] (keep #(when (get % field) (first (:item %))) (seq (rows/g w rows/W-LOG))))))
