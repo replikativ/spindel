@@ -85,8 +85,7 @@
       (assert (= [2] (v2/value outer 2000 ::timeout)))))
   (dump! "nested" w))
 
-;; T6 retains the unfilled loser as a dependency. Its absent seen violates
-;; the literal I15(a) at T12, even with exact evidence from the winning body.
+;; The retained loser supplied no value to the body.
 (let [w (world)]
   (binding [v2/*world* w]
     (let [a (v2/signal (v/versioned-value 31 0))
@@ -96,5 +95,22 @@
       (assert (= [31] (v2/value c 2000 ::timeout)))
       (stop)))
   (dump! "await-any" w))
+
+;; A group site restarts from the body. As in no-fired-sibling-outlives-a-reentry,
+;; the second invocation skips the group. Keep the payload equal across the write.
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [a (v2/signal (v/versioned-value 31 0))
+          b (v2/signal (v/versioned-value 41 0))
+          first-run? (atom true)
+          c (spin (if (compare-and-set! first-run? true false)
+                    (output a (v2/await-any [a b]))
+                    (v/body-result 31 [])))
+          stop (v2/observe! c (fn [_ _]))]
+      (assert (= [31] (v2/value c 2000 ::timeout)))
+      (v2/write! a (v/versioned-value 31 1))
+      (assert (= [31] (v2/value c 2000 ::timeout)))
+      (stop)))
+  (dump! "restart-skips-read" w))
 
 (shutdown-agents)

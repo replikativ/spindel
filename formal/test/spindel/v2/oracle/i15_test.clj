@@ -31,11 +31,18 @@
 
 (deftest unfilled-any-loser
   (let [log (sample "await-any")
-        first-bad (first (i15/check-log log nil))
-        issues (i15/check-log log nil)]
+        {:keys [proj witnesses]} (first (filter #(= :complete (first (:item %))) log))
+        stale (assoc-in proj [:sources 3 :version] 1)]
+    (is (empty? (i15/check-log log nil)))
+    (is (= [{:reason :current-version :debtor 3 :seen 0 :current 1 :comp 5}]
+           (i15/violations nil stale witnesses)))))
+
+(deftest restarted-body-skips-old-read
+  (let [issues (i15/check-log (sample "restart-skips-read") nil)
+        first-bad (first issues)]
     (is (= :complete (first (:item first-bad))))
-    (is (some #(and (= :current-version (:reason %)) (= 4 (:debtor %))
-                    (nil? (:seen %)) (zero? (:current %))) issues))))
+    (is (some #(and (= (:commit first-bad) (:commit %)) (= :current-version (:reason %))
+                    (= [3 0 1] ((juxt :debtor :seen :current) %))) issues))))
 
 (deftest stale-nested-validation
   (let [cache {:idle true :pending 0 :version 1 :epoch 1 :done-epoch 1 :result [:ok 9]}

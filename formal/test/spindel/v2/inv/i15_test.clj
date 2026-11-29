@@ -11,7 +11,7 @@
             [spindel.v2.state :as s]))
 
 (deftest kernel
-  (doseq [n '[i15-empty i15-track-version i15-react-keeps-result i15-demote-keeps-result i15-stale-completion i15-refusal-keeps-evidence i15-dirty-cache-fails i15-dirty-epoch i15-empty-cache-validates i15-dirty-demotion-refutes i15-dirty-demotion-invalid i15-invalid-demotion-no-cache i15-unread-edge i15-live-dep-seen i15-stale-single-read]]
+  (doseq [n '[i15-empty i15-track-version i15-react-keeps-result i15-demote-keeps-result i15-stale-completion i15-refusal-keeps-evidence i15-dirty-cache-fails i15-dirty-epoch i15-empty-cache-validates i15-dirty-demotion-refutes i15-dirty-demotion-invalid i15-invalid-demotion-no-cache i15-unread-edge i15-stale-delivered-edge i15-live-dep-seen i15-stale-single-read]]
     (is (some? (.lookup ^ansatz.kernel.Env @a/ansatz-env (ansatz.kernel.Name/fromString (str n)))))))
 
 (defn step [{:keys [world ghost]} item]
@@ -52,17 +52,36 @@
    (t/observe 5 1 6) (t/start 5 7) (t/schedule 7)
    (t/await* 7 [3 4] s/am-any 1 9 []) (t/complete 7 s/res-ok 31)])
 
-(deftest losing-dep-refutes-i15
+(deftest unfilled-loser-and-stale-delivered-edge
   (let [states (reductions step init await-any-program)
         {:keys [world before]} (last states)
         deps (filter #(= s/ek-dep (:kind %)) (:edges world))
         winner {:debtor 3 :version 0 :epoch 1 :value 31}
         body {5 {:creditor 5 :epoch 1 :result [:ok 31] :reads [winner]}}]
-    (is (every? coherent? (butlast states)))
+    (is (every? coherent? states))
     (is (= [winner] (mapv #(into {} %) (:reads (first (:results (:ghost (last states))))))))
     (is (st/comp-live (s/comp-find world 5)))
     (is (= #{[3 true] [4 false]} (set (map (juxt :debtor :has-seen) deps))))
-    (is (false? (replay/coherent? before world body)))))
+    (is (replay/coherent? before world body))
+    (is (false? (replay/coherent? before
+                  (update world :sources (fn [xs] (mapv #(if (= 3 (:id %)) (assoc % :version 1) %) xs)))
+                  body)))))
+
+(def skipped-read-program
+  (into await-any-program [(t/write 3 31) (t/dispatch-comp 5 12)
+                           (t/schedule 12) (t/complete 12 s/res-ok 31)]))
+
+(deftest restart-retains-a-stale-delivered-read
+  (let [states (reductions step init skipped-read-program)
+        {:keys [world ghost]} (last states)
+        c (s/comp-find world 5)
+        e (s/edge-find world 10)]
+    (is (every? coherent? (butlast states)))
+    (is (false? (coherent? (last states))))
+    (is (st/comp-live c))
+    (is (= [3 true 0] ((juxt :debtor :has-seen :seen) e)))
+    (is (= 1 (st/deb-version world 3)))
+    (is (empty? (:reads (first (:results ghost)))))))
 
 (deftest reentry-keeps-delivered-prefix
   (let [states (reductions step init

@@ -38,7 +38,7 @@
    (for [[id c] (:comps p)
          :when (or (live? c) (cache? c))
          :let [w (get witnesses id)
-               es (filter #(and (= :dep (:kind %)) (= id (:creditor %))) (vals (:edges p)))
+               es (filter #(and (= :dep (:kind %)) (= id (:creditor %)) (some? (:seen %))) (vals (:edges p)))
                pairs (if (:idle c) (:validity c) (map (juxt :debtor :seen) es))
                observed (map (juxt :debtor :version) (:reads w))
                old (get-in prev [:comps id])]
@@ -60,7 +60,7 @@
                                  (not= value (debtor-value p debtor)))]
                   {:reason :read-value :debtor debtor :body value :current (debtor-value p debtor)})
                 (when (live? c)
-                  (for [{:keys [debtor seen]} es :when (or (nil? seen) (not= seen (version p debtor)))]
+                  (for [{:keys [debtor seen]} es :when (not= seen (version p debtor))]
                     {:reason :current-version :debtor debtor :seen seen :current (version p debtor)}))
                 (when (and (:idle old) (live? c)
                            (not (validated? prev id #{})))

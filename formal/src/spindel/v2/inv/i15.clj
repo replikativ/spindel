@@ -11,7 +11,10 @@
             [spindel.v2.engine :refer :all]))
 
 (a/defn i15-current-edge [w :- World, e :- EdgeRow] Bool
-  (Bool.and (:has-seen e) (Nat.beq (:seen e) (deb-version w (:debtor e)))))
+  (Bool.or (Bool.not (:has-seen e)) (Nat.beq (:seen e) (deb-version w (:debtor e)))))
+
+(a/defn i15-delivered-dep [cid :- Nat, e :- EdgeRow] Bool
+  (Bool.and (dep-of cid e) (:has-seen e)))
 
 (a/defn i15-current-read [w :- World, r :- I15Read] Bool
   (Bool.and (Nat.beq (:version r) (deb-version w (:debtor r)))
@@ -34,7 +37,8 @@
             (if (:idle c) (i15-exact (:validity c) (:reads p))
               (Bool.and (tbl-all (i15-current-edge w) (tbl-filter (dep-of (:id c)) (:edges w)))
                         (Bool.and (tbl-all (i15-current-read w) (:reads p))
-                                  (i15-exact (validity-of w (:id c)) (:reads p))))))))
+                                  (i15-exact (valid-list w (tbl-filter (i15-delivered-dep (:id c)) (:edges w)))
+                                             (:reads p))))))))
     true))
 
 (a/defn i15 [w :- World, ps :- (List I15Result)] Bool
@@ -188,17 +192,23 @@
   (all_goals (simp only [i15-idle-cache comp-demote-row hi (i15-dirty-demotion-invalid w x h)
                          tbl-all Nat.beq_refl Bool.not_true Bool.false_and Bool.and_false])))
 
-;; T6 keeps a losing dep edge. Its absent seen refutes clause (a)
-;; regardless of what evidence the completing body produces.
+;; T6 retains the losing subscription without delivering a read.
 (a/theorem i15-unread-edge [w :- World, e :- EdgeRow]
-  (=> (= (:has-seen e) false) (= (i15-current-edge w e) false))
+  (=> (= (:has-seen e) false) (= (i15-current-edge w e) true))
   (intro h)
-  (simp only [i15-current-edge h Bool.false_and]))
+  (simp only [i15-current-edge h Bool.not_false Bool.true_or]))
+
+(a/theorem i15-stale-delivered-edge [w :- World, e :- EdgeRow]
+  (=> (= (:has-seen e) true) (= (Nat.beq (:seen e) (deb-version w (:debtor e))) false)
+      (= (i15-current-edge w e) false))
+  (intros hseen hstale)
+  (simp only [i15-current-edge hseen hstale Bool.not_true Bool.false_or]))
 
 (a/theorem i15-live-dep-seen [w :- World, ps :- (List I15Result), c :- CompRow, e :- EdgeRow]
   (=> (= (i15 w ps) true) (List.Mem c (:comps w)) (= (comp-live c) true) (= (:idle c) false)
-      (List.Mem e (tbl-filter (dep-of (:id c)) (:edges w))) (= (:has-seen e) true))
-  (intros hi hc hl ha he)
+      (List.Mem e (tbl-filter (dep-of (:id c)) (:edges w))) (= (:has-seen e) true)
+      (= (:seen e) (deb-version w (:debtor e))))
+  (intros hi hc hl ha he hs)
   (have row := (tbl-all-mem CompRow (i15-row w ps) c (:comps w) hi hc))
   (cases hp (tbl-find i15-result-id (:id c) ps))
   (case [none] (simp only [i15-row hl Bool.true_or hp] at row) (cases row))
@@ -206,5 +216,5 @@
     (simp only [i15-row hl Bool.true_or hp ha Bool.and_eq_true] at row)
     (have all := (And.left (And.right (And.right row))))
     (have edge := (tbl-all-mem EdgeRow (i15-current-edge w) e _ all he))
-    (simp only [i15-current-edge Bool.and_eq_true] at edge)
-    (exact (And.left edge))))
+    (simp only [i15-current-edge hs Bool.not_true Bool.false_or Nat.beq_eq] at edge)
+    (exact edge)))
