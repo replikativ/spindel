@@ -10,6 +10,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.dom.elements :as el]
             [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
+            [org.replikativ.spindel.v2.dom.foreign :refer [foreign-node]]
             [org.replikativ.spindel.v2.dom.render :as render :refer [batch]]
             [org.replikativ.spindel.v2.dom.browser :as browser]
             [org.replikativ.spindel.dom.discharge :as disch]
@@ -499,3 +500,200 @@
     (disch/remove-children-range! d container 1 2)
     (is (= "ad" (.-textContent container)))
     (is (identical? (last nodes) (.-lastChild container)))))
+
+(deftest standard-markup-text-and-keyed-table
+  (with-world {}
+    (fn [_ p done]
+      (let [ctl (render/render!
+                 (:container p)
+                 (spin
+                  (el/div {:id "site"}
+                          (el/header (el/h1 "Title") (el/nav (el/a {:href "/about"} "About")))
+                          (el/main (el/p "Count " 42 " times")
+                                   (el/input {:type "text" :class "control" :disabled true
+                                              :placeholder "Enter text"})
+                                   (el/input {:disabled false :title nil :class nil})
+                                   (el/table (el/thead (el/tr (el/th "Name")))
+                                             (el/tbody (el/tr {:key :a} (el/td "A"))
+                                                       (el/tr {:key :b} (el/td "B")))))
+                          (el/footer "Footer")))
+                 (:d p))
+            site (.-firstElementChild (:container p))
+            q #(.querySelector site %)
+            [enabled disabled] (array-seq (.querySelectorAll site "input"))]
+        (is (= ["HEADER" "MAIN" "FOOTER"] (mapv #(.-tagName %) (array-seq (.-children site)))))
+        (is (= "<h1>Title</h1><nav><a href=\"/about\">About</a></nav>" (browser/get-html (q "header"))))
+        (is (= "<header><h1>Title</h1><nav><a href=\"/about\">About</a></nav></header>" (.-outerHTML (q "header"))))
+        (is (= ["Count " "42" " times"] (mapv #(.-textContent %) (array-seq (.-childNodes (q "p"))))))
+        (is (= ["text" "control" "Enter text"]
+               (mapv #(.getAttribute enabled %) ["type" "class" "placeholder"])))
+        (is (true? (.-disabled enabled)))
+        (is (false? (.-disabled disabled)))
+        (is (zero? (.-length (.-attributes disabled))))
+        (is (= "Name" (.-textContent (q "thead th"))))
+        (is (= ["A" "B"] (mapv #(.-textContent %) (array-seq (.querySelectorAll site "tbody tr")))))
+        ((:unmount! ctl))
+        (done)))))
+
+(deftest clearing-discharged-properties-also-clears-initial-html
+  (let [{:keys [doc d]} (page)]
+    (doseq [remove! [(fn [node attr] (disch/set-attribute! d node attr nil))
+                     (fn [node attr] (disch/remove-attribute! d node attr))]]
+      (let [input (.createElement doc "input")
+            div (.createElement doc "div")]
+        (.setAttribute input "value" "server")
+        (.setAttribute input "checked" "")
+        (disch/set-attribute! d input :value "edited")
+        (disch/set-attribute! d input :checked true)
+        (disch/set-attribute! d div :innerHTML "<b>content</b>")
+        (remove! input :value)
+        (remove! input :checked)
+        (remove! div :innerHTML)
+        (is (= "" (.-value input) (.-innerHTML div)))
+        (is (false? (.-checked input)))
+        (is (not (.hasAttribute input "value")))
+        (is (not (.hasAttribute input "checked"))))
+      (doseq [attr [:on-click :onclick]]
+        (let [node (.createElement doc "button")
+              clicks (atom 0)]
+          (.setAttribute node "onclick" "void 0")
+          (disch/set-attribute! d node attr #(swap! clicks inc))
+          (.click node)
+          (remove! node attr)
+          (.click node)
+          (is (= 1 @clicks))
+          (is (nil? (.-onclick node)))
+          (is (not (.hasAttribute node "onclick"))))))))
+
+(deftest root-and-list-parent-survive-ordinary-and-suspended-builds
+  (with-world {}
+    (fn [_ p done]
+      (let [source (v2/signal ["before" false nil])
+            root (spin (let [[label open? gate] (iv/get-new (track source))]
+                         (when gate (v2/await gate))
+                         (el/nav {:class label :title (when open? "open")}
+                                 (el/ul (ifor-each identity ["a" "b" "c"]
+                                                   (fn [id]
+                                                     (el/li (str id)
+                                                            (when (and open? (= id "b"))
+                                                              (el/span {:class "section-items"} "open"))))))
+                                 (when open? (el/footer "tail")))))
+            ctl (render/render! (:container p) root (:d p))
+            q #(.querySelector (:container p) %)
+            nav (q "nav")
+            list-node (q "ul")
+            items #(array-seq (.querySelectorAll (:container p) "li"))
+            rendered-items (vec (items))
+            count-open #(.-length (.querySelectorAll (:container p) ".section-items"))
+            verify (fn [class expected]
+                     (is (identical? nav (q "nav")))
+                     (is (identical? list-node (q "ul")))
+                     (is (= rendered-items (vec (items))))
+                     (is (= class (.-className nav)))
+                     (is (= expected (count-open))))]
+        (verify "before" 0)
+        (reset! source ["expanded" true nil])
+        (verify "expanded" 1)
+        (is (= "tail" (.-textContent (q "footer"))))
+        (reset! source ["collapsed" false nil])
+        (verify "collapsed" 0)
+        (is (not (.hasAttribute nav "title")))
+        (is (nil? (q "footer")))
+        (let [overtaken (v2/deferred) final (v2/deferred)]
+          (reset! source ["obsolete" true overtaken])
+          (reset! source ["collapsed" false nil])
+          (reset! source ["after-await" true final])
+          (v2/deliver! overtaken nil)
+          (verify "collapsed" 0)
+          (v2/deliver! final nil)
+          (verify "after-await" 1))
+        (is (empty? (fx/violations)))
+        ((:unmount! ctl))
+        (done)))))
+
+(deftest nested-reactive-fragments-remain-unique-after-staggered-deliveries
+  (with-world {}
+    (fn [_ p done]
+      (let [collapsed (v2/signal #{})
+            pages (zipmap ["a" "b" "c"] (repeatedly 3 #(v2/signal ["one"])))
+            section (spin (el/section
+                           (when-not (contains? (iv/get-new (track collapsed)) :all)
+                             (el/div {:class "section-items"}
+                                     (ifor-each identity ["a" "b" "c"]
+                                                (fn [id]
+                                                  (let [flags (iv/get-new (track collapsed))
+                                                        rows (iv/get-new (track (get pages id)))]
+                                                    (el/article
+                                                     (when-not (contains? flags id)
+                                                       (el/ul {:class "sub-items"}
+                                                              (ifor-each identity rows
+                                                                         (fn [row] (el/li (str id "-" row))))))))))))))
+            ctl (render/render! (:container p) (spin (el/nav (v2/await section))) (:d p))
+            q #(.querySelector (:container p) %)
+            count-of #(.-length (.querySelectorAll (:container p) %))
+            shell (q "nav")]
+        (is (= 1 (count-of ".section-items")))
+        (is (= 3 (count-of ".sub-items")))
+        (dotimes [i 2]
+          (reset! collapsed #{:all})
+          (is (zero? (count-of ".section-items")))
+          (is (zero? (count-of ".sub-items")))
+          (reset! collapsed #{})
+          (doseq [id ["a" "b" "c"]]
+            (reset! (get pages id) ["one" (str i)])
+            (is (= 1 (count-of ".section-items")))
+            (is (= 3 (count-of ".sub-items"))))
+          (is (= (mapv #(str % "-" i) ["a" "b" "c"])
+                 (mapv #(.-textContent %) (array-seq (.querySelectorAll (:container p) "li:nth-child(2)"))))))
+        (is (identical? shell (q "nav")))
+        (is (empty? (fx/violations)))
+        ((:unmount! ctl))
+        (done)))))
+
+(deftest saved-view-islands-can-share-a-key-with-independent-lifetimes
+  (with-world {}
+    (fn [_ {:keys [doc container]} done]
+      (let [d (browser/make-dom-discharge doc)
+            destroyed (atom [])
+            island (fn [label]
+                     (spin (foreign-node {:key :editor :data-label label
+                                          :on-unmount (fn [_] (swap! destroyed conj label))})))
+            left (.appendChild container (.createElement doc "section"))
+            right (.appendChild container (.createElement doc "section"))
+            a (render/render! left (island "a") d)
+            b (render/render! right (island "b") (browser/make-dom-discharge doc))
+            survivor (.-firstElementChild right)]
+        ((:unmount! a))
+        (let [replacement (render/render! left (island "replacement") d)]
+          (is (= "replacement" (.. left -firstElementChild -dataset -label)))
+          (is (identical? survivor (.-firstElementChild right)))
+          (is (= ["a"] @destroyed))
+          ((:unmount! replacement)))
+        ((:unmount! b))
+        (is (= ["a" "replacement" "b"] @destroyed))
+        (done)))))
+
+(deftest tab-changes-retire-only-the-departed-panel
+  (with-world {}
+    (fn [_ p done]
+      (let [tab (v2/signal :a)
+            tick (v2/signal 0)
+            root (spin (el/main
+                        (el/nav (str (iv/get-new (track tick))))
+                        (el/article {:key (iv/get-new (track tab))}
+                                    (el/p (name (iv/get-new (track tab)))))))
+            {:keys [state] :as ctl} (render/render! (:container p) root (:d p))
+            query #(.querySelector (:container p) %)
+            nav (query "nav")]
+        (doseq [[tab-id n] [[:b 1] [:a 2]]]
+          (let [previous (query "article")]
+            (reset! tab tab-id)
+            (is (= (name tab-id) (.-textContent (query "article"))))
+            (is (false? (.-isConnected previous)))
+            (reset! tick n)
+            (is (identical? nav (query "nav")))
+            (is (= (str n) (.-textContent nav)))))
+        (is (empty? (fx/violations)))
+        ((:unmount! ctl))
+        (is (render/clean? state))
+        (done)))))
