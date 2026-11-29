@@ -800,11 +800,11 @@ remains pending and observable; a timeout cannot certify retirement.
 As the last part of every transition, before it commits (§5.1):
 
 1. **Normalize, to a fixpoint.** Repeat until nothing changes:
-   1. recompute `live(W)`;
+   1. recompute `live(W)` using the post-transition basis and edges. At current T12 the skipped prefix entries have already been released. Other retention reasons still apply;
    2. cancel (T14) every `active` or `parked` run that is not in `live`;
    3. demote every non-idle computation that is not in `live`:
       - its current and stale runs are cancelled;
-      - its `dep` edges are removed;
+      - its `dep` edges are removed and its prefix candidate sets are cleared;
       - the tasks in its `basis` are cancelled;
       - if it has a result or `handles > 0`, it becomes `idle`, with
         `validity` taken from the removed edges' `(debtor, version)`, where
