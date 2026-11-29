@@ -19,6 +19,18 @@
 
 (defn- lis [m] (mock/children (:discharge m) (first (mock/children (:discharge m) :container))))
 
+(defn- check-idle! [w k]
+  #?(:clj (k (v2/idle? w))
+     :cljs
+     (let [deadline (+ (js/Date.now) 2000)]
+       ;; The render revision can arrive while the ready queue is still draining.
+       (letfn [(step []
+                 (let [idle? (v2/idle? w)]
+                   (if (or idle? (>= (js/Date.now) deadline))
+                     (k idle?)
+                     (fx/later step))))]
+         (step)))))
+
 (deftest r-cljs-a-commit-past-the-budget-arrives-later
   (fx/async-world {:budget 8}
                   (fn [env done]
@@ -45,8 +57,11 @@
                                                                 (is (= 100 (count (lis m))))
                                                                 (is (= 2 (render/revision state)) "one commit for the write")
                                                                 (is (empty? (:waiters @(:rev @state))) "no waiter left")
-                                                                (is (v2/idle? (:w env)) "nothing stranded: the world is idle")
-                                                                (unmount!)
-                                                                #?(:clj ((:settle! env)))
-                                                                (is (= :unmounted (render/phase state)))
-                                                                (done)))))))))))))
+                                                                (check-idle!
+                                                                 (:w env)
+                                                                 (fn [idle?]
+                                                                   (is (true? idle?) "nothing stranded: the world reaches idle")
+                                                                   (unmount!)
+                                                                   #?(:clj ((:settle! env)))
+                                                                   (is (= :unmounted (render/phase state)))
+                                                                   (done)))))))))))))))
