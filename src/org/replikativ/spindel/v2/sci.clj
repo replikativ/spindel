@@ -451,11 +451,11 @@
                    ;; `step` binds the state (destructuring, `:or` defaults): SCI
                    ;; code, so it runs inside the adapter with the element's body
                    (v2/new-aseq-at site (inputs ins) (fn [s] (body* cap (fn [ok err] ((step s) ok err)))) init)))
-     :track (fx (fn [x k ek] (v2/track-effect! (v2/row-of x) k ek)))
-     :await (fx (fn [x k ek] (v2/await-effect! (v2/row-of x) k ek)))
+     :track (fx (fn [x k ek] (v2/track-effect! (v2/row-of :track x) k ek)))
+     :await (fx (fn [x k ek] (v2/await-effect! (v2/row-of :await x) k ek)))
      :await-all (fx v2/await-all-effect!)
      :await-any (fx v2/await-any-effect!)
-     :consume (fx (fn [x k ek] (v2/consume-effect! (v2/row-of x) k ek)))
+     :consume (fx (fn [x k ek] (v2/consume-effect! (v2/row-of :take x) k ek)))
      :sleep (fx v2/sleep-effect!)
      :offload (fn [f opts k ek]
                 (let [cap (capture home false)]
