@@ -1,7 +1,8 @@
 ;; From the repo root: clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/v2/oracle/gen/samples-i15.clj
 (ns samples-i15
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track await]]
+  (:require [clojure.string :as str]
+            [org.replikativ.spindel.v2.core :as v2 :refer [spin track await]]
             [org.replikativ.spindel.v2.verify :as v]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -13,7 +14,7 @@
   (v2/release-world! w)
   (assert (true? (v2/await-complete w 2000 ::timeout)))
   (spit (str "formal/test/spindel/v2/oracle/i15-" name ".edn")
-        (str (pr-str (v/log w)) "\n")))
+        (str "[" (str/join "\n " (map pr-str (v/log w))) "]\n")))
 
 (defn output [s x] (v/body-result (first x) [(v/body-read s x)]))
 
