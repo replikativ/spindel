@@ -1915,10 +1915,12 @@
   [r k]
   (when (and (no-finalizers? r) (nil? (g r rw/R-RES))) k))
 
+(defn- running-finalizer? []
+  (when-let [r (active-run)] (pos? (long (or (g r rw/R-INFIN) 0)))))
+
 (defn- finalizer-refusal []
-  (when-let [r (active-run)]
-    (when (pos? (long (or (g r rw/R-INFIN) 0)))
-      (ex-info "effect outside the lexical finalizer domain" {:spindel/invalid :finalizer}))))
+  (when (running-finalizer?)
+    (ex-info "effect outside the lexical finalizer domain" {:spindel/invalid :finalizer})))
 
 (defn ^:no-doc require-body! []
   (when-let [refusal (finalizer-refusal)] (throw refusal)))
@@ -4283,15 +4285,23 @@
           (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
           (commit! w [:handle-drop (g x rw/ID)])))))
 
+(declare internal-after!)
+
 (defn release!
   "T19 by hand: drops this handle now instead of at collection."
   [h]
   (require-handle :release-handle h)
   (let [^Handle h h
+        w (.-w h)
         dropped (.-dropped h)]
-    (when (hs/flag-cas! dropped false true)
-      (let [w (.-w h)]
-        (gated w (when-let [x (row-of h)] (handle-drop! w x))))))
+    (when-not (hs/flag? dropped)
+      (let [drop! #(when (hs/flag-cas! dropped false true)
+                     (when-let [x (row-of h)] (handle-drop! w x)))]
+        ;; Cross-world cleanup discharges only this existing allowance.
+        ;; Defer to the origin gate; T21 may already have revoked it.
+        (if (and (not (identical? w (cw))) (running-finalizer?))
+          (internal-after! w #(when-not (g w rw/W-RELEASED) (drop!)))
+          (host! w drop!)))))
   nil)
 
 (defn cancel-task!
@@ -6454,11 +6464,17 @@
     (do (resource-fire! w z [v false]) (resource-ack! w z))
     (refuse! w [:resource-fire zid])))
 
+(defn ^:no-doc claim-body-state!
+  "Admit a one-shot body operation before making its claim visible."
+  [state expected claimed]
+  (require-body!)
+  (compare-and-set! state expected claimed))
+
 (defn resume!
   "S2: continues the publication's own world with `v`, at most once."
   [pub v]
   (let [w (:world pub)]
-    (when (compare-and-set! (:state pub) :pending :resumed)
+    (when (claim-body-state! (:state pub) :pending :resumed)
       (let-go-world! pub)
       (gated w (sp-fire! w (:act pub) v)))
     nil))
@@ -6467,7 +6483,7 @@
   "S7 = T14: the run parked on the savepoint is cancelled; the resource joins
    at once."
   [w zid state]
-  (when (compare-and-set! state :pending :abandoned)
+  (when (claim-body-state! state :pending :abandoned)
     (gated w
            (if-let [z (sp-res w zid)]
              (let [r (rv w (g z rw/OWNER))]
