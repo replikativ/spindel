@@ -25,6 +25,8 @@
             [clojure.java.io :as io]
             [clojure.set :as set]
             [ansatz.core :as a]
+            [spindel.v2.oracle.i15 :as i15]
+            [spindel.v2.oracle.i15-model :as coherence-model]
             [spindel.v2.state :as s]
             [spindel.v2.edits :as ed]
             [spindel.v2.retain :as rt]
@@ -741,12 +743,19 @@
   allocator before every item), :worlds? (keep the model world after every commit as :worlds),
   :unborn? (an instance's log: a `[:release-world]` before its activation, the first
   `:resource-fire`, is E4's release of an unborn instance, engine.clj `release-unborn`),
+  :i15? (require body witnesses on accepted commits; automatic for instrumented logs),
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
-  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from] :or {from 0 max-diffs 8}}]
+  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from i15?] :or {from 0 max-diffs 8}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
+        coherence (when (or i15? (some #(contains? % :witnesses) log))
+                    (let [previous (if (pos? from)
+                                     (:proj (last (filter :proj (take from log))))
+                                     (when init (world->proj init)))]
+                      (group-by #(+ from (:commit %))
+                                (i15/check-log (drop from log) previous))))
         ;; logs with `[:finally-enter st]`/`[:finally-exit st]` items (sample 4 on) need no
         ;; implicit finally regions or cleanup exits
         explicit-finally? (some #(#{:finally-enter :finally-exit} (first (:item %))) log)
@@ -764,20 +773,34 @@
               :implicit-schedules 0 :implicit-finally 0 :divergences [] :skipped-ids 0
               :worlds (when worlds? [])}]
     (if (>= i (count log))
-      (let [divs (:divergences acc)
-            by-i (into {} (map (juxt :commit identity)) divs)]
-        (assoc acc :divergences
-               (mapv (fn [d] (assoc d :caught-up?
-                                    (empty? (set/intersection (cells (:diffs-all d))
-                                                              (cells (:diffs-all (by-i (inc (:commit d)))))))))
+      (let [by-i (into (sorted-map) (map (juxt :commit identity)) (:divergences acc))
+            coherence (merge-with into coherence (:model-coherence acc))
+            by-i (reduce-kv (fn [ds i issues]
+                              (update ds i #(-> (or % {:commit i :item (:item (nth log i))})
+                                                (assoc :class :real :i15 issues)
+                                                (update :failed-flags (fnil conj []) :i15))))
+                            by-i coherence)
+            divs (vals by-i)]
+        (assoc (dissoc acc :model-coherence) :divergences
+               (mapv (fn [d]
+                       (let [next-d (by-i (inc (:commit d)))]
+                         (assoc d :caught-up?
+                                (and (empty? (set/intersection (cells (:diffs-all d))
+                                                               (cells (:diffs-all next-d))))
+                                     (not (and (:i15 d) (:i15 next-d)))))))
                      divs)
                :n-divergences (count divs)
                :n-real (count (filter #(= :real (:class %)) divs))
                :n-granularity (count (filter #(= :granularity (:class %)) divs))))
-      (let [{:keys [item accepted proj]} (nth log i)
+      (let [{:keys [item accepted proj witnesses]} (nth log i)
             ctx {:w w :post proj :prev prev}
             a (adapt fmt ctx item)
-            keep (fn [acc w] (cond-> acc worlds? (update :worlds conj w)))]
+            keep (fn [acc after]
+                   (cond-> acc
+                     worlds? (update :worlds conj after)
+                     (and accepted (map? witnesses)
+                          (not (coherence-model/coherent? w after witnesses)))
+                     (assoc-in [:model-coherence i] [{:reason :model-coherence :commit i :item item}])))]
         (cond
           (and unborn? (= :release-world (first item))
                (not-any? #(= :resource-fire (first (:item %))) (take i log)))

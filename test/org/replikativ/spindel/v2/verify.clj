@@ -2,7 +2,8 @@
   "Reference Rule R (§3): `live(W)` by a full trace from the §3.1 roots over
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
-  (:require [org.replikativ.spindel.v2.rows :as rw]))
+  (:require [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.rows :as rw]))
 
 (defn- t [^objects row] (long (aget row rw/TYPE)))
 (defn- f [^objects row i] (aget row (int i)))
@@ -205,7 +206,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Projection of the engine state to the §2 tables (oracle input, §11.4)
 
-(defn- intern! [w x] ((requiring-resolve 'org.replikativ.spindel.v2.core/intern-opaque!) w x))
+(defn- intern! [w x] (v2/intern-opaque! w x))
 
 (defn- id [row] (when row (f row rw/ID)))
 
@@ -342,6 +343,74 @@
                                                     (= :release-world (first item)) (assoc :released true))
                                                   (catch Throwable t {:projection-error (str t)})))))
      (when inner (inner w item)))))
+
+(defn versioned-value
+  "A generated input. The driver assigns the source version at creation/write.
+   Metadata preserves equality and survives delivery through a continuation."
+  [v version]
+  (with-meta [v] {::version version}))
+
+(defn body-read
+  "Call with the actual delivered value in the body, including on re-entry."
+  [debtor delivered]
+  (let [r (v2/active-run)
+        version (::version (meta delivered))]
+    (assert (nat-int? version) "untagged I15 input")
+    {:debtor (id (v2/row-of debtor)) :version version :epoch (f r rw/R-EPOCH)
+     :value (intern! (v2/cw) delivered)}))
+
+(defn body-result
+  "Record the producing run's actual reads before T12 applies the equality cutoff.
+   A generated computation used as a debtor can carry its predicted output version."
+  ([value reads] (body-result value reads nil))
+  ([value reads output-version]
+   (let [w (v2/cw)
+         r (v2/active-run)
+         result (with-meta [value] (cond-> {::producer-epoch (f r rw/R-EPOCH)}
+                                     (some? output-version) (assoc ::version output-version)))
+         ledger (::ledger (meta (f w rw/W-HOOK)))]
+     (swap! ledger assoc-in [(id w) :pending (id r)]
+            {:creditor (id (f r rw/R-OF)) :epoch (f r rw/R-EPOCH)
+             :value result :reads (vec reads)})
+     result)))
+
+(defn coherence-hook
+  "A projecting hook for one instrumented world family. Forks inherit the
+   producer journal at the cut. T12 publishes only evidence for its own run."
+  []
+  (let [ledger (atom {})]
+    (with-meta
+      (projecting-hook
+       (fn [w [op run :as item]]
+         (let [wid (id w)
+               comps (into {} (for [c (rows w) :when (= rw/T-COMP (t c))] [(id c) c]))
+               {:keys [pending published]} (get @ledger wid)
+               produced (when (= :complete op) (get pending run))
+               c (get comps (:creditor produced))
+               published (cond-> (select-keys published (keys comps))
+                           (and c (= (:epoch produced) (f c rw/C-DONE-EPOCH) (f c rw/C-EPOCH)))
+                           (assoc (:creditor produced)
+                                  (assoc produced :completed? (= (subvec item 2)
+                                                                 [1 (intern! w (:value produced))]))))
+               journal {:pending (if (= :complete op) (dissoc pending run) pending)
+                        :published published}
+               witnesses (into {}
+                               (for [[cid p] published
+                                     :let [c (comps cid)
+                                           v (:value p)
+                                           cached (f c rw/C-RESULT)
+                                           equal? (and (:completed? p) (= v cached))]]
+                                 [cid (assoc (dissoc p :value :completed?)
+                                             :result-equal? equal?
+                                             :result [:ok (intern! w (if equal? cached v))])]))
+               ^java.util.ArrayList log (f w rw/W-LOG)
+               i (dec (.size log))]
+           (swap! ledger (fn [m]
+                           (cond-> (assoc m wid journal)
+                             (#{:fork-host :fork} op) (assoc (peek item) journal)
+                             (= :release-world op) (dissoc wid))))
+           (.set log i (assoc (.get log i) :witnesses witnesses)))))
+      {::ledger ledger})))
 
 (defn log
   "The commit log (opaque payloads are interned Nats already)."

@@ -1853,7 +1853,13 @@
   (=> (= (i14-validity-rule-r S (List.cons Nat x R) w) true) (= (ranks-ok w) true)
       (= (tbl-all (vent14 (:next-id w) (comp-rank w x) (:comps w)) (validity-of w x)) true))
   (intros h hr)
-  (simp only [validity-of])
+  (cases hd (dirty-cache w x))
+  (case [true]
+    (have hs := (i14-validity-rule-r-well-formed _ _ w h))
+    (simp only [validity-of hd tbl-all vent14 (crank-comp-rank w x) Nat.beq_refl
+                (zero-rlt w (comp-rank w x) hs) (zero-vdn w (:next-id w) (comp-rank w x) hs)
+                Bool.and_self]))
+  (simp only [validity-of hd])
   (apply (valid-list-all w (vent14 (:next-id w) (comp-rank w x) (:comps w)) (tbl-filter (dep-of x) (:edges w))))
   (intros e hm)
   (have z := (mem-filter14 EdgeRow (dep-of x) e (:edges w) hm))
