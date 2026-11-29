@@ -1355,6 +1355,53 @@
   (exact (i7-idle-intro _ (well-formed-comp-upd w x f hid hp (i7-idle-well-formed w h))
            (i7-idle-keys-ok-comp-upd-aw x f hid hs (:comps w) (:runs w) (:edges w) ha (i7-idle-rest-of w h)))))
 
+;; Basis writers target an awake computation and preserve its idle flag.
+(a/theorem i7-basis-awake-update [w :- World, x :- Nat, f :- (=> CompRow CompRow),
+                                  hi :- (forall [c :- CompRow] (= (:idle (f c)) (:idle c)))]
+  (=> (= (awake (:comps w) x) true) (= (lit-i7-basis w) true)
+      (= (lit-i7-basis (comp-upd w x f)) true))
+  (intros awake-ok basis)
+  (change (= (tbl-all idle-basis-ok (tbl-upd comp-id x f (:comps w))) true))
+  (have both-ok := (tbl-all-mono2 CompRow idle-basis-ok (not-idle-if-id x)
+                    (both idle-basis-ok (not-idle-if-id x))
+                    (fn [c :- CompRow, left :- (= (idle-basis-ok c) true),
+                         right :- (= (not-idle-if-id x c) true)]
+                      (both-of CompRow idle-basis-ok (not-idle-if-id x) c left right))
+                    (:comps w) basis awake-ok))
+  (apply (tbl-all-upd CompRow comp-id x f (both idle-basis-ok (not-idle-if-id x)) idle-basis-ok _ _ (:comps w) both-ok))
+  (intros c ok matches)
+  (have awake-row := (both-right CompRow idle-basis-ok (not-idle-if-id x) c ok))
+  (have id (= (Nat.beq (:id c) x) true)) (exact matches)
+  (simp only [not-idle-if-id id Bool.not_true Bool.false_or] at awake-row)
+  (have not-idle := (bnot-true _ awake-row))
+  (simp only [idle-basis-ok (hi c) not-idle Bool.not_false Bool.true_or])
+  (intros c ok skips)
+  (exact (both-left CompRow idle-basis-ok (not-idle-if-id x) c ok)))
+
+(a/theorem i7-basis-record [w :- World, r :- RunRow, id :- Nat]
+  (=> (= (awake (:comps w) (:of r)) true) (= (lit-i7-basis w) true)
+      (= (lit-i7-basis (record-basis w r id)) true))
+  (intros awake-ok basis)
+  (cases hc (in-comp w r))
+  (case [false] (simp only [record-basis hc]) (exact basis))
+  (case [true]
+    (simp only [record-basis hc])
+    (exact (i7-basis-awake-update w (:of r) (comp-add-basis (Created.mk id (:effect-index r)))
+             (fn [c :- CompRow] (Eq.refl (:idle c))) awake-ok basis))))
+
+(a/theorem i7-basis-respawn [w :- World, r :- RunRow, id :- Nat]
+  (=> (= (awake (:comps w) (:of r)) true) (= (lit-i7-basis w) true)
+      (= (lit-i7-basis (respawn-raw w r id)) true))
+  (intros awake-ok basis)
+  (exact (i7-basis-awake-update w (:of r) (comp-rebasis (Created.mk id (:effect-index r)))
+           (fn [c :- CompRow] (Eq.refl (:idle c))) awake-ok basis)))
+
+(a/theorem i7-basis-record-normal-token [w :- World, st :- Nat, r :- RunRow, id :- Nat]
+  (=> (= (i7-idle w) true) (= (tok-run w st) (Option.some RunRow r)) (= (in-cleanup w st) false)
+      (= (lit-i7-basis w) true) (= (lit-i7-basis (record-basis w r id)) true))
+  (intros shape token normal basis)
+  (exact (i7-basis-record w r id (tok-awake w st r shape token normal) basis)))
+
 (a/theorem i7-idle-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (=> (= (awake (:comps w) c) true) (= (i7-idle w) true) (= (i7-idle (cut-suffix w c has cut cid)) true))
   (intros ha h)
