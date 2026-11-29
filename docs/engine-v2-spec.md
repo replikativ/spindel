@@ -1,13 +1,10 @@
 # Spindel engine v2: specification
 
 Status: **v1.5.1, signed off 2026-11-04, with numbered spec patches.**
-Q4 and Q6–Q9 proceed with their proposals (§12). **Z#66 is the planned
-restricted-cleanup contract (2026-11-05), specified before implementation.**
-Its first slice is lexical cleanup operations and fork isolation; its dependent
-second slice is world close/join. Neither slice is claimed implemented or
-formally accepted here. References to Z#66 below state the target contract;
-they do not describe shipped runtime behavior. Existing native protected-wait
-prototypes are not acceptance evidence for this smaller operation API.
+Q4 and Q6–Q9 proceed with their proposals (§12). **Z#66 slice 1 is implemented and modelled.**
+It covers lexical cleanup operations and fork isolation. The dependent world
+close/join slice remains planned. §11.3 records the kernel-checked scope and
+the remaining obligations for formal acceptance.
 
 ## History and tags
 
@@ -200,14 +197,14 @@ prototypes are not acceptance evidence for this smaller operation API.
     its owning task/scope to propagate cancellation; an externally created
     race is shared. Explicit `spin (await-any ...)` remains reactive.
   - Z#66 (§2–3, T12–T14, T21, T23–T26, B3/B8/B9, I6/I9/I11, §8.1,
-    L2): planned explicit one-shot cleanup operations may be awaited only in
+    L2): explicit one-shot cleanup operations may be awaited only in
     lexical finalizers, including on normal entry. Cancellation publishes its
     result before cleanup retires, and preserves a sealed cleanup continuation.
     Inherited waits fail locally with `::forked`, including queued completions.
     World close/join additionally needs owned-child terminal acknowledgement
     (second slice). This supersedes Z#35's one-slice unwind and Z#40's prohibition
-    of all cleanup waiting; ordinary offload remains forbidden. Formal obligations
-    for these transitions are pending (§11), alongside the existing Z#64/I15 work.
+    of all cleanup waiting; ordinary offload remains forbidden. §11.3 records the
+    proof status for these transitions.
 
   - Z#67 (C1, user decision 2026-11-16, `c1-cancellation-joins-design.md`):
     world completion (T21: released, every run retired, owned worlds complete
@@ -215,7 +212,7 @@ prototypes are not acceptance evidence for this smaller operation API.
     the whole run-scope subtree at request time (T14, Q10), synchronous
     finalizers (B8 reduced to suspension), `await-op` with a race-safe
     controller and `idle?`. Task-level joins, deadlines and cross-world
-    `spawn-in` follow; Z#66's cleanup operations remain planned.
+    `spawn-in` follow; Z#66 slice 1 now implements cleanup operations.
   - Z#68 (T21, Z#40, Z#56; found by the C1 model): a released world takes no
     new root, also from its own cleanup slice: observe, pin and host waits
     are refused (`::released`, no item), so a quiet released world stays
@@ -476,8 +473,8 @@ first-class.
 
 **G5 – verification.**
 - Safety (I1–I13, L1, L4 and the safety half of L5) is a proof gate in
-  ansatz over opaque continuations (§7, §11). Z#66's amended invariants and
-  transitions remain unencoded/unproved; existing proofs do not cover them.
+  ansatz over opaque continuations (§7, §11). §11.3 lists the separate proofs for
+  the modelled Z#66 slice 1 transitions.
 - Join progress (L2) requires the finite, acyclic, acknowledging cleanup
   assumptions below. Extending the per-run measure lemma for Z#66 is pending.
 - The engine is checked against the ansatz-compiled model by differential
@@ -561,7 +558,7 @@ These belong to yggdrasil and dvergr, which build on §9.
   - a native operation.
 - **Finalizer** `F`: a lexical `finally` region that is open in a run; its
   boundary remains open until its body returns or throws, including while waiting.
-- **Cleanup operation** `O` (Z#66, planned): an opaque one-shot capability for
+- **Cleanup operation** `O` (Z#66, slice 1): an opaque one-shot capability for
   an explicitly declared, already-owned resource close/join. It is not a Spin,
   Task, deferred, mailbox, signal or arbitrary CPS function. Its adapter has
   finite nonblocking registration; physical close belongs to the operation,
@@ -569,7 +566,7 @@ These belong to yggdrasil and dvergr, which build on §9.
   permitted to await it) is distinct from its **target** (the resource/world
   being closed). Origin checks compare the awaiting world with that observation
   origin, not with the target's world (§9). This is not a user-extensible scheduler.
-- **Cleanup waiter** `Q` (Z#66, planned): one run's observation of `O`, holding
+- **Cleanup waiter** `Q` (Z#66, slice 1): one run's observation of `O`, holding
   a sealed finalizer continuation rather than an ordinary activation or edge.
 - **Handle** `H`: a host object, for example `Spin`, a signal, a fork
   handle or a savepoint publication. Handles are weak and are never liveness
@@ -636,7 +633,7 @@ World  = { scopes  : S ↦ {parent: S?, kind: root|run|explicit, open: Bool}
                    subscribers, outcome}? }                 ; Z#66 slice 2: fresh world-local state
 ```
 
-**Planned finalizer state (Z#66).** A boundary records the pending body
+**Finalizer state (Z#66 slice 1).** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
 registered region active; only exit removes it, on either success or exception.
 Generated exit bookkeeping is not another finally region. A normally entered
@@ -1212,7 +1209,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:spindel/fork-local true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion (Z#70) and W1 are re-checked. `W.retire := ⊥`. |
 | T29 | `reject(R, X)` (Z#83) | **Requires:** a valid token of a computation run of `C` (§2), `C` not idle, `X` in `C.basis`. A creation of `R` rejected `X` (captures, path, kind or initial state differ, §5.2): `X` moves from `basis` to the adoption basis, before the creation's own item. Nothing else changes; T12 releases it, the next T11 drops it. |
 
-**Planned cleanup transitions (Z#66, slice 1; not yet implemented/modelled):**
+**Cleanup transitions (Z#66 slice 1, implemented and modelled):**
 
 | # | Item | Effect |
 |---|---|---|
@@ -1377,13 +1374,13 @@ interpreter of the same trees:
   host `deref`, sleep or lock wait. Ordinary body work goes through `offload`;
   finalizer physical close uses the declared cleanup adapter (B8, Z#66). A
   violation stalls only its own world; it cannot break an invariant.
-- **B8, C1 (in force):** finalizers are synchronous. A suspending effect inside
+- **B8, historical C1 contract:** finalizers are synchronous. A suspending effect inside
   a finally clause (an await on an unsettled debtor, a take/acquire that would
   wait, offload, sleep, external, `await-op`, fork, savepoint), on normal and
   cancellation entry alike, fails with `::invalid :finalizer`. The run tracks
   the finally clauses it executes, separately from its open regions. The
-  broader Z#66 contract below remains planned.
-- **B8 (A#7, Z#66, planned):** every lexical finalizer has the same restricted effect
+  Z#66 contract below supersedes this restriction.
+- **B8 (A#7, Z#66 slice 1):** every lexical finalizer has the same restricted effect
   domain on normal return, error and cancellation. It may write, deliver, post,
   release, close, and suspend only with `await-finalization` on an explicit
   cleanup operation. Reject ordinary await/track/external/sleep, ordinary offload
@@ -1521,7 +1518,7 @@ difference, since every access to `W′`'s rows goes through its gate.
     counterpart in `W′`, so no acknowledgement is invented.
 - **Inherited `savepoint` edges**, other than `W′.pending-activation`, also
   fire `err ::forked`: the child has no publication for them (W#8).
-- **Z#66 inherited cleanup waits (planned slice 1):** fork captures descriptors
+- **Z#66 inherited cleanup waits (slice 1):** fork captures descriptors
   lazily, preserving O(1) creation. The child has fresh close state and inherits
   no parent physical controller, callback or host subscription authority.
   First local activation resumes each inherited pending **or already queued but
@@ -1938,8 +1935,8 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - Partial: I2 (member edges of current runs; "every basis member exists or
      is idle" is not proved), I7 (the empty-basis clause is checked by the
      oracle, not proved), I13 (guard lemmas only).
-   - Out of scope: I6 (continuations are opaque ids) and I11b (the census
-     gate). Z#66 waiters and I15 are not modelled (§11.3).
+   - Outside this induction: I6 (opaque continuation IDs), Z#66 lexical
+     steps (§11.3), I11b (the census gate), and I15.
    - L1 is proved in state form (`live-converged`/`normalized` premises),
      with the premises discharged by P1/P2 separately.
    - I8 rests on a model-only guard, `cur-closed`: a spawn or creation is
@@ -1968,9 +1965,25 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
 3. **Join.** The pre-Z#66 L2 argument uses the measure lemma on `μ(R)`
    and well-foundedness of ℕ × ℕ. That argument does not cover suspended
-   finalizers. Z#66 needs explicit cleanup-enter/wait/complete/exit steps and
-   preservation of I6/I9/I11, plus a progress lemma under L2's finite, acyclic,
-   acknowledging and fair-dispatch assumptions.
+   finalizers. The model encodes cleanup enter, wait, sealed completion and exit.
+   The progress lemma under L2's finite, acyclic, acknowledging and
+   fair-dispatch assumptions remains pending for slice 2.
+
+   **Z#66 slice 1 proof scope** (model `dc20dc73`, strict replay `f0ee5d8a`).
+   On pinned ansatz 0.2.654 the kernel checks I6 placement at the opaque waiter,
+   once-only and stale completion, preservation of the descriptor across cancellation,
+   and I9 for the lexical transitions. It also checks the I11a obligation independent
+   of demand, preservation across boundary updates and exit with a failure report
+   under the round and participating-run hypotheses, and the last-slice retirement
+   predicate. Family lemmas check parent-to-owned-child admission, copied-origin
+   refusal, inheritance of descriptors and preservation of other worlds. Strict
+   replay exercises the fork cut with a queued success. The existing `SysReach`
+   induction still quantifies over its original dispatcher.
+
+   On ansatz 0.2.683 the boundary, cancellation, I9, family and retirement lemmas
+   were kernel-checked, using isolated checks for downstream declarations. The
+   integrated check stopped at `dn2-of-ncw`; the I11a proofs remain verified
+   only on 0.2.654. I11b remains a census gate.
 
    **Z#66 acceptance remains pending.** Required formal obligations are: exact
    once-only boundary/waiter consumption through cancel/queued completion;
