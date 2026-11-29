@@ -17,7 +17,7 @@
         (let [expected {:spindel/invalid :signal :expected :world :actual actual}]
           (is (= expected (error-data #(v/signal bad 0))))
           (is (= expected (error-data #(binding [v/*world* bad] (v/signal 0)))))))
-      (finally (v/release-world! w)))
+      (finally (legacy/stop-context! ctx) (v/release-world! w)))
     (is (:spindel/released (error-data #(v/signal w 0))))))
 
 (deftest cancel-rejects-a-non-task-before-enqueue
