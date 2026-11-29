@@ -4,6 +4,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is use-fixtures]]
             [org.replikativ.spindel.v2.core :as v2 :refer [spin await track]]
+            [org.replikativ.spindel.v2.verify :as verify]
             [org.replikativ.spindel.v2.port.helpers :refer [checked-fixture]]))
 
 (use-fixtures :each checked-fixture)
@@ -58,3 +59,17 @@
 
 (deftest rerun-is-for-computations
   (is (thrown? Exception (v2/rerun! (v2/signal 0)))))
+
+(deftest rerun-logs-the-full-cut-as-dispatch
+  (let [s (v2/signal 1)
+        c (spin (v2/with-key :child (spin :child)) (:new (track s)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (let [offset (count (verify/log v2/*world*))]
+        (v2/rerun! c)
+        (is (= [:rerun :dispatch]
+               (->> (drop offset (verify/log v2/*world*))
+                    (map (comp first :item))
+                    (filter #{:rerun :start :dispatch})
+                    vec))))
+      (finally (stop)))))

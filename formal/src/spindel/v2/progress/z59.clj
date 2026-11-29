@@ -122,8 +122,8 @@
   (=> (= (entry-edge w c) (Option.some EdgeRow e))
       (= (tbl-all (z59-or-not (fired-dep-of c) (z59-ge (:id e))) (:edges w)) true))
   (intro h)
-  (simp only [entry-edge] at h)
-  (exact (z59-all-of-filter (z59-ge (:id e)) (fired-dep-of c) (:edges w) (And.right (z59-earliest-min _ (Option.none EdgeRow) e h)))))
+  (have first-fired := (entry-is-earliest w c e h))
+  (exact (z59-all-of-filter (z59-ge (:id e)) (fired-dep-of c) (:edges w) (And.right (z59-earliest-min _ (Option.none EdgeRow) e first-fired)))))
 
 ;; after the cut, a fired dep edge of c is E's id
 (a/defn z59-p1 [c :- Nat, i :- Nat, r :- EdgeRow] Bool (Bool.or (z59-nf c r) (Nat.beq (:id r) i)))
