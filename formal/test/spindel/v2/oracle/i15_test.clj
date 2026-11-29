@@ -13,19 +13,29 @@
     (is (some? cut))
     (is (empty? (i15/check-log parent nil)))
     (is (empty? (i15/check-log (sample "nested") nil)))
-    (is (empty? (i15/check-log (sample "child") cut)))
+    (let [child (sample "child")]
+      (is (= 1 (get-in (first child) [:witnesses 4 :reads 0 :version])))
+      (is (empty? (i15/check-log child cut))))
     (is (empty? (i15/check-log (sample "stale") nil))))
   (let [log (sample "writes")
-        stale (i15/check-log log nil)
-        first-bad (first stale)
-        c (:comp first-bad)
-        entry (nth log (:commit first-bad))]
-    ;; T12 retains the previous equal object, including its older read tape.
+        completions (filter #(= :complete (first (:item %))) log)
+        [older newer] (take-last 2 completions)
+        evidence #(get-in % [:witnesses 4])]
+    (is (empty? (i15/check-log log nil)))
+    (is (= (:result (evidence older)) (:result (evidence newer))))
+    (is (= (get-in older [:proj :comps 4 :version]) (get-in newer [:proj :comps 4 :version])))
+    (is (true? (:result-equal? (evidence newer))))
+    (is (= [2 3] (mapv #(get-in (evidence %) [:reads 0 :version]) [older newer])))
+    (is (= :reads (:reason (first (i15/violations nil (:proj newer)
+                                   (assoc-in (:witnesses newer) [4 :reads] (:reads (evidence older))))))))))
+
+(deftest unfilled-any-loser
+  (let [log (sample "await-any")
+        first-bad (first (i15/check-log log nil))
+        issues (i15/check-log log nil)]
     (is (= :complete (first (:item first-bad))))
-    (is (= #{:epoch :reads} (set (map :reason stale))))
-    (is (= (get-in entry [:proj :comps c :result]) (get-in entry [:witnesses c :result])))
-    (is (= [2] (mapv :version (get-in entry [:witnesses c :reads]))))
-    (is (some #(and (= :reads (:reason %)) (= [3] (mapv second (:saved %)))) stale))))
+    (is (some #(and (= :current-version (:reason %)) (= 4 (:debtor %))
+                    (nil? (:seen %)) (zero? (:current %))) issues))))
 
 (deftest stale-nested-validation
   (let [cache {:idle true :pending 0 :version 1 :epoch 1 :done-epoch 1 :result [:ok 9]}
@@ -50,5 +60,6 @@
                  :reads [{:debtor 3 :version 2 :epoch 3 :value 22}]}}
         stale (assoc-in body [4 :reads 0 :version] 1)]
     (is (empty? (i15/violations nil p body)))
+    (is (= :result (:reason (first (i15/violations nil p (assoc-in body [4 :result-equal?] false))))))
     (is (= [{:reason :reads :comp 4 :saved [[3 2]] :body [[3 1]]}]
            (i15/violations nil p stale)))))

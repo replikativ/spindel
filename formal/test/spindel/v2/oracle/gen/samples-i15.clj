@@ -8,7 +8,7 @@
 
 (defn world []
   (v2/world {:verify? true :slice-ms nil :budget 4096
-             :hook (v/projecting-hook v/coherence-hook)}))
+             :hook (v/coherence-hook)}))
 
 (defn dump! [name w]
   (v2/release-world! w)
@@ -32,9 +32,13 @@
       (let [stop (v2/observe! c cb)]
         (v2/call-in! w #(do (v2/write! s (v/versioned-value 6 1))
                             (v2/write! s (v/versioned-value 7 2))))
-        (assert (= [7] (v2/value c 2000 ::timeout)))
-        (v2/write! s (v/versioned-value 7 3))
-        (assert (= [7] (v2/value c 2000 ::timeout)))
+        (let [old (v2/value c 2000 ::timeout)]
+          (assert (= [7] old))
+          (v2/write! s (v/versioned-value 7 3))
+          (let [cached (v2/value c 2000 ::timeout)]
+            (assert (identical? old cached))
+            (assert (< (::v/producer-epoch (meta cached))
+                       (:epoch (first (vals (:witnesses (peek (v/log w))))))))))
         (stop))))
   (dump! "writes" w))
 
@@ -53,9 +57,11 @@
   (binding [v2/*world* w]
     (let [s (v2/signal (v/versioned-value 1 0))
           c (spin (output s (iv/get-new (track s))))
-          _ (assert (= [1] (v2/value c 2000 ::timeout)))
+          old (v2/value c 2000 ::timeout)
+          _ (v2/write! s (v/versioned-value 1 1))
+          _ (assert (identical? old (v2/value c 2000 ::timeout)))
           child (v2/fork! w)]
-      (v2/write! (v2/in-world child s) (v/versioned-value 3 1))
+      (v2/write! (v2/in-world child s) (v/versioned-value 3 2))
       (assert (= [3] (v2/value (v2/in-world child c) 2000 ::timeout)))
       (assert (= [1] (v2/value c 2000 ::timeout)))
       (dump! "child" child)))
@@ -78,5 +84,17 @@
       (v2/write! s (v/versioned-value 2 1))
       (assert (= [2] (v2/value outer 2000 ::timeout)))))
   (dump! "nested" w))
+
+;; T6 retains the unfilled loser as a dependency. Its absent seen violates
+;; the literal I15(a) at T12, even with exact evidence from the winning body.
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [a (v2/signal (v/versioned-value 31 0))
+          b (v2/signal (v/versioned-value 41 0))
+          c (spin (output a (v2/await-any [a b])))
+          stop (v2/observe! c (fn [_ _]))]
+      (assert (= [31] (v2/value c 2000 ::timeout)))
+      (stop)))
+  (dump! "await-any" w))
 
 (shutdown-agents)

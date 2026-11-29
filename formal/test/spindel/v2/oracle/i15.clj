@@ -1,7 +1,7 @@
 (ns spindel.v2.oracle.i15
   "Projection check for instrumented programs. Call violations at each commit,
   passing the previous projection of the same world (fork parent at the cut).
-  Witnesses travel on the cached body result, outside opaque-value interning.")
+  The body records witnesses before T12 applies result equality.")
 
 (defn- live? [{:keys [idle done-epoch epoch pending]}]
   (and (not idle) (= epoch done-epoch) (zero? pending)))
@@ -32,7 +32,7 @@
 
 (defn violations
   "Returns diagnostic maps. witnesses maps computation id to the evidence
-  attached to its actual result. Missing evidence for a live/cache row fails."
+  from its producing run. Missing evidence for a live/cache row fails."
   [prev p witnesses]
   (vec
    (for [[id c] (:comps p)
@@ -46,7 +46,8 @@
                 (when-not (and w (sequential? (:reads w))) [{:reason :missing-witness}])
                 (when-not (= (:epoch c) (:done-epoch c) (:epoch w))
                   [{:reason :epoch :current (:epoch c) :done (:done-epoch c) :body (:epoch w)}])
-                (when-not (= [id (:result c)] [(:creditor w) (:result w)])
+                (when-not (and (not (false? (:result-equal? w)))
+                               (= [id (:result c)] [(:creditor w) (:result w)]))
                   [{:reason :result}])
                 (when-not (= (frequencies pairs) (frequencies observed))
                   [{:reason :reads :saved (vec pairs) :body (vec observed)}])
