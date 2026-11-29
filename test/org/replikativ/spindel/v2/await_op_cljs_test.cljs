@@ -21,7 +21,7 @@
   (async done
     (let [world (v2/world)
           handle (binding [v2/*world* world]
-                   (v2/spin (v2/await-op (fn [resolve _] (resolve :ran)))))]
+                   (v2/spin (v2/await-op (fn [succeed _] (succeed :ran)))))]
       (checked-outcome! world handle done
                         #(v2/value-async handle (fn [value err?] (% [value err?])))
                         #(is (= [:ran false] %))))))
@@ -32,9 +32,9 @@
           started? (atom false)
           handle (binding [v2/*world* world]
                    (v2/task
-                     (v2/await-op (fn [resolve _]
+                     (v2/await-op (fn [succeed _]
                                     (reset! started? true)
-                                    (resolve nil)))))]
+                                    (succeed nil)))))]
       ;; The executor runs the start in a later JS macrotask.
       (v2/cancel-task! handle)
       (checked-outcome! world handle done
