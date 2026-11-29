@@ -429,3 +429,13 @@
   (simp only [react-add hk]) (exact h)
   (simp only [react-add hk])
   (exact (raise-run-ranks w (valid-edge w c v) c (:debtor v) h (rfl) (rfl) (react-ok-raise w c v hk))))
+
+;; A positive T6 graph precheck witnesses a path from a proposed debtor to the creditor.
+(a/theorem await-cycle-sound [w :- World, r :- RunRow, ds :- (List Nat)]
+  (=> (= (await-cycle w r ds) true)
+      (Reach (dep-debtors (:edges w)) ds (:of r)))
+  (intro h)
+  (simp only [await-cycle Bool.and_eq_true] at h)
+  (have p := (And.right h))
+  (rw [reach-run-l-eq] at p)
+  (exact (reach-run-sound _ (dep-debtors (:edges w)) ds (:of r) p)))

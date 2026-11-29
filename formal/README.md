@@ -449,7 +449,7 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 | I10 runs | `lit-i10-current`, `inv-i10-comp`, `inv-i10-task`, `inv-i10-slice` | `step-lit-i10-current-total` (`inv.i10`), `alive-run-latest-i10-comp` (`inv.alive-runs`), `step-lit-i10-task-total` (`inv.base`), `step-i10-slice` (`inv`) | proved |
 | I11a retention from obligations | `inv-i11a` | `step-i11a-total` (`inv.i11`) | proved (the Z#66 obligations are not modelled) |
 | I11b bounded fan-out | none | none | out of scope: a census gate |
-| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`) | proved for the order; "refuses with ::cycle iff the propagation reaches the debtor" is open (T6 also refuses when the raise loop runs out of fuel) |
+| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`), `await-cycle-sound` (`inv.rank`), `current-members-cycle-converged` (`inv.members.await-fill`), `raise-fuel-length` (`progress.casc`) | proved for rank order. The graph precheck is sound and converges on well-formed input. The rank-raise loop receives `1 + #comps × (1 + #edges)` pops, measured after the new edge is inserted. T6 also refuses on exhaustion. The exact `::cycle` equivalence remains open. |
 | I13 coherence as guards | guard lemmas | `i13-fire-dep-live`, `i13-fire-dep-stale`, `i13-fire-wait-stale`, `i13-complete-stale`, `i13-complete-raw-stale` (`inv`) | partial: a wait edge on a computation debtor has no liveness lemma |
 | I14 validity acyclic | `vsucc14`, `i14-ordered` | `step-i14-total` (`inv.i14`) | proved |
 | I15 coherence of results | none | none | open (not modelled) |
