@@ -5258,9 +5258,7 @@
           k (or (g w rw/W-KIDS)
                 (let [k (hs/kids)] (when (g w rw/W-RELEASED) (hs/kids-released! k)) (s! w rw/W-KIDS k) k))]
       (hs/kids-add! k 1)
-      (try
-        (when-not (install-owner-edge! child w nil t) (kid-done! t))
-        (catch #?(:clj Throwable :cljs :default) e (kid-done! t) (throw e))))))
+      (when-not (install-owner-edge! child w nil t) (kid-done! t)))))
 
 (defn- internal-after!
   "`(f)` as an internal item of `w`, never taking two gates: from inside
@@ -6010,21 +6008,24 @@
               (recur (into (cond-> remaining parent (conj parent)) waiters) (conj seen id)))))))))
 
 (defn- install-owner-edge! [child owner old token]
-  (lt/locked
-   (fn []
-     ;; For deferred acceptance the owner was fixed before publication.
-     ;; Transfers see that edge even before the owner can install its token.
-     (cond
-       (transfer-cycle? child owner)
-       (if old false (throw (invalid-op :ownership "ownership would close a cleanup join cycle")))
-       (nil? token) (s! child rw/W-PUB-WORLD owner)
-       :else
-       (let [cell (g child rw/W-KID-TOKEN)
-             installed? (if old (hs/kid-move! cell old token) (hs/kid-accept! cell token))]
-         (when (and installed? (logging? child))
-           (swap! (:owner-events (g child rw/W-FAMILY)) conj [(id-of child) (id-of owner)]))
-         (when-not old (s! child rw/W-PUB-WORLD nil))
-         installed?)))))
+  (let [cell (g child rw/W-KID-TOKEN)]
+    (cond
+      ;; A fresh child cannot already be on a path to its owner. Reserve
+      ;; before publication; regular acceptance takes just the token CAS.
+      (nil? token) (s! child rw/W-PUB-WORLD owner)
+      (and (nil? old) (nil? (g child rw/W-PUB-WORLD)) (not (logging? child)))
+      (hs/kid-accept! cell token)
+      :else
+      (lt/locked
+       (fn []
+         ;; Keep the designated-edge handoff and journal cut atomic with
+         ;; cleanup admission. Only moving an existing edge changes ancestry.
+         (when-not (and old (transfer-cycle? child owner))
+           (let [installed? (if old (hs/kid-move! cell old token) (hs/kid-accept! cell token))]
+             (when (and installed? (logging? child))
+               (swap! (:owner-events (g child rw/W-FAMILY)) conj [(id-of child) (id-of owner)]))
+             (when-not old (s! child rw/W-PUB-WORLD nil))
+             installed?)))))))
 
 (deftype CleanupOperation [origin origin-id target child terminal state declaration-path declaration-cut])
 
