@@ -742,8 +742,15 @@
 
 ;; Z#77 tripwires on every replayed world of the fork-local samples: LOC1 and LOC2 (spindel.v2.local; their
 ;; preservation by the step is not proved yet), and the retirement's post-condition right after the child's
-;; `[:retire-local]` (retire-clean, executable form): no run of a fork-local task, no cleanup entry, every fork-local
-;; task done
+;; `[:retire-local]`: each selected run and its cleanup entry are gone, and each surviving local task is done.
+(defn- check-selected-retirement [n before after]
+  (let [selected (set (en/local-order before))]
+    (is (seq selected) (str n ": T28 selected inherited runs"))
+    (is (not-any? selected (map :id (:runs after))) (str n ": selected runs retired"))
+    (is (not-any? selected (map :run (:cleanup after))) (str n ": selected cleanup removed"))
+    (is (every? #(not= s/res-none (:tag (:result %))) (filter :local (:tasks after)))
+        (str n ": each surviving fork-local task is done"))))
+
 (deftest fork-local-closure
   (doseq [[n spec] fork-local-specs
           :let [fam (o/replay-family spec)]
@@ -751,11 +758,23 @@
           w (cons init (:worlds res))]
     (is (and (lc/loc1 w) (lc/loc2 w)) (str "sample " n " " k ": LOC1, LOC2")))
   (doseq [[n spec] fork-local-specs
-          :let [{:keys [res]} (derived (o/replay-family spec))
-                w (first (:worlds res))]]
-    (is (not-any? #(en/run-of-local w %) (:runs w)) (str n ": no run of a fork-local task after [:retire-local]"))
-    (is (empty? (:cleanup w)) (str n ": no cleanup entry after [:retire-local]"))
-    (is (every? #(not= s/res-none (:tag (:result %))) (filter :local (:tasks w))) (str n ": every fork-local task is done"))))
+          :let [{:keys [res init]} (derived (o/replay-family spec))]]
+    (check-selected-retirement n init (first (:worlds res)))))
+
+(deftest fork-local-retirement-preserves-unrelated-cleanup
+  (let [root (log "z77-unrelated-cleanup-root")
+        child (log "z77-unrelated-cleanup-child")
+        spec {:root {:kind :root :log root}
+              :child {:kind :fork-host :from :root :log child
+                      :at (c1-idx root #(= :fork-host (first %)))}}
+        family (o/replay-family spec)
+        {:keys [init res]} (:child family)
+        after (first (:worlds res))]
+    (doseq [[k {:keys [res]}] family]
+      (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res))))
+    (is (= [:retire-local] (:item (first child))))
+    (check-selected-retirement "unrelated cleanup" init after)
+    (is (= [5] (mapv :run (:cleanup after))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Z#78 host throws, samples 61-62 (engine-v2 a1e7b88, generator oracle/gen/samples-host-throws.clj). The model has
