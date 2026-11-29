@@ -5,7 +5,7 @@
     dm     a dep or marked edge's creditor computation (if any) is not idle (I7's edge part,
            P3's `dep-active`; marked: its pending count is exact, so an idle computation has
            pending 0)
-    clean  an idle computation has no run and no adoption basis or baselines
+    clean  an idle computation has no run, basis, adoption basis or baselines
     sn     a run that holds the slice in normal mode is alive (a track / an await is by an
            alive run, so its computation is not idle)
   Every composite well-formed lemma is restated for the bundle by the generic tree
@@ -41,7 +41,9 @@
 (a/defn dm-one [cs :- (List CompRow), e :- EdgeRow] Bool
   (Bool.or (Bool.not (Bool.or (Nat.beq (:kind e) ek-dep) (:marked e))) (awake cs (:creditor e))))
 (a/defn idle-clean [c :- CompRow] Bool
-  (Bool.and (Nat.beq (:run c) 0) (Bool.and (created-empty (:adopt-basis c)) (bases-empty (:adopt-baselines c)))))
+  (Bool.and (Nat.beq (:run c) 0)
+    (Bool.and (created-empty (:adopt-basis c))
+      (Bool.and (bases-empty (:adopt-baselines c)) (created-empty (:basis c))))))
 (a/defn clean-one [c :- CompRow] Bool (Bool.or (Bool.not (:idle c)) (idle-clean c)))
 (a/defn sn-one [r :- RunRow] Bool
   (Bool.or (Bool.not (Bool.and (:slice r) (Nat.beq (:mode r) mode-normal))) (run-alive r)))
@@ -678,20 +680,8 @@
     (case [true]
       (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
       (simp only [keeps-clean clean-one idle-clean comp-consume-adopt hi Bool.not_true Bool.false_or (And.left hk) (And.left (And.right hk))
-                  (be-filter (adopt-other site x) _ (And.right (And.right hk))) Bool.and_self Bool.or_true]))))
-
-(a/theorem comp-rebasis-nsl [b :- Created, c :- CompRow] (= (no-sleep (comp-rebasis b) c) true)
-  (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-rebasis hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
-(a/theorem comp-rebasis-kcl [b :- Created, c :- CompRow] (= (keeps-clean (comp-rebasis b) c) true)
-  (cases hk (clean-one c))
-  (case [false] (simp only [keeps-clean hk Bool.not_false Bool.true_or]))
-  (case [true]
-    (cases hi (:idle c))
-    (case [false] (simp only [keeps-clean clean-one comp-rebasis hi Bool.not_false Bool.true_or Bool.or_true]))
-    (case [true]
-      (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
-      (simp only [keeps-clean clean-one idle-clean comp-rebasis hi Bool.not_true Bool.false_or (And.left hk) (And.right (And.right hk))
-                  (ce-filter (created-other (:id b)) _ (And.left (And.right hk))) Bool.and_self Bool.or_true]))))
+                  (be-filter (adopt-other site x) _ (And.left (And.right (And.right hk))))
+                  (And.right (And.right (And.right hk))) Bool.and_self Bool.or_true]))))
 
 (a/theorem comp-reject-row-nsl [x :- Nat, c :- CompRow] (= (no-sleep (comp-reject-row x) c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-reject-row hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
@@ -704,7 +694,7 @@
     (case [true]
       (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
       (simp only [keeps-clean clean-one idle-clean comp-reject-row hi Bool.not_true Bool.false_or (And.left hk) (And.left (And.right hk))
-                  (And.right (And.right hk)) Bool.and_self Bool.or_true]))))
+                  (And.left (And.right (And.right hk))) (And.right (And.right (And.right hk))) Bool.and_self Bool.or_true]))))
 
 (a/theorem comp-result-row-nsl [res :- RunResult, ep :- Nat, c :- CompRow] (= (no-sleep (comp-result-row res ep) c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-result-row hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
@@ -713,13 +703,13 @@
   (case [false] (simp only [keeps-clean hk Bool.not_false Bool.true_or]))
   (case [true]
     (simp only [keeps-clean hk Bool.not_true Bool.false_or])
-    (change (= (Bool.or (Bool.not (:idle c)) (Bool.and (Nat.beq (:run c) 0) true)) true))
+    (change (= (Bool.or (Bool.not (:idle c)) (Bool.and (Nat.beq (:run c) 0) (created-empty (:basis c)))) true))
     (cases hi (:idle c))
     (case [false] (simp only [hi Bool.not_false Bool.true_or]))
     (case [true]
       (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
-      (simp only [hi Bool.not_true Bool.false_or Bool.and_true])
-      (exact (And.left hk)))))
+      (simp only [hi Bool.not_true Bool.false_or (And.left hk)
+                  (And.right (And.right (And.right hk))) Bool.and_self]))))
 
 (a/theorem comp-clear-run-nsl [c :- CompRow] (= (no-sleep comp-clear-run c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-clear-run hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
@@ -732,7 +722,8 @@
     (case [true]
       (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
       (simp only [keeps-clean clean-one idle-clean comp-clear-run hi Bool.not_true Bool.false_or (And.left (And.right hk))
-                  (And.right (And.right hk)) Nat.beq_refl Bool.and_self Bool.or_true]))))
+                  (And.left (And.right (And.right hk))) (And.right (And.right (And.right hk)))
+                  Nat.beq_refl Bool.and_self Bool.or_true]))))
 
 ;; run rows that end a run or leave its slice
 (defmacro ^:private defdown [& fs]
@@ -752,7 +743,7 @@
                          run-fin-pop-end [run-fin-pop-end-dwn run-fin-pop-end-snk]
                          run-drop-fins [run-drop-fins-dwn run-drop-fins-snk]})
 (def ^:private comp-fns '#{comp-react-row comp-demand-row comp-start-row comp-replace-row comp-consume-adopt
-                           comp-rebasis comp-reject-row comp-result-row comp-clear-run})
+                           comp-reject-row comp-result-row comp-clear-run})
 (defn- fhead [f] (if (seq? f) (first f) f))
 ;; a function applied to a row function's arguments: (f a b) -> (lem a b)
 (defn- lemma-app [f lem] (if (seq? f) (apply list lem (rest f)) lem))
@@ -761,6 +752,21 @@
 ;; ===========================================================================
 ;; Part C. i7-idle on the generic tree (spindel.v2.pres.tree): its table, its own proofs
 ;; ===========================================================================
+
+(a/theorem awake-spawn-rows7 [w :- World, owner :- Nat, inputs :- (List Nat), loc :- Bool, x :- Nat]
+  (=> (= (awake (:comps w) x) true)
+      (= (awake (:comps (spawn-rows w owner inputs loc)) x) true))
+  (intro h) (exact h))
+
+(a/theorem awake-source-rows7 [w :- World, row :- SourceRow, x :- Nat]
+  (=> (= (awake (:comps w) x) true)
+      (= (awake (:comps (bump (source-ins w row))) x) true))
+  (intro h) (exact h))
+
+(a/theorem awake-stream-rows7 [w :- World, owner :- Nat, value :- Nat, x :- Nat]
+  (=> (= (awake (:comps w) x) true)
+      (= (awake (:comps (stream-rows w owner value)) x) true))
+  (intro h) (exact h))
 
 (tree/part! G7
   ;; ---- the part's own proofs (content)
@@ -784,11 +790,18 @@
           well-formed-demote           i7-idle-demote
           well-formed-normalize-round       i7-idle-normalize-round        ; normalization with acts-alive (demote's cascade)
           well-formed-normalize-loop        i7-idle-normalize-loop
-          well-formed-normalize        i7-idle-normalize}
+          well-formed-normalize        i7-idle-normalize
+          well-formed-transition-create-source i7-idle-transition-create-source
+          well-formed-transition-create-comp i7-idle-transition-create-comp
+          well-formed-transition-spawn i7-idle-transition-spawn
+          well-formed-transition-create-link i7-idle-transition-create-link}
   ;; ---- sites: the row functions that change i7-idle's keys
   :sites (merge
           ;; a computation wakes, or keeps its idle state and clean shape: no-sleep and keeps-clean, by lemma
           (tree/row-sites 'well-formed-comp-upd comp-fns (fn [F] (list 'i7-idle-comp-upd-m 'w 'x F 'hid 'hp (row-lemma F "-nsl") (row-lemma F "-kcl") 'h0)))
+          (tree/row-sites 'well-formed-comp-upd '#{comp-rebasis comp-add-basis}
+                     (fn [F] (list 'i7-idle-comp-upd-aw 'w 'x F 'hid 'hp
+                                   '(fn [c :- CompRow] (Eq.refl (:idle c))) 'h0 'h1)))
           ;; a run ends or leaves its slice: run-down and sn-keep, by lemma
           (tree/row-sites 'well-formed-run-upd (set (keys run-fns))
                      (fn [F] (list 'i7-idle-run-upd-m 'w 'x F 'hf (first (run-fns F)) (second (run-fns F)) 'h0)))
@@ -796,15 +809,48 @@
             [well-formed-run-upd run-enter-row] (i7-idle-run-upd-q w x run-enter-row hf h0 h1)          ; schedule, finalize: enter a slice
             [well-formed-run-upd run-tick-park] (i7-idle-run-upd-q w x run-tick-park hf h0 h1)})        ; take: the run parks
   ;; ---- facts from the path: what i7-idle's own proofs and sites take ...
-  :ctx '{well-formed-t7-track                      [(= (in-cleanup w st) false)]
+  :ctx (merge
+         (tree/row-sites 'well-formed-comp-upd '#{comp-rebasis comp-add-basis}
+                         (constantly '[(= (awake (:comps w) x) true)]))
+         '{well-formed-t7-track                      [(= (in-cleanup w st) false)]
          well-formed-dispatch-raw            [(= (awake (:comps w) (:id c)) true)]
          well-formed-await-raw               [(List.Mem r (:runs w)) (= (run-alive r) true)]
          [well-formed-run-upd run-enter-row] [(= (tbl-all (same-id-then run-id x (rq run-enter-row)) (:runs w)) true)]  ; the run's rows enter as rq says
-         [well-formed-run-upd run-tick-park] [(= (tbl-all (same-id-then run-id x (rq run-tick-park)) (:runs w)) true)]}
+         [well-formed-run-upd run-tick-park] [(= (tbl-all (same-id-then run-id x (rq run-tick-park)) (:runs w)) true)]})
   ;; ---- ... and the facts nodes take from above them and pass on
-  :own '{well-formed-take-park  [hm (List.Mem r (:runs w)) hal (= (run-alive r) true)]           ; take: the run is a row, alive
+  :own '{well-formed-record-basis [haw (= (awake (:comps w) (:of r)) true)]
+         well-formed-create-source-in-run [haw (= (awake (:comps w) (:of r)) true)]
+         well-formed-create-stream-in-run [haw (= (awake (:comps w) (:of r)) true)]
+         well-formed-create-link-in-run [haw (= (awake (:comps w) (:of r)) true)]
+         well-formed-t1-create-source [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-t1-create-nonstream [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-t1-create-stream [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-t-create-link [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-t3-create [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-t4-spawn [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-take-park  [hm (List.Mem r (:runs w)) hal (= (run-alive r) true)]           ; take: the run is a row, alive
          well-formed-arm-park   [hm (List.Mem r (:runs w)) hal (= (run-alive r) true)]}
-  :pass '{well-formed-transition-track {well-formed-t7-track [hc]}                                                       ; transition's guard: not in a cleanup slice
+  :pass '{well-formed-t1-create-source {well-formed-t1-create-nonstream [haw]
+                                        well-formed-t1-create-stream [haw]}
+          well-formed-record-basis {well-formed-comp-upd [haw]}
+          well-formed-create-source-in-run {well-formed-record-basis
+                                            [(awake-source-rows7 w (new-source (:next-id w) (source-owner-in-run w r) kind v) (:of r) haw)]}
+          well-formed-create-stream-in-run {well-formed-record-basis
+                                            [(awake-stream-rows7 w (source-owner-in-run w r) v (:of r) haw)]}
+          well-formed-create-link-in-run {well-formed-record-basis
+                                          [(awake-source-rows7 w (new-link (:next-id w) root-scope-id 0) (:of r) haw)]}
+          well-formed-t1-create-nonstream {well-formed-create-source-in-run [(haw r ht)]
+                                           well-formed-comp-upd [(haw r ht)]}
+          well-formed-t1-create-stream {well-formed-create-stream-in-run [(haw r ht)]
+                                        well-formed-comp-upd [(haw r ht)]}
+          well-formed-t-create-link {well-formed-create-link-in-run [(haw r ht)]
+                                     well-formed-comp-upd [(haw r ht)]}
+          well-formed-t4-spawn {well-formed-record-basis
+                                [(awake-spawn-rows7 w (spawn-owner w r) inputs (spawn-loc w (spawn-owner w r) flag) (:of r) (haw r ht))]
+                                well-formed-comp-upd [(haw r ht)]}
+          well-formed-t3-create {well-formed-comp-upd [(awake-create-comp7 w c (source-owner w r) inputs body (:of r)
+                                                        (haw r ht))]}
+          well-formed-transition-track {well-formed-t7-track [hc]}                                                       ; transition's guard: not in a cleanup slice
           well-formed-t-schedule      {[well-formed-run-upd run-enter-row] [(enter-q w rid r (base-of w h) hf (t-schedule-sn w r hg))]}  ; an active run
           well-formed-t-finalize {[well-formed-run-upd run-enter-row] [(enter-q w rid r (base-of w h) hf (fin-sn w r hg))]}    ; an unwinding run
           well-formed-take-park  {[well-formed-run-upd run-tick-park] [(tick-park-q w r x k (base-of w h) hm hal)]}
@@ -2201,6 +2247,105 @@
 ;; Part F. The raw step
 ;; ===========================================================================
 
+(a/theorem scoped-create-normal7 [w :- World, st :- Nat]
+  (=> (= (create-in-scope-refused w st) false) (= (in-cleanup w st) false))
+  (intro h)
+  (simp only [create-in-scope-refused Bool.or_eq_false_iff] at h)
+  (exact (And.left (And.left h))))
+
+(a/theorem create-normal7 [w :- World, st :- Nat]
+  (=> (= (create-refused w st) false) (= (in-cleanup w st) false))
+  (intro h)
+  (simp only [create-refused Bool.or_eq_false_iff] at h)
+  (exact (And.left h)))
+
+(a/theorem awake-mark-fold7 [xs :- (List Nat), y :- Nat]
+  (forall [w :- World]
+    (=> (= (awake (:comps w) y) true) (= (awake (:comps (nat-fold mark-edge w xs)) y) true)))
+  (induction xs)
+  (case [nil] (intros w h) (exact h))
+  (case [cons x xs ih]
+    (intros w h)
+    (simp only [nat-fold])
+    (exact (ih (mark-edge w x) (awake-mark-edge w x y h)))))
+
+(a/theorem awake-create-comp7 [w :- World, cid :- Nat, owner :- Nat, inputs :- (List Nat), body :- Nat, y :- Nat]
+  (=> (= (awake (:comps w) y) true)
+      (= (awake (:comps (create-comp-raw w cid owner inputs body)) y) true))
+  (intro h)
+  (cases hc (comp-find w cid))
+  (case [none]
+    (simp only [create-comp-raw])
+    (rw [hc])
+    (exact (awake-ins (new-comp-row w (:next-id w) owner inputs body) (:comps w) y (rfl) h)))
+  (case [some c]
+    (cases he (nat-list-eq (:inputs c) inputs))
+    (case [true]
+      (simp only [create-comp-raw hc he])
+      (exact (awake-upd cid comp-adopt-row comp-adopt-row-id (fn [row :- CompRow]
+               (idle-same-ns comp-adopt-row (fn [q :- CompRow] (Eq.refl (:idle q))) row)) (:comps w) y h)))
+    (case [false]
+      (simp only [create-comp-raw hc he mark-from])
+      (exact (awake-mark-fold7 _ y (comp-upd w cid (comp-replace-row inputs body))
+               (awake-upd cid (comp-replace-row inputs body)
+               (comp-replace-row-id inputs body) (comp-replace-row-nsl inputs body) (:comps w) y h))))))
+
+(tree/restate! G7 '[well-formed-t1-create-source well-formed-t3-create well-formed-t4-spawn
+                    well-formed-t-create-link well-formed-require-root-open])
+
+(a/theorem i7-idle-transition-create-source [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
+  (=> (= (i7-idle w) true)
+      (= (i7-idle (:world (transition w (Item.create-source st kind v fresh)))) true))
+  (intro h)
+  (cases hc (create-in-scope-refused w st))
+  (case [false]
+    (simp only [transition hc])
+    (exact (i7-idle-require-root-open w _ _ h
+             (i7-idle-t1-create-source w st kind v fresh
+               (fn [r :- RunRow, ht :- (= (tok-run w st) (Option.some RunRow r))]
+                 (tok-awake w st r h ht (scoped-create-normal7 w st hc))) h))))
+  (case [true] (simp only [transition hc refuse]) (exact h)))
+
+(a/theorem i7-idle-transition-create-comp [w :- World, st :- Nat, c :- Nat, inputs :- (List Nat), body :- Nat]
+  (=> (= (i7-idle w) true)
+      (= (i7-idle (:world (transition w (Item.create-comp st c inputs body)))) true))
+  (intro h)
+  (cases hc (create-refused w st))
+  (case [false]
+    (simp only [transition hc])
+    (exact (i7-idle-t3-create w st c inputs body
+             (fn [r :- RunRow, ht :- (= (tok-run w st) (Option.some RunRow r))]
+               (tok-awake w st r h ht (create-normal7 w st hc))) h)))
+  (case [true] (simp only [transition hc refuse]) (exact h)))
+
+(a/theorem i7-idle-transition-spawn [w :- World, st :- Nat, body :- Nat, fresh :- Nat, inputs :- (List Nat), loc :- Bool]
+  (=> (= (i7-idle w) true)
+      (= (i7-idle (:world (transition w (Item.spawn st body fresh inputs loc)))) true))
+  (intro h)
+  (cases hc (create-in-scope-refused w st))
+  (case [false]
+    (cases hl (spawn-local-refused w st loc))
+    (case [false]
+      (simp only [transition hc hl])
+      (exact (i7-idle-t4-spawn w st body fresh inputs loc
+               (fn [r :- RunRow, ht :- (= (tok-run w st) (Option.some RunRow r))]
+                 (tok-awake w st r h ht (scoped-create-normal7 w st hc))) h)))
+    (case [true] (simp only [transition hc hl refuse]) (exact h)))
+  (case [true] (simp only [transition hc refuse]) (exact h)))
+
+(a/theorem i7-idle-transition-create-link [w :- World, st :- Nat, l :- Nat]
+  (=> (= (i7-idle w) true)
+      (= (i7-idle (:world (transition w (Item.create-link st l)))) true))
+  (intro h)
+  (cases hc (create-refused w st))
+  (case [false]
+    (simp only [transition hc])
+    (exact (i7-idle-require-root-open w _ _ h
+             (i7-idle-t-create-link w st l
+               (fn [r :- RunRow, ht :- (= (tok-run w st) (Option.some RunRow r))]
+                 (tok-awake w st r h ht (create-normal7 w st hc))) h))))
+  (case [true] (simp only [transition hc refuse]) (exact h)))
+
 (tree/restate! G7 '[well-formed-raw])
 
 ;; ===========================================================================
@@ -2338,10 +2483,24 @@
     (have nc := (tbl-all-mono EdgeRow (dm-one (:comps w)) (no-cred (:id c)) (fn [e :- EdgeRow, he :- (= (dm-one (:comps w) e) true)] (dm-no-cred (:comps w) (:id c) e na he)) (:edges w) (And.left (And.right p))))
     (have ce := (tbl-all-mem CompRow (comp-exact (:edges w)) c (:comps w) pe hm))
     (simp only [comp-exact (marks-zero (:id c) (:edges w) nc)] at ce)
-    (simp only [idle-shape hi (And.left cl) (And.left (And.right cl)) (And.right (And.right cl)) ce (dep-none (:id c) (:edges w) nc)
+    (simp only [idle-shape hi (And.left cl) (And.left (And.right cl)) (And.left (And.right (And.right cl))) ce (dep-none (:id c) (:edges w) nc)
                 Bool.not_true Bool.not_false Bool.false_or Bool.and_self])))
 
-;; Theorem: I7 (idle shape) through the step (hypotheses as step-i10-task: acts-parked and rule-r-safe of the raw world)
+;; I7 idle shape through the step, with the same premises as step-i10-task.
 (a/theorem step-lit-i7 [w :- World, it :- Item]
   (=> (= (acts-parked w) true) (= (i7-idle w) true) (= (rule-r-safe (:world (raw w it))) true) (= (inv-i7 (:world (world-step w it))) true))
   (intros hg h hs) (exact (i7-idle-i7 _ (step-i7-idle w it hg h hs))))
+
+(a/theorem i7-idle-basis-of [w :- World]
+  (=> (= (i7-idle w) true) (= (lit-i7-basis w) true))
+  (intro h)
+  (have parts := (i7-idle-keys-ok-parts _ _ _ (i7-idle-rest-of w h)))
+  (simp only [lit-i7-basis])
+  (apply (tbl-all-mono CompRow clean-one idle-basis-ok _ (:comps w) (And.left (And.right (And.right parts)))))
+  (intros c hc)
+  (cases hi (:idle c))
+  (case [false] (simp only [idle-basis-ok hi Bool.not_false Bool.true_or]))
+  (case [true]
+    (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hc)
+    (simp only [idle-basis-ok hi Bool.not_true Bool.false_or])
+    (exact (And.right (And.right (And.right hc))))))

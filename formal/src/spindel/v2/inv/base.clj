@@ -2122,6 +2122,13 @@
   (intro h) (have p := (chain-start-parts w h))
   (exact (step-lit-i7 w it (And.left p) (And.left (round-facts-parts w (And.right (And.right (And.right (And.right p)))))) (step-rule-r-safe w it h))))
 
+(a/theorem step-lit-i7-basis-total [w :- World, it :- Item]
+  (=> (= (chain-start w) true) (= (lit-i7-basis (:world (world-step w it))) true))
+  (intro h)
+  (have parts := (chain-start-parts w h))
+  (have round := (round-facts-parts w (And.right (And.right (And.right (And.right parts))))))
+  (exact (i7-idle-basis-of _ (step-i7-idle w it (And.left parts) (And.left round) (step-rule-r-safe w it h)))))
+
 ;; ===========================================================================
 ;; Part F. I5, observe edges: `seen` never exceeds the debtor's version (versions only grow;
 ;; an observed debtor is never removed while its observe edge is kept)
