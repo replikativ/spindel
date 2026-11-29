@@ -2811,8 +2811,8 @@
 
 (a/theorem entry-mem [w :- World, c :- Nat, e :- EdgeRow] (=> (= (entry-edge w c) (Option.some EdgeRow e)) (List.Mem e (:edges w)))
   (intro h)
-  (simp only [entry-edge] at h)
-  (have r := (earliest-mem _ (Option.none EdgeRow) e h))
+  (have first-fired := (entry-is-earliest w c e h))
+  (have r := (earliest-mem _ (Option.none EdgeRow) e first-fired))
   (cases r)
   (case [inl h1] (cases h1))
   (case [inr h2] (exact (filter-mem EdgeRow (fired-dep-of c) e (:edges w) h2))))
