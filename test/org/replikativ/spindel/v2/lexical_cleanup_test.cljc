@@ -5,6 +5,7 @@
                :cljs [cljs.test :refer-macros [deftest is]])
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.rows :as rows]
+            [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.spindel.v2.core :as v2 :refer [task spin track]]
             [org.replikativ.spindel.v2.host :as host]))
 
@@ -43,24 +44,29 @@
                      (when (>= n 1000) (throw (ex-info "turn budget exhausted" {})))
                      (turn)
                      (recur (inc n)))))
+        wait! (fn [subscribe]
+                (let [done (atom false)]
+                  (subscribe #(do (reset! done true) (enqueue (fn []))))
+                  #?(:clj (let [deadline (+ (System/nanoTime) 3000000000)]
+                            (loop []
+                              (when-not @done
+                                (if-let [turn (let [remaining (- deadline (System/nanoTime))]
+                                                (when (pos? remaining)
+                                                  (.poll turns remaining java.util.concurrent.TimeUnit/NANOSECONDS)))]
+                                  (do (turn) (recur))
+                                  (throw (ex-info "terminal observation timed out" {}))))))
+                     :cljs (drain!))
+                  (is @done)
+                  (drain!)))
         flush! (fn
                  ([] (drain!))
-                 ([w]
-                  ;; T21 can be queued behind a concurrent handle collection.
-                  ;; Wait for the terminal observation before inspecting rows.
-                  (let [done (atom false)]
-                    (v2/on-complete w #(do (reset! done true) (enqueue (fn []))))
-                    #?(:clj (let [deadline (+ (System/nanoTime) 2000000000)]
-                              (loop []
-                                (when-not @done
-                                  (if-let [turn (let [remaining (- deadline (System/nanoTime))]
-                                                  (when (pos? remaining)
-                                                    (.poll turns remaining java.util.concurrent.TimeUnit/NANOSECONDS)))]
-                                    (do (turn) (recur))
-                                    (throw (ex-info "world completion timed out" {}))))))
-                       :cljs (drain!))
-                    (is @done)
-                    (drain!))))]
+                 ([w] (wait! #(v2/on-complete w %)))
+                 ([result ready?]
+                  (try
+                    (wait! (fn [wake]
+                             (add-watch result ::reply (fn [_ _ _ value] (when (ready? value) (wake))))
+                             (when (ready? @result) (wake))))
+                    (finally (remove-watch result ::reply)))))]
     (with-redefs [host/execute-surely! (fn [_ turn] (enqueue turn))]
       (f flush!))))
 
@@ -103,7 +109,7 @@
                 (is (false? @retired))
                 (@ack :ready))
               (@ack :duplicate)
-              (flush!)
+              (flush! retired true?)
               (is (= [:enter :released :outer] @events))
               (is (= 1 @detached))
               (is @retired)))
@@ -138,7 +144,7 @@
                                            (v2/fork! w)))]
               (flush!)
               (when-not queued? (@ack :ok))
-              (flush!)
+              (flush! events #(= 2 (count %)))
               (is (= 1 @calls))
               (is (= (frequencies [[(v2/world-id child) :forked] [(v2/world-id w) :ok]])
                      (frequencies @events)))
@@ -146,7 +152,7 @@
               (is (some? t))))
           (v2/release-world! target)
           (v2/release-world! w)
-          (flush!))))))
+          (flush! w))))))
 
 (deftest copied-operation-fails-before-adapter-registration
   (with-turns
@@ -173,7 +179,7 @@
         (is (= [1 1] [@starts @detaches]))
         (v2/release-world! child)
         (v2/release-world! w)
-        (flush!)))))
+        (flush! w)))))
 
 (deftest cancellation-enters-a-suspending-finalizer
   (with-turns
@@ -200,7 +206,7 @@
             (is (= [:closing] @events))
             (is (false? @joined))
             (@ready :ack)
-            (flush!)
+            (flush! joined true?)
             (is @joined)
             (is (= [:closing :closed] @events))))
         (v2/release-world! target)
@@ -223,7 +229,7 @@
                           (try epoch (finally (v2/await-finalization op) (swap! releases conj epoch)))))
                 stop (v2/observe! c (fn [v err?] (when-not err? (swap! published conj v))))]
             (v2/host! w (fn [] (@ready :done) (v2/write! source 1)))
-            (flush!)
+            (flush! published seq)
             (is (= [1] @published))
             (is (= {0 1, 1 1} (frequencies @releases)))
             (stop)))
@@ -269,7 +275,7 @@
                            (swap! seen conj
                                   (try (v2/await-finalization op)
                                        (catch #?(:clj Throwable :cljs :default) e e))))))))
-          (flush!)
+          (flush! seen #(= 2 (count %)))
           (is (= 1 @starts))
           (is (= (repeat 2 (if settles-first? :ready failure)) @seen))
           (v2/release-world! child)
@@ -365,7 +371,7 @@
             (v2/release-world! child)
             (flush! child)
             (let [c (reply (observe))]
-              (flush!)
+              (doseq [result [a b c]] (flush! result some?))
               (is (= [:body false] @a @b @c))
               (is (= [:closed :closed :closed] @seen))
               (is (= 1 @starts)))))
@@ -386,7 +392,7 @@
         (let [child (v2/fork! w)]
           (v2/host! child (fn []))
           (is (<= @visits 1))
-          (flush!)
+          (flush! visits #(= (count tasks) %))
           (is (= (count tasks) @visits))
           (@ok :done)
           (v2/release-world! w)
@@ -417,7 +423,7 @@
                 (is (nil? @observed))
                 (@finish-resource :physical)
                 (@ready :closed)
-                (flush!)
+                (doseq [result [resource observed]] (flush! result some?))
                 (is (= [:physical false] @resource))
                 (is (= [:protected false] @observed))))))
         (v2/release-world! parent)
@@ -431,7 +437,7 @@
         (binding [v2/*world* w]
           (let [opts (reply (task (v2/task-with (try {} (finally (v2/await-finalization op))) :child) :outer))
                 init (reply (task (v2/aseq [s (try 0 (finally (v2/await-finalization op)))] nil) :outer))]
-            (flush!)
+            (doseq [result [opts init]] (flush! result some?))
             (is (= [:outer false] @opts @init))
             (is (= 1 @starts))))
         (v2/release-world! child)
@@ -455,7 +461,7 @@
         (v2/release-world! child)
         (flush! child)
         (let [r (binding [v2/*world* w] (reply (task (try :body (finally (v2/await-finalization op))))))]
-          (flush!)
+          (flush! r some?)
           (is (= [:body false] @r))
           (is (= 1 @starts)))
         (v2/release-world! w)
@@ -471,10 +477,11 @@
         (is (v2/transfer! child root))
         (is (false? (v2/transfer! w child)))
         (v2/release-world! child)
-        (flush!)
+        (flush! child)
+        (flush! r some?)
         (is (= [:body false] @r))
         (v2/release-world! root)
-        (flush!)))))
+        (flush! root)))))
 
 (defn check-host-admissions [body]
   (with-turns
@@ -520,7 +527,7 @@
               (is (nil? @first-wait))
               (is (nil? @second-wait))
               (@callback :closed)
-              (flush!)
+              (doseq [result [first-wait second-wait]] (flush! result some?))
               (is (= [:body false] @first-wait @second-wait))
               (is (= 1 @starts)))))
         (v2/release-world! w)
@@ -563,12 +570,12 @@
               (if (= kind :fork) (host! target @accept) (v2/activate! candidate :go))
               (flush!)
               (v2/release-world! target)
-              (if moved? (flush!) (flush! target))
+              (when-not moved? (flush! target) (flush! waiting some?))
               (is (= [:body false] @waiting) (name kind))
               (v2/release-world! w)
               (v2/dispose! @pub)
               (v2/release-world! root)
-              (flush!))))))))
+              (flush! root))))))))
 
 (defn check-detached-terminal [wait-task]
   (doseq [last-event [:resolve :reject :hook-return :start-return]]
@@ -665,7 +672,7 @@
                              (catch :default _ nil))) (name slow))
              (is (zero? (if-let [k (rows/g new rows/W-KIDS)] (host/kids-count k) 0)))
              (v2/release-world! root)
-             (flush!)
+             (flush! root)
              (is (every? v2/complete? [child old new root]) (name slow))))))))
 
 #?(:clj
@@ -722,7 +729,7 @@
                              (catch Exception _ nil))) (name phase))
              (is (zero? (if-let [k (rows/g new rows/W-KIDS)] (host/kids-count k) 0)))
              (v2/release-world! root)
-             (flush!)
+             (flush! root)
              (is (every? v2/complete? [child old new root]))))))))
 
 #?(:clj
@@ -770,3 +777,137 @@
            (v2/release-world! target)
            (v2/release-world! w)
            (flush! w))))))
+
+(defn check-one-shot-admission [run-finally]
+  (doseq [op [:resume :abandon :dispose :release :instance :start :fork :copy]]
+    (with-turns
+      (fn [flush!]
+        (let [owner (v2/world {:slice-ms 0 :verify? true}) caller (v2/world {:slice-ms 0})
+              session (sp/open! owner {:seed 0})
+              p (atom nil) _ (v2/install-handlers! owner {:p #(reset! p %)})
+              target (binding [v2/*world* owner] (task (v2/savepoint :p :payload)))
+              answer (reply target)
+              _ (flush! p some?)
+              pub @p
+              anchor {::sp/session session ::sp/pub pub :savepoint/world owner ::sp/seed 0}
+              instance (when (= op :instance) (sp/fork anchor))
+              call (case op
+                     :resume #(v2/resume! pub :bad)
+                     :abandon #(v2/abandon! pub)
+                     :dispose #(v2/dispose! pub)
+                     :release #(v2/release! target)
+                     :instance #(sp/resume instance :bad)
+                     :start #(sp/start! session (fn [] (task :bad)))
+                     :fork #(sp/fork anchor)
+                     :copy #(sp/copy anchor 1))
+              indexes @(:fork-indices session)
+              result (reply (run-finally caller call))]
+          (flush! result some?)
+          (if (= op :release)
+            (let [handles (atom nil)]
+              (is (= [:body false] @result))
+              (v2/host! owner #(reset! handles (rows/gl (v2/row-of target) rows/HANDLES)))
+              (flush! handles some?)
+              (is (zero? @handles)))
+            (do (is (= :finalizer (some-> @result first ex-data :spindel/invalid)) (name op))
+                (is (= :pending @(:state pub)) (name op))
+                (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
+                (is (nil? @(:task session)))
+                (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon instance)))))
+          (v2/resume! pub :retry)
+          (flush! answer some?)
+          (is (= [:retry false] @answer) (name op))
+          (v2/release-world! owner)
+          (flush! owner)
+          (v2/release-world! caller)
+          (flush! caller))))))
+
+(defn check-watch-domain [run-finally]
+  (doseq [kind [:signal :atom]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v2/world {:slice-ms 0}) seen (atom [])
+              ref (binding [v2/*world* w] (if (= kind :signal) (v2/signal w 0) (v2/atom 0)))
+              write (fn [n] (if (= kind :signal) (v2/write! ref n) (reset! ref n)))]
+          (binding [v2/*world* w]
+            (add-watch ref :test (fn [_ _ _ n] (v2/send-world! w #(swap! seen conj n))))
+            (let [a (reply (task (write 1))) b (reply (run-finally w #(write 2)))]
+              (flush! seen #(= 2 (count %)))
+              (is (= [1 2] @seen))
+              (is (false? (second @a)))
+              (is (= [:body false] @b))))
+          (v2/release-world! w)
+          (flush! w))))))
+
+(defn- finally-call [w f] (binding [v2/*world* w] (task (try :body (finally (f))))))
+(deftest one-shot-effects-admitted-before-claim (check-one-shot-admission finally-call))
+(deftest watches-run-as-host-callbacks (check-watch-domain finally-call))
+
+(deftest refused-region-releases-acquisitions
+  (let [w (v2/world {:slice-ms 0}) seen (atom []) d (v2/deferred w)
+        r (binding [v2/*world* w]
+            (reply (task
+                    (try :body
+                         (finally
+                           (try (do (swap! seen conj :acquired)
+                                    (try (v2/await d) (finally (swap! seen conj :released))))
+                                (catch #?(:clj Throwable :cljs :default) _ nil))
+                           #?@(:clj
+                               [(let [n (count (get-thread-bindings))]
+                                  (try (with-local-vars [x 1] (v2/await d)) (catch Throwable _ nil))
+                                  (swap! seen conj (= n (count (get-thread-bindings)))))
+                                (try (with-open [r (reify java.io.Closeable (close [_] (swap! seen conj :closed)))]
+                                       (v2/await d)) (catch Throwable _ nil))
+                                (try (do (do (push-thread-bindings {#'*cleanup-test-binding* :inside}) nil)
+                                         (try (v2/await d) (finally (pop-thread-bindings))))
+                                     (catch Throwable _ (swap! seen conj *cleanup-test-binding*)))]))))))]
+    (is (= [:body false] @r))
+    (is (= [:acquired :released #?@(:clj [true :closed :outside])] @seen))
+    (v2/release-world! w)))
+
+(deftest fresh-ownership-does-not-walk-ancestors
+  (doseq [path [:default :other-owner :effect :instantiate :consume]]
+    (with-turns
+      (fn [flush!]
+        (let [root (v2/world {:slice-ms 0}) parent (v2/fork! root)
+              pub (atom nil) _ (v2/install-handlers! root {:p #(reset! pub %)})
+              h (binding [v2/*world* root] (task (v2/savepoint :p 0)))
+              _ (flush! pub some?)
+              cell (rows/g parent rows/W-KID-TOKEN)
+              read-token host/kid-token accept host/kid-accept!
+              reads (atom 0) accepts (atom 0)]
+          (with-redefs [host/kid-token (fn [c] (when (identical? c cell) (swap! reads inc)) (read-token c))
+                        host/kid-accept! (fn [c t] (swap! accepts inc) (accept c t))]
+            (case path
+              :default (v2/fork! parent)
+              :other-owner (v2/fork! root {:owner parent})
+              :effect (binding [v2/*world* parent] (task (v2/fork)))
+              :instantiate (v2/activate! (v2/instantiate @pub parent) nil)
+              :consume (v2/activate! (first (v2/consume @pub 1 parent)) nil))
+            (flush!)
+            (is (= [0 1] [@reads @accepts]) (name path)))
+          (v2/dispose! @pub)
+          (v2/release-world! root)
+          (flush! root)
+          (host/fence! h))))))
+
+(defn check-session-close [run-finally]
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) caller (v2/world {:slice-ms 0})
+            s (sp/open! w) answer (atom nil) callbacks (atom [])
+            closed (fn [] ((sp/close! s) #(reset! answer [:ok %]) #(reset! answer [:err (ex-data %)])))]
+        (with-redefs [host/execute! (fn [_ f] (swap! callbacks conj f))]
+          (let [r (reply (run-finally caller closed))]
+            (flush! r some?)
+            (is (true? @(:closing? s)))
+            (doseq [f @callbacks] (f))
+            (is (= [:body false] @r))
+            (is (= [:ok nil] @answer))
+            (is (true? (nil? (sp/session w))))))
+        (v2/release-world! caller)
+        (flush! caller)
+        (v2/release-world! w)
+        (flush! w)))))
+
+(deftest finalizer-can-close-session (check-session-close finally-call))

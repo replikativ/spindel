@@ -156,3 +156,35 @@
     (is (= :outside (ev w cx "@seen")))
     (v2/release-world! t)
     (v2/release-world! w)))
+
+(defn- interpreted-finally [w f]
+  (ev w (s/interpreter {:bindings {'call f}}) "(task (try :body (finally (call))))"))
+
+(deftest interpreted-one-shot-admission (lexical/check-one-shot-admission interpreted-finally))
+(deftest interpreted-watch-domain (lexical/check-watch-domain interpreted-finally))
+
+(deftest interpreted-refusal-releases-acquisition
+  (let [w (s/vworld) seen (atom []) d (v2/deferred w)
+        resource (reify java.io.Closeable (close [_] (swap! seen conj :closed)))
+        p (s/interpreter {:bindings {'note #(swap! seen conj %) 'd d 'resource resource}
+                          :classes {(symbol (.getName (class resource))) (class resource)}})]
+    (is (= :body
+           (s/outcome
+            (ev w p "(def ^:dynamic *label* :outside)
+                     (task
+                      (try :body
+                           (finally
+                            (try (do (note :acquired)
+                                     (try (await d) (finally (note :released))))
+                                 (catch java.lang.Throwable _ nil))
+                            (let [n (count (get-thread-bindings))]
+                              (try (with-local-vars [x 1] (await d)) (catch java.lang.Throwable _ nil))
+                              (note (= n (count (get-thread-bindings)))))
+                            (try (with-open [r resource] (await d)) (catch java.lang.Throwable _ nil))
+                            (try (do (do (push-thread-bindings {#'*label* :inside}) nil)
+                                     (try (await d) (finally (pop-thread-bindings))))
+                                 (catch java.lang.Throwable _ (note *label*))))))"))))
+    (is (= [:acquired :released true :closed :outside] @seen))
+    (v2/release-world! w)))
+
+(deftest interpreted-session-close (lexical/check-session-close interpreted-finally))
