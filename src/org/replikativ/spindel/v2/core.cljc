@@ -4806,7 +4806,7 @@
        (zero? (long (aget c 5)))
        ;; cancelled before it started, or started, returned and settled (a
        ;; cancellation after start still waits for the physical result)
-       (or (identical? :never (aget c 0))
+       (or (= :never (aget c 0))
            (and (aget c 3) (some? (aget c 2))))))
 
 (defn- op-finish!
@@ -4865,7 +4865,7 @@
                         (if (aget c 1)
                           [nil false]
                           (do (aset c 1 true)
-                              (let [before? (identical? :new (aget c 0))
+                              (let [before? (= :new (aget c 0))
                                     hooks (aget c 4)]
                                 (when before? (aset c 0 :never))
                                 (aset c 4 [])
@@ -4891,7 +4891,7 @@
                  (let [ex (g w rw/W-EXEC)
                        c (object-array [:new false nil false [] 0 false (boolean (:detach opts)) w z ex])
                        start (fn []
-                               (when (rw/locking-row c (when (identical? :new (aget c 0)) (aset c 0 :started) true))
+                               (when (rw/locking-row c (when (= :new (aget c 0)) (aset c 0 :started) true))
                                  (try
                                    ;; B10: the run's bindings, plus the originating world
                                    #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
