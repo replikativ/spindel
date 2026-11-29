@@ -1381,18 +1381,25 @@
 (a/defn step-trace [worlds :- (=> Nat World), items :- (=> Nat Item)] Prop
   (forall [n :- Nat] (= (worlds (+ n 1)) (:world (world-step (worlds n) (items n))))))
 
+(a/theorem l2-trace-measure-mode [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                 rid :- Nat, f :- Nat, z :- Nat, mode :- Nat, n :- Nat, d :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (l2-measure rid f z mode (worlds n)) true)
+      (= (l2-measure rid f z mode (worlds (+ n d))) true))
+  (intros step chain initial)
+  (induction d)
+  (case [zero] (simp only [Nat.add_zero]) (exact initial))
+  (case [succ d ih]
+    (have after := (step-l2-measure-total rid f z mode (worlds (+ n d)) (items (+ n d)) (chain (+ n d)) ih))
+    (rw [← (step (+ n d))] at after)
+    (exact after)))
+
 (a/theorem l2-trace-measure [worlds :- (=> Nat World), items :- (=> Nat Item),
                             rid :- Nat, f :- Nat, z :- Nat, n :- Nat, d :- Nat]
   (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
       (= (l2-measure rid f z 0 (worlds n)) true)
       (= (l2-measure rid f z 0 (worlds (+ n d))) true))
-  (intros step chain initial)
-  (induction d)
-  (case [zero] (simp only [Nat.add_zero]) (exact initial))
-  (case [succ d ih]
-    (have after := (step-l2-measure-total rid f z 0 (worlds (+ n d)) (items (+ n d)) (chain (+ n d)) ih))
-    (rw [← (step (+ n d))] at after)
-    (exact after)))
+  (exact (l2-trace-measure-mode worlds items rid f z 0 n d)))
 
 (a/defn l2-fair-selection [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat] Prop
   (forall [n :- Nat, r :- RunRow]
@@ -1462,6 +1469,126 @@
       (Exists (fn [m :- Nat] (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))
   (intros step chain holder fair found done)
   (exact (l2-eventually-retires worlds rid n r (l2-fair-cleanup-of-selection worlds items rid step chain holder fair) found done)))
+
+(a/theorem l2-measure-absent [w :- World, rid :- Nat]
+  (=> (= (slice-holder-ok w) true) (< rid (:next-id w)) (= (run-find w rid) (Option.none RunRow))
+      (= (l2-measure rid 0 0 1 w) true))
+  (intros holder old absent)
+  (apply (l2-measure-intro rid 0 0 1 w (l2-measure-well-formed 0 0 0 2 w holder)))
+  (apply (l2-measure-rest-mk rid 0 0 1 w old))
+  (apply (all-of-mem RunRow (l2-measure-row rid 0 0 1) (:runs w)))
+  (intros r member)
+  (have different := (tbl-all-mem RunRow (run-not-id rid) r (:runs w) (rows-none rid (:runs w) absent) member))
+  (exact (row-un-gone rid r (slice-holder-ok-row w r holder member) (bnot-true _ different))))
+
+(a/defn retired-after [worlds :- (=> Nat World), rid :- Nat, start :- Nat] Prop
+  (forall [n :- Nat, r :- RunRow] (=> (<= start n) (List.Mem r (:runs (worlds n))) (= (:id r) rid) False)))
+
+(a/theorem l2-retirement-persists [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat, start :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (l2-measure rid 0 0 1 (worlds start)) true)
+      (retired-after worlds rid start))
+  (intros step chain gone n r later member id)
+  (have h := (l2-trace-measure-mode worlds items rid 0 0 1 start (- n start) step chain gone))
+  (have index (= (+ start (- n start)) n)) (omega)
+  (rw [index] at h)
+  (exact (l2-measure-row-gone rid 0 0 r (l2-measure-row-mem rid 0 0 1 _ r h member) id)))
+
+(a/theorem l2-retirement-census [worlds :- (=> Nat World), ids :- (List Nat)]
+  (=> (forall [rid :- Nat] (=> (List.Mem rid ids) (Exists (fn [n :- Nat] (retired-after worlds rid n)))))
+      (Exists (fn [n :- Nat] (forall [rid :- Nat] (=> (List.Mem rid ids) (retired-after worlds rid n))))))
+  (induction ids)
+  (case [nil]
+    (intro all)
+    (apply (Exists.intro 0))
+    (intros rid member)
+    (cases member))
+  (case [cons head tail ih]
+    (intro all)
+    (have h := (all head (List.Mem.head tail)))
+    (have t := (ih (fn [rid :- Nat, member :- (List.Mem rid tail)] (all rid (List.Mem.tail head member)))))
+    (cases h)
+    (case [intro nh hh]
+      (cases t)
+      (case [intro nt ht]
+        (apply (Exists.intro (+ nh nt)))
+        (intros rid member n r later row id)
+        (have after-head (<= nh n)) (omega)
+        (have after-tail (<= nt n)) (omega)
+        (cases member)
+        (case [head] (exact (hh n r after-head row id)))
+        (case [tail member] (exact (ht rid member n r after-tail row id)))))))
+
+;; The census must cover every later run, including any admitted cleanup work.
+;; Ordinary progress supplies each run's entry into cleanup or its disappearance.
+(a/theorem l2-world-quiet-under-census [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                       released-at :- Nat, ids :- (List Nat)]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true))
+      (forall [j :- Nat] (=> (<= released-at j) (= (:released (worlds j)) true)))
+      (Exists (fn [m :- Nat] (forall [j :- Nat] (=> (<= m j) (= (forks-nil (:forks (worlds j))) true)))))
+      (forall [j :- Nat, r :- RunRow] (=> (<= released-at j) (List.Mem r (:runs (worlds j))) (List.Mem (:id r) ids)))
+      (forall [rid :- Nat] (=> (List.Mem rid ids) (l2-fair-selection worlds items rid)))
+      (forall [rid :- Nat] (=> (List.Mem rid ids)
+        (Exists (fn [j :- Nat]
+          (Or (And (< rid (:next-id (worlds j))) (= (run-find (worlds j) rid) (Option.none RunRow)))
+              (Exists (fn [r :- RunRow]
+                (And (= (run-find (worlds j) rid) (Option.some RunRow r)) (= (run-done r) true)))))))))
+      (Exists (fn [n :- Nat] (And (<= released-at n) (= (world-quiet (worlds n)) true)))))
+  (intros step chain holder released markers census fair ordinary)
+  (have each (forall [rid :- Nat] (=> (List.Mem rid ids) (Exists (fn [j :- Nat] (retired-after worlds rid j))))))
+  (intros rid member)
+  (have run := (ordinary rid member))
+  (cases run)
+  (case [intro j status]
+    (cases status)
+    (case [inl absent]
+      (apply (Exists.intro j))
+      (exact (l2-retirement-persists worlds items rid j step chain
+               (l2-measure-absent (worlds j) rid (holder j) (And.left absent) (And.right absent)))))
+    (case [inr done]
+      (cases done)
+      (case [intro r hr]
+        (have end := (l2-eventually-retires-under-selection worlds items rid j r step chain holder
+                     (fair rid member) (And.left hr) (And.right hr)))
+        (cases end)
+        (case [intro m hm]
+          (have rm := (tbl-find-mem RunRow run-id rid r (:runs (worlds j)) (And.left hr)))
+          (have id (= (:id r) rid))
+          (exact (tbl-find-id RunRow run-id rid r (:runs (worlds j)) (And.left hr)))
+          (have initial := (l2-measure-of-done (worlds j) r (holder j) rm (And.right hr)))
+          (rw [id] at initial)
+          (have tracked := (l2-trace-measure worlds items rid (mu-f r) (mu-z r) j (- m j) step chain initial))
+          (have index (= (+ j (- m j)) m)) (have later := (And.left hm)) (omega)
+          (rw [index] at tracked)
+          (have age := (And.left (l2-measure-rest-parts rid (mu-f r) (mu-z r) 0 (worlds m)
+                       (l2-measure-rest-of rid (mu-f r) (mu-z r) 0 (worlds m) tracked))))
+          (apply (Exists.intro m))
+          (exact (l2-retirement-persists worlds items rid m step chain
+                   (l2-measure-absent (worlds m) rid (holder m) age (And.right hm))))))))
+  (have all := (l2-retirement-census worlds ids each))
+  (cases all)
+  (case [intro end retired]
+    (cases markers)
+    (case [intro m marker]
+      (have horizon (Exists (fn [n :- Nat] (And (<= released-at n) (And (<= end n) (<= m n))))))
+      (apply (Exists.intro (+ released-at (+ end m))))
+      (apply And.intro) (omega) (apply And.intro) (omega) (omega)
+      (cases horizon)
+      (case [intro n later]
+        (have after-release := (And.left later))
+        (have after-runs := (And.left (And.right later)))
+        (have after-markers := (And.right (And.right later)))
+        (have empty (= (:runs (worlds n)) (List.nil RunRow)))
+        (cases rows (:runs (worlds n)))
+        (case [nil] (rfl))
+        (case [cons r rest]
+          (have member (List.Mem r (:runs (worlds n)))) (rw [rows]) (exact (List.Mem.head rest))
+          (exact (False.elim (retired (:id r) (census n r after-release member) n r after-runs member (rfl)))))
+        (apply (Exists.intro n))
+        (apply (And.intro after-release))
+        (simp only [world-quiet world-runs empty List.length Nat.beq_refl
+                    (released n after-release) (marker n after-markers) Bool.and_self])))))
 
 ;; ===========================================================================
 ;; Part F. L5, the safety half

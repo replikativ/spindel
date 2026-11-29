@@ -904,6 +904,44 @@
       (doseq [[k {:keys [res]}] fam]
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k))))))
 
+(deftest release-after-restart-leaves-a-parked-adoption-task
+  ;; The write and T11 move task 10 into C's adoption basis. The task's explicit
+  ;; scope keeps child 17, which waits on task 10. T21 reaches this rootless
+  ;; subtree through demotion. The engine cancels task 10 in release-adoption!.
+  (let [items [[:create-source-top 2 s/sk-signal 0 3]
+               [:create-source-top 2 s/sk-deferred 0 4]
+               [:create-comp-top 2 5 [1] 1]
+               [:observe 5 1 6]
+               [:start 5 7]
+               [:schedule 7]
+               [:track 7 3 1 9]
+               [:spawn 7 1 10 [] false]
+               [:await 7 [4] s/am-one 1 13 []]
+               [:schedule 11]
+               [:open-scope 11 15]
+               [:create-source 11 s/sk-deferred 0 16]
+               [:spawn 11 1 17 [] false]
+               [:await 11 [16] s/am-one 1 20 []]
+               [:schedule 18]
+               [:await 18 [10] s/am-one 1 22 []]
+               [:write 3 1]
+               [:dispatch-comp 5 24]
+               [:release-world]]
+        step (fn [w [tag & fields :as item]]
+               (let [out (en/world-step w (into [(o/ctor-idx tag)] fields))]
+                 (is (:accepted out) (pr-str item))
+                 (:world out)))
+        before (reduce step s/empty-world (pop items))
+        after (step before (peek items))
+        deliver (en/world-step after [(o/ctor-idx :deliver) 16 99])]
+    (is (= [10] (mapv :id (:adopt-basis (first (:comps before))))))
+    (is (:released after))
+    (is (empty? (:cleanup after)))
+    (is (= {11 s/act-parked, 18 s/act-parked}
+           (into {} (map (juxt :id :act)) (:runs after))))
+    (is (false? (en/world-quiet after)))
+    (is (= [false after] ((juxt :accepted :world) deliver)))))
+
 (deftest adoption-sample-shapes
   (let [items (fn [n] (filter #(#{:create-source :spawn} (first (:item %))) (log n)))]
     (is (every? :accepted (log "68-w")))
