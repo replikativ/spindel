@@ -48,7 +48,7 @@
         env state 1
         (fn [x]
           (is (= :ok x))
-          (fx/later
+          (fx/after-turns env
            (fn []
              (is (= (mapv :v xs0) (texts)) "the mount commits the source order")
              (is (= (zipmap (range 12) (repeat 1)) @runs) "each item runs once")
@@ -66,7 +66,7 @@
                        env state (inc rev)
                        (fn [x]
                          (is (= :ok x))
-                         (fx/later
+                         (fx/after-turns env
                           (fn []
                             (testing label
                               (is (= (mapv :v order) (texts)) "the committed DOM order is the source order")

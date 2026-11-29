@@ -14,6 +14,8 @@
   (:require #?(:clj [clojure.test :refer [is testing]]
                :cljs [cljs.test :refer-macros [is testing async]])
             [org.replikativ.spindel.v2.core :as v2]
+            #?(:cljs [org.replikativ.spindel.v2.host :as hs])
+            #?(:cljs [org.replikativ.spindel.v2.rows :as rw])
             #?(:clj [org.replikativ.spindel.v2.verify :as verify])
             [org.replikativ.spindel.v2.dom.render :as render]
             [org.replikativ.spindel.v2.dom.mock :as mock]
@@ -194,13 +196,15 @@
                    (settle-world! w q))))
      :cljs (async done*
                   (let [w (v2/world opts)
+                        active? (volatile! true)
                         cleanups (atom [])
                         done (guard-done (fn []
+                                           (vreset! active? false)
                                            (doseq [c @cleanups] (c))
                                            (v2/release-world! w)
                                            (js/setTimeout done* 0)))]
                     (binding [v2/*world* w]
-                      (f {:w w :settle! (constantly 0) :cleanups cleanups} done))))))
+                      (f {:w w :settle! (constantly 0) :cleanups cleanups :active? active?} done))))))
 
 (defn on-revision
   "Calls `(k x)` once the mount's revision reaches `n`, `x` the waiter's
@@ -209,10 +213,19 @@
   #?(:clj (settle! env))
   (render/on-revision state n k))
 
-(defn later
-  "Runs `f` after the current macrotask (JVM: at once, the work is run)."
-  [f]
-  #?(:clj (f) :cljs (js/setTimeout f 0)))
+(defn after-turns
+  "Continues outside the revision callback once the world's handed-off
+   turns have run. On JS, sample between macrotasks without issuing a
+   host item that could itself drive stranded work."
+  [env f]
+  #?(:clj (do (settle! env) (f))
+     :cljs (let [scheduled (aget (:w env) rw/W-SCHEDULED)]
+             (letfn [(step []
+                       (when @(:active? env)
+                         (if (hs/flag? scheduled)
+                           (js/setTimeout step 0)
+                           (f))))]
+               (js/setTimeout step 0)))))
 
 (defn unmount! [env ctl] (call! env (:unmount! ctl)) (settle! env))
 (defn stop! [env ctl] (call! env (:stop! ctl)) (settle! env))

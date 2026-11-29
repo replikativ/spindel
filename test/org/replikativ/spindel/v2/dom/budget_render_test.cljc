@@ -9,6 +9,7 @@
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
+            #?(:cljs [org.replikativ.spindel.v2.host :as hs])
             [org.replikativ.spindel.v2.dom.elements :as el]
             [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.v2.dom.render :as render]
@@ -31,7 +32,7 @@
                       (fx/on-revision env state 1
                                       (fn [x]
                                         (is (= :ok x))
-                                        (fx/later
+                                        (fx/after-turns env
                                          (fn []
                                            (is (= 100 (count (lis m))) "the whole list is committed")
                                            (v2/write! xs (vec (reverse (items 100))))
@@ -39,7 +40,7 @@
                                            (fx/on-revision env state 2
                                                            (fn [x]
                                                              (is (= :ok x))
-                                                             (fx/later
+                                                             (fx/after-turns env
                                                               (fn []
                                                                 (is (= [:li {} "item 99"] (first (mock/dom (:discharge m) (first (mock/children (:discharge m) :container))))))
                                                                 (is (= 100 (count (lis m))))
@@ -50,3 +51,18 @@
                                                                 #?(:clj ((:settle! env)))
                                                                 (is (= :unmounted (render/phase state)))
                                                                 (done)))))))))))))
+
+#?(:cljs
+   (deftest a-test-macrotask-can-precede-the-world-handoff
+     (fx/async-world
+      {:budget 1}
+      (fn [{:keys [w] :as env} done]
+        (let [ran (atom 0)]
+          ;; Put the test callback and the first handoff on the same FIFO.
+          ;; The callback is posted inside the item; H2 posts the handoff on exit.
+          (with-redefs [hs/macrotask! (fn [run] (js/setTimeout run 0))]
+            (v2/host! w (fn []
+                          (dotimes [_ 3] (v2/send-world! w #(swap! ran inc)))
+                          (fx/after-turns env (fn []
+                                                (is (= 3 @ran))
+                                                (done)))))))))))
