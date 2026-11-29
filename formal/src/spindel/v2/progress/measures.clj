@@ -1685,9 +1685,9 @@
 ;; whose result is unavailable (not idle, not live; in particular a dirty one) has in its cone
 ;; (dep debtors and unfilled members, transitively) an entity that is Blocked (§4.5.6, the least
 ;; fixpoint `Derive`, i.e. blocked on non-computation debtors), or an eligible needs-run
-;; computation (T11 can run it), or a task whose current run is parked and that is not Blocked (a
-;; wait that no source, resource or runnable computation can end: a user deadlock, see the ns
-;; docstring). Stated contrapositively: the three negations are absurd. Given the state facts
+;; computation (T11 can run it), or a task whose current run is parked and that is not Blocked.
+;; Stated contrapositively: the three negations are absurd. The task alternative alone does
+;; not imply a cyclic wait. Given the state facts
 ;; h-cur, h-mark, h-mem as premises; `l5-safety-total` (spindel.v2.inv.members.step) discharges them on chain worlds.
 (a/theorem l5-safety [w :- World, c0 :- Nat, c :- CompRow]
   (=> (= (chain-start w) true) (= (quiescent w) true) (= (h-cur w) true) (= (h-mark w) true) (= (h-mem w) true)

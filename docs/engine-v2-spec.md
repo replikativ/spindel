@@ -1937,22 +1937,32 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - Covered by `inv`: I1, I3, I4, I5, I8, I9 (synchronous finalizers), I10,
      I11a, I12 (the rank order; see I12), I14; L4 (`step-l4`); and the safety
      half of L5 (`l5-safety-total`).
-   - Partial: I2 (member edges of current runs; "every basis member exists or
-     is idle" is not proved), I7 (the empty-basis clause is checked by the
-     oracle, not proved), I13 (guard lemmas only).
-   - Out of scope: I6 (continuations are opaque ids) and I11b (the census
-     gate). Z#66 waiters and I15 are not modelled (§11.3).
-   - L1 is proved in state form (`live-converged`/`normalized` premises),
-     with the premises discharged by P1/P2 separately.
+   - Partial: I2 covers member edges of current computation runs.
+     Basis references and task or stale computation run members remain open.
+     I7 excludes creditor edges on an idle computation. The oracle checks
+     empty bases and wait or observe edges with an idle debtor.
+   - I13 includes the explicit T9 guard theorem
+     (`t9-computation-wait-live`). T14 sends cancellation notifications
+     through its own transition.
+   - I6 continuation placement, the I11b census gate, and Z#66 waiters
+     remain outside this model. The [formal invariant table](../formal/README.md#invariant-table)
+     records I15's separate certificate model and restart witness.
+   - The packaged L1 theorems discharge convergence and normalization
+     through P1/P2 (`step-l1-total`, `step-l1-comp-total`, `step-l1-run-total`).
+   - L2 proves per-run retirement under fair selection of accepted cleanup
+     actions. Whole-world release remains open. L3 has a reachable-world
+     one-slice bound (`reach-d0`).
    - I8 rests on a model-only guard, `cur-closed`: a spawn or creation is
      refused when the run's current scope is closed. The obligation that the
      guard never fires (P10) is open.
    - Rule R's lemma obligation (§3.3) is proved once.
    - I16 (Z#77): the run half of LOC1 (`loc1-runs`) and LOC3
      (`sys-reach-rinv`: nothing runs in a cell before its retirement) are
-     proved; LOC1's task half and LOC2 are not proved as step invariants
-     (the oracle checks them on samples 51–60); `retire-clean` and
-     `retire-quiet` are checked on replayed worlds, not proved.
+     proved. LOC1 has fresh-spawn and detach lemmas. Counted-marker
+     admission preserves LOC2. The oracle checks both on samples 51–60.
+     T28 resource removal is proved once its incident edges are gone.
+     I10 supplies the result clause of `retire-quiet` once local runs
+     are removed. The oracle checks the full T28 postcondition.
 
    **Layer 2** (`spindel.v2.layer2.top`): `SysReach` (the systems reachable from
    an initial one by the operations of `spindel.v2.layer2.sys`, each with the
