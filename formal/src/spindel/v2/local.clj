@@ -7,7 +7,8 @@
 
   Theorem: `loc1-runs`, the run half of LOC1 holds in every world (a run of a fork-local task makes its own run scope
   fork-local, `scope-local` reading the scope itself first). The task half and LOC2 are invariants of the step (T4's
-  inheritance, the detach guard, the refused `(fork)` effect), not proved here: their preservation through every
+  inheritance, the detach guard, the refused `(fork)` effect). `loc2-t-own` proves preservation for marker admission.
+  Preservation through every other
   item is the open part of the Z#77 model stage (notes/history/PLAN.md); the oracle evaluates both on every replayed world of
   the fork-local samples (oracle_test `fork-local-closure`)."
   (:require [ansatz.core :as a]
@@ -23,6 +24,16 @@
 (a/defn loc1 [w :- World] Bool (Bool.and (tbl-all (loc1-task w) (:tasks w)) (tbl-all (loc1-run w) (:runs w))))
 (a/defn loc2-fork [w :- World, f :- ForkRow] Bool (Bool.not (scope-local w (:owner f))))
 (a/defn loc2 [w :- World] Bool (tbl-all (loc2-fork w) (:forks w)))
+
+(a/theorem loc2-t-own [w :- World, s :- Nat, m :- Nat]
+  (=> (= (loc2 w) true) (= (loc2 (:world (t-own w s m))) true))
+  (intro h)
+  (cases hg (own-ok w s))
+  (case [false] (simp only [t-own hg refuse]) (exact h))
+  (case [true]
+    (simp only [t-own hg accept])
+    (change (= (Bool.and (Bool.not (scope-local w s)) (loc2 w)) true))
+    (simp only [(own-ok-nonlocal w s hg) h Bool.not_false Bool.and_self])))
 
 (a/theorem any-of-mem [A :- Type, p :- (=> A Bool), x :- A, xs :- (List A)]
   (=> (List.Mem x xs) (= (p x) true) (= (tbl-any p xs) true))

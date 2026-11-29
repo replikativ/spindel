@@ -124,6 +124,16 @@
         w (step! w (schedule (inc k)))]
     [k (inc k) w]))
 
+(deftest counted-fork-marker-requires-a-nonlocal-scope
+  (let [k (:next-id s/empty-world)
+        local (step! s/empty-world [16 root 0 k [] true])
+        plain (step! s/empty-world (spawn-top root 0 k))
+        scope (:scope (find-row local :runs (inc k)))
+        own [45 scope 100]]
+    (is (en/scope-local local scope))
+    (step! local own :refused)
+    (is (= [scope] (mapv :owner (:forks (step! plain own)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scenarios
 

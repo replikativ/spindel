@@ -3308,12 +3308,14 @@
 
 ;; ---- C1c stage B (spindel.v2.owned): the owned-fork items 45-47. `own` is own-child!'s count in the parent at
 ;; the `(fork)` effect (engine `[:fork r c]`; s the forking run's `cur-scope`, m the child cell): counted only when
-;; the world is not released and s is open and not the root (question 18a), a fork marker with the parent's fresh
+;; the world is not released and s is open, nonlocal and not the root (question 18a), a fork marker with the parent's fresh
 ;; id. `owned-done` (`[:owned-done s c]`): the marker c of s goes, then Z#18 at s. `drain` (`[:normalize]`): the
 ;; inherited markers ids (W-NORMALIZE) go, then Z#18 at each owner. Each is refused when it has nothing to do (no
 ;; count; no such marker; none of ids present). Internal: accepted after release; Rule R follows (`then-rule-r`).
 (a/defn own-ok [w :- World, s :- Nat] Bool
-  (Bool.and (Bool.not (:released w)) (Bool.and (Bool.not (Nat.beq s root-scope-id)) (scope-open-at w s))))
+  (Bool.and (Bool.not (:released w))
+    (Bool.and (Bool.not (Nat.beq s root-scope-id))
+      (Bool.and (scope-open-at w s) (Bool.not (scope-local w s))))))
 (a/defn t-own [w :- World, s :- Nat, m :- Nat] Outcome
   (if (own-ok w s) (accept (bump (fork-ins w (ForkRow.mk (:next-id w) m s)))) (refuse w)))
 (a/defn marker-of [s :- Nat, c :- Nat, f :- ForkRow] Bool (Bool.and (Nat.beq (:id f) c) (Nat.beq (:owner f) s)))
@@ -3338,7 +3340,18 @@
       (And (= (:released w) false) (And (= (Nat.beq s 2) false) (= (tbl-has scope-id s (:scopes w)) true))))
   (intro h)
   (simp only [own-ok root-scope-id Bool.and_eq_true] at h)
-  (exact (And.intro (bnot-true _ (And.left h)) (And.intro (bnot-true _ (And.left (And.right h))) (open-at-has w s (And.right (And.right h)))))))
+  (exact (And.intro (bnot-true _ (And.left h))
+           (And.intro (bnot-true _ (And.left (And.right h)))
+                      (open-at-has w s (And.left (And.right (And.right h))))))))
+(a/theorem own-ok-nonlocal [w :- World, s :- Nat]
+  (=> (= (own-ok w s) true) (= (scope-local w s) false))
+  (intro h)
+  (simp only [own-ok Bool.and_eq_true] at h)
+  (exact (bnot-true _ (And.right (And.right (And.right h))))))
+(a/theorem own-local-refused [w :- World, s :- Nat, m :- Nat]
+  (=> (= (scope-local w s) true) (= (t-own w s m) (refuse w)))
+  (intro h)
+  (simp only [t-own own-ok h Bool.not_true Bool.and_false]))
 (a/theorem well-formed-remove-empty-at [w :- World, o :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (remove-empty-at w o)) true))
   (intro h) (simp only [remove-empty-at]) (exact (well-formed-remove-if-empty w (scope-subtree w o) h)))
