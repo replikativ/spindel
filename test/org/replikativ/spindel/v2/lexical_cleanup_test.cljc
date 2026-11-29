@@ -921,15 +921,19 @@
     (fn [flush!]
       (let [w (v2/world {:slice-ms 0}) caller (v2/world {:slice-ms 0})
             s (sp/open! w) answer (atom nil) callbacks (atom [])
-            closed (fn [] ((sp/close! s) #(reset! answer [:ok %]) #(reset! answer [:err (ex-data %)])))]
+            failed #(reset! answer [:err (ex-data %)])
+            reopen (fn [_]
+                     (try (reset! answer [:ok (sp/open! w)])
+                          (catch #?(:clj Throwable :cljs :default) e (failed e))))
+            closed #((sp/close! s) reopen failed)]
         (with-redefs [host/execute! (fn [_ f] (swap! callbacks conj f))]
           (let [r (reply (run-finally caller closed))]
             (flush! r some?)
             (is (true? @(:closing? s)))
             (doseq [f @callbacks] (f))
             (is (= [:body false] @r))
-            (is (= [:ok nil] @answer))
-            (is (true? (nil? (sp/session w))))))
+            (is (= :ok (first @answer)))
+            (is (identical? (second @answer) (sp/session w)))))
         (v2/release-world! caller)
         (flush! caller)
         (v2/release-world! w)
@@ -954,14 +958,12 @@
               _ (v2/install-handlers! w {:p #(reset! pub %)})
               _ (flush!)
               id (rows/g (v2/row-of s) rows/ID)
-              inspect (fn [world f]
+              handles (fn [world]
                         (let [answer (atom ::pending)]
-                          (v2/host! world #(reset! answer (f)))
+                          (v2/host! world #(reset! answer (some-> (host/mget (rows/g world rows/W-REG) id)
+                                                                  (rows/gl rows/HANDLES))))
                           (flush! answer #(not= ::pending %))
                           @answer))
-              handles (fn [world]
-                        (inspect world #(some-> (host/mget (rows/g world rows/W-REG) id)
-                                                (rows/gl rows/HANDLES))))
               seen (atom nil)
               drop-it (fn [] (v2/release! s) (v2/release! s) (reset! seen (v2/cw)))
               t (make-task w mode d drop-it)
@@ -979,7 +981,10 @@
           (is (= 1 (handles w)) (name mode))
           (if (= mode :cleaner)
             (do (is (= 1 (count @actions))) ((first @actions)) ((first @actions)))
-            (do (is (= :parent (inspect w #(v2/value s)))) (v2/release! s)))
+            (let [value (reply s)]
+              (flush! value some?)
+              (is (= [:parent false] @value))
+              (v2/release! s)))
           (flush!)
           (is (nil? (handles w)))
           (when @pub (v2/dispose! @pub))
