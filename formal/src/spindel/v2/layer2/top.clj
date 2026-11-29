@@ -74,7 +74,7 @@
   (seal [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-seal cells k) pubs])
   (idle-release [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [r (SysReach cells pubs)]  :where [(sys-idle-release cells m) pubs])
   (release-unborn [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-release-unborn cells k) pubs])
-  (join [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [t Nat] [r (SysReach cells pubs)]  :where [(sys-join cells k t) pubs])
+  (join [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [t TaskHandle] [r (SysReach cells pubs)]  :where [(sys-join cells k t) pubs])
   (deliver [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-deliver cells k) pubs])
   (withdraw [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [x Nat] [r (SysReach cells pubs)]  :where [(sys-withdraw cells k x) pubs])
   (reown [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k Nat] [r (SysReach cells pubs)]  :where [(sys-reown cells m k) pubs])

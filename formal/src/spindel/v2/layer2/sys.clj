@@ -434,8 +434,8 @@
 ;; handle, id or item (not a layer-1 transition), admitted after release (no released guard), never
 ;; inherited. Delivered once the target task is complete (spindel.v2.ledger `task-complete`), or once the
 ;; world is (abandonment: an unborn instance's copied tasks never run, so they never complete).
-;;   sys-join      admission. The target is a task id the host holds a handle to, so an allocated id
-;;                 (`0 < t < next-id`; an id no handle can name is refused: the system unchanged). Recorded with
+;;   sys-join      admission takes a task handle supplied by the host. Its cell and allocated id are checked.
+;;                 The handle can outlive the row, and is recorded with
 ;;                 the next join id, delivered at once when the target or the cell is complete, else pending.
 ;;   sys-deliver   delivers every pending join whose target is complete (the engine runs it inside the
 ;;                 commit that completes the target, `task-complete!`).
@@ -450,11 +450,19 @@
 (a/defn join-cell [c :- Cell, t :- Nat] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c)
            (:complete c) (List.cons Join (join-new c t) (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c)))
-;; the target is a task id the host holds a handle to: allocated (`t < next-id`) and not 0 (none)
-(a/defn join-ok [c :- Cell, t :- Nat] Bool
-  (Bool.and (:live c) (Bool.and (Nat.blt 0 t) (Nat.blt t (:next-id (:world c))))))
-(a/defn sys-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (=> Nat Cell)
-  (if (join-ok (cells k) t) (fupd cells k (join-cell (cells k) t)) cells))
+;; The input represents the engine's typed host capability. The model does not allocate host handles.
+(a/structure TaskHandle [] (cell Nat) (task Nat))
+(a/defn join-ok [c :- Cell, k :- Nat, h :- TaskHandle] Bool
+  (Bool.and (:live c)
+    (Bool.and (Nat.blt root-scope-id (:task h))
+      (Bool.and (Nat.blt (:task h) (:next-id (:world c))) (Nat.beq k (:cell h))))))
+(a/defn sys-join [cells :- (=> Nat Cell), k :- Nat, h :- TaskHandle] (=> Nat Cell)
+  (if (join-ok (cells k) k h) (fupd cells k (join-cell (cells k) (:task h))) cells))
+
+(a/theorem join-world-record-refused [cells :- (=> Nat Cell), k :- Nat, hk :- Nat]
+  (= (sys-join cells k (TaskHandle.mk hk 1)) cells)
+  (have h (= (Nat.blt root-scope-id 1) false)) (rfl)
+  (simp only [sys-join join-ok h Bool.false_and Bool.and_false]))
 ;; delivery: every pending join on a complete target (every pending join, once the cell is complete)
 (a/defn hj-due [w :- World, j :- Join] Join (if (task-complete w (:target j)) (hj-done j) j))
 (a/defn deliver-cell [c :- Cell] Cell
@@ -1913,9 +1921,9 @@
   (have l := (And.left h)) (have l2 (< (:id j) (+ n 1))) (omega) (exact (And.intro l2 (And.right h))))
 
 ;; ---- jinv through every system operation
-(a/theorem jinv-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (=> (jinv cells) (jinv (sys-join cells k t)))
+(a/theorem jinv-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (=> (jinv cells) (jinv (sys-join cells k t)))
   (intro h)
-  (cases hj (join-ok (cells k) t))
+  (cases hj (join-ok (cells k) k t))
   (case [false] (simp only [sys-join hj]) (exact h))
   (case [true]
     (simp only [sys-join hj])
@@ -1924,9 +1932,12 @@
     (have hl0 (= (:live (cells k)) true)) (exact hl)
     (have o := (jinv-live cells k h hl0))
     (simp only [jok jl-ok Bool.and_eq_true] at o)
-    (have ht (= (Nat.blt 0 t) true)) (simp only [join-ok Bool.and_eq_true] at hj) (exact (And.left (And.right hj)))
+    (have ht (= (Nat.blt 0 (:task t)) true))
+    (simp only [join-ok Bool.and_eq_true Nat.blt_eq root-scope-id] at hj)
+    (simp only [Nat.blt_eq])
+    (have hmin := (And.left (And.right hj))) (omega)
     (have nm := (lt-mem (List.length (:joins (cells k))) (:joins (cells k)) (And.right (And.right o))))
-    (have a1 (= (jl-ok (List.cons Join (join-new (cells k) t) (:joins (cells k)))) true))
+    (have a1 (= (jl-ok (List.cons Join (join-new (cells k) (:task t)) (:joins (cells k)))) true))
     (simp only [jl-ok jids tbl-ids nat-nodup tbl-all List.length join-id join-new Bool.and_eq_true])
     (simp only [jids] at nm)
     (apply And.intro)
@@ -1934,7 +1945,7 @@
     (apply And.intro)
     (simp only [jl-one ht Nat.blt_eq Bool.and_true]) (try (omega))
     (exact (tbl-all-mono Join _ _ (jl-one-up (List.length (:joins (cells k)))) _ (And.right (And.right o))))
-    (have a0 (= (Bool.or (Bool.not (:complete (cells k))) (tbl-all jnp (List.cons Join (join-new (cells k) t) (:joins (cells k))))) true))
+    (have a0 (= (Bool.or (Bool.not (:complete (cells k))) (tbl-all jnp (List.cons Join (join-new (cells k) (:task t)) (:joins (cells k))))) true))
     (cases hc (:complete (cells k)))
     (case [false] (simp only [Bool.not_false Bool.true_or]))
     (case [true]
@@ -2074,30 +2085,30 @@
     (exact (sx-not-of _ a))))
 
 ;; ---- frames: the world and every flag but the joins are untouched
-(a/theorem sinv-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (=> (sinv cells) (sinv (sys-join cells k t)))
+(a/theorem sinv-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (=> (sinv cells) (sinv (sys-join cells k t)))
   (intro h)
-  (cases hj (join-ok (cells k) t))
+  (cases hj (join-ok (cells k) k t))
   (case [false] (simp only [sys-join hj]) (exact h))
-  (case [true] (simp only [sys-join hj]) (exact (sinv-put cells k _ h (fn [hl :- (= (:live (join-cell (cells k) t)) true)] (sinv-live-inv cells k h hl))))))
+  (case [true] (simp only [sys-join hj]) (exact (sinv-put cells k _ h (fn [hl :- (= (:live (join-cell (cells k) (:task t))) true)] (sinv-live-inv cells k h hl))))))
 (a/theorem sinv-deliver [cells :- (=> Nat Cell), k :- Nat] (=> (sinv cells) (sinv (sys-deliver cells k)))
   (intro h) (simp only [sys-deliver]) (exact (sinv-put cells k _ h (fn [hl :- (= (:live (deliver-cell (cells k))) true)] (sinv-live-inv cells k h hl)))))
 (a/theorem sinv-withdraw [cells :- (=> Nat Cell), k :- Nat, x :- Nat] (=> (sinv cells) (sinv (sys-withdraw cells k x)))
   (intro h) (simp only [sys-withdraw]) (exact (sinv-put cells k _ h (fn [hl :- (= (:live (withdraw-cell (cells k) x)) true)] (sinv-live-inv cells k h hl)))))
-(a/theorem qsinv-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (=> (qsinv cells) (qsinv (sys-join cells k t)))
+(a/theorem qsinv-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (=> (qsinv cells) (qsinv (sys-join cells k t)))
   (intro h)
-  (cases hj (join-ok (cells k) t))
+  (cases hj (join-ok (cells k) k t))
   (case [false] (simp only [sys-join hj]) (exact h))
-  (case [true] (simp only [sys-join hj]) (exact (qsinv-put cells k _ h (fn [hl :- (= (:live (join-cell (cells k) t)) true)] (qsinv-live cells k h hl))))))
+  (case [true] (simp only [sys-join hj]) (exact (qsinv-put cells k _ h (fn [hl :- (= (:live (join-cell (cells k) (:task t))) true)] (qsinv-live cells k h hl))))))
 (a/theorem qsinv-deliver [cells :- (=> Nat Cell), k :- Nat] (=> (qsinv cells) (qsinv (sys-deliver cells k)))
   (intro h) (simp only [sys-deliver]) (exact (qsinv-put cells k _ h (fn [hl :- (= (:live (deliver-cell (cells k))) true)] (qsinv-live cells k h hl)))))
 (a/theorem qsinv-withdraw [cells :- (=> Nat Cell), k :- Nat, x :- Nat] (=> (qsinv cells) (qsinv (sys-withdraw cells k x)))
   (intro h) (simp only [sys-withdraw]) (exact (qsinv-put cells k _ h (fn [hl :- (= (:live (withdraw-cell (cells k) x)) true)] (qsinv-live cells k h hl)))))
-(a/theorem cinv-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (=> (cinv cells) (cinv (sys-join cells k t)))
+(a/theorem cinv-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (=> (cinv cells) (cinv (sys-join cells k t)))
   (intro h)
-  (cases hj (join-ok (cells k) t))
+  (cases hj (join-ok (cells k) k t))
   (case [false] (simp only [sys-join hj]) (exact h))
   (case [true] (simp only [sys-join hj])
-    (exact (cinv-world cells k (join-cell (cells k) t) h (rfl) (rfl) (rfl) (rfl) (fn [hl :- (= (:live (cells k)) true)] (wq-refl (:world (cells k))))))))
+    (exact (cinv-world cells k (join-cell (cells k) (:task t)) h (rfl) (rfl) (rfl) (rfl) (fn [hl :- (= (:live (cells k)) true)] (wq-refl (:world (cells k))))))))
 (a/theorem cinv-deliver [cells :- (=> Nat Cell), k :- Nat] (=> (cinv cells) (cinv (sys-deliver cells k)))
   (intro h) (simp only [sys-deliver])
   (exact (cinv-world cells k (deliver-cell (cells k)) h (rfl) (rfl) (rfl) (rfl) (fn [hl :- (= (:live (cells k)) true)] (wq-refl (:world (cells k)))))))
@@ -2152,8 +2163,8 @@
   (cases hr (complete-ready cells k))
   (case [false] (simp only [sys-complete hr jkeep]) (intros j m p) (exact m))
   (case [true] (simp only [sys-complete hr fupd-same complete-cell]) (exact (map-keep hj-done done-fix _))))
-(a/theorem once-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (jkeep (:joins (cells k)) (:joins ((sys-join cells k t) k)))
-  (cases hj (join-ok (cells k) t))
+(a/theorem once-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (jkeep (:joins (cells k)) (:joins ((sys-join cells k t) k)))
+  (cases hj (join-ok (cells k) k t))
   (case [false] (simp only [sys-join hj jkeep]) (intros j m p) (exact m))
   (case [true] (simp only [sys-join hj fupd-same join-cell jkeep]) (intros j m p) (exact (List.Mem.tail _ m))))
 (a/theorem jmem-uniq [js :- (List Join), j :- Join, j2 :- Join]
@@ -2970,8 +2981,8 @@
   (intros h g) (cases hu (Bool.and (:unborn (cells k)) (Bool.not (:released (:world (cells k))))))
   (case [false] (simp only [sys-release-unborn hu]) (exact h))
   (case [true] (simp only [sys-release-unborn hu]) (apply (rinv-off2 cells k _ h)) (rfl) (exact g)))
-(a/theorem rinv-join [cells :- (=> Nat Cell), k :- Nat, t :- Nat] (=> (rinv cells) (rinv (sys-join cells k t)))
-  (intro h) (cases hj (join-ok (cells k) t))
+(a/theorem rinv-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (=> (rinv cells) (rinv (sys-join cells k t)))
+  (intro h) (cases hj (join-ok (cells k) k t))
   (case [false] (simp only [sys-join hj]) (exact h))
   (case [true] (simp only [sys-join hj]) (apply (rinv-keep cells k _ h)) (rfl) (rfl) (rfl)))
 (a/theorem rinv-deliver [cells :- (=> Nat Cell), k :- Nat] (=> (rinv cells) (rinv (sys-deliver cells k)))

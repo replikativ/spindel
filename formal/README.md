@@ -468,7 +468,8 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 
 **Layer 2.** `sys-reach-inv` (`layer2.top`) gives, in every reachable system: `sinv` (F5: every live
 world satisfies `inv`), `pinv` (every live publication's basis does), `cinv` (completion soundness),
-`qsinv`/`qpinv` (quiet-compatible), `jinv` (host joins). Caveats: the merge takes its basis as a free
+`qsinv`/`qpinv` (quiet-compatible), `jinv` (host joins). Host joins take typed task handles and
+check the target cell and allocator range. A valid handle can still name a retired task. Caveats: the merge takes its basis as a free
 argument (there is no `Cell.mbase`), so `SysReach`'s merge admits any basis; guards that layer 2 does
 not have (a merge without a parent relation, a join on any id) are not premises either. A fork and a
 fork effect of a released world are excluded by a premise of `SysReach`'s `fork` and `fork-effect`

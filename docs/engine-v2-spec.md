@@ -234,7 +234,8 @@ prototypes are not acceptance evidence for this smaller operation API.
     removed. Both are derived from the scope tree and stable. A run scope
     records its task when it is materialized. In T13, world completion (W1) is
     checked last, so a complete world implies every task in it is complete.
-    Host `on-joined(K, cb)` / `await-joined` deliver once K is complete, or
+    Host `on-joined(K, cb)` / `await-joined` require a task handle in the
+    target world's handle space. They deliver once K is complete, or
     once its world is (an unborn instance's tasks never run: abandoned). They
     make no row, edge, handle or id and no item, are admitted after release,
     and are not inherited by forks. Not covered (stage A): computations

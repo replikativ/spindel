@@ -338,7 +338,7 @@
 (deftest c1c-join-delivered-at-target-completion
   (let [w (prefix-world-c1)
         [k items] (finish-task w)
-        cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 k)
+        cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 (sys/->TaskHandle 1 k))
         stepped (reduce (fn [cs i] (sys/sys-step cs 1 i)) cells items)
         w2 (:world (stepped 1))]
     (is (= [k] (pj (cells 1))) "pending: the task is running")
@@ -347,14 +347,14 @@
     (is (true? (lg/task-complete w2 k)) "done, retired, its run scope removed")
     (is (= [k] (pj (stepped 1))) "a layer-1 step delivers nothing by itself")
     (is (= [] (pj ((sys/sys-deliver stepped 1) 1))) "delivered once the target is complete")
-    (is (= [] (pj ((sys/sys-join (sys/sys-deliver stepped 1) 1 k) 1))) "a join on a complete target is delivered at once")))
+    (is (= [] (pj ((sys/sys-join (sys/sys-deliver stepped 1) 1 (sys/->TaskHandle 1 k)) 1))) "a join on a complete target is delivered at once")))
 
 ;; sample 31b: an unborn instance's copy of a task never runs; a join on it is delivered with the instance's
 ;; completion (E4: released before its activation, complete at once)
 (deftest c1c-abandoned-join-delivered-at-completion
   (let [w (prefix-world-c1)
         k (:id (first (:tasks w)))
-        c0 (sys/sys-join (c1-cells {3 (c1-cell w :parent 1 :unborn true :pending 99)}) 3 k)
+        c0 (sys/sys-join (c1-cells {3 (c1-cell w :parent 1 :unborn true :pending 99)}) 3 (sys/->TaskHandle 3 k))
         c1 (sys/sys-deliver (sys/sys-release-unborn c0 3) 3)
         c2 (sys/sys-complete c1 3)]
     (is (= [k] (pj (c0 3))))
@@ -367,7 +367,7 @@
 (deftest c1c-join-after-release
   (let [busy (released-busy)
         kb (:id (first (:tasks busy)))
-        cb (sys/sys-join (c1-cells {1 (c1-cell busy)}) 1 kb)
+        cb (sys/sys-join (c1-cells {1 (c1-cell busy)}) 1 (sys/->TaskHandle 1 kb))
         w (prefix-world-c1)
         [k items] (finish-task w)
         done (released (reduce (fn [w i] (:world (en/world-step w i))) w items))
@@ -376,20 +376,30 @@
     (is (false? (lg/task-complete busy kb)) "cancelled, its run still in cleanup (the offload)")
     (is (= [kb] (pj (cb 1))) "admitted after release, pending")
     (is (true? (lg/task-complete done k)))
-    (is (= [] (pj ((sys/sys-join (c1-cells {1 (c1-cell done)}) 1 k) 1))) "after release, complete target: at once")
+    (is (nil? (s/task-find done k)) "the typed handle still names the retired task")
+    (is (= [] (pj ((sys/sys-join (c1-cells {1 (c1-cell done)}) 1 (sys/->TaskHandle 1 k)) 1))) "after release, complete target: at once")
     (is (true? (:complete (cd 1))))
-    (is (= [] (pj ((sys/sys-join cd 1 k) 1))) "on a complete world: at once")
-    (is (= [] (pj ((sys/sys-join cd 1 kb) 1))) "on a complete world, whatever the target")
+    (is (= [] (pj ((sys/sys-join cd 1 (sys/->TaskHandle 1 k)) 1))) "on a complete world: at once")
+    (is (= [] (pj ((sys/sys-join cd 1 (sys/->TaskHandle 1 kb)) 1))) "on a complete world, whatever the target")
     (testing "refused (unchanged): an id no handle names, a collected world"
-      (is (= (cb 1) ((sys/sys-join cb 1 (:next-id busy)) 1)))
+      (is (= (cb 1) ((sys/sys-join cb 1 (sys/->TaskHandle 1 (:next-id busy))) 1)))
       (let [dropped (sys/sys-drop (c1-cells {1 (c1-cell w)}) 1)]
-        (is (= (dropped 1) ((sys/sys-join dropped 1 k) 1)))))))
+        (is (= (dropped 1) ((sys/sys-join dropped 1 (sys/->TaskHandle 1 k)) 1)))))))
+
+(deftest task-join-refuses-reserved-id-and-foreign-handle
+  (let [empty (c1-cells {1 (c1-cell s/empty-world)})
+        w (prefix-world-c1)
+        k (:id (first (:tasks w)))
+        cells (c1-cells {1 (c1-cell w)})]
+    (is (= (empty 1) ((sys/sys-join empty 1 (sys/->TaskHandle 1 1)) 1)))
+    (is (= (cells 1) ((sys/sys-join cells 1 (sys/->TaskHandle 2 k)) 1)))
+    (is (= [k] (pj ((sys/sys-join cells 1 (sys/->TaskHandle 1 k)) 1))))))
 
 (deftest c1c-joins-not-inherited
   (let [w (prefix-world-c1)
         r (first (:runs w))
         k (:id (first (:tasks w)))
-        cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 k)
+        cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 (sys/->TaskHandle 1 k))
         f (sys/sys-fork cells 1 2 s/root-scope-id)
         fe (sys/sys-fork-effect cells 1 2 s/root-scope-id (:stamp r) 0 7)
         inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 1 99 (:id r) w true)) 0 2 s/root-scope-id)]
@@ -404,7 +414,7 @@
   (let [w (prefix-world-c1)
         [k items] (finish-task w)
         st (fn [c] (into {} (map (juxt :id :st) (:joins c))))
-        c2 (-> (c1-cells {1 (c1-cell w)}) (sys/sys-join 1 k) (sys/sys-join 1 k))
+        c2 (-> (c1-cells {1 (c1-cell w)}) (sys/sys-join 1 (sys/->TaskHandle 1 k)) (sys/sys-join 1 (sys/->TaskHandle 1 k)))
         c1 (sys/sys-withdraw c2 1 0)
         stepped (reduce (fn [cs i] (sys/sys-step cs 1 i)) c1 items)
         done (sys/sys-deliver stepped 1)]
@@ -415,7 +425,7 @@
     (is (= 0 (sys/pending-joins (:joins (done 1)))))
     (is (= (st (done 1)) (st ((sys/sys-withdraw done 1 1) 1))) "a delivered join stays delivered")
     (is (= (st (done 1)) (st ((sys/sys-deliver done 1) 1))) "delivered at most once")
-    (is (= (c2 1) ((sys/sys-join c2 1 0) 1)) "a join on id 0 (none) is refused")))
+    (is (= (c2 1) ((sys/sys-join c2 1 (sys/->TaskHandle 1 0)) 1)) "a join on id 0 (none) is refused")))
 
 ;; ---------------------------------------------------------------------------
 ;; C1c stage B (Z#71, spindel.v2.owned): owned forks. prefix-world-c1's task forks with the `(fork)` effect: the
@@ -447,7 +457,7 @@
     (is (some? (scope-row w2 sc)) "its run scope stays: the owned fork holds it")
     (is (false? (:open (scope-row w2 sc))))
     (is (false? (lg/task-complete w2 k)) "so the task is not complete")
-    (is (= [k] (pj ((sys/sys-deliver (sys/sys-join done 1 k) 1) 1))) "a host join waits")
+    (is (= [k] (pj ((sys/sys-deliver (sys/sys-join done 1 (sys/->TaskHandle 1 k)) 1) 1))) "a host join waits")
     (is (= (:world (done 1)) (:world ((sys/sys-owned-done done 1 sc (inc mid)) 1))) "owned-done of no marker: unchanged")
     (is (empty? (:forks (:world (od 1)))) "[:owned-done s child] drops the marker")
     (is (nil? (scope-row (:world (od 1)) sc)) "and the scope goes")
