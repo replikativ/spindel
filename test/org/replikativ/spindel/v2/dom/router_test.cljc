@@ -225,3 +225,23 @@
               (mock/dom d :container)))
        (fx/unmount! env ctl)
        (is (empty? (fx/leftovers env state)))))))
+
+(deftest percent-encoded-route-data-round-trips
+  (let [routes (router/compile-routes [["/users/:id" :user] ["/files/*path" :files]
+                                       ["/猫 café" :unicode]])
+        value "é 猫+&=?/#~!*'()"
+        query {(keyword "a+&=") value}
+        encoded "%C3%A9%20%E7%8C%AB%2B%26%3D%3F%2F%23~%21%2A%27%28%29"
+        qs (router/build-query-string query)
+        path (router/path-for routes :user {:id value})]
+    (is (= (str "a%2B%26%3D=" encoded) qs))
+    (is (= query (router/parse-query-string qs)))
+    (is (= (str "/users/" encoded) path))
+    (is (= {:id value} (:path-params (router/match-route routes (str path "?" qs)))))
+    (is (= query (:query-params (router/match-route routes (str path "?" qs)))))
+    (is (= {:id "literal+plus"} (:path-params (router/match-route routes "/users/literal+plus"))))
+    (is (= "/%E7%8C%AB%20caf%C3%A9" (router/path-for routes :unicode {})))
+    (is (= :unicode (:name (router/match-route routes "/%E7%8C%AB%20caf%C3%A9"))))
+    (let [path (router/path-for routes :files {:path "a+b/猫 ?"})]
+      (is (= "/files/a%2Bb/%E7%8C%AB%20%3F" path))
+      (is (= {:path "a+b/猫 ?"} (:path-params (router/match-route routes path)))))))
