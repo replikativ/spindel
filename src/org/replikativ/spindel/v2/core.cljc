@@ -2560,6 +2560,20 @@
       ;; drop follows the canonical token, not whichever alias dies first.
       (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell on-death))))
 
+(defn- submit-handle-drop!
+  "T19 is submitted once per handle and world, even if T21 already shut
+   admission. Synchronize only the weak receipt index. Never enter a gate
+   or execute engine work while holding its monitor."
+  [w drop-key f]
+  (let [claim! (fn []
+                 (let [drops (or (g w rw/W-HANDLE-DROPS)
+                                 (let [m (hs/weak-key-map)] (s! w rw/W-HANDLE-DROPS m) m))]
+                   (when-not (hs/mget drops drop-key)
+                     (hs/mput! drops drop-key true)
+                     true)))]
+    (when #?(:clj (locking w (claim!)) :cljs (claim!))
+      (host! w f))))
+
 (defn- new-handle
   "A fresh handle object for `w`; T19 is enqueued when it is collected. The
    cleaning action holds only the detached drop key and a weak world."
@@ -2579,8 +2593,10 @@
         (hs/on-collect! h (fn []
                             (when-let [id (aget drop-key 0)]
                               (when-let [w (hs/deref-weak ww)]
-                                (host! w #(when-let [x (hs/mget (g w rw/W-REG) id)]
-                                            (handle-drop! w x drop-key)))))))))
+                                (submit-handle-drop! w drop-key
+                                                     #(if-let [x (hs/mget (g w rw/W-REG) id)]
+                                                        (handle-drop! w x)
+                                                        (refuse! w [:handle-drop id])))))))))
     h))
 
 (defn- handle!
@@ -4275,27 +4291,24 @@
                  (commit! w [:unpin (g x rw/ID)])))))
   h)
 
-(defn- handle-drop!
-  "Consume this handle's allowance once in the receiving world, under its
-   gate. The Cleaner and explicit release use the same detached weak key."
-  [w x drop-key]
-  (let [drops (or (g w rw/W-HANDLE-DROPS)
-                  (let [m (hs/weak-key-map)] (s! w rw/W-HANDLE-DROPS m) m))]
-    (when-not (hs/mget drops drop-key)
-      (hs/mput! drops drop-key true)
-      (let [x (rv w x)]
-        (if (zero? (gl x rw/HANDLES))
-          (refuse! w [:handle-drop (g x rw/ID)])
-          (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-              (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
-              (commit! w [:handle-drop (g x rw/ID)])))))))
+(defn- handle-drop! [w x]
+  (let [x (rv w x)]
+    (if (zero? (gl x rw/HANDLES))
+      (refuse! w [:handle-drop (g x rw/ID)])
+      (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+          (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
+          (commit! w [:handle-drop (g x rw/ID)])))))
 
 (defn release!
   "T19 by hand. A running slice drops its world's allowance for the handle."
   [h]
   (require-handle :release-handle h)
   (let [w (world-of h)]
-    (host! w #(when-let [x (row-of h)] (handle-drop! w x (.-drop-key ^Handle h)))))
+    ;; A foreign target implies we already hold the slice's gate. Validate
+    ;; its lineage before claiming; a home top handle may still await binding.
+    (when-not (identical? w (.-w ^Handle h)) (row-of h))
+    (submit-handle-drop! w (.-drop-key ^Handle h)
+                         #(when-let [x (aget ^objects (.-cell ^Handle h) 0)] (handle-drop! w x))))
   nil)
 
 (defn cancel-task!

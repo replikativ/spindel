@@ -954,8 +954,14 @@
               _ (v2/install-handlers! w {:p #(reset! pub %)})
               _ (flush!)
               id (rows/g (v2/row-of s) rows/ID)
-              handles #(v2/host-call! % (fn [] (some-> (host/mget (rows/g (v2/cw) rows/W-REG) id)
-                                                       (rows/gl rows/HANDLES))))
+              inspect (fn [world f]
+                        (let [answer (atom ::pending)]
+                          (v2/host! world #(reset! answer (f)))
+                          (flush! answer #(not= ::pending %))
+                          @answer))
+              handles (fn [world]
+                        (inspect world #(some-> (host/mget (rows/g world rows/W-REG) id)
+                                                (rows/gl rows/HANDLES))))
               seen (atom nil)
               drop-it (fn [] (v2/release! s) (v2/release! s) (reset! seen (v2/cw)))
               t (make-task w mode d drop-it)
@@ -973,7 +979,7 @@
           (is (= 1 (handles w)) (name mode))
           (if (= mode :cleaner)
             (do (is (= 1 (count @actions))) ((first @actions)) ((first @actions)))
-            (do (is (= :parent (v2/value s))) (v2/release! s)))
+            (do (is (= :parent (inspect w #(v2/value s)))) (v2/release! s)))
           (flush!)
           (is (nil? (handles w)))
           (when @pub (v2/dispose! @pub))
