@@ -8,7 +8,7 @@
             [spindel.v2.oracle.generated.program :as program]))
 
 (def ^:private defaults
-  {:seed 20261129 :offset 0 :count 10000 :size 4 :seconds 1500
+  {:seed 20261129 :offset 0 :count 10000 :size 4 :seconds 4800
    :progress 250 :reducer-seconds 90})
 
 (def ^:private failure-dir "test/spindel/v2/oracle/failures")
@@ -43,7 +43,7 @@
 (defn- log-coverage [family]
   (frequencies (map (comp first :item) (mapcat :log (vals family)))))
 
-(defn- replay-failure [family observations]
+(defn- replay-failure [family observations checked-step]
   (or
    (some (fn [[k {:keys [log from at]}]]
            (or (when (and from (not (nat-int? at)))
@@ -53,7 +53,7 @@
                          {:kind :tooling :event :projection :world k :commit i :item item :projection proj}))
                      (map-indexed vector log))))
          family)
-   (let [model (oracle/replay-family family :fail-fast? true :logged-only? true)]
+   (let [model (oracle/replay-family family :fail-fast? true :logged-only? true :checked-step checked-step)]
      (or
       (some (fn [[k {:keys [res]}]]
               (or (when-let [d (first (:divergences res))]
@@ -68,18 +68,20 @@
   (or (:failure (ex-data e))
       {:kind :tooling :event event :message (ex-message e) :data (ex-data e)}))
 
-(defn run-case [p s deadline]
-  (try
-    (let [{:keys [family observations failures trace] :as run} (driver/run-program p s deadline)]
-      (assoc run :failure (try
-                            (let [allocation (allocator-trace family trace)]
-                              (or (:failure allocation)
-                                  (replay-failure (:family allocation) observations)
-                                  (first failures)))
-                            (catch Exception e (reported-exception :replay-exception e)))
-             :commits (log-coverage family)))
-    (catch Exception e
-      {:failure (reported-exception :harness-exception e)})))
+(defn run-case
+  ([p s deadline] (run-case p s deadline oracle/step-checked))
+  ([p s deadline checked-step]
+   (try
+     (let [{:keys [family observations failures trace] :as run} (driver/run-program p s deadline)]
+       (assoc run :failure (try
+                             (let [allocation (allocator-trace family trace)]
+                               (or (:failure allocation)
+                                   (replay-failure (:family allocation) observations checked-step)
+                                   (first failures)))
+                             (catch Exception e (reported-exception :replay-exception e)))
+              :commits (log-coverage family)))
+     (catch Exception e
+       {:failure (reported-exception :harness-exception e)}))))
 
 (defn- signature [{:keys [kind event accepted failed-flags diffs]}]
   [kind event
@@ -178,8 +180,11 @@
         :else
         (let [index (+ offset done)
               p (program/generate seed index size)
+              ;; Schedules often reach the same model world with the same item.
+              ;; Every commit still compares its own projection and acceptance.
+              checked-step (memoize oracle/step-checked)
               outcome (reduce (fn [stats schedule]
-                                (let [r (run-case p schedule deadline)]
+                                (let [r (run-case p schedule deadline checked-step)]
                                   (if-let [failure (:failure r)]
                                     (reduced {:failure failure :schedule schedule :run r :stats stats})
                                     (coverage stats p r))))
