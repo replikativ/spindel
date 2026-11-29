@@ -65,6 +65,21 @@
       (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
   (intro h) (exact (well-formed-parts w (cleanup-runs-exist-well-formed w h))))
 
+(a/theorem cleanup-absent-without-run [w :- World, rid :- Nat]
+  (=> (= (cleanup-runs-exist-rest w) true) (= (tbl-has run-id rid (:runs w)) false)
+      (= (tbl-has cleanup-id rid (:cleanup w)) false))
+  (intros cleanup gone)
+  (cases hf (tbl-find cleanup-id rid (:cleanup w)))
+  (case [none] (exact (tbl-find-none-has CleanupRow cleanup-id rid (:cleanup w) hf)))
+  (case [some c]
+    (have mem := (tbl-find-mem CleanupRow cleanup-id rid c (:cleanup w) hf))
+    (have id (= (:run c) rid))
+    (exact (tbl-find-id CleanupRow cleanup-id rid c (:cleanup w) hf))
+    (have run := (tbl-all-mem CleanupRow (cl-run (:runs w)) c (:cleanup w) cleanup mem))
+    (change (= (tbl-has run-id (:run c) (:runs w)) true) at run)
+    (rw [id gone] at run)
+    (cases run)))
+
 ;; the runs grow (as a set of ids), the cleanup table is the same
 (a/theorem cleanup-runs-exist-rest-runs [w :- World, w2 :- World]
   (=> (= (:cleanup w2) (:cleanup w))
