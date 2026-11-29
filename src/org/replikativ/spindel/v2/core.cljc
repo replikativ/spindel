@@ -5951,17 +5951,29 @@
 
 (deftype CleanupOperation [origin origin-id target child state])
 
-(defn cleanup-operation
-  "Declare an observation of an already-owned child's physical cleanup.
-   The adapter registers success and error callbacks and may return a
-   withdrawal function. Physical cleanup is owned by the child."
-  [origin child register]
+(defn- declare-cleanup [origin owner target register]
   (require-world :cleanup-operation origin)
-  (require-world :cleanup-operation child)
-  (when (or (identical? origin child) (not (owned-below? child origin)))
+  (when (or (identical? origin owner) (not (owned-below? owner origin)))
     (throw (invalid-op :cleanup-operation "cleanup target must be an owned descendant")))
-  (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) (id-of child) (hs/weak child)
+  (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) target (hs/weak owner)
                      (clojure.core/atom {:register register})))
+
+(defn cleanup-operation
+  "Declare a one-shot observation of physical cleanup. The three-argument
+   form targets the owned child world. During a native await-op start, the
+   two-argument form targets that operation's resource in its owning world.
+   The adapter registers success and error callbacks and may return a
+   withdrawal function. Withdrawal only stops observation."
+  ([origin child register]
+   (require-world :cleanup-operation child)
+   (declare-cleanup origin child (id-of child) register))
+  ([origin register]
+   (let [^objects controller *op-ctl*
+         [owner resource] (when controller
+                            (rw/locking-row controller [(aget controller 8) (aget controller 9)]))]
+     (when-not resource
+       (throw (invalid-op :cleanup-operation "resource declaration requires a live native operation")))
+     (declare-cleanup origin owner {:world (id-of owner) :resource (id-of resource)} register))))
 
 (defn- register-cleanup!
   "One terminal claim. A synchronous callback records readiness until the

@@ -58,3 +58,24 @@
        (is (= :body (s/outcome (ev w p "(task (try (try :body (finally (try (with-path [:x] (note :bad)) (catch java.lang.Throwable e (note :refused))))) (finally (note :outer))))"))))
        (is (= [:refused :outer] @events))
        (finally (v2/release-world! w))))))
+
+(deftest completed-target-remains-observable-in-sci
+  (checked
+   (let [w (s/vworld) child (v2/fork! w)
+         starts (atom 0) registered (promise)
+         op (v2/cleanup-operation w child
+                                  (fn [ok _]
+                                    (swap! starts inc)
+                                    (let [withdraw (v2/on-complete child #(ok :closed))]
+                                      (deliver registered true)
+                                      withdraw)))
+         ctx (s/interpreter {:bindings {'op op}})
+         body "(task (try :body (finally (await-finalization op))))"]
+     (try
+       (let [first-wait (ev w ctx body)]
+         (is (= true (deref registered 2000 ::timeout)))
+         (v2/release-world! child)
+         (is (= :body (s/outcome first-wait)))
+         (is (= :body (s/outcome (ev w ctx body))))
+         (is (= 1 @starts)))
+       (finally (v2/release-world! w))))))

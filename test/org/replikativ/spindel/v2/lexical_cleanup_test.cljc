@@ -391,3 +391,34 @@
           (@ok :done)
           (v2/release-world! w)
           (flush! w))))))
+
+(deftest native-operation-can-declare-its-owned-resource
+  (with-turns
+    (fn [flush!]
+      (let [parent (v2/world {:slice-ms 0}) child (v2/fork! parent)
+            capability (atom nil) finish-resource (atom nil) ready (atom nil)
+            refused? (fn [w] (try (v2/cleanup-operation w (fn [_ _])) false
+                                  (catch #?(:clj Exception :cljs :default) e
+                                    (= :cleanup-operation (:spindel/invalid (ex-data e))))))
+            start (fn [ok _]
+                    (is (refused? child))
+                    (reset! finish-resource ok)
+                    (reset! capability (v2/cleanup-operation
+                                        parent (fn [done _] (reset! ready done) nil))))]
+        (is (refused? parent))
+        (with-redefs [host/execute-or! (fn [_ _ f] (f))]
+          (let [resource (binding [v2/*world* child] (reply (task (v2/await-op start))))]
+            (flush!)
+            (is (some? @capability))
+            (when @capability
+              (let [observed (binding [v2/*world* parent]
+                               (reply (task (try :protected (finally (v2/await-finalization @capability))))))]
+                (flush!)
+                (is (nil? @observed))
+                (@finish-resource :physical)
+                (@ready :closed)
+                (flush!)
+                (is (= [:physical false] @resource))
+                (is (= [:protected false] @observed))))))
+        (v2/release-world! parent)
+        (flush! parent)))))
