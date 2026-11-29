@@ -3,7 +3,7 @@
   (:import [java.util Random]))
 
 (defn- choose [^Random rng xs] (nth xs (.nextInt rng (count xs))))
-(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup])
+(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle])
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -107,7 +107,11 @@
       (let [s (add :deferred [] [])
             c (add :deliver [s x] [s])
             w (add :refused-delivery [s y] [s c])]
-        (read! s x w)))))
+        (read! s x w))
+
+      :cycle
+      (let [c (add :cycle [] [])]
+        (add :read [c #{[:error :cycle]}] [c])))))
 
 (defn- mixed-seed [seed index]
   (unchecked-add (long seed) (unchecked-multiply -7046029254386353131 (long index))))

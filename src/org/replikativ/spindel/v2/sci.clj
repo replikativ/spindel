@@ -453,7 +453,7 @@
                    ;; code, so it runs inside the adapter with the element's body
                    (v2/new-aseq-at site (inputs ins) (fn [s] (body* cap (fn [ok err] ((step s) ok err)))) init)))
      :track (fx (fn [x k ek] (v2/track-effect! (v2/row-of :track x) k ek)))
-     :await (fx (fn [x k ek] (v2/await-effect! (v2/row-of :await x) k ek)))
+     :await (fx v2/await-effect!)
      :await-finalization (fx v2/await-finalization-effect!)
      :await-all (fx v2/await-all-effect!)
      :await-any (fx v2/await-any-effect!)

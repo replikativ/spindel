@@ -9,8 +9,8 @@
     :tasks {},
     :token nil,
     :comps
-    {3 {:epoch 1, :done-epoch nil, :idle? true, :validity nil},
-     4 {:epoch 1, :done-epoch nil, :idle? true, :validity nil}},
+    {3 {:epoch 1, :done-epoch nil, :idle? true, :validity []},
+     4 {:epoch 1, :done-epoch nil, :idle? true, :validity []}},
     :kids nil,
     :complete? false,
     :owned {},

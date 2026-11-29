@@ -69,6 +69,7 @@
     [:error (cond (v2/cancelled? v) :cancelled
                   (:spindel/released (ex-data v)) :released
                   (:spindel/forked (ex-data v)) :forked
+                  (:spindel/cycle (ex-data v)) :cycle
                   :else {:message (ex-message v) :data (ex-data v)})]
     [:ok v]))
 
@@ -107,10 +108,10 @@
 
 (defn- limits [instructions]
   (let [depths (reduce (fn [m {:keys [id world op]}]
-                        (if (#{:fork :fork-after-cleanup :instantiate} op)
-                          (assoc m id (inc (get m world 0)))
-                          m))
-                      {:root 0} instructions)
+                         (if (#{:fork :fork-after-cleanup :instantiate} op)
+                           (assoc m id (inc (get m world 0)))
+                           m))
+                       {:root 0} instructions)
         max-arg (fn [op f] (reduce max 0 (for [cmd instructions :when (op (:op cmd))] (f (:args cmd)))))
         width (max 1
                    (max-arg #{:all :any} (comp count first))
@@ -139,6 +140,11 @@
       :deferred (out (v2/deferred w))
       :track (let [s (handle a)] (out (spin (iv/get-new (track s)))))
       :derive (let [h (handle a)] (out (spin (await h))))
+      :cycle (let [target (volatile! nil)
+                   inner (spin (await (deref target)))
+                   outer (spin (await inner))]
+               (vreset! target outer)
+               (out outer))
       :task (let [d (handle a)] (out (task (await d))))
       :cleanup-task
       (let [ack (volatile! nil)
@@ -167,7 +173,7 @@
                                 post (verify/projection w)]
                             (when (false? (:accepted entry))
                               (vswap! trace conj {:world (v2/world-id w) :index before :item (:item entry)
-                                                 :next-id (:next-id post)}))
+                                                  :next-id (:next-id post)}))
                             (put (assoc (select-keys entry [:item :accepted]) :preserved? (= pre post)))))
       (:fork :fork-after-cleanup)
       (do
@@ -247,11 +253,9 @@
                   (catch Exception e
                     (vswap! failures conj {:kind :tooling :event :verify-hook :message (ex-message e)})))))
         keep-alive (ArrayList.)
-        real-clock host/now
         ticks (volatile! 0)
-        clock (if-let [step (:ticks-per-read schedule)]
-                (fn ^long [] (long (vswap! ticks + step)))
-                real-clock)]
+        tick-step (get schedule :ticks-per-read 0)
+        clock (fn ^long [] (long (vswap! ticks + tick-step)))]
     (with-redefs [host/now clock
                   ;; Fork closure schedules metadata pruning even without GC.
                   ;; Keep that dedicated executor FIFO and pump it between turns.
@@ -260,9 +264,9 @@
       (let [root (v2/world (merge (select-keys schedule [:inline? :budget :slice-ms])
                                   {:executor (:executor scheduler) :verify? true :hook hook}))]
         (v2/install-handlers! root {:generated (fn [p]
-                                               (let [w (:world p)
-                                                     label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]
-                                                 (vswap! (:publications state) assoc label p)))})
+                                                 (let [w (:world p)
+                                                       label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]
+                                                   (vswap! (:publications state) assoc label p)))})
         (vreset! worlds {:root root})
         (try
           (let [pending
@@ -302,6 +306,7 @@
                                                    (= 1 (.size ^java.util.Map (aget ^objects w row/W-REG))))
                                       (vswap! failures conj {:kind :host :event :final-state :world k
                                                              :observation (get-in obs [:obs k])}))
-                                    [k (assoc (get @(:boundaries state) k) :log log :engine-id (v2/world-id w))]))) @worlds)]
+                                    [k (assoc (get @(:boundaries state) k)
+                                              :log log :engine-id (v2/world-id w) :refusal-state? true)]))) @worlds)]
           {:family family :observations [settled obs] :failures @failures
            :trace @trace :decisions @(:decisions scheduler) :limits limits})))))

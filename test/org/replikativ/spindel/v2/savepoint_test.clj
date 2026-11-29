@@ -3,6 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await]]
+            [org.replikativ.spindel.v2.rows :as rw]
             [org.replikativ.spindel.v2.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -76,5 +77,75 @@
          (v2/cancel-task! t)
          (v2/resume! (first @pubs) 7)
          (v2/value (v2/signal 0) 100 nil)
+         (is (= :pending @(:state (first @pubs))) "a refused fire leaves the publication unchanged")
          (is (false? @ran) "a cancelled run does not continue from its savepoint")
          (is (:spindel/cancelled (second (outcome w t)))))))))
+
+(deftest abandon-after-cancel-leaves-the-publication-unchanged
+  (let [w (v2/world {:verify? true :slice-ms 0})
+        published (promise)]
+    (v2/install-handlers! w {:s #(deliver published %)})
+    (binding [v2/*world* w]
+      (let [t (task (v2/savepoint :s nil))
+            pub (deref published 1000 ::timeout)]
+        (v2/cancel-task! t)
+        (is (:spindel/cancelled (second (outcome w t))))
+        (v2/abandon! pub)
+        (is (= :pending @(:state pub)))
+        (is (identical? w (aget ^objects (.-cell ^org.replikativ.spindel.v2.core.Publication pub) 0)))))
+    (v2/release-world! w)))
+
+(deftest activate-after-cancel-leaves-the-instance-unborn
+  (let [w (v2/world {:verify? true :slice-ms 0})
+        published (promise)]
+    (v2/install-handlers! w {:s #(deliver published %)})
+    (binding [v2/*world* w]
+      (let [t (task (v2/savepoint :s nil))
+            pub (deref published 1000 ::timeout)
+            instance (v2/instantiate pub)
+            child-task (v2/in-world instance t)]
+        (v2/cancel-task! child-task)
+        (let [pending (aget ^objects instance rw/W-PENDING-ACT)
+              projection (verify/projection instance)]
+          (is (some? pending))
+          (v2/activate! instance :too-late)
+          (is (true? (aget ^objects instance rw/W-UNBORN)))
+          (is (= pending (aget ^objects instance rw/W-PENDING-ACT)))
+          (is (= projection (verify/projection instance)))
+          (is (= [:resource-fire pending] (:item (peek (verify/log instance)))))
+          (is (false? (:accepted (peek (verify/log instance))))))
+        (v2/release-world! instance)))
+    (v2/release-world! w)))
+
+(deftest consume-preflights-every-instance-before-claiming-the-publication
+  (doseq [refusal [:foreign-owner :second-initializer]]
+    (let [w (v2/world {:verify? true :slice-ms 0})
+          foreign (v2/world {:slice-ms 0})
+          published (promise)
+          failure (ex-info "invalid initial state" {})]
+      (v2/install-handlers! w {:s #(deliver published %)})
+      (binding [v2/*world* w]
+        (let [t (task (try (v2/savepoint :s nil) (finally nil)))
+              pub (deref published 1000 ::timeout)
+              snapshot (fn []
+                         (let [r (aget ^objects (v2/row-of t) rw/K-RUN)]
+                           [(#'v2/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
+                            (count (filter :accepted (verify/log w)))]))]
+          (v2/call-in! w
+                       (fn []
+                         (let [before (snapshot)
+                               error (try
+                                       (case refusal
+                                         :foreign-owner (v2/consume pub 1 foreign)
+                                         :second-initializer
+                                         (v2/consume pub 2 w (fn [i] (fn [s] (if (zero? i) s (throw failure))))))
+                                       nil
+                                       (catch Exception e e))]
+                           (case refusal
+                             :foreign-owner (is (= :lineage (:spindel/invalid (ex-data error))))
+                             :second-initializer (is (identical? failure error)))
+                           (is (= before (snapshot)) (name refusal)))))
+          (v2/resume! pub :retry)
+          (is (= [:ok :retry] (outcome w t)))))
+      (v2/release-world! foreign)
+      (v2/release-world! w))))

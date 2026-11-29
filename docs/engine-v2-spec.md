@@ -1239,6 +1239,32 @@ resource acknowledgement (T15), operation completion (T25), finalizer exit
 A fork-local run's children are fork-local (Z#77). `detach` into a fork-local
 scope requires a fork-local task.
 
+**Reserved task limits.** The top-level `task-with` options are
+`:fork-local` and `:limits`. An omitted or nil `:limits` preserves existing
+behavior. A non-nil `:limits` is a nonempty map whose keys are any subset of
+the following. Each value is a portable nonnegative integer from 0 through
+9,007,199,254,740,991 inclusive.
+
+| Key | Reserved meaning once enforced |
+|---|---|
+| `:work-units` | Maximum cumulative ordinary engine work charged to the task and its owned descendants. |
+| `:retained-units` | Maximum simultaneous ordinary engine retention charged to the owned subtree, in the versioned census units. |
+| `:timeout-ms` | Relative elapsed duration from successful task admission, including queueing after admission and suspended time. The owning deadline clamps the duration. Zero admits no ordinary work. |
+
+An absent subkey adds no local restriction. The parent's effective ceilings
+still apply. When enforcement lands, adoption of an existing task must
+preserve its effective limits. Changing that envelope requires fresh
+admission. These keys reserve engine resources. External spend, credits
+and capacity remain Dvergr policy.
+
+The current implementation rejects unknown top-level keys. A malformed
+non-nil `:limits` is refused with ex-data
+`{:spindel/invalid :task-with :reason :invalid-limits}`. A valid non-nil
+`:limits` is refused with ex-data
+`{:spindel/invalid :task-with :reason :limits-unavailable}`. Both refusals
+occur before a task handle, row, effect cursor or T4 item is allocated.
+They start no body.
+
 **Creation keys (Z#82).** Each creation in a run (T1, T3, T4, a pull sequence)
 has a creation key. Outside `with-key` it is `(site, n)`: `n` counts the run's
 earlier creations at `site`, and is below 2^20. Body-created sources of every
@@ -2117,7 +2143,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 |---|---|
 | `spin` | computation |
 | `spawn!`, work `task` / `submit-work!` | task (structured; `detach` for fire-and-forget) |
-| `task` with options | `task-with {:fork-local true}`: retired in every fork (Z#77) |
+| `task` with options | `task-with {:fork-local true}` retires the task in every fork (Z#77). `:limits` is reserved and must be omitted or nil for admission (§5.2). |
 | `run-spin!` (one-shot) | a host `wait`-style delivery |
 | `render-spin!`, subscriptions | `observe` |
 | `parallel` | reactive computation over `await(all)` |
