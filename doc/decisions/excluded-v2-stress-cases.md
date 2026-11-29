@@ -1,11 +1,11 @@
-# Contracts behind the three excluded port tests
+# Decision for the three v2 stress workloads
 
-**Proposed API extensions, pending a decision.** On engine-v2 at 65db5385 the three tests execute seven assertions. Four fail during symbol lookup, before any loop iteration, submission or yield. The v2 interfaces available for these workloads are FIFO takes, pull links, stream positions and group joins. The excluded tests specifically request the following additional contracts.
+The three port tests keep their workload guarantees using the existing v2
+API. They run on the JVM and Node in
+[`stress_test.cljc`](../../test/org/replikativ/spindel/v2/port/stress_test.cljc).
 
-| Test | Proposed wording | Decisions needed |
-| --- | --- | --- |
-| Queued mailbox via `anext` | Demanding the next mailbox position consumes the oldest queued value and returns it with the tail position. A CPS loop consuming immediately available positions uses bounded host stack. | Does demanding the same position twice memoize the take? Is closed-and-drained a sequence end or an error? |
-| Large parallel backlog | A controller runs at most its declared concurrency. Closing ingress rejects new submissions. Completion settles after all accepted work and its cleanup finish and reports zero active workers. | Define ingress versus backlog capacity, overflow, worker failure, cancellation and ownership across fork. |
-| Loop before first generator yield | A generator's first demand drives its body until the first yield, end or error. The body may suspend and recur before yielding. The tail resumes the generator once on demand. | Specify ownership and fork behavior for the parked continuation, including abandonment of a tail. |
-
-The native mailbox and deferred stack tests in `sync_delivery_test.clj` remain independently executable. The excluded legacy cases have no workload time or allocation baseline until their entry points exist.
+| Workload | v2 test |
+| --- | --- |
+| Consume queued values in a CPS loop with bounded host stack | Preload a mailbox with 100,000 values and verify FIFO delivery with `take!` while sampling the host stack. |
+| Drain a large backlog with bounded concurrency | Preload 100,000 items, start six worker tasks on the mailbox, and join them with `await-all`. Verify peak concurrency, exactly-once processing and a census containing only the root scope after handle release. |
+| Drive a pull sequence through a loop before its first value | Demand an `aseq` position whose realizer does 100,000 CPS loop iterations and parks on a mailbox 100 times. Sample the host stack, then demand the tail and end separately and verify that each position is realized once. |
