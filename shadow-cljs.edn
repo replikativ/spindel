@@ -11,17 +11,17 @@
    :compiler-options {:optimizations :none :elide-asserts false}}
 
   ;; Local test runner: `npx shadow-cljs compile test` (or `watch test`).
-  ;; :autorun true → runs the tests as soon as compile completes.
+  ;; The hook checks the Node exit status and test summary after each build.
   :test
   {:target :node-test
    :output-to "target/test.js"
    :ns-regexp "-test$"
-   :autorun true
+   :build-hooks [(org.replikativ.spindel.node-test-build/run-tests)]
    :compiler-options {:optimizations :none}}
 
   ;; CI build, called by the replikativ/clj-tools@0 orb's tools/build
   ;; (`npx shadow-cljs compile ci`) and then run by tools/cljstest via
-  ;; bin/run-cljstests (`shadow-cljs release ci && node out/ci-tests.js`).
+  ;; bin/run-cljstests (release build, checked Node test runs, and GC probe).
   ;; No :autorun — the test runner is invoked as a separate CI step.
   ;; No :optimizations override — `release` needs a real optimization
   ;; level (defaults to :simple for :node-test). Mirrors superficie.
