@@ -170,7 +170,7 @@
        (edit! d/remove-at 1)
        (is (= [[:remove [1] b]] (ops)))
        (edit! conj b c e)
-       (edit! d/filter-vec (complement :done))
+       (edit! #(d/filter-vec (complement :done) %))
        (is (= #{b e} (set (map :old-value (iv/get-deltas @seen)))))
        (is (= [:remove :remove] (mapv :delta (iv/get-deltas @seen))))
        (is (= 7 (render/revision state)))

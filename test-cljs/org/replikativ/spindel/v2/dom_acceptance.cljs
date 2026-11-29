@@ -81,9 +81,9 @@
             (el/main
              (ifor-each (juxt :id :branch) (track widgets)
                         (fn [item]
-                          (let [setup (when (and (= "b" (:branch item))
-                                                 (iv/get-new (track closing)))
-                                        deferred-setup)]
+                          (let [setup (when (= "b" (:branch item))
+                                        (let [interval (track closing)]
+                                          (when (iv/get-new interval) deferred-setup)))]
                             (widget item destroyed setup))))))))]
     (vreset! ctl mounted)
     #js {:reverse (fn [] (swap! widgets #(into [] (rseq %))))

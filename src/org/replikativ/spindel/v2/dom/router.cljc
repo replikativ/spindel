@@ -165,7 +165,7 @@
                                                            :params params})))
                                         (url-encode v))
                              :wildcard (str/join "/" (map url-encode
-                                                         (str/split (str (get params (:name seg))) #"/" -1))))))
+                                                          (str/split (str (get params (:name seg))) #"/" -1))))))
                     (str/join "/"))]
       (str "/" path))
     (throw (ex-info (str "Route not found: " route-name)

@@ -45,8 +45,8 @@
           ;; Observe defaultPrevented after the link handler, then suppress
           ;; jsdom's own navigation so a bypass stays on the test page.
           (.addEventListener el "click" (fn [e]
-                                         (reset! observed (.-defaultPrevented e))
-                                         (.preventDefault e)))
+                                          (reset! observed (.-defaultPrevented e))
+                                          (.preventDefault e)))
           (try
             (is (= "/about" (.getAttribute a "href")))
             (reset! veto? true)
