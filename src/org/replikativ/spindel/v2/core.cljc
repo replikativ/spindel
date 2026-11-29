@@ -233,7 +233,7 @@
      (s! w rw/W-AFTER (alist))
      (s! w rw/W-STATE {})
      (s! w rw/W-ATOMS {})
-     (s! w rw/W-FAMILY (lt/family))
+     (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []))))
      (s! w rw/W-WATCHES (lt/index))
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
@@ -1275,7 +1275,7 @@
   (hs/mpsc-add! (g child rw/W-INGRESS) #(release-world* child))
   (aadd! (g w rw/W-AFTER) child))
 
-(declare accept-child! kid-collected! kid-collector hold-child!)
+(declare install-owner-edge! accept-child! kid-collected! kid-collector hold-child!)
 
 (defn- own-child!
   "F2: the fork marker of `child` in `w`, owned by `scope`, held strongly or
@@ -5161,6 +5161,7 @@
   [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
+    (when (g w rw/W-PUB-WORLD) (lt/locked #(s! w rw/W-PUB-WORLD nil)))
     ;; the owner first: a subscriber may wait for the owner's completion
     (when-let [kc (g w rw/W-KID-TOKEN)]
       (when-let [t (hs/kid-finish! kc :done)]
@@ -5235,8 +5236,9 @@
           k (or (g w rw/W-KIDS)
                 (let [k (hs/kids)] (when (g w rw/W-RELEASED) (hs/kids-released! k)) (s! w rw/W-KIDS k) k))]
       (hs/kids-add! k 1)
-      (when-not (hs/kid-accept! (g child rw/W-KID-TOKEN) t)
-        (kid-done! t)))))
+      (try
+        (when-not (install-owner-edge! child w nil t) (kid-done! t))
+        (catch #?(:clj Throwable :cljs :default) e (kid-done! t) (throw e))))))
 
 (defn- internal-after!
   "`(f)` as an internal item of `w`, never taking two gates: from inside
@@ -5679,7 +5681,7 @@
     ;; without running anything (it never ran)
     (s! c rw/W-UNBORN true)
     (s! c rw/W-SHUT nil)                ; a basis is frozen, its instances are not
-    (s! c rw/W-PUB-WORLD owner)
+    (s! c rw/W-PUB-WORLD nil)
     (s! c rw/W-STATE state)
     (s! c rw/W-WATCHES (lt/index))
     (s! c rw/W-SWEEP-PENDING (hs/flag false))
@@ -5694,6 +5696,7 @@
     (s! c rw/W-DISCHARGE (g b rw/W-DISCHARGE))
     (s! c rw/W-KIDS nil)
     (s! c rw/W-KID-TOKEN (hs/kid-cell))
+    (install-owner-edge! c owner nil nil)
     (s! c rw/W-COMPLETE false)
     (s! c rw/W-CLOSE-FAILURES nil)
     (s! c rw/W-COMPLETE-SUBS nil)
@@ -5819,6 +5822,7 @@
                 (fn []
                   (when (g w rw/W-UNBORN) (throw (ex-info "fork! of an unactivated instance" {})))
                   (let [c (fork-world* w)]
+                    (install-owner-edge! c owner nil nil)
                     (publish-world! c)
                     (when (:mergeable? opts)
                       (s! c rw/W-MPARENT (g w rw/ID))
@@ -5988,9 +5992,26 @@
             (identical? w child) true
             (seen id) (recur remaining seen)
             :else
-            (let [parent (owner-world w)
+            (let [parent (or (owner-world w) (g w rw/W-PUB-WORLD))
                   waiters (keep hs/deref-weak (vals (get-in @joins [:waiters id])))]
               (recur (into (cond-> remaining parent (conj parent)) waiters) (conj seen id)))))))))
+
+(defn- install-owner-edge! [child owner old token]
+  (lt/locked
+   (fn []
+     ;; For deferred acceptance the owner was fixed before publication.
+     ;; Transfers see that edge even before the owner can install its token.
+     (cond
+       (transfer-cycle? child owner)
+       (if old false (throw (invalid-op :ownership "ownership would close a cleanup join cycle")))
+       (nil? token) (s! child rw/W-PUB-WORLD owner)
+       :else
+       (let [cell (g child rw/W-KID-TOKEN)
+             installed? (if old (hs/kid-move! cell old token) (hs/kid-accept! cell token))]
+         (when (and installed? (logging? child))
+           (swap! (:owner-events (g child rw/W-FAMILY)) conj [(id-of child) (id-of owner)]))
+         (when-not old (s! child rw/W-PUB-WORLD nil))
+         installed?)))))
 
 (deftype CleanupOperation [origin origin-id target child terminal state declaration-path])
 
@@ -6146,6 +6167,27 @@
                       (observe-cleanup! state enqueue receipt)))
             nil))))))
 
+(defn- transfer-call!
+  "Withdraw a queued phase when its synchronous reply is abandoned. A phase
+   already running owns its result until the caller claims it or abandoned!
+   balances it. An interrupted caller never waits for the phase to finish."
+  [w abandoned! f]
+  (let [phase (clojure.core/atom :pending)]
+    (try
+      (host-call! w
+                  (fn []
+                    (when (compare-and-set! phase :pending :running)
+                      (let [reply (volatile! nil)]
+                        (try (vreset! reply (f))
+                             (finally
+                               (when-not (compare-and-set! phase :running [@reply])
+                                 (abandoned! @reply))))))))
+      (catch #?(:clj Throwable :cljs :default) e
+        (let [[old _] (reset-vals! phase :abandoned)]
+          (cond (= old :pending) (abandoned! nil)
+                (vector? old) (abandoned! (first old))))
+        (throw e)))))
+
 (defn transfer!
   "C2 R6: `new-owner` (a world of the same family) takes over the ownership
    of the fork `child` from its current owner: the child's completion (or
@@ -6155,7 +6197,8 @@
    a body's `(fork)` stays in its scope (stage B). Refused, changing nothing
    (false): a child that is done, released or counted; `new-owner` that is
    the current owner, released or complete, or the child itself or a world
-   the child owns (an ownership cycle). True when moved. Two steps, as the
+   the child owns, or the move would close a cycle through an outstanding
+   cleanup join or a designated owner awaiting acceptance. True when moved. Two steps, as the
    model's sys-xfer-reserve/-move: `new-owner` reserves the obligation, then
    the old owner hands the child over under the child's gate, or the
    reservation is undone. Host operation (B7: not from a world's turn)."
@@ -6171,21 +6214,21 @@
             (owned-below? new-owner child))
       false
       (let [t2 (try
-                 (host-call! new-owner
-                             (fn []
-                               (when-not (or (g new-owner rw/W-RELEASED) (g new-owner rw/W-COMPLETE))
-                                 (let [k (or (g new-owner rw/W-KIDS)
-                                             (let [k (hs/kids)] (s! new-owner rw/W-KIDS k) k))]
-                                   (hs/kids-add! k 1)
-                                   (object-array [(hs/weak new-owner) (hs/flag false) nil (g child rw/ID)])))))
+                 (transfer-call! new-owner #(when % (kid-done! %))
+                                 (fn []
+                                   (when-not (or (g new-owner rw/W-RELEASED) (g new-owner rw/W-COMPLETE))
+                                     (let [k (or (g new-owner rw/W-KIDS)
+                                                 (let [k (hs/kids)] (s! new-owner rw/W-KIDS k) k))]
+                                       (hs/kids-add! k 1)
+                                       (object-array [(hs/weak new-owner) (hs/flag false) nil (g child rw/ID)])))))
                  ;; a released new owner refuses the host item: no reservation
                  (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
                    (if (:spindel/released (ex-data e)) nil (throw e))))]
         (if-not t2
           false
           (let [moved (try
-                        (host-call!
-                         old
+                        (transfer-call!
+                         old #(when-not % (kid-done! t2))
                          (fn []
                            (let [lk (g child rw/W-LOCK)]
                              (when-not (or (active-run) (hs/held? lk))
@@ -6195,8 +6238,7 @@
                                    (when (and (not (g old rw/W-COMPLETE))
                                               (not (g child rw/W-RELEASED)) (not (g child rw/W-COMPLETE))
                                               h (not (holder-dead? h))
-                                              (lt/locked #(and (not (transfer-cycle? child new-owner))
-                                                               (hs/kid-move! kc t1 t2))))
+                                              (install-owner-edge! child new-owner t1 t2))
                                      ;; the old owner lets go: its scope's close no longer
                                      ;; releases the child, and its obligation ends
                                      (aset h 0 nil)
@@ -6210,8 +6252,8 @@
                                      true))
                                  (finally (hs/unlock! lk) (handoff! child)))))))
                         ;; a released old owner refuses the host item: nothing moved
-                        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
-                          (if (:spindel/released (ex-data e)) false (do (kid-done! t2) (throw e)))))]
+                        (catch #?(:clj Throwable :cljs :default) e
+                          (if (:spindel/released (ex-data e)) false (throw e))))]
             (when-not moved (kid-done! t2))
             (boolean moved)))))))
 
@@ -6468,6 +6510,9 @@
        ;; published with every birth field set: the family's maintenance
        ;; can enter it from here on, and finds it unborn
        (publish-world! c)
+       (when (logging? c)
+         (lt/locked #(swap! (:owner-events (g c rw/W-FAMILY)) conj
+                            [:instance (id-of c) (ffirst (g b rw/W-LINEAGE)) (:act pub)])))
        c))))
 
 (defn consume
@@ -6526,8 +6571,7 @@
   (require-body!)
   (require-world :activate w)
   (gated w
-         (when-let [pw (g w rw/W-PUB-WORLD)]
-           (s! w rw/W-PUB-WORLD nil)
+         (when-let [pw (and (g w rw/W-UNBORN) (g w rw/W-PUB-WORLD))]
       ;; F2: the owner's table is the publication world's; its gate is only
       ;; tried, never waited for. A released owner releases the instance.
            (try (host! pw #(own-child! pw (rv pw (g pw rw/W-ROOT)) w false))
