@@ -33,24 +33,24 @@
                                       (fn [x]
                                         (is (= :ok x))
                                         (fx/after-turns env
-                                         (fn []
-                                           (is (= 100 (count (lis m))) "the whole list is committed")
-                                           (v2/write! xs (vec (reverse (items 100))))
-                                           (is (= 1 (render/revision state)) "the reversal does not fit either")
-                                           (fx/on-revision env state 2
-                                                           (fn [x]
-                                                             (is (= :ok x))
-                                                             (fx/after-turns env
-                                                              (fn []
-                                                                (is (= [:li {} "item 99"] (first (mock/dom (:discharge m) (first (mock/children (:discharge m) :container))))))
-                                                                (is (= 100 (count (lis m))))
-                                                                (is (= 2 (render/revision state)) "one commit for the write")
-                                                                (is (empty? (:waiters @(:rev @state))) "no waiter left")
-                                                                (is (v2/idle? (:w env)) "nothing stranded: the world is idle")
-                                                                (unmount!)
-                                                                #?(:clj ((:settle! env)))
-                                                                (is (= :unmounted (render/phase state)))
-                                                                (done)))))))))))))
+                                                        (fn []
+                                                          (is (= 100 (count (lis m))) "the whole list is committed")
+                                                          (v2/write! xs (vec (reverse (items 100))))
+                                                          (is (= 1 (render/revision state)) "the reversal does not fit either")
+                                                          (fx/on-revision env state 2
+                                                                          (fn [x]
+                                                                            (is (= :ok x))
+                                                                            (fx/after-turns env
+                                                                                            (fn []
+                                                                                              (is (= [:li {} "item 99"] (first (mock/dom (:discharge m) (first (mock/children (:discharge m) :container))))))
+                                                                                              (is (= 100 (count (lis m))))
+                                                                                              (is (= 2 (render/revision state)) "one commit for the write")
+                                                                                              (is (empty? (:waiters @(:rev @state))) "no waiter left")
+                                                                                              (is (v2/idle? (:w env)) "nothing stranded: the world is idle")
+                                                                                              (unmount!)
+                                                                                              #?(:clj ((:settle! env)))
+                                                                                              (is (= :unmounted (render/phase state)))
+                                                                                              (done)))))))))))))
 
 #?(:cljs
    (deftest a-test-macrotask-can-precede-the-world-handoff

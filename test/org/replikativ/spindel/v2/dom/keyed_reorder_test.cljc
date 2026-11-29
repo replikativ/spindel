@@ -49,33 +49,33 @@
         (fn [x]
           (is (= :ok x))
           (fx/after-turns env
-           (fn []
-             (is (= (mapv :v xs0) (texts)) "the mount commits the source order")
-             (is (= (zipmap (range 12) (repeat 1)) @runs) "each item runs once")
-             (let [el-of (zipmap (map :id xs0) (lis))]
-               ((fn step [rev [[label order] & more]]
-                  (if-not label
-                    (do (is (fx/call! env #(v2/idle? (:w env))) "nothing stranded: the world is idle")
-                        (fx/call! env unmount!)
-                        (is (empty? (fx/leftovers {:mock m} state)))
-                        (done))
-                    (let [before @runs]
-                      (reset! log [])
-                      (v2/write! xs order)
-                      (fx/on-revision
-                       env state (inc rev)
-                       (fn [x]
-                         (is (= :ok x))
-                         (fx/after-turns env
                           (fn []
-                            (testing label
-                              (is (= (mapv :v order) (texts)) "the committed DOM order is the source order")
-                              (is (= {} (delta @runs before)) "no item reruns")
-                              (is (= (mapv (comp el-of :id) order) (lis)) "each li element moves with its key")
-                              (is (empty? (filter #(= :create-element (:op %)) @log)) "no element is created")
-                              (is (= (inc rev) (render/revision state)) "one commit for the write"))
-                            (step (inc rev) more))))))))
-                1 steps))))))))))
+                            (is (= (mapv :v xs0) (texts)) "the mount commits the source order")
+                            (is (= (zipmap (range 12) (repeat 1)) @runs) "each item runs once")
+                            (let [el-of (zipmap (map :id xs0) (lis))]
+                              ((fn step [rev [[label order] & more]]
+                                 (if-not label
+                                   (do (is (fx/call! env #(v2/idle? (:w env))) "nothing stranded: the world is idle")
+                                       (fx/call! env unmount!)
+                                       (is (empty? (fx/leftovers {:mock m} state)))
+                                       (done))
+                                   (let [before @runs]
+                                     (reset! log [])
+                                     (v2/write! xs order)
+                                     (fx/on-revision
+                                      env state (inc rev)
+                                      (fn [x]
+                                        (is (= :ok x))
+                                        (fx/after-turns env
+                                                        (fn []
+                                                          (testing label
+                                                            (is (= (mapv :v order) (texts)) "the committed DOM order is the source order")
+                                                            (is (= {} (delta @runs before)) "no item reruns")
+                                                            (is (= (mapv (comp el-of :id) order) (lis)) "each li element moves with its key")
+                                                            (is (empty? (filter #(= :create-element (:op %)) @log)) "no element is created")
+                                                            (is (= (inc rev) (render/revision state)) "one commit for the write"))
+                                                          (step (inc rev) more))))))))
+                               1 steps))))))))))
 
 (deftest reverse-and-rotate-rerun-no-item
   #?(:clj (doseq [opts [{:budget 8} {:inline? false :budget 8}]]
