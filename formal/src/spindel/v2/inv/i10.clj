@@ -3336,9 +3336,9 @@
   (exact (And.intro
            (scan-all RunRow run-id (run-alive-of (:id c)) (fn [x :- Nat] (ncw (List.cons Nat (:id c) gxz) gkz x w)) (:runs w)
              (fn [r :- RunRow, m :- (List.Mem r (:runs w)), p :- (= (run-alive-of (:id c) r) true)] (demote-ncw1 gxz gkz w c r hs m p)))
-           (scan-all RunRow run-id (run-of-tasks w (created-ids (:basis c))) (fn [x :- Nat] (ncw (List.cons Nat (:id c) gxz) gkz x w)) (:runs w)
-             (fn [r :- RunRow, m :- (List.Mem r (:runs w)), p :- (= (run-of-tasks w (created-ids (:basis c)) r) true)]
-               (demote-ncw2 (List.cons Nat (:id c) gxz) gkz w (created-ids (:basis c)) r hs m p))))))
+           (scan-all RunRow run-id (run-of-tasks w (demote-basis-ids c)) (fn [x :- Nat] (ncw (List.cons Nat (:id c) gxz) gkz x w)) (:runs w)
+             (fn [r :- RunRow, m :- (List.Mem r (:runs w)), p :- (= (run-of-tasks w (demote-basis-ids c) r) true)]
+               (demote-ncw2 (List.cons Nat (:id c) gxz) gkz w (demote-basis-ids c) r hs m p))))))
 
 (a/theorem i10-current-exempt-demote [gxz :- (List Nat), gkz :- (List Nat), w :- World, cid :- Nat]
   (=> (= (i10-current-exempt (List.cons Nat cid gxz) gkz w) true) (= (i10-current-exempt gxz gkz (demote w cid)) true))

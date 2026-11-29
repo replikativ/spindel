@@ -939,9 +939,11 @@
 ;; the non-done runs of tasks named in ids (a basis)
 (a/defn run-of-tasks [w :- World, ids :- (List Nat), r :- RunRow] Bool
   (Bool.and (run-alive r) (Bool.and (reach-mem (:of r) ids) (task-has w (:of r)))))
+(a/defn demote-basis-ids [c :- CompRow] (List Nat)
+  (List.append Nat (created-ids (:basis c)) (created-ids (:adopt-basis c))))
 (a/defn demote-cancels [w :- World, c :- CompRow] (List Nat)
   (List.append Nat (tbl-scan run-id (run-alive-of (:id c)) (:runs w))
-                   (tbl-scan run-id (run-of-tasks w (created-ids (:basis c))) (:runs w))))
+                   (tbl-scan run-id (run-of-tasks w (demote-basis-ids c)) (:runs w))))
 
 ;; validity entry of a removed dep edge (Z#24): (debtor, the version the edge last consumed),
 ;; i.e. its `seen`; an edge that never consumed a version gives the entry (0, 0), whose debtor

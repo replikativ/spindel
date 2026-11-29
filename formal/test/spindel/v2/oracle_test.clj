@@ -904,7 +904,7 @@
       (doseq [[k {:keys [res]}] fam]
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k))))))
 
-(deftest release-after-restart-leaves-a-parked-adoption-task
+(deftest release-after-restart-retires-the-adoption-task-and-its-child
   ;; The write and T11 move task 10 into C's adoption basis. The task's explicit
   ;; scope keeps child 17, which waits on task 10. T21 reaches this rootless
   ;; subtree through demotion. The engine cancels task 10 in release-adoption!.
@@ -935,11 +935,12 @@
         after (step before (peek items))
         deliver (en/world-step after [(o/ctor-idx :deliver) 16 99])]
     (is (= [10] (mapv :id (:adopt-basis (first (:comps before))))))
+    (is (= {11 s/act-parked, 18 s/act-parked}
+           (into {} (map (juxt :id :act)) (filter #(#{11 18} (:id %)) (:runs before)))))
     (is (:released after))
     (is (empty? (:cleanup after)))
-    (is (= {11 s/act-parked, 18 s/act-parked}
-           (into {} (map (juxt :id :act)) (:runs after))))
-    (is (false? (en/world-quiet after)))
+    (is (not-any? #{11 18} (map :id (:runs after))))
+    (is (en/world-quiet after))
     (is (= [false after] ((juxt :accepted :world) deliver)))))
 
 (deftest adoption-sample-shapes
