@@ -1933,8 +1933,8 @@
   (when-let [r (active-run)]
     (s! r rw/R-FINS (pop (g r rw/R-FINS)))
     (s! r rw/R-INFIN (inc (long (or (g r rw/R-INFIN) 0))))
-    (commit! (cw) (if-let [[region [v error?]] (g r rw/R-PENDING)]
-                    [:finalizer-enter (id-of r) region (if error? 2 1) [:opaque v]]
+    (commit! (cw) (if-let [[region [v error?] k ek] (g r rw/R-PENDING)]
+                    [:finalizer-enter (id-of r) region (if error? 2 1) [:opaque v] [:opaque k] [:opaque ek]]
                     [:finally-exit (id-of r)]))))
 
 (defn leave-finalizer!
@@ -1953,40 +1953,48 @@
          (do (s! r rw/R-PENDING nil)
              (s! r rw/R-INFIN (dec n))
              (commit! (cw) (if (and boundary outcome)
-                             [:finalizer-exit (id-of r) (first boundary)
-                              (if (second outcome) 2 1) [:opaque (first outcome)]]
+                             (let [[region [_ body-failed?] k ek] boundary
+                                   route (cond (== 1 (gl r rw/R-MODE)) :cancelled
+                                               (or body-failed? (second outcome)) :unwind
+                                               :else :returned)]
+                               [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
+                                [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]])
                              [:finally-leave (id-of r)]))))))))
 
 (defn begin-finalizer!
   "T23. Keep the protected outcome on the run until the clause exits."
-  [outcome]
+  [outcome k ek]
   (let [r (active-run)]
     (when (or (not (pos? (fins r))) (g r rw/R-PENDING))
       (throw (ex-info "no open lexical region at finalizer entry" {:spindel/invalid :finalizer})))
-    (s! r rw/R-PENDING [(peek (g r rw/R-FINS)) outcome])
+    (s! r rw/R-PENDING [(peek (g r rw/R-FINS)) outcome k ek])
     (exit-finally!)))
 
+(declare continue!)
+
 (defn finish-finalizer!
-  "T26. Complete the current clause before propagating its protected outcome."
+  "T26. Clear the boundary before resuming its saved outer continuation."
   [[failure failed?]]
   (let [r (active-run)
-        [region [body body-failed?]] (g r rw/R-PENDING)
+        [region [body body-failed?] k ek] (g r rw/R-PENDING)
         w (cw)]
     (when (and failed? (g w rw/W-RELEASED))
       (let [report (or (g w rw/W-CLOSE-FAILURES) (sorted-map))]
         (s! w rw/W-CLOSE-FAILURES
             (update report (id-of r) (fnil conj []) [region (gl r rw/R-EIDX) failure]))))
     (leave-finalizer! [failure failed?])
-    (cond
-      (== 1 (gl r rw/R-MODE)) (throw (cancelled-ex ::cancelled))
-      (and failed? body-failed?)
-      (let [prior (:spindel/cleanup-failures (ex-data body))]
-        (throw (ex-info "lexical cleanup failed"
+    (let [outcome
+          (cond
+            (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
+            (and failed? body-failed?)
+            (let [prior (:spindel/cleanup-failures (ex-data body))]
+              [(ex-info "lexical cleanup failed"
                         {:spindel/cleanup-failures (conj (vec prior) failure)}
-                        (if prior (ex-cause body) body))))
-      failed? (throw failure)
-      body-failed? (throw body)
-      :else body)))
+                        (if prior (ex-cause body) body)) true])
+            failed? [failure true]
+            :else [body body-failed?])]
+      ;; Leave the clause's catch frame before the outer continuation runs.
+      (pr/->thunk #(continue! outcome k ek)))))
 
 (defn- invalid-op [op msg] (ex-info msg {:spindel/invalid op}))
 
@@ -2017,31 +2025,33 @@
 (defn track-effect!
   "T7, on signals and cells (Z#54)."
   [x k ek]
-  (if-let [refusal (finalizer-refusal)] (ek refusal)
-          (if-not (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
-            (ek (invalid-op :track "track is for signals and cells"))
-            (if-let [r (valid-run)]
-              (let [w (cw)
-                    c (rv w (g r rw/R-OF))
-                    at (next-at! r)]
-                (if-not (comp? c)
+  (if-let [refusal (finalizer-refusal)]
+    (do (refuse! (cw) [:track (id-of (active-run)) (id-of x) [:opaque k] 0])
+        (ek refusal))
+    (if-not (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
+      (ek (invalid-op :track "track is for signals and cells"))
+      (if-let [r (valid-run)]
+        (let [w (cw)
+              c (rv w (g r rw/R-OF))
+              at (next-at! r)]
+          (if-not (comp? c)
         ;; Inside a task: a snapshot read with no edge (Q1, Z#19).
-                  (do (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] 0])
-                      (k (iv/->Interval nil (g x rw/X-VALUE) nil)))
-                  (let [[e reused?] (site-edge! w r c x at (reentrant-k r k) ek)
-                        v (g x rw/X-VALUE)
-                        b (when-not reused? (adoption-baseline! w c at x))
-                        old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
-                        ds (cond reused? (deltas-since x (gl e rw/E-SEEN))
-                                 b (deltas-since x (gl b rw/E-SEEN)))]
-                    (s! e rw/E-BASE v)
-                    (s! e rw/E-SEEN (g x rw/VERSION))
-                    (s! e rw/E-ARMED true)
+            (do (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] 0])
+                (k (iv/->Interval nil (g x rw/X-VALUE) nil)))
+            (let [[e reused?] (site-edge! w r c x at (reentrant-k r k) ek)
+                  v (g x rw/X-VALUE)
+                  b (when-not reused? (adoption-baseline! w c at x))
+                  old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
+                  ds (cond reused? (deltas-since x (gl e rw/E-SEEN))
+                           b (deltas-since x (gl b rw/E-SEEN)))]
+              (s! e rw/E-BASE v)
+              (s! e rw/E-SEEN (g x rw/VERSION))
+              (s! e rw/E-ARMED true)
           ;; Z#48: a closed (final) source delivers once; its edge is consumed
-                    (when (final? x) (remove-dep! w e))
-                    (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] (if reused? 0 (g e rw/ID))])
-                    (k (iv/->Interval old v ds)))))
-              (unwind! ek)))))
+              (when (final? x) (remove-dep! w e))
+              (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] (if reused? 0 (g e rw/ID))])
+              (k (iv/->Interval old v ds)))))
+        (unwind! ek)))))
 
 (defn- new-activation! [w aid r mode k ek ^objects members ^objects slots remaining]
   (let [a (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/A-SIZE)]
@@ -2333,14 +2343,16 @@
 (defn await-effect!
   "T6 with mode `one`; on a mailbox it is `take` (Z#54)."
   [d k ek]
-  (if-let [refusal (finalizer-refusal)] (ek refusal)
-          (cond
-            (stream? d) (ek (stream-ex))
-            (consuming? d)
-            (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
-              (consume-effect! d k ek)
-              (ek (invalid-op :await "await on a semaphore: use acquire!")))
-            :else (await-group! [d] :one k ek))))
+  (if-let [refusal (finalizer-refusal)]
+    (do (refuse! (cw) [:await (id-of (active-run)) [(id-of d)] :one [:opaque k] 0 []])
+        (ek refusal))
+    (cond
+      (stream? d) (ek (stream-ex))
+      (consuming? d)
+      (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
+        (consume-effect! d k ek)
+        (ek (invalid-op :await "await on a semaphore: use acquire!")))
+      :else (await-group! [d] :one k ek))))
 
 (declare require-handle)
 
@@ -5906,7 +5918,7 @@
           (> n 10000) false
           :else (recur (owner-world x) (inc n)))))
 
-(deftype CleanupOperation [origin target child state])
+(deftype CleanupOperation [origin origin-id target child state])
 
 (defn cleanup-operation
   "Declare an observation of an already-owned child's physical cleanup.
@@ -5917,7 +5929,7 @@
   (require-world :cleanup-operation child)
   (when (or (identical? origin child) (not (owned-below? child origin)))
     (throw (invalid-op :cleanup-operation "cleanup target must be an owned descendant")))
-  (CleanupOperation. (g origin rw/W-LOCK) (id-of child) (hs/weak child)
+  (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) (id-of child) (hs/weak child)
                      (clojure.core/atom {:register register})))
 
 (defn- register-cleanup!
@@ -5966,7 +5978,15 @@
       (ek (invalid-op :await-finalization "cleanup wait outside an active lexical finalizer"))
       (not (instance? CleanupOperation op))
       (ek (invalid-op :await-finalization "expected a declared cleanup operation"))
-      (not (identical? (.-origin ^CleanupOperation op) (g w rw/W-LOCK))) (ek (forked-ex))
+      (not (identical? (.-origin ^CleanupOperation op) (g w rw/W-LOCK)))
+      (do (when (g w rw/W-LOG)
+            ;; Family-local IDs can coincide across unrelated roots. Zero
+            ;; denotes an origin outside this replay's family in that case.
+            (let [origin (.-origin-id ^CleanupOperation op)]
+              (refuse! w [:await-finalization (id-of r) (if (= origin (id-of w)) 0 origin)
+                          (first (g r rw/R-PENDING)) (gl r rw/R-EIDX) (.-target ^CleanupOperation op)
+                          [:opaque k] [:opaque ek]])))
+          (ek (forked-ex)))
       (g r rw/R-CLEANUP-WAIT)
       (ek (invalid-op :await-finalization "the active finalizer already has a waiter"))
       :else
@@ -6392,6 +6412,7 @@
 (defn offload [& _] (throw (ex-info "offload outside a body" {})))
 
 (defn external [_] (throw (ex-info "external outside a body" {})))
+(defn ^:no-doc finalizer-clause [_ _] (throw (ex-info "finalizer clause outside a body" {})))
 (defn await-finalization [_] (throw (ex-info "await-finalization outside a body" {})))
 (defn await-op [& _] (throw (ex-info "await-op outside a body" {})))
 
@@ -6468,6 +6489,8 @@
        (fn [_] `(fork-effect! ~r ~e)))
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-offload [_ctx r e]
        (fn [[f opts]] `(offload-effect! ~f ~opts ~r ~e)))
+     (defn bp-finalizer [ctx k ek]
+       (ms/finalizer-breakpoint ioc/invert `begin-finalizer! `finish-finalizer! ctx k ek))
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-finalization [_ctx r e]
        (fn [[op]] `(await-finalization-effect! ~op ~r ~e)))
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-op [_ctx r e]
@@ -6493,6 +6516,7 @@
         'org.replikativ.spindel.v2.core/offload `bp-offload
         'org.replikativ.spindel.v2.core/external `bp-external
         'org.replikativ.spindel.v2.core/await-finalization `bp-await-finalization
+        'org.replikativ.spindel.v2.core/finalizer-clause `bp-finalizer
         'org.replikativ.spindel.v2.core/await-op `bp-await-op
         'org.replikativ.spindel.v2.core/fork `bp-fork
         'org.replikativ.spindel.v2.core/savepoint `bp-savepoint
@@ -6565,7 +6589,7 @@
                    [body cfs] (split-with (complement catch-or-finally?) clauses)]
                (if (some #(= 'finally (first %)) cfs)
                  (ms/lexical-finally form body cfs (if (:ns *env*) :default 'Throwable)
-                                     `enter-finally! `begin-finalizer! `finish-finalizer!)
+                                     `enter-finally! `finalizer-clause)
                  (with-meta (cons 'try clauses) (meta form))))
              :else (with-meta (apply list (map register-finally form)) (meta form))))
          (vector? form) (with-meta (mapv register-finally form) (meta form))

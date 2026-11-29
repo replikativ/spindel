@@ -134,18 +134,27 @@
     clause))
 
 (defn lexical-finally
-  "Emit the same finalizer boundary for native and SCI bodies. Capture
-   outcomes before continuing so a throw from an outer region cannot be
-   mistaken for a failure of this region."
-  [form body clauses catch-type enter begin finish]
+  "Keep the clause as compiler input until its outer continuations are known.
+   The protected body and the finalizer each capture their own outcome."
+  [form body clauses catch-type enter intrinsic]
   (let [protected (if (next clauses)
                     (list* 'try (concat body (butlast clauses)))
                     (cons 'do body))
         capture (fn [expr]
                   `(~'try [~expr false]
-                          (~'catch ~catch-type error# [error# true])))]
+                          (~'catch ~catch-type error# [error# true])))
+        cleanup (cons 'do (concat (rest (last clauses)) [nil]))]
     (with-meta
       `(do (~enter)
-           (~begin ~(capture protected))
-           (~finish ~(capture (cons 'do (concat (rest (last clauses)) [nil])))))
+           (~intrinsic ~(capture protected) (~'quote ~(capture cleanup))))
       (meta form))))
+
+(defn finalizer-breakpoint [invert begin finish ctx k ek]
+  (let [clause (second (nth (:form ctx) 2))
+        ok (gensym "clause_result")
+        err (gensym "clause_error")]
+    (fn [[protected _]]
+      `(do (~begin ~protected ~k ~ek)
+           (let [~ok (fn [outcome#] (~finish outcome#))
+                 ~err (fn [error#] (~finish [error# true]))]
+             ~(invert (assoc ctx :r ok :e err) clause))))))

@@ -15,7 +15,7 @@
     (is (= '#{spin task task-with aseq with-scope with-path
               track await await-all await-any take! acquire! offload external await-finalization await-op sleep savepoint}
            (set (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.v2.core)")))))
-    (is (= '#{->thunk thunk? force-thunk scope-continuation}
+    (is (= '#{->thunk thunk? force-thunk scope-continuation finalizer-clause}
            (set (keys (ev w ctx "(ns-publics 'is.simm.partial-cps.runtime)")))))
     (v2/release-world! w)))
 

@@ -323,7 +323,7 @@
 (def ^:const R-INFIN 19)     ; depth of executing finally clauses
 (def ^:const R-KEY 20)       ; the keys of the active `with-key` forms, outermost first, or nil (Z#82)
 (def ^:const R-KORD 21)      ; keyed creation counts: persistent map [site K] -> next n, or nil (Z#82)
-(def ^:const R-PENDING 22)   ; active lexical boundary: [region [value error?]]
+(def ^:const R-PENDING 22)   ; active lexical boundary: [region [value error?] outer-k outer-ek]
 (def ^:const R-CLEANUP-WAIT 23) ; [origin id, sequence, sealed k, sealed ek]
 (def ^:const R-REGION-SEQ 24) ; latest lexical region registered in this run
 (def ^:const R-SIZE 25)

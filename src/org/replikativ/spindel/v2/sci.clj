@@ -491,9 +491,10 @@
      ;; (B3; unbalanced calls change nothing)
      :enter-finally (fn [] (when-let [b (regions)] (v2/enter-finally!) (aset b 0 (conj (aget b 0) :open))) nil)
      :guard-catch v2/guard-catch!
-     :begin-finalizer (fn [outcome]
+     :begin-finalizer (fn [outcome k ek]
                         (when-let [b (regions)]
-                          (v2/begin-finalizer! outcome)
+                          (let [cap (capture home false)]
+                            (v2/begin-finalizer! outcome (k* cap k) (err* cap ek)))
                           (aset b 0 (conj (pop (aget b 0)) :running))))
      :finish-finalizer (fn [outcome]
                          (when-let [b (regions)]
@@ -597,7 +598,7 @@
                 [body cfs] (split-with (complement catch-or-finally?) clauses)]
             (if (some #(= 'finally (first %)) cfs)
               (ms/lexical-finally form body cfs 'java.lang.Throwable
-                                  (:enter-finally a) (:begin-finalizer a) (:finish-finalizer a))
+                                  (:enter-finally a) 'is.simm.partial-cps.runtime/finalizer-clause)
               (with-meta (cons 'try clauses) (meta form))))
           :else (with-meta (apply list (map rf form)) (meta form))))
       (vector? form) (with-meta (mapv rf form) (meta form))
@@ -621,7 +622,7 @@
 
 (defn- breakpoints [cfg]
   (let [h (:bp @cfg)]
-    (into {} (map (fn [s] [s h]))
+    (into {'is.simm.partial-cps.runtime/finalizer-clause (:finalizer-bp @cfg)} (map (fn [s] [s h]))
           (concat (map #(symbol (str core-ns) (str %)) (keys builtin-effects))
                   (keys (:effects @cfg))))))
 
@@ -765,9 +766,12 @@
                            (into {:obj n*}
                                  (map (fn [[n f]] [n (sci/new-var n f (read-only n*))]))
                                  {'->thunk pr/->thunk 'thunk? pr/thunk? 'force-thunk pr/force-thunk
-                                  'scope-continuation pr/scope-continuation})))
+                                  'scope-continuation pr/scope-continuation
+                                  'finalizer-clause (outside 'finalizer-clause)})))
      (swap! cfg assoc
             :invert (load-ioc! ctx)
+            :finalizer-bp (fn [ictx k ek]
+                            (ms/finalizer-breakpoint (:invert @cfg) (:begin-finalizer a) (:finish-finalizer a) ictx k ek))
             :bp (with-meta (bp cfg a) {:is.simm.partial-cps.ioc/eager-arguments true}))
      (let [n* (read-only-ns ctx core-ns)]
        (sci/add-namespace! ctx core-ns
