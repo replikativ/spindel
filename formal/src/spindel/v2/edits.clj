@@ -629,8 +629,9 @@
                                        (~'nat-app ~P (~'List.cons ~'Nat (:next-id ~'w) ~tail))) true)))
             (~'exact (~'ids-fresh-insert (:next-id ~'w) ~P ~tail (~'And.left ~'h) (~'And.left (~'And.right ~'h))
                        (~'And.right (~'And.right ~'h))))
-            (~'simp ~'only [~'ids-ok ~'ids-unique ~'ids-below ~'Bool.and_eq_true ~'hnew ~'bump ~'set-next-id
-                            ~'Nat.blt_eq])
+            ;; Rewrite the id list before simp unfolds the world inside all-ids.
+            (~'simp ~'only [~'ids-ok ~'ids-unique ~'ids-below ~'Bool.and_eq_true ~'hnew])
+            (~'simp ~'only [~'bump ~'set-next-id ~'Nat.blt_eq])
             (~'exact (~'And.intro (~'And.left ~'hf) (~'And.intro (~'Nat.zero_lt_succ (:next-id ~'w)) (~'And.right ~'hf))))))))
 
 (deffresh)
