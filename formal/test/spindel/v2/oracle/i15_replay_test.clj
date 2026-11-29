@@ -23,6 +23,4 @@
                    (->> (str "test/spindel/v2/oracle/i15-" sample ".edn")
                         oracle/read-log oracle/replay :divergences (filter :i15)))]
     (is (empty? (findings "await-any")))
-    (let [d (first (findings "restart-skips-read"))]
-      (is (= :complete (first (:item d))))
-      (is (= #{:current-version :reads :model-coherence} (set (map :reason (:i15 d))))))))
+    (is (empty? (findings "restart-skips-read")))))

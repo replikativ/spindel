@@ -38,11 +38,11 @@
            (i15/violations nil stale witnesses)))))
 
 (deftest restarted-body-skips-old-read
-  (let [issues (i15/check-log (sample "restart-skips-read") nil)
-        first-bad (first issues)]
-    (is (= :complete (first (:item first-bad))))
-    (is (some #(and (= (:commit first-bad) (:commit %)) (= :current-version (:reason %))
-                    (= [3 0 1] ((juxt :debtor :seen :current) %))) issues))))
+  (let [log (sample "restart-skips-read")
+        post (last (filter #(= :complete (first (:item %))) log))]
+    (is (empty? (i15/check-log log nil)))
+    (is (= [] (get-in post [:witnesses 5 :reads])))
+    (is (nil? (get-in post [:proj :edges 10])))))
 
 (deftest stale-nested-validation
   (let [cache {:idle true :pending 0 :version 1 :epoch 1 :done-epoch 1 :result [:ok 9]}

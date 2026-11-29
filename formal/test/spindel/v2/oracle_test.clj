@@ -264,7 +264,8 @@
     (let [w (nth ws 17)]
       (is (= s/ph-armed (:phase (edge w 15))) "E = 15 re-armed for the restart")
       (is (nil? (edge w 16)) "the sibling at E's site is cut (Z#59)"))
-    (is (= [:write 4 20] (:item (nth log13 23))))
+    (is (nil? (edge (nth ws 19) 15)) "T12 releases the skipped entry edge")
+    (is (= [:write 4 21] (:item (nth log13 23))))
     (let [w (nth ws 24)]
       (is (empty? (filter :marked (:edges w))) "the write marks nothing")
       (is (= [0 true] ((juxt :pending #(= (:epoch %) (:done-epoch %))) (comp w 6))) "6 stays live"))))
@@ -1332,3 +1333,27 @@
     (is (empty? (replay xs)))
     (is (seq (replay (update-in xs [q :owner-events]
                                 (fn [events] (mapv #(if (= :instance (first %)) (assoc % 3 9999) %) events))))))))
+
+(deftest prefix-release-at-completion
+  (doseq [scenario ["vanished-key" "reshaped-reads"]]
+    (let [entries (o/read-log (str dir "prefix-" scenario ".edn"))
+          replay (o/replay entries :strict? true)
+          [_ c r] (:item (first (filter #(= :dispatch (first (:item %))) entries)))
+          completes (filter #(and (= :complete (first (:item %))) (= r (second (:item %)))) entries)
+          post (:proj (first completes))]
+      (is (= (count entries) (:checked replay)) scenario)
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)) scenario)
+      (is (= 1 (count completes)))
+      (case scenario
+        "vanished-key"
+        (let [[old new :as creations] (vec (created entries))]
+          (is (= 2 (count creations)))
+          (is (not= old new))
+          (is (= [new] (mapv first (get-in post [:comps c :basis])))))
+        "reshaped-reads"
+        (let [[left right trigger] (map #(last (:item %)) (filter #(= :create-source-top (first (:item %))) entries))
+              tracks (map :item (filter #(= :track (first (:item %))) entries))]
+          (is (= [left trigger right trigger] (mapv #(nth % 2) tracks)))
+          (is (zero? (last (last tracks))) "the later trigger edge kept its baseline")
+          (is (= #{right trigger}
+                 (into #{} (keep #(when (= c (:creditor %)) (:debtor %))) (vals (:edges post))))))))))
