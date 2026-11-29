@@ -1998,9 +1998,19 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    waiter selects its sealed error continuation even when success was queued
    at the fork cut; strict replay exercises that schedule. A native `await-op`
    resource in an owned descendant carries both its world and resource row IDs.
-   The adapter lemmas cover shared registration, first terminal claim, late
-   withdrawal, and inert repeated return. Strict T26 replay compares the
-   delivered cause and ordered cleanup failures.
+   Slice 1 interprets glossary O to admit a first observation in the declaring
+   world after the declared target has completed. Ownership was checked at
+   declaration and a terminal observation adds no wait dependency. The adapter
+   delivers the result through T25, including before the cache is populated.
+   A transfer preserves the acyclicity of outstanding cleanup joins.
+
+   The family admission rule checks the capability, declaration, native
+   resource identity and live, terminal or cached admission evidence. Strict
+   replay checks physical registration counts per capability and the actual
+   T26 continuation, cause and ordered cleanup failures at handoff. The adapter
+   lemmas cover shared registration, first terminal claim, late withdrawal
+   and inert repeated return. Family replay does not reconstruct the physical
+   claim, registration return and withdrawal interleaving.
 
    The lexical dispatcher and adapter state machine have separate proofs.
    Extending the `SysReach` induction to those steps remains open. I11b is
