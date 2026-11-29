@@ -670,7 +670,8 @@
   (have h2 (<= (alive-cnt (cancel-acts (run-upd w x run-cancel-row) x)) (alive-cnt (run-upd w x run-cancel-row))))
   (simp only [alive-cnt hrun]) (exact (Nat.le_refl _))
   (have h3 (<= (row-cnt (cancel-acts (run-upd w x run-cancel-row) x)) (row-cnt w)))
-  (simp only [row-cnt hrun run-upd set-runs (tbl-count-upd-same RunRow run-id x run-cancel-row run-any (fn [r :- RunRow] (Eq.refl true)) (:runs w))])
+  (simp only [row-cnt hrun])
+  (simp only [run-upd set-runs (tbl-count-upd-same RunRow run-id x run-cancel-row run-any (fn [r :- RunRow] (Eq.refl true)) (:runs w))])
   (exact (Nat.le_refl _))
   (have hact2 (= (active-ids (cancel-acts (run-upd w x run-cancel-row) x)) (active-ids w))) (exact hact)
   (exact (cascade-bound-intro (Bound.mk (alive-cnt (run-upd w x run-cancel-row)) (row-cnt w) (active-ids w))
@@ -1067,6 +1068,13 @@
   (induction xs)
   (case [nil] (simp [rep-list List.length]))
   (case [cons h t ih] (simp only [rep-list list-length-append ih List.length Nat.succ_mul Nat.add_mul Nat.one_mul]) (omega)))
+
+;; T6 gives rank propagation one unit of fuel per worklist pop.
+(a/theorem raise-fuel-length [w :- World]
+  (= (List.length (raise-fuel w))
+     (Nat.succ (* (List.length (tbl-ids comp-id (:comps w)))
+                  (Nat.succ (List.length (tbl-ids edge-id (:edges w)))))))
+  (simp only [raise-fuel List.length rep-list-length]))
 
 (a/theorem job-zeros-length [js :- (List Job)] (= (List.length (job-zeros js)) (List.length js))
   (induction js)

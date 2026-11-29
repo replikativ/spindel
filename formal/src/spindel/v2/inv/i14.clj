@@ -1213,12 +1213,15 @@
     (apply (i14-validity-raw-weaken xq (List.append Nat t (List.cons Nat d xw)) true xq (List.append Nat (List.cons Nat d t) xw) _
              (fn [y :- Nat, hy :- (= (reach-mem y xq) true)] hy)))
     (intros y hy)
-    (simp only [List.append reach-mem-append Bool.or_eq_true] at hy) (simp only [reach-mem-append Bool.or_eq_true])
+    (change (= (reach-mem y (List.cons Nat d (List.append Nat t xw))) true) at hy)
+    (simp only [reach-mem-cons reach-mem-append] at hy)
+    (simp only [reach-mem-append reach-mem-cons])
     (cases hb (Nat.beq y d))
-    (case [true] (apply Or.inr) (simp only [reach-mem hb]))
+    (case [true] (simp only [hb Bool.true_or Bool.or_true]))
     (case [false]
-      (simp only [reach-mem hb] at hy)
-      (cases hy) (case [inl a1] (exact (Or.inl a1))) (case [inr a2] (apply Or.inr) (simp only [reach-mem hb]) (exact a2)))
+      (simp only [hb Bool.false_or] at hy)
+      (simp only [hb Bool.false_or])
+      (exact hy))
     (exact h1)))
 
 ;; an allocation by a fresh edge opens the strict window
@@ -1853,7 +1856,13 @@
   (=> (= (i14-validity-rule-r S (List.cons Nat x R) w) true) (= (ranks-ok w) true)
       (= (tbl-all (vent14 (:next-id w) (comp-rank w x) (:comps w)) (validity-of w x)) true))
   (intros h hr)
-  (simp only [validity-of])
+  (cases hd (dirty-cache w x))
+  (case [true]
+    (have hs := (i14-validity-rule-r-well-formed _ _ w h))
+    (simp only [validity-of hd tbl-all vent14 (crank-comp-rank w x) Nat.beq_refl
+                (zero-rlt w (comp-rank w x) hs) (zero-vdn w (:next-id w) (comp-rank w x) hs)
+                Bool.and_self]))
+  (simp only [validity-of hd])
   (apply (valid-list-all w (vent14 (:next-id w) (comp-rank w x) (:comps w)) (tbl-filter (dep-of x) (:edges w))))
   (intros e hm)
   (have z := (mem-filter14 EdgeRow (dep-of x) e (:edges w) hm))
@@ -2652,3 +2661,48 @@
     (cases hr)
     (case [inl c1] (simp only [run-cur-ok run-cur-closed c1 ha Bool.not_true Bool.false_and Bool.not_false Bool.or_true]))
     (case [inr c2] (simp only [run-cur-ok ha (cur-open-of-run-scope w r hs c2) Bool.not_false Bool.or_true]))))
+
+(a/theorem find-scope-after-other-deletion [removed :- Nat, target :- Nat, scopes :- (List ScopeRow)]
+  (=> (= (Nat.beq removed target) false)
+      (= (tbl-find scope-id target (tbl-del scope-id removed scopes)) (tbl-find scope-id target scopes)))
+  (intro different)
+  (induction scopes)
+  (case [nil] (rfl))
+  (case [cons s scopes ih]
+    (cases drop (Nat.beq (scope-id s) removed))
+    (case [false]
+      (cases same (Nat.beq (scope-id s) target))
+      (all_goals (simp only [tbl-del drop tbl-find same ih])))
+    (case [true]
+      (have other (= (Nat.beq (scope-id s) target) false))
+      (rw [(Nat.eq_of_beq_eq_true drop)]) (exact different)
+      (simp only [tbl-del drop tbl-find other ih]))))
+
+(a/theorem find-scope-outside-deletions [target :- Nat, sub :- (List Nat)]
+  (forall [w :- World]
+    (=> (= (reach-mem target sub) false)
+        (= (scope-find (nat-fold scope-del w sub) target) (scope-find w target))))
+  (induction sub)
+  (case [nil] (intros w outside) (rfl))
+  (case [cons removed sub ih]
+    (intros w outside)
+    (simp only [reach-mem-cons Bool.or_eq_false_iff] at outside)
+    (simp only [nat-fold])
+    (have neq := (beq-symm-false target removed (And.left outside)))
+    (exact (Eq.trans (ih (scope-del w removed) (And.right outside))
+             (find-scope-after-other-deletion removed target (:scopes w) neq)))))
+
+(a/theorem empty-subtree-keeps-run-scope [w :- World, r :- RunRow, sub :- (List Nat)]
+  (=> (List.Mem r (:runs w))
+      (= (scope-open-at (remove-if-empty w sub) (:scope r)) (scope-open-at w (:scope r))))
+  (intro member)
+  (cases empty (subtree-empty w sub))
+  (case [false] (simp only [remove-if-empty empty]))
+  (case [true]
+    (have parts := empty)
+    (simp only [subtree-empty Bool.and_eq_true] at parts)
+    (have absent := (bnot-true _ (And.left (And.right (And.right (And.right (And.right parts)))))))
+    (have n := (tbl-all-mem RunRow (bnot-of (run-scoped-in sub)) r (:runs w)
+                (any-false-all RunRow (run-scoped-in sub) (:runs w) absent) member))
+    (have outside (= (reach-mem (:scope r) sub) false)) (exact (bnot-true _ n))
+    (simp only [remove-if-empty empty scope-open-at (find-scope-outside-deletions (:scope r) sub w outside)])))

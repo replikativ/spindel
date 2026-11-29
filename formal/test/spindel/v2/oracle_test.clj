@@ -618,7 +618,7 @@
   (let [obs (o/read-observations "test/spindel/v2/oracle/log-sample-42-observations.edn")
         rl (log "42-root")
         w0 (peek (:worlds (o/replay rl :family? true :worlds? true)))
-        cell (fn [parent owner kids] (sys/->Cell w0 true parent owner [] false 0 kids false [] [] false false w0))
+        cell (fn [parent owner kids] (sys/->Cell w0 true parent owner [] false 0 kids false [] [] false false w0 false))
         c0 (fn [k] (case (long k) 1 (cell 0 0 [3 4]) 3 (cell 1 1 [5]) 4 (cell 1 1 []) 5 (cell 1 3 []) (cell 0 0 [])))
         rel (fn [cs k] (sys/sys-complete (sys/sys-step cs k [(o/ctor-idx :release-world)]) k))
         c1 (sys/sys-xfer-move (sys/sys-xfer-reserve c0 5 4 [0 0 0 0]) 5 4)
@@ -680,6 +680,32 @@
     (doseq [n ["45-w" "47-w" "49-w" "50-w" "43-hostfork" "43-effect"]]
       (is (= [] (refused n)) (str n ": no refusal")))
     (is (= 66 (count (filter #(= :spawn-top (first (:item %))) (log "45-w")))) "45: the chain is deeper than 64")))
+
+(deftest refused-await-state-snapshots
+  (let [entries (vec (log "44-w"))
+        refusal (first (keep-indexed (fn [i entry] (when (false? (:accepted entry)) i)) entries))
+        before {:next-id 12 :effect-index 0 :cursor 0}
+        instrument (fn [after] (assoc-in entries [refusal :refusal-state] {:before before :after after}))
+        replay (fn [l required? & opts]
+                 (get-in (apply o/replay-family {:w {:log l :kind :root :refusal-state? required?}} opts)
+                         [:w :res]))
+        refusal-issues (fn [result]
+                         (some #(when (= refusal (:commit %)) (:refusal-state %)) (:divergences result)))]
+    (is (zero? (:n-divergences (replay entries false))))
+    (is (zero? (:n-divergences (replay (instrument before) true))))
+    (is (= #{:next-id :effect-index :cursor}
+           (into #{} (map :field) (refusal-issues (replay entries true)))))
+    (let [drift (instrument {:next-id 13 :effect-index 1 :cursor 1})
+          result (replay drift false)
+          fail-fast (replay drift false :fail-fast? true)]
+      (is (= 1 (:n-real result)))
+      (is (= [{:field :next-id :reason :changed :before 12 :after 13}
+              {:field :effect-index :reason :changed :before 0 :after 1}
+              {:field :cursor :reason :changed :before 0 :after 1}]
+             (refusal-issues result)))
+      (is (= (count entries) (count (:worlds result))))
+      (is (= (inc refusal) (count (:worlds fail-fast))))
+      (is (= (:divergences result) (:divergences fail-fast))))))
 
 (deftest projection-roundtrip-refusals
   (doseq [n ["43-root" "43-hostfork" "43-effect" "44-w" "45-w" "46-w" "47-w" "48-w" "49-w" "50-w"]]
@@ -743,8 +769,15 @@
 
 ;; Z#77 tripwires on every replayed world of the fork-local samples: LOC1 and LOC2 (spindel.v2.local; their
 ;; preservation by the step is not proved yet), and the retirement's post-condition right after the child's
-;; `[:retire-local]` (retire-clean, executable form): no run of a fork-local task, no cleanup entry, every fork-local
-;; task done
+;; `[:retire-local]`: each selected run and its cleanup entry are gone, and each surviving local task is done.
+(defn- check-selected-retirement [n before after]
+  (let [selected (set (en/local-order before))]
+    (is (seq selected) (str n ": T28 selected inherited runs"))
+    (is (not-any? selected (map :id (:runs after))) (str n ": selected runs retired"))
+    (is (not-any? selected (map :run (:cleanup after))) (str n ": selected cleanup removed"))
+    (is (every? #(not= s/res-none (:tag (:result %))) (filter :local (:tasks after)))
+        (str n ": each surviving fork-local task is done"))))
+
 (deftest fork-local-closure
   (doseq [[n spec] fork-local-specs
           :let [fam (o/replay-family spec)]
@@ -752,11 +785,23 @@
           w (cons init (:worlds res))]
     (is (and (lc/loc1 w) (lc/loc2 w)) (str "sample " n " " k ": LOC1, LOC2")))
   (doseq [[n spec] fork-local-specs
-          :let [{:keys [res]} (derived (o/replay-family spec))
-                w (first (:worlds res))]]
-    (is (not-any? #(en/run-of-local w %) (:runs w)) (str n ": no run of a fork-local task after [:retire-local]"))
-    (is (empty? (:cleanup w)) (str n ": no cleanup entry after [:retire-local]"))
-    (is (every? #(not= s/res-none (:tag (:result %))) (filter :local (:tasks w))) (str n ": every fork-local task is done"))))
+          :let [{:keys [res init]} (derived (o/replay-family spec))]]
+    (check-selected-retirement n init (first (:worlds res)))))
+
+(deftest fork-local-retirement-preserves-unrelated-cleanup
+  (let [root (log "z77-unrelated-cleanup-root")
+        child (log "z77-unrelated-cleanup-child")
+        spec {:root {:kind :root :log root}
+              :child {:kind :fork-host :from :root :log child
+                      :at (c1-idx root #(= :fork-host (first %)))}}
+        family (o/replay-family spec)
+        {:keys [init res]} (:child family)
+        after (first (:worlds res))]
+    (doseq [[k {:keys [res]}] family]
+      (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res))))
+    (is (= [:retire-local] (:item (first child))))
+    (check-selected-retirement "unrelated cleanup" init after)
+    (is (= [5] (mapv :run (:cleanup after))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Z#78 host throws, samples 61-62 (engine-v2 a1e7b88, generator oracle/gen/samples-host-throws.clj). The model has
@@ -883,6 +928,45 @@
     (let [fam (o/replay-family spec)]
       (doseq [[k {:keys [res]}] fam]
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k))))))
+
+(deftest release-after-restart-retires-the-adoption-task-and-its-child
+  ;; The write and T11 move task 10 into C's adoption basis. The task's explicit
+  ;; scope keeps child 17, which waits on task 10. T21 reaches this rootless
+  ;; subtree through demotion. The engine cancels task 10 in release-adoption!.
+  (let [items [[:create-source-top 2 s/sk-signal 0 3]
+               [:create-source-top 2 s/sk-deferred 0 4]
+               [:create-comp-top 2 5 [1] 1]
+               [:observe 5 1 6]
+               [:start 5 7]
+               [:schedule 7]
+               [:track 7 3 1 9]
+               [:spawn 7 1 10 [] false]
+               [:await 7 [4] s/am-one 1 13 []]
+               [:schedule 11]
+               [:open-scope 11 15]
+               [:create-source 11 s/sk-deferred 0 16]
+               [:spawn 11 1 17 [] false]
+               [:await 11 [16] s/am-one 1 20 []]
+               [:schedule 18]
+               [:await 18 [10] s/am-one 1 22 []]
+               [:write 3 1]
+               [:dispatch-comp 5 24]
+               [:release-world]]
+        step (fn [w [tag & fields :as item]]
+               (let [out (en/world-step w (into [(o/ctor-idx tag)] fields))]
+                 (is (:accepted out) (pr-str item))
+                 (:world out)))
+        before (reduce step s/empty-world (pop items))
+        after (step before (peek items))
+        deliver (en/world-step after [(o/ctor-idx :deliver) 16 99])]
+    (is (= [10] (mapv :id (:adopt-basis (first (:comps before))))))
+    (is (= {11 s/act-parked, 18 s/act-parked}
+           (into {} (map (juxt :id :act)) (filter #(#{11 18} (:id %)) (:runs before)))))
+    (is (:released after))
+    (is (empty? (:cleanup after)))
+    (is (not-any? #{11 18} (map :id (:runs after))))
+    (is (en/world-quiet after))
+    (is (= [false after] ((juxt :accepted :world) deliver)))))
 
 (deftest adoption-sample-shapes
   (let [items (fn [n] (filter #(#{:create-source :spawn} (first (:item %))) (log n)))]

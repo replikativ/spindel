@@ -439,7 +439,7 @@
   (have c2 (= (comp-facts-cde (:runs w) (gdkey r)) true))
   (simp only [comp-facts-cde (And.right (And.right hn)) Bool.not_false Bool.true_or])
   (have c3 (= (Nat.blt (:run (gdkey r)) (+ (:next-id w) 1)) true))
-  (apply comp-facts-blt-of) (show (< (:run r) (+ (:next-id w) 1))) (rw [e0]) (exact (Nat.zero_lt_succ _))
+  (apply comp-facts-blt-of) (show (< (:run (gdkey r)) (+ (:next-id w) 1))) (rw [e0]) (exact (Nat.zero_lt_succ _))
   (have hc := (comp-facts-c-intro (:runs w) (+ (:next-id w) 1) (gdkey r) (And.left (And.right hn)) c3 c1 c2))
   (have rr (= (comp-facts-rest (bump (comp-ins w r))) true))
   (show (= (gdk (List.cons GDK (gdkey r) (gdkeys (:comps w))) (:runs w) (+ (:next-id w) 1)) true))

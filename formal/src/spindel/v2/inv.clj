@@ -645,7 +645,7 @@
 (a/theorem sl-t9-fire [x :- Nat, w :- World, y :- Nat, tag :- Nat, v :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t9-fire w y tag v))) true))
   (intro h)
-  (cases hg (fire-tok-ok w y))
+  (cases hg (t9-fire-ok w y))
   (simp only [t9-fire hg refuse]) (exact h)
   (simp only [t9-fire hg accept]) (exact (sl-fire-edge x _ w y h)))
 
@@ -2643,7 +2643,7 @@
 (a/theorem s9-t9-fire [w :- World, y :- Nat, tag :- Nat, v :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t9-fire w y tag v))) true))
   (intro h)
-  (cases hg (fire-tok-ok w y))
+  (cases hg (t9-fire-ok w y))
   (simp only [t9-fire hg refuse]) (exact h)
   (simp only [t9-fire hg accept]) (exact (s9-fire-edge _ w y h)))
 

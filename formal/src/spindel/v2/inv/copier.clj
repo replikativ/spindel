@@ -942,9 +942,13 @@
 ;; Z#53: closing a source wakes its waiters (T9): a fill may wake a parked run (still alive), so
 ;; the run keys stay
 (a/theorem run-key-run-wake [r :- RunRow] (= (run-key (run-wake r)) (run-key r)) (simp only [run-key run-wake-alive]))
+(a/theorem i10-task-view-wake [w :- World, r :- Nat]
+  (= (i10-task-view (run-upd w r run-wake)) (i10-task-view w))
+  (simp only [i10-task-view run-upd set-runs])
+  (rw [(run-keys-upd r run-wake run-key-run-wake (:runs w))]))
+(a/theorem i10-task-view-drop-act [w :- World, x :- Nat] (= (i10-task-view (drop-act w x)) (i10-task-view w)) (rfl))
 (a/theorem i10-task-view-resume [w :- World, a :- ActRow] (= (i10-task-view (resume w a)) (i10-task-view w))
-  (simp only [resume i10-task-view run-upd set-runs])
-  (rw [(run-keys-upd (:run a) run-wake run-key-run-wake (:runs w))]))
+  (simp only [resume i10-task-view-wake i10-task-view-drop-act]))
 (a/theorem i10-task-view-fill-slot [w :- World, a :- ActRow, y :- Nat, v :- RunResult] (= (i10-task-view (fill-slot w a y v)) (i10-task-view w))
   (cases hm (act-ready (act-fill y v a)))
   (simp only [fill-slot hm])
@@ -1029,7 +1033,6 @@
   (cases he (subtree-empty w sub))
   (case [false] (simp only [remove-if-empty he]))
   (case [true] (simp only [remove-if-empty he]) (exact (i10-task-view-fold scope-del i10-task-view-scope-del sub w))))
-(a/theorem i10-task-view-drop-act [w :- World, x :- Nat] (= (i10-task-view (drop-act w x)) (i10-task-view w)) (rfl))
 (a/theorem i10-task-view-res-cancel [w :- World, x :- Nat] (= (i10-task-view (res-cancel w x)) (i10-task-view w)) (rfl))
 
 ;; ---- key lists under row functions
@@ -1639,8 +1642,11 @@
   (= (i9-res-rest (set-runs w rs)) (i9-res-rest w))
   (have e1 (= (tbl-all (res-listed rs) (:res w)) (tbl-all (res-listed (:runs w)) (:res w))))
   (exact (tbl-all-congr ResRow (res-listed rs) (res-listed (:runs w)) hl (:res w)))
-  (have e2 (= (lit-i9-res (set-runs w rs)) (tbl-all (unwinding-res-ok w) rs))) (rfl)
-  (simp only [i9-res-rest e1 e2 hu]))
+  (change (= (Bool.and (tbl-all (res-good (:next-id w)) (:res w))
+               (Bool.and (tbl-all (res-listed rs) (:res w)) (tbl-all (unwinding-res-ok w) rs)))
+             (Bool.and (tbl-all (res-good (:next-id w)) (:res w))
+               (Bool.and (tbl-all (res-listed (:runs w)) (:res w)) (tbl-all (unwinding-res-ok w) (:runs w))))))
+  (rw [e1 hu]))
 
 (a/theorem i9-res-run-upd [w :- World, x :- Nat, f :- (=> RunRow RunRow),
                        hf :- (forall [r :- RunRow] (= (run-id (f r)) (run-id r))),
@@ -1998,7 +2004,7 @@
   (exact (And.left fa))
   (have e-res (= (:res (cancel-mid w r)) (rcl (:resources r) (:res w))))
   (simp only [cancel-mid cleanup-set cleanup-ins cleanup-del set-cleanup cancel-res cancel-acts res-cancel-fold])
-  (rw [(And.left (And.right fa))])
+  (exact (congrArg (rcl (:resources r)) (And.left (And.right fa))))
   (have e-next (= (:next-id (cancel-mid w r)) (:next-id w)))
   (simp only [cancel-mid cleanup-set cleanup-ins cleanup-del set-cleanup cancel-res cancel-acts next-cancel-fold])
   (exact (And.right (And.right fa)))

@@ -80,3 +80,13 @@
   (induction hr)
   (case [start w1 e] (exact (Eq.trans (congrArg inv e) inv-empty)))
   (case [step w1 it r ih] (exact (inv-step w1 it ih))))
+
+;; D0 in every committed world reachable from the empty world.
+(a/theorem reach-d0 [w :- World]
+  (=> (WorldReach w) (= (Nat.ble (tbl-count run-slice (:runs w)) 1) true))
+  (intro hw)
+  (have p := (inv-top-parts w (reach-inv w hw)))
+  (have h0 := (chain-to-edge-kinds-implies-chain-start w (And.left (chain-parts w (And.left p)))))
+  (have ha := (And.left (chain-start-parts w h0)))
+  (have hs := (And.left (And.right (And.right (And.right p)))))
+  (exact (i10-slice-count w (acts-parked-well-formed w ha) hs)))

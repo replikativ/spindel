@@ -1710,7 +1710,8 @@
            (fn [a :- ActRow, ha :- (= (act-run-has (:runs w) a) true)]
              (Eq.trans (tbl-has-upd RunRow run-id x (:run a) run-cancel-row run-cancel-row-id (:runs w)) ha))
            (:acts w) (act-runs-alive-has w h)))
-  (have p := (acts-drop-fold (act-run-has (tbl-upd run-id x run-cancel-row (:runs w))) (tbl-scan act-id (act-of-run x) (:acts w))
+  (have p := (acts-drop-fold (act-run-has (tbl-upd run-id x run-cancel-row (:runs w)))
+               (tbl-scan act-id (act-of-run x) (:acts (run-upd w x run-cancel-row)))
                (run-upd w x run-cancel-row) hh))
   (have hh2 (= (tbl-all (act-run-has (:runs (cancel-acts (run-upd w x run-cancel-row) x))) (:acts (cancel-acts (run-upd w x run-cancel-row) x))) true))
   (simp only [cancel-acts (And.right p)]) (exact (And.left p))
@@ -1852,6 +1853,98 @@
   (case [true] (have e2 := (step-accepted w it ha)) (rw [e2]) (exact (act-runs-alive-rule-r (:world (raw w it)) (act-runs-alive-raw w it hg h) hs))))
 
 (a/theorem act-runs-alive-empty [] (= (act-runs-alive empty-world) true) (rfl))
+
+;; I2 retention for both creation bases. Idle rows have empty bases by I7.
+(a/defn basis-target-present [w :- World, x :- Nat] Bool
+  (Bool.or (comp-has w x) (Bool.or (source-has w x) (task-has w x))))
+
+(a/theorem live-successor [w :- World, x :- Nat, y :- Nat]
+  (=> (= (in-live w x) true) (= (reach-mem y (retain-succ w x)) true) (= (in-live w y) true))
+  (intros hx hy)
+  (have conv := (live-converged-all w))
+  (apply (Iff.mpr (in-live-iff w y conv)))
+  (exact (Reach.step x y (Iff.mp (in-live-iff w x conv) hx)
+           (Iff.mp (reach-mem-iff y (retain-succ w x)) hy))))
+
+(a/theorem i2-live-basis-target [w :- World, c :- CompRow, x :- Nat]
+  (=> (List.Mem c (:comps w)) (= (:idle c) false) (= (in-live w (:id c)) true)
+      (= (reach-mem x (demote-basis-ids c)) true) (= (in-live w x) true))
+  (intros hc awake live member)
+  (apply (live-successor w (:id c) x live))
+  (apply (succ-of-comp w c x hc))
+  (simp only [demote-basis-ids reach-mem-append Bool.or_eq_true] at member)
+  (simp only [comp-contrib awake reach-mem-append Bool.or_eq_true])
+  (apply Or.inr)
+  (apply Or.inr)
+  (cases member)
+  (case [inl hb] (exact (Or.inl hb)))
+  (case [inr ha] (exact (Or.inr (Or.inl ha)))))
+
+;; A provisional demotion can delete a computation outside the current live
+;; set. None of the creation ids of a live computation can be that target.
+(a/theorem i2-live-basis-after-comp-del [w :- World, c :- CompRow, x :- Nat, removed :- Nat]
+  (=> (List.Mem c (:comps w)) (= (:idle c) false) (= (in-live w (:id c)) true)
+      (= (reach-mem x (demote-basis-ids c)) true) (= (basis-target-present w x) true)
+      (= (in-live w removed) false) (= (basis-target-present (comp-del w removed) x) true))
+  (intros hc awake live member present stray)
+  (have hit := (i2-live-basis-target w c x hc awake live member))
+  (have different (= (Nat.beq removed x) false))
+  (cases same (Nat.beq removed x))
+  (case [false] (rfl))
+  (case [true] (rw [(Nat.eq_of_beq_eq_true same)] at stray) (rw [hit] at stray) (cases stray))
+  (have old (= (basis-target-present (comp-del w removed) x) (basis-target-present w x)))
+  (change (= (Bool.or (tbl-has comp-id x (tbl-del comp-id removed (:comps w)))
+                 (Bool.or (source-has w x) (task-has w x))) (basis-target-present w x)))
+  (simp only [basis-target-present comp-has (tbl-has-del-ne CompRow comp-id removed x (:comps w) different)])
+  (rw [old])
+  (exact present))
+
+(a/theorem i2-live-basis-after-filter [w :- World, c :- CompRow, x :- Nat]
+  (=> (List.Mem c (:comps w)) (= (:idle c) false) (= (in-live w (:id c)) true)
+      (= (reach-mem x (demote-basis-ids c)) true) (= (basis-target-present w x) true)
+      (= (basis-target-present (rule-r-filter w) x) true))
+  (intros hc awake live member present)
+  (have kept := (keep-of-live w x (i2-live-basis-target w c x hc awake live member)))
+  (rw [rule-r-filter-eq])
+  (simp only [basis-target-present comp-has task-has source-has fw-comps fw-tasks fw-sources
+              tbl-has-keep kept Bool.true_and])
+  (exact present))
+
+(a/theorem i2-activation-live [w :- World, a :- ActRow]
+  (=> (= (normalized w) true) (= (act-runs-alive w) true) (List.Mem a (:acts w))
+      (= (in-live w (:id a)) true))
+  (intros norm alive member)
+  (have ok := (tbl-all-mem ActRow (ok-act (:runs w)) a (:acts w) (act-runs-alive-rest-of w alive) member))
+  (simp only [ok-act act-run-ok act-run-has Bool.and_eq_true] at ok)
+  (cases found (run-find w (:run a)))
+  (case [none]
+    (have no := (tbl-find-none-has RunRow run-id (:run a) (:runs w) found))
+    (have yes := (And.right ok))
+    (rw [no] at yes)
+    (cases yes))
+  (case [some r]
+    (have hr := (tbl-find-mem RunRow run-id (:run a) r (:runs w) found))
+    (have id (= (:id r) (:run a)))
+    (exact (tbl-find-id RunRow run-id (:run a) r (:runs w) found))
+    (have running := (tbl-all-mem RunRow (run-ok-for (:run a)) r (:runs w) (And.left ok) hr))
+    (simp only [run-ok-for id Nat.beq_refl Bool.not_true Bool.false_or] at running)
+    (apply (live-successor w (:id r) (:id a) (normalized-runs w r norm hr running)))
+    (apply (succ-of-run w r (:id a) hr))
+    (have owned (= (act-of-run (:id r) a) true)) (simp only [act-of-run id Nat.beq_refl])
+    (have scanned (= (reach-mem (:id a) (tbl-scan act-id (act-of-run (:id r)) (:acts w))) true))
+    (exact (scan-mem ActRow act-id (act-of-run (:id r)) a (:acts w) member owned))
+    (simp only [run-contrib running reach-mem-append scanned Bool.true_or Bool.or_true])))
+
+(a/theorem i2-member-edge-after-filter [w :- World, a :- ActRow, x :- Nat]
+  (=> (= (normalized w) true) (= (act-runs-alive w) true) (List.Mem a (:acts w))
+      (= (reach-mem x (act-contrib a)) true) (= (edge-has w x) true)
+      (= (edge-has (rule-r-filter w) x) true))
+  (intros norm alive ha hm exists)
+  (have kept := (keep-of-live w x (live-successor w (:id a) x
+                 (i2-activation-live w a norm alive ha) (succ-of-act w a x ha hm))))
+  (rw [rule-r-filter-eq])
+  (simp only [edge-has fw-edges tbl-has-keep kept Bool.true_and])
+  (exact exists))
 
 ;; ===========================================================================
 ;; Part D. The reference invariants follow from the bundles; P3 with no hypothesis
@@ -2071,6 +2164,48 @@
       (List.Mem r (:runs (:world (world-step w it)))) (= (run-alive r) true)
       (= (in-live (:world (world-step w it)) (:id r)) true))
   (intros ha h hm hr) (exact (step-i4-acts-parked w it r ha (And.left (chain-start-parts w h)) (step-rule-r-safe w it h) hm hr)))
+(a/theorem step-d0-total [w :- World, it :- Item]
+  (=> (= (chain-start w) true) (= (inv-i10-slice w) true)
+      (= (Nat.ble (tbl-count run-slice (:runs (:world (world-step w it)))) 1) true))
+  (intros h hs)
+  (have ha := (And.left (chain-start-parts w h)))
+  (exact (step-d0 w it (acts-parked-well-formed w ha) (step-rule-r-safe w it h) hs)))
+
+;; L1 follows from the converged worklist and the normalized accepted step.
+(a/theorem step-l1-total [w :- World, it :- Item, y :- Nat]
+  (=> (= (:accepted (raw w it)) true)
+      (List.Mem y (all-ids (:world (world-step w it))))
+      (= (in-live (:world (world-step w it)) y) false)
+      (= (Bool.or (in-cleanup-rows (:world (world-step w it)) y)
+                  (Bool.or (admitted (:world (world-step w it)) y)
+                           (reach-mem y (storage (:world (world-step w it)))))) true))
+  (intros ha hm hl)
+  (exact (step-l1 w it y ha (live-converged-all _) (live-converged-all _) hm hl)))
+
+(a/theorem step-l1-comp-total [w :- World, it :- Item, c :- CompRow]
+  (=> (= (:accepted (raw w it)) true) (= (chain-start w) true)
+      (List.Mem c (:comps (:world (world-step w it))))
+      (= (in-live (:world (world-step w it)) (:id c)) false)
+      (= (Bool.or (:idle c) (:tomb c)) true))
+  (intros ha h hm hl)
+  (have a0 := (And.left (chain-start-parts w h)))
+  (have hn := (rule-r-normalized-ok _ (well-formed-raw w it (acts-parked-well-formed w a0))
+                (raw-acts-alive w it a0) (step-rule-r-safe w it h)))
+  (exact (step-l1-comp w it c ha (live-converged-all _) (live-converged-all _) hn hm hl)))
+
+(a/theorem step-l1-run-total [w :- World, it :- Item, r :- RunRow]
+  (=> (= (:accepted (raw w it)) true) (= (chain-start w) true)
+      (List.Mem r (:runs (:world (world-step w it))))
+      (= (in-live (:world (world-step w it)) (:id r)) false)
+      (= (run-alive r) false))
+  (intros ha h hm hl)
+  (cases hr (run-alive r))
+  (case [false] (rfl))
+  (case [true]
+    (have hw := (step-i4-p3 w it r ha h hm hr))
+    (rw [hl] at hw)
+    (simp at hw)))
+
 (a/theorem step-lit-i10-task-total [w :- World, it :- Item] (=> (= (chain-start w) true) (= (inv-i10-task (:world (world-step w it))) true))
   (intro h) (have p := (chain-start-parts w h))
   (exact (step-lit-i10-task w it (And.left p) (And.left (And.right (And.right p))) (step-rule-r-safe w it h))))
@@ -2079,6 +2214,13 @@
 (a/theorem step-lit-i7-total [w :- World, it :- Item] (=> (= (chain-start w) true) (= (inv-i7 (:world (world-step w it))) true))
   (intro h) (have p := (chain-start-parts w h))
   (exact (step-lit-i7 w it (And.left p) (And.left (round-facts-parts w (And.right (And.right (And.right (And.right p)))))) (step-rule-r-safe w it h))))
+
+(a/theorem step-lit-i7-basis-total [w :- World, it :- Item]
+  (=> (= (chain-start w) true) (= (lit-i7-basis (:world (world-step w it))) true))
+  (intro h)
+  (have parts := (chain-start-parts w h))
+  (have round := (round-facts-parts w (And.right (And.right (And.right (And.right parts))))))
+  (exact (i7-idle-basis-of _ (step-i7-idle w it (And.left parts) (And.left round) (step-rule-r-safe w it h)))))
 
 ;; ===========================================================================
 ;; Part F. I5, observe edges: `seen` never exceeds the debtor's version (versions only grow;
@@ -2106,13 +2248,13 @@
   (cases hs (tbl-has source-id d (:sources w)))
   (case [false]
     (have n := (find-none-of-has SourceRow source-id d (:sources w) hs))
-    (cases hc (comp-find w d))
-    (case [none] (simp only [deb-version source-find n hc dvk hs fv comp-find]) (simp only [comp-find] at hc) (simp only [hc]))
-    (case [some c] (simp only [deb-version source-find n hc dvk hs fv comp-find]) (simp only [comp-find] at hc) (simp only [hc cver])))
+    (simp only [deb-version source-find n dvk hs fv comp-find cver]))
   (case [true]
     (cases hf (source-find w d))
     (case [none] (have z := (tbl-find-none-has SourceRow source-id d (:sources w) hf)) (rw [hs] at z) (cases z))
-    (case [some s] (simp only [deb-version hf dvk hs fv]) (simp only [source-find] at hf) (simp only [hf sver]))))
+    (case [some s]
+      (have hfs (= (tbl-find source-id d (:sources w)) (Option.some SourceRow s))) (exact hf)
+      (simp only [deb-version hf dvk hs fv hfs sver]))))
 
 ;; ---- fv under the table edits
 

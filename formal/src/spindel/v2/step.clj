@@ -191,7 +191,8 @@
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
             [spindel.v2.edits :refer :all]
-            [spindel.v2.reach :refer [reach-run reach-mem]]))
+            [spindel.v2.reach :refer [reach-run reach-mem]]
+            [spindel.v2.retain :refer [opt-test]]))
 
 (a/load-init!)
 
@@ -976,9 +977,11 @@
   (case [none] (simp only [remove-edge hf]))
   (case [some e]
     (cases hm (:marked e))
-    (case [false] (simp only [remove-edge hf hm edge-find edge-del set-edges])
+    (case [false] (simp only [remove-edge hf hm])
+      (simp only [edge-find edge-del set-edges])
       (exact (tbl-find-del-self EdgeRow edge-id y (:edges w))))
-    (case [true] (simp only [remove-edge hf hm edge-find comp-upd set-comps edge-del set-edges])
+    (case [true] (simp only [remove-edge hf hm])
+      (simp only [edge-find comp-upd set-comps edge-del set-edges])
       (exact (tbl-find-del-self EdgeRow edge-id y (:edges w))))))
 
 (a/theorem tbl-find-upd-self-cont [f :- (=> EdgeRow EdgeRow), c :- Nat, x :- Nat, e :- EdgeRow, xs :- (List EdgeRow)]
@@ -1104,26 +1107,44 @@
 
 ;; ---- T9 fire as an item (an external / cross-world fire carrying the edge id)
 
+(a/defn coherent-wait-fire [w :- World, e :- EdgeRow] Bool
+  (Bool.or (Bool.not (Nat.beq (:kind e) ek-wait))
+    (match (comp-find w (:debtor e)) none true (some c) (comp-live c))))
+
+(a/defn t9-fire-ok [w :- World, x :- Nat] Bool
+  (Bool.and (fire-tok-ok w x) (opt-test (coherent-wait-fire w) (edge-find w x))))
+
 (a/defn t9-fire [w :- World, x :- Nat, tag :- Nat, v :- Nat] Outcome
-  (if (fire-tok-ok w x) (accept (fire-edge (RunResult.mk tag v) w x)) (refuse w)))
+  (if (t9-fire-ok w x) (accept (fire-edge (RunResult.mk tag v) w x)) (refuse w)))
+
+(a/theorem t9-computation-wait-live [w :- World, x :- Nat, tag :- Nat, v :- Nat, e :- EdgeRow, c :- CompRow]
+  (=> (= (:accepted (t9-fire w x tag v)) true)
+      (= (edge-find w x) (Option.some EdgeRow e)) (= (Nat.beq (:kind e) ek-wait) true)
+      (= (comp-find w (:debtor e)) (Option.some CompRow c)) (= (comp-live c) true))
+  (intros ha he hk hc)
+  (cases hg (t9-fire-ok w x))
+  (case [false] (simp [t9-fire hg refuse] at ha))
+  (case [true]
+    (simp only [t9-fire-ok he opt-test coherent-wait-fire hk hc Bool.not_true Bool.false_or Bool.and_eq_true] at hg)
+    (exact (And.right hg))))
 
 (a/theorem well-formed-t9-fire [w :- World, x :- Nat, tag :- Nat, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t9-fire w x tag v))) true))
   (intro h)
-  (cases hg (fire-tok-ok w x))
+  (cases hg (t9-fire-ok w x))
   (simp only [t9-fire hg refuse]) (exact h)
   (simp only [t9-fire hg accept]) (exact (well-formed-fire-edge (RunResult.mk tag v) w x h)))
 
 (a/theorem t9-fire-refuse [w :- World, x :- Nat, tag :- Nat, v :- Nat]
   (=> (= (:accepted (t9-fire w x tag v)) false) (= (:world (t9-fire w x tag v)) w))
   (intro ha)
-  (cases hg (fire-tok-ok w x))
+  (cases hg (t9-fire-ok w x))
   (simp only [t9-fire hg refuse])
   (simp [t9-fire hg accept] at ha))
 
 (a/theorem t9-fire-l4 [w :- World, x :- Nat, tag :- Nat, v :- Nat]
   (=> (= (fire-tok-ok w x) false) (= (:world (t9-fire w x tag v)) w))
-  (intro hg) (simp only [t9-fire hg refuse]))
+  (intro hg) (simp only [t9-fire t9-fire-ok hg Bool.false_and refuse]))
 
 ;; ---- T13's predicate and T15's edit (the transitions are spindel.v2.rule's `t13-retire` and
 ;; `t15-resource-ack`: the Z#18 retirement with the T16 cascade)
@@ -1324,8 +1345,7 @@
   (case' [nil])
   (simp [nat-mem pin-count tbl-count])
   (cases hb (Nat.beq h x))
-  (all_goals (simp_all [nat-mem pin-count nat-eq-to tbl-count beq-comm]))
-  (omega))
+  (all_goals (simp_all [nat-mem pin-count nat-eq-to tbl-count beq-comm])))
 
 (a/theorem well-formed-t20-pin [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t20-pin w x))) true))

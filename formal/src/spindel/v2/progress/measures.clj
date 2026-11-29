@@ -35,18 +35,13 @@
   are cancelling or fired (I9), the fire only enables the acknowledgement (T15), which drops mu-z.
   `finalize r` (the cleanup slice is scheduled) leaves mu-f unchanged (pend was already 1).
 
-  Paper argument (not formalized; the model has no executions): fair execution => every cleanup
-  entry is retired and `release-world` completes. Take a done run r. By (b) its measure
-  (mu-f, mu-z) never increases; by (a) every finalizer exit, slice return and acknowledgement
-  strictly decreases it, lexicographically. Under the environment assumptions of L2 (B9: every
-  cleanup slice is finite, so a scheduled cleanup slice performs its `finally-exit`s and returns;
-  a fair scheduler issues `finalize r` while r has a finalizer and no slice is held; every offload
-  returns and every resource is acknowledged) a step that decreases mu(r) is always eventually taken
-  while mu(r) > (0, 0), so by well-foundedness of N x N (lex) mu(r) reaches (0, 0) after finitely
-  many steps, and by (c) r is retired in that step. Release-world (T21) cancels every remaining run
-  (new entries of the measure), each of which is then retired by the same argument; the world
-  measure (the sum of mu over the finitely many done runs) decreases with every such event and
-  never increases for existing runs, so `release-world` completes.
+  For a done run, `l2-eventually-retires` proves eventual retirement under `l2-fair-cleanup`
+  on a sequence of snapshots. On an actual step trace, `l2-fair-selection` supplies later
+  retirement or selection of an accepted cleanup action for that run: a finalizer exit or
+  leave, a slice exit, or a resource acknowledgement. `l2-eventually-retires-under-selection`
+  derives retirement from this premise and the trace's chain and slice invariants. Deriving
+  selection from scheduler and environment fairness (B9), and lifting retirement to
+  release-world, remain open.
 
   L5, safety half (`l5-safety`, `l5-dirty`): in a quiescent world (`quiescent`: every run parked
   or done, none holding the slice), a computation c0 that is not idle and not live (in particular
@@ -65,11 +60,12 @@
   on every chain world: h-cur from i10-current (spindel.v2.progress.l5 `l5-h-cur`), h-mark (spindel.v2.inv.marks-step), and
   h-mem at a quiescent point from the step invariant h-mem2 (spindel.v2.inv.members.step); the result is
   `l5-safety-total` (spindel.v2.inv.members.step).
-  Paper argument for the third disjunct: a parked, non-Blocked task has a member that is neither a
-  leaf nor Blocked; in a quiescent world that member is a parked task or a waiting computation, and
-  following such members never ends in a source or resource; the cone is finite, so the walk
-  revisits an entity: a cyclic wait, i.e. a user deadlock (X#8). The liveness half (a fair
-  scheduler eventually starts every eligible computation) stays a paper argument (A#8).
+  The third disjunct can coexist with eligible work. The engine_test trace
+  `unblocked-task-in-a-dirty-cone-can-lead-to-eligible-work` ends at an eligible fresh debtor.
+  The finite-cycle argument needs a successor in the remaining cone when the first two
+  alternatives are absent. That successor property and the cycle consequence remain open.
+  Under weak fairness of T11 selection, a continuously eligible computation gets an accepted
+  dispatch (`l5-eventually-dispatches`).
 
   How: the bundle `l2-measure mux mf mz mg w` = well-formed w, mux < next-id, and every run row satisfies
   `slice-ok` and the tracking constraint `mu-at` on the rows with id mux (mode mg: 0 = such rows are
@@ -1045,6 +1041,55 @@
   (rw [e])
   (exact (l2-measure-cascade x 0 0 1 _ (job-apply w (Job.jretire x)) _ (l2-measure-job-retire-gone x w h))))
 
+(a/theorem retirement-job-append [x :- Nat, js :- (List Job), more :- (List Job)]
+  (=> (List.Mem (Job.jretire x) js) (List.Mem (Job.jretire x) (List.append Job js more)))
+  (intro h)
+  (induction h)
+  (case [head tail] (simp only [List.append]) (exact (List.Mem.head _)))
+  (case [tail j tail hm ih] (simp only [List.append]) (exact (List.Mem.tail j ih))))
+
+;; Earlier jobs can retire the run themselves. Otherwise the selected job still
+;; finds a done run with no finalizers, slice or acknowledgements to wait for.
+(a/theorem l2-measure-cascade-retirement [x :- Nat, fuel :- (List Nat)]
+  (forall [w :- World, js :- (List Job)]
+    (=> (= (l2-measure x 0 0 0 w) true) (List.Mem (Job.jretire x) js)
+        (= (jobs-empty (:rest (cascade fuel w js))) true)
+        (= (l2-measure x 0 0 1 (:world (cascade fuel w js))) true)))
+  (induction fuel)
+  (case [nil]
+    (intros w js bound queued drained)
+    (cases js)
+    (case [nil] (cases queued))
+    (case [cons j js] (change (= false true) at drained) (cases drained)))
+  (case [cons f fuel ih]
+    (intros w js bound queued drained)
+    (cases queued)
+    (case [head rest]
+      (simp only [cascade])
+      (exact (l2-measure-cascade x 0 0 1 fuel (job-apply w (Job.jretire x)) _
+               (l2-measure-job-retire-gone x w bound))))
+    (case [tail j rest member]
+      (simp only [cascade] at drained)
+      (simp only [cascade])
+      (exact (ih (job-apply w j) (List.append Job rest (job-next w j))
+               (l2-measure-job-apply x 0 0 0 w j bound)
+               (retirement-job-append x rest (job-next w j) member) drained)))))
+
+(a/theorem l2-measure-run-cascade-retirement [x :- Nat, w :- World, js :- (List Job)]
+  (=> (= (l2-measure x 0 0 0 w) true) (= (acts-alive w) true) (List.Mem (Job.jretire x) js)
+      (= (l2-measure x 0 0 1 (run-cascade w js)) true))
+  (intros bound alive queued)
+  (exact (l2-measure-cascade-retirement x (cascade-fuel w js) w js bound queued
+           (cascade-done-ok w js (l2-measure-well-formed x 0 0 0 w bound) alive))))
+
+(a/theorem retire-fold-keeps-absence [x :- Nat, v :- Nat, w :- World, order :- (List Nat)]
+  (=> (= (l2-measure x 0 0 1 w) true)
+      (= (l2-measure x 0 0 1 (nat-fold (retire-one v) w order)) true))
+  (intro h)
+  (exact (l2-measure-nat-fold x 0 0 1 (retire-one v)
+           (fn [q :- World, r :- Nat, hq :- (= (l2-measure x 0 0 1 q) true)]
+             (l2-measure-retire-one x 0 0 1 v q r hq)) order w h)))
+
 ;; ---- slice-exit (Z#35/Z#49): the cleanup slice returns, with no region left
 
 (a/theorem fe-true-nil [fs :- (List Finalizer)] (=> (= (fins-empty fs) true) (= fs (List.nil Finalizer)))
@@ -1242,6 +1287,309 @@
     (have he3 (= (:id r2) (:owner zr))) (exact (Eq.trans he2 he))
     (exact (l2-measure-row-gone (:owner zr) 0 0 r2 (l2-measure-row-mem (:owner zr) 0 0 1 _ r2 b2 hm2) he3))))
 
+;; An execution makes cleanup progress if from every observation of a done run
+;; a later observation has either retired it or has a done row of smaller measure.
+;; Connecting this assumption to dispatch and acknowledgement fairness is a
+;; separate obligation. The decrease lemmas above identify progress events.
+(a/defn l2-fair-cleanup [worlds :- (=> Nat World), rid :- Nat] Prop
+  (forall [n :- Nat, r :- RunRow]
+    (=> (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+        (Exists (fn [m :- Nat]
+          (And (< n m)
+               (forall [q :- RunRow]
+                 (=> (= (run-find (worlds m) rid) (Option.some RunRow q))
+                     (And (= (run-done q) true) (< (+ (mu-f q) (mu-z q)) (+ (mu-f r) (mu-z r))))))))))))
+
+(a/theorem l2-eventually-retires-within-measure [worlds :- (=> Nat World), rid :- Nat, budget :- Nat]
+  (=> (l2-fair-cleanup worlds rid)
+      (forall [n :- Nat, r :- RunRow]
+        (=> (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+            (<= (+ (mu-f r) (mu-z r)) budget)
+            (Exists (fn [m :- Nat]
+              (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))))
+  (intro fair)
+  (induction budget)
+  (case [zero]
+    (intros n r hr hd bound)
+    (have progress := (fair n r hr hd))
+    (cases progress)
+    (case [intro m hm]
+      (cases hf (run-find (worlds m) rid))
+      (case [none] (apply (Exists.intro m)) (exact (And.intro (And.left hm) hf)))
+      (case [some q]
+        (have lower := (And.right ((And.right hm) q hf)))
+        (omega))))
+  (case [succ k ih]
+    (intros n r hr hd bound)
+    (have progress := (fair n r hr hd))
+    (cases progress)
+    (case [intro m hm]
+      (cases hf (run-find (worlds m) rid))
+      (case [none] (apply (Exists.intro m)) (exact (And.intro (And.left hm) hf)))
+      (case [some q]
+        (have smaller := ((And.right hm) q hf))
+        (have lower := (And.right smaller))
+        (have next-bound (<= (+ (mu-f q) (mu-z q)) k)) (omega)
+        (have done := (ih m q hf (And.left smaller) next-bound))
+        (cases done)
+        (case [intro p hp]
+          (apply (Exists.intro p))
+          (exact (And.intro (Nat.lt_trans (And.left hm) (And.left hp)) (And.right hp))))))))
+
+(a/theorem l2-eventually-retires [worlds :- (=> Nat World), rid :- Nat, n :- Nat, r :- RunRow]
+  (=> (l2-fair-cleanup worlds rid)
+      (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+      (Exists (fn [m :- Nat]
+        (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))
+  (intros fair hr hd)
+  (exact (l2-eventually-retires-within-measure worlds rid (+ (mu-f r) (mu-z r)) fair n r hr hd (Nat.le_refl _))))
+
+;; Cleanup fairness at the level of selected items. Each constructor identifies
+;; an accepted step that decreases one measure component if the run survives.
+(a/inductive CleanupAdvance [w World r RunRow] :in Prop :indices [it Item]
+  (exit [st Nat] [ht (= (tok-run w st) (Option.some RunRow r))]
+    :where [(Item.finally-exit st)])
+  (leave [st Nat] [ht (= (tok-run w st) (Option.some RunRow r))]
+    :where [(Item.finally-leave st)])
+  (slice :where [(Item.slice-exit (:id r))])
+  (ack [z Nat] [resource ResRow] [hf (= (resource-find w z) (Option.some ResRow resource))]
+       [he (= (:id r) (:owner resource))]
+    :where [(Item.resource-ack z)]))
+
+(a/theorem l2-selected-action-decreases [w :- World, r :- RunRow, it :- Item, q :- RunRow]
+  (=> (= (chain-start w) true) (= (slice-holder-ok w) true)
+      (= (run-find w (:id r)) (Option.some RunRow r)) (= (run-done r) true)
+      (CleanupAdvance w r it) (= (:accepted (transition w it)) true)
+      (List.Mem q (:runs (:world (world-step w it)))) (= (:id q) (:id r))
+      (< (+ (mu-f q) (mu-z q)) (+ (mu-f r) (mu-z r))))
+  (intros chain holder found done progress accepted member same)
+  (cases progress)
+  (case [exit st token]
+    (have dec := (finally-exit-dec w st r q chain holder token done accepted member same))
+    (have f := (And.left dec)) (have z := (And.right dec)) (omega))
+  (case [leave st token]
+    (have dec := (finally-leave-dec w st r q chain holder token done accepted member same))
+    (have f := (And.left dec)) (have z := (And.right dec)) (omega))
+  (case [slice]
+    (have dec := (slice-exit-dec w (:id r) r q chain holder found accepted member same))
+    (have f := (And.left dec)) (have z := (And.right dec)) (omega))
+  (case [ack z resource hf he]
+    (have hr := (tbl-find-mem RunRow run-id (:id r) r (:runs w) found))
+    (have dec := (ack-dec w z resource r q chain holder hf hr he done accepted member same))
+    (have f := (And.right dec)) (have z1 := (And.left dec)) (omega)))
+
+(a/defn step-trace [worlds :- (=> Nat World), items :- (=> Nat Item)] Prop
+  (forall [n :- Nat] (= (worlds (+ n 1)) (:world (world-step (worlds n) (items n))))))
+
+(a/theorem l2-trace-measure-mode [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                 rid :- Nat, f :- Nat, z :- Nat, mode :- Nat, n :- Nat, d :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (l2-measure rid f z mode (worlds n)) true)
+      (= (l2-measure rid f z mode (worlds (+ n d))) true))
+  (intros step chain initial)
+  (induction d)
+  (case [zero] (simp only [Nat.add_zero]) (exact initial))
+  (case [succ d ih]
+    (have after := (step-l2-measure-total rid f z mode (worlds (+ n d)) (items (+ n d)) (chain (+ n d)) ih))
+    (rw [← (step (+ n d))] at after)
+    (exact after)))
+
+(a/theorem l2-trace-measure [worlds :- (=> Nat World), items :- (=> Nat Item),
+                            rid :- Nat, f :- Nat, z :- Nat, n :- Nat, d :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (l2-measure rid f z 0 (worlds n)) true)
+      (= (l2-measure rid f z 0 (worlds (+ n d))) true))
+  (exact (l2-trace-measure-mode worlds items rid f z 0 n d)))
+
+(a/defn l2-fair-selection [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat] Prop
+  (forall [n :- Nat, r :- RunRow]
+    (=> (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+        (Exists (fn [m :- Nat]
+          (Or (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow)))
+              (And (<= n m)
+                (Exists (fn [q :- RunRow]
+                  (And (= (run-find (worlds m) rid) (Option.some RunRow q))
+                       (And (CleanupAdvance (worlds m) q (items m))
+                            (= (:accepted (transition (worlds m) (items m))) true))))))))))))
+
+(a/theorem l2-fair-cleanup-of-selection [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true))
+      (l2-fair-selection worlds items rid) (l2-fair-cleanup worlds rid))
+  (intros step chain holder fair n r hr hd)
+  (have chosen := (fair n r hr hd))
+  (cases chosen)
+  (case [intro m hm]
+    (cases hm)
+    (case [inl absent]
+      (apply (Exists.intro m))
+      (apply (And.intro (And.left absent)))
+      (intros q hq) (rw [(And.right absent)] at hq) (cases hq))
+    (case [inr selected]
+      (have event := (And.right selected))
+      (have ge := (And.left selected))
+      (cases event)
+      (case [intro q hq]
+        (have hrm := (tbl-find-mem RunRow run-id rid r (:runs (worlds n)) hr))
+        (have hri (= (:id r) rid))
+        (exact (tbl-find-id RunRow run-id rid r (:runs (worlds n)) hr))
+        (have initial := (l2-measure-of-done (worlds n) r (holder n) hrm hd))
+        (rw [hri] at initial)
+        (have bound := (l2-trace-measure worlds items rid (mu-f r) (mu-z r) n (- m n) step chain initial))
+        (have index (= (+ n (- m n)) m)) (omega)
+        (rw [index] at bound)
+        (have hqf := (And.left hq))
+        (have hqm := (tbl-find-mem RunRow run-id rid q (:runs (worlds m)) hqf))
+        (have hqi (= (:id q) rid))
+        (exact (tbl-find-id RunRow run-id rid q (:runs (worlds m)) hqf))
+        (have bq := (l2-measure-row-track rid (mu-f r) (mu-z r) q
+                     (l2-measure-row-mem rid (mu-f r) (mu-z r) 0 (worlds m) q bound hqm) hqi))
+        (have own (= (run-find (worlds m) (:id q)) (Option.some RunRow q))) (rw [hqi]) (exact hqf)
+        (apply (Exists.intro (+ m 1)))
+        (have later (< n (+ m 1))) (omega)
+        (apply (And.intro later))
+        (intros next found)
+        (have hnm := (tbl-find-mem RunRow run-id rid next (:runs (worlds (+ m 1))) found))
+        (have hni := (tbl-find-id RunRow run-id rid next (:runs (worlds (+ m 1))) found))
+        (have same (= (:id next) (:id q))) (exact (Eq.trans hni (Eq.symm hqi)))
+        (rw [(step m)] at hnm)
+        (have decrease := (l2-selected-action-decreases (worlds m) q (items m) next (chain m) (holder m)
+                            own (And.left bq) (And.left (And.right hq)) (And.right (And.right hq)) hnm same))
+        (have remains := (step-mu-le (worlds m) (items m) q next (chain m) (holder m) hqm (And.left bq) hnm same))
+        (have f := (And.left (And.right bq))) (have z := (And.right (And.right bq)))
+        (apply (And.intro (And.left remains)))
+        (omega)))))
+
+(a/theorem l2-eventually-retires-under-selection [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                                 rid :- Nat, n :- Nat, r :- RunRow]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true))
+      (l2-fair-selection worlds items rid)
+      (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+      (Exists (fn [m :- Nat] (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))
+  (intros step chain holder fair found done)
+  (exact (l2-eventually-retires worlds rid n r (l2-fair-cleanup-of-selection worlds items rid step chain holder fair) found done)))
+
+(a/theorem l2-measure-absent [w :- World, rid :- Nat]
+  (=> (= (slice-holder-ok w) true) (< rid (:next-id w)) (= (run-find w rid) (Option.none RunRow))
+      (= (l2-measure rid 0 0 1 w) true))
+  (intros holder old absent)
+  (apply (l2-measure-intro rid 0 0 1 w (l2-measure-well-formed 0 0 0 2 w holder)))
+  (apply (l2-measure-rest-mk rid 0 0 1 w old))
+  (apply (all-of-mem RunRow (l2-measure-row rid 0 0 1) (:runs w)))
+  (intros r member)
+  (have different := (tbl-all-mem RunRow (run-not-id rid) r (:runs w) (rows-none rid (:runs w) absent) member))
+  (exact (row-un-gone rid r (slice-holder-ok-row w r holder member) (bnot-true _ different))))
+
+(a/defn retired-after [worlds :- (=> Nat World), rid :- Nat, start :- Nat] Prop
+  (forall [n :- Nat, r :- RunRow] (=> (<= start n) (List.Mem r (:runs (worlds n))) (= (:id r) rid) False)))
+
+(a/theorem l2-retirement-persists [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat, start :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (l2-measure rid 0 0 1 (worlds start)) true)
+      (retired-after worlds rid start))
+  (intros step chain gone n r later member id)
+  (have h := (l2-trace-measure-mode worlds items rid 0 0 1 start (- n start) step chain gone))
+  (have index (= (+ start (- n start)) n)) (omega)
+  (rw [index] at h)
+  (exact (l2-measure-row-gone rid 0 0 r (l2-measure-row-mem rid 0 0 1 _ r h member) id)))
+
+(a/theorem l2-retirement-census [worlds :- (=> Nat World), ids :- (List Nat)]
+  (=> (forall [rid :- Nat] (=> (List.Mem rid ids) (Exists (fn [n :- Nat] (retired-after worlds rid n)))))
+      (Exists (fn [n :- Nat] (forall [rid :- Nat] (=> (List.Mem rid ids) (retired-after worlds rid n))))))
+  (induction ids)
+  (case [nil]
+    (intro all)
+    (apply (Exists.intro 0))
+    (intros rid member)
+    (cases member))
+  (case [cons head tail ih]
+    (intro all)
+    (have h := (all head (List.Mem.head tail)))
+    (have t := (ih (fn [rid :- Nat, member :- (List.Mem rid tail)] (all rid (List.Mem.tail head member)))))
+    (cases h)
+    (case [intro nh hh]
+      (cases t)
+      (case [intro nt ht]
+        (apply (Exists.intro (+ nh nt)))
+        (intros rid member n r later row id)
+        (have after-head (<= nh n)) (omega)
+        (have after-tail (<= nt n)) (omega)
+        (cases member)
+        (case [head] (exact (hh n r after-head row id)))
+        (case [tail member] (exact (ht rid member n r after-tail row id)))))))
+
+;; The census must cover every later run, including any admitted cleanup work.
+;; Ordinary progress supplies each run's entry into cleanup or its disappearance.
+(a/theorem l2-world-quiet-under-census [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                       released-at :- Nat, ids :- (List Nat)]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true))
+      (forall [j :- Nat] (=> (<= released-at j) (= (:released (worlds j)) true)))
+      (Exists (fn [m :- Nat] (forall [j :- Nat] (=> (<= m j) (= (forks-nil (:forks (worlds j))) true)))))
+      (forall [j :- Nat, r :- RunRow] (=> (<= released-at j) (List.Mem r (:runs (worlds j))) (List.Mem (:id r) ids)))
+      (forall [rid :- Nat] (=> (List.Mem rid ids) (l2-fair-selection worlds items rid)))
+      (forall [rid :- Nat] (=> (List.Mem rid ids)
+        (Exists (fn [j :- Nat]
+          (Or (And (< rid (:next-id (worlds j))) (= (run-find (worlds j) rid) (Option.none RunRow)))
+              (Exists (fn [r :- RunRow]
+                (And (= (run-find (worlds j) rid) (Option.some RunRow r)) (= (run-done r) true)))))))))
+      (Exists (fn [n :- Nat] (And (<= released-at n) (= (world-quiet (worlds n)) true)))))
+  (intros step chain holder released markers census fair ordinary)
+  (have each (forall [rid :- Nat] (=> (List.Mem rid ids) (Exists (fn [j :- Nat] (retired-after worlds rid j))))))
+  (intros rid member)
+  (have run := (ordinary rid member))
+  (cases run)
+  (case [intro j status]
+    (cases status)
+    (case [inl absent]
+      (apply (Exists.intro j))
+      (exact (l2-retirement-persists worlds items rid j step chain
+               (l2-measure-absent (worlds j) rid (holder j) (And.left absent) (And.right absent)))))
+    (case [inr done]
+      (cases done)
+      (case [intro r hr]
+        (have end := (l2-eventually-retires-under-selection worlds items rid j r step chain holder
+                     (fair rid member) (And.left hr) (And.right hr)))
+        (cases end)
+        (case [intro m hm]
+          (have rm := (tbl-find-mem RunRow run-id rid r (:runs (worlds j)) (And.left hr)))
+          (have id (= (:id r) rid))
+          (exact (tbl-find-id RunRow run-id rid r (:runs (worlds j)) (And.left hr)))
+          (have initial := (l2-measure-of-done (worlds j) r (holder j) rm (And.right hr)))
+          (rw [id] at initial)
+          (have tracked := (l2-trace-measure worlds items rid (mu-f r) (mu-z r) j (- m j) step chain initial))
+          (have index (= (+ j (- m j)) m)) (have later := (And.left hm)) (omega)
+          (rw [index] at tracked)
+          (have age := (And.left (l2-measure-rest-parts rid (mu-f r) (mu-z r) 0 (worlds m)
+                       (l2-measure-rest-of rid (mu-f r) (mu-z r) 0 (worlds m) tracked))))
+          (apply (Exists.intro m))
+          (exact (l2-retirement-persists worlds items rid m step chain
+                   (l2-measure-absent (worlds m) rid (holder m) age (And.right hm))))))))
+  (have all := (l2-retirement-census worlds ids each))
+  (cases all)
+  (case [intro end retired]
+    (cases markers)
+    (case [intro m marker]
+      (have horizon (Exists (fn [n :- Nat] (And (<= released-at n) (And (<= end n) (<= m n))))))
+      (apply (Exists.intro (+ released-at (+ end m))))
+      (apply And.intro) (omega) (apply And.intro) (omega) (omega)
+      (cases horizon)
+      (case [intro n later]
+        (have after-release := (And.left later))
+        (have after-runs := (And.left (And.right later)))
+        (have after-markers := (And.right (And.right later)))
+        (have empty (= (:runs (worlds n)) (List.nil RunRow)))
+        (cases rows (:runs (worlds n)))
+        (case [nil] (rfl))
+        (case [cons r rest]
+          (have member (List.Mem r (:runs (worlds n)))) (rw [rows]) (exact (List.Mem.head rest))
+          (exact (False.elim (retired (:id r) (census n r after-release member) n r after-runs member (rfl)))))
+        (apply (Exists.intro n))
+        (apply (And.intro after-release))
+        (simp only [world-quiet world-runs empty List.length Nat.beq_refl
+                    (released n after-release) (marker n after-markers) Bool.and_self])))))
+
 ;; ===========================================================================
 ;; Part F. L5, the safety half
 ;; ===========================================================================
@@ -1256,6 +1604,68 @@
 (a/defn quiescent [w :- World] Bool (tbl-all run-quiet (:runs w)))
 ;; the cone: debtors through dep edges and through the unfilled members of the current run
 (a/defn csucc [w :- World, x :- Nat] (List Nat) (List.append Nat (dep-debtors (:edges w) x) (blocked-deps w x)))
+
+(a/theorem derive-unmet-member [leaf :- (=> Nat Bool), derived :- (List Nat), ys :- (List Nat)]
+  (=> (= (derive-deps-ok leaf derived ys) false)
+      (Exists (fn [y :- Nat]
+        (And (List.Mem y ys) (And (= (leaf y) false) (= (reach-mem y derived) false))))))
+  (induction ys)
+  (case [nil] (intro h) (change (= true false) at h) (cases h))
+  (case [cons y ys ih]
+    (intro h)
+    (cases hy (leaf y))
+    (case [true]
+      (simp only [derive-deps-ok hy Bool.true_or Bool.true_and] at h)
+      (have tail := (ih h))
+      (cases tail)
+      (case [intro z hz]
+        (apply (Exists.intro z))
+        (exact (And.intro (List.Mem.tail y (And.left hz)) (And.right hz)))))
+    (case [false]
+      (cases hd (reach-mem y derived))
+      (case [false]
+        (apply (Exists.intro y))
+        (exact (And.intro (List.Mem.head ys) (And.intro hy hd))))
+      (case [true]
+        (simp only [derive-deps-ok hy hd Bool.false_or Bool.true_and] at h)
+        (have tail := (ih h))
+        (cases tail)
+        (case [intro z hz]
+          (apply (Exists.intro z))
+          (exact (And.intro (List.Mem.tail y (And.left hz)) (And.right hz))))))))
+
+(a/theorem blocked-converged-all [w :- World] (= (blocked-converged w) true)
+  (simp only [blocked-converged blocked-res])
+  (apply (derive-run-l-converges (List.cons Nat 0 (blocked-nodes w))
+            (blocked-base w) (blocked-deps w) (blocked-leaf w) (blocked-nodes w)))
+  (simp only [List.length])
+  (omega))
+
+;; A parked vertex outside the blocked fixed point has a non-leaf member
+;; outside that fixed point. The member graph must still identify its entity.
+(a/theorem l5-unblocked-member [w :- World, x :- Nat]
+  (=> (= (reach-mem x (blocked-nodes w)) true)
+      (= (blocked-base w x) true)
+      (Not (Derive (blocked-base w) (blocked-deps w) (blocked-leaf w) x))
+      (Exists (fn [y :- Nat]
+        (And (List.Mem y (blocked-deps w x))
+          (And (= (blocked-leaf w y) false) (= (reach-mem y (blocked-set w)) false))))))
+  (intros node parked not-blocked)
+  (cases ready (derive-deps-ok (blocked-leaf w) (blocked-set w) (blocked-deps w x)))
+  (case [false] (exact (derive-unmet-member (blocked-leaf w) (blocked-set w) (blocked-deps w x) ready)))
+  (case [true]
+    (have conv := (blocked-converged-all w))
+    (have fixed (= (derive-fresh (blocked-base w) (blocked-deps w) (blocked-leaf w)
+                     (blocked-set w) (blocked-nodes w)) (List.nil Nat)))
+    (simp only [blocked-converged blocked-res derive-run-l-eq] at conv)
+    (simp only [blocked-set blocked-res derive-run-l-eq])
+    (exact (derive-loop-fix (blocked-base w) (blocked-deps w) (blocked-leaf w) (blocked-nodes w)
+             (List.length (List.cons Nat 0 (blocked-nodes w))) (List.nil Nat) conv))
+    (have enabled (= (derive-ok (blocked-base w) (blocked-deps w) (blocked-leaf w) (blocked-set w) x) true))
+    (simp only [derive-ok parked ready Bool.and_self])
+    (have hit := (derive-fresh-nil (blocked-base w) (blocked-deps w) (blocked-leaf w)
+                  (blocked-set w) (blocked-nodes w) fixed x node enabled))
+    (exact (False.elim (not-blocked (blocked-sound w x hit))))))
 
 ;; Three state facts the proof uses, also run as tripwires (progress_test). h-cur and h-mark are proved
 ;; through the step (spindel.v2.progress.l5, spindel.v2.inv.marks-step); h-mem is not a step invariant, its replacement
@@ -1513,9 +1923,9 @@
 ;; whose result is unavailable (not idle, not live; in particular a dirty one) has in its cone
 ;; (dep debtors and unfilled members, transitively) an entity that is Blocked (§4.5.6, the least
 ;; fixpoint `Derive`, i.e. blocked on non-computation debtors), or an eligible needs-run
-;; computation (T11 can run it), or a task whose current run is parked and that is not Blocked (a
-;; wait that no source, resource or runnable computation can end: a user deadlock, see the ns
-;; docstring). Stated contrapositively: the three negations are absurd. Given the state facts
+;; computation (T11 can run it), or a task whose current run is parked and that is not Blocked.
+;; Stated contrapositively: the three negations are absurd. The task alternative alone does
+;; not imply a cyclic wait. Given the state facts
 ;; h-cur, h-mark, h-mem as premises; `l5-safety-total` (spindel.v2.inv.members.step) discharges them on chain worlds.
 (a/theorem l5-safety [w :- World, c0 :- Nat, c :- CompRow]
   (=> (= (chain-start w) true) (= (quiescent w) true) (= (h-cur w) true) (= (h-mark w) true) (= (h-mem w) true)
@@ -1540,3 +1950,46 @@
   (intros hd hf hz)
   (simp only [retirable run-fin-pop-end hd hf hz fins-tail fins-empty nats-empty
               Nat.beq_refl Bool.not_false Bool.and_self]))
+
+(a/defn l5-dispatchable [w :- World, cid :- Nat] Bool
+  (match (comp-find w cid)
+    none false
+    (some c) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+
+(a/theorem l5-dispatch-accepted [w :- World, cid :- Nat]
+  (=> (= (l5-dispatchable w cid) true)
+      (= (:accepted (world-step w (Item.dispatch-comp cid (:next-id w)))) true))
+  (intro h)
+  (cases hc (comp-find w cid))
+  (case [none] (simp [l5-dispatchable hc] at h))
+  (case [some c]
+    (simp only [l5-dispatchable hc] at h)
+    (have hr (= (:accepted (transition w (Item.dispatch-comp cid (:next-id w)))) true))
+    (simp only [transition t11-dispatch hc Nat.beq_refl Bool.true_and h accept])
+    (have hh (= (host-item (Item.dispatch-comp cid (:next-id w))) false)) (rfl)
+    (simp only [world-step then-rule-r raw (host-guarded-transition-non-host w _ hh) then-cancel-losers hr accept])))
+
+;; Weak fairness of T11 selection for one computation: continuous eligibility
+;; from a suffix implies that the scheduler selects its correctly addressed item.
+(a/defn l5-fair-selection [worlds :- (=> Nat World), items :- (=> Nat Item), cid :- Nat] Prop
+  (forall [n :- Nat]
+    (=> (forall [m :- Nat] (=> (<= n m) (= (l5-dispatchable (worlds m) cid) true)))
+        (Exists (fn [m :- Nat]
+          (And (<= n m) (= (items m) (Item.dispatch-comp cid (:next-id (worlds m))))))))))
+
+(a/theorem l5-eventually-dispatches [worlds :- (=> Nat World), items :- (=> Nat Item), cid :- Nat, n :- Nat]
+  (=> (l5-fair-selection worlds items cid)
+      (forall [m :- Nat] (=> (<= n m) (= (l5-dispatchable (worlds m) cid) true)))
+      (Exists (fn [m :- Nat]
+        (And (<= n m)
+             (And (= (items m) (Item.dispatch-comp cid (:next-id (worlds m))))
+                  (= (:accepted (world-step (worlds m) (items m))) true))))))
+  (intros fair enabled)
+  (have chosen := (fair n enabled))
+  (cases chosen)
+  (case [intro m hm]
+    (apply (Exists.intro m))
+    (have ha (= (:accepted (world-step (worlds m) (items m))) true))
+    (rw [(And.right hm)])
+    (exact (l5-dispatch-accepted (worlds m) cid (enabled m (And.left hm))))
+    (exact (And.intro (And.left hm) (And.intro (And.right hm) ha)))))

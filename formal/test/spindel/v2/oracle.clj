@@ -25,6 +25,8 @@
             [clojure.java.io :as io]
             [clojure.set :as set]
             [ansatz.core :as a]
+            [spindel.v2.oracle.i15 :as i15]
+            [spindel.v2.oracle.i15-model :as coherence-model]
             [spindel.v2.state :as s]
             [spindel.v2.cleanup :as cleanup]
             [spindel.v2.edits :as ed]
@@ -811,6 +813,24 @@
                                                 (if (= 2 (first control)) true
                                                     (let [result (second control)] [(:value result) (vec (:failures result))]))])))))))
 
+(defn- refusal-state-issues
+  "Compare engine snapshots taken around the same refused await. Per-attempt
+  snapshots make the check independent of fork-family allocator alignment."
+  [required? {:keys [item accepted refusal-state] :as entry}]
+  (when (and (false? accepted) (= :await (first item))
+             (or required? (contains? entry :refusal-state)))
+    (into []
+          (keep (fn [field]
+                  (let [before (get-in refusal-state [:before field])
+                        after (get-in refusal-state [:after field])]
+                    (cond
+                      (not (and (nat-int? before) (nat-int? after)))
+                      {:field field :reason :missing-or-invalid :before before :after after}
+
+                      (not= before after)
+                      {:field field :reason :changed :before before :after after}))))
+          [:next-id :effect-index :cursor])))
+
 (defn replay
   "Replays `log` through the model. Options: :format (default `log-format`), :strict? (no
   `pending-deviations`), :from (first commit index, default 0: start at
@@ -823,13 +843,23 @@
   allocator before every item), :worlds? (keep the model world after every commit as :worlds),
   :unborn? (an instance's log: a `[:release-world]` before its activation, the first
   `:resource-fire`, is E4's release of an unborn instance, engine.clj `release-unborn`),
+  :i15? (require body witnesses on accepted commits; automatic for instrumented logs),
+  :refusal-state? (require snapshots on every refused await; any refused await
+  with :refusal-state {:before ... :after ...} is checked automatically, with
+  :next-id, the acting run's :effect-index and :cursor in both snapshots),
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
-                 world-id owners declared-owners fail-fast? logged-only? checked-step] :or {declared-owners {} owners {} world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+                 i15? refusal-state? world-id owners declared-owners fail-fast? logged-only? checked-step] :or {declared-owners {} owners {} world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
+        coherence (when (or i15? (some #(contains? % :witnesses) log))
+                    (let [previous (if (pos? from)
+                                     (:proj (last (filter :proj (take from log))))
+                                     (when init (world->proj init)))]
+                      (group-by #(+ from (:commit %))
+                                (i15/check-log (drop from log) previous))))
         ;; logs with `[:finally-enter st]`/`[:finally-exit st]` items (sample 4 on) need no
         ;; implicit finally regions or cleanup exits
         explicit-finally? (or logged-only? (some #(#{:finally-enter :finally-exit} (first (:item %))) log))
@@ -847,22 +877,47 @@
               :implicit-schedules 0 :implicit-finally 0 :divergences [] :skipped-ids 0
               :worlds (when worlds? [])}]
     (if (or (>= i (count log))
-            (and fail-fast? (or (seq (:divergences acc)) (seq (:skipped acc)))))
-      (let [divs (:divergences acc)
-            by-i (into {} (map (juxt :commit identity)) divs)]
-        (assoc acc :divergences
-               (mapv (fn [d] (assoc d :caught-up?
-                                    (empty? (set/intersection (cells (:diffs-all d))
-                                                              (cells (:diffs-all (by-i (inc (:commit d)))))))))
+            (and fail-fast? (or (seq (:divergences acc)) (seq (:skipped acc))
+                                (seq (:refusal-state-issues acc)) (seq (:model-coherence acc))
+                                (contains? coherence (dec i)))))
+      (let [by-i (into (sorted-map) (map (juxt :commit identity)) (:divergences acc))
+            coherence (merge-with into coherence (:model-coherence acc))
+            by-i (reduce-kv (fn [ds commit issues]
+                              (if (< commit i)
+                                (update ds commit #(-> (or % {:commit commit :item (:item (nth log commit))})
+                                                       (assoc :class :real :i15 issues)
+                                                       (update :failed-flags (fnil conj []) :i15)))
+                                ds))
+                            by-i coherence)
+            by-i (reduce-kv (fn [ds commit issues]
+                              (update ds commit #(-> (or % {:commit commit :item (:item (nth log commit))})
+                                                     (assoc :class :real :refusal-state issues)
+                                                     (update :failed-flags (fnil conj []) :refusal-state))))
+                            by-i (:refusal-state-issues acc))
+            divs (vals by-i)]
+        (assoc (dissoc acc :model-coherence :refusal-state-issues) :divergences
+               (mapv (fn [d]
+                       (let [next-d (by-i (inc (:commit d)))]
+                         (assoc d :caught-up?
+                                (and (empty? (set/intersection (cells (:diffs-all d))
+                                                               (cells (:diffs-all next-d))))
+                                     (not (and (:i15 d) (:i15 next-d)))))))
                      divs)
                :n-divergences (count divs)
                :n-real (count (filter #(= :real (:class %)) divs))
                :n-granularity (count (filter #(= :granularity (:class %)) divs))))
-      (let [{:keys [item accepted proj allocator-before]} (nth log i)
+      (let [{:keys [item accepted proj allocator-before witnesses] :as entry} (nth log i)
+            issues (refusal-state-issues refusal-state? entry)
+            acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
             w (if allocator-before (skip-to w allocator-before) w)
             ctx {:w w :post proj :prev prev}
             a (adapt fmt ctx item)
-            keep (fn [acc w] (cond-> acc worlds? (update :worlds conj w)))]
+            keep (fn [acc after]
+                   (cond-> acc
+                     worlds? (update :worlds conj after)
+                     (and accepted (map? witnesses)
+                          (not (coherence-model/coherent? w after witnesses)))
+                     (assoc-in [:model-coherence i] [{:reason :model-coherence :commit i :item item}])))]
         (cond
           (and unborn? (= :release-world (first item))
                (not-any? #(= :resource-fire (first (:item %))) (take i log)))
@@ -948,8 +1003,7 @@
                        (checked-step w0 main)))
                 w1 (if s1 (:world s1) w0)
                 m-acc (if main (:accepted s1) true)
-                ;; a refused item carries no projection (oracle contract): only the accepted
-                ;; flag is compared (a model refusal leaves its world unchanged, raw-refuse)
+                ;; Refusal snapshots are checked independently of projection alignment.
                 ds (if proj (diff proj (world->proj w1)) [])
                 dq (when (seq ds) (diff (world->proj (resync proj)) (world->proj w1)))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1)))
@@ -1004,7 +1058,8 @@
   with kind :root (from empty-world), :fork-host / :instance (from world p's world after its
   commit i: the fork-host commit, the savepoint's arm), :fork (the fork effect `[:fork r c]` at
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
-  it (completion). Returns {world {:res :init}}."
+  it (completion). Set :refusal-state? on a world's spec to require refused
+  await snapshots in its log. Returns {world {:res :init}}."
   [spec & {:keys [strict? fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
@@ -1014,7 +1069,7 @@
                                   (when (and owner (ids key)) [(ids key) (ids owner)])) spec))]
     (loop [todo (keys spec) out {}]
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
-      (let [{:keys [log at kind] parent :from} (spec k)
+      (let [{:keys [log at kind refusal-state?] parent :from} (spec k)
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
             init (case kind
                    :root s/empty-world
@@ -1026,6 +1081,7 @@
                                   (take (inc at) (:log (spec parent))) declared) {})
             res (replay log :strict? strict? :world-id world-id :owners owners :declared-owners declared
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
+                        :refusal-state? refusal-state?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step
                         :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
         (let [out (assoc out k {:res res :init init :owners owners})]
@@ -1149,8 +1205,12 @@
                            [lo seen] (ledger-obs w (into smat (remove task-scope?) mat) seen)
                            ;; cross-check of question 11: the sidecar's :materialized? is the model's "owned something"
                            lo (update lo :tasks (fn [m] (into (sorted-map) (map (fn [[t o]] [t (assoc o :materialized? (contains? mat (lg/task-srow t)))])) m)))
-                           cell (fn [js] (sys/->Cell w true 0 0 [] (unborn? k) 0 [] (complete? k) js [] false false w))
-                           admitted (reduce (fn [c [_ _ t]] (if (sys/join-ok c t) (sys/join-cell c t) c))
+                           cell (fn [js] (sys/->Cell w true 0 0 [] (unborn? k) 0 [] (complete? k) js [] false false w false))
+                           admitted (reduce (fn [c [_ _ t]]
+                                              (if (and (contains? (:tasks seen) t)
+                                                       (sys/join-ok c 0 (sys/->TaskHandle 0 t)))
+                                                (sys/join-cell c t)
+                                                c))
                                             (cell js) (filter (fn [[jk js _]] (and (= jk k) (= js step))) joins))
                            withdrawn (reduce (fn [c [_ _ j]] (sys/withdraw-cell c j))
                                              admitted (filter (fn [[wk ws _]] (and (= wk k) (= ws step))) withdrawals))

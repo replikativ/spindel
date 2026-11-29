@@ -446,8 +446,8 @@
 ;; Part D. T14 cancel (local part), T13 retire, T16 close (local part)
 ;; ===========================================================================
 
-;; debtor side (R#14): wait creditors of the entity get err ::cancelled (T9 fire), and for a
-;; computation's current run, every armed dep edge on it is an invalidation (§4.5.3)
+;; T14 notifies wait creditors with err ::cancelled without a coherent result.
+;; For a computation's current run, every armed dep edge on it is invalidated (§4.5.3).
 (a/defn fire-waits-cancelled [w :- World, d :- Nat] World
   (nat-fold (fire-edge res-cancelled) w (waits-on d (:edges w))))
 (a/defn armed-dep-on [d :- Nat, e :- EdgeRow] Bool
@@ -946,9 +946,11 @@
 ;; the non-done runs of tasks named in ids (a basis)
 (a/defn run-of-tasks [w :- World, ids :- (List Nat), r :- RunRow] Bool
   (Bool.and (run-alive r) (Bool.and (reach-mem (:of r) ids) (task-has w (:of r)))))
+(a/defn demote-basis-ids [c :- CompRow] (List Nat)
+  (List.append Nat (created-ids (:basis c)) (created-ids (:adopt-basis c))))
 (a/defn demote-cancels [w :- World, c :- CompRow] (List Nat)
   (List.append Nat (tbl-scan run-id (run-alive-of (:id c)) (:runs w))
-                   (tbl-scan run-id (run-of-tasks w (created-ids (:basis c))) (:runs w))))
+                   (tbl-scan run-id (run-of-tasks w (demote-basis-ids c)) (:runs w))))
 
 ;; validity entry of a removed dep edge (Z#24): (debtor, the version the edge last consumed),
 ;; i.e. its `seen`; an edge that never consumed a version gives the entry (0, 0), whose debtor
@@ -960,7 +962,15 @@
       (Valid.mk 0 0 (:next-id w) (comp-rank-of w (:creditor e)))))
 (a/defn valid-list [w :- World, es :- (List EdgeRow)] (List Valid)
   (match es nil (List.nil Valid) (cons h t) (List.cons Valid (edge-valid w h) (valid-list w t))))
-(a/defn validity-of [w :- World, c :- Nat] (List Valid) (valid-list w (tbl-filter (dep-of c) (:edges w))))
+(a/defn dirty-cache [w :- World, x :- Nat] Bool
+  (match (comp-find w x)
+    none false
+    (some c) (Bool.not (Bool.or (Nat.beq (:done-epoch c) 0) (Nat.beq (:done-epoch c) (:epoch c))))))
+;; Z#64: a failed validation can leave a dirty computation with no edges.
+(a/defn validity-of [w :- World, x :- Nat] (List Valid)
+  (if (dirty-cache w x)
+    (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x)) (List.nil Valid))
+    (valid-list w (tbl-filter (dep-of x) (:edges w)))))
 (a/defn not-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.not (dep-of c e)))
 
 ;; kept: a result or handles > 0 (Z#2): idle; or the body entity of a cleanup entry: a tombstone

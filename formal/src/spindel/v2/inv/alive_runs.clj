@@ -734,9 +734,12 @@
     (case [true]
       (have e1 := (alive-run-latest-use w q c h mq ha mc (Eq.symm (Nat.eq_of_beq_eq_true ho))))
       (have m (= (reach-mem (:id q) (List.cons Nat (:id r) (List.nil Nat))) true))
-      (have i (= (Nat.beq (:id q) (:id r)) true)) (rw [er (Eq.symm e1)]) (exact (Nat.beq_refl _))
+      (have i (= (Nat.beq (:id q) (:id r)) true))
+      (have e (= (:id q) (:id r))) (exact (Eq.symm (Eq.trans er e1)))
+      (simp only [e Nat.beq_refl])
       (simp only [reach-mem-cons i Bool.true_or])
-      (simp only [kd-one ha ho m reach-mem Bool.not_false Bool.not_true Bool.false_or Bool.true_or Bool.or_true Bool.and_self]))))
+      (have empty (= (reach-mem (:id q) (List.nil Nat)) false)) (rfl)
+      (simp only [kd-one ha ho m empty Bool.not_false Bool.not_true Bool.false_or Bool.true_or Bool.and_self]))))
 (a/theorem alive-run-latest-cancel-pred-none [w :- World, c :- CompRow]
   (=> (= (acts-alive w) true) (= (alive-run-latest w) true) (List.Mem c (:comps w))
       (= (tbl-all (not-alive-of (:id c)) (:runs (cancel-pred w c))) true))

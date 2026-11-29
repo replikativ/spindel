@@ -1,0 +1,12 @@
+[{:commit 0, :item [1 2 0 5 3], :accepted true, :i15 true, :comp {}, :witness nil}
+ {:commit 1, :item [14 2 4 [1] 1], :accepted true, :i15 true, :comp {:idle true, :epoch 1, :done-epoch 0, :validity nil, :result {:tag 0, :val 0}}, :witness nil}
+ {:commit 2, :item [4 4 1 5], :accepted true, :i15 true, :comp {:idle false, :epoch 1, :done-epoch 0, :validity nil, :result {:tag 0, :val 0}}, :witness nil}
+ {:commit 3, :item [17 4 6], :accepted true, :i15 true, :comp {:idle false, :epoch 1, :done-epoch 0, :validity nil, :result {:tag 0, :val 0}}, :witness nil}
+ {:commit 4, :item [21 6], :accepted true, :i15 true, :comp {:idle false, :epoch 1, :done-epoch 0, :validity nil, :result {:tag 0, :val 0}}, :witness nil}
+ {:commit 5, :item [3 6 3 7 8], :accepted true, :i15 true, :comp {:idle false, :epoch 1, :done-epoch 0, :validity nil, :result {:tag 0, :val 0}}, :witness nil}
+ {:commit 6, :item [20 6 1 5], :accepted true, :i15 true, :comp {:idle false, :epoch 1, :done-epoch 1, :validity nil, :result {:tag 1, :val 5}}, :witness {:creditor 4, :epoch 1, :result {:tag 1, :val 5}, :reads ({:debtor 3, :version 0, :epoch 1, :value 5})}}
+ {:commit 7, :item [5 5], :accepted true, :i15 true, :comp {:idle true, :epoch 1, :done-epoch 1, :validity ({:debtor 3, :version 0, :stamp 9, :crank 0}), :result {:tag 1, :val 5}}, :witness {:creditor 4, :epoch 1, :result {:tag 1, :val 5}, :reads ({:debtor 3, :version 0, :epoch 1, :value 5})}}
+ {:commit 8, :item [2 3 5], :accepted true, :i15 true, :comp {:idle true, :epoch 1, :done-epoch 1, :validity ({:debtor 3, :version 0, :stamp 9, :crank 0}), :result {:tag 1, :val 5}}, :witness {:creditor 4, :epoch 1, :result {:tag 1, :val 5}, :reads ({:debtor 3, :version 0, :epoch 1, :value 5})}}
+ {:commit 9, :item [4 4 1 9], :accepted true, :i15 true, :comp {:idle false, :epoch 2, :done-epoch 1, :validity nil, :result {:tag 1, :val 5}}, :witness {:creditor 4, :epoch 1, :result {:tag 1, :val 5}, :reads ({:debtor 3, :version 0, :epoch 1, :value 5})}}
+ {:commit 10, :item [5 9], :accepted true, :i15 false, :comp {:idle true, :epoch 2, :done-epoch 1, :validity nil, :result {:tag 1, :val 5}}, :witness {:creditor 4, :epoch 1, :result {:tag 1, :val 5}, :reads ({:debtor 3, :version 0, :epoch 1, :value 5})}}
+ {:commit 11, :item [4 4 1 10], :accepted true, :i15 false, :comp {:idle false, :epoch 2, :done-epoch 2, :validity nil, :result {:tag 1, :val 5}}, :witness {:creditor 4, :epoch 1, :result {:tag 1, :val 5}, :reads ({:debtor 3, :version 0, :epoch 1, :value 5})}}]

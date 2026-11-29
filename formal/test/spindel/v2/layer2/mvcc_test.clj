@@ -9,14 +9,17 @@
   after pruning every row, and on two mutants each check must reject."
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
-            [spindel.v2.layer2.mvcc :as m]))
+            [spindel.v2.layer2.mvcc :as m]
+            [spindel.v2.layer2.mvcc-refinement]))
 
 (def theorems
   '[mv-vat-pres mv-look-prune mv-prune-covered
     mv-write-ref mv-write-inv mv-prune-ref mv-prune-inv mv-copy-inv mv-create-inv
     mv-fork-res-c mv-fork-inv mv-inst-res-c mv-inst-inv mv-finish-inv mv-drop-inv mv-collect-inv
     mv-reach-good mv-init-good mv-refinement mv-no-missing-version mv-tokens-live
-    mi-reach-inv mi-protocol mi-start])
+    mi-reach-inv mi-protocol mi-start
+    mv-empty-row-domain mv-initial-world-rep mv-related-world-read
+    mv-related-cell-read mv-related-publication-read mv-related-system-prune mv-related-fork-copy])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]

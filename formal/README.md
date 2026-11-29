@@ -20,7 +20,7 @@ leaves the world unchanged.
 - `reach-inv`: every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`.
 - `l5-safety-total` (L5, safety half): in a world satisfying the invariant where no slice can run, a
   demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
-  run, or a parked task that is not blocked (a user deadlock).
+  run, or a parked task that is not blocked.
 - `step-l4` (L4): an item with an invalid token changes nothing.
 - `reentrant-cont-needs-no-finalizer` (§2, re-entrant sites): a dependency edge is given a cont other
   than restart only by a run that holds no finalizer entry and no resource (and, at an await, only in
@@ -438,42 +438,52 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 | Spec | Predicate | Theorem (namespace) | Status |
 |------|-----------|---------------------|--------|
 | I1 ownership | `inv-i1`, `lit-i1-scope`, `lit-i1-own`, `lit-i1-runs` | `step-lit-i1-total` (`inv.i1-runs`), `step-lit-i1-scope-total` (`inv.i1-scopes`), `step-lit-i1-owners-total` (`inv.i1-owners`) | proved (model readings Z#23, Z#25, Z#26) |
-| I2 referential integrity | `edges-ref-ok` (in `well-formed`), `act-runs-alive`, member facts of `current-members` | `step-well-formed-total`, `step-chain-start` (`inv.base`), `step-chain` (`inv.members.step`) | partial: "every basis member exists or is idle" and the member edges of activations of task runs or stale computation runs are not covered |
+| I2 referential integrity | `edges-ref-ok` (in `well-formed`), `act-runs-alive`, member facts of `current-members`, `basis-target-present` | `step-well-formed-total`, `step-chain-start`, `i2-live-basis-target`, `i2-live-basis-after-comp-del`, `i2-live-basis-after-filter`, `i2-member-edge-after-filter` (`inv.base`), `step-chain` (`inv.members.step`) | Partial. Both bases of an awake live computation point into live. An existing member of those bases survives deletion of a computation outside live and Rule R filtering. The filter keeps existing member edges of every activation in a normalized world. Basis validity across raw edits and provisional demotions, and member existence across raw and normalize for task and stale computation runs, remain open. |
 | I3 liveness | `i3` | `step-i3-inv` (`completion.quiet-world`); part of `inv` | proved |
 | I4 work reachable | `normalized-runs`, `r3-ok` (in `i1-runs`) | `step-i4-p3` (`inv.base`, accepted steps; a refusal changes nothing), `step-chain-to-i1-runs` (`inv.i1-runs`) | proved |
 | I5 consumption | `wait-cred-ok`, `lit-i5-dep-final`, `i5-seen` | `step-i5-wait` (`inv`), `step-lit-i5-dep-final-total` (`inv.i5`), `step-i5-seen-total`, `step-i5-total` (`inv.base`) | proved |
 | I6 continuation placement | none | none | out of scope: continuations are opaque ids |
-| I7 idle shape | `inv-i7`; `dna` (in `i14-ordered`); `lit-i7-basis` | `step-lit-i7-total` (`inv.base`) | partial: the empty-basis clause `lit-i7-basis` is oracle only; wait or observe edges on an idle computation are not excluded by a proved predicate |
+| I7 idle shape | `inv-i7`; `dna` (in `i14-ordered`); `lit-i7-basis` | `step-lit-i7-total`, `step-lit-i7-basis-total` (`inv.base`), `i7-idle-not-creditor`, `i7-idle-basis-of` (`inv.idle`) | The whole-step invariant gives an empty basis and no run, adoption or outgoing edges on idle computations. The absence of incoming dep edges follows from I14. Absence of incoming wait and observe edges remains open. |
 | I8 closed scopes | `lit-i8-runs`, `lit-i8-sources` | `step-lit-i8-total` (`inv.i8`) | proved, under the model-only guard `cur-closed` (P10, open) |
 | I9 unwinding | `inv-i9`, `lit-i9-res`, `edge-kinds` | `step-i9` (`inv`), `step-lit-i9-res-total` (`inv.base`), `step-edge-kinds` (`inv.members.cascade`) | proved for synchronous finalizers (Z#66 is not modelled) |
 | I10 runs | `lit-i10-current`, `inv-i10-comp`, `inv-i10-task`, `inv-i10-slice` | `step-lit-i10-current-total` (`inv.i10`), `alive-run-latest-i10-comp` (`inv.alive-runs`), `step-lit-i10-task-total` (`inv.base`), `step-i10-slice` (`inv`) | proved |
 | I11a retention from obligations | `inv-i11a` | `step-i11a-total` (`inv.i11`) | proved (the Z#66 obligations are not modelled) |
 | I11b bounded fan-out | none | none | out of scope: a census gate |
-| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`) | proved for the order; "refuses with ::cycle iff the propagation reaches the debtor" is open (T6 also refuses when the raise loop runs out of fuel) |
-| I13 coherence as guards | guard lemmas | `i13-fire-dep-live`, `i13-fire-dep-stale`, `i13-fire-wait-stale`, `i13-complete-stale`, `i13-complete-raw-stale` (`inv`) | partial: a wait edge on a computation debtor has no liveness lemma |
+| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`), `await-cycle-sound`, `raise-layer-bounded`, `raise-old-arc-layer` (`inv.rank`), `current-members-cycle-converged`, `await-cycle-iff`, `await-reachable-debtor-refused` (`inv.members.await-fill`), `raise-fuel-length` (`progress.casc`) | Rank order is preserved. The graph precheck is exact, and such a cycle forces the model's whole T6 step to refuse unchanged. T6 can also refuse on rank-raise exhaustion. The loop receives `1 + #comps × (1 + #edges)` pops after insertion. Each old computation arc raises a static layer bounded by the number of computations. Charging all jobs after the proposed insertion and engine tag equivalence remain open. In [sample 44](test/spindel/v2/oracle/log-sample-44-w.edn) the engine advances its allocator across the cycle refusal. |
+| I13 coherence as guards | guard lemmas | `i13-fire-dep-live`, `i13-fire-dep-stale`, `i13-fire-wait-stale`, `i13-complete-stale`, `i13-complete-raw-stale` (`inv`), `t9-computation-wait-live` (`step`) | Explicit T9 coherent-result delivery requires a live computation debtor. T14 sends a separate cancellation notification. |
 | I14 validity acyclic | `vsucc14`, `i14-ordered` | `step-i14-total` (`inv.i14`) | proved |
-| I15 coherence of results | none | none | open (not modelled) |
+| I15 coherence of results | `i15`, `i15-after` ([inv.i15](src/spindel/v2/inv/i15.clj)), `verify/coherence-hook` records producer witnesses for `oracle/replay` | `i15-live-dep-seen`; [`i15-restart-completion-counterexample`](test/spindel/v2/inv/i15_certificate_test.clj) refutes total preservation at T12 when the restarted body skips a previously delivered read | [delivered-read, restart and dirty-demotion regressions](test/spindel/v2/inv/i15_test.clj), [projection checks](test/spindel/v2/oracle/i15_test.clj) including equal-value writes |
 | I16 / LOC1, run half: a run of a fork-local task has a fork-local run scope | `loc1-run` | `loc1-runs` (`local`) | proved (in every world) |
-| I16 / LOC1, task half: a task owned by a fork-local scope is fork-local | `loc1-task` | none | **open** as part of `inv`; oracle only (fork-local samples 51-60) |
-| I16 / LOC2: no fork marker is owned by a fork-local scope | `loc2` | none | **open** as part of `inv`; oracle only (samples 51-60) |
+| I16 / LOC1, task half: a task owned by a fork-local scope is fork-local | `loc1-task` | `loc1-fresh-task-under-local`, `loc1-unmarked-detach-refused`, `loc1-filter-world`, `loc1-loc2-remove-if-empty` (`local`) | Fresh spawn inherits locality. Detach refuses moving an unmarked task into a local scope. Empty-subtree removal and Rule R filtering preserve LOC1. The other raw and normalization frames remain open. |
+| I16 / LOC2: no fork marker is owned by a fork-local scope | `loc2` | `own-local-refused` (`engine`), `loc2-t-own`, `loc2-filter-world`, `loc1-loc2-remove-if-empty` (`local`) | The `own` item rejects a local owner and preserves LOC2. Empty-subtree removal and Rule R filtering preserve LOC2. The other raw and normalization frames remain open. |
 | I16 / LOC3: a pending retirement precedes every item | `rinv` | `sys-reach-rinv` (`layer2.top`) | proved |
-| Z#77 `retire-clean` / `retire-quiet`: after `[:retire-local]` no run of a fork-local task, no cleanup entry, every fork-local task done | executable form in `oracle_test` (`fork-local-closure`) | none | **open** as theorems; checked on the replayed sample worlds only |
+| Z#77 `retire-clean` / `retire-quiet` | every run selected at T28 entry is absent from `runs` and `cleanup` after T28, and every surviving fork-local task has a result | `cancel-acts-erases-owned-resource-edges`, `retire-pre-removes-owned-resource`, `retire-quiet-results` (`local`), `cleanup-absent-without-run` (`completion.quiet-world`), `l2-measure-run-cascade-retirement`, `retire-fold-keeps-absence` (`progress.measures`) | Cancellation erases every resource edge whose creditor is an activation of the owner, so preparation removes an owned listed resource under `resource-waiters-owned`. A queued T13 retires a cleanup-ready run and later T28 iterations preserve absence. Whole T28 still needs step preservation of resource ownership and a proof of cleanup readiness after preparation and completion. |
 | Z#69 scope parents acyclic | `scopes-acyclic` | `step-acyc` (`inv.acyclic`) | proved (alongside chain-start; not part of `inv`) |
-| L1 prompt reclamation | — | `step-l1`, `step-l1-comp`, `step-l1-run` (`inv`) | proved in state form, with `live-converged`/`normalized` premises that P1/P2 discharge; no packaged form |
-| L2 join | measure `mu-f`, bundle `l2-measure` | `step-mu-le`, `finally-exit-dec`, `slice-exit-retires`, `ack-dec`, `ack-retires` (`progress.measures`) | partial: fair termination is a paper argument; Z#66 is not modelled |
-| L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`) | partial: sequential by construction (D0); host ingress is not modelled |
+| L1 prompt reclamation | — | `step-l1-total`, `step-l1-comp-total`, `step-l1-run-total` (`inv.base`) | proved for accepted steps. P1 discharges live convergence and P2 discharges normalization from `chain-start` for the computation and run cases. |
+| L2 join | measure `mu-f`, bundle `l2-measure`, `retired-after` | `l2-eventually-retires-under-selection`, `l2-retirement-persists`, `l2-retirement-census`, `l2-world-quiet-under-census` (`progress.measures`), `step-t21-released`, `released-trace-suffix`, `l2-world-quiet-after-t21` (`completion.quiet-world`) | T21 supplies the persistent released suffix. Fair cleanup selection retires each done run. An eventual quiet world follows from a finite census covering every later run, eventual completion or disappearance of each census member, and eventual permanent absence of fork markers. The [release regression](test/spindel/v2/oracle_test.clj) checks an adoption task and its child. The outstanding operational proof must derive census coverage, ordinary progress and marker removal from the release and fairness rules. Z#66 is not modelled. |
+| L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`), `step-d0-total` (`inv.base`), `reach-d0` (`top`) | at most one run holds the slice in any reachable committed world. Host ingress is outside the model. |
 | L4 no resurrection | `raw-token-ok` | `step-l4` (`engine`) | proved |
-| L5 admission, safety half | `quiescent`, `comp-waiting` | `l5-safety-total` (`inv.members.step`) | proved; its third disjunct is "a parked task in the cone that is not blocked" (that this is a cyclic wait is a paper step); the liveness half is a paper argument |
+| L5 admission, safety half | `quiescent`, `comp-waiting` | `l5-safety-total` (`inv.members.step`), `derive-run-l-converges` (`reach`), `blocked-converged-all`, `l5-unblocked-member` (`progress.measures`) | The third disjunct is a parked task in the cone that is not blocked. The blocked-set computation converges and every parked vertex outside it has an unfilled non-leaf member outside it. The remaining cycle proof must turn that member into another vertex of a finite wait graph with a successor when the first two alternatives are excluded. |
+| L5 admission, liveness half | `l5-dispatchable`, `l5-fair-selection` | `l5-dispatch-accepted`, `l5-eventually-dispatches` (`progress.measures`) | proved under weak fairness of T11 selection. Continuous eligibility from a suffix leads to an accepted dispatch at a finite index in that suffix. |
 
 **Layer 2.** `sys-reach-inv` (`layer2.top`) gives, in every reachable system: `sinv` (F5: every live
 world satisfies `inv`), `pinv` (every live publication's basis does), `cinv` (completion soundness),
-`qsinv`/`qpinv` (quiet-compatible), `jinv` (host joins). Caveats: the merge takes its basis as a free
-argument (there is no `Cell.mbase`), so `SysReach`'s merge admits any basis; guards that layer 2 does
-not have (a merge without a parent relation, a join on any id) are not premises either. A fork and a
+`qsinv`/`qpinv` (quiet-compatible), `jinv` (host joins). Host joins take typed task handles and
+check the target cell and allocator range. A valid handle can still name a retired task.
+System merges require a mergeable fork and its recorded parent. The fork's creation snapshot
+supplies the inherited values and versions recorded by first touch in the engine
+(`fork-records-merge-basis`, `merge-wrong-parent-refused`). A fork and a
 fork effect of a released world are excluded by a premise of `SysReach`'s `fork` and `fork-effect`
 (`(:released (:world (cells k)))` is false); `MReach`'s fork has no such premise (`MSt` has no
-released flag). `layer2.mvcc`'s refinement is to its own ghost value-copy tables, not to
-`layer2.sys`'s cells.
+released flag). `layer2.mvcc` refines its ghost value-copy tables.
+`layer2.mvcc-refinement` relates those tables to the row domains and encodings of active
+incomplete cells and live publication bases. Under `mv-system-rep`, `mv-related-cell-read`
+and `mv-related-publication-read` give physical read correspondence. The empty world has a
+representation, a physical fork copies it to the child, and pruning preserves the relation
+(`mv-initial-world-rep`, `mv-related-fork-copy`, `mv-related-system-prune`). A semantic drop or
+ready completion corresponds to deactivating its physical slot when the slot is unshared
+(`mv-related-system-drop`, `mv-related-system-finish`). Full simulation still needs the
+reachable slot separation invariant and the correspondence for row edits, release, and publication.
 
 ### Progress obligations
 
@@ -488,7 +498,7 @@ released flag). `layer2.mvcc`'s refinement is to its own ghost value-copy tables
 | P7 | settle worklist within fuel | proved | `settle-done-ok` (`progress.l5`) |
 | P8 | reactivation worklist within fuel | proved | `react-done-ok` (`progress.react`) |
 | P9 | Rule R's loop ends with no orphans | proved | `rule-r-no-orphans` (`inv.i1-owners`) |
-| P10 | the transition guard `cur-closed` never fires | **open**; reduced to `rso` (an alive normal task run's run scope is open), which the tests check | `cur-open-of-run-scope`, `cur-open-of-rso` (`inv.i14`) |
+| P10 | the transition guard `cur-closed` never fires | **open**. Empty-subtree deletion preserves the run scope row lookup under the subtree emptiness premise. Preserving `rso` (an alive normal task run has an open scope) across close, detach, and cascade remains open. | `cur-open-of-run-scope`, `cur-open-of-rso`, `empty-subtree-keeps-run-scope` (`inv.i14`) |
 | P11 | h-mark and h-mem2 are step invariants | proved | `step-h-mark-total` (`inv.marks-step`), `step-h-mem2-total`, `l5-safety-total` (`inv.members.step`) |
 | P12 | I14 acyclic | proved | `step-i14-total` (`inv.i14`) |
 
