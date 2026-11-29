@@ -241,7 +241,16 @@
 #?(:clj (def ^:private cleaner (delay (java.lang.ref.Cleaner/create)))
    :cljs (def ^:private registry
            (when (exists? js/FinalizationRegistry)
-             (js/FinalizationRegistry. (fn [f] (f))))))
+             (js/FinalizationRegistry.
+              (fn [f]
+                (try (f)
+                     (catch :default e
+                       ;; A late T19 may meet a released world or a frozen
+                       ;; basis. The collector has no caller to receive that
+                       ;; refusal (the JVM Cleaner also isolates its actions).
+                       (let [data (ex-data e)]
+                         (when-not (or (:spindel/released data) (= :frozen (:spindel/invalid data)))
+                           (throw e))))))))))
 
 (defn on-collect!
   "Calls `f` after `x` is collected. `f` must not reference `x`."
