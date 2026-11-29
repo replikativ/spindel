@@ -3223,7 +3223,14 @@
 ;; slice's own host operations, Z#40): observe, pin and host waits are refused (the engine throws
 ;; released-ex / delivers it to a value-async callback; no item). Write, deliver, post, release and
 ;; close stay as Z#40. (`host-item-refused` refuses the host's items only while no slice is held.)
-(a/defn host-await-refused [w :- World, d :- Nat] Bool (Bool.or (world-released w) (deb-consuming w d)))
+;; An internal resource is only exposed to its owning activation (T17).
+(a/defn host-await-refused [w :- World, d :- Nat] Bool
+  (Bool.or (world-released w) (Bool.or (deb-consuming w d) (resource-has w d))))
+
+(a/theorem host-await-private-refused [w :- World, d :- Nat]
+  (=> (= (resource-has w d) true) (= (host-await-refused w d) true))
+  (intro h)
+  (simp only [host-await-refused h Bool.or_true]))
 ;; C1, B8 reduced (finalizers are synchronous): in a cancelled run's finally clause (its cleanup
 ;; slice, `in-cleanup`) every await and take is refused, settled debtor or not (engine
 ;; `unwinding-finalizer-refusal`: the effect fails with ::invalid :finalizer, no commit). A

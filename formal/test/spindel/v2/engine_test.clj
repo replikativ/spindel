@@ -134,6 +134,21 @@
     (step! local own :refused)
     (is (= [scope] (mapv :owner (:forks (step! plain own)))))))
 
+(deftest a-private-resource-has-no-host-wait
+  (let [k (:next-id s/empty-world)
+        rid (inc k)
+        w (step! s/empty-world [16 root 0 k [] true])
+        w (step! w (schedule rid))
+        resource (:next-id w)
+        w (step! w (arm (stamp w rid) s/rk-offload 0 resource))
+        [waiter] (filter #(= resource (:debtor %)) (:edges w))
+        w (step! w (host-await resource (:next-id w)) :refused)
+        retired (step! w [48 42])]
+    (is (= rid (:run (find-row w :acts (:creditor waiter)))))
+    (is (nil? (find-row retired :res resource)))
+    (is (nil? (find-row retired :runs rid)))
+    (is (nil? (some #(when (= rid (:run %)) %) (:cleanup retired))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scenarios
 
