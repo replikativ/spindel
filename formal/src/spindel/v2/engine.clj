@@ -13,7 +13,7 @@
        (`react-loop`, `demand-reactive`)
     C  T4 spawn (task, run, run scope; Z#26 parent = the owner scope or 0), T5 start (fresh or
        invalid idle; parent 0), T3 create-comp (absent / adopt / replace)
-    D  T11 dispatch (needs-run, eligible; E = earliest fired dep edge in creation order (least id), Z#59; predecessor
+    D  T11 dispatch (needs-run, eligible; E = earliest fired dep edge in (effect index, id) order, Z#59; predecessor
        cancel(R, replace); dep edges created after E removed (siblings at E's site too, Z#59), baselines to adoption (Z#21), creations split
        basis/adoption; E consumed: restart re-arms with the OLD baseline (Z#22), resume with
        the new one; removed when the debtor is final, on resume and restart (Z#39); new run
@@ -1057,14 +1057,15 @@
   (Bool.or (Bool.not (dep-of c e)) (debtor-settled w bl e)))
 (a/defn eligible [w :- World, c :- CompRow] Bool (tbl-all (dep-ok-for w (blocked-set w) (:id c)) (:edges w)))
 
-;; E: the earliest fired dep edge of C in CREATION order (Z#59; the engine's C.ins order). Ids come
-;; from one allocator and an edge keeps its id, so creation order is id order: the least id.
+;; Effect order reconstructs the captured prefix after a reshaped body.
+(a/defn site-before [a :- Nat, i :- Nat, b :- Nat, j :- Nat] Bool
+  (Bool.or (Nat.blt a b) (Bool.and (Nat.beq a b) (Nat.blt i j))))
 (a/defn fired-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.and (dep-of c e) (Nat.beq (:phase e) ph-fired)))
 (a/defn earliest [best :- (Option EdgeRow), es :- (List EdgeRow)] (Option EdgeRow)
   (match es
     nil best
     (cons h t) (earliest (match best none (Option.some EdgeRow h)
-                                (some b) (if (Nat.blt (:id h) (:id b)) (Option.some EdgeRow h) best)) t)))
+                                (some b) (if (site-before (:at h) (:id h) (:at b) (:id b)) (Option.some EdgeRow h) best)) t)))
 (a/defn restart-forced [w :- World, c :- Nat] Bool
   (match (comp-find w c) none false (some row) (:restart row)))
 (a/defn entry-edge [w :- World, c :- Nat] (Option EdgeRow)
@@ -1078,13 +1079,17 @@
   (case [false] (simp only [entry-edge hf] at h) (exact h))
   (case [true] (simp [entry-edge hf] at h)))
 
-;; the cut: `has` = an entry edge exists; edges are cut by creation order (`cid` = E's id: every dep
-;; edge of C created after E, siblings at E's site included, Z#59), creations by site (`cut` = E's
-;; at); without an entry edge (the rerun-source restart of T3, or an invalid idle computation)
-;; everything is suffix
+(a/defn expired-reads [w :- World, c :- Nat] (List PrefixRead)
+  (match (comp-find w c) none (List.nil PrefixRead) (some row) (:prefix-reads row)))
+(a/defn revisited-edge [reads :- (List PrefixRead), e :- EdgeRow] Bool
+  (tbl-all (prefix-read-other (:at e) (:debtor e)) reads))
 (a/defn after-cut [has :- Bool, cut :- Nat, at :- Nat] Bool (if has (Nat.blt cut at) true))
-(a/defn suffix-edge [c :- Nat, has :- Bool, cid :- Nat, e :- EdgeRow] Bool (Bool.and (dep-of c e) (after-cut has cid (:id e))))
-(a/defn keep-prefix [c :- Nat, has :- Bool, cid :- Nat, e :- EdgeRow] Bool (Bool.not (suffix-edge c has cid e)))
+(a/defn suffix-edge [c :- Nat, has :- Bool, cut :- Nat, cid :- Nat, unread :- (List PrefixRead), e :- EdgeRow] Bool
+  (Bool.and (dep-of c e)
+    (Bool.or (Bool.not (revisited-edge unread e))
+             (if has (site-before cut cid (:at e) (:id e)) true))))
+(a/defn keep-prefix [c :- Nat, has :- Bool, cut :- Nat, cid :- Nat, unread :- (List PrefixRead), e :- EdgeRow] Bool
+  (Bool.not (suffix-edge c has cut cid unread e)))
 (a/defn edge-base [e :- EdgeRow] AdoptBase (AdoptBase.mk (:at e) (:debtor e) (:base-value e) (:base-version e)))
 (a/defn bases-of [es :- (List EdgeRow)] (List AdoptBase)
   (match es nil (List.nil AdoptBase)
@@ -1094,15 +1099,17 @@
 ;; basis := prefix creations, adoption basis := suffix creations (only the latest), adoption
 ;; baselines := the suffix edges' baselines (§4.4)
 (a/defn pending-creation [c :- CompRow, b :- Created] Bool (reach-mem (:id b) (:prefix-creations c)))
-(a/defn pending-read [c :- CompRow, p :- PrefixRead] Bool
-  (Bool.not (tbl-all (prefix-read-other (:site p) (:debtor p)) (:prefix-reads c))))
+(a/defn creation-revisited [c :- CompRow, b :- Created] Bool
+  (Bool.not (pending-creation c b)))
 (a/defn comp-cut-row [restart :- Bool, reads :- (List PrefixRead), has :- Bool, cut :- Nat, bs :- (List AdoptBase), c :- CompRow] CompRow
-  (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
-              (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
-              (tbl-filter (created-upto has cut) (:basis c)) (tbl-filter (created-after has cut) (:basis c))
-              bs (:handles c) (:tomb c) (:restart c)
-              (created-ids (tbl-filter (created-upto has cut) (if restart (:basis c) (tbl-filter (pending-creation c) (:basis c)))))
-              (if restart reads (tbl-filter (pending-read c) reads))))
+  (let [current (tbl-filter (creation-revisited c) (:basis c))
+        kept (tbl-filter (created-upto has cut) current)]
+    (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
+                (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
+                kept (tbl-filter (created-after has cut) current)
+                bs (:handles c) (:tomb c) (:restart c)
+                (if restart (created-ids kept) (List.nil Nat))
+                (if restart reads (List.nil PrefixRead)))))
 (a/defn comp-set-run [rid :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) rid (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
@@ -1134,24 +1141,40 @@
 (a/defn entry-ei [w :- World, e :- EdgeRow] Nat (if (body-entry w e) 0 (+ (:at e) 1)))
 
 ;; predecessor: the run C.run, if not done, is cancelled with cancel(R, replace) (Y#2)
+(a/defn released-run [w :- World, keep :- (List Nat), x :- Nat] Bool
+  (Bool.and (Bool.not (reach-mem x keep))
+            (match (task-find w x) none false
+                   (some t) (opt-test run-alive (run-find w (:run t))))))
+(a/defn task-run-of [w :- World, x :- Nat] Nat (match (task-find w x) none 0 (some t) (:run t)))
+(a/defn task-runs [w :- World, xs :- (List Nat)] (List Nat)
+  (match xs nil (List.nil Nat) (cons h t) (List.cons Nat (task-run-of w h) (task-runs w t))))
+(a/defn expired-task-ids [w :- World, c :- CompRow] (List Nat)
+  (tbl-filter (released-run w (List.nil Nat)) (:prefix-creations c)))
+(a/defn expired-jobs [w :- World, c :- CompRow] (List Job)
+  (cancel-jobs (task-runs w (expired-task-ids w c))))
 (a/defn cancel-pred [w :- World, c :- CompRow] World
-  (match (run-find w (:run c))
-    none w
-    (some r) (if (run-alive r)
-                 (run-cascade w (List.cons Job (Job.jcancel (:id r) true) (List.nil Job)))
-                 w)))
+  (run-cascade w
+    (match (run-find w (:run c))
+      none (expired-jobs w c)
+      (some r) (if (run-alive r)
+                   (List.cons Job (Job.jcancel (:id r) true) (expired-jobs w c))
+                   (expired-jobs w c)))))
 
 (a/defn restart-entry [w :- World, cid :- Nat] Bool
   (match (edge-find w cid) none false (some e) (body-entry w e)))
-(a/defn prefix-read-sites [c :- Nat, cid :- Nat, es :- (List EdgeRow)] (List PrefixRead)
+(a/defn prefix-read-sites [c :- Nat, es :- (List EdgeRow)] (List PrefixRead)
   (match es nil (List.nil PrefixRead)
-    (cons e t) (if (Bool.and (dep-of c e) (Nat.ble (:id e) cid))
-                   (List.cons PrefixRead (PrefixRead.mk (:at e) (:debtor e)) (prefix-read-sites c cid t))
-                   (prefix-read-sites c cid t))))
-
+    (cons e t) (if (dep-of c e)
+                   (List.cons PrefixRead (PrefixRead.mk (:at e) (:debtor e)) (prefix-read-sites c t))
+                   (prefix-read-sites c t))))
+(a/defn cut-reads [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat] (List PrefixRead)
+  (prefix-read-sites c (tbl-filter (keep-prefix c has cut cid (expired-reads w c)) (:edges w))))
+(a/defn cut-bases [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat] (List AdoptBase)
+  (bases-of (tbl-filter (revisited-edge (expired-reads w c))
+             (tbl-filter (suffix-edge c has cut cid (List.nil PrefixRead)) (:edges w)))))
 (a/defn cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat] World
-  (comp-upd (drop-edges w (keep-prefix c has cid)) c
-            (comp-cut-row (restart-entry w cid) (prefix-read-sites c cid (:edges w)) has cut (bases-of (tbl-filter (suffix-edge c has cid) (:edges w))))))
+  (comp-upd (drop-edges w (keep-prefix c has cut cid (expired-reads w c))) c
+            (comp-cut-row (restart-entry w cid) (cut-reads w c has cut cid) has cut (cut-bases w c has cut cid))))
 
 (a/defn new-run-of [w :- World, c :- CompRow, ei :- Nat] World
   (comp-upd (add-run-scope w (:id c) (:epoch c) 0 ei) (:id c) (comp-set-run (:next-id w))))
@@ -1171,19 +1194,14 @@
 
 (a/theorem well-formed-cancel-pred [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (well-formed (cancel-pred w c)) true))
-  (intro h)
-  (cases hr (run-find w (:run c))) (case' [some r]) (case' [none])
-  (simp only [cancel-pred hr]) (exact h)
-  (cases ha (run-alive r))
-  (simp only [cancel-pred hr ha]) (exact h)
-  (simp only [cancel-pred hr ha]) (exact (well-formed-run-cascade w _ h)))
+  (intro h) (exact (well-formed-run-cascade w _ h)))
 
 (a/theorem well-formed-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (cut-suffix w c has cut cid)) true))
   (intro h)
   (simp only [cut-suffix])
   (exact (well-formed-comp-upd _ c _ (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
-           (well-formed-drop-edges w (keep-prefix c has cid) h))))
+           (well-formed-drop-edges w (keep-prefix c has cut cid (expired-reads w c)) h))))
 
 (a/theorem well-formed-consume-entry [w :- World, e :- EdgeRow]
   (=> (= (well-formed w) true) (= (well-formed (consume-entry w e)) true))
@@ -1362,8 +1380,6 @@
 (a/defn res-same [a :- RunResult, b :- RunResult] Bool (Bool.and (Nat.beq (:tag a) (:tag b)) (Nat.beq (:val a) (:val b))))
 ;; current run: result, version (+1 when it differs, `=` on the opaque value), done-epoch; the
 ;; adoption ends with the run (Z#21: baselines discarded)
-(a/defn creation-revisited [c :- CompRow, b :- Created] Bool
-  (Bool.not (pending-creation c b)))
 (a/defn keep-completed-edge [c :- CompRow, e :- EdgeRow] Bool
   (Bool.or (Bool.not (dep-of (:id c) e))
            (tbl-all (prefix-read-other (:at e) (:debtor e)) (:prefix-reads c))))
@@ -1379,13 +1395,6 @@
 
 ;; creations of the predecessor that this run did not re-create are released: the tasks
 ;; among them that still run are cancelled (§5.2)
-(a/defn released-run [w :- World, keep :- (List Nat), x :- Nat] Bool
-  (Bool.and (Bool.not (reach-mem x keep))
-            (match (task-find w x) none false
-                   (some t) (opt-test run-alive (run-find w (:run t))))))
-(a/defn task-run-of [w :- World, x :- Nat] Nat (match (task-find w x) none 0 (some t) (:run t)))
-(a/defn task-runs [w :- World, xs :- (List Nat)] (List Nat)
-  (match xs nil (List.nil Nat) (cons h t) (List.cons Nat (task-run-of w h) (task-runs w t))))
 (a/defn released-task-ids [w :- World, c :- CompRow] (List Nat)
   (tbl-filter (released-run w (created-ids (tbl-filter (creation-revisited c) (:basis c))))
               (nat-app (:prefix-creations c) (created-ids (:adopt-basis c)))))
@@ -1573,7 +1582,7 @@
       (EdgeRow.mk 0 ek-wait a d cont-restart (:effect-index r) ph-armed false false 0 false 0 0)))
 ;; re-await of an existing site edge: re-armed with the new cont (its baseline stays)
 (a/defn edge-reawait [c :- Nat, e :- EdgeRow] EdgeRow
-  (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) c (:at e) ph-armed (:marked e) (:has-seen e) (:seen e)
+  (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) c (:at e) ph-armed (:marked e) false 0
               (:has-base e) (:base-value e) (:base-version e)))
 
 ;; T6: the cont of the edges it writes. The wiring (`await-step`) writes, per distinct debtor, either

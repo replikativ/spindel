@@ -90,14 +90,7 @@
   (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (cancel-pred w c)) true))
   (intros hp h)
   (have g := (chain-to-edge-kinds-i10-current w hp)) (simp only [i10-current] at g)
-  (cases hr (run-find w (:run c)))
-  (case [none] (simp only [cancel-pred hr]) (exact h))
-  (case [some r]
-    (cases ha (run-alive r))
-    (case [false] (simp only [cancel-pred hr ha]) (exact h))
-    (case [true]
-      (simp only [cancel-pred hr ha])
-      (exact (current-members-run-cascade-g xm (List.nil Nat) (List.nil Nat) (List.nil Nat) w _ g (chain-to-edge-kinds-marks-waiting w hp) (chain-to-edge-kinds-edge-kinds w hp) h)))))
+  (exact (current-members-run-cascade-g xm (List.nil Nat) (List.nil Nat) (List.nil Nat) w _ g (chain-to-edge-kinds-marks-waiting w hp) (chain-to-edge-kinds-edge-kinds w hp) h)))
 
 ;; ---- the consumed entry edge: removed on a final debtor (free, and its creditor is safe), re-armed otherwise
 
@@ -195,9 +188,9 @@
                  (= (:id r) (:run a)) (Not (= (:of r) cid))))))
   (intros h hs hn)
   (constructor)
-  (have p := (all-of-mem EdgeRow (hk-dok xm (:comps w) (keep-prefix cid has entry-id)) (:edges w)
-               (fn [r :- EdgeRow, m :- (List.Mem r (:edges w))] (hk-dok-cut xm (:comps w) cid has entry-id r hs))))
-  (have f (forall [e2 :- EdgeRow] (=> (List.Mem e2 (:edges w)) (= (keep-prefix cid has entry-id e2) false)
+  (have p := (all-of-mem EdgeRow (hk-dok xm (:comps w) (keep-prefix cid has cut entry-id (expired-reads w cid))) (:edges w)
+               (fn [r :- EdgeRow, m :- (List.Mem r (:edges w))] (hk-dok-cut xm (:comps w) w cid has cut entry-id r hs))))
+  (have f (forall [e2 :- EdgeRow] (=> (List.Mem e2 (:edges w)) (= (keep-prefix cid has cut entry-id (expired-reads w cid) e2) false)
                                       (= (current-members-free xm w (:id e2)) true))))
   (intros e2 m2 hp2)
   (simp only [keep-prefix] at hp2)
@@ -205,10 +198,10 @@
   (simp only [suffix-edge dep-of Bool.and_eq_true] at s1)
   (exact (current-members-free-dep-no-holder xm w cid e2 h hn m2 (Nat.eq_of_beq_eq_true (And.left (And.left s1)))
            (Nat.eq_of_beq_eq_true (And.right (And.left s1)))))
-  (have h1 := (current-members-drop-edges xm w (keep-prefix cid has entry-id) p f h))
+  (have h1 := (current-members-drop-edges xm w (keep-prefix cid has cut entry-id (expired-reads w cid)) p f h))
   (simp only [cut-suffix])
-  (exact (current-members-comp-upd-m xm (drop-edges w (keep-prefix cid has entry-id)) cid
-           (comp-cut-row (restart-entry w entry-id) (prefix-read-sites cid entry-id (:edges w)) has cut (bases-of (tbl-filter (suffix-edge cid has entry-id) (:edges w))))
+  (exact (current-members-comp-upd-m xm (drop-edges w (keep-prefix cid has cut entry-id (expired-reads w cid))) cid
+           (comp-cut-row (restart-entry w entry-id) (cut-reads w cid has cut entry-id) has cut (cut-bases w cid has cut entry-id))
            (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
            (fn [q :- CompRow] (Nat.le_refl (:epoch q)))
            (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq)

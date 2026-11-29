@@ -1161,12 +1161,7 @@
 
 (a/theorem sl-cancel-pred [x :- Nat, w :- World, c :- CompRow]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (cancel-pred w c)) true))
-  (intro h)
-  (cases hf (run-find w (:run c))) (case' [some r]) (case' [none])
-  (simp only [cancel-pred hf]) (exact h)
-  (cases ha (run-alive r))
-  (simp only [cancel-pred hf ha]) (exact h)
-  (simp only [cancel-pred hf ha]) (exact (sl-run-cascade x w _ h)))
+  (intro h) (exact (sl-run-cascade x w _ h)))
 
 (a/theorem sl-cut-suffix [x :- Nat, w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (= (i10-slice-at x (cut-suffix w c has cut cid)) (i10-slice-at x w))
@@ -3156,12 +3151,7 @@
 
 (a/theorem s9-cancel-pred [w :- World, c :- CompRow]
   (=> (= (inv-i9 w) true) (= (inv-i9 (cancel-pred w c)) true))
-  (intro h)
-  (cases hf (run-find w (:run c))) (case' [some r]) (case' [none])
-  (simp only [cancel-pred hf]) (exact h)
-  (cases ha (run-alive r))
-  (simp only [cancel-pred hf ha]) (exact h)
-  (simp only [cancel-pred hf ha]) (exact (s9-run-cascade w _ h)))
+  (intro h) (exact (s9-run-cascade w _ h)))
 
 (a/theorem s9-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (= (inv-i9 (cut-suffix w c has cut cid)) (inv-i9 w))

@@ -1521,10 +1521,10 @@
   (simp only [same-id-then hi Bool.not_true Bool.false_or] at hx) (exact hx)
   (exact (done-epoch-below-intro _ w hs r)))
 
-(a/theorem hk-dok-cut [hxm :- (List Nat), cs :- (List CompRow), c :- Nat, has :- Bool, cid :- Nat, r :- EdgeRow]
-  (=> (= (tbl-all (hk-sif c) cs) true) (= (hk-dok hxm cs (keep-prefix c has cid) r) true))
+(a/theorem hk-dok-cut [hxm :- (List Nat), cs :- (List CompRow), w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat, r :- EdgeRow]
+  (=> (= (tbl-all (hk-sif c) cs) true) (= (hk-dok hxm cs (keep-prefix c has cut cid (expired-reads w c)) r) true))
   (intro hs)
-  (cases hk0 (keep-prefix c has cid r))
+  (cases hk0 (keep-prefix c has cut cid (expired-reads w c) r))
   (have hk1 := hk0) (simp only [keep-prefix] at hk1)
   (have s1 := (bnot-false _ hk1))
   (simp only [suffix-edge dep-of Bool.and_eq_true] at s1)
@@ -1535,12 +1535,12 @@
 (a/theorem marks-waiting-cut-suffix [hxm :- (List Nat), w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (=> (= (tbl-all (hk-sif c) (:comps w)) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (cut-suffix w c has cut cid)) true))
   (intros hs h)
-  (have p := (all-of-mem EdgeRow (hk-dok hxm (:comps w) (keep-prefix c has cid)) (:edges w)
-               (fn [r :- EdgeRow, m :- (List.Mem r (:edges w))] (hk-dok-cut hxm (:comps w) c has cid r hs))))
-  (have h1 := (marks-waiting-drop-edges hxm w (keep-prefix c has cid) p h))
+  (have p := (all-of-mem EdgeRow (hk-dok hxm (:comps w) (keep-prefix c has cut cid (expired-reads w c))) (:edges w)
+               (fn [r :- EdgeRow, m :- (List.Mem r (:edges w))] (hk-dok-cut hxm (:comps w) w c has cut cid r hs))))
+  (have h1 := (marks-waiting-drop-edges hxm w (keep-prefix c has cut cid (expired-reads w c)) p h))
   (simp only [cut-suffix])
-  (exact (marks-waiting-comp-upd-m hxm (drop-edges w (keep-prefix c has cid)) c
-           (comp-cut-row (restart-entry w cid) (prefix-read-sites c cid (:edges w)) has cut (bases-of (tbl-filter (suffix-edge c has cid) (:edges w))))
+  (exact (marks-waiting-comp-upd-m hxm (drop-edges w (keep-prefix c has cut cid (expired-reads w c))) c
+           (comp-cut-row (restart-entry w cid) (cut-reads w c has cut cid) has cut (cut-bases w c has cut cid))
            (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
            (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq) h1)))
 (a/theorem hk-edge-debtor-kept-found [kxy :- Nat, kxd :- Nat, w :- World, e2 :- EdgeRow]

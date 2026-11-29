@@ -115,3 +115,17 @@
     (is (= [3 false 0] ((juxt :debtor :has-seen :seen) loser)))
     (is (= 1 (st/deb-version world 3)))
     (is (coherent? post))))
+
+(def final-debtor-program
+  [(t/create-source-top t/root s/sk-deferred 0 3) (t/deliver 3 42)
+   (t/create-comp-top t/root 4 1 1) (t/observe 4 1 5)
+   (t/start 4 6) (t/schedule 6)
+   (t/await* 6 [3] s/am-one 1 8 []) (t/complete 6 s/res-ok 42)])
+
+(deftest final-delivery-is-a-read-without-a-surviving-edge
+  (let [states (reductions step init final-debtor-program)
+        {:keys [world ghost] :as post} (last states)]
+    (is (every? coherent? (butlast states)))
+    (is (= [3] (mapv :debtor (:reads (first (:results ghost))))))
+    (is (empty? (filter #(= s/ek-dep (:kind %)) (:edges world))))
+    (is (false? (coherent? post)))))

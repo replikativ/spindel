@@ -1458,10 +1458,10 @@
   (=> (= (awake (:comps w) c) true) (= (i7-idle w) true) (= (i7-idle (cut-suffix w c has cut cid)) true))
   (intros ha h)
   (simp only [cut-suffix])
-  (have a1 (= (awake (:comps (drop-edges w (keep-prefix c has cid))) c) true))
+  (have a1 (= (awake (:comps (drop-edges w (keep-prefix c has cut cid (expired-reads w c)))) c) true))
   (simp only [drop-edges set-comps set-edges awake-resync]) (exact ha)
   (exact (i7-idle-comp-upd-aw _ c _ (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _) (fn [q :- CompRow] (Eq.refl (:idle q))) a1
-           (i7-idle-drop-edges w (keep-prefix c has cid) h))))
+           (i7-idle-drop-edges w (keep-prefix c has cut cid (expired-reads w c)) h))))
 
 (a/theorem i7-idle-new-run-of [w :- World, c :- CompRow, ei :- Nat]
   (=> (= (awake (:comps w) (:id c)) true) (= (i7-idle w) true) (= (i7-idle (new-run-of w c ei)) true))

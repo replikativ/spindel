@@ -2935,7 +2935,7 @@
       (cases best)
       (case [none] (simp only [Option.some.injEq] at h1) (rw [← h1]) (exact (Or.inr (List.Mem.head t))))
       (case [some b]
-        (cases hb (Nat.blt (:id hd) (:id b)))
+        (cases hb (site-before (:at hd) (:id hd) (:at b) (:id b)))
         (case [true] (simp only [hb Option.some.injEq] at h1) (rw [← h1]) (exact (Or.inr (List.Mem.head t))))
         (case [false] (simp only [hb] at h1) (exact (Or.inl h1)))))))
 

@@ -2128,16 +2128,18 @@
 (a/theorem i10-current-exempt-cancel-pred [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow]
   (=> (List.Mem c (:comps w)) (= (needs-run w c) true) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (cancel-pred w c)) true))
   (intros mc hn h)
+  (have tail-ok (= (tbl-all (job-ok gxz gkz w) (expired-jobs w c)) true))
+  (simp only [expired-jobs jl-cancel-jobs])
+  (exact (task-runs-ncw gxz gkz w (expired-task-ids w c) h))
+  (simp only [cancel-pred])
+  (apply (i10-current-exempt-run-cascade gxz gkz w _))
   (cases hr (run-find w (:run c)))
-  (case [none] (simp only [cancel-pred hr]) (exact h))
+  (case [none] (simp only [hr]) (exact tail-ok))
   (case [some r]
     (cases ha (run-alive r))
-    (case [false] (simp only [cancel-pred hr ha]) (exact h))
-    (case [true]
-      (simp only [cancel-pred hr ha])
-      (have hj (= (tbl-all (job-ok gxz gkz w) (List.cons Job (Job.jcancel (:id r) true) (List.nil Job))) true))
-      (simp only [tbl-all job-ok (pred-ncw gxz gkz w c r h mc hn hr) Bool.and_self])
-      (exact (i10-current-exempt-run-cascade gxz gkz w _ hj h)))))
+    (case [false] (simp only [hr ha]) (exact tail-ok))
+    (case [true] (simp only [hr ha tbl-all job-ok (pred-ncw gxz gkz w c r h mc hn hr) tail-ok Bool.and_self])))
+  (exact h))
 
 ;; ---- T11: computation C keeps its epoch (or a later one), stays awake, and has no run at its
 ;; epoch through the predecessor's cancel, the cut and the entry (transport bundle instance)
