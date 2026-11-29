@@ -2070,6 +2070,13 @@
       (List.Mem r (:runs (:world (world-step w it)))) (= (run-alive r) true)
       (= (in-live (:world (world-step w it)) (:id r)) true))
   (intros ha h hm hr) (exact (step-i4-acts-parked w it r ha (And.left (chain-start-parts w h)) (step-rule-r-safe w it h) hm hr)))
+(a/theorem step-d0-total [w :- World, it :- Item]
+  (=> (= (chain-start w) true) (= (inv-i10-slice w) true)
+      (= (Nat.ble (tbl-count run-slice (:runs (:world (world-step w it)))) 1) true))
+  (intros h hs)
+  (have ha := (And.left (chain-start-parts w h)))
+  (exact (step-d0 w it (acts-parked-well-formed w ha) (step-rule-r-safe w it h) hs)))
+
 ;; L1 follows from the converged worklist and the normalized accepted step.
 (a/theorem step-l1-total [w :- World, it :- Item, y :- Nat]
   (=> (= (:accepted (raw w it)) true)

@@ -461,7 +461,7 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 | Z#69 scope parents acyclic | `scopes-acyclic` | `step-acyc` (`inv.acyclic`) | proved (alongside chain-start; not part of `inv`) |
 | L1 prompt reclamation | — | `step-l1-total`, `step-l1-comp-total`, `step-l1-run-total` (`inv.base`) | proved for accepted steps. P1 discharges live convergence and P2 discharges normalization from `chain-start` for the computation and run cases. |
 | L2 join | measure `mu-f`, bundle `l2-measure` | `step-mu-le`, `finally-exit-dec`, `slice-exit-retires`, `ack-dec`, `ack-retires` (`progress.measures`) | partial: fair termination is a paper argument; Z#66 is not modelled |
-| L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`) | partial: sequential by construction (D0); host ingress is not modelled |
+| L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`), `step-d0-total` (`inv.base`), `reach-d0` (`top`) | at most one run holds the slice in any reachable committed world. Host ingress is outside the model. |
 | L4 no resurrection | `raw-token-ok` | `step-l4` (`engine`) | proved |
 | L5 admission, safety half | `quiescent`, `comp-waiting` | `l5-safety-total` (`inv.members.step`) | proved; its third disjunct is "a parked task in the cone that is not blocked" (that this is a cyclic wait is a paper step); the liveness half is a paper argument |
 
