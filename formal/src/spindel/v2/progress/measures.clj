@@ -1605,6 +1605,68 @@
 ;; the cone: debtors through dep edges and through the unfilled members of the current run
 (a/defn csucc [w :- World, x :- Nat] (List Nat) (List.append Nat (dep-debtors (:edges w) x) (blocked-deps w x)))
 
+(a/theorem derive-unmet-member [leaf :- (=> Nat Bool), derived :- (List Nat), ys :- (List Nat)]
+  (=> (= (derive-deps-ok leaf derived ys) false)
+      (Exists (fn [y :- Nat]
+        (And (List.Mem y ys) (And (= (leaf y) false) (= (reach-mem y derived) false))))))
+  (induction ys)
+  (case [nil] (intro h) (change (= true false) at h) (cases h))
+  (case [cons y ys ih]
+    (intro h)
+    (cases hy (leaf y))
+    (case [true]
+      (simp only [derive-deps-ok hy Bool.true_or Bool.true_and] at h)
+      (have tail := (ih h))
+      (cases tail)
+      (case [intro z hz]
+        (apply (Exists.intro z))
+        (exact (And.intro (List.Mem.tail y (And.left hz)) (And.right hz)))))
+    (case [false]
+      (cases hd (reach-mem y derived))
+      (case [false]
+        (apply (Exists.intro y))
+        (exact (And.intro (List.Mem.head ys) (And.intro hy hd))))
+      (case [true]
+        (simp only [derive-deps-ok hy hd Bool.false_or Bool.true_and] at h)
+        (have tail := (ih h))
+        (cases tail)
+        (case [intro z hz]
+          (apply (Exists.intro z))
+          (exact (And.intro (List.Mem.tail y (And.left hz)) (And.right hz))))))))
+
+(a/theorem blocked-converged-all [w :- World] (= (blocked-converged w) true)
+  (simp only [blocked-converged blocked-res])
+  (apply (derive-run-l-converges (List.cons Nat 0 (blocked-nodes w))
+            (blocked-base w) (blocked-deps w) (blocked-leaf w) (blocked-nodes w)))
+  (simp only [List.length])
+  (omega))
+
+;; A parked vertex outside the blocked fixed point has a non-leaf member
+;; outside that fixed point. The member graph must still identify its entity.
+(a/theorem l5-unblocked-member [w :- World, x :- Nat]
+  (=> (= (reach-mem x (blocked-nodes w)) true)
+      (= (blocked-base w x) true)
+      (Not (Derive (blocked-base w) (blocked-deps w) (blocked-leaf w) x))
+      (Exists (fn [y :- Nat]
+        (And (List.Mem y (blocked-deps w x))
+          (And (= (blocked-leaf w y) false) (= (reach-mem y (blocked-set w)) false))))))
+  (intros node parked not-blocked)
+  (cases ready (derive-deps-ok (blocked-leaf w) (blocked-set w) (blocked-deps w x)))
+  (case [false] (exact (derive-unmet-member (blocked-leaf w) (blocked-set w) (blocked-deps w x) ready)))
+  (case [true]
+    (have conv := (blocked-converged-all w))
+    (have fixed (= (derive-fresh (blocked-base w) (blocked-deps w) (blocked-leaf w)
+                     (blocked-set w) (blocked-nodes w)) (List.nil Nat)))
+    (simp only [blocked-converged blocked-res derive-run-l-eq] at conv)
+    (simp only [blocked-set blocked-res derive-run-l-eq])
+    (exact (derive-loop-fix (blocked-base w) (blocked-deps w) (blocked-leaf w) (blocked-nodes w)
+             (List.length (List.cons Nat 0 (blocked-nodes w))) (List.nil Nat) conv))
+    (have enabled (= (derive-ok (blocked-base w) (blocked-deps w) (blocked-leaf w) (blocked-set w) x) true))
+    (simp only [derive-ok parked ready Bool.and_self])
+    (have hit := (derive-fresh-nil (blocked-base w) (blocked-deps w) (blocked-leaf w)
+                  (blocked-set w) (blocked-nodes w) fixed x node enabled))
+    (exact (False.elim (not-blocked (blocked-sound w x hit))))))
+
 ;; Three state facts the proof uses, also run as tripwires (progress_test). h-cur and h-mark are proved
 ;; through the step (spindel.v2.progress.l5, spindel.v2.inv.marks-step); h-mem is not a step invariant, its replacement
 ;; h-mem2 is (spindel.v2.inv.members.step) and gives h-mem at a quiescent point (`h-mem-of2`).

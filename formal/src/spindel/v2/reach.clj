@@ -925,3 +925,106 @@
     (cases hm (reach-mem u seen))
     (all_goals (simp only [unseen-cost hm List.length]))
     (all_goals (omega))))
+
+(a/theorem unseen-cost-subset [succ :- (=> Nat (List Nat)), seen :- (List Nat), larger :- (List Nat), us :- (List Nat)]
+  (=> (forall [x :- Nat] (=> (= (reach-mem x seen) true) (= (reach-mem x larger) true)))
+      (<= (unseen-cost succ larger us) (unseen-cost succ seen us)))
+  (intro included)
+  (induction us)
+  (case [nil] (simp [unseen-cost]))
+  (case [cons x us ih]
+    (cases h (reach-mem x seen))
+    (case [true] (simp only [unseen-cost h (included x h)]) (omega))
+    (case [false]
+      (cases bigger (reach-mem x larger))
+      (all_goals (simp only [unseen-cost h bigger]))
+      (all_goals (omega)))))
+
+(a/theorem derive-fresh-unseen
+  [base :- (=> Nat Bool), deps :- (=> Nat (List Nat)), leaf :- (=> Nat Bool), derived :- (List Nat), nodes :- (List Nat)]
+  (forall [x :- Nat]
+    (=> (= (reach-mem x (derive-fresh base deps leaf derived nodes)) true)
+        (And (= (reach-mem x nodes) true) (= (reach-mem x derived) false))))
+  (induction nodes)
+  (case [nil] (intros x h) (simp [derive-fresh reach-mem] at h))
+  (case [cons h nodes ih]
+    (intros x seen)
+    (cases fresh (Bool.and (Bool.not (reach-mem h derived)) (derive-ok base deps leaf derived h)))
+    (case [false]
+      (simp only [derive-fresh fresh] at seen)
+      (have p := (ih x seen))
+      (apply And.intro)
+      (simp only [reach-mem-cons (And.left p) Bool.or_true])
+      (exact (And.right p)))
+    (case [true]
+      (simp only [derive-fresh fresh reach-mem-cons Bool.or_eq_true] at seen)
+      (cases seen)
+      (case [inl same]
+        (have id := (Nat.eq_of_beq_eq_true same))
+        (simp only [Bool.and_eq_true] at fresh)
+        (rw [id])
+        (apply And.intro)
+        (simp only [reach-mem-cons Nat.beq_refl Bool.true_or])
+        (cases already (reach-mem h derived))
+        (case [false] (rfl))
+        (case [true] (simp [already] at fresh)))
+      (case [inr tail]
+        (have p := (ih x tail))
+        (apply And.intro)
+        (simp only [reach-mem-cons (And.left p) Bool.or_true])
+        (exact (And.right p))))))
+
+(a/defn one-successor [x :- Nat] (List Nat) (List.cons Nat x (List.nil Nat)))
+
+(a/theorem derive-loop-l-converges
+  [fuel :- (List Nat), base :- (=> Nat Bool), deps :- (=> Nat (List Nat)), leaf :- (=> Nat Bool), nodes :- (List Nat)]
+  (forall [derived :- (List Nat)]
+    (=> (<= (unseen-cost one-successor derived nodes) (List.length fuel))
+        (= (:converged (derive-loop-l fuel base deps leaf nodes derived)) true)))
+  (induction fuel)
+  (case [nil]
+    (intros derived budget)
+    (cases fresh (derive-fresh base deps leaf derived nodes))
+    (case [nil] (simp only [derive-loop-l fresh]))
+    (case [cons h t]
+      (have member (= (reach-mem h (derive-fresh base deps leaf derived nodes)) true))
+      (simp only [fresh reach-mem-cons Nat.beq_refl Bool.true_or])
+      (have found := (derive-fresh-unseen base deps leaf derived nodes h member))
+      (have decreases := (unseen-cost-drop one-successor h derived nodes (And.right found) (And.left found)))
+      (simp only [one-successor List.length] at decreases budget)
+      (omega)))
+  (case [cons u fuel ih]
+    (intros derived budget)
+    (cases fresh (derive-fresh base deps leaf derived nodes))
+    (case [nil] (simp only [derive-loop-l fresh]))
+    (case [cons h t]
+      (have member (= (reach-mem h (derive-fresh base deps leaf derived nodes)) true))
+      (simp only [fresh reach-mem-cons Nat.beq_refl Bool.true_or])
+      (have found := (derive-fresh-unseen base deps leaf derived nodes h member))
+      (have decreases := (unseen-cost-drop one-successor h derived nodes (And.right found) (And.left found)))
+      (have inclusion (forall [x :- Nat] (=> (= (reach-mem x (List.cons Nat h derived)) true)
+                                             (= (reach-mem x (List.append Nat (List.cons Nat h t) derived)) true))))
+      (intros x hx)
+      (simp only [reach-mem-cons Bool.or_eq_true] at hx)
+      (simp only [reach-mem-append reach-mem-cons Bool.or_eq_true])
+      (cases hx)
+      (case [inl e] (exact (Or.inl (Or.inl e))))
+      (case [inr e] (exact (Or.inr e)))
+      (have mono := (unseen-cost-subset one-successor (List.cons Nat h derived)
+                     (List.append Nat (List.cons Nat h t) derived) nodes inclusion))
+      (simp only [one-successor List.length] at decreases budget)
+      (simp only [derive-loop-l fresh])
+      (apply (ih (List.append Nat (List.cons Nat h t) derived)))
+      (omega))))
+
+(a/theorem derive-run-l-converges
+  [fuel :- (List Nat), base :- (=> Nat Bool), deps :- (=> Nat (List Nat)), leaf :- (=> Nat Bool), nodes :- (List Nat)]
+  (=> (<= (List.length nodes) (List.length fuel))
+      (= (:converged (derive-run-l fuel base deps leaf nodes)) true))
+  (intro enough)
+  (apply (derive-loop-l-converges fuel base deps leaf nodes (List.nil Nat)))
+  (have unit (forall [x :- Nat] (<= (List.length (one-successor x)) 1)))
+  (intro x)
+  (simp only [one-successor List.length])
+  (omega)
+  (exact (Nat.le_trans (unseen-cost-le1 one-successor (List.nil Nat) nodes unit) enough)))
