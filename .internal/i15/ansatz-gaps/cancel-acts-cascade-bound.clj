@@ -1,6 +1,5 @@
-;; From formal/ using the worktree's formal/deps.edn and the campaign JVM wrapper:
+;; Historical gate reproducer for commit 1ca96296. From formal/:
 ;; bash ../.internal/i15/jvm.sh clojure -J-Xss16m -M -i ../.internal/i15/ansatz-gaps/cancel-acts-cascade-bound.clj
-;; 0.2.683 stops at h3 in cancel-acts-cascade-bound. The goal contains
-;; cancel-acts (World.mk ...) after simplification, whereas hrun mentions
-;; cancel-acts (run-upd ...). See .internal/i15/formal-final.log.
+;; The h3 proof now rewrites the run table before unfolding run-upd (4b3063d5).
+;; This was a migration of a simp script. See formal-2.log for the successful check.
 (ns i15.gap.cascade (:require [spindel.v2.progress.casc]))
