@@ -20,7 +20,7 @@
             #?(:clj [org.replikativ.spindel.v2.macro-support :as ms])
             #?(:clj [org.replikativ.spindel.engine.free-vars :as free-vars]))
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.rows :refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]]
-                            [org.replikativ.spindel.v2.core :refer [gated commit! rv ingress-body]])))
+                            [org.replikativ.spindel.v2.core :refer [gated commit! receipt-commit! rv ingress-body]])))
 
 #?(:clj (set! *warn-on-reflection* true))
 
@@ -713,17 +713,25 @@
   "Verify mode, at the end of a transition: the accepted entry, then the
    commit observer (`observe-commit!`)."
   [w item0]
-  (observe-commit! w (log-accept! w item0)))
+  (let [item (log-accept! w item0)
+        index (dec (acount (g w rw/W-LOG)))]
+    (observe-commit! w item)
+    index))
+
+#?(:clj
+   (defmacro receipt-commit!
+     "Run Rule R and return this transition's journal index in verify mode."
+     [w item]
+     `(let [world# ~w]
+        (rule-r! world#)
+        (when (some? (g world# rw/W-LOG)) (log-commit! world# ~item)))))
 
 #?(:clj
    (defmacro commit!
      "End of a transition: Rule R (§5.1), then the log entry in verify mode.
       The item form is only evaluated when logging."
      [w item]
-     `(let [w# ~w]
-        (rule-r! w#)
-        (when (some? (g w# rw/W-LOG)) (log-commit! w# ~item))
-        nil)))
+     `(do (receipt-commit! ~w ~item) nil)))
 
 (defn- refuse! [w item]
   (when-let [log (g w rw/W-LOG)]
@@ -1962,7 +1970,7 @@
   "The finally clause entered by `exit-finally!` ended (also by a throw).
    Without a running clause it is refused, as in the model (a refused log
    entry), and throws: the body broke the region protocol."
-  ([] (leave-finalizer! nil nil))
+  ([] (leave-finalizer! nil nil) nil)
   ([outcome delivered]
    (when-let [r (active-run)]
      (let [boundary (:pending (g r rw/R-FINS))
@@ -1973,15 +1981,15 @@
                              {:spindel/invalid :finally-leave})))
          (do (s! r rw/R-FINS (dissoc (g r rw/R-FINS) :pending))
              (s! r rw/R-INFIN (dec n))
-             (commit! (cw) (if (and boundary outcome)
-                             (let [[region [_ body-failed?] k ek] boundary
-                                   route (cond (== 1 (gl r rw/R-MODE)) :cancelled
-                                               (or body-failed? (second outcome)) :unwind
-                                               :else :returned)]
-                               [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
-                                [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
-                                (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered))])
-                             [:finally-leave (id-of r)]))))))))
+             (receipt-commit! (cw) (if (and boundary outcome)
+                                     (let [[region [_ body-failed?] k ek] boundary
+                                           route (cond (== 1 (gl r rw/R-MODE)) :cancelled
+                                                       (or body-failed? (second outcome)) :unwind
+                                                       :else :returned)]
+                                       [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
+                                        [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
+                                        (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered))])
+                                     [:finally-leave (id-of r)]))))))))
 
 (defn begin-finalizer!
   "T23. Keep the protected outcome on the run until the clause exits."
@@ -2017,20 +2025,20 @@
                         (if prior (ex-cause body) body)) true])
             failed? [failure true]
             :else [body body-failed?])]
-      (leave-finalizer! [failure failed?] outcome)
+      (let [index (leave-finalizer! [failure failed?] outcome)]
       ;; Leave the clause's catch frame before the outer continuation runs.
-      (if-let [log (g w rw/W-LOG)]
-        (let [i (dec (acount log))
-              failed? (second outcome)
-              receiver (if failed? ek k)
-              deliver (fn [v]
-                        (let [receipt [(intern-opaque! w receiver) failed? (cancelled? v)
-                                       (opaque-item w (log-result [v failed?]))]
-                              entry (assoc (anth log i) :handoff receipt)]
-                          #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))
-                        (receiver v))]
-          (pr/->thunk #(continue! outcome (if failed? k deliver) (if failed? deliver ek))))
-        (pr/->thunk #(continue! outcome k ek))))))
+        (if-let [log (g w rw/W-LOG)]
+          (let [i index
+                failed? (second outcome)
+                receiver (if failed? ek k)
+                deliver (fn [v]
+                          (let [receipt [(intern-opaque! w receiver) failed? (cancelled? v)
+                                         (opaque-item w (log-result [v failed?]))]
+                                entry (assoc (anth log i) :handoff receipt)]
+                            #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))
+                          (receiver v))]
+            (pr/->thunk #(continue! outcome (if failed? k deliver) (if failed? deliver ek))))
+          (pr/->thunk #(continue! outcome k ek)))))))
 
 (defn- invalid-op [op msg] (ex-info msg {:spindel/invalid op}))
 
@@ -6013,25 +6021,28 @@
          (when-not old (s! child rw/W-PUB-WORLD nil))
          installed?)))))
 
-(deftype CleanupOperation [origin origin-id target child terminal state declaration-path])
+(deftype CleanupOperation [origin origin-id target child terminal state declaration-path declaration-cut])
 
 (defn- cleanup-admission! [w rid ^CleanupOperation op]
   (lt/locked
    (fn []
      (let [owner (hs/deref-weak (.-child op))
            cached (:outcome @(.-state op))
-           owned (and owner (owned-below? owner w))
+           path (when owner (take-while some? (iterate owner-world owner)))
+           owned (some #(identical? % w) path)
            ;; Read after walking the chain: completion can remove the owner
            ;; token during the walk, before publishing the adapter cache.
            terminal (if (map? (.-target op))
                       (hs/flag? (.-terminal op))
-                      (= :done (hs/kid-token (.-terminal op))))]
-       (when (and owned (not terminal) (nil? cached))
+                      (= :done (hs/kid-token (.-terminal op))))
+           joining? (boolean (and owned (not terminal) (nil? cached)))]
+       (when joining?
          (lt/add-join! (:joins (g w rw/W-FAMILY)) (id-of w) rid (id-of owner) (hs/weak w)))
-       [(boolean (or owned terminal cached))
+       [(boolean (or owned terminal cached)) joining?
         (when (logging? w)
           {:declared [(.-origin-id op) (.-target op) (.-declaration-path op)]
-           :owners (mapv id-of (take-while some? (iterate owner-world owner)))
+           :owner-cuts [(.-declaration-cut op) (count @(:owner-events (g w rw/W-FAMILY)))]
+           :owners (mapv id-of path)
            :terminal terminal
            :cached cached})]))))
 
@@ -6039,12 +6050,14 @@
   (require-world :cleanup-operation origin)
   (lt/locked
    (fn []
-     (when (or (identical? origin owner) (not (owned-below? owner origin)))
-       (throw (invalid-op :cleanup-operation "cleanup target must be an owned descendant")))
-     (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) target (hs/weak owner) terminal
-                        (clojure.core/atom {:register register})
-                        (when (logging? origin)
-                          (mapv id-of (take-while some? (iterate owner-world owner))))))))
+     (let [path (take-while some? (iterate owner-world owner))]
+       (when (or (identical? origin owner) (not (some #(identical? % origin) path)))
+         (throw (invalid-op :cleanup-operation "cleanup target must be an owned descendant")))
+       (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) target (hs/weak owner) terminal
+                          (clojure.core/atom {:register register})
+                          (when (logging? origin)
+                            (mapv id-of path))
+                          (when (logging? origin) (count @(:owner-events (g origin rw/W-FAMILY)))))))))
 
 (defn cleanup-operation
   "Declare a one-shot observation of physical cleanup. The three-argument
@@ -6133,7 +6146,7 @@
             origin (g w rw/ID)
             rid (id-of r)
             region (first (:pending (g r rw/R-FINS)))
-            [admitted? evidence] (cleanup-admission! w rid op)
+            [admitted? joining? evidence] (cleanup-admission! w rid op)
             witness (when evidence
                       (let [[value failed? :as cached] (:cached evidence)]
                         (assoc evidence :operation (intern-opaque! w op)
@@ -6145,17 +6158,17 @@
               (ek (invalid-op :await-finalization "cleanup target is outside the owned subtree")))
           (let [sequence (next-at! r)
                 receipt (when witness (clojure.core/atom 0))]
-            (s! r rw/R-FINS (assoc (g r rw/R-FINS) :wait [origin region sequence (.-target ^CleanupOperation op) k ek (:operation witness)]))
+            (s! r rw/R-FINS (assoc (g r rw/R-FINS) :wait [origin region sequence (.-target ^CleanupOperation op) k ek (:operation witness) joining?]))
             (s! w rw/W-WAITING-FINALIZERS (assoc (g w rw/W-WAITING-FINALIZERS) rid r))
             (s! r rw/R-SLICE false)
-            (commit! w [:await-finalization rid origin region sequence (.-target ^CleanupOperation op) [:opaque k] [:opaque ek] witness])
+            (let [i (receipt-commit! w [:await-finalization rid origin region sequence (.-target ^CleanupOperation op) [:opaque k] [:opaque ek] witness])]
             ;; The physical start runs after the gate. A detached counter on
             ;; the admitting journal entry lets a log snapshot see every
             ;; actual registration, including one without a terminal claim.
-            (when receipt
-              (let [log (g w rw/W-LOG) i (dec (acount log))
-                    entry (assoc (anth log i) :adapter-starts receipt)]
-                #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry))))
+              (when receipt
+                (let [log (g w rw/W-LOG)
+                      entry (assoc (anth log i) :adapter-starts receipt)]
+                  #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))))
             (aadd! (g w rw/W-AFTER)
                    #(let [enqueue
                           (fn [result]

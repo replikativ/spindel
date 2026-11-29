@@ -279,9 +279,9 @@
                                         {:region region :outcome [(if err? :err :ok) (intern! w primary)]
                                          :prior (mapv #(intern! w %) failures)
                                          :success (intern! w k) :failure (intern! w ek)}))
-                         :cleanup-wait (when-let [[origin region sequence target k ek operation] (:wait (f r rw/R-FINS))]
+                         :cleanup-wait (when-let [[origin region sequence target k ek operation joining] (:wait (f r rw/R-FINS))]
                                          {:origin origin :run (id r) :region region :sequence sequence
-                                          :target target :operation operation :success (intern! w k) :failure (intern! w ek)})
+                                          :target target :operation operation :joining joining :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))
@@ -428,9 +428,11 @@
   "The commit log (opaque payloads are interned Nats already)."
   [w]
   (mapv (fn [entry]
-          (if-let [starts (:adapter-starts entry)]
-            (assoc entry :adapter-starts @starts)
-            entry))
+          (let [item (:item entry)
+                cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
+            (cond-> entry
+              (:adapter-starts entry) (update :adapter-starts deref)
+              cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
         (f w rw/W-LOG)))
 
 (defn gc-settle!
