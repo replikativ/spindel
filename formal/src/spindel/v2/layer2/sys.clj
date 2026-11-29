@@ -3103,6 +3103,6 @@
   (=> (Not (= j k)) (= (sys-lexical-step cells k it j) (cells j)))
   (intro h) (simp only [sys-lexical-step fupd (nbeq-ne j k h)]))
 
-(a/theorem fork-inherits-lexical-descriptors [c :- Cell, k :- Nat, owner :- Nat, rid :- Nat]
-  (= (run-find (:world (fork-cell c k owner)) rid) (run-find (:world c) rid))
+(a/theorem fork-inherits-lexical-descriptors [c :- Cell, k :- Nat, owner :- Nat, mergeable :- Bool, rid :- Nat]
+  (= (run-find (:world (fork-cell c k owner mergeable)) rid) (run-find (:world c) rid))
   (rfl))

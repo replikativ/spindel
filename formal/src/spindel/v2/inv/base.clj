@@ -1085,7 +1085,7 @@
   (intro h)
   (cases fs)
   (case [nil] (simp only [fins-exit fin-refs] at h) (exact h))
-  (case [cons hd t] (simp only [fins-exit fin-refs reach-mem-append reach-mem Bool.false_or] at h)
+  (case [cons hd t] (simp only [fins-exit fin-refs active-region reach-mem-append reach-mem Bool.false_or] at h)
     (simp only [fin-refs reach-mem-append h Bool.or_true])))
 (a/theorem run-fin-exit-sub [r :- RunRow, y :- Nat] (=> (= (reach-mem y (run-stored (run-fin-exit r))) true) (= (reach-mem y (run-stored r)) true))
   (have hf (forall [y2 :- Nat] (=> (= (reach-mem y2 (fin-refs (:finalizers (run-fin-exit r)))) true)
