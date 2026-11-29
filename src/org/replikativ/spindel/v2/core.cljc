@@ -6484,13 +6484,13 @@
   "S7 = T14: the run parked on the savepoint is cancelled; the resource joins
    at once."
   [w zid state]
-  (when (claim-body-state! state :pending :abandoned)
-    (gated w
-           (if-let [z (sp-res w zid)]
-             (let [r (rv w (g z rw/OWNER))]
-               (cancel! w r ::abandoned)
-               (commit! w [:cancel (g r rw/ID)]))
-             (refuse! w [:cancel zid]))))
+  (when (compare-and-set! state :pending :abandoned)
+    (internal-after! w
+                     #(if-let [z (sp-res w zid)]
+                        (let [r (rv w (g z rw/OWNER))]
+                          (cancel! w r ::abandoned)
+                          (commit! w [:cancel (g r rw/ID)]))
+                        (refuse! w [:cancel zid]))))
   nil)
 
 (defn abandon!

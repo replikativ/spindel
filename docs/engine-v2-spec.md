@@ -1386,7 +1386,8 @@ interpreter of the same trees:
   Z#66 contract below supersedes this restriction.
 - **B8 (A#7, Z#66 slice 1):** every lexical finalizer has the same restricted effect
   domain on normal return, error and cancellation. It may write, deliver, post,
-  release, close, and suspend only with `await-finalization` on an explicit
+  release (including publication abandonment and disposal, T19/S7/S9), close,
+  and suspend only with `await-finalization` on an explicit
   cleanup operation. Reject ordinary await/track/external/sleep, ordinary offload
   (including unawaited offload), spawn/computation/source creation, fork/savepoint
   and new engine-owned finally regions. A finalizer may remove an existing watch.

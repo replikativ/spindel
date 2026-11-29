@@ -788,10 +788,11 @@
            (flush! w))))))
 
 (defn check-one-shot-admission [run-finally]
-  (doseq [op [:resume :abandon :dispose :release :instance :start :fork :copy]]
+  (doseq [[op local?] (concat (map vector [:resume :abandon :dispose :release :instance :start :fork :copy])
+                              [[:abandon true] [:dispose true] [:settled true]])]
     (with-turns
       (fn [flush!]
-        (let [owner (v2/world {:slice-ms 0 :verify? true}) caller (v2/world {:slice-ms 0})
+        (let [owner (v2/world {:slice-ms 0 :verify? true}) caller (if local? owner (v2/world {:slice-ms 0}))
               session (sp/open! owner {:seed 0})
               p (atom nil) _ (v2/install-handlers! owner {:p #(reset! p %)})
               target (binding [v2/*world* owner] (task (v2/savepoint :p :payload)))
@@ -802,6 +803,7 @@
               instance (when (= op :instance) (sp/fork anchor))
               call (case op
                      :resume #(v2/resume! pub :bad)
+                     :settled #(v2/abandon! pub)
                      :abandon #(v2/abandon! pub)
                      :dispose #(v2/dispose! pub)
                      :release #(v2/release! target)
@@ -809,15 +811,21 @@
                      :start #(sp/start! session (fn [] (task :bad)))
                      :fork #(sp/fork anchor)
                      :copy #(sp/copy anchor 1))
+              _ (when (= op :settled) (v2/resume! pub :retry))
               indexes @(:fork-indices session)
               result (reply (run-finally caller call))]
           (flush! result some?)
-          (if (= op :release)
+          (cond
+            (= op :settled) (is (= [:body false] @result))
+            (#{:abandon :dispose} op)
+            (do (is (= [:body false] @result)) (is (= :abandoned @(:state pub))))
+            (= op :release)
             (let [handles (atom nil)]
               (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
               (v2/host! owner #(reset! handles (rows/gl (v2/row-of target) rows/HANDLES)))
               (flush! handles some?)
               (is (= 1 @handles)))
+            :else
             (do (is (= :finalizer (some-> @result first ex-data :spindel/invalid)) (name op))
                 (is (= :pending @(:state pub)) (name op))
                 (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
@@ -825,7 +833,7 @@
                 (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon instance)))))
           (v2/resume! pub :retry)
           (flush! answer some?)
-          (is (= [:retry false] @answer) (name op))
+          (if (#{:abandon :dispose} op) (is (true? (second @answer))) (is (= [:retry false] @answer) (name op)))
           (v2/release-world! owner)
           (flush! owner)
           (v2/release-world! caller)
