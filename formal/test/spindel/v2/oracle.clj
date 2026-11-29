@@ -83,9 +83,10 @@
   (let [[_ body q] (:boundary (first fs))]
     {:finalizer (when (and body (pos? (:tag body)))
                   {:region (:region body) :outcome [(if (= 2 (:tag body)) :err :ok) (:value body)]
-                   :success (:success body) :failure (:failure body)})
+                   :success (:success body) :failure (:failure body) :prior (vec (:prior body))})
      :cleanup-wait (when q (merge (into {} (:token q))
-                                  {:target (:operation q) :success (:success q) :failure (:failure q)}))}))
+                                  {:target (if (= (:owner-world q) (:operation q)) (:operation q)
+                                               {:world (:owner-world q) :resource (:operation q)}) :success (:success q) :failure (:failure q)}))}))
 
 (defn world->proj
   "The model World in the engine's projection shape (verify.clj `projection`)."
@@ -184,14 +185,18 @@
 
 (defn opaque-finalizers [n] (vec (repeat n (s/map->Finalizer {:boundary [0] :at 0 :refs [] :generation 0}))))
 
+(defn- target-wait [token target success failure]
+  (let [[owner operation] (if (map? target) ((juxt :world :resource) target) [target target])]
+    (cleanup/->CleanupWait token operation owner success failure)))
+
 (defn- cleanup-wait [{:keys [origin run region sequence target success failure]}]
-  (cleanup/->CleanupWait (cleanup/->CleanupToken origin run region sequence) target success failure))
+  (target-wait (cleanup/->CleanupToken origin run region sequence) target success failure))
 
 (defn- projected-regions [{:keys [finalizers finalizer] q :cleanup-wait}]
   (let [opened (mapv #(assoc %1 :generation %2) (opaque-finalizers (count finalizers)) finalizers)]
     (if finalizer
       (let [[tag value] (:outcome finalizer)
-            body (cleanup/->FinalizerBody (:region finalizer) (if (= tag :err) 2 1) value (:success finalizer) (:failure finalizer))]
+            body (cleanup/->FinalizerBody (:region finalizer) (if (= tag :err) 2 1) value (:success finalizer) (:failure finalizer) (:prior finalizer))]
         (into [(s/map->Finalizer {:at 0 :refs [] :generation (:region finalizer) :boundary (if q [2 body (cleanup-wait q)] [1 body])})] opened))
       opened)))
 
@@ -782,12 +787,12 @@
                      (sys/family-lexical-raw cells world-id (into [(:idx (get @lexical-ctors kind))] fields)))]
     (case tag
       :finally-enter (let [[run region] args] (apply-item :register run region))
-      :finalizer-enter (let [[run region outcome value success failure] args]
-                         (apply-item :enter run (cleanup/->FinalizerBody region outcome value success failure)))
+      :finalizer-enter (let [[run region outcome [value prior] success failure] args]
+                         (apply-item :enter run (cleanup/->FinalizerBody region outcome value success failure prior)))
       :await-finalization
       (let [[run origin region sequence target success failure] args
             token (cleanup/->CleanupToken origin run region sequence)]
-        (apply-item :wait run (cleanup/->CleanupWait token target success failure) (vec (keys owners))))
+        (apply-item :wait run (target-wait token target success failure) (vec (keys owners))))
       :cleanup-complete
       (let [[origin run region sequence outcome] args
             token (cleanup/->CleanupToken origin run region sequence)
@@ -799,10 +804,12 @@
                                           (:boundary (first (:finalizers (s/run-find w run))))
                                           world-id token failed?)))))
       :finalizer-exit (let [[run region tag value] args]
-                        (let [step (apply-item :exit run region [] (= tag 2) value)
-                              control (:control (en/t26-finish w run region [] (= tag 2) value))]
+                        (let [step (apply-item :exit run region (= tag 2) value)
+                              control (:control (en/t26-finish w run region (= tag 2) value))]
                           (cond-> step control
-                            (assoc :exit-route [(nth [:returned :unwind :cancelled] (first control)) (last control)])))))))
+                            (assoc :exit-route [(nth [:returned :unwind :cancelled] (first control)) (last control)
+                                                (if (= 2 (first control)) true
+                                                    (let [result (second control)] [(:value result) (vec (:failures result))]))])))))))
 
 (defn replay
   "Replays `log` through the model. Options: :format (default `log-format`), :strict? (no

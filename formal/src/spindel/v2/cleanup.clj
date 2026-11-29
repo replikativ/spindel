@@ -6,8 +6,8 @@
 (a/load-init!)
 
 (a/structure CleanupToken [] (origin Nat) (run Nat) (region Nat) (sequence Nat))
-(a/structure CleanupWait [] (token CleanupToken) (operation Nat) (success Nat) (failure Nat))
-(a/structure FinalizerBody [] (region Nat) (tag Nat) (value Nat) (success Nat) (failure Nat))
+(a/structure CleanupWait [] (token CleanupToken) (operation Nat) (owner-world Nat) (success Nat) (failure Nat))
+(a/structure FinalizerBody [] (region Nat) (tag Nat) (value Nat) (success Nat) (failure Nat) (prior (List Nat)))
 (a/inductive LexicalBoundary []
   (inactive)
   (executing [body FinalizerBody])
@@ -118,7 +118,7 @@
     (if cancelled (ExitControl.cancelled failures (:failure body))
       (if (Nat.beq (:tag body) 2)
         (ExitControl.unwind (LexicalResult.mk 2 (:value body) failures) (:failure body))
-        (if cleanup-error (ExitControl.unwind (LexicalResult.mk 2 error failures) (:failure body))
+        (if cleanup-error (ExitControl.unwind (LexicalResult.mk 2 error (List.nil Nat)) (:failure body))
           (ExitControl.returned (LexicalResult.mk 1 (:value body) prior) (:success body)))))))
 
 (a/theorem failed-finalizer-keeps-body-cause [b :- FinalizerBody, prior :- (List Nat), error :- Nat]
@@ -140,3 +140,60 @@
   (match report nil (List.cons CloseFailure f (List.nil CloseFailure))
     (cons h t) (if (Nat.blt (:run f) (:run h)) (List.cons CloseFailure f report)
                  (List.cons CloseFailure h (report-failure f t)))))
+
+;; Per-operation arbitration, shared by all T24 observers at its origin.
+;; Observer ids stand for sealed waiter tokens; values are opaque outcome ids.
+(a/inductive AdapterState []
+  (cold)
+  (registering [observers (List Nat)] [claim (Option Nat)])
+  (armed [observers (List Nat)] [detachable Bool])
+  (settled [value Nat]))
+
+(a/structure AdapterStep [] (state AdapterState) (register Bool) (withdraw Bool)
+             (value Nat) (observers (List Nat)))
+
+(a/defn adapter-idle [s :- AdapterState] AdapterStep
+  (AdapterStep.mk s false false 0 (List.nil Nat)))
+
+(a/defn adapter-observe [s :- AdapterState, observer :- Nat] AdapterStep
+  (let [one (List.cons Nat observer (List.nil Nat))]
+    (match s
+      (cold) (AdapterStep.mk (AdapterState.registering one (Option.none Nat)) true false 0 (List.nil Nat))
+      (registering qs claim) (adapter-idle (AdapterState.registering (List.append Nat qs one) claim))
+      (armed qs detachable) (adapter-idle (AdapterState.armed (List.append Nat qs one) detachable))
+      (settled v) (AdapterStep.mk s false false v one))))
+
+(a/defn adapter-dispatch [qs :- (List Nat), value :- Nat, detachable :- Bool] AdapterStep
+  (AdapterStep.mk (AdapterState.settled value) false detachable value qs))
+
+(a/defn adapter-claim [s :- AdapterState, value :- Nat] AdapterStep
+  (match s
+    (cold) (adapter-idle s)
+    (registering qs prior)
+    (match prior none (adapter-idle (AdapterState.registering qs (Option.some Nat value)))
+           (some earlier) (adapter-idle s))
+    (armed qs detachable) (adapter-dispatch qs value detachable)
+    (settled v) (adapter-idle s)))
+
+(a/defn adapter-return [s :- AdapterState, detachable :- Bool] AdapterStep
+  (match s
+    (cold) (adapter-idle s)
+    (registering qs prior)
+    (match prior none (adapter-idle (AdapterState.armed qs detachable))
+           (some v) (adapter-dispatch qs v detachable))
+    (armed qs d) (adapter-idle s)
+    (settled v) (adapter-idle s)))
+
+(a/theorem registering-shares-adapter [qs :- (List Nat), claim :- (Option Nat), observer :- Nat]
+  (= (:register (adapter-observe (AdapterState.registering qs claim) observer)) false) (rfl))
+
+(a/theorem registering-preserves-first-claim [qs :- (List Nat), first :- Nat, later :- Nat]
+  (= (adapter-claim (AdapterState.registering qs (Option.some Nat first)) later)
+     (adapter-idle (AdapterState.registering qs (Option.some Nat first)))) (rfl))
+
+(a/theorem late-return-delivers-and-withdraws [qs :- (List Nat), first :- Nat]
+  (= (adapter-return (AdapterState.registering qs (Option.some Nat first)) true)
+     (AdapterStep.mk (AdapterState.settled first) false true first qs)) (rfl))
+
+(a/theorem repeated-return-inert [v :- Nat, detachable :- Bool]
+  (= (adapter-return (AdapterState.settled v) detachable) (adapter-idle (AdapterState.settled v))) (rfl))

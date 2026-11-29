@@ -57,3 +57,41 @@
   (assert (empty? @errors) @errors)
   (spit "formal/test/spindel/v2/oracle/log-sample-z66-close.edn" (with-out-str (pp/pprint (verify/log w))))
   (java.lang.ref.Reference/reachabilityFence t))
+
+(let [w (v2/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
+      cause (ex-info "protected" {})
+      failures [(ex-info "inner" {}) (ex-info "outer" {})]
+      t (binding [v2/*world* w]
+          (task (try (try (throw cause) (finally (throw (first failures))))
+                     (finally (throw (second failures))))))]
+  (try
+    (v2/value t 2000 :timeout)
+    (catch Exception e
+      (assert (identical? cause (ex-cause e)))
+      (assert (= failures (:spindel/cleanup-failures (ex-data e))))))
+  (v2/release-world! w)
+  (assert (true? (v2/await-complete w 2000 :timeout)))
+  (spit "formal/test/spindel/v2/oracle/log-sample-z66-chain.edn" (with-out-str (pp/pprint (verify/log w)))))
+
+;; A native operation's controller witnesses a particular Z row in the child.
+(let [w (v2/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
+      child (v2/fork! w)
+      declared (promise) observing (promise)
+      resource (binding [v2/*world* child]
+                 (task (v2/await-op
+                        (fn [ok _]
+                          (deliver declared
+                                   [(v2/cleanup-operation w (fn [done _] (deliver observing done) nil)) ok])))))
+      [op finish] (deref declared 2000 nil)]
+  (try
+    (assert op)
+    (let [observer (binding [v2/*world* w] (task (try :body (finally (v2/await-finalization op)))))
+          notify (deref observing 2000 nil)]
+      (assert notify)
+      (finish :physical)
+      (notify :closed)
+      (assert (= :physical (v2/value resource 2000 :timeout)))
+      (assert (= :body (v2/value observer 2000 :timeout))))
+    (finally (v2/release-world! child) (v2/release-world! w)))
+  (assert (true? (v2/await-complete w 2000 :timeout)))
+  (spit "formal/test/spindel/v2/oracle/log-sample-z66-resource.edn" (with-out-str (pp/pprint (verify/log w)))))

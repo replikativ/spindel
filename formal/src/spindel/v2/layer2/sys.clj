@@ -3027,7 +3027,7 @@
   (let [c (cells world)]
     (if (Bool.or (:unborn c) (:rpend c)) (refuse (:world c))
       (t24-await (:world c) stamp world
-                 (cleanup-owned-join cells world (:origin (:token q)) (:operation q) fuel) q))))
+                 (cleanup-owned-join cells world (:origin (:token q)) (:owner-world q) fuel) q))))
 
 (a/defn family-cleanup-complete [cells :- (=> Nat Cell), world :- Nat, token :- CleanupToken, failed :- Bool] Outcome
   (let [c (cells world)]
@@ -3041,7 +3041,7 @@
   (enter [stamp Nat] [body FinalizerBody])
   (wait [stamp Nat] [waiter CleanupWait] [fuel (List Nat)])
   (deliver [token CleanupToken] [failed Bool])
-  (exit [stamp Nat] [region Nat] [prior (List Nat)] [failed Bool] [value Nat]))
+  (exit [stamp Nat] [region Nat] [failed Bool] [value Nat]))
 
 (a/defn family-lexical-raw [cells :- (=> Nat Cell), k :- Nat, it :- LexicalItem] Outcome
   (let [c (cells k) w (:world c)]
@@ -3051,7 +3051,7 @@
         (enter st b) (t23-enter w st b)
         (wait st q fuel) (family-cleanup-await cells k st q fuel)
         (deliver token failed) (family-cleanup-complete cells k token failed)
-        (exit st region prior failed value) (:step (t26-finish w st region prior failed value))))))
+        (exit st region failed value) (:step (t26-finish w st region failed value))))))
 
 (a/defn sys-lexical-step [cells :- (=> Nat Cell), k :- Nat, it :- LexicalItem] (=> Nat Cell)
   (fupd cells k (merge-cell (cells k) (:world (then-rule-r (family-lexical-raw cells k it))))))

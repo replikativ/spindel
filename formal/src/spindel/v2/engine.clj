@@ -4104,7 +4104,7 @@
   (= (run-id (run-boundary b held index r)) (run-id r)) (rfl))
 
 (a/structure LexicalExit [] (step Outcome) (control (Option ExitControl)))
-(a/defn t26-finish [w :- World, stamp :- Nat, region :- Nat, prior :- (List Nat),
+(a/defn t26-finish [w :- World, stamp :- Nat, region :- Nat,
                      failed :- Bool, value :- Nat] LexicalExit
   (let [step (t26-exit w stamp region)
         refused (LexicalExit.mk step (Option.none ExitControl))]
@@ -4124,5 +4124,5 @@
                                              (:close-failures post))))
                            step)]
               (LexicalExit.mk report (Option.some ExitControl
-                (select-exit b prior failed value (run-unwinding r))))))))
+                (select-exit b (:prior b) failed value (run-unwinding r))))))))
       refused)))

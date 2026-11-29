@@ -363,7 +363,7 @@
    :acts {},
    :edges {},
    :cleanup {5 {:rows []}}}}
- {:item [:finalizer-enter 5 2 2 1 6 7],
+ {:item [:finalizer-enter 5 2 2 [1 []] 6 7],
   :accepted true,
   :proj
   {:scopes
@@ -401,11 +401,15 @@
      :resources [],
      :of 4,
      :finalizer
-     {:region 2, :outcome [:err 1], :success 6, :failure 7}}},
+     {:region 2,
+      :outcome [:err 1],
+      :prior [],
+      :success 6,
+      :failure 7}}},
    :acts {},
    :edges {},
    :cleanup {5 {:rows []}}}}
- {:item [:finalizer-exit 5 2 2 8 :cancelled 7],
+ {:item [:finalizer-exit 5 2 2 8 :cancelled 7 true],
   :accepted true,
   :proj
   {:scopes
@@ -446,7 +450,7 @@
    :acts {},
    :edges {},
    :cleanup {5 {:rows []}}}}
- {:item [:finalizer-enter 5 1 2 1 9 10],
+ {:item [:finalizer-enter 5 1 2 [1 []] 9 10],
   :accepted true,
   :proj
   {:scopes
@@ -484,11 +488,15 @@
      :resources [],
      :of 4,
      :finalizer
-     {:region 1, :outcome [:err 1], :success 9, :failure 10}}},
+     {:region 1,
+      :outcome [:err 1],
+      :prior [],
+      :success 9,
+      :failure 10}}},
    :acts {},
    :edges {},
    :cleanup {5 {:rows []}}}}
- {:item [:finalizer-exit 5 1 2 11 :cancelled 10],
+ {:item [:finalizer-exit 5 1 2 11 :cancelled 10 true],
   :accepted true,
   :proj
   {:scopes

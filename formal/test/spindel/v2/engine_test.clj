@@ -1228,14 +1228,14 @@
 (deftest sealed-cleanup-and-exit-control
   (let [[_ run w] (task-with-slice s/empty-world)
         region 7
-        body (cl/->FinalizerBody region s/res-err 41 101 102)
+        body (cl/->FinalizerBody region s/res-err 41 101 102 [55])
         open (:world (en/register-lexical-region w run region))
         active (:world (en/t23-enter open run body))
         token (cl/->CleanupToken 1 run region 0)
-        waiter (cl/->CleanupWait token 19 201 202)
+        waiter (cl/->CleanupWait token 19 19 201 202)
         parked (:world (en/t24-await active run 1 true waiter))
         resumed (:world (en/t25-complete parked 1 token false))
-        exit (en/t26-finish resumed run region [55] true 56)
+        exit (en/t26-finish resumed run region true 56)
         [branch result continuation] (:control exit)]
     (is (false? (:accepted (en/t23-enter open run (assoc body :region 8)))))
     (is (false? (:accepted (en/t24-await active run 4 true waiter))))

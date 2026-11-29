@@ -112,7 +112,7 @@
 (a/defn active-region [at :- Nat, body :- FinalizerBody] Finalizer
   (Finalizer.mk (LexicalBoundary.executing body) at (List.nil Nat) (:region body)))
 
-(a/defn empty-finalizer-body [at :- Nat] FinalizerBody (FinalizerBody.mk at 0 0 0 0))
+(a/defn empty-finalizer-body [at :- Nat] FinalizerBody (FinalizerBody.mk at 0 0 0 0 (List.nil Nat)))
 ;; activation member (Z#7): an unfilled member edge and its slot index
 (a/structure Member [] (edge Nat) (idx Nat))
 

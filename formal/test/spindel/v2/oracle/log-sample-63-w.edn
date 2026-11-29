@@ -387,7 +387,7 @@
      :at 0,
      :debtor 5}},
    :cleanup {}}}
- {:item [:finalizer-enter 7 1 1 8 9 10],
+ {:item [:finalizer-enter 7 1 1 [8 []] 9 10],
   :accepted true,
   :proj
   {:scopes
@@ -448,7 +448,11 @@
      :resources [],
      :of 5,
      :finalizer
-     {:region 1, :outcome [:ok 8], :success 9, :failure 10}}},
+     {:region 1,
+      :outcome [:ok 8],
+      :prior [],
+      :success 9,
+      :failure 10}}},
    :acts {},
    :edges
    {6
@@ -463,7 +467,7 @@
      :debtor 5}},
    :cleanup {}}}
  {:item [:track 7 3 11 0], :accepted false}
- {:item [:finalizer-exit 7 1 2 12 :unwind 10],
+ {:item [:finalizer-exit 7 1 2 12 :unwind 10 [12 []]],
   :accepted true,
   :proj
   {:scopes

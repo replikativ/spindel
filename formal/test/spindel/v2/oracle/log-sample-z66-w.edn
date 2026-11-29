@@ -140,7 +140,7 @@
    :acts {},
    :edges {},
    :cleanup {}}}
- {:item [:finalizer-enter 5 1 1 5 6 7],
+ {:item [:finalizer-enter 5 1 1 [5 []] 6 7],
   :accepted true,
   :proj
   {:scopes
@@ -178,7 +178,11 @@
      :resources [],
      :of 4,
      :finalizer
-     {:region 1, :outcome [:ok 5], :success 6, :failure 7}}},
+     {:region 1,
+      :outcome [:ok 5],
+      :prior [],
+      :success 6,
+      :failure 7}}},
    :acts {},
    :edges {},
    :cleanup {}}}
@@ -227,7 +231,11 @@
      :resources [],
      :of 4,
      :finalizer
-     {:region 1, :outcome [:ok 5], :success 6, :failure 7}}},
+     {:region 1,
+      :outcome [:ok 5],
+      :prior [],
+      :success 6,
+      :failure 7}}},
    :acts {},
    :edges {},
    :cleanup {}}}
@@ -269,11 +277,15 @@
      :resources [],
      :of 4,
      :finalizer
-     {:region 1, :outcome [:ok 5], :success 6, :failure 7}}},
+     {:region 1,
+      :outcome [:ok 5],
+      :prior [],
+      :success 6,
+      :failure 7}}},
    :acts {},
    :edges {},
    :cleanup {}}}
- {:item [:finalizer-exit 5 1 1 0 :returned 6],
+ {:item [:finalizer-exit 5 1 1 0 :returned 6 [5 []]],
   :accepted true,
   :proj
   {:scopes

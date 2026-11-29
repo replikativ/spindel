@@ -1159,3 +1159,22 @@
     (is (= (count entries) (:checked res)))
     (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))
     (is (= [2 1] (mapv :region (:close-failures (:proj (last entries))))))))
+
+(deftest delivered-cleanup-chain-is-checked
+  (let [entries (log "z66-chain")
+        at (last (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) entries))
+        [_cause failures] (nth (:item (entries at)) 7 nil)
+        replay #(o/replay % :strict? true)]
+    (is (= 2 (count failures)))
+    (is (empty? (:divergences (replay entries))))
+    (doseq [corrupt [(fn [[_ fs]] [0 fs]) (fn [[v fs]] [v (vec (reverse fs))])]]
+      (is (seq (:divergences (replay (update-in entries [at :item 7] corrupt))))))))
+
+(deftest declared-native-resource-replay
+  (let [entries (log "z66-resource")
+        target (some #(when (= :await-finalization (first (:item %))) (nth (:item %) 5)) entries)
+        res (o/replay entries :strict? true :family? true)]
+    (is (pos? (:resource target)))
+    (is (pos? (:world target)))
+    (is (not= (:world target) (:resource target)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))))
