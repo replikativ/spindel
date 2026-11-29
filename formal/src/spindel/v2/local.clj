@@ -21,6 +21,7 @@
             [spindel.v2.inv]
             [spindel.v2.inv.acyclic]
             [spindel.v2.inv.copier]
+            [spindel.v2.inv.i14]
             [spindel.v2.inv.rank]
             [spindel.v2.inv.rank-step]))
 
@@ -351,3 +352,55 @@
       (= (resource-has (retire-pre w r) x) false))
   (intros hm h)
   (exact (retire-acks-remove-listed (:id r) x (:resources r) (cancel-acts w (:id r)) hm h)))
+
+(a/theorem cancel-fold-keeps-unselected-creditors [ids :- (List Nat), e :- EdgeRow]
+  (forall [w :- World]
+    (=> (List.Mem e (:edges (nat-fold drop-act w ids)))
+        (And (List.Mem e (:edges w)) (= (reach-mem (:creditor e) ids) false))))
+  (induction ids)
+  (case [nil] (intros w he) (exact (And.intro he (rfl))))
+  (case [cons id ids ih]
+    (intros w he)
+    (simp only [nat-fold] at he)
+    (have tail := (ih (drop-act w id) he))
+    (have filtered (List.Mem e (tbl-filter (cred-ne id) (:edges w))))
+    (exact (And.left tail))
+    (have head := (mem-filter14 EdgeRow (cred-ne id) e (:edges w) filtered))
+    (have hne := (bnot-true (Nat.beq (:creditor e) id) (And.right head)))
+    (apply (And.intro (And.left head)))
+    (simp only [reach-mem hne (And.right tail) Bool.or_self])))
+
+;; Every edge on a private resource must be credited to an activation of the
+;; owning run. Cancelling those activations erases all such edges.
+(a/defn resource-waiters-owned [w :- World, rid :- Nat, x :- Nat] Prop
+  (forall [e :- EdgeRow]
+    (=> (List.Mem e (:edges w)) (= (:debtor e) x)
+        (Exists (fn [a :- ActRow]
+          (And (List.Mem a (:acts w)) (And (= (:run a) rid) (= (:id a) (:creditor e)))))))))
+
+(a/theorem cancel-acts-erases-owned-resource-edges [w :- World, rid :- Nat, x :- Nat]
+  (=> (resource-waiters-owned w rid x)
+      (= (tbl-all (no-debtor x) (:edges (cancel-acts w rid))) true))
+  (intro owned)
+  (apply (all-of-mem EdgeRow (no-debtor x) (:edges (cancel-acts w rid))))
+  (intros e he)
+  (cases same (Nat.beq (:debtor e) x))
+  (case [false] (simp only [no-debtor same Bool.not_false]))
+  (case [true]
+    (have retained := (cancel-fold-keeps-unselected-creditors (tbl-scan act-id (act-of-run rid) (:acts w)) e w he))
+    (have witness := (owned e (And.left retained) (Nat.eq_of_beq_eq_true same)))
+    (cases witness)
+    (case [intro a ha]
+      (have ar (= (act-of-run rid a) true))
+      (simp only [act-of-run (And.left (And.right ha)) Nat.beq_refl])
+      (have credit (= (reach-mem (:id a) (tbl-scan act-id (act-of-run rid) (:acts w))) true))
+      (exact (scan-mem ActRow act-id (act-of-run rid) a (:acts w) (And.left ha) ar))
+      (rw [(And.right (And.right ha))] at credit)
+      (rw [(And.right retained)] at credit)
+      (cases credit))))
+
+(a/theorem retire-pre-removes-owned-resource [w :- World, r :- RunRow, x :- Nat]
+  (=> (List.Mem x (:resources r)) (resource-waiters-owned w (:id r) x)
+      (= (resource-has (retire-pre w r) x) false))
+  (intros hm owned)
+  (exact (retire-pre-removes-resource w r x hm (cancel-acts-erases-owned-resource-edges w (:id r) x owned))))
