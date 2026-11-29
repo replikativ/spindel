@@ -1758,7 +1758,9 @@
                                                  (persistent! kk))))))))
           (drop-adoption! w old-ab old-abk old-bs)
           (doseq [x rej] (ref-dec! w (rv w x)))))
-      (let [t5? (and (nil? e) (zero? (acount ins)))
+      ;; A forced restart cut all the old edges above. An empty INS
+      ;; after that cut is not evidence of a fresh T5 demand.
+      (let [t5? (and (not restart?) (nil? e) (zero? (acount ins)))
             r (new-run! w c (g c rw/C-EPOCH))
             k (when e (g e rw/E-CONT))
             ;; E is consumed in this commit (T11): re-armed with its delivery
