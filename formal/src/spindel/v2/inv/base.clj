@@ -2070,6 +2070,41 @@
       (List.Mem r (:runs (:world (world-step w it)))) (= (run-alive r) true)
       (= (in-live (:world (world-step w it)) (:id r)) true))
   (intros ha h hm hr) (exact (step-i4-acts-parked w it r ha (And.left (chain-start-parts w h)) (step-rule-r-safe w it h) hm hr)))
+;; L1 follows from the converged worklist and the normalized accepted step.
+(a/theorem step-l1-total [w :- World, it :- Item, y :- Nat]
+  (=> (= (:accepted (raw w it)) true)
+      (List.Mem y (all-ids (:world (world-step w it))))
+      (= (in-live (:world (world-step w it)) y) false)
+      (= (Bool.or (in-cleanup-rows (:world (world-step w it)) y)
+                  (Bool.or (admitted (:world (world-step w it)) y)
+                           (reach-mem y (storage (:world (world-step w it)))))) true))
+  (intros ha hm hl)
+  (exact (step-l1 w it y ha (live-converged-all _) (live-converged-all _) hm hl)))
+
+(a/theorem step-l1-comp-total [w :- World, it :- Item, c :- CompRow]
+  (=> (= (:accepted (raw w it)) true) (= (chain-start w) true)
+      (List.Mem c (:comps (:world (world-step w it))))
+      (= (in-live (:world (world-step w it)) (:id c)) false)
+      (= (Bool.or (:idle c) (:tomb c)) true))
+  (intros ha h hm hl)
+  (have a0 := (And.left (chain-start-parts w h)))
+  (have hn := (rule-r-normalized-ok _ (well-formed-raw w it (acts-parked-well-formed w a0))
+                (raw-acts-alive w it a0) (step-rule-r-safe w it h)))
+  (exact (step-l1-comp w it c ha (live-converged-all _) (live-converged-all _) hn hm hl)))
+
+(a/theorem step-l1-run-total [w :- World, it :- Item, r :- RunRow]
+  (=> (= (:accepted (raw w it)) true) (= (chain-start w) true)
+      (List.Mem r (:runs (:world (world-step w it))))
+      (= (in-live (:world (world-step w it)) (:id r)) false)
+      (= (run-alive r) false))
+  (intros ha h hm hl)
+  (cases hr (run-alive r))
+  (case [false] (rfl))
+  (case [true]
+    (have hw := (step-i4-p3 w it r ha h hm hr))
+    (rw [hl] at hw)
+    (simp at hw)))
+
 (a/theorem step-lit-i10-task-total [w :- World, it :- Item] (=> (= (chain-start w) true) (= (inv-i10-task (:world (world-step w it))) true))
   (intro h) (have p := (chain-start-parts w h))
   (exact (step-lit-i10-task w it (And.left p) (And.left (And.right (And.right p))) (step-rule-r-safe w it h))))

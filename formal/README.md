@@ -459,7 +459,7 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 | I16 / LOC3: a pending retirement precedes every item | `rinv` | `sys-reach-rinv` (`layer2.top`) | proved |
 | Z#77 `retire-clean` / `retire-quiet`: after `[:retire-local]` no run of a fork-local task, no cleanup entry, every fork-local task done | executable form in `oracle_test` (`fork-local-closure`) | none | **open** as theorems; checked on the replayed sample worlds only |
 | Z#69 scope parents acyclic | `scopes-acyclic` | `step-acyc` (`inv.acyclic`) | proved (alongside chain-start; not part of `inv`) |
-| L1 prompt reclamation | — | `step-l1`, `step-l1-comp`, `step-l1-run` (`inv`) | proved in state form, with `live-converged`/`normalized` premises that P1/P2 discharge; no packaged form |
+| L1 prompt reclamation | — | `step-l1-total`, `step-l1-comp-total`, `step-l1-run-total` (`inv.base`) | proved for accepted steps. P1 discharges live convergence and P2 discharges normalization from `chain-start` for the computation and run cases. |
 | L2 join | measure `mu-f`, bundle `l2-measure` | `step-mu-le`, `finally-exit-dec`, `slice-exit-retires`, `ack-dec`, `ack-retires` (`progress.measures`) | partial: fair termination is a paper argument; Z#66 is not modelled |
 | L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`) | partial: sequential by construction (D0); host ingress is not modelled |
 | L4 no resurrection | `raw-token-ok` | `step-l4` (`engine`) | proved |
