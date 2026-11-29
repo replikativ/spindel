@@ -1213,12 +1213,15 @@
     (apply (i14-validity-raw-weaken xq (List.append Nat t (List.cons Nat d xw)) true xq (List.append Nat (List.cons Nat d t) xw) _
              (fn [y :- Nat, hy :- (= (reach-mem y xq) true)] hy)))
     (intros y hy)
-    (simp only [List.append reach-mem-append Bool.or_eq_true] at hy) (simp only [reach-mem-append Bool.or_eq_true])
+    (change (= (reach-mem y (List.cons Nat d (List.append Nat t xw))) true) at hy)
+    (simp only [reach-mem-cons reach-mem-append] at hy)
+    (simp only [reach-mem-append reach-mem-cons])
     (cases hb (Nat.beq y d))
-    (case [true] (apply Or.inr) (simp only [reach-mem hb]))
+    (case [true] (simp only [hb Bool.true_or Bool.or_true]))
     (case [false]
-      (simp only [reach-mem hb] at hy)
-      (cases hy) (case [inl a1] (exact (Or.inl a1))) (case [inr a2] (apply Or.inr) (simp only [reach-mem hb]) (exact a2)))
+      (simp only [hb Bool.false_or] at hy)
+      (simp only [hb Bool.false_or])
+      (exact hy))
     (exact h1)))
 
 ;; an allocation by a fresh edge opens the strict window
