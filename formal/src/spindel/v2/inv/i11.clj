@@ -415,7 +415,9 @@
       (exact (And.intro e hh)))
   (case [inr b]
     (apply Or.inr)
-    (simp only [obligations handled-ids reach-mem-nat-app Bool.or_eq_true])
+    (simp only [obligations reach-mem-nat-app Bool.or_eq_true])
+    (apply Or.inr)
+    (simp only [ordinary-obligations handled-ids reach-mem-nat-app Bool.or_eq_true])
     (cases b)
     (case [inl a] (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl a)))))))
     (case [inr b]
@@ -501,7 +503,7 @@
     (simp only [tof-pair i10-current-run-key i10-current-task-key hz hx Bool.not_true Bool.false_or] at tp)
     (have eo := (Nat.eq_of_beq_eq_true tp))
     (have sm (= (reach-mem (:id r) (tbl-scan run-id run-alive (:runs w))) true)) (exact (scan-mem RunRow run-id run-alive r (:runs w) mr po))
-    (have om (= (reach-mem (:id r) (obligations w)) true)) (simp only [obligations reach-mem-nat-app sm Bool.true_or Bool.or_true])
+    (have om (= (reach-mem (:id r) (obligations w)) true)) (simp only [obligations ordinary-obligations reach-mem-nat-app sm Bool.true_or Bool.or_true])
     (have ro (Reach (retain-succ w) (obligations w) (:id r))) (exact (Reach.root (:id r) (Iff.mp (reach-mem-iff (:id r) (obligations w)) om)))
     (have tz := (task-id-pos w t hs mt))
     (have oz (= (Nat.beq (:of r) 0) false)) (rw [eo]) (exact tz)
@@ -646,10 +648,18 @@
   (have hs2 (= (reach-mem y (anc-close w (storage-gather w (live-list w)))) true)) (exact hs)
   (exact (anc-close-mono w _ _ y sub hs2)))
 
+(a/theorem lexical-boundary-obligation [w :- World, r :- RunRow]
+  (=> (List.Mem r (:runs w)) (= (run-fins-open r) true)
+      (= (reach-mem (:id r) (obligations w)) true))
+  (intros hr hf)
+  (have h (= (reach-mem (:id r) (tbl-scan run-id run-fins-open (:runs w))) true))
+  (exact (scan-mem RunRow run-id run-fins-open r (:runs w) hr hf))
+  (simp only [obligations reach-mem-nat-app h Bool.true_or]))
+
 (a/theorem cleanup-obl [w :- World, y :- Nat]
   (=> (= (reach-mem y (cleanup-rows w)) true) (= (reach-mem y (:visited (obl-reach w))) true))
   (intro hc)
-  (have om (= (reach-mem y (obligations w)) true)) (simp only [obligations handled-ids reach-mem-nat-app hc Bool.or_true])
+  (have om (= (reach-mem y (obligations w)) true)) (simp only [obligations ordinary-obligations handled-ids reach-mem-nat-app hc Bool.or_true])
   (exact (Iff.mpr (obl-iff w y) (Reach.root y (Iff.mp (reach-mem-iff y (obligations w)) om)))))
 
 (a/theorem obl-ok-of [w :- World, y :- Nat]
@@ -697,3 +707,117 @@
   (simp only [chain-to-i11a a1 a2 a3 Bool.and_self]))
 (a/theorem step-i11a-total [w :- World, it :- Item] (=> (= (chain-to-i11a w) true) (= (inv-i11a (:world (world-step w it))) true))
   (intro h) (exact (And.right (And.right (chain-to-i11a-parts _ (step-chain-to-i11a w it h))))))
+
+;; A lexical boundary update can replace the stack, held-slice bit and
+;; effect index. The Rule R hypotheses below are its existing safety
+;; obligations, checked by the oracle at every accepted transition.
+(a/theorem lexical-boundary-i11-after-rule-r
+  [w :- World, rid :- Nat, b :- LexicalBoundary, held :- Bool, index :- Nat]
+  (let [next (run-upd w rid (run-boundary b held index))]
+    (=> (= (root-scope-reserved w) true) (= (i10-current w) true)
+        (= (acts-alive next) true) (= (tombs-dormant 0 next) true) (= (rule-r-safe next) true)
+        (= (inv-i11a (rule-r next)) true)))
+  (intros hr hc ha ht hs)
+  (have hroot := (root-scope-reserved-run-upd w rid (run-boundary b held index)
+                   (run-boundary-id b held index) (fn [r :- RunRow] (Eq.refl (:scope r))) hr))
+  (have hkeys := (i10-current-exempt-run-upd (List.nil Nat) (List.nil Nat) w rid
+                   (run-boundary b held index) (run-boundary-id b held index)
+                   (fn [r :- RunRow] (Eq.refl (i10-current-run-key r))) hc))
+  (apply i11a-of)
+  (exact (root-scope-reserved-rule-r _ hroot hs))
+  (exact (i10-current-exempt-rule-r (List.nil Nat) (List.nil Nat) _ ha ht hkeys hs))
+  (exact (rule-r-i3-step _ (live-converged-all _) (live-converged-all _))))
+
+(a/theorem head-keeps-finalizer-refs [b :- LexicalBoundary, fs :- (List Finalizer)]
+  (= (fin-refs (set-head-boundary b fs)) (fin-refs fs))
+  (cases fs) (all_goals (rfl)))
+
+(a/theorem head-keeps-run-storage [b :- LexicalBoundary, held :- Bool, index :- Nat, r :- RunRow]
+  (= (run-stored (run-boundary b held index r)) (run-stored r))
+  (simp only [run-stored run-boundary head-keeps-finalizer-refs]))
+
+;; The run is either alive or already unwinding. This is the participant
+;; admitted to a lexical clause on normal entry and retained across T14.
+(a/theorem lexical-head-preserves-round-facts
+  [w :- World, r :- RunRow, b :- LexicalBoundary, held :- Bool, index :- Nat]
+  (=> (= (round-facts w) true) (List.Mem r (:runs w))
+      (= (Bool.or (run-alive r) (run-unwinding r)) true)
+      (= (round-facts (run-upd w (:id r) (run-boundary b held index))) true))
+  (intros h hm hv)
+  (have p := (round-facts-parts w h))
+  (have hd (forall [x :- RunRow] (= (run-down (run-boundary b held index) x) true)))
+  (intro x)
+  (have ea (= (run-alive (run-boundary b held index x)) (run-alive x))) (rfl)
+  (have eo (= (:of (run-boundary b held index x)) (:of x))) (rfl)
+  (cases ha (run-alive x))
+  (case [true] (simp only [run-down ea eo ha Nat.beq_refl Bool.not_true Bool.false_or Bool.and_self]))
+  (case [false] (simp only [run-down ea eo ha Nat.beq_refl Bool.not_false Bool.true_or]))
+  (have hs (= (sn-keep (run-boundary b held index) r) true))
+  (have ea (= (run-alive (run-boundary b held index r)) (run-alive r))) (rfl)
+  (have em (= (:mode (run-boundary b held index r)) (:mode r))) (rfl)
+  (cases ha (run-alive r))
+  (case [true] (simp [sn-keep sn-one ea ha]))
+  (case [false]
+    (simp only [ha Bool.false_or run-unwinding Nat.beq_eq] at hv)
+    (simp [sn-keep sn-one em hv mode-unwinding mode-normal]))
+  (apply round-facts-intro)
+  (exact (i7-idle-run-upd-at w r _ (run-boundary-id b held index) hm (hd r) hs (And.left p)))
+  (apply marks-on-dep-intro)
+  (exact (well-formed-run-upd w (:id r) _ (run-boundary-id b held index)
+           (i7-idle-well-formed w (And.left p))))
+  (exact (marks-on-dep-rest-of w (And.left (And.right p))))
+  (apply refs-not-edges-run-upd-m)
+  (exact (run-boundary-id b held index))
+  (intros x y) (rw [(head-keeps-run-storage b held index x)]) (intro hy) (exact hy)
+  (exact (And.left (And.right (And.right p))))
+  (exact (act-runs-alive-run-upd w (:id r) _ (run-boundary-id b held index)
+           (fn [x :- RunRow] (Eq.refl (run-alive x))) (And.left (And.right (And.right (And.right p))))))
+  (exact (tombs-dormant-run-upd-m 0 w (:id r) _ (run-boundary-id b held index) hd
+           (And.right (And.right (And.right (And.right p)))))))
+
+(a/theorem lexical-head-preserves-i11
+  [w :- World, r :- RunRow, b :- LexicalBoundary, held :- Bool, index :- Nat]
+  (=> (= (round-facts w) true) (= (root-scope-reserved w) true) (= (i10-current w) true)
+      (List.Mem r (:runs w)) (= (Bool.or (run-alive r) (run-unwinding r)) true)
+      (= (inv-i11a (rule-r (run-upd w (:id r) (run-boundary b held index)))) true))
+  (intros h hr hc hm hv)
+  (have q := (lexical-head-preserves-round-facts w r b held index h hm hv))
+  (have p := (round-facts-parts _ q))
+  (exact (lexical-boundary-i11-after-rule-r w (:id r) b held index hr hc
+           (act-runs-alive-acts-alive _ (And.left (And.right (And.right (And.right p)))))
+           (And.right (And.right (And.right (And.right p)))) (rule-r-safe-round-facts _ q))))
+
+;; T26 removes the executing head. Its report contains only opaque outcomes,
+;; so even recording a failure cannot create an entity or a reachability edge.
+(a/theorem lexical-exit-preserves-i11
+  [w :- World, rid :- Nat, report :- (List CloseFailure)]
+  (let [next (set-close-failures (run-upd w rid run-fin-pop) report)]
+    (=> (= (round-facts w) true) (= (root-scope-reserved w) true) (= (i10-current w) true)
+        (= (inv-i11a (rule-r next)) true)))
+  (intros h hr hc)
+  (have p := (round-facts-parts w h))
+  (have key (forall [r :- RunRow] (= (i7-idle-run-key (run-fin-pop r)) (i7-idle-run-key r))))
+  (intro r) (rfl)
+  (have q (= (round-facts (set-close-failures (run-upd w rid run-fin-pop) report)) true))
+  (apply round-facts-intro)
+  (exact (i7-idle-run-upd w rid run-fin-pop run-fin-pop-id key (And.left p)))
+  (apply marks-on-dep-intro)
+  (exact (well-formed-run-upd w rid run-fin-pop run-fin-pop-id (i7-idle-well-formed w (And.left p))))
+  (exact (marks-on-dep-rest-of w (And.left (And.right p))))
+  (exact (refs-not-edges-run-upd-m w rid run-fin-pop run-fin-pop-id run-fin-pop-sub (And.left (And.right (And.right p)))))
+  (exact (act-runs-alive-run-upd w rid run-fin-pop run-fin-pop-id (fn [x :- RunRow] (Eq.refl (run-alive x)))
+           (And.left (And.right (And.right (And.right p))))))
+  (exact (tombs-dormant-run-upd 0 w rid run-fin-pop run-fin-pop-id key (And.right (And.right (And.right (And.right p))))))
+  (have pp := (round-facts-parts _ q))
+  (have safe := (rule-r-safe-round-facts _ q))
+  (apply i11a-of)
+  (apply root-scope-reserved-rule-r)
+  (exact (root-scope-reserved-run-upd w rid run-fin-pop run-fin-pop-id (fn [r :- RunRow] (Eq.refl (:scope r))) hr))
+  (exact safe)
+  (apply (i10-current-exempt-rule-r (List.nil Nat) (List.nil Nat)))
+  (exact (act-runs-alive-acts-alive _ (And.left (And.right (And.right (And.right pp))))))
+  (exact (And.right (And.right (And.right (And.right pp)))))
+  (exact (i10-current-exempt-run-upd (List.nil Nat) (List.nil Nat) w rid run-fin-pop run-fin-pop-id
+           (fn [r :- RunRow] (Eq.refl (i10-current-run-key r))) hc))
+  (exact safe)
+  (exact (rule-r-i3-step _ (live-converged-all _) (live-converged-all _))))

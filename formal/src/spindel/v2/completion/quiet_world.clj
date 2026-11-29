@@ -753,7 +753,7 @@
   (all_goals (simp [t7-track t9-fire fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t18-resource-fire t5-start t6-await t11-dispatch
                     t12-complete t-schedule t-take t-finalize t-open-scope t-finally-enter t-finally-exit t-finally-leave t-slice-exit
                     t21-release-world tok-run run-find comp-find edge-find resource-find resource-has source-find rn cn en zn sn hr
-                    tbl-find tbl-has refuse in-cleanup arm-refused in-finally await-refused take-refused complete-refused fins-open opt-test
+                    tbl-find tbl-has refuse in-cleanup arm-refused await-refused take-refused complete-refused fins-open opt-test
                     t-own own-ok t-owned-done t-drain t28-retire-local t-reject fn0 tbl-any]))
   (all_goals (cases hh)))
 

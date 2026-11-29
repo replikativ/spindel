@@ -64,6 +64,7 @@
   on merge."
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
+            [spindel.v2.cleanup :refer :all]
             [spindel.v2.step :refer :all]
             [spindel.v2.engine :refer :all]
             [spindel.v2.inv.marks-step :refer [chain-to-marks-waiting]]
@@ -3003,3 +3004,62 @@
   (intro h) (cases hr (:rpend (cells k)))
   (case [false] (simp only [sys-retire hr]) (exact h))
   (case [true] (simp only [sys-retire hr]) (apply (rinv-off cells k _ h)) (rfl)))
+
+;; T24 checks the observation origin independently of the ownership path
+;; to the target. A capability for a child is consumed in its parent.
+(a/defn cleanup-owned-join [cells :- (=> Nat Cell), world :- Nat, origin :- Nat, target :- Nat, fuel :- (List Nat)] Bool
+  (Bool.and (Nat.beq world origin)
+            (Bool.and (Bool.not (Nat.beq target world)) (owned-under cells world target fuel))))
+
+(a/theorem cleanup-copied-origin-refused [cells :- (=> Nat Cell), child :- Nat, parent :- Nat, target :- Nat, fuel :- (List Nat)]
+  (=> (= (Nat.beq child parent) false)
+      (= (cleanup-owned-join cells child parent target fuel) false))
+  (intro h) (simp only [cleanup-owned-join h Bool.false_and]))
+
+(a/theorem cleanup-parent-can-join-child [cells :- (=> Nat Cell), child :- Nat, parent :- Nat]
+  (=> (= (Nat.beq child parent) false) (= (:owner (cells child)) parent)
+      (= (cleanup-owned-join cells parent parent child (List.cons Nat child (List.nil Nat))) true))
+  (intros hn ho)
+  (simp only [cleanup-owned-join owned-under ho hn Nat.beq_refl Bool.not_false Bool.true_and Bool.false_or]))
+
+(a/defn family-cleanup-await [cells :- (=> Nat Cell), world :- Nat, stamp :- Nat,
+                              q :- CleanupWait, fuel :- (List Nat)] Outcome
+  (let [c (cells world)]
+    (if (Bool.or (:unborn c) (:rpend c)) (refuse (:world c))
+      (t24-await (:world c) stamp world
+                 (cleanup-owned-join cells world (:origin (:token q)) (:operation q) fuel) q))))
+
+(a/defn family-cleanup-complete [cells :- (=> Nat Cell), world :- Nat, token :- CleanupToken, failed :- Bool] Outcome
+  (let [c (cells world)]
+    (if (Bool.or (:unborn c) (:rpend c)) (refuse (:world c))
+      (t25-complete (:world c) world token failed))))
+
+;; The selected cell receives the normalized outcome. A parent and a fork
+;; may carry identical descriptors at the cut and consume them separately.
+(a/inductive LexicalItem []
+  (register [stamp Nat] [region Nat])
+  (enter [stamp Nat] [body FinalizerBody])
+  (wait [stamp Nat] [waiter CleanupWait] [fuel (List Nat)])
+  (deliver [token CleanupToken] [failed Bool])
+  (exit [stamp Nat] [region Nat] [prior (List Nat)] [failed Bool] [value Nat]))
+
+(a/defn family-lexical-raw [cells :- (=> Nat Cell), k :- Nat, it :- LexicalItem] Outcome
+  (let [c (cells k) w (:world c)]
+    (if (Bool.or (:unborn c) (:rpend c)) (refuse w)
+      (match it
+        (register st region) (register-lexical-region w st region)
+        (enter st b) (t23-enter w st b)
+        (wait st q fuel) (family-cleanup-await cells k st q fuel)
+        (deliver token failed) (family-cleanup-complete cells k token failed)
+        (exit st region prior failed value) (:step (t26-finish w st region prior failed value))))))
+
+(a/defn sys-lexical-step [cells :- (=> Nat Cell), k :- Nat, it :- LexicalItem] (=> Nat Cell)
+  (fupd cells k (merge-cell (cells k) (:world (then-rule-r (family-lexical-raw cells k it))))))
+
+(a/theorem lexical-other-world-unchanged [cells :- (=> Nat Cell), k :- Nat, j :- Nat, it :- LexicalItem]
+  (=> (Not (= j k)) (= (sys-lexical-step cells k it j) (cells j)))
+  (intro h) (simp only [sys-lexical-step fupd (nbeq-ne j k h)]))
+
+(a/theorem fork-inherits-lexical-descriptors [c :- Cell, k :- Nat, owner :- Nat, rid :- Nat]
+  (= (run-find (:world (fork-cell c k owner)) rid) (run-find (:world c) rid))
+  (rfl))

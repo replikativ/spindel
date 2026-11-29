@@ -66,6 +66,7 @@
          `step-i11a-total`)."
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
+            [spindel.v2.cleanup :refer :all]
             [spindel.v2.edits :refer :all]
             [spindel.v2.reach :refer :all]
             [spindel.v2.retain :refer :all]
@@ -185,7 +186,7 @@
   (nat-app (tbl-scan task-id (fn [t :- TaskRow] (Nat.blt 0 (:handles t))) (:tasks w))
   (nat-app (tbl-scan source-id (fn [x :- SourceRow] (Nat.blt 0 (:handles x))) (:sources w))
            (tbl-scan pub-id (fn [p :- PubRow] (Nat.blt 0 (:handles p))) (:pubs w))))))
-(a/defn obligations [w :- World] (List Nat)
+(a/defn ordinary-obligations [w :- World] (List Nat)
   (nat-app (tbl-scan scope-id is-open-explicit (:scopes w))
   (nat-app (tbl-scan run-id run-alive (:runs w))
   (nat-app (tbl-ids resource-id (:res w))
@@ -194,6 +195,8 @@
   (nat-app (handled-ids w)
   (nat-app (nz (:pending-act w))
            (cleanup-rows w)))))))))
+(a/defn obligations [w :- World] (List Nat)
+  (nat-app (tbl-scan run-id run-fins-open (:runs w)) (ordinary-obligations w)))
 (a/defn obl-reach [w :- World] ReachResult
   (reach-run-l (List.cons Nat 0 (List.append Nat (obligations w) (succ-all w (all-ids w))))
                (retain-succ w) (obligations w)))
@@ -1549,7 +1552,7 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse]) (exact h)
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse]) (exact h)
   (simp only [t-finally-enter ht hg accept]) (exact (sl-run-upd x w _ _ (keeps-run-fin-push x _) h)))
 
@@ -1808,7 +1811,7 @@
   (simp only [t-schedule hf hg refuse]) (exact h)
   (have hg2 := hg)
   (simp only [schedule-ok Bool.and_eq_true] at hg2)
-  (have hb (= (tbl-any run-slice (:runs w)) false)) (exact (bnot-true _ (And.right (And.right (And.right hg2)))))
+  (have hb (= (tbl-any run-slice (:runs w)) false)) (exact (bnot-true _ (And.right (And.right (And.right (And.right hg2))))))
   (simp only [t-schedule hf hg accept])
   (exact (i10-slice-intro rid _ (sl-enter w rid hb))))
 
@@ -1822,7 +1825,7 @@
   (have hg2 := hg)
   (simp only [cleanup-ready Bool.and_eq_true] at hg2)
   (have hb (= (tbl-any run-slice (:runs w)) false))
-  (exact (bnot-true _ (And.right (And.right (And.right (And.right hg2))))))
+  (exact (bnot-true _ (And.right (And.right (And.right (And.right (And.right hg2)))))))
   (simp only [t-finalize hf hg accept])
   (exact (i10-slice-intro rid _ (sl-enter w rid hb))))
 
@@ -3564,7 +3567,7 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse]) (exact h)
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse]) (exact h)
   (simp only [t-finally-enter ht hg accept]) (exact (s9-run-upd w _ _ (keeps9-run-fin-push _) h)))
 
@@ -3987,3 +3990,82 @@
       (= (tbl-all (wait-cred-ok (:world (world-step w it))) (:edges (:world (world-step w it)))) true))
   (intros hs hr)
   (exact (i5-wait-of-well-formed _ (step-well-formed w it hs hr))))
+
+(a/theorem lexical-boundary-preserves-i9 [w :- World, rid :- Nat, b :- LexicalBoundary, held :- Bool, index :- Nat]
+  (=> (= (inv-i9 w) true)
+      (= (inv-i9 (run-upd w rid (run-boundary b held index))) true))
+  (apply s9-run-upd)
+  (intro r) (exact (And.intro (rfl) (rfl))))
+
+(a/theorem t23-preserves-i9 [w :- World, stamp :- Nat, body :- FinalizerBody]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t23-enter w stamp body))) true))
+  (intro h)
+  (cases hr (tok-run w stamp))
+  (case [none] (simp only [t23-enter hr refuse]) (exact h))
+  (case [some r]
+    (cases hg (Bool.not (registered-head (:finalizers r) (:region body))))
+    (case [true] (simp only [t23-enter hr hg refuse]) (exact h))
+    (case [false] (simp only [t23-enter hr hg accept])
+      (exact (lexical-boundary-preserves-i9 w (:id r) _ true (:effect-index r) h)))))
+
+(a/theorem dispatch-cleanup-preserves-i9 [w :- World, r :- RunRow, d :- CleanupDispatch]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (dispatch-cleanup w r d))) true))
+  (intro h)
+  (cases hg (Bool.or (slice-held w) (Bool.not (opt-some (:resume d)))))
+  (case [true] (simp only [dispatch-cleanup hg refuse]) (exact h))
+  (case [false] (simp only [dispatch-cleanup hg accept])
+    (exact (lexical-boundary-preserves-i9 w (:id r) _ true (:effect-index r) h))))
+
+(a/theorem t25-preserves-i9 [w :- World, world :- Nat, t :- CleanupToken, failed :- Bool]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t25-complete w world t failed))) true))
+  (intro h)
+  (cases hr (run-find w (:run t)))
+  (case [none] (simp only [t25-complete hr refuse]) (exact h))
+  (case [some r]
+    (cases hf (:finalizers r))
+    (case [nil] (simp only [t25-complete hr hf refuse]) (exact h))
+    (case [cons f fs] (simp only [t25-complete hr hf])
+      (exact (dispatch-cleanup-preserves-i9 w r _ h)))))
+
+(a/theorem t24-preserves-i9 [w :- World, stamp :- Nat, world :- Nat, owned :- Bool, q :- CleanupWait]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t24-await w stamp world owned q))) true))
+  (intro h)
+  (cases hr (tok-run w stamp))
+  (case [none] (simp only [t24-await hr refuse]) (exact h))
+  (case [some r]
+    (cases hf (:finalizers r))
+    (case [nil] (simp only [t24-await hr hf refuse]) (exact h))
+    (case [cons f fs]
+      (cases hb (:boundary f))
+      (case [inactive] (simp only [t24-await hr hf hb refuse]) (exact h))
+      (case [waiting b old] (simp only [t24-await hr hf hb refuse]) (exact h))
+      (case [executing b]
+        (cases hg (wait-admissible owned world r b q))
+        (case [false] (simp only [t24-await hr hf hb hg refuse]) (exact h))
+        (case [true] (simp only [t24-await hr hf hb hg accept])
+          (exact (lexical-boundary-preserves-i9 w (:id r) _ false _ h)))))))
+
+(a/theorem t26-preserves-i9 [w :- World, stamp :- Nat, region :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t26-exit w stamp region))) true))
+  (intro h)
+  (cases hr (tok-run w stamp))
+  (case [none] (simp only [t26-exit hr refuse]) (exact h))
+  (case [some r]
+    (cases hf (:finalizers r))
+    (case [nil] (simp only [t26-exit hr hf refuse]) (exact h))
+    (case [cons f fs]
+      (cases hb (:boundary f))
+      (case [inactive] (simp only [t26-exit hr hf hb refuse]) (exact h))
+      (case [waiting b old] (simp only [t26-exit hr hf hb refuse]) (exact h))
+      (case [executing b]
+        (cases hg (Nat.beq region (:region b)))
+        (case [false] (simp only [t26-exit hr hf hb hg refuse]) (exact h))
+        (case [true] (simp only [t26-exit hr hf hb hg accept])
+          (exact (s9-run-upd w (:id r) run-fin-pop keeps9-run-fin-pop h)))))))
+
+(a/theorem lexical-i9-after-rule-r [o :- Outcome]
+  (=> (= (inv-i9 (:world o)) true) (= (inv-i9 (:world (then-rule-r o))) true))
+  (intro h)
+  (cases ha (:accepted o))
+  (case [false] (simp only [then-rule-r ha]) (exact h))
+  (case [true] (simp only [then-rule-r ha accept]) (exact (s9-rule-r _ h))))

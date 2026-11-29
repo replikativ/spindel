@@ -211,8 +211,8 @@
    'well-formed-t-finally-enter
    (walk/postwalk-replace
     {'(well-formed-run-upd w (:id r) _ (run-fin-push-id _) h)
-     '(well-formed-run-upd w (:id r) (site-gen [fz :- Finalizer] (run-fin-push fz) (Finalizer.mk 0 (:effect-index r) (List.nil Nat)))
-        (run-fin-push-id (Finalizer.mk 0 (:effect-index r) (List.nil Nat))) h)}
+     '(well-formed-run-upd w (:id r) (site-gen [fz :- Finalizer] (run-fin-push fz) (open-region (:effect-index r)))
+        (run-fin-push-id (open-region (:effect-index r))) h)}
     (theorem-source 'well-formed-t-finally-enter))})
 
 ;; Gates: a node whose last premise is a continuation (the item's world) that runs only past a

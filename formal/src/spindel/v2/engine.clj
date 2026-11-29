@@ -192,6 +192,7 @@
         armed wait edges and its armed member dep edges with `deb-result` (err ::closed = 2 for
         a mailbox, semaphore or undelivered deferred, step.clj `source-result`), then T10."
   (:require [ansatz.core :as a]
+            [spindel.v2.cleanup :refer :all]
             [spindel.v2.state :refer :all]
             [spindel.v2.edits :refer :all]
             [spindel.v2.reach :refer :all]
@@ -1477,7 +1478,8 @@
 ;; (creditor A) otherwise and for resources (Z#6); cont per §2's re-entrancy rule (Y#3):
 ;; cont = k only for mode `one` in a run with no finalizer entry (neither an open region nor a
 ;; running finally clause: T11 must not re-enter a clause) and no resource, as `track-cont`
-(a/defn fin-region [fz :- Finalizer] Bool (Nat.beq (:f fz) 0))
+(a/defn fin-region [fz :- Finalizer] Bool
+  (match (:boundary fz) (inactive) true (executing b) false (waiting b q) false))
 (a/defn await-cont [r :- RunRow, mode :- Nat, k :- Nat] Nat
   (if (Bool.and (Nat.beq mode am-one) (Bool.and (fins-empty (:finalizers r)) (nats-empty (:resources r)))) k cont-restart))
 ;; The rule as theorems (true also when k itself is the restart code): a mode other than `one`, a
@@ -1874,10 +1876,14 @@
              (:effect-index r) (:finalizers r) (:resources r)))
 (a/theorem run-enter-row-id [r :- RunRow] (= (run-id (run-enter-row r)) (run-id r)) (rfl))
 (a/defn run-slice [r :- RunRow] Bool (:slice r))
+(a/defn sealed-wait [r :- RunRow] Bool
+  (match (:finalizers r) nil false
+         (cons h tail) (match (:boundary h) (inactive) false (executing b) false (waiting b q) true)))
+
 (a/defn schedule-ok [w :- World, r :- RunRow] Bool
   (Bool.and (Nat.beq (:act r) act-active)
    (Bool.and (Nat.beq (:mode r) mode-normal)
-    (Bool.and (Bool.not (:slice r)) (Bool.not (tbl-any run-slice (:runs w)))))))
+    (Bool.and (Bool.not (:slice r)) (Bool.and (Bool.not (sealed-wait r)) (Bool.not (tbl-any run-slice (:runs w))))))))
 (a/defn t-schedule [w :- World, rid :- Nat] Outcome
   (match (run-find w rid)
     none (refuse w)
@@ -2352,10 +2358,10 @@
 ;; clause (F 1, at = effect-index, refs []); `finally-leave` pops the head clause. So the list
 ;; nests regions and running clauses as the CPS body does; the engine's R-FINS is the number of
 ;; regions (`fin-region`), R-INFIN the number of clauses (`fin-running`).
-(a/defn fin-running [fz :- Finalizer] Bool (Bool.not (Nat.beq (:f fz) 0)))
+(a/defn fin-running [fz :- Finalizer] Bool (Bool.not (fin-region fz)))
 (a/defn finally-exit-refused [fs :- (List Finalizer)] Bool (match fs nil true (cons h t) (fin-running h)))
 (a/defn finally-leave-refused [fs :- (List Finalizer)] Bool (match fs nil true (cons h t) (fin-region h)))
-(a/defn fin-mark [r :- RunRow] Finalizer (Finalizer.mk 1 (:effect-index r) (List.nil Nat)))
+(a/defn fin-mark [r :- RunRow] Finalizer (active-region (:effect-index r) (empty-finalizer-body (:effect-index r))))
 (a/defn fins-exit [m :- Finalizer, fs :- (List Finalizer)] (List Finalizer)
   (match fs nil (List.nil Finalizer) (cons h t) (List.cons Finalizer m t)))
 (a/defn run-fin-exit [r :- RunRow] RunRow
@@ -2364,11 +2370,15 @@
 (a/theorem run-fin-exit-id [r :- RunRow] (= (run-id (run-fin-exit r)) (run-id r)) (rfl))
 (a/defn run-in-finally [r :- RunRow] Bool (tbl-any fin-running (:finalizers r)))
 
+(a/defn region-open-ok [r :- RunRow] Bool (Bool.and (run-normal r) (Bool.not (run-in-finally r))))
+(a/theorem region-open-normal [r :- RunRow]
+  (=> (= (region-open-ok r) true) (= (run-normal r) true))
+  (intro h) (simp only [region-open-ok Bool.and_eq_true] at h) (exact (And.left h)))
 (a/defn t-finally-enter [w :- World, st :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (run-normal r)
-                 (accept (run-upd w (:id r) (run-fin-push (Finalizer.mk 0 (:effect-index r) (List.nil Nat)))))
+    (some r) (if (region-open-ok r)
+                 (accept (run-upd w (:id r) (run-fin-push (open-region (:effect-index r)))))
                  (refuse w))))
 (a/defn run-unwinding [r :- RunRow] Bool (Nat.beq (:mode r) mode-unwinding))
 (a/defn t-finally-exit [w :- World, st :- Nat] Outcome
@@ -2398,7 +2408,7 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse]) (exact h)
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse]) (exact h)
   (simp only [t-finally-enter ht hg accept]) (exact (well-formed-run-upd w (:id r) _ (run-fin-push-id _) h)))
 
@@ -2407,7 +2417,7 @@
   (intro ha)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse])
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse])
   (simp [t-finally-enter ht hg accept] at ha))
 
@@ -2487,7 +2497,7 @@
   (Bool.and (Nat.beq (:act r) act-done)
    (Bool.and (run-unwinding r)
     (Bool.and (Bool.not (fins-empty (:finalizers r)))
-     (Bool.and (Bool.not (:slice r)) (Bool.not (tbl-any run-slice (:runs w))))))))
+     (Bool.and (Bool.not (:slice r)) (Bool.and (Bool.not (sealed-wait r)) (Bool.not (tbl-any run-slice (:runs w)))))))))
 (a/defn t-finalize [w :- World, rid :- Nat] Outcome
   (match (run-find w rid)
     none (refuse w)
@@ -2560,7 +2570,7 @@
 ;; without a token at the end of with-scope; closing a closed scope repeats the cascade)
 ;; the run's current scope must exist (it always does: a run's scope exists, I1; the guard keeps
 ;; the new scope's parent existing without that invariant, literal I1 proof spindel.v2.inv.i1-scopes)
-(a/defn open-ok [w :- World, r :- RunRow] Bool (Bool.and (run-normal r) (scope-has w (cur-scope w r))))
+(a/defn open-ok [w :- World, r :- RunRow] Bool (Bool.and (region-open-ok r) (scope-has w (cur-scope w r))))
 (a/defn t-open-scope [w :- World, st :- Nat, s :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
@@ -2816,7 +2826,8 @@
 
 ;; ---- B8 for spawn and create-comp: refused in a cleanup slice (a valid token of an
 ;; unwinding run)
-(a/defn in-cleanup [w :- World, st :- Nat] Bool (opt-test run-unwinding (tok-run w st)))
+(a/defn run-cleaning [r :- RunRow] Bool (Bool.or (run-unwinding r) (run-in-finally r)))
+(a/defn in-cleanup [w :- World, st :- Nat] Bool (opt-test run-cleaning (tok-run w st)))
 ;; I8 (spindel.v2.inv.i8): a task run spawns a task / creates a source owned by its current scope; refused
 ;; when that scope is not open. A reachable-equivalent guard (an alive task run's current scope is
 ;; open: tripwire `cur-open-ok` on the random drivers and the oracle; its proof is obligation P10) that
@@ -3234,35 +3245,15 @@
 ;; released-ex / delivers it to a value-async callback; no item). Write, deliver, post, release and
 ;; close stay as Z#40. (`host-item-refused` refuses the host's items only while no slice is held.)
 (a/defn host-await-refused [w :- World, d :- Nat] Bool (Bool.or (world-released w) (deb-consuming w d)))
-;; C1, B8 reduced (finalizers are synchronous): in a cancelled run's finally clause (its cleanup
-;; slice, `in-cleanup`) every await and take is refused, settled debtor or not (engine
-;; `unwinding-finalizer-refusal`: the effect fails with ::invalid :finalizer, no commit). A
-;; suspending effect in a normal run's finally clause (between `finally-exit` and `finally-leave`,
-;; `in-finally`) also fails with no commit (engine `finalizer-refusal`, C1 A5): an await whose
-;; debtors are not settled now (`settled-now`, engine `settled-now?`: a live computation, a
-;; completed task, a delivered deferred, a fired resource, any other source read at once; `one`
-;; and `all` need every debtor, `any` one), a take with nothing to take on an open source, and
-;; every arm (sleep, offload, await-op).
-(a/defn in-finally [w :- World, st :- Nat] Bool (opt-test run-in-finally (tok-run w st)))
-(a/defn arm-refused [w :- World, st :- Nat] Bool (Bool.or (in-cleanup w st) (in-finally w st)))
-(a/defn settled-now [w :- World, d :- Nat] Bool
-  (match (comp-find w d)
-    none (match (source-find w d)
-           none (Bool.or (deb-final w d) (res-fired w d))
-           (some s) (Bool.or (Bool.not (Nat.beq (:kind s) sk-deferred)) (source-delivered s)))
-    (some c) (comp-live c)))
-(a/defn settled-mode [w :- World, ds :- (List Nat), mode :- Nat] Bool
-  (if (Nat.beq mode am-any) (tbl-any (settled-now w) ds) (tbl-all (settled-now w) ds)))
-(a/defn finally-suspends [w :- World, st :- Nat, ds :- (List Nat), mode :- Nat] Bool
-  (Bool.and (in-finally w st) (Bool.not (settled-mode w ds mode))))
+;; B8: ordinary waits and resource arms are refused throughout lexical cleanup.
+(a/defn arm-refused [w :- World, st :- Nat] Bool (in-cleanup w st))
 (a/defn await-refused [w :- World, st :- Nat, ds :- (List Nat), mode :- Nat] Bool
-  (Bool.or (in-cleanup w st) (Bool.or (finally-suspends w st ds mode) (await-kind-refused w ds))))
-(a/defn take-refused [w :- World, st :- Nat, x :- Nat] Bool
-  (Bool.or (in-cleanup w st) (Bool.and (in-finally w st) (Bool.not (opt-test take-ready (source-find w x))))))
+  (Bool.or (in-cleanup w st) (await-kind-refused w ds)))
+(a/defn take-refused [w :- World, st :- Nat, x :- Nat] Bool (in-cleanup w st))
 (a/theorem arm-refused-cleanup [w :- World, st :- Nat] (=> (= (arm-refused w st) false) (= (in-cleanup w st) false))
-  (intro h) (cases hc (in-cleanup w st)) (case [false] (rfl)) (case [true] (simp [arm-refused hc] at h)))
+  (intro h) (exact h))
 (a/theorem take-refused-cleanup [w :- World, st :- Nat, x :- Nat] (=> (= (take-refused w st x) false) (= (in-cleanup w st) false))
-  (intro h) (cases hc (in-cleanup w st)) (case [false] (rfl)) (case [true] (simp [take-refused hc] at h)))
+  (intro h) (exact h))
 ;; C0 (engine session, 2026-11-16): T8 observe on a stream is refused as await/T22 (the engine
 ;; delivers an error to the callback, creates no edge and logs no item)
 (a/defn t8-observe [w :- World, d :- Nat, cb :- Nat, fresh :- Nat] Outcome
@@ -3870,7 +3861,7 @@
   (simp [item-token-ok] at hg)
   (simp only [item-token-ok] at hg) (simp only [transition t9-fire hg refuse])
   (simp only [item-token-ok] at hg) (simp only [transition t15-resource-ack hg refuse])
-  (simp only [transition arm-refused in-finally in-cleanup opt-test t17-arm (run-tok-none w _ hg) refuse Bool.or_false])
+  (simp only [transition arm-refused in-cleanup opt-test t17-arm (run-tok-none w _ hg) refuse Bool.or_false])
   (simp only [transition t18-resource-fire (res-tok-none w _ hg) refuse])
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
@@ -3895,7 +3886,7 @@
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
-  (simp only [transition take-refused in-finally in-cleanup opt-test t-take (run-tok-none w _ hg) refuse Bool.false_and Bool.or_false])
+  (simp only [transition take-refused in-cleanup opt-test t-take (run-tok-none w _ hg) refuse Bool.false_and Bool.or_false])
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
@@ -4024,3 +4015,114 @@
       (= (in-live (:world (world-step w it)) (:id r)) true))
   (intros ha hn hm hr)
   (exact (step-i4 w it r ha (live-converged-all _) (live-converged-all _) hn hm hr)))
+
+;; The sealed observation belongs to the head region. Updating it cannot
+;; allocate an activation, add a reactive edge, or transfer physical control.
+(a/defn set-head-boundary [b :- LexicalBoundary, fs :- (List Finalizer)] (List Finalizer)
+  (match fs nil (List.nil Finalizer)
+    (cons h t) (List.cons Finalizer (Finalizer.mk b (:at h) (:refs h) (:generation h)) t)))
+
+(a/defn run-boundary [b :- LexicalBoundary, held :- Bool, index :- Nat, r :- RunRow] RunRow
+  (RunRow.mk (:id r) (:of r) (:stamp r) (:epoch r) (:scope r) (:act r) (:mode r)
+             held index (set-head-boundary b (:finalizers r)) (:resources r)))
+
+(a/defn register-lexical-region [w :- World, stamp :- Nat, region :- Nat] Outcome
+  (match (tok-run w stamp)
+    none (refuse w)
+    (some r) (if (region-open-ok r)
+               (accept (run-upd w (:id r)
+                                (run-fin-push (Finalizer.mk LexicalBoundary.inactive (:effect-index r)
+                                                           (List.nil Nat) region))))
+               (refuse w))))
+
+(a/defn registered-head [fs :- (List Finalizer), region :- Nat] Bool
+  (match fs nil false
+    (cons f rest) (Bool.and (fin-region f) (Nat.beq (:generation f) region))))
+
+(a/defn t23-enter [w :- World, stamp :- Nat, body :- FinalizerBody] Outcome
+  (match (tok-run w stamp)
+    none (refuse w)
+    (some r)
+    (if (Bool.not (registered-head (:finalizers r) (:region body))) (refuse w)
+      (accept (run-upd w (:id r)
+                       (run-boundary (LexicalBoundary.executing body)
+                                     true (:effect-index r)))))))
+
+(a/defn wait-admissible [owned :- Bool, world-id :- Nat, r :- RunRow, b :- FinalizerBody, q :- CleanupWait] Bool
+  (Bool.and owned
+              (Bool.and (Nat.beq world-id (:origin (:token q)))
+                (Bool.and (Nat.beq (:id r) (:run (:token q)))
+                  (Bool.and (Nat.beq (:region b) (:region (:token q)))
+                            (Nat.beq (:effect-index r) (:sequence (:token q))))))))
+
+(a/defn t24-await [w :- World, stamp :- Nat, world-id :- Nat, owned :- Bool, q :- CleanupWait] Outcome
+  (match (tok-run w stamp)
+    none (refuse w)
+    (some r)
+    (match (:finalizers r)
+      nil (refuse w)
+      (cons h tail)
+      (match (:boundary h)
+        (inactive) (refuse w)
+        (waiting b prior) (refuse w)
+        (executing b)
+        (if (wait-admissible owned world-id r b q)
+          (accept (run-upd w (:id r)
+                          (run-boundary (wait-boundary (:boundary h) q)
+                                        false (+ (:effect-index r) 1))))
+          (refuse w))))))
+
+(a/defn dispatch-cleanup [w :- World, r :- RunRow, d :- CleanupDispatch] Outcome
+  (if (Bool.or (slice-held w) (Bool.not (opt-some (:resume d)))) (refuse w)
+    (accept (run-upd w (:id r)
+                     (run-boundary (:boundary d)
+                                   true (:effect-index r))))))
+
+(a/defn t25-complete [w :- World, world-id :- Nat, t :- CleanupToken, failed :- Bool] Outcome
+  (match (run-find w (:run t))
+    none (refuse w)
+    (some r)
+    (match (:finalizers r)
+      nil (refuse w)
+      (cons h tail) (dispatch-cleanup w r (complete-boundary (:boundary h) world-id t failed)))))
+
+(a/defn t26-exit [w :- World, stamp :- Nat, region :- Nat] Outcome
+  (match (tok-run w stamp)
+    none (refuse w)
+    (some r)
+    (match (:finalizers r)
+      nil (refuse w)
+      (cons h tail)
+      (match (:boundary h)
+        (inactive) (refuse w)
+        (waiting b q) (refuse w)
+        (executing b)
+        (if (Nat.beq region (:region b))
+          (accept (run-upd w (:id r) run-fin-pop)) (refuse w))))))
+
+(a/theorem run-boundary-id [b :- LexicalBoundary, held :- Bool, index :- Nat, r :- RunRow]
+  (= (run-id (run-boundary b held index r)) (run-id r)) (rfl))
+
+(a/structure LexicalExit [] (step Outcome) (control (Option ExitControl)))
+(a/defn t26-finish [w :- World, stamp :- Nat, region :- Nat, prior :- (List Nat),
+                     failed :- Bool, value :- Nat] LexicalExit
+  (let [step (t26-exit w stamp region)
+        refused (LexicalExit.mk step (Option.none ExitControl))]
+    (if (:accepted step)
+      (match (tok-run w stamp)
+        none refused
+        (some r) (match (:finalizers r)
+          nil refused
+          (cons f fs) (match (:boundary f)
+            (inactive) refused
+            (waiting b q) refused
+            (executing b)
+            (let [post (:world step)
+                  report (if (Bool.and (:released w) failed)
+                           (accept (set-close-failures post
+                             (report-failure (CloseFailure.mk (:id r) region (:effect-index r) value)
+                                             (:close-failures post))))
+                           step)]
+              (LexicalExit.mk report (Option.some ExitControl
+                (select-exit b prior failed value (run-unwinding r))))))))
+      refused)))
