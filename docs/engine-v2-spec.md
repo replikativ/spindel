@@ -1981,43 +1981,32 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    The progress lemma under L2's finite, acyclic, acknowledging and
    fair-dispatch assumptions remains pending for slice 2.
 
-   **Z#66 slice 1 proof scope** (model `dc20dc73`, strict replay `f0ee5d8a`).
-   On pinned ansatz 0.2.654 the kernel checks I6 placement at the opaque waiter,
-   once-only and stale completion, preservation of the descriptor across cancellation,
-   and I9 for the lexical transitions. It also checks the I11a obligation independent
-   of demand, preservation across boundary updates and exit with a failure report
-   under the round and participating-run hypotheses, and the last-slice retirement
-   predicate. Family lemmas check parent-to-owned-child admission, copied-origin
-   refusal, inheritance of descriptors and preservation of other worlds. Strict
-   replay exercises the fork cut with a queued success. The existing `SysReach`
-   induction still quantifies over its original dispatcher.
+   **Z#66 slice 1 proof scope (pinned ansatz 0.2.686).** The integrated
+   kernel check covers I6 placement at the opaque waiter, stale and once-only
+   completion, preservation of the descriptor across T14, and I9 for T23–T25 and T26's boundary exit.
+   An open finalizer stack makes its run an I11a obligation independently of
+   reactive demand. Replacing the head boundary preserves its reference list
+   and the run's stored references. With the Rule R round facts, reserved
+   root scope and current-run keys, I11a holds after a boundary update on a
+   participating run that is alive or unwinding. Popping a finalizer and
+   setting the close-failure report preserves I11a under the same round, root
+   and current-run hypotheses, with no participant hypothesis. Ending the
+   last cleanup slice makes a done run with no resources eligible to retire.
 
-   The slice-1 implementation accepts a descendant world or a native
-   `await-op` resource witnessed by its active registration controller in an
-   owned descendant. The latter descriptor carries the owning world and
-   resource row IDs. The adapter arbitration model covers shared registration,
-   first terminal claim, late withdrawal and cached delivery separately from
-   `SysReach`. The four adapter lemmas are kernel-checked on 0.2.654 and
-   in the isolated cleanup namespace on 0.2.683. Strict T26 replay compares
-   the delivered cause and ordered cleanup failures.
+   Family lemmas check parent-to-owned-child admission, copied-origin refusal,
+   inheritance of descriptors, and preservation of other worlds. A copied
+   waiter selects its sealed error continuation even when success was queued
+   at the fork cut; strict replay exercises that schedule. A native `await-op`
+   resource in an owned descendant carries both its world and resource row IDs.
+   The adapter lemmas cover shared registration, first terminal claim, late
+   withdrawal, and inert repeated return. Strict T26 replay compares the
+   delivered cause and ordered cleanup failures.
 
-   On ansatz 0.2.683 the boundary, cancellation, I9, family and retirement lemmas
-   were kernel-checked, using isolated checks for downstream declarations. The
-   integrated check stopped at `dn2-of-ncw`; the I11a proofs remain verified
-   only on 0.2.654. I11b remains a census gate.
-
-   **Z#66 acceptance remains pending.** Required formal obligations are: exact
-   once-only boundary/waiter consumption through cancel/queued completion;
-   cleanup retention independent of reactive demand and ordinary run validity;
-   fork-origin isolation including queued completion; and conditional retirement.
-   Origin/target witnesses must admit a parent-origin capability joining its
-   owned child while rejecting that same capability when copied into a child.
-   Slice 2 additionally needs conservation of owned-child acknowledgement debt
-   through close/late publication and terminal-close soundness. The external
-   model must encode these transitions and pin its revision in acceptance
-   evidence. Old oracle replay cannot prove steps it cannot express. A local
-   finite contract test is supplementary evidence only; it neither discharges
-   these lemmas nor the existing Z#64/I15 obligation.
+   The lexical dispatcher and adapter state machine have separate proofs.
+   Extending the `SysReach` induction to those steps remains open. I11b is
+   checked by census. Slice 2 still requires conservation of owned-child
+   acknowledgement debt, terminal-close soundness and the extended L2
+   progress argument for suspending cleanup.
 
 4. **Oracle.**
    - The model and its proofs load together; namespaces are grouped by topic
