@@ -19,26 +19,26 @@
 
 (deftest await-op-can-start-and-settle
   (async done
-    (let [world (v2/world)
-          handle (binding [v2/*world* world]
-                   (v2/spin (v2/await-op (fn [succeed _] (succeed :ran)))))]
-      (checked-outcome! world handle done
-                        #(v2/value-async handle (fn [value err?] (% [value err?])))
-                        #(is (= [:ran false] %))))))
+         (let [world (v2/world)
+               handle (binding [v2/*world* world]
+                        (v2/spin (v2/await-op (fn [succeed _] (succeed :ran)))))]
+           (checked-outcome! world handle done
+                             #(v2/value-async handle (fn [value err?] (% [value err?])))
+                             #(is (= [:ran false] %))))))
 
 (deftest cancelling-before-operation-start-joins
   (async done
-    (let [world (v2/world {:slice-ms nil})
-          started? (atom false)
-          handle (binding [v2/*world* world]
-                   (v2/task
-                     (v2/await-op (fn [succeed _]
-                                    (reset! started? true)
-                                    (succeed nil)))))]
+         (let [world (v2/world {:slice-ms nil})
+               started? (atom false)
+               handle (binding [v2/*world* world]
+                        (v2/task
+                         (v2/await-op (fn [succeed _]
+                                        (reset! started? true)
+                                        (succeed nil)))))]
       ;; The executor runs the start in a later JS macrotask.
-      (v2/cancel-task! handle)
-      (checked-outcome! world handle done
-                        #(v2/on-joined handle (fn [] (% :joined)))
-                        (fn [outcome]
-                          (is (= :joined outcome))
-                          (is (false? @started?)))))))
+           (v2/cancel-task! handle)
+           (checked-outcome! world handle done
+                             #(v2/on-joined handle (fn [] (% :joined)))
+                             (fn [outcome]
+                               (is (= :joined outcome))
+                               (is (false? @started?)))))))
