@@ -12,6 +12,7 @@
         cut (:proj (first (filter #(= :fork-host (first (:item %))) parent)))]
     (is (some? cut))
     (is (empty? (i15/check-log parent nil)))
+    (is (empty? (i15/check-log (sample "nested") nil)))
     (is (empty? (i15/check-log (sample "child") cut)))
     (is (empty? (i15/check-log (sample "stale") nil))))
   (let [log (sample "writes")

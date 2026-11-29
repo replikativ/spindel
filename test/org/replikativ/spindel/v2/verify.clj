@@ -360,14 +360,16 @@
      :value (intern! (v2/cw) delivered)}))
 
 (defn body-result
-  "Attach reads from lexical body inputs. The result compares equal across
-   same-value reruns and keeps its own evidence when copied into a fork."
-  [value reads]
-  (let [r (v2/active-run)
-        result [value]]
-    (with-meta result
-      {::result {:creditor (id (f r rw/R-OF)) :epoch (f r rw/R-EPOCH)
-                 :result [:ok (intern! (v2/cw) result)] :reads (vec reads)}})))
+  "Attach reads from lexical body inputs. A generated computation used as a
+   debtor can also carry the output version predicted by its test program."
+  ([value reads] (body-result value reads nil))
+  ([value reads output-version]
+   (let [r (v2/active-run)
+         result [value]]
+     (with-meta result
+       (cond-> {::result {:creditor (id (f r rw/R-OF)) :epoch (f r rw/R-EPOCH)
+                          :result [:ok (intern! (v2/cw) result)] :reads (vec reads)}}
+         (some? output-version) (assoc ::version output-version))))))
 
 (defn coherence-hook
   "Compose with projecting-hook to save evidence from the actual cached

@@ -1,6 +1,7 @@
 ;; From the repo root: clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/v2/oracle/gen/samples-i15.clj
 (ns samples-i15
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track await]]
             [org.replikativ.spindel.v2.verify :as v]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -58,5 +59,23 @@
       (assert (= [1] (v2/value c 2000 ::timeout)))
       (dump! "child" child)))
   (dump! "parent" w))
+
+;; The inner produces two distinct outputs, so their predicted versions are
+;; 1 and 2. The outer witnesses the delivered inner value, including on a
+;; resumed await. Demanding the idle outer validates both saved results.
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [s (v2/signal (v/versioned-value 1 0))
+          inner (spin (let [x (iv/get-new (track s))]
+                        (v/body-result (first x) [(v/body-read s x)] (first x))))
+          outer (spin (output inner (await inner)))
+          cb (fn [_ _])]
+      ((v2/observe! outer cb))
+      (let [stop (v2/observe! outer cb)]
+        (assert (= [1] (v2/value outer 2000 ::timeout)))
+        (stop))
+      (v2/write! s (v/versioned-value 2 1))
+      (assert (= [2] (v2/value outer 2000 ::timeout)))))
+  (dump! "nested" w))
 
 (shutdown-agents)
