@@ -1389,7 +1389,8 @@ interpreter of the same trees:
   release, close, and suspend only with `await-finalization` on an explicit
   cleanup operation. Reject ordinary await/track/external/sleep, ordinary offload
   (including unawaited offload), spawn/computation/source creation, fork/savepoint
-  and new engine-owned finally regions. Physical asynchronous close belongs in
+  and new engine-owned finally regions. A finalizer may remove an existing watch.
+  Registering a watch requires the body domain. Physical asynchronous close belongs in
   the declared cleanup adapter. Pure helper `try/finally` is legal and adds no
   engine obligation. A finalizer-local catch can recover a cleanup error, but
   cannot recover the outer canceled result. Runtime checks apply at every effect

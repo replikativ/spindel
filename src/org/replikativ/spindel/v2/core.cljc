@@ -4477,7 +4477,11 @@
       (host-call! w #(f (handle-watch-token h w))))
     (finally (hs/fence! h))))
 
-(defn- handle-watch! [h k f] (handle-watch-op! h #(lt/add-watch! % k f)))
+(defn- watch-registration [k f]
+  (require-body!)
+  #(lt/add-watch! % k f))
+
+(defn- handle-watch! [h k f] (handle-watch-op! h (watch-registration k f)))
 (defn- handle-unwatch! [h k] (handle-watch-op! h #(lt/remove-watch! % k)))
 (defn- handle-watches [h] (handle-watch-op! h #(deref (:callbacks %))))
 
@@ -4571,7 +4575,7 @@
       [clojure.lang.IDeref
        (deref [this] (atom-op! this family id (fn [v] [v v])))
        clojure.lang.IRef
-       (addWatch [this k f] (atom-watch-op! this family id watch-owner #(lt/add-watch! % k f)) this)
+       (addWatch [this k f] (atom-watch-op! this family id watch-owner (watch-registration k f)) this)
        (removeWatch [this k] (atom-watch-op! this family id watch-owner #(lt/remove-watch! % k)) this)
        (getWatches [this] (atom-watch-op! this family id watch-owner #(deref (:callbacks %))))
        (getValidator [this] (hs/fence! this) nil)
@@ -4599,7 +4603,7 @@
       [IDeref (-deref [this] (atom-op! this family id (fn [v] [v v])))
        IMeta (-meta [_] mta)
        IWatchable
-       (-add-watch [this k f] (atom-watch-op! this family id watch-owner #(lt/add-watch! % k f)) this)
+       (-add-watch [this k f] (atom-watch-op! this family id watch-owner (watch-registration k f)) this)
        (-remove-watch [this k] (atom-watch-op! this family id watch-owner #(lt/remove-watch! % k)) this)
        (-notify-watches [_ _ _] nil)
        IReset (-reset! [this n] (atom-op! this family id (fn [_] [n n])))

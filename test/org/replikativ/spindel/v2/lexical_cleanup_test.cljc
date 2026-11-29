@@ -844,7 +844,15 @@
               (flush! seen #(= 2 (count %)))
               (is (= [1 2] @seen))
               (is (false? (second @a)))
-              (is (= [:body false] @b))))
+              (is (= [:body false] @b)))
+            (let [registered (reply (run-finally w #(add-watch ref :hidden (fn [& _] (swap! seen conj :hidden)))))
+                  removed (reply (run-finally w #(remove-watch ref :test)))]
+              (flush! registered some?)
+              (flush! removed some?)
+              (is (= :finalizer (some-> @registered first ex-data :spindel/invalid)))
+              (is (= [:body false] @removed))
+              (write 3)
+              (is (= [1 2] @seen))))
           (v2/release-world! w)
           (flush! w))))))
 
