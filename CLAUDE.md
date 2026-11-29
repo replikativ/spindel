@@ -384,7 +384,6 @@ src/org/replikativ/spindel/
 │   ├── addressing.cljc          # DOM-scope keyed addressing
 │   ├── cache.cljc               # Per-element cache for refs / attrs
 │   ├── router.cljc, ssr.cljc
-├── distributed/                 # Optional: kabel-based distributed scopes
 └── sci/                         # Optional: SCI sandbox integration
 ```
 
