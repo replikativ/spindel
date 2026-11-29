@@ -315,12 +315,12 @@
                              (try (v2/with-path [:path] (swap! events conj :unexpected))
                                   (catch #?(:clj Throwable :cljs :default) _ (swap! events conj :refused)))
                              #?(:cljs
-                                (try (binding [*cleanup-test-binding* :inside] (swap! events conj :unexpected))
+                                (try (binding [*cleanup-test-binding* :inside] (swap! events conj *cleanup-test-binding*))
                                      (catch :default _ (swap! events conj *cleanup-test-binding*))))))
                       (finally (swap! events conj :outer)))))]
             (flush!)
             (is (= [:body false] @r))
-            (is (= #?(:clj [:refused :outer] :cljs [:refused :outside :outer]) @events))))
+            (is (= #?(:clj [:refused :outer] :cljs [:refused :inside :outer]) @events))))
         (v2/release-world! w)
         (flush! w)))))
 
@@ -422,3 +422,106 @@
                 (is (= [:protected false] @observed))))))
         (v2/release-world! parent)
         (flush! parent)))))
+
+(deftest caller-operands-own-their-finalizers
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) child (v2/fork! w) starts (atom 0)
+            op (v2/cleanup-operation w child (fn [ok _] (swap! starts inc) (ok :ready) nil))]
+        (binding [v2/*world* w]
+          (let [opts (reply (task (v2/task-with (try {} (finally (v2/await-finalization op))) :child) :outer))
+                init (reply (task (v2/aseq [s (try 0 (finally (v2/await-finalization op)))] nil) :outer))]
+            (flush!)
+            (is (= [:outer false] @opts @init))
+            (is (= 1 @starts))))
+        (v2/release-world! child)
+        (v2/release-world! w)
+        (flush! w)))))
+
+(deftest finalizer-cannot-demand-through-host-wait
+  (let [w (v2/world {:slice-ms 0}) events (atom [])]
+    (binding [v2/*world* w]
+      (let [cold (spin (swap! events conj :demand))
+            r (reply (task (try :body (finally (v2/value-async cold (fn [_ _] (swap! events conj :callback)))))))]
+        (is (= :finalizer (:spindel/invalid (ex-data (first @r)))))
+        (is (empty? @events))))
+    (v2/release-world! w)))
+
+(deftest terminal-target-admits-first-observation
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) child (v2/fork! w) starts (atom 0)
+            op (v2/cleanup-operation w child (fn [ok _] (swap! starts inc) (v2/on-complete child #(ok :closed))))]
+        (v2/release-world! child)
+        (flush! child)
+        (let [r (binding [v2/*world* w] (reply (task (try :body (finally (v2/await-finalization op))))))]
+          (flush!)
+          (is (= [:body false] @r))
+          (is (= 1 @starts)))
+        (v2/release-world! w)
+        (flush! w)))))
+
+(deftest transfer-cannot-invert-an-outstanding-join
+  (with-turns
+    (fn [flush!]
+      (let [root (v2/world {:slice-ms 0}) w (v2/fork! root) child (v2/fork! w)
+            op (v2/cleanup-operation w child (fn [ok _] (v2/on-complete child #(ok :closed))))
+            r (binding [v2/*world* w] (reply (task (try :body (finally (v2/await-finalization op))))))]
+        (flush!)
+        (is (v2/transfer! child root))
+        (is (false? (v2/transfer! w child)))
+        (v2/release-world! child)
+        (flush!)
+        (is (= [:body false] @r))
+        (v2/release-world! root)
+        (flush!)))))
+
+(defn check-host-admissions [body]
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) publication (atom nil)
+            _ (v2/install-handlers! w {:site #(reset! publication %)})
+            t (binding [v2/*world* w] (task (v2/savepoint :site 0)))]
+        (flush!)
+        (let [p @publication instance (v2/instantiate p)
+              cold (binding [v2/*world* w] (spin :cold))]
+          (doseq [[label f] [[:observe #(v2/observe! cold (fn [_ _]))]
+                             [:pin #(v2/pin! cold)]
+                             [:join #(v2/on-joined t (fn []))]
+                             [:completion #(v2/on-complete w (fn []))]
+                             [:instantiate #(v2/instantiate p)]
+                             [:activate #(v2/activate! instance :value)]
+                             [:consume #(v2/consume p 0)]]]
+            (let [r (reply (body w f))]
+              (flush!)
+              (is (= :finalizer (:spindel/invalid (ex-data (first @r)))) (name label))))
+          (v2/release-world! instance)
+          (v2/dispose! p)
+          (v2/release-world! w)
+          (flush! w))))))
+
+(deftest host-admission-entries-enforce-the-finalizer-domain
+  (check-host-admissions (fn [w f] (binding [v2/*world* w] (task (try :body (finally (f))))))))
+
+(deftest terminal-target-with-unpublished-result-shares-registration
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) child (v2/fork! w)
+            callback (atom nil) starts (atom 0)
+            op (v2/cleanup-operation w child (fn [ok _] (swap! starts inc) (reset! callback ok) nil))
+            observe (fn [] (reply (task (try :body (finally (v2/await-finalization op))))))]
+        (binding [v2/*world* w]
+          (let [first-wait (observe)]
+            (flush!)
+            (v2/release-world! child)
+            (flush! child)
+            (let [second-wait (observe)]
+              (flush!)
+              (is (nil? @first-wait))
+              (is (nil? @second-wait))
+              (@callback :closed)
+              (flush!)
+              (is (= [:body false] @first-wait @second-wait))
+              (is (= 1 @starts)))))
+        (v2/release-world! w)
+        (flush! w)))))

@@ -2,6 +2,7 @@
   "B3/B8: a running lexical finalizer can suspend only on a declared cleanup operation."
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.lexical-cleanup-test :as lexical]
             [org.replikativ.spindel.v2.running-clause-test :refer [balanced-finally?]]
             [org.replikativ.spindel.v2.sci.support :as s :refer [checked ev]]
             [org.replikativ.spindel.v2.verify :as verify]))
@@ -82,3 +83,41 @@
          (is (= :body (s/outcome (ev w ctx body))))
          (is (= 1 @starts)))
        (finally (v2/release-world! w))))))
+
+(deftest caller-operands-and-host-admission
+  (let [w (s/vworld) child (v2/fork! w) events (atom []) starts (atom 0)
+        op (v2/cleanup-operation w child (fn [ok _] (swap! starts inc) (v2/on-complete child #(ok :ready))))
+        cold (binding [v2/*world* w] (v2/spin (swap! events conj :demand)))
+        ctx (s/interpreter {:bindings {'op op 'read-cold #(v2/value-async cold (fn [_ _] (swap! events conj :callback)))}})]
+    (try
+      (v2/release-world! child)
+      (is (= true (v2/await-complete child 2000 ::timeout)))
+      (doseq [body ["(task (try :outer (finally (await-finalization op))))"
+                    "(task (task-with (try {} (finally (await-finalization op))) :child) :outer)"
+                    "(task (aseq [s (try 0 (finally (await-finalization op)))] nil) :outer)"]]
+        (is (= :outer (s/outcome (ev w ctx body)))))
+      (is (= 1 @starts))
+      (is (= [:failed {:spindel/invalid :finalizer}] (s/outcome (ev w ctx "(task (try :value (finally (read-cold))))"))))
+      (is (empty? @events))
+      (finally (v2/release-world! w)))))
+
+(deftest transfer-respects-an-interpreted-wait
+  (let [root (s/vworld) w (v2/fork! root) child (v2/fork! w) ready (promise)
+        op (v2/cleanup-operation w child (fn [ok _] (let [off (v2/on-complete child #(ok :closed))]
+                                                      (deliver ready true) off)))
+        ctx (s/interpreter {:bindings {'op op}})]
+    (try
+      (let [t (ev w ctx "(task (try :body (finally (await-finalization op))))")]
+        (is (= true (deref ready 2000 ::timeout)))
+        (is (v2/transfer! child root))
+        (is (false? (v2/transfer! w child)))
+        (v2/release-world! child)
+        (is (= :body (s/outcome t))))
+      (finally (v2/release-world! root)))))
+
+(deftest host-admission-entries-from-an-interpreted-clause
+  (let [invoke (atom nil)
+        ctx (s/interpreter {:bindings {'invoke (fn [] (@invoke))}})]
+    (lexical/check-host-admissions (fn [w f]
+                                     (reset! invoke f)
+                                     (ev w ctx "(task (try :body (finally (invoke))))")))))

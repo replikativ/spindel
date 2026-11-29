@@ -279,9 +279,9 @@
                                         {:region region :outcome [(if err? :err :ok) (intern! w primary)]
                                          :prior (mapv #(intern! w %) failures)
                                          :success (intern! w k) :failure (intern! w ek)}))
-                         :cleanup-wait (when-let [[origin region sequence target k ek] (:wait (f r rw/R-FINS))]
+                         :cleanup-wait (when-let [[origin region sequence target k ek operation] (:wait (f r rw/R-FINS))]
                                          {:origin origin :run (id r) :region region :sequence sequence
-                                          :target target :success (intern! w k) :failure (intern! w ek)})
+                                          :target target :operation operation :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))
@@ -426,7 +426,12 @@
 
 (defn log
   "The commit log (opaque payloads are interned Nats already)."
-  [w] (vec (f w rw/W-LOG)))
+  [w]
+  (mapv (fn [entry]
+          (if-let [starts (:adapter-starts entry)]
+            (assoc entry :adapter-starts @starts)
+            entry))
+        (f w rw/W-LOG)))
 
 (defn gc-settle!
   "Forces collection so weak handles drop (T19), then waits for the world to
