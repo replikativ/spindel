@@ -1,0 +1,179 @@
+(ns org.replikativ.spindel.v2.port.stress-test
+  (:refer-clojure :exclude [await])
+  (:require [clojure.test :refer [deftest is]]
+            #?(:cljs [clojure.string :as str])
+            [org.replikativ.spindel.v2.core :as v2 :refer [aseq await await-all take! task]]
+            [org.replikativ.spindel.v2.host :as hs]
+            [org.replikativ.spindel.v2.rows :as rw])
+  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :refer [aseq task]])))
+
+(def ^:private workload-size 100000)
+(def ^:private sample-every 1000)
+(def ^:private timeout-ms 30000)
+(def ^:private stack-limit 512)
+
+(defn- now-ms []
+  #?(:clj (/ (System/nanoTime) 1e6)
+     :cljs (.now js/performance)))
+
+(defn- check-deadline! [deadline]
+  (when (> (now-ms) deadline)
+    (throw (ex-info "Stress workload exceeded its deadline" {}))))
+
+(defn- in-world [opts f]
+  ;; All handoffs used here are explicit. In particular, after each host
+  ;; operation the Node world runs until it is idle or parked.
+  (let [w (v2/world (assoc opts :slice-ms nil))]
+    (try
+      (binding [v2/*world* w] (f w (+ (now-ms) timeout-ms)))
+      (finally (v2/release-world! w)))))
+
+(defn- result! [h deadline]
+  (check-deadline! deadline)
+  #?(:clj (let [result (v2/value h (max 1 (long (- deadline (now-ms)))) ::timeout)]
+            (when (= ::timeout result)
+              (throw (ex-info "Stress result timed out" {})))
+            result)
+     :cljs (let [outcome (volatile! nil)
+                 stop (v2/value-async h (fn [v err?] (vreset! outcome [v err?])))]
+             (if-let [[v err?] @outcome]
+               (if err? (throw v) v)
+               (do (stop)
+                   (throw (ex-info "Stress result still pending in an inline world" {})))))))
+
+(defn- stack-depth []
+  #?(:clj (alength (.getStackTrace (Thread/currentThread)))
+     :cljs (let [previous (.-stackTraceLimit js/Error)]
+             (try
+               (set! (.-stackTraceLimit js/Error) stack-limit)
+               (count (str/split-lines (.-stack (js/Error.))))
+               (finally (set! (.-stackTraceLimit js/Error) previous))))))
+
+(defn- check-stack! [samples]
+  (is (= (inc (quot workload-size sample-every)) (count samples)))
+  (let [low (reduce min samples)
+        high (reduce max samples)]
+    (is (< 1 low stack-limit) (str "expected a host stack trace, got depth " low))
+    (is (< high stack-limit) (str "maximum host stack depth was " high))
+    (is (<= (- high low) 64) (str "host stack depth ranged from " low " to " high))))
+
+(defn- queue-work! [w m deadline]
+  (v2/host-call! w
+                 #(dotimes [i workload-size]
+                    (when (zero? (mod i sample-every))
+                      (check-deadline! deadline))
+                    (v2/post! m i))))
+
+(deftest a-cps-loop-drains-a-queued-mailbox-with-bounded-stack
+  (in-world {}
+            (fn [w deadline]
+              (let [m (v2/mailbox)]
+                (queue-work! w m deadline)
+                (let [consumer (task (loop [i 0 samples []]
+                                       (let [samples (if (zero? (mod i sample-every))
+                                                       (do (check-deadline! deadline)
+                                                           (conj samples (stack-depth)))
+                                                       samples)]
+                                         (if (= i workload-size)
+                                           samples
+                                           (let [v (take! m)]
+                                             (when (not= i v)
+                                               (throw (ex-info "Mailbox delivery was out of order"
+                                                               {:expected i :actual v})))
+                                             (recur (inc i) samples))))))]
+                  (check-stack! (result! consumer deadline)))))))
+
+(defn- worker [m start active peak seen deadline]
+  (task
+   (loop []
+     (let [i (take! m)]
+       (when (not= ::stop i)
+         (when (zero? (mod i sample-every))
+           (check-deadline! deadline))
+         (vswap! peak max (vswap! active inc))
+         (try
+           (await start)
+           (vswap! seen conj i)
+           (finally (vswap! active dec)))
+         (recur))))))
+
+(defn- row-census [w]
+  (v2/call-in! w #(frequencies (map (fn [row] (aget ^objects row rw/TYPE))
+                                    (hs/mvals (aget ^objects w rw/W-REG))))))
+
+(deftest bounded-workers-drain-a-large-backlog
+  (in-world {:verify? true}
+            (fn [w deadline]
+              (let [limit 6
+                    m (v2/mailbox)
+                    start (v2/deferred)
+                    active (volatile! 0)
+                    peak (volatile! 0)
+                    seen (volatile! [])]
+                (queue-work! w m deadline)
+                (dotimes [_ limit] (v2/post! m ::stop))
+                (let [join (task (let [workers (mapv (fn [_] (worker m start active peak seen deadline))
+                                                     (range limit))]
+                                   (await-all workers)
+                                   (run! v2/release! workers)
+                                   ::joined))]
+                  ;; Each worker has claimed one item and parked on the gate.
+                  (is (= limit @active))
+                  (is (empty? @seen))
+                  (v2/deliver! start :go)
+                  (is (= ::joined (result! join deadline)))
+                  (is (= limit @peak))
+                  (is (zero? @active))
+                  (is (true? (= (range workload-size) (sort @seen)))
+                      "Every queued item finished exactly once")
+                  (run! v2/release! [join start m])
+                  (is (= {rw/T-SCOPE 1} (row-census w))))))))
+
+(deftest a-pull-realizer-suspends-and-loops-before-its-first-value
+  (in-world {}
+            (fn [_ deadline]
+              (let [pulses (v2/mailbox)
+                    ready (v2/deferred)
+                    calls (volatile! [])
+                    progress (volatile! nil)
+                    samples (volatile! [])
+                    head (aseq [state :head]
+                               (vswap! calls conj state)
+                               (case state
+                                 :head
+                                 (loop [i 0]
+                                   (when (zero? (mod i sample-every))
+                                     (check-deadline! deadline)
+                                     (vswap! samples conj (stack-depth)))
+                                   (if (= i workload-size)
+                                     [i :tail]
+                                     (do
+                                       (when (zero? (mod i sample-every))
+                                         (vreset! progress i)
+                                         (take! pulses))
+                                       (recur (+ i (await ready))))))
+                                 :tail [:second :end]
+                                 :end nil))]
+                (v2/deliver! ready 1)
+                (is (empty? @calls))
+                (let [reader (task (await head))
+                      pauses (mapv (fn [_]
+                                     (let [checkpoint [@progress (v2/ready? head)]]
+                                       (v2/post! pulses :continue)
+                                       checkpoint))
+                                   (range 0 workload-size sample-every))
+                      [v tail :as first-result] (result! reader deadline)]
+                  (is (= (mapv #(vector % false) (range 0 workload-size sample-every)) pauses))
+                  (is (= workload-size v))
+                  (check-stack! @samples)
+                  (is (= first-result (result! head deadline)))
+                  (is (= [:head] @calls))
+                  (is (false? (v2/ready? tail)))
+                  (let [[v end :as second-result] (result! tail deadline)]
+                    (is (= :second v))
+                    (is (= second-result (result! tail deadline)))
+                    (is (= [:head :tail] @calls))
+                    (is (false? (v2/ready? end)))
+                    (is (nil? (result! end deadline)))
+                    (is (nil? (result! end deadline)))
+                    (is (= [:head :tail :end] @calls))))))))
