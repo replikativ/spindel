@@ -56,8 +56,10 @@
   (:require [clojure.string :as str]
             [org.replikativ.spindel.dom.core :as core]
             [org.replikativ.spindel.dom.fragment :as frag]
+            #?(:clj [org.replikativ.spindel.engine.hash :as hash])
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.dom.addressing :as addr]
+            [org.replikativ.spindel.v2.host :as host]
             #?(:clj [org.replikativ.spindel.v2.macro-support :as ms])
             #?(:clj [is.simm.partial-cps.ioc :as ioc]))
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.dom.elements])))
@@ -143,6 +145,31 @@
   "A text node."
   [content]
   (core/make-text-vnode content))
+
+(def ^:private placed-constants (atom {}))
+
+(defn- constant-at [placement build]
+  (or (host/deref-weak (get @placed-constants placement))
+      (let [vnode (build)
+            ref (host/weak vnode)]
+        (swap! placed-constants assoc placement ref)
+        (host/on-collect! vnode
+                          (fn []
+                            (swap! placed-constants
+                                   (fn [entries]
+                                     (if (identical? ref (get entries placement))
+                                       (dissoc entries placement)
+                                       entries)))))
+        vnode)))
+
+(defn ^:no-doc hoisted-element
+  "Returns a live immutable constant vnode at this placement, building it on a miss."
+  [template-id parent slot build]
+  (let [placement [template-id parent slot]]
+    #?(:clj (locking placed-constants (constant-at placement build))
+       :cljs (if (and (exists? js/WeakRef) (exists? js/FinalizationRegistry))
+               (constant-at placement build)
+               (build)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Macro time: treating child forms (§2.4-§2.5)
@@ -409,25 +436,82 @@
         :line (:line (meta form))
         :column (:column (meta form))})
 
+     (defn- element-args [args]
+       (if (and (map? (first args)) (not (:tag (first args))))
+         [(first args) (rest args)]
+         [{} args]))
+
+     (defn- literal? [x]
+       (cond
+         (map? x) (and (every? literal? (keys x)) (every? literal? (vals x)))
+         (or (vector? x) (set? x)) (every? literal? x)
+         :else (or (nil? x) (boolean? x) (string? x) (number? x) (keyword? x) (char? x))))
+
+     (defn- constant-attr? [[k v]]
+       (and (or (keyword? k) (string? k))
+            (not= :ref k)
+            (not (str/starts-with? (str/lower-case (name k)) "on"))
+            (literal? v)))
+
+     (declare constant-tree)
+
+     (defn- constant-child [env child]
+       (cond
+         (seq? child)
+         (let [[h & args] child
+               kind (::tag (ms/macro-meta env h))
+               [tag args] (if (= ::dynamic kind) [(first args) (rest args)] [kind args])]
+           (when kind (constant-tree env tag args (source-loc env child))))
+
+         (vector? child)
+         (let [children (mapv #(constant-child env %) child)]
+           (when (every? some? children) [:vector children]))
+
+         (and (literal? child) (not (coll? child))) [:literal child]))
+
+     (defn- constant-tree [env tag args loc]
+       (let [[attrs children] (element-args args)]
+         (when (and (keyword? tag) (every? constant-attr? attrs))
+           (let [cs (mapv #(constant-child env %) children)]
+             (when (every? some? cs) [:element tag loc attrs cs])))))
+
+     (defn- emit-constant [[kind value :as tree] p s]
+       (case kind
+         :literal value
+         :vector (mapv #(emit-constant % p s) value)
+         :element
+         (let [[_ tag loc attrs children] tree
+               my (gensym "addr")
+               k (:key attrs)]
+           (if (seq children)
+             (let [eff (gensym "parent")]
+               `(let [~my (addr/element-address '~loc ~p ~s)
+                      ~eff ~(if k `(addr/keyed-child-address ~my ~k) my)]
+                  (build-element ~tag ~my ~attrs
+                                 [~@(map-indexed (fn [i c] (emit-constant c eff i)) children)])))
+             `(build-element ~tag (addr/element-address '~loc ~p ~s) ~attrs [])))))
+
      (defn- element-form
        "The expansion of an element with tag form `tag` and arguments `args`."
        [tag args form env]
        (let [loc (source-loc env form)
-             [attrs children] (if (and (seq args) (map? (first args)) (not (:tag (first args))))
-                                [(first args) (rest args)]
-                                [nil args])
-             p (gensym "parent") s (gensym "slot") a (gensym "attrs")
-             my (gensym "addr") eff (gensym "eff")
-             cenv (ioc/bind-locals env (into reserved [p s a my eff]))
-             cs (mapv (fn [_] (gensym "child")) children)]
-         `(let [~@(context-bindings env loc p s)
-                ~a ~(or attrs {})
-                ~my (addr/element-address '~loc ~p ~s)
-                ~eff (if-let [k# (:key ~a)] (addr/keyed-child-address ~my k#) ~my)
-                ~@(mapcat (fn [i c child]
-                            [c `(let [~'__dom-parent ~eff ~'__dom-slot ~i] ~(treat cenv loc child))])
-                          (range) cs children)]
-            (build-element ~tag ~my ~a [~@cs]))))
+             p (gensym "parent") s (gensym "slot")]
+         (if-let [tree (constant-tree env tag args loc)]
+           `(let [~@(context-bindings env loc p s)]
+              (hoisted-element ~(str (hash/content-hash (pr-str tree))) ~p ~s
+                               (fn [] ~(emit-constant tree p s))))
+           (let [[attrs children] (element-args args)
+                 a (gensym "attrs") my (gensym "addr") eff (gensym "eff")
+                 cenv (ioc/bind-locals env (into reserved [p s a my eff]))
+                 cs (mapv (fn [_] (gensym "child")) children)]
+             `(let [~@(context-bindings env loc p s)
+                    ~a ~attrs
+                    ~my (addr/element-address '~loc ~p ~s)
+                    ~eff (if-let [k# (:key ~a)] (addr/keyed-child-address ~my k#) ~my)
+                    ~@(mapcat (fn [i c child]
+                                [c `(let [~'__dom-parent ~eff ~'__dom-slot ~i] ~(treat cenv loc child))])
+                              (range) cs children)]
+                (build-element ~tag ~my ~a [~@cs]))))))
 
      (def ^:private element-doc
        "An HTML element: (tag attrs? & children). See the namespace doc for
@@ -435,7 +519,7 @@
 
      (defmacro ^:private defelements [& specs]
        `(do ~@(for [[nm tag] (partition 2 specs)]
-                `(defmacro ~(with-meta nm {::dom-macro true :org.replikativ.spindel.v2.macro-support/scope :org.replikativ.spindel.v2.macro-support/transparent
+                `(defmacro ~(with-meta nm {::dom-macro true ::tag tag :org.replikativ.spindel.v2.macro-support/scope :org.replikativ.spindel.v2.macro-support/transparent
                                            :doc element-doc :arglists ''([& args])})
                    [& args#]
                    (element-form ~tag args# ~'&form ~'&env)))))))
@@ -460,7 +544,7 @@
      script :script, style :style))
 
 #?(:clj
-   (defmacro ^{::dom-macro true :org.replikativ.spindel.v2.macro-support/scope :org.replikativ.spindel.v2.macro-support/transparent} element
+   (defmacro ^{::dom-macro true ::tag ::dynamic :org.replikativ.spindel.v2.macro-support/scope :org.replikativ.spindel.v2.macro-support/transparent} element
      "An element with a dynamic tag: (element tag attrs? & children)."
      [tag & args]
      (element-form tag args &form &env)))

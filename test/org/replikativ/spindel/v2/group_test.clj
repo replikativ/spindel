@@ -116,3 +116,24 @@
          (v2/deliver! d :delivered)
          (is (= :delivered (v2/value (spin (await-any [d e])) 1000 ::timeout)))
          (is (= [:delivered :delivered] (v2/value (spin (await-all [d d])) 1000 ::timeout))))))))
+
+(deftest wide-ready-joins-scale-with-member-count
+  ;; Measure the inline caller's CPU time so another campaign/job pausing
+  ;; the process cannot exhaust the ratio. Create all sources outside it.
+  (let [w (v2/world)
+        clock (java.lang.management.ManagementFactory/getThreadMXBean)]
+    (try
+      (binding [v2/*world* w]
+        (let [large (mapv v2/signal (range 10000))
+              small (subvec large 0 1000)
+              trial (fn [members]
+                      (let [t (.getCurrentThreadCpuTime clock)
+                            result (v2/value (spin (await-all members)) 5000 ::timeout)
+                            elapsed (- (.getCurrentThreadCpuTime clock) t)]
+                        (is (= (count members) (count result)))
+                        elapsed))]
+          (dotimes [_ 4] (trial small))
+          (let [pairs (repeatedly 5 #(vector (trial small) (trial large)))
+                median #(nth (sort %) 2)]
+            (is (< (median (map second pairs)) (* 40 (median (map first pairs))))))))
+      (finally (v2/release-world! w)))))

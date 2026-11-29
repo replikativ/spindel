@@ -16,15 +16,20 @@
 ;; =============================================================================
 
 (defn- url-encode [s]
-  #?(:clj  (java.net.URLEncoder/encode (str s) "UTF-8")
-     :cljs (js/encodeURIComponent (str s))))
+  #?(:clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
+               (str/replace "+" "%20")
+               (str/replace "*" "%2A")
+               (str/replace "%7E" "~"))
+     :cljs (str/replace (js/encodeURIComponent (str s)) #"[!'()*]"
+                        (fn [c] (str "%" (.toUpperCase (.toString (.charCodeAt c 0) 16)))))))
 
 (defn- url-decode [s]
-  ;; application/x-www-form-urlencoded: '+' decodes to space.
-  ;; JVM's URLDecoder handles this; JS decodeURIComponent does not, so we
-  ;; preprocess for parity.
-  #?(:clj  (java.net.URLDecoder/decode (str s) "UTF-8")
-     :cljs (js/decodeURIComponent (str/replace (str s) "+" " "))))
+  #?(:clj  (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
+     :cljs (js/decodeURIComponent s)))
+
+(defn- decode-query-part [s]
+  ;; Accept form-encoded inbound queries as well as percent encoding.
+  (url-decode (str/replace s "+" " ")))
 
 (defn parse-query-string
   "Parse query string into a map of keyword keys to string values.
@@ -37,8 +42,8 @@
          (keep (fn [pair]
                  (let [parts (str/split pair #"=" 2)]
                    (when (and (first parts) (not (str/blank? (first parts))))
-                     [(keyword (url-decode (first parts)))
-                      (if (second parts) (url-decode (second parts)) "")]))))
+                     [(keyword (decode-query-part (first parts)))
+                      (if (second parts) (decode-query-part (second parts)) "")]))))
          (into {}))))
 
 (defn build-query-string
@@ -124,7 +129,7 @@
   [compiled-routes path-with-query]
   (let [[path query-str] (str/split (or path-with-query "/") #"\?" 2)
         path (if (str/blank? path) "/" path)
-        parts (remove str/blank? (str/split path #"/"))
+        parts (mapv url-decode (remove str/blank? (str/split path #"/")))
         query-params (parse-query-string query-str)]
     (or (some (fn [route]
                 (when-let [path-params (match-segments (:segments route) parts)]
@@ -150,7 +155,7 @@
     (let [path (->> (:segments route)
                     (map (fn [seg]
                            (case (:type seg)
-                             :literal (:value seg)
+                             :literal (url-encode (:value seg))
                              :param   (let [v (get params (:name seg))]
                                         (when (nil? v)
                                           (throw (ex-info (str "Missing param " (:name seg)
@@ -158,8 +163,9 @@
                                                           {:route route-name
                                                            :param (:name seg)
                                                            :params params})))
-                                        (str v))
-                             :wildcard (or (get params (:name seg)) ""))))
+                                        (url-encode v))
+                             :wildcard (str/join "/" (map url-encode
+                                                          (str/split (str (get params (:name seg))) #"/" -1))))))
                     (str/join "/"))]
       (str "/" path))
     (throw (ex-info (str "Route not found: " route-name)
@@ -249,11 +255,29 @@
 ;; Link
 ;; =============================================================================
 
-(defn ^:no-doc prevent-default!
-  "Calls the event's preventDefault where there is one."
-  [e]
-  #?(:cljs (when (and e (.-preventDefault e)) (.preventDefault e))
-     :clj (do e nil)))
+#?(:cljs
+   (defn- native-link? [e]
+     (or (.-defaultPrevented e)
+         (.-ctrlKey e) (.-metaKey e) (.-shiftKey e) (.-altKey e)
+         (not (zero? (or (.-button e) 0)))
+         (when-let [^js anchor (.-currentTarget e)]
+           (let [doc (.-ownerDocument anchor)
+                 target (if (seq (.-target anchor))
+                          (.-target anchor)
+                          (some-> (.querySelector doc "base[target]") (.getAttribute "target")))]
+             (or (.hasAttribute anchor "download")
+                 (and (seq target) (not= "_self" (str/lower-case target)))
+                 (not= (.-origin (js/URL. (.-href anchor)))
+                       (.. doc -defaultView -location -origin))))))))
+
+(defn ^:no-doc link-click
+  "A click handler that offers the event to the caller before routing."
+  [router path on-click]
+  (fn [e]
+    (when on-click (on-click e))
+    (when #?(:clj true :cljs (not (and e (native-link? e))))
+      #?(:cljs (when (and e (.-preventDefault e)) (.preventDefault e)))
+      (navigate! router path))))
 
 #?(:clj
    (defmacro link
@@ -268,9 +292,8 @@
                               [{} children])
            r (gensym "router")
            path (gensym "path")
-           e (gensym "e")
            attrs (merge extra {:href path
-                               :on-click `(fn [~e] (prevent-default! ~e) (navigate! ~r ~path))})]
+                               :on-click `(link-click ~r ~path ~(:on-click extra))})]
        `(let [~r ~router-expr
               ~path (href ~r ~route-name ~params)]
           ~(with-meta `(el/a ~attrs ~@children) (meta &form))))))

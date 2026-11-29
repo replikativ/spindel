@@ -115,7 +115,9 @@
   (adopt-basis (List Created)) (adopt-baselines (List AdoptBase)) (handles Nat)
   ;; model-only (C1 Q6): a tombstone, i.e. demoted without a result or a handle while its run is
   ;; in cleanup (§3.2): non-idle, kept by the cleanup entry; normalization does not demote it again
-  (tomb Bool))
+  (tomb Bool)
+  ;; T3/T27: the next dispatch starts from the body even with fired dependencies.
+  (restart Bool))
 ;; Z#77: `local` = fork-local (created with the option or owned by a fork-local scope; fixed at creation)
 (a/structure TaskRow [] (id Nat) (owner Nat) (run Nat) (result RunResult) (handles Nat) (inputs (List Nat)) (local Bool))
 (a/structure RunRow []

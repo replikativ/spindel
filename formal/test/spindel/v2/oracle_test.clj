@@ -41,6 +41,7 @@
             [spindel.v2.engine :as en]
             [spindel.v2.inv :as inv]
             [spindel.v2.oracle :as o]
+            [spindel.v2.rerun :as rerun]
             [spindel.v2.layer2.sys :as sys]
             [spindel.v2.local :as lc]))
 
@@ -1106,3 +1107,30 @@
       (let [entries (:log (spec world))]
         (is (= [(count entries) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str world))
         (is (= 1 (count (filter #(= :resource-ack (first (:item %))) entries))))))))
+
+(deftest host-rerun-replays-in-lockstep
+  (doseq [n [85 86]]
+    (let [log (o/read-log (str dir "log-sample-" n "-w.edn"))
+          res (o/replay log :strict? true)]
+      (is (= 1 (count (filter #(= :rerun (first (:item %))) log))))
+      (is (= (count log) (:checked res)))
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (str "sample " n)))))
+
+(deftest forced-restart-takes-priority-over-a-fired-edge
+  (let [log (o/read-log (str dir "log-sample-86-w.edn"))
+        before (vec (take-while #(not= :rerun (first (:item %))) log))
+        world (peek (:worlds (o/replay before :worlds? true)))
+        [_ cid] (:item (nth log (count before)))
+        [_ _ debtor] (:item (first (filter #(= :track (first (:item %))) before)))
+        write (:item (o/adapt :table {:w world} [:write debtor 42]))
+        fired (:world (en/world-step world write))
+        forced (:world (en/then-rule-r (rerun/t27-rerun fired cid)))]
+    (is (some? (en/entry-edge fired cid)))
+    (is (true? (:restart (s/comp-find forced cid))))
+    (is (nil? (en/entry-edge forced cid)))
+    (let [o (en/t11-dispatch forced cid (:next-id forced))
+          c (s/comp-find (:world o) cid)]
+      (is (:accepted o))
+      (is (false? (:restart c)))
+      (is (= [debtor] (mapv :source (:adopt-baselines c))))
+      (is (= 1 (count (:adopt-basis c)))))))

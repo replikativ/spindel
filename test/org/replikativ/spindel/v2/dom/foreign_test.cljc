@@ -55,3 +55,25 @@
            ctl (fx/render! env root)]
        (fx/unmount! env ctl)
        (is (= [true] @log) "the mount fn is not called again with nil")))))
+
+(deftest foreign-default-tag-and-error-isolation
+  (fx/each-world
+   (fn [env]
+     (let [events (atom [])
+           ref (fn [_] (swap! events conj :mount) (throw (ex-info "mount failed" {})))
+           unm (fn [_] (swap! events conj :unmount) (throw (ex-info "cleanup failed" {})))
+           root (spin (el/main (foreign-node {:class "default" :on-mount ref :on-unmount unm})
+                               (foreign-node {:tag :pre :on-unmount unm})))
+           {:keys [state] :as ctl} (fx/render! env root)
+           [first-node second-node] (:children (render/committed state))]
+       (is (= :div (:tag first-node)))
+       (is (= :pre (:tag second-node)))
+       (is (= {:class "default"} (:attrs first-node)))
+       (is (some? (:addr first-node)))
+       (is (fn? (:ref first-node)))
+       (is (= [:mount] @events))
+       (is (= [:effect-error] (mapv :kind (fx/violations))))
+       (fx/unmount! env ctl)
+       (is (= [:mount :unmount] @events) "the mount that threw registered no cleanup")
+       (is (= [:effect-error] (mapv :kind (fx/violations))))
+       (is (empty? (fx/leftovers env state)))))))

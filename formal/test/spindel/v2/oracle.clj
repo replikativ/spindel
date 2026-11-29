@@ -37,7 +37,8 @@
             [spindel.v2.inv.acts :as acts]
             [spindel.v2.ledger :as lg]
             [spindel.v2.layer2.sys :as sys]
-            [spindel.v2.owned :as ow]))
+            [spindel.v2.owned :as ow]
+            [spindel.v2.rerun :as rerun]))
 
 ;; ===========================================================================
 ;; Codes (state.clj)
@@ -200,7 +201,7 @@
                               {:id id :owner (nil0 (:owner c)) :inputs (inputs-val (:inputs c)) :body (nil0 (:body c))
                                :run (nil0 (:run c)) :epoch (:epoch c) :done-epoch (nil0 (:done-epoch c))
                                :pending (:pending c) :rank (nil0 (:rank c)) :version (:version c)
-                               :result (edn->result (:result c)) :idle (boolean (:idle c))
+                               :result (edn->result (:result c)) :idle (boolean (:idle c)) :restart (boolean (:restart c))
                                :validity (cond (= v :invalid) [(s/->Valid 0 0 0 0)]
                                                (sequential? v) (mapv (fn [[d ver]] (s/->Valid d ver 0 0)) v)
                                                :else [])
@@ -581,6 +582,7 @@
       ;; run's current scope, in own-child!'s counting branch
       (= tag :fork) {:bump (second args) :fork-run (first args)}
       ;; C1c stage B (spindel.v2.owned): `[:owned-done s child]` and the drain `[:normalize]`
+      (= tag :rerun) {:rerun (first args)}
       (= tag :owned-done) {:owned-done (vec args)}
       (= tag :normalize) {:normalize true}
       :else {:skip tag})))
@@ -712,14 +714,17 @@
                              (inv/lit-i8-sources w') (inv/lit-i8-runs w') (inv/lit-i9-res w')
                              (inv/lit-i5-dep-final w')])}))
 
+(defn- failed-flags [raw final]
+  (when (:accepted raw)
+    (vec (keep (fn [[flag ok]] (when-not (true? ok) flag)) (flags (:world raw) final)))))
+
 (defn step-checked
   "world-step plus flags: {:world :accepted :failed-flags}."
   [w it]
   (let [raw (en/raw w it)
         o (en/then-rule-r raw)]
     {:world (:world o) :accepted (:accepted o)
-     :failed-flags (when (:accepted raw)
-                     (vec (keep (fn [[k v]] (when-not (true? v) k)) (flags (:world raw) (:world o)))))}))
+     :failed-flags (failed-flags raw (:world o))}))
 
 ;; ===========================================================================
 ;; Driver
@@ -802,6 +807,20 @@
                      div? (update :divergences conj {:commit i :item item :model-items [:release-unborn] :class :real
                                                      :accepted {:engine accepted :model true}
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
+          (:rerun a)
+          (let [w0 (if (and family? proj) (skip-to w (:next-id proj)) w)
+                raw (rerun/t27-rerun w0 (:rerun a))
+                outcome (en/then-rule-r raw)
+                w1 (:world outcome)
+                failed (failed-flags raw w1)
+                ds (when proj (diff proj (world->proj w1)))]
+            (recur (inc i) w1 (or proj prev)
+                   (cond-> (keep (update acc :checked inc) w1)
+                     (or (not= accepted (:accepted outcome)) (seq ds) (seq failed))
+                     (update :divergences conj {:commit i :item item :model-items [item] :class :real
+                                                :accepted {:engine accepted :model (:accepted outcome)}
+                                                :failed-flags failed :n-diffs (count ds)
+                                                :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
           (or (:owned-done a) (:normalize a))
           (let [w1 (cond-> (if-let [[sc c] (:owned-done a)] (ow/owned-done-world w sc c) (ow/drain-world w norm0))
                      ;; id-less items: the family counter (W-NEXT) moves with the relatives' allocations

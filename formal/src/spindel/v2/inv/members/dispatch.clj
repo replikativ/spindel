@@ -74,8 +74,8 @@
       (And (List.Mem e (:edges w)) (And (= (:kind e) ek-dep) (And (= (:creditor e) cid) (= (:phase e) ph-fired)))))
   (intro he)
   (have m := (entry-mem w cid e he))
-  (simp only [entry-edge] at he)
-  (have r := (earliest-mem _ (Option.none EdgeRow) e he))
+  (have first-fired := (entry-is-earliest w cid e he))
+  (have r := (earliest-mem _ (Option.none EdgeRow) e first-fired))
   (cases r)
   (case [inl h1] (cases h1))
   (case [inr h2]
