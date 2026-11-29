@@ -205,7 +205,8 @@
              done (v2/deferred)
              _ (v2/deliver! done :ready)
              t1 (task (try :body
-                           (finally (swap! seen conj [:settled (await done)])
+                           (finally (try (await done)
+                                         (catch Exception e (swap! seen conj [:settled (:spindel/invalid (ex-data e))])))
                                     (try (await d)
                                          (catch Exception e (swap! seen conj [:normal (:spindel/invalid (ex-data e))]))))))
              _ (is (= :body (v2/value t1 2000 ::timeout)))
@@ -216,7 +217,7 @@
          (deref started 2000 nil)
          (v2/cancel-task! t2)
          (is (wait-until #(= 3 (count @seen))))
-         (is (= #{[:settled :ready] [:normal :finalizer] [:cancel :finalizer]} (set @seen)))
+         (is (= #{[:settled :finalizer] [:normal :finalizer] [:cancel :finalizer]} (set @seen)))
          ;; the depth is restored: the body after a finally may suspend again
          (let [t3 (task (try 1 (finally nil)) (v2/sleep 1) :after)]
            (is (= :after (v2/value t3 2000 ::timeout))))))

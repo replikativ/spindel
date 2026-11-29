@@ -78,6 +78,7 @@
    slice enters the interpreter directly, and a resolver may `sci/fork`
    lazily inside the slice."
   (:require [clojure.java.io :as io]
+            [org.replikativ.spindel.v2.macro-support :as ms]
             [is.simm.partial-cps.runtime :as pr]
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.rows :as rw]
@@ -453,6 +454,7 @@
                    (v2/new-aseq-at site (inputs ins) (fn [s] (body* cap (fn [ok err] ((step s) ok err)))) init)))
      :track (fx (fn [x k ek] (v2/track-effect! (v2/row-of :track x) k ek)))
      :await (fx (fn [x k ek] (v2/await-effect! (v2/row-of :await x) k ek)))
+     :await-finalization (fx v2/await-finalization-effect!)
      :await-all (fx v2/await-all-effect!)
      :await-any (fx v2/await-any-effect!)
      :consume (fx (fn [x k ek] (v2/consume-effect! (v2/row-of :take x) k ek)))
@@ -488,6 +490,15 @@
      ;; innermost open region exits, the innermost running clause leaves
      ;; (B3; unbalanced calls change nothing)
      :enter-finally (fn [] (when-let [b (regions)] (v2/enter-finally!) (aset b 0 (conj (aget b 0) :open))) nil)
+     :guard-catch v2/guard-catch!
+     :begin-finalizer (fn [outcome]
+                        (when-let [b (regions)]
+                          (v2/begin-finalizer! outcome)
+                          (aset b 0 (conj (pop (aget b 0)) :running))))
+     :finish-finalizer (fn [outcome]
+                         (when-let [b (regions)]
+                           (aset b 0 (pop (aget b 0)))
+                           (v2/finish-finalizer! outcome)))
      :exit-finally (fn [] (when-let [b (regions)]
                             (let [st (aget b 0)]
                               (when (= :open (peek st))
@@ -512,11 +523,11 @@
   "SCI name of each built-in effect -> its ABI key."
   {'track :track 'await :await 'await-all :await-all 'await-any :await-any
    'take! :consume 'acquire! :consume 'offload :offload 'external :external
-   'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
+   'await-finalization :await-finalization 'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
 
 (def ^:private effect-arity
   {:track 1 :await 1 :await-all 1 :await-any 1 :consume 1 :offload 2 :external 1
-   :await-op 2 :sleep 1 :savepoint 2})
+   :await-finalization 1 :await-op 2 :sleep 1 :savepoint 2})
 
 (def ^:private body-macros
   (into #{} (map #(symbol (str core-ns) %)) ["spin" "task" "task-with" "aseq"]))
@@ -582,17 +593,11 @@
           (opaque-head? env h) form
           (and expanded (has-finally? env expanded)) (rf expanded)
           (= 'try h)
-          (let [clauses (mapv rf (rest form))
+          (let [clauses (mapv #(ms/guard-catch (rf %) (:guard-catch a)) (rest form))
                 [body cfs] (split-with (complement catch-or-finally?) clauses)]
             (if (some #(= 'finally (first %)) cfs)
-              (with-meta
-                `(~'try (do (~(:enter-finally a)) ~@body)
-                        ~@(map (fn [c] (if (= 'finally (first c))
-                                         (list 'finally (list (:exit-finally a))
-                                               (list 'try (cons 'do (rest c)) (list 'finally (list (:leave-finalizer a)))))
-                                         c))
-                               cfs))
-                (meta form))
+              (ms/lexical-finally form body cfs 'java.lang.Throwable
+                                  (:enter-finally a) (:begin-finalizer a) (:finish-finalizer a))
               (with-meta (cons 'try clauses) (meta form))))
           :else (with-meta (apply list (map rf form)) (meta form))))
       (vector? form) (with-meta (mapv rf form) (meta form))

@@ -13,7 +13,7 @@
   ;; a new public is reviewed before sandbox code reaches it
   (let [w (s/vworld) ctx (s/interpreter)]
     (is (= '#{spin task task-with aseq with-scope with-path
-              track await await-all await-any take! acquire! offload external await-op sleep savepoint}
+              track await await-all await-any take! acquire! offload external await-finalization await-op sleep savepoint}
            (set (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.v2.core)")))))
     (is (= '#{->thunk thunk? force-thunk scope-continuation}
            (set (keys (ev w ctx "(ns-publics 'is.simm.partial-cps.runtime)")))))

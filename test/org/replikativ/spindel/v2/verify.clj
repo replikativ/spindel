@@ -2,7 +2,8 @@
   "Reference Rule R (§3): `live(W)` by a full trace from the §3.1 roots over
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
-  (:require [org.replikativ.spindel.v2.rows :as rw]))
+  (:require [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.rows :as rw]))
 
 (defn- t [^objects row] (long (aget row rw/TYPE)))
 (defn- f [^objects row i] (aget row (int i)))
@@ -104,7 +105,10 @@
   (binding [*reg* (f w rw/W-REG)]
     (let [seen (java.util.IdentityHashMap.)]
       (loop [todo (vec (map canon
-                            (mapcat #(when (and (== rw/T-RUN (t %)) (== rw/ACT-DONE (long (f % rw/R-ACT))))
+                            (mapcat #(when (and (== rw/T-RUN (t %)) (or (== rw/ACT-DONE (long (f % rw/R-ACT)))
+                                                                        (seq (f % rw/R-FINS))
+                                                                        (f % rw/R-PENDING)
+                                                                        (f % rw/R-CLEANUP-WAIT)))
                                      ;; the run row, its scope subtree, its entity as a tombstone
                                        (concat (remove nil? [% (f % rw/R-SROW) (f % rw/R-OF)]) (f % rw/R-RES)))
                                     (rows w))))]
@@ -205,7 +209,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Projection of the engine state to the §2 tables (oracle input, §11.4)
 
-(defn- intern! [w x] ((requiring-resolve 'org.replikativ.spindel.v2.core/intern-opaque!) w x))
+(defn- intern! [w x] (v2/intern-opaque! w x))
 
 (defn- id [row] (when row (f row rw/ID)))
 
@@ -268,8 +272,13 @@
                          :act ([:active :parked :done] (f r rw/R-ACT))
                          :mode ([:normal :unwinding] (f r rw/R-MODE))
                          :slice (f r rw/R-SLICE) :effect-index (f r rw/R-EIDX)
-                         ;; the engine counts open regions; the model's list is opaque
-                         :finalizers (vec (repeat (long (or (f r rw/R-FINS) 0)) 0))
+                         ;; The model stack is innermost first.
+                         :finalizers (vec (rseq (vec (f r rw/R-FINS))))
+                         :finalizer (when-let [[region [v err?]] (f r rw/R-PENDING)]
+                                      {:region region :outcome [(if err? :err :ok) (intern! w v)]})
+                         :cleanup-wait (when-let [[origin region sequence target k ek] (f r rw/R-CLEANUP-WAIT)]
+                                         {:origin origin :run (id r) :region region :sequence sequence
+                                          :target target :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))

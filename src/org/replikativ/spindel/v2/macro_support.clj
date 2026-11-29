@@ -126,3 +126,26 @@
               (coll? x) (scan-all env x)
               :else nil))]
     (scan env form)))
+
+(defn guard-catch [clause guard]
+  (if (and (seq? clause) (= 'catch (first clause)))
+    (let [[head cls binding & body] clause]
+      (with-meta (list* head cls binding (list guard) body) (meta clause)))
+    clause))
+
+(defn lexical-finally
+  "Emit the same finalizer boundary for native and SCI bodies. Capture
+   outcomes before continuing so a throw from an outer region cannot be
+   mistaken for a failure of this region."
+  [form body clauses catch-type enter begin finish]
+  (let [protected (if (next clauses)
+                    (list* 'try (concat body (butlast clauses)))
+                    (cons 'do body))
+        capture (fn [expr]
+                  `(~'try [~expr false]
+                          (~'catch ~catch-type error# [error# true])))]
+    (with-meta
+      `(do (~enter)
+           (~begin ~(capture protected))
+           (~finish ~(capture (cons 'do (concat (rest (last clauses)) [nil])))))
+      (meta form))))

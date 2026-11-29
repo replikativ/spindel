@@ -201,7 +201,10 @@
 (def ^:const W-SLICE 61)     ; H2: a turn's time slice in host/now ticks, 0 for none
 (def ^:const W-OBS-DELIVERIES 62) ; queued observe edge id -> newest result, host-local
 (def ^:const W-CALLBACK-DUE 63)   ; turn exhausted its budget before delivering any callback
-(def ^:const W-SIZE 64)
+(def ^:const W-WAITING-FINALIZERS 64) ; run id -> run, persistent fork-time descriptor index
+(def ^:const W-INHERITED-WAITS 65)    ; inherited index needs first-activation failure
+(def ^:const W-CLOSE-FAILURES 66) ; current close report, ordered by run and lexical unwind
+(def ^:const W-SIZE 67)
 
 ;; Scope
 (def ^:const S-PARENT 2)
@@ -317,10 +320,13 @@
 (def ^:const R-SCOPES 16)    ; open explicit scopes of the run, innermost last
 (def ^:const R-PATH 17)      ; the run's path, nil if empty (§8.2 P1-P3)
 (def ^:const R-BIND 18)      ; JVM: the run's dynamic binding frame between slices
-(def ^:const R-INFIN 19)     ; C1 W4: depth of finally clauses executing (suspension refused)
+(def ^:const R-INFIN 19)     ; depth of executing finally clauses
 (def ^:const R-KEY 20)       ; the keys of the active `with-key` forms, outermost first, or nil (Z#82)
 (def ^:const R-KORD 21)      ; keyed creation counts: persistent map [site K] -> next n, or nil (Z#82)
-(def ^:const R-SIZE 22)
+(def ^:const R-PENDING 22)   ; active lexical boundary: [region [value error?]]
+(def ^:const R-CLEANUP-WAIT 23) ; [origin id, sequence, sealed k, sealed ek]
+(def ^:const R-REGION-SEQ 24) ; latest lexical region registered in this run
+(def ^:const R-SIZE 25)
 
 (def ^:const ACT-ACTIVE 0)
 (def ^:const ACT-PARKED 1)
