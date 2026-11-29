@@ -4105,13 +4105,17 @@
   (host-call! (world-of h) #(let [[_ _ _ sid i] (g (require-row-kind :position-id (row-of h)) rw/X-REALIZE)] [sid i])))
 
 (defn- notify-watches!
-  "Snapshot under the world gate; callbacks run without metadata locks."
+  "Watch callbacks are host code under the world gate. They have no body or
+   finalizer capability, including when a slice performed the write."
   [w id ref old new]
-  (doseq [[k f] (lt/callbacks (g w rw/W-WATCHES) id)]
-    (try (f k ref old new)
-         (catch #?(:clj Throwable :cljs :default) t
-           #?(:clj (binding [*out* *err*] (println "watch" k "failed:" t))
-              :cljs (js/console.error "watch" k "failed:" t))))))
+  (when-let [callbacks (seq (lt/callbacks (g w rw/W-WATCHES) id))]
+    (let [run (active-run)]
+      (set-active! nil)
+      (try
+        (doseq [[k f] callbacks]
+          (try (f k ref old new)
+               (catch #?(:clj Throwable :cljs :default) t (report! (str "watch " k) t))))
+        (finally (set-active! run))))))
 
 (defn- write-row!
   "T2 on the open source row `x` of `w`; `ref` is what its watches receive.
