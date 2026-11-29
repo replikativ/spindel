@@ -680,6 +680,26 @@
       (is (= [] (refused n)) (str n ": no refusal")))
     (is (= 66 (count (filter #(= :spawn-top (first (:item %))) (log "45-w")))) "45: the chain is deeper than 64")))
 
+(deftest refused-await-state-snapshots
+  (let [entries (vec (log "44-w"))
+        refusal (first (keep-indexed (fn [i entry] (when (false? (:accepted entry)) i)) entries))
+        before {:next-id 12 :effect-index 0 :cursor 0}
+        instrument (fn [after] (assoc-in entries [refusal :refusal-state] {:before before :after after}))
+        replay (fn [l required?]
+                 (get-in (o/replay-family {:w {:log l :kind :root :refusal-state? required?}}) [:w :res]))
+        refusal-issues (fn [result]
+                         (some #(when (= refusal (:commit %)) (:refusal-state %)) (:divergences result)))]
+    (is (zero? (:n-divergences (replay entries false))))
+    (is (zero? (:n-divergences (replay (instrument before) true))))
+    (is (= #{:next-id :effect-index :cursor}
+           (into #{} (map :field) (refusal-issues (replay entries true)))))
+    (let [result (replay (instrument {:next-id 13 :effect-index 1 :cursor 1}) false)]
+      (is (= 1 (:n-real result)))
+      (is (= [{:field :next-id :reason :changed :before 12 :after 13}
+              {:field :effect-index :reason :changed :before 0 :after 1}
+              {:field :cursor :reason :changed :before 0 :after 1}]
+             (refusal-issues result))))))
+
 (deftest projection-roundtrip-refusals
   (doseq [n ["43-root" "43-hostfork" "43-effect" "44-w" "45-w" "46-w" "47-w" "48-w" "49-w" "50-w"]]
     (is (= [] (o/roundtrip (log n))) (str "sample " n))))

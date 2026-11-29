@@ -733,6 +733,24 @@
 
 (defn stage-b-log? [log] (boolean (some #(#{:owned-done :normalize} (first (:item %))) log)))
 
+(defn- refusal-state-issues
+  "Compare engine snapshots taken around the same refused await. Per-attempt
+  snapshots make the check independent of fork-family allocator alignment."
+  [required? {:keys [item accepted refusal-state] :as entry}]
+  (when (and (false? accepted) (= :await (first item))
+             (or required? (contains? entry :refusal-state)))
+    (into []
+          (keep (fn [field]
+                  (let [before (get-in refusal-state [:before field])
+                        after (get-in refusal-state [:after field])]
+                    (cond
+                      (not (and (nat-int? before) (nat-int? after)))
+                      {:field field :reason :missing-or-invalid :before before :after after}
+
+                      (not= before after)
+                      {:field field :reason :changed :before before :after after}))))
+          [:next-id :effect-index :cursor])))
+
 (defn replay
   "Replays `log` through the model. Options: :format (default `log-format`), :strict? (no
   `pending-deviations`), :from (first commit index, default 0: start at
@@ -744,10 +762,14 @@
   :unborn? (an instance's log: a `[:release-world]` before its activation, the first
   `:resource-fire`, is E4's release of an unborn instance, engine.clj `release-unborn`),
   :i15? (require body witnesses on accepted commits; automatic for instrumented logs),
+  :refusal-state? (require snapshots on every refused await; any refused await
+  with :refusal-state {:before ... :after ...} is checked automatically, with
+  :next-id, the acting run's :effect-index and :cursor in both snapshots),
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
-  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from i15?] :or {from 0 max-diffs 8}}]
+  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from i15? refusal-state?]
+          :or {from 0 max-diffs 8}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -780,6 +802,15 @@
                                                 (assoc :class :real :i15 issues)
                                                 (update :failed-flags (fnil conj []) :i15))))
                             by-i coherence)
+            by-i (reduce (fn [ds i]
+                           (let [entry (nth log i)
+                                 issues (refusal-state-issues refusal-state? entry)]
+                             (if (seq issues)
+                               (update ds i #(-> (or % {:commit i :item (:item entry)})
+                                                 (assoc :class :real :refusal-state issues)
+                                                 (update :failed-flags (fnil conj []) :refusal-state)))
+                               ds)))
+                         by-i (range from (count log)))
             divs (vals by-i)]
         (assoc (dissoc acc :model-coherence) :divergences
                (mapv (fn [d]
@@ -858,8 +889,7 @@
                        (step-checked w0 main)))
                 w1 (if s1 (:world s1) w0)
                 m-acc (if main (:accepted s1) true)
-                ;; a refused item carries no projection (oracle contract): only the accepted
-                ;; flag is compared (a model refusal leaves its world unchanged, raw-refuse)
+                ;; Refusal snapshots are checked independently of projection alignment.
                 ds (if proj (diff proj (world->proj w1)) [])
                 dq (when (seq ds) (diff (world->proj (resync proj)) (world->proj w1)))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1)))
@@ -914,17 +944,19 @@
   with kind :root (from empty-world), :fork-host / :instance (from world p's world after its
   commit i: the fork-host commit, the savepoint's arm), :fork (the fork effect `[:fork r c]` at
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
-  it (completion). Returns {world {:res :init}}."
+  it (completion). Set :refusal-state? on a world's spec to require refused
+  await snapshots in its log. Returns {world {:res :init}}."
   [spec]
   (loop [todo (keys spec) out {}]
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
-      (let [{:keys [log at kind] parent :from} (spec k)
+      (let [{:keys [log at kind refusal-state?] parent :from} (spec k)
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
             init (case kind
                    :root s/empty-world
                    (:fork-host :instance) (pw (inc at))
                    :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
             res (replay log :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
+                        :refusal-state? refusal-state?
                         :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
         (recur (remove #{k} todo) (assoc out k {:res res :init init})))
       out)))
