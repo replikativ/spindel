@@ -271,14 +271,14 @@
     :else (s/->RunResult s/res-ok 0)))
 
 (defn checkpoint
-  "Walk actual distinct fast-fill prefixes before finalize-if-final. Expected member
-   aliases, slots, counters and delivery/invalidation choices are read independently."
+  "Walk the internal await accumulator's fast-fill prefixes before finalize-if-final.
+   This checks the helper below transition's public awaitable-kind guard. Expected
+   member aliases, slots, counters and delivery choices are read independently."
   [f ds mode k mine xm]
   (let [{:keys [w rid owner]} f, r (row w :runs rid), aid (:next-id w)
         _ (is (true? (base/chain-to-edge-kinds w))), _ (is (true? (hm3/current-members xm w)))
         _ (is (true? (closed/member-fields? xm w))), _ (is (= r (step/tok-run w (:stamp r))))
         _ (is (true? (engine/run-normal r))), _ (is (true? (engine/await-ok w r ds mode aid)))
-        _ (is (false? (engine/await-kind-refused w ds)))
         acc (engine/await-acc w r ds mode k mine), pairs (into {} (map (juxt :deb :edge) (:pairs acc)))
         debtors (vec (distinct ds)), initial-members (mapv (fn [i d] (s/->Member (get pairs d) i)) (range) ds)
         installed (h10/current-members-install aid ds acc)]

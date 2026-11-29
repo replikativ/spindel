@@ -196,11 +196,11 @@
 (deftest raw-await-modes-reused-edges-and-arbitrary-exemptions
   (doseq [kind [:comp :task]]
     (let [{:keys [w rid ready-comp pending-task completed-task delivered closed-source signal cell
-                  pending-resource ready-resource fresh top deferred] :as f} (fill/comprehensive-fixture kind)
+                  fresh top deferred] :as f} (fill/comprehensive-fixture kind)
           st (:stamp (row w :runs rid))]
       (doseq [[ds mode] [[[ready-comp] s/am-one]
                          [[ready-comp ready-comp pending-task completed-task delivered closed-source signal cell
-                           pending-resource ready-resource fresh top deferred] s/am-all]
+                           fresh top deferred] s/am-all]
                          [[signal delivered ready-comp top pending-task signal] s/am-any]]]
         (let [out (check-await w st ds mode 501 (:next-id w) [pending-task fresh pending-task] [])]
           (is (true? (:accepted out))) (fill/check-old-unexempt f (:world out) [])))))
@@ -225,12 +225,22 @@
       (let [after (fixture/accepted-step w [18 st [deferred] s/am-one 504 (:next-id w) []])]
         (is (nil? (step/tok-run after st)))
         (is (false? (:accepted (check-await after st [deferred] s/am-one 505 (:next-id after) [] [])))))))
-  (let [{:keys [w rid signal ready-resource delivered pending-task] :as f} (fill/comprehensive-fixture :comp)
+  (let [{:keys [w rid signal delivered pending-task] :as f} (fill/comprehensive-fixture :comp)
         w (fixture/accepted-step w [3 rid signal 506 (:next-id w)])
         w (fixture/accepted-step w [2 signal 99]), r (row w :runs rid)
-        out (check-await w (:stamp r) [ready-resource delivered pending-task] s/am-all 507 (:next-id w) [signal] [])]
+        out (check-await w (:stamp r) [delivered pending-task] s/am-all 507 (:next-id w) [signal] [])]
     (is (false? (fill/current-run? w rid))) (is (= r (step/tok-run w (:stamp r))))
     (is (true? (:accepted out))) (fill/check-old-unexempt f (:world out) [])))
+
+(deftest private-resources-refuse-public-await-in-either-phase
+  (doseq [kind [:comp :task]]
+    (let [{:keys [w rid pending-resource ready-resource deferred]} (fill/comprehensive-fixture kind)
+          st (:stamp (row w :runs rid))]
+      (doseq [resource [pending-resource ready-resource]]
+        (let [ds [deferred resource]
+              out (check-await w st ds s/am-all 509 (:next-id w) [] [])]
+          (is (true? (engine/await-kind-refused w ds)))
+          (is (= (step/->Outcome w false) out)))))))
 
 (deftest actual-cleanup-and-consuming-d0-refusals
   (let [{:keys [w rid deferred]} (fixture/fixture :task), st (:stamp (row w :runs rid))

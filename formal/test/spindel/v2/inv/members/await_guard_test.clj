@@ -207,10 +207,10 @@
 (deftest accepted-direct-and-raw0-outcomes-across-actual-modes-and-kinds
   (doseq [kind [:comp :task]]
     (let [{:keys [ready-comp pending-task completed-task delivered closed-source signal cell
-                  pending-resource ready-resource fresh top deferred] :as f} (fill/comprehensive-fixture kind)]
+                  fresh top deferred] :as f} (fill/comprehensive-fixture kind)]
       (doseq [[ds mode] [[[ready-comp] s/am-one]
                          [[ready-comp ready-comp pending-task completed-task delivered closed-source signal cell
-                           pending-resource ready-resource fresh top deferred] s/am-all]
+                           fresh top deferred] s/am-all]
                          [[signal delivered ready-comp top pending-task signal] s/am-any]]]
         (let [out (positive-outcomes f ds mode 4001 [pending-task fresh pending-task] [])]
           (is (true? (:accepted (:direct out))))
@@ -233,10 +233,10 @@
     (fill/check-old-unexempt f (:raw out) [reused-edge])))
 
 (deftest token-valid-noncurrent-input-is-inspected-independently
-  (let [{:keys [w rid signal ready-resource delivered pending-task] :as f} (fill/comprehensive-fixture :comp)
+  (let [{:keys [w rid signal delivered pending-task] :as f} (fill/comprehensive-fixture :comp)
         w (fixture/accepted-step w [3 rid signal 4003 (:next-id w)])
         w (fixture/accepted-step w [2 signal 56]), r (row w :runs rid)
-        out (positive-outcomes (assoc f :w w) [ready-resource delivered pending-task] s/am-all 4004 [signal] [])]
+        out (positive-outcomes (assoc f :w w) [delivered pending-task] s/am-all 4004 [signal] [])]
     (is (false? (fill/current-run? w rid)))
     (is (= r (step/tok-run w (:stamp r))))
     (is (true? (:accepted (:direct out))) "currency alone is not a T6 refusal guard")
