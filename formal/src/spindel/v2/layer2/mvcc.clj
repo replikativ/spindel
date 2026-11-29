@@ -1749,7 +1749,8 @@
   (simp only [mv-k-fwd] at hf)
   (have pp := (mv-fork-proj s w c t b))
   (simp only [mv-ent-ok])
-  (rw [(mv-upd-other _ c _ w hwc) mv-upd-same mv-upd-same])
+  (rw [(mv-fork-fam-w s w c t b hwc) (And.left pp) (And.left (And.right pp))
+       (And.right (And.right (And.right pp))) mv-upd-same])
   (apply And.intro) (show (< (:ord ((:fam s) w)) (+ (:ord ((:fam s) w)) 1))) (omega)
   (apply And.intro) (intro q) (cases q)
   (apply And.intro) (exact (mv-has-cell-last _ _ _))
@@ -2762,7 +2763,6 @@
   (have hpo := (mi-pres-so cs ts o x hso))
   (have hb (= (Nat.ble (:so (mv-setv (mv-pres cs ts o x) (:val x))) f) false))
   (simp only [mv-setv]) (rw [hpo]) (exact (mv-ble-of-lt o f hfo))
-  (simp only [mv-setv] at hb)
   (simp only [mv-vat hb] at hp)
   (exact hp))
 

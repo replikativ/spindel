@@ -520,7 +520,8 @@
 ;; the run keys stay
 (a/theorem i8-closed-view-resume [w :- World, a :- ActRow] (= (i8-closed-view (resume w a)) (i8-closed-view w))
   (simp only [resume i8-closed-view run-upd set-runs])
-  (rw [(run-keys-upd (:run a) run-wake run-key-run-wake (:runs w))]))
+  (rw [(run-keys-upd (:run a) run-wake run-key-run-wake (:runs (drop-act w (:id a))))])
+  (try (rfl)))
 (a/theorem i8-closed-view-fill-slot [w :- World, a :- ActRow, y :- Nat, v :- RunResult] (= (i8-closed-view (fill-slot w a y v)) (i8-closed-view w))
   (cases hm (act-ready (act-fill y v a)))
   (simp only [fill-slot hm])

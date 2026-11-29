@@ -33,6 +33,7 @@
             [spindel.v2.rule :refer :all]
             [spindel.v2.engine :refer :all]
             [spindel.v2.progress.casc :refer :all]
+            [spindel.v2.progress.measures]
             [spindel.v2.inv.acts :refer :all]
             [spindel.v2.inv :refer :all]
             [spindel.v2.pres.tree :as tree]
@@ -64,6 +65,21 @@
   (=> (= (cleanup-runs-exist w) true)
       (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
   (intro h) (exact (well-formed-parts w (cleanup-runs-exist-well-formed w h))))
+
+(a/theorem cleanup-absent-without-run [w :- World, rid :- Nat]
+  (=> (= (cleanup-runs-exist-rest w) true) (= (tbl-has run-id rid (:runs w)) false)
+      (= (tbl-has cleanup-id rid (:cleanup w)) false))
+  (intros cleanup gone)
+  (cases hf (tbl-find cleanup-id rid (:cleanup w)))
+  (case [none] (exact (tbl-find-none-has CleanupRow cleanup-id rid (:cleanup w) hf)))
+  (case [some c]
+    (have mem := (tbl-find-mem CleanupRow cleanup-id rid c (:cleanup w) hf))
+    (have id (= (:run c) rid))
+    (exact (tbl-find-id CleanupRow cleanup-id rid c (:cleanup w) hf))
+    (have run := (tbl-all-mem CleanupRow (cl-run (:runs w)) c (:cleanup w) cleanup mem))
+    (change (= (tbl-has run-id (:run c) (:runs w)) true) at run)
+    (rw [id gone] at run)
+    (cases run)))
 
 ;; the runs grow (as a set of ids), the cleanup table is the same
 (a/theorem cleanup-runs-exist-rest-runs [w :- World, w2 :- World]
@@ -750,7 +766,7 @@
   (cases it)
   (all_goals (simp only [host-item] at hh))
   (all_goals (simp only [transition create-in-scope-refused create-refused world-released hr Bool.or_true Bool.true_or refuse]))
-  (all_goals (simp [t7-track t9-fire fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t18-resource-fire t5-start t6-await t11-dispatch
+  (all_goals (simp [t7-track t9-fire t9-fire-ok fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t18-resource-fire t5-start t6-await t11-dispatch
                     t12-complete t-schedule t-take t-finalize t-open-scope t-finally-enter t-finally-exit t-finally-leave t-slice-exit
                     t21-release-world tok-run run-find comp-find edge-find resource-find resource-has source-find rn cn en zn sn hr
                     tbl-find tbl-has refuse in-cleanup arm-refused in-finally await-refused take-refused complete-refused fins-open opt-test
@@ -781,3 +797,68 @@
 (a/theorem quiet-stays [w :- World, it :- Item]
   (=> (= (quiet-world-inv w) true) (= (world-quiet w) true) (= (world-quiet (:world (world-step w it))) true))
   (intros h hq) (rw [(quiet-step w it (qh-of w h hq))]) (exact hq))
+
+(a/theorem step-t21-released [w :- World]
+  (=> (= (chain-start w) true) (= (:released (:world (world-step w Item.release-world))) true))
+  (intro chain)
+  (cases released (:released w))
+  (case [true] (exact (step-released w Item.release-world chain released)))
+  (case [false]
+    (have wf := (acts-parked-well-formed w (And.left (chain-start-parts w chain))))
+    (have zero (= (stays-released true (zero-handles (revoke-roots w))) true))
+    (apply (stays-released-intro true _ (well-formed-zero-handles _ (well-formed-revoke-roots w wf))))
+    (simp only [stays-released-rest zero-handles-rel revoke-roots set-released Bool.or_true])
+    (have closing (= (stays-released true (release-world-raw w)) true))
+    (simp only [release-world-raw])
+    (exact (stays-released-run-cascade true _ _ zero))
+    (have basic := (host-guarded-transition-non-host w Item.release-world (rfl)))
+    (have accepted (= (:accepted (raw w Item.release-world)) true))
+    (simp only [raw basic transition t21-release-world released then-cancel-losers accept])
+    (have kept (= (stays-released true (:world (raw w Item.release-world))) true))
+    (simp only [raw basic transition t21-release-world released then-cancel-losers accept])
+    (exact (stays-released-cancel-losers true w _ closing))
+    (rw [(step-accepted w Item.release-world accepted)])
+    (have after := (stays-released-rule-r true _ kept (step-rule-r-safe w Item.release-world chain)))
+    (have flag := (stays-released-rest-of true _ after))
+    (simp only [stays-released-rest Bool.not_true Bool.false_or] at flag)
+    (exact flag)))
+
+(a/theorem released-trace-suffix [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                  start :- Nat, n :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (:released (worlds start)) true) (<= start n) (= (:released (worlds n)) true))
+  (intros step chain released after)
+  (have go (forall [offset :- Nat] (= (:released (worlds (+ start offset))) true)))
+  (intro offset)
+  (induction offset)
+  (case [zero] (simp only [Nat.add_zero]) (exact released))
+  (case [succ offset ih]
+    (have next := (step-released (worlds (+ start offset)) (items (+ start offset)) (chain (+ start offset)) ih))
+    (rw [← (step (+ start offset))] at next)
+    (exact next))
+  (have index (= (+ start (- n start)) n)) (omega)
+  (rw [← index])
+  (exact (go (- n start))))
+
+;; T21 supplies the released suffix used by the finite-census theorem.
+(a/theorem l2-world-quiet-after-t21 [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                     release :- Nat, ids :- (List Nat)]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true)) (= (items release) Item.release-world)
+      (Exists (fn [m :- Nat] (forall [j :- Nat] (=> (<= m j) (= (forks-nil (:forks (worlds j))) true)))))
+      (forall [j :- Nat, r :- RunRow] (=> (<= (+ release 1) j) (List.Mem r (:runs (worlds j))) (List.Mem (:id r) ids)))
+      (forall [rid :- Nat] (=> (List.Mem rid ids) (l2-fair-selection worlds items rid)))
+      (forall [rid :- Nat] (=> (List.Mem rid ids)
+        (Exists (fn [j :- Nat]
+          (Or (And (< rid (:next-id (worlds j))) (= (run-find (worlds j) rid) (Option.none RunRow)))
+              (Exists (fn [r :- RunRow]
+                (And (= (run-find (worlds j) rid) (Option.some RunRow r)) (= (run-done r) true)))))))))
+      (Exists (fn [n :- Nat] (And (<= (+ release 1) n) (= (world-quiet (worlds n)) true)))))
+  (intros step chain holder item markers census fair ordinary)
+  (have flag (= (:released (worlds (+ release 1))) true))
+  (rw [(step release) item])
+  (exact (step-t21-released (worlds release) (chain release)))
+  (exact (l2-world-quiet-under-census worlds items (+ release 1) ids step chain holder
+           (fn [j :- Nat, later :- (<= (+ release 1) j)]
+             (released-trace-suffix worlds items (+ release 1) j step chain flag later))
+           markers census fair ordinary)))

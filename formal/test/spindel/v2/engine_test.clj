@@ -124,6 +124,84 @@
         w (step! w (schedule (inc k)))]
     [k (inc k) w]))
 
+(deftest counted-fork-marker-requires-a-nonlocal-scope
+  (let [k (:next-id s/empty-world)
+        local (step! s/empty-world [16 root 0 k [] true])
+        plain (step! s/empty-world (spawn-top root 0 k))
+        scope (:scope (find-row local :runs (inc k)))
+        own [45 scope 100]]
+    (is (en/scope-local local scope))
+    (step! local own :refused)
+    (is (= [scope] (mapv :owner (:forks (step! plain own)))))))
+
+(deftest a-private-resource-has-no-host-wait
+  (let [k (:next-id s/empty-world)
+        rid (inc k)
+        w (step! s/empty-world [16 root 0 k [] true])
+        w (step! w (schedule rid))
+        resource (:next-id w)
+        w (step! w (arm (stamp w rid) s/rk-offload 0 resource))
+        [waiter] (filter #(= resource (:debtor %)) (:edges w))
+        w (step! w (host-await resource (:next-id w)) :refused)
+        retired (step! w [48 42])]
+    (is (= rid (:run (find-row w :acts (:creditor waiter)))))
+    (let [[_ caller with-slice] (task-with-slice w)]
+      (step! with-slice (await* (stamp with-slice caller) [resource] s/am-one 0 (:next-id with-slice) []) :refused))
+    (is (nil? (find-row retired :res resource)))
+    (is (nil? (find-row retired :runs rid)))
+    (is (nil? (some #(when (= rid (:run %)) %) (:cleanup retired))))))
+
+(deftest computation-wait-delivery-requires-coherence
+  (let [c (:next-id s/empty-world)
+        w (step! s/empty-world (create-comp-top root c [] 0))
+        [_ rid w] (task-with-slice w)
+        w (step! w (await* (stamp w rid) [c] s/am-one 0 (:next-id w) []))
+        edge (:id (first (filter #(= c (:debtor %)) (:edges w))))
+        crun (:next-id w)
+        started (step! w (start c crun))]
+    (is (false? (st/comp-live (find-row w :comps c))))
+    (is (= s/act-parked (:act (find-row w :runs rid))))
+    (step! w (fire edge s/res-ok 42) :refused)
+    (step! w (fire edge s/res-err 1) :refused)
+    (let [scheduled (step! started (schedule crun))
+          settled (step! scheduled (complete (stamp scheduled crun) s/res-ok 42))
+          cancelled (r/t14-cancel started crun false)]
+      (is (= s/act-active (:act (find-row settled :runs rid))))
+      (is (:accepted cancelled))
+      (is (= s/act-active (:act (find-row (:world cancelled) :runs rid)))))))
+
+(deftest unblocked-task-in-a-dirty-cone-can-lead-to-eligible-work
+  (let [signal (:next-id s/empty-world)
+        w (step! s/empty-world (create-source-top root s/sk-signal 0 signal))
+        comp (:next-id w)
+        w (step! w (create-comp-top root comp [] 0))
+        w (step! w (observe comp 0 (:next-id w)))
+        first-run (:next-id w)
+        w (step! w (start comp first-run))
+        w (step! w (schedule first-run))
+        token (stamp w first-run)
+        w (step! w (track token signal s/cont-restart (:next-id w)))
+        w (step! w (complete token s/res-ok 42))
+        debtor (:next-id w)
+        w (step! w (create-comp-top root debtor [] 0))
+        [task task-run w] (task-with-slice w)
+        w (step! w (await* (stamp w task-run) [debtor] s/am-one 0 (:next-id w) []))
+        w (step! w (write signal 1))
+        current (:next-id w)
+        w (step! w (dispatch-comp comp current))
+        w (step! w (schedule current))
+        w (step! w (await* (stamp w current) [task] s/am-one 0 (:next-id w) []))
+        successors (fn [id] (set (concat (en/dep-debtors (:edges w) id) (en/blocked-deps w id))))
+        graph (into {} (map (juxt identity successors)) [comp task debtor signal])
+        ready (find-row w :comps debtor)]
+    (is (en/comp-dirty (find-row w :comps comp)))
+    (is (every? #(and (not (:slice %)) (#{s/act-parked s/act-done} (:act %))) (:runs w)))
+    (is (en/blocked-base w task))
+    (is (not (some #{task} (en/blocked-set w))))
+    (is (= {comp #{signal task} task #{debtor} debtor #{} signal #{}} graph))
+    (is (en/needs-run w ready))
+    (is (en/eligible w ready))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scenarios
 

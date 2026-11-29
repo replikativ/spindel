@@ -429,3 +429,94 @@
   (simp only [react-add hk]) (exact h)
   (simp only [react-add hk])
   (exact (raise-run-ranks w (valid-edge w c v) c (:debtor v) h (rfl) (rfl) (react-ok-raise w c v hk))))
+
+;; A positive T6 graph precheck witnesses a path from a proposed debtor to the creditor.
+(a/theorem await-cycle-sound [w :- World, r :- RunRow, ds :- (List Nat)]
+  (=> (= (await-cycle w r ds) true)
+      (Reach (dep-debtors (:edges w)) ds (:of r)))
+  (intro h)
+  (simp only [await-cycle Bool.and_eq_true] at h)
+  (have p := (And.right h))
+  (rw [reach-run-l-eq] at p)
+  (exact (reach-run-sound _ (dep-debtors (:edges w)) ds (:of r) p)))
+
+;; Count layers in the old rank order. Each reverse dependency crosses a
+;; layer even when numeric ranks have large gaps.
+(a/theorem count-implication-le [A :- Type, p :- (=> A Bool), q :- (=> A Bool), xs :- (List A)]
+  (=> (forall [r :- A] (=> (= (p r) true) (= (q r) true)))
+      (<= (tbl-count p xs) (tbl-count q xs)))
+  (intro imp)
+  (induction xs)
+  (case [nil] (simp [tbl-count]))
+  (case [cons h t ih]
+    (cases ph (p h))
+    (case [false] (simp only [tbl-count-cons ph b2n]) (omega))
+    (case [true] (simp only [tbl-count-cons ph (imp h ph) b2n]) (omega))))
+
+(a/theorem count-implication-lt [A :- Type, p :- (=> A Bool), q :- (=> A Bool), xs :- (List A), r :- A]
+  (=> (forall [a :- A] (=> (= (p a) true) (= (q a) true)))
+      (List.Mem r xs) (= (p r) false) (= (q r) true)
+      (< (tbl-count p xs) (tbl-count q xs)))
+  (intros imp member hp hq)
+  (induction member)
+  (case [head t]
+    (have below := (count-implication-le A p q t imp))
+    (simp only [tbl-count-cons hp hq b2n])
+    (omega))
+  (case [tail h t member ih]
+    (cases ph (p h))
+    (case [false] (simp only [tbl-count-cons ph b2n]) (omega))
+    (case [true] (simp only [tbl-count-cons ph (imp h ph) b2n]) (omega))))
+
+(a/defn rank-below [limit :- Nat, c :- CompRow] Bool (Nat.blt (:rank c) limit))
+(a/defn rank-layer [w :- World, n :- Nat] Nat (tbl-count (rank-below n) (:comps w)))
+
+(a/theorem rank-below-self [c :- CompRow] (= (rank-below (:rank c) c) false)
+  (cases h (rank-below (:rank c) c))
+  (case [false] (rfl))
+  (case [true] (simp only [rank-below Nat.blt_eq] at h) (omega)))
+
+(a/theorem rank-layer-increases [w :- World, c :- CompRow, n :- Nat]
+  (=> (List.Mem c (:comps w)) (< (:rank c) n)
+      (<= (+ (rank-layer w (:rank c)) 1) (rank-layer w n)))
+  (intros hc order)
+  (have imp (forall [a :- CompRow] (=> (= (rank-below (:rank c) a) true) (= (rank-below n a) true))))
+  (intros q hq) (simp only [rank-below Nat.blt_eq] at hq) (simp only [rank-below Nat.blt_eq]) (omega)
+  (have hit (= (rank-below n c) true)) (simp only [rank-below Nat.blt_eq]) (exact order)
+  (have bound := (count-implication-lt CompRow (rank-below (:rank c)) (rank-below n) (:comps w) c imp hc (rank-below-self c) hit))
+  (simp only [rank-layer])
+  (omega))
+
+(a/theorem count-all-rows-length [A :- Type, xs :- (List A)]
+  (= (tbl-count (fn [r :- A] true) xs) (List.length xs))
+  (induction xs)
+  (case [nil] (rfl))
+  (case [cons h t ih] (simp only [tbl-count-cons List.length b2n ih])))
+
+(a/theorem raise-layer-bounded [w :- World, c :- CompRow]
+  (=> (List.Mem c (:comps w))
+      (<= (+ (rank-layer w (:rank c)) 1) (List.length (:comps w))))
+  (intro hc)
+  (have always (forall [q :- CompRow] (=> (= (rank-below (:rank c) q) true) (= ((fn [r :- CompRow] true) q) true))))
+  (intros q h) (rfl)
+  (have bound := (count-implication-lt CompRow (rank-below (:rank c)) (fn [r :- CompRow] true) (:comps w) c
+                  always hc (rank-below-self c) (rfl)))
+  (rw [count-all-rows-length] at bound)
+  (simp only [rank-layer])
+  (omega))
+
+(a/theorem raise-old-arc-layer [w :- World, e :- EdgeRow, d :- CompRow, c :- CompRow, floor :- Nat]
+  (=> (= (ranks-ok w) true) (List.Mem e (:edges w)) (= (Nat.beq (:kind e) ek-dep) true)
+      (= (comp-find w (:debtor e)) (Option.some CompRow d))
+      (= (comp-find w (:creditor e)) (Option.some CompRow c))
+      (<= (+ (+ floor (rank-layer w (:rank d))) 1) (+ floor (rank-layer w (:rank c)))))
+  (intros ordered member dep fd fc)
+  (have hd (= (comp-has w (:debtor e)) true))
+  (exact (tbl-find-has CompRow comp-id (:debtor e) d (:comps w) fd))
+  (have hc (= (comp-has w (:creditor e)) true))
+  (exact (tbl-find-has CompRow comp-id (:creditor e) c (:comps w) fc))
+  (have edge := (tbl-all-mem EdgeRow (rank-edge-ok w) e (:edges w) ordered member))
+  (simp only [rank-edge-ok dep hd hc Bool.not_true Bool.false_or comp-rank fd fc Nat.blt_eq] at edge)
+  (have grows := (rank-layer-increases w d (:rank c)
+                   (tbl-find-mem CompRow comp-id (:debtor e) d (:comps w) fd) edge))
+  (omega))
