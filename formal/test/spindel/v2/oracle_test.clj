@@ -621,7 +621,7 @@
         cell (fn [parent owner kids] (sys/->Cell w0 true parent owner [] false 0 kids false [] [] false false w0 false))
         c0 (fn [k] (case (long k) 1 (cell 0 0 [3 4]) 3 (cell 1 1 [5]) 4 (cell 1 1 []) 5 (cell 1 3 []) (cell 0 0 [])))
         rel (fn [cs k] (sys/sys-complete (sys/sys-step cs k [(o/ctor-idx :release-world)]) k))
-        c1 (sys/sys-xfer-move (sys/sys-xfer-reserve c0 5 4 [0 0 0 0]) 5 4)
+        c1 (sys/sys-xfer-move (sys/sys-xfer-reserve c0 5 4 [1 3 4 5]) 5 4 [1 3 4 5])
         c2 (rel c1 3)
         c3 (sys/sys-complete (rel (sys/sys-step c2 4 [(o/ctor-idx :release-world)]) 5) 4)
         ids {:root 1 :k1 3 :k2 4 :m 5}
@@ -833,10 +833,8 @@
 
 
 ;; ---------------------------------------------------------------------------
-;; Z#81 no re-entry inside a running finally clause, samples 63-65 (generator oracle/gen/samples-t11.clj). A dep
-;; edge registered in a running clause (63: a track, 64: an await of a live computation) restarts the body on
-;; invalidation: the new run enters, exits and leaves its own clause. 65: a finally-leave without a running clause
-;; is refused by the engine as by the model.
+;; Samples 63 and 64 run the original Z#81 programs under B8. A refusal
+;; precedes dependency installation. Sample 65 exercises the orphan leave.
 (def ^:private running-clause-specs
   {"63" {:w {:log (log "63-w") :kind :root}}
    "64" {:w {:log (log "64-w") :kind :root}}
@@ -849,19 +847,19 @@
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k))))))
 
 (deftest running-clause-sample-shapes
-  (let [items (fn [n] (mapv :item (log n)))
-        finally-kinds (fn [n r] (mapv first (filter #(and (#{:finally-enter :finally-exit :finally-leave} (first %))
-                                                          (= r (second %)))
-                                                    (items n))))
-        ;; the run the last dispatch (the computation with the clause) schedules
-        rerun (fn [n] (let [its (items n)
-                            i (last (keep-indexed (fn [i x] (when (= :dispatch (first x)) i)) its))]
-                        (second (first (filter #(= :schedule (first %)) (drop i its))))))]
+  (let [tags (fn [n] (map (comp first :item) (log n)))]
     (doseq [n ["63-w" "64-w"]]
-      (is (= [:finally-enter :finally-exit :finally-leave] (finally-kinds n (rerun n)))
-          (str n ": the rerun enters, exits and leaves its own clause (it restarted from the body)")))
-    (is (every? :accepted (log "63-w")))
-    (is (every? :accepted (log "64-w")))
+      (is (= [:finally-enter :finalizer-enter :finalizer-exit]
+             (filter #{:finally-enter :finalizer-enter :finalizer-exit} (tags n))))
+      (let [commits (log n)
+            entities (fn [tag] (keep #(when (= tag (first (:item %))) (second (:item %))) commits))
+            refused (keep #(when (false? (:accepted %)) (first (:item %))) commits)]
+        (is (= [(if (= n "63-w") :track :await)] refused))
+        (is (= 1 (count (filter #{:write} (tags n)))))
+        (if (= n "63-w")
+          (is (some #{:deliver} (tags n)) "the deferred is still delivered after the write")
+          (is (= [(first (entities :observe))] (entities :dispatch))
+              "only the observed inner computation is dispatched after the write"))))
     (is (= [[:finally-leave false]] (keep #(when (= :finally-leave (first (:item %))) [(first (:item %)) (:accepted %)]) (log "65-w")))
         "65: the orphan finally-leave is refused")))
 
@@ -1218,3 +1216,119 @@
       (is (false? (:restart c)))
       (is (= [debtor] (mapv :source (:adopt-baselines c))))
       (is (= 1 (count (:adopt-basis c)))))))
+
+(deftest lexical-cleanup-commits-replay-in-lockstep
+  (let [entries (log "z66-w")
+        tags #{:finalizer-enter :await-finalization :cleanup-complete :finalizer-exit}
+        res (o/replay entries :strict? true :family? true)]
+    (is (= tags (set (filter tags (map (comp first :item) entries)))))
+    (is (= (count entries) (:checked res)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))))
+
+(deftest forked-and-queued-cleanup-replay
+  (let [parent (log "z66-parent")
+        child (log "z66-child")
+        at (last (keep-indexed #(when (= :fork-host (first (:item %2))) %1) parent))
+        spec {:parent {:log parent :kind :root}
+              :child {:log child :kind :fork-host :from :parent :at at}}
+        family (o/replay-family spec :strict? true)]
+    (doseq [[k {:keys [res]}] family]
+      (is (= (count (:log (spec k))) (:checked res)))
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res))))
+    (is (= [:forked] (keep #(when (= :cleanup-complete (first (:item %))) (nth (:item %) 5)) child)))))
+
+(deftest cancellation-close-report-replay
+  (let [entries (log "z66-close")
+        res (o/replay entries :strict? true)]
+    (is (= (count entries) (:checked res)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))
+    (is (= [2 1] (mapv :region (:close-failures (:proj (last entries))))))))
+
+(deftest delivered-cleanup-chain-is-checked
+  (let [entries (log "z66-chain")
+        at (last (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) entries))
+        [_cause failures] (nth (:item (entries at)) 7 nil)
+        replay #(o/replay % :strict? true)]
+    (is (= 2 (count failures)))
+    (is (empty? (:divergences (replay entries))))
+    (doseq [corrupt [(fn [[_ fs]] [0 fs]) (fn [[v fs]] [v (vec (reverse fs))])]]
+      (is (seq (:divergences (replay (update-in entries [at :item 7] corrupt))))))))
+
+(deftest declared-native-resource-replay
+  (let [entries (log "z66-resource")
+        target (some #(when (= :await-finalization (first (:item %))) (nth (:item %) 5)) entries)
+        child (log "z66-resource-child")
+        at (first (keep-indexed #(when (= :fork-host (first (:item %2))) %1) entries))
+        family {:w {:log entries :kind :root}
+                :child {:log child :from :w :at at :kind :fork-host}}
+        replay #(o/replay-family % :strict? true)
+        results (replay family)
+        unknown (clojure.walk/postwalk-replace {target (update target :resource + 1000)} entries)]
+    (is (seq (get-in (replay (assoc-in family [:w :log] unknown)) [:w :res :divergences])))
+    (is (pos? (:resource target)))
+    (is (pos? (:world target)))
+    (is (not= (:world target) (:resource target)))
+    (doseq [[_ {:keys [res]}] results]
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res))))))
+
+(deftest operation-identity-registration-and-terminal-admission
+  (let [entries (log "z66-operations")
+        replay #(o/replay % :strict? true)
+        waits (filterv #(= :await-finalization (first (:item %))) entries)
+        at (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) entries)
+        [a b again] (map (comp :operation last :item) waits)
+        delivery (first (keep-indexed #(when (= :cleanup-complete (first (:item %2))) %1) entries))]
+    (is (not= a b))
+    (is (= a again))
+    (is (every? (comp :terminal last :item) waits))
+    (is (every? #(= 1 (count (:owners (last (:item %))))) waits))
+    (is (empty? (:divergences (replay entries))))
+    ;; With no owner edge, a cold declaration needs terminal evidence.
+    ;; A populated cache independently authorizes the last observation.
+    (is (seq (:divergences (replay (assoc-in entries [(first at) :item 8 :terminal] false)))))
+    (is (empty? (:divergences (replay (assoc-in entries [(last at) :item 8 :terminal] false)))))
+    (doseq [bad [(assoc-in entries [(first at) :item 8 :declared 2] [])
+                 (assoc-in entries [delivery :item 8] b)
+                 (assoc-in entries [(last at) :adapter-starts] 1)
+                 (assoc-in entries [(first at) :adapter-starts] 2)]]
+      (is (seq (:divergences (replay bad)))))))
+
+(deftest actual-outer-continuation-receives-inner-aggregate
+  (let [entries (log "z66-chain")
+        at (first (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) entries))
+        truncated (assoc-in entries [at :handoff 3 1] [])]
+    (is (seq (get-in entries [at :handoff 3 1])))
+    (is (some #(= :handoff (:field %)) (mapcat :diffs (:divergences (o/replay truncated :strict? true)))))))
+
+(deftest strict-ownership-and-origin-evidence
+  (let [xs (log "z66-operations")
+        at (fn [tag] (second (keep-indexed #(when (= tag (first (:item %2))) %1) xs)))
+        q (at :await-finalization) d (at :cleanup-complete) rid (get-in xs [q :item 1])
+        reroute (assoc-in xs [d :item 5] :forked)]
+    (doseq [changed [reroute (assoc-in reroute [q :adapter-starts] 0)
+                     (-> xs (assoc-in [q :item 5] 9000)
+                         (assoc-in [q :item 8 :declared] [1 9000 [9000 1]])
+                         (assoc-in [q :item 8 :owners] [9000])
+                         (assoc-in [q :proj :runs rid :cleanup-wait :target] 9000))
+                     (assoc-in xs [q :item 8 :declared 2] [3 9000 1])]]
+      (is (seq (:divergences (o/replay changed :strict? true)))))))
+
+(deftest declaration-uses-the-owner-at-its-cut
+  (let [root (log "z66-transfer-root") observer (log "z66-transfer-observer")
+        fork (first (keep-indexed #(when (= :fork-host (first (:item %2))) %1) root))
+        q (first (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) observer))
+        replay (fn [xs] (get-in (o/replay-family {:root {:kind :root :log root}
+                                                  :observer {:kind :fork-host :from :root :at fork :log xs}}
+                                                 :strict? true) [:observer :res :divergences]))
+        [decl observed] (get-in observer [q :item 8 :owner-cuts])]
+    (is (< decl observed))
+    (is (empty? (replay observer)))
+    (is (seq (replay (assoc-in observer [q :item 8 :owner-cuts] [observed observed]))))))
+
+(deftest instance-target-requires-a-real-savepoint-birth
+  (let [xs (log "z66-instance")
+        q (first (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) xs))
+        replay #(get-in (o/replay-family {:root {:log % :kind :root}} :strict? true) [:root :res :divergences])]
+    (is (empty? (replay xs)))
+    (is (seq (replay (update-in xs [q :owner-events]
+                                (fn [events] (mapv #(if (= :instance (first %)) (assoc % 3 9999) %) events))))))))

@@ -64,31 +64,25 @@
      (is (= 0 (sci/eval-string* p "@fin")) "its finalizer was skipped (the B3 exception)")
      (is (completes? w)))))
 
-(deftest a-running-clause-with-an-open-inner-region-closes-in-order
-  ;; the outer finally clause runs and opens an inner region (its `try` has
-  ;; a non-suspending await, so it is CPS-lowered: no native finally); the
-  ;; abort leaves both. The legal order is inner exit, inner leave, outer
-  ;; leave; counts would emit a leave first, which the model refuses
+(deftest a-running-inner-clause-with-an-open-outer-region-closes-in-order
   (checked
    (let [w (s/vworld)
          d (binding [v2/*world* w] (v2/deferred))
          reports (atom [])
          p (interpreter reports {'d d})
          t (ev w p "(def log (atom []))
-                    (def done (task :ok))
-                    (task (try (await d)
-                               (finally (try (await done) (busy)
-                                             (finally (swap! log conj :inner))))))")]
+                    (task (try (try (await d) (finally (busy)))
+                               (finally (swap! log conj :outer))))")]
      (v2/deliver! d :go)
      (is (budget-error? (outcome t)))
      (is (s/wait-until #(= 1 (count @reports))))
      (let [rid (:run-id (first @reports))
            events (->> (verify/log w)
                        (map :item)
-                       (filter #(and (#{:finally-enter :finally-exit :finally-leave} (first %)) (= rid (second %))))
+                       (filter #(and (#{:finally-enter :finally-exit :finally-leave :finalizer-enter :finalizer-exit} (first %)) (= rid (second %))))
                        (mapv first))]
        (is (= 2 (:regions (first @reports))))
-       (is (= [:finally-enter :finally-exit :finally-enter :finally-exit :finally-leave :finally-leave] events)))
+       (is (= [:finally-enter :finally-enter :finalizer-enter :finally-leave :finally-exit :finally-leave] events)))
      (is (= [] (sci/eval-string* p "@log")))
      (is (completes? w)))))
 
@@ -121,8 +115,8 @@
      (is (v2/cancelled? (try (v2/value t 2000 ::timeout) (catch Exception e e))))
      (is (= [:start] (sci/eval-string* p "@fin")) "the cleanup was cut short")
      (is (s/wait-until #(= 1 (count @reports))))
-     (is (= 0 (:regions (first @reports)))
-         "the clause has no effect, so its leave is a native SCI finally, which SCI ran")
+     (is (= 1 (:regions (first @reports)))
+         "hard abort closed the running lexical boundary")
      (is (completes? w)))))
 
 (deftest a-computation-stores-the-error-for-its-epoch

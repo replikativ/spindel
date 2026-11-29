@@ -308,18 +308,18 @@
 
 ;; C1: `finally-exit` replaces the head region by a running clause (weight 2 -> 1)
 (a/theorem mfv-exit [ei :- Nat, fs :- (List Finalizer), s :- Bool]
-  (<= (mfv (fins-exit (Finalizer.mk 1 ei (List.nil Nat)) fs) s) (mfv fs s))
+  (<= (mfv (fins-exit (active-region ei (empty-finalizer-body ei)) fs) s) (mfv fs s))
   (cases fs)
   (case [nil] (simp only [fins-exit]) (exact (Nat.le_refl _)))
   (case [cons fh ft]
     (have b2 := (fin-w-pos fh))
-    (have m1 (= (fin-w (Finalizer.mk 1 ei (List.nil Nat))) 1)) (rfl)
+    (have m1 (= (fin-w (active-region ei (empty-finalizer-body ei))) 1)) (rfl)
     (simp only [mfv fins-exit fins-len fe-cons m1])
     (omega)))
 (a/theorem run-fin-exit-l2-measure [mux :- Nat, mf :- Nat, mz :- Nat, mg :- Nat, r :- RunRow]
   (=> (= (l2-measure-row mux mf mz mg r) true) (= (l2-measure-row mux mf mz mg (run-fin-exit r)) true))
   (intro h)
-  (have e1 (= (mu-f (run-fin-exit r)) (mfv (fins-exit (Finalizer.mk 1 (:effect-index r) (List.nil Nat)) (:finalizers r)) (:slice r)))) (rfl)
+  (have e1 (= (mu-f (run-fin-exit r)) (mfv (fins-exit (active-region (:effect-index r) (empty-finalizer-body (:effect-index r))) (:finalizers r)) (:slice r)))) (rfl)
   (have e2 (= (mu-f r) (mfv (:finalizers r) (:slice r)))) (rfl)
   (have le (<= (mu-f (run-fin-exit r)) (mu-f r))) (rw [e1 e2]) (exact (mfv-exit (:effect-index r) (:finalizers r) (:slice r)))
   (exact (l2-measure-row-mono mux mf mz mg r (run-fin-exit r) (rfl) (fn [hs :- (= (slice-ok r) true)] hs) (fn [hd :- (= (run-done r) true)] hd)
@@ -585,12 +585,12 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse]) (exact h)
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse]) (exact h)
   (simp only [t-finally-enter ht hg accept])
-  (exact (l2-measure-run-upd-ne mux mf mz mg w (:id r) (run-fin-push (Finalizer.mk 0 (:effect-index r) (List.nil Nat))) (run-fin-push-id _)
-           (l2-measure-un-alive mux mf mz mg w r (And.left (tok-facts w st r ht)) (normal-not-done r hg) h)
-           (run-fin-push-slice-holder-ok (Finalizer.mk 0 (:effect-index r) (List.nil Nat))) h)))
+  (exact (l2-measure-run-upd-ne mux mf mz mg w (:id r) (run-fin-push (open-region (:effect-index r))) (run-fin-push-id _)
+           (l2-measure-un-alive mux mf mz mg w r (And.left (tok-facts w st r ht)) (normal-not-done r (region-open-normal r hg)) h)
+           (run-fin-push-slice-holder-ok (open-region (:effect-index r))) h)))
 
 ;; T6 parks its (normal) token run; take parks it as well
 (a/theorem l2-measure-park-if [mux :- Nat, mf :- Nat, mz :- Nat, mg :- Nat, w :- World, a :- Nat, rid :- Nat,
@@ -834,18 +834,18 @@
 
 ;; finalizer exit: the head region becomes a running clause while the cleanup slice is held
 (a/theorem mfv-exit-held [ei :- Nat, fs :- (List Finalizer)]
-  (=> (= (finally-exit-refused fs) false) (= (+ (mfv (fins-exit (Finalizer.mk 1 ei (List.nil Nat)) fs) true) 1) (mfv fs true)))
+  (=> (= (finally-exit-refused fs) false) (= (+ (mfv (fins-exit (active-region ei (empty-finalizer-body ei)) fs) true) 1) (mfv fs true)))
   (intro he) (cases fs)
   (case [nil] (simp [finally-exit-refused] at he))
   (case [cons fh ft]
     (have g (= (fin-region fh) true)) (simp only [finally-exit-refused fin-running] at he) (simp only [fin-region]) (exact (bnot-false _ he))
-    (have m1 (= (fin-w (Finalizer.mk 1 ei (List.nil Nat))) 1)) (rfl)
+    (have m1 (= (fin-w (active-region ei (empty-finalizer-body ei))) 1)) (rfl)
     (have m2 (= (fin-w fh) 2)) (simp only [fin-w g])
     (simp only [mfv fins-exit fins-len fe-cons m1 m2 Bool.not_false Bool.or_true Bool.true_or])))
 (a/theorem exit-held [q :- RunRow]
   (=> (= (:slice q) true) (= (finally-exit-refused (:finalizers q)) false) (= (+ (mu-f (run-fin-exit q)) 1) (mu-f q)))
   (intros hs he)
-  (have e1 (= (mu-f (run-fin-exit q)) (mfv (fins-exit (Finalizer.mk 1 (:effect-index q) (List.nil Nat)) (:finalizers q)) (:slice q)))) (rfl)
+  (have e1 (= (mu-f (run-fin-exit q)) (mfv (fins-exit (active-region (:effect-index q) (empty-finalizer-body (:effect-index q))) (:finalizers q)) (:slice q)))) (rfl)
   (have e2 (= (mu-f q) (mfv (:finalizers q) (:slice q)))) (rfl)
   (rw [e1 e2 hs]) (exact (mfv-exit-held (:effect-index q) (:finalizers q) he)))
 ;; clause end: the head running clause pops while the slice is held
@@ -1943,6 +1943,13 @@
       (none-blocked w c0) (none-eligible w c0) (tasks-blocked w c0) False)
   (intros h hq hc hk hme hf hd n1 n2 n3)
   (exact (l5-safety w c0 c h hq hc hk hme hf (dirty-waiting c hd) n1 n2 n3)))
+
+(a/theorem last-cleanup-slice-retirable [r :- RunRow, head :- Finalizer]
+  (=> (= (:act r) act-done) (= (:finalizers r) (List.cons Finalizer head (List.nil Finalizer)))
+      (= (:resources r) (List.nil Nat)) (= (retirable (run-fin-pop-end r)) true))
+  (intros hd hf hz)
+  (simp only [retirable run-fin-pop-end hd hf hz fins-tail fins-empty nats-empty
+              Nat.beq_refl Bool.not_false Bool.and_self]))
 
 (a/defn l5-dispatchable [w :- World, cid :- Nat] Bool
   (match (comp-find w cid)

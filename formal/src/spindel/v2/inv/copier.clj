@@ -2233,7 +2233,9 @@
 ;; from transition's guard arm-refused)
 (a/theorem cleanup-not-unw [w :- World, st :- Nat, r :- RunRow]
   (=> (= (in-cleanup w st) false) (= (tok-run w st) (Option.some RunRow r)) (= (run-unwinding r) false))
-  (intros hc ht) (simp only [in-cleanup ht opt-test] at hc) (exact hc))
+  (intros hc ht) (cases hu (run-unwinding r))
+  (case [false] (rfl))
+  (case [true] (simp [in-cleanup ht opt-test run-cleaning hu] at hc)))
 
 ;; ===========================================================================
 ;; Part E. P3, the core: the Rule R filter is edge-safe in a normalized world with the
@@ -2587,3 +2589,13 @@
   (simp only [comp-upd])
   (rw [(tbl-upd-congr CompRow comp-id cid (comp-demote-row vs) comp-tomb-row demote-tomb
          (fn [r :- CompRow, hr :- (= (demote-tomb r) true)] (comp-demote-row-tomb vs r (bnot-true _ hr))) (:comps w) u)]))
+
+(a/theorem lexical-head-preserves-i9-res [w :- World, rid :- Nat, b :- LexicalBoundary, held :- Bool, index :- Nat]
+  (=> (= (i9-res w) true) (= (i9-res (run-upd w rid (run-boundary b held index))) true))
+  (exact (i9-res-run-upd w rid (run-boundary b held index) (run-boundary-id b held index)
+           (fn [r :- RunRow] (Eq.refl (i9-res-run-key r))))))
+
+(a/theorem lexical-exit-preserves-i9-res [w :- World, rid :- Nat, report :- (List CloseFailure)]
+  (=> (= (i9-res w) true) (= (i9-res (set-close-failures (run-upd w rid run-fin-pop) report)) true))
+  (exact (i9-res-run-upd w rid run-fin-pop run-fin-pop-id
+           (fn [r :- RunRow] (Eq.refl (i9-res-run-key r))))))

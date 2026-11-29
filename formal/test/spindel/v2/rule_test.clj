@@ -202,7 +202,7 @@
         (is (ok? w2))
         (rule-r-checks w2 "cascade")))
     (testing "R2 holds a finalizer: it stays unwinding in cleanup; its scope keeps the tree"
-      (let [w (s/run-upd w r2 #(assoc % :finalizers [(s/->Finalizer 9 0 [x])]))
+      (let [w (s/run-upd w r2 #(assoc % :finalizers [(s/->Finalizer [0] 0 [x] 0)]))
             w2 (:world (r/t14-cancel w r1 false))]
         (is (= [s/act-done s/mode-unwinding] ((juxt :act :mode) (find-row w2 :runs r2))))
         (is (some #(= r2 (:run %)) (:cleanup w2)))

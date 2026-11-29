@@ -8,6 +8,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.v2.state :as s]
+            [spindel.v2.cleanup :as cl]
             [spindel.v2.step :as st]
             [spindel.v2.rule :as r]
             [spindel.v2.engine :as en]
@@ -1108,20 +1109,20 @@
         st (stamp w rk)
         _ (step! w (finally-leave st) :refused)                          ; no clause
         w (step! w (finally-enter st))
-        _ (is (false? (en/in-finally w st)) "a region is no clause")
+        _ (is (false? (en/in-cleanup w st)) "a region is no clause")
         w (step! w (finally-exit st))
-        _ (is (true? (en/in-finally w st)) "the clause runs")
+        _ (is (true? (en/in-cleanup w st)) "the clause runs")
         _ (step! w (await* st [d] s/am-one 1 (:next-id w) []) :refused)   ; would suspend
         _ (step! w (await* st [sg d] s/am-all 1 (:next-id w) []) :refused)
         _ (step! w (take* st mb 1 (:next-id w)) :refused)
         _ (step! w (arm st s/rk-timer 1 (:next-id w)) :refused)
         _ (step! w (complete st s/res-ok 1) :refused)                    ; the clause is open
         _ (step! w (finally-exit st) :refused)                           ; no region at the head
-        _ (step! w (await* st [sg] s/am-one 1 (:next-id w) []))          ; settled: read at once
-        _ (step! w (await* st [sg d] s/am-any 1 (:next-id w) []))
+        _ (step! w (await* st [sg] s/am-one 1 (:next-id w) []) :refused)
+        _ (step! w (await* st [sg d] s/am-any 1 (:next-id w) []) :refused)
         w (step! w (write sg 6))
         w (step! w (finally-leave st))
-        _ (is (false? (en/in-finally w st)))
+        _ (is (false? (en/in-cleanup w st)))
         _ (is (empty? (:finalizers (find-row w :runs rk))))
         w (step! w (await* st [d] s/am-one 1 (:next-id w) []))]
     (is (= s/act-parked (:act (find-row w :runs rk))) "outside the clause the await parks")))
@@ -1301,3 +1302,26 @@
       (is (= [true true true] (sc w)))
       (is (true? (lg/scope-complete w (+ g 2))) "G's run scope, never materialized, went at G's retirement")
       (is (false? (lg/scope-complete w root)) "the root scope is never removed"))))
+
+(deftest sealed-cleanup-and-exit-control
+  (let [[_ run w] (task-with-slice s/empty-world)
+        region 7
+        body (cl/->FinalizerBody region s/res-err 41 101 102 [55])
+        open (:world (en/register-lexical-region w run region))
+        active (:world (en/t23-enter open run body))
+        token (cl/->CleanupToken 1 run region 0)
+        waiter (cl/->CleanupWait token 19 19 0 true 201 202)
+        parked (:world (en/t24-await active run 1 true waiter))
+        resumed (:world (en/t25-complete parked 1 token false))
+        exit (en/t26-finish resumed run region true 56)
+        [branch result continuation] (:control exit)]
+    (is (false? (:accepted (en/t23-enter open run (assoc body :region 8)))))
+    (is (false? (:accepted (en/t24-await active run 4 true waiter))))
+    (is (false? (:accepted (en/t24-await active run 1 false waiter))))
+    (is (empty? (:acts parked)))
+    (is (= parked (:world (en/t25-complete parked 1 (assoc token :sequence 1) false))))
+    (is (false? (:accepted (en/t26-exit parked run region))))
+    (is (false? (:accepted (en/t25-complete resumed 1 token false))))
+    (is (= [1 41 [55 56] 102] [branch (:value result) (:failures result) continuation]))
+    (is (true? (:accepted (:step exit))))
+    (is (false? (:accepted (en/t26-exit (:world (:step exit)) run region))))))

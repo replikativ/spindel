@@ -7,6 +7,7 @@
 ;; Maps: identity maps (rows as keys) and value maps (ints, values)
 
 (defn imap [] #?(:clj (java.util.IdentityHashMap.) :cljs (js/Map.)))
+(defn weak-key-map [] #?(:clj (java.util.WeakHashMap.) :cljs (js/WeakMap.)))
 (defn vmap [] #?(:clj (java.util.HashMap.) :cljs (js/Map.)))
 (defn lmap "Insertion-ordered." [] #?(:clj (java.util.LinkedHashMap.) :cljs (js/Map.)))
 
@@ -89,7 +90,7 @@
 (defn kids-released! [k] (flag-set! (aget ^objects k 1) true))
 (defn kids-released? [k] (flag? (aget ^objects k 1)))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
-;; owner's token (accepted) or :done (the world completed or was collected).
+;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.
 (defn kid-cell [] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
 (defn kid-accept!
@@ -98,7 +99,7 @@
   #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicReference c nil t)
      :cljs (if (nil? (aget c 0)) (do (aset c 0 t) true) false)))
 (defn kid-token
-  "The installed token, :done, or nil."
+  "The installed token, its terminal reason, or nil."
   [c]
   #?(:clj (.get ^java.util.concurrent.atomic.AtomicReference c) :cljs (aget c 0)))
 (defn kid-move!
@@ -109,9 +110,10 @@
      :cljs (if (identical? (aget c 0) old) (do (aset c 0 new) true) false)))
 (defn kid-finish!
   "Marks the world done; returns the token installed before, if any."
-  [c]
-  #?(:clj (let [old (.getAndSet ^java.util.concurrent.atomic.AtomicReference c :done)] (when-not (keyword? old) old))
-     :cljs (let [old (aget c 0)] (aset c 0 :done) (when-not (keyword? old) old))))
+  [c terminal]
+  (let [old (kid-token c)]
+    (when-not (keyword? old)
+      (if (kid-move! c old terminal) old (recur c terminal)))))
 
 (defn lock [] #?(:clj (java.util.concurrent.locks.ReentrantLock.) :cljs (array false)))
 (defn held? [lk] #?(:clj (.isHeldByCurrentThread ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aget lk 0)))
@@ -241,7 +243,16 @@
 #?(:clj (def ^:private cleaner (delay (java.lang.ref.Cleaner/create)))
    :cljs (def ^:private registry
            (when (exists? js/FinalizationRegistry)
-             (js/FinalizationRegistry. (fn [f] (f))))))
+             (js/FinalizationRegistry.
+              (fn [f]
+                (try (f)
+                     (catch :default e
+                       ;; A late T19 may meet a released world or a frozen
+                       ;; basis. The collector has no caller to receive that
+                       ;; refusal (the JVM Cleaner also isolates its actions).
+                       (let [data (ex-data e)]
+                         (when-not (or (:spindel/released data) (= :frozen (:spindel/invalid data)))
+                           (throw e))))))))))
 
 (defn on-collect!
   "Calls `f` after `x` is collected. `f` must not reference `x`."

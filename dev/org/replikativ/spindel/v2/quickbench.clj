@@ -38,11 +38,13 @@
   (let [w (v2/world)]
     (binding [v2/*world* w]
       (let [source (v2/signal 0)
-            roots (graph kind source)
+            roots (if (#{:commit :l0} kind) [] (graph kind source))
             seen (volatile! 0)
             cancels (mapv #(v2/observe! % (fn [_ _] (vswap! seen inc))) roots)
             input (volatile! 0)
-            upd #(v2/write! source (vswap! input inc))]
+            upd (if (= :l0 kind)
+                  #(v2/value-async (task (vswap! input inc)) (fn [_ _] (vswap! seen inc)))
+                  #(v2/write! source (vswap! input inc)))]
         (dotimes [_ warmup] (upd))
         (let [bean (ManagementFactory/getThreadMXBean)
               tid (.getId (Thread/currentThread))

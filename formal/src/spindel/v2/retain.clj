@@ -313,7 +313,7 @@
             (tbl-keep K source-id (:sources w)) (tbl-keep K edge-id (:edges w))
             (tbl-keep K act-id (:acts w)) (tbl-keep K resource-id (:res w))
             (:cleanup w) (tbl-keep K pub-id (:pubs w)) (:pins w) (tbl-keep K fork-id (:forks w))
-            (:pending-act w) (:released w) (:next-id w)))
+            (:pending-act w) (:released w) (:next-id w) (:close-failures w)))
 
 ;; live is computed once and shared by the keep set
 (a/defn rule-r-filter-with-live [w :- World, lv :- (List Nat)] World

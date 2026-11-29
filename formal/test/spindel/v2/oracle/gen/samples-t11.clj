@@ -1,17 +1,6 @@
-;; Z#81 no re-entry inside a running finally clause: oracle log samples 63-65 (engine-v2, the T11 running-clause
-;; fix). A dep edge registered while the run executes a finally clause restarts the body on invalidation; before,
-;; T11 resumed the new run inside a clause it never entered and its end committed an orphan finally-leave.
-;;
-;; 63  w: a computation's finally clause tracks a signal and, at 1, awaits an unresolved deferred. Writing 1 reruns
-;;     it from the body; its clause's await is refused (B8: the new run does run a clause), the deferred is
-;;     delivered afterwards.
-;; 64  w: a computation's finally clause awaits a live computation (no suspension); that computation's change
-;;     invalidates it at the site inside the clause, and the rerun starts from the body.
-;; 65  w: a task calls `leave-finalizer!` with no running clause: a refused [:finally-leave r]; the task fails.
-;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/v2/oracle/gen/samples-t11.clj
-;; Generated logs are registered in oracle_test.clj (`running-clause-specs`).
+;; The original Z#81 programs from samples 63 and 64. B8 now refuses
+;; their ordinary track/await on the first finalizer entry, so neither
+;; outer computation subscribes or reruns after the signal write.
 (ns samples-t11
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await]]
@@ -23,43 +12,42 @@
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])
-(defn vworld [acc] (v2/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
+(defn vworld [acc] (v2/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn- in [w g] (binding [v2/*world* w] (g)))
 
 (defn finish! [n w acc]
   (v2/release-world! w)
   (assert (true? (v2/await-complete w 2000 :timeout)) "the world completes")
   (prn (dump! (str dir "log-sample-" n "-w.edn") (verify/log w)))
-  (prn :sample n :divergences @acc))
+  (assert (empty? @acc) (pr-str @acc)))
 
 ;; 63
-(let [acc (atom []) w (vworld acc) seen (atom [])
+(let [acc (atom []) w (vworld acc) seen (promise)
       [s d c] (in w #(let [s (v2/signal 0) d (v2/deferred)]
                        [s d (spin (try :v
                                        (finally
                                          (let [x (iv/get-new (track s))]
                                            (when (= 1 x) (await d))))))]))]
-  (v2/observe! c (fn [v err?] (swap! seen conj [(if err? (:spindel/invalid (ex-data v)) v) err?])))
-  (Thread/sleep 50)
+  (v2/observe! c (fn [v err?] (deliver seen [(if err? (:spindel/invalid (ex-data v)) v) err?])))
+  (assert (= [:finalizer true] (deref seen 2000 :timeout)))
   (v2/write! s 1)
-  (Thread/sleep 50)
-  (assert (= [[:v false] [:finalizer true]] @seen) "the rerun's await in its clause is refused")
   (v2/deliver! d :late)
-  (Thread/sleep 50)
-  (finish! 63 w acc))
+  (finish! 63 w acc)
+  (java.lang.ref.Reference/reachabilityFence [s d c]))
 
 ;; 64
-(let [acc (atom []) w (vworld acc) runs (atom 0)
-      [s c] (in w #(let [s (v2/signal 0)
+(let [acc (atom []) w (vworld acc) runs (atom 0) seen (promise) changed (promise)
+      [s inner c] (in w #(let [s (v2/signal 0)
                          inner (spin (iv/get-new (track s)))]
-                     (v2/observe! inner (fn [_ _]))
-                     [s (spin (try (swap! runs inc) :v (finally (await inner))))]))]
-  (v2/observe! c (fn [_ _]))
-  (Thread/sleep 50)
+                     (v2/observe! inner (fn [v err?] (when (and (not err?) (= v 1)) (deliver changed v))))
+                     [s inner (spin (try (swap! runs inc) :v (finally (await inner))))]))]
+  (v2/observe! c (fn [v err?] (deliver seen [(:spindel/invalid (ex-data v)) err?])))
+  (assert (= [:finalizer true] (deref seen 2000 :timeout)))
   (v2/write! s 1)
-  (Thread/sleep 50)
-  (assert (= 2 @runs) "the rerun started from the body")
-  (finish! 64 w acc))
+  (assert (= 1 (deref changed 2000 :timeout)))
+  (assert (= 1 @runs) "only the live inner computation reruns")
+  (finish! 64 w acc)
+  (java.lang.ref.Reference/reachabilityFence [s inner c]))
 
 ;; 65
 (let [acc (atom []) w (vworld acc)

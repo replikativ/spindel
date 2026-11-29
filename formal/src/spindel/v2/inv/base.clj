@@ -20,6 +20,7 @@
           final); Z#51 consumes such an edge (inv_test literal-i5-reactivation-resolved), and the
           clause is proved in spindel.v2.inv.i5 (`step-lit-i5-dep-final-total`, bundle i5-dep-final, chain-to-i5-dep-final)"
   (:require [ansatz.core :as a]
+            [spindel.v2.cleanup :refer :all]
             [spindel.v2.pres.tree :as tree]
             [clojure.string :as str]
             [spindel.v2.state :refer :all]
@@ -1080,11 +1081,11 @@
 (a/theorem run-fin-pop-sub [r :- RunRow, y :- Nat] (=> (= (reach-mem y (run-stored (run-fin-pop r))) true) (= (reach-mem y (run-stored r)) true))
   (exact (stored-sub r (run-fin-pop r) (rfl) (rfl) (self-sub (:resources r)) (fins-tail-sub (:finalizers r)) y)))
 (a/theorem fins-exit-sub [ei :- Nat, fs :- (List Finalizer), y :- Nat]
-  (=> (= (reach-mem y (fin-refs (fins-exit (Finalizer.mk 1 ei (List.nil Nat)) fs))) true) (= (reach-mem y (fin-refs fs)) true))
+  (=> (= (reach-mem y (fin-refs (fins-exit (active-region ei (empty-finalizer-body ei)) fs))) true) (= (reach-mem y (fin-refs fs)) true))
   (intro h)
   (cases fs)
   (case [nil] (simp only [fins-exit fin-refs] at h) (exact h))
-  (case [cons hd t] (simp only [fins-exit fin-refs reach-mem-append reach-mem Bool.false_or] at h)
+  (case [cons hd t] (simp only [fins-exit fin-refs active-region reach-mem-append reach-mem Bool.false_or] at h)
     (simp only [fin-refs reach-mem-append h Bool.or_true])))
 (a/theorem run-fin-exit-sub [r :- RunRow, y :- Nat] (=> (= (reach-mem y (run-stored (run-fin-exit r))) true) (= (reach-mem y (run-stored r)) true))
   (have hf (forall [y2 :- Nat] (=> (= (reach-mem y2 (fin-refs (:finalizers (run-fin-exit r)))) true)
@@ -1101,9 +1102,9 @@
   (exact (stored-sub r (run-drop-fins r) (rfl) (rfl) (self-sub (:resources r)) hf y)))
 (a/theorem run-unres-sub [z :- Nat, r :- RunRow, y :- Nat] (=> (= (reach-mem y (run-stored (run-unres z r))) true) (= (reach-mem y (run-stored r)) true))
   (exact (stored-sub r (run-unres z r) (rfl) (rfl) (nat-del-sub z (:resources r)) (self-sub (fin-refs (:finalizers r))) y)))
-(a/theorem run-fin-push-sub [f0 :- Nat, ei :- Nat, r :- RunRow, y :- Nat]
-  (=> (= (reach-mem y (run-stored (run-fin-push (Finalizer.mk f0 ei (List.nil Nat)) r))) true) (= (reach-mem y (run-stored r)) true))
-  (have hf (forall [y2 :- Nat] (=> (= (reach-mem y2 (fin-refs (:finalizers (run-fin-push (Finalizer.mk f0 ei (List.nil Nat)) r)))) true)
+(a/theorem run-fin-push-sub [f0 :- LexicalBoundary, ei :- Nat, r :- RunRow, y :- Nat]
+  (=> (= (reach-mem y (run-stored (run-fin-push (Finalizer.mk f0 ei (List.nil Nat) 0) r))) true) (= (reach-mem y (run-stored r)) true))
+  (have hf (forall [y2 :- Nat] (=> (= (reach-mem y2 (fin-refs (:finalizers (run-fin-push (Finalizer.mk f0 ei (List.nil Nat) 0) r)))) true)
                                    (= (reach-mem y2 (fin-refs (:finalizers r))) true))))
   (intros y2 h2) (simp only [run-fin-push fin-refs reach-mem-append reach-mem Bool.false_or] at h2) (exact h2)
   (exact (stored-sub r _ (rfl) (rfl) (self-sub (:resources r)) hf y)))
@@ -1177,11 +1178,11 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse]) (exact h)
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse]) (exact h)
   (simp only [t-finally-enter ht hg accept])
-  (exact (refs-not-edges-run-upd-m w (:id r) (run-fin-push (Finalizer.mk 0 (:effect-index r) (List.nil Nat))) (run-fin-push-id _)
-           (run-fin-push-sub 0 (:effect-index r)) h)))
+  (exact (refs-not-edges-run-upd-m w (:id r) (run-fin-push (open-region (:effect-index r))) (run-fin-push-id _)
+           (run-fin-push-sub LexicalBoundary.inactive (:effect-index r)) h)))
 
 (a/theorem refs-not-edges-run-upd-plus [w :- World, x :- Nat, f :- (=> RunRow RunRow), z :- Nat,
                              hf :- (forall [r :- RunRow] (= (run-id (f r)) (run-id r))),

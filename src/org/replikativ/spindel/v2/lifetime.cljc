@@ -9,11 +9,11 @@
 (defonce ^:private next-id (atom 0))
 (defn- fresh-id [] (swap! next-id inc))
 
-(defrecord Family [worlds generation])
+(defrecord Family [worlds generation joins])
 (defrecord Capsule [callbacks owners death])
 (defrecord Owner [id capsules weak-capsules])
 
-(defn family [] (->Family (hs/vmap) (atom 0)))
+(defn family [] (->Family (hs/vmap) (atom 0) (atom {})))
 (defn index [] (hs/vmap))
 (defn generation [family] @(:generation family))
 
@@ -92,14 +92,34 @@
 (defn unregister-world! [family id]
   (locked #(hs/mdel! (:worlds family) id)))
 
+(defn add-join!
+  "Under the lifetime lock, index one local waiter by target. The reverse
+   lookup lets T25 and collection remove it without searching other worlds."
+  [joins world rid target weak-world]
+  (swap! joins #(-> % (assoc-in [:waiters target [world rid]] weak-world)
+                    (assoc-in [:targets world rid] target))))
+
+(defn- remove-member [index group member]
+  (if-let [remaining (not-empty (dissoc (get index group) member))]
+    (assoc index group remaining)
+    (dissoc index group)))
+
+(defn remove-join! [joins world rid]
+  (when-let [target (get-in @joins [:targets world rid])]
+    (swap! joins #(-> % (update :waiters remove-member target [world rid])
+                      (update :targets remove-member world rid)))))
+
 (defn- collection-action
   "The world's collection action, built in its own function: a JS closure
    shares its enclosing function's context, so one made in
    `register-world!` (where the world is a local) would keep it alive."
-  [worlds idx id ww collected!]
+  [worlds joins idx id ww collected!]
   (fn []
     (clear-index! idx id)
-    (locked (fn [] (remove-exact! worlds id ww)))
+    (locked (fn []
+              (remove-exact! worlds id ww)
+              (doseq [rid (keys (get-in @joins [:targets id]))]
+                (remove-join! joins id rid))))
     (when collected! (collected!))))
 
 (defn register-world!
@@ -123,7 +143,7 @@
      ;; Installed before the insertion: a published world always has it (its
      ;; collection removes its entry and acknowledges its owner); before the
      ;; insertion its run removes nothing.
-     (hs/on-collect! w (collection-action worlds idx id ww collected!))
+     (hs/on-collect! w (collection-action worlds (:joins family) idx id ww collected!))
      (locked #(hs/mput! worlds id ww))
      (try (when (< copied-generation (generation family)) (request! w))
           (catch #?(:clj Throwable :cljs :default) t

@@ -94,6 +94,9 @@
          (try
            (await start)
            (vswap! seen conj i)
+           ;; T23 logs the protected outcome. The worker consumes each
+           ;; item for its side effect and needs no copy of the backlog.
+           nil
            (finally (vswap! active dec)))
          (recur))))))
 

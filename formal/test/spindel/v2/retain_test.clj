@@ -151,7 +151,7 @@
 (defn act [id run members] (s/->ActRow id run s/am-one (vec (map-indexed (fn [i m] (s/->Member m i)) members)) [] (count members) 0 []))
 (defn world [m] (s/map->World (merge {:scopes [] :comps [] :tasks [] :runs [] :sources [] :edges [] :acts []
                                        :res [] :cleanup [] :pubs [] :pins [] :forks [] :pending-act 0
-                                       :released false :next-id 100} m)))
+                                       :released false :close-failures [] :next-id 100} m)))
 
 ;; ---------------------------------------------------------------------------
 ;; A world with every row of §3.2 and §3.4
@@ -166,7 +166,7 @@
     :tasks [(task 4 1 5 nores 0)                  ; owned by the root scope, running
             (task 19 1 18 nores 0)]               ; its run 18 is done: not retained by the scope
     :runs [(run-row {:id 5 :of 4 :scope 6 :act s/act-parked
-                     :finalizers [(s/->Finalizer 1 0 [34])]})   ; ref 34 (a source): storage only
+                     :finalizers [(s/->Finalizer [0] 0 [34] 0)]})   ; ref 34 (a source): storage only
            (run-row {:id 11 :of 10 :epoch 1 :act s/act-done})   ; current run of comp 10
            (run-row {:id 18 :of 19 :scope 20 :act s/act-done :resources [21]})
            (run-row {:id 23 :of 22 :epoch 1 :act s/act-parked}) ; stale, comp 22 needs a run
@@ -319,7 +319,7 @@
       :runs (for [id (ids-of 3)]
               (run-row {:id id :of (pick0) :scope (pick0) :epoch (inc (.nextInt rng 2)) :act (.nextInt rng 3)
                         :resources (some-ids)
-                        :finalizers (if (pickb) [] [(s/->Finalizer 1 0 (some-ids))])}))
+                        :finalizers (if (pickb) [] [(s/->Finalizer [0] 0 (some-ids) 0)])}))
       :sources (for [id (ids-of 4)] (source id (pick0) (.nextInt rng 2)))
       :edges (for [id (ids-of 5)] (assoc (edge id (.nextInt rng 4) (pick0) (pick0)) :phase (.nextInt rng 2)))
       :acts (for [id (ids-of 6)] (act id (pick0) (some-ids)))

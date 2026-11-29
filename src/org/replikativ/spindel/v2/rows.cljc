@@ -65,15 +65,15 @@
 (deftype Token [^long ordinal cell])
 (defn token [o cell] (Token. o cell))
 (defn token-cell [^Token t] (.-cell t))
-(defn token-dead? [^Token t] (identical? :dead (aget ^objects (.-cell t) 1)))
+(defn token-dead? [^Token t] (= :dead (aget ^objects (.-cell t) 1)))
 (defn token-share! [^Token t]
-  (let [^objects c (.-cell t)] (when (identical? :live (aget c 1)) (aset c 1 :shared))) nil)
+  (let [^objects c (.-cell t)] (when (= :live (aget c 1)) (aset c 1 :shared))) nil)
 (defn token-finish!
   "Ends the token unless it was shared (called by its own world, serially
    with token-share!). True when it ended now."
   [^Token t]
   (let [^objects c (.-cell t)]
-    (when (identical? :live (aget c 1)) (aset c 1 :dead) true)))
+    (when (= :live (aget c 1)) (aset c 1 :dead) true)))
 
 #?(:clj
    (defmacro locking-row
@@ -169,7 +169,7 @@
 (def ^:const W-HOLDER 33)      ; this fork's holder in its owner's table (E1)
 (def ^:const W-UNBORN 34)      ; an instance before activate! (E4)
 (def ^:const W-AFTER 35)       ; child worlds to schedule after the gate is released (E3)
-(def ^:const W-PUB-WORLD 36)   ; an unborn instance's publication world, its owner at activation
+(def ^:const W-PUB-WORLD 36)   ; designated owner until its kid token is installed (instance or other-owner fork)
 (def ^:const W-STATE 37)       ; app world state: one persistent map, forked by value (M6 R1)
 (def ^:const W-ATOMS 38)       ; fork-safe atoms: atom id -> [weak wrapper, value], forked by value (M6 R6)
 (def ^:const W-WATCHES 39)     ; detached weak watch index, never inherited
@@ -201,7 +201,11 @@
 (def ^:const W-SLICE 61)     ; H2: a turn's time slice in host/now ticks, 0 for none
 (def ^:const W-OBS-DELIVERIES 62) ; queued observe edge id -> newest result, host-local
 (def ^:const W-CALLBACK-DUE 63)   ; turn exhausted its budget before delivering any callback
-(def ^:const W-SIZE 64)
+(def ^:const W-WAITING-FINALIZERS 64) ; run id -> run, persistent fork-time descriptor index
+(def ^:const W-INHERITED-WAITS 65)    ; inherited index needs first-activation failure
+(def ^:const W-CLOSE-FAILURES 66) ; current close report, ordered by run and lexical unwind
+(def ^:const W-HANDLE-DROPS 67) ; weak keys for T19 receipts in this world
+(def ^:const W-SIZE 68)
 
 ;; Scope
 (def ^:const S-PARENT 2)
@@ -308,7 +312,7 @@
 (def ^:const R-MODE 7)       ; 0 normal, 1 unwinding
 (def ^:const R-SLICE 8)
 (def ^:const R-EIDX 9)
-(def ^:const R-FINS 10)
+(def ^:const R-FINS 10)      ; immutable lexical state, allocated at first entry
 (def ^:const R-RES 11)
 (def ^:const R-ACTV 12)      ; the activation the run is parked on
 (def ^:const R-CURSOR 13)    ; position in the computation's INS
@@ -317,7 +321,7 @@
 (def ^:const R-SCOPES 16)    ; open explicit scopes of the run, innermost last
 (def ^:const R-PATH 17)      ; the run's path, nil if empty (§8.2 P1-P3)
 (def ^:const R-BIND 18)      ; JVM: the run's dynamic binding frame between slices
-(def ^:const R-INFIN 19)     ; C1 W4: depth of finally clauses executing (suspension refused)
+(def ^:const R-INFIN 19)     ; depth of executing finally clauses
 (def ^:const R-KEY 20)       ; the keys of the active `with-key` forms, outermost first, or nil (Z#82)
 (def ^:const R-KORD 21)      ; keyed creation counts: persistent map [site K] -> next n, or nil (Z#82)
 (def ^:const R-SIZE 22)

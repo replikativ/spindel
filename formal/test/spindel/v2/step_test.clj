@@ -325,7 +325,7 @@
       (refused-unchanged (resource-fire 424242 s/res-ok 0)))
     (testing "an unwinding run is valid only with a head finalizer"
       (let [w1 (s/run-upd w rc #(assoc % :mode s/mode-unwinding))
-            w2 (s/run-upd w1 rc #(assoc % :finalizers [(s/->Finalizer 9 0 [])]))]
+            w2 (s/run-upd w1 rc #(assoc % :finalizers [(s/->Finalizer [0] 0 [] 0)]))]
         (is (false? (st/run-tok-ok w1 (stamp w rc))))
         (is (true? (st/run-tok-ok w2 (stamp w rc))))))
     (testing "a fresh id other than next-id refuses"

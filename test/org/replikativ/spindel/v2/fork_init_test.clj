@@ -273,8 +273,8 @@
      (is (false? member-at-install) "the collection action was installed before the insertion")
      (action)                                ; the child's collection
      (is (not (member? w cid)) "its collection removes its registry entry")
-     (is (= :done (.get ^java.util.concurrent.atomic.AtomicReference (aget ^objects c rw/W-KID-TOKEN)))
-         "and acknowledges its owner"))))
+     (is (= :collected (.get ^java.util.concurrent.atomic.AtomicReference (aget ^objects c rw/W-KID-TOKEN))))
+     (is (zero? (hs/kids-count (aget ^objects w rw/W-KIDS))) "and acknowledges its owner"))))
 
 (deftest a-failed-collection-action-leaves-the-child-unpublished
   ;; sol's probe: a child whose collection action cannot be installed must

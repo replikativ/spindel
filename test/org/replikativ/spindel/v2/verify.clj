@@ -105,7 +105,10 @@
   (binding [*reg* (f w rw/W-REG)]
     (let [seen (java.util.IdentityHashMap.)]
       (loop [todo (vec (map canon
-                            (mapcat #(when (and (== rw/T-RUN (t %)) (== rw/ACT-DONE (long (f % rw/R-ACT))))
+                            (mapcat #(when (and (== rw/T-RUN (t %)) (or (== rw/ACT-DONE (long (f % rw/R-ACT)))
+                                                                        (seq (:regions (f % rw/R-FINS)))
+                                                                        (:pending (f % rw/R-FINS))
+                                                                        (:wait (f % rw/R-FINS))))
                                      ;; the run row, its scope subtree, its entity as a tombstone
                                        (concat (remove nil? [% (f % rw/R-SROW) (f % rw/R-OF)]) (f % rw/R-RES)))
                                     (rows w))))]
@@ -269,8 +272,16 @@
                          :act ([:active :parked :done] (f r rw/R-ACT))
                          :mode ([:normal :unwinding] (f r rw/R-MODE))
                          :slice (f r rw/R-SLICE) :effect-index (f r rw/R-EIDX)
-                         ;; the engine counts open regions; the model's list is opaque
-                         :finalizers (vec (repeat (long (or (f r rw/R-FINS) 0)) 0))
+                         ;; The model stack is innermost first.
+                         :finalizers (vec (rseq (vec (:regions (f r rw/R-FINS)))))
+                         :finalizer (when-let [[region [v err?] k ek] (:pending (f r rw/R-FINS))]
+                                      (let [[primary failures] (v2/lexical-result [v err?])]
+                                        {:region region :outcome [(if err? :err :ok) (intern! w primary)]
+                                         :prior (mapv #(intern! w %) failures)
+                                         :success (intern! w k) :failure (intern! w ek)}))
+                         :cleanup-wait (when-let [[origin region sequence target k ek operation joining] (:wait (f r rw/R-FINS))]
+                                         {:origin origin :run (id r) :region region :sequence sequence
+                                          :target target :operation operation :joining joining :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))
@@ -325,6 +336,7 @@
      :pubs {} :forks {}
      :pins (into (sorted-map) (map (fn [[i [_ n]]] [i n])) (f w rw/W-PINS))
      :pending-act nil
+     :close-failures (mapv #(update % :error (partial intern! w)) (v2/world-close-failures w))
      :released (boolean (f w rw/W-RELEASED))
      :next-id (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))}))
 
@@ -414,7 +426,14 @@
 
 (defn log
   "The commit log (opaque payloads are interned Nats already)."
-  [w] (vec (f w rw/W-LOG)))
+  [w]
+  (mapv (fn [entry]
+          (let [item (:item entry)
+                cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
+            (cond-> entry
+              (:adapter-starts entry) (update :adapter-starts deref)
+              cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
+        (f w rw/W-LOG)))
 
 (defn gc-settle!
   "Forces collection so weak handles drop (T19), then waits for the world to

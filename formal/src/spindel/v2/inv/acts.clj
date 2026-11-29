@@ -898,10 +898,10 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t-finally-enter ht refuse]) (exact h)
-  (cases hg (run-normal r))
+  (cases hg (region-open-ok r))
   (simp only [t-finally-enter ht hg refuse]) (exact h)
   (simp only [t-finally-enter ht hg accept])
-  (exact (acts-parked-run-upd-free w (:id r) (run-fin-push (Finalizer.mk 0 (:effect-index r) (List.nil Nat)))
+  (exact (acts-parked-run-upd-free w (:id r) (run-fin-push (open-region (:effect-index r)))
            (run-fin-push-id _) (acts-parked-free-of-tok w st r h ht) h)))
 
 (a/theorem acts-parked-t-finally-exit [w :- World, st :- Nat]

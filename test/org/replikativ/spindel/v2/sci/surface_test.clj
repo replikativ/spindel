@@ -13,9 +13,9 @@
   ;; a new public is reviewed before sandbox code reaches it
   (let [w (s/vworld) ctx (s/interpreter)]
     (is (= '#{spin task task-with aseq with-scope with-path
-              track await await-all await-any take! acquire! offload external await-op sleep savepoint}
+              track await await-all await-any take! acquire! offload external await-finalization await-op sleep savepoint}
            (set (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.v2.core)")))))
-    (is (= '#{->thunk thunk? force-thunk scope-continuation}
+    (is (= '#{->thunk thunk? force-thunk scope-continuation finalizer-clause}
            (set (keys (ev w ctx "(ns-publics 'is.simm.partial-cps.runtime)")))))
     (v2/release-world! w)))
 
@@ -68,8 +68,8 @@
   (checked
    (let [w (s/vworld) ctx (s/interpreter)]
      (ev w ctx "(def ex (macroexpand-1 '(org.replikativ.spindel.v2.core/with-scope :x)))
-                (def enter (first (second (second (nth ex 2)))))
-                (def fin (nth (nth ex 2) 2))
+                (def enter (first (nth ex 2)))
+                (def fin (last (last ex)))
                 (def exit (first (second fin)))
                 (def leave (first (second (nth (nth fin 2) 2))))")
      (is (= [:entered :exited :left]
@@ -83,7 +83,7 @@
 (def ^:private scope-fns
   "(def ex (macroexpand-1 '(org.replikativ.spindel.v2.core/with-scope :x)))
    (def open-scope (first (second (second ex))))
-   (def close-scope (first (second (nth (nth (nth ex 2) 2) 2))))
+   (def close-scope (first (second (nth (last (last ex)) 2))))
    (def stash (atom nil)) (def log (atom []))")
 
 (def ^:private opener

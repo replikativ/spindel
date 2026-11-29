@@ -30,13 +30,13 @@
             [spindel.v2.engine :refer :all]))
 
 (def world-fields
-  '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id])
+  '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id close-failures])
 
 (def ^:private field-types
   '{scopes (List ScopeRow) comps (List CompRow) tasks (List TaskRow) runs (List RunRow)
     sources (List SourceRow) edges (List EdgeRow) acts (List ActRow) res (List ResRow)
     cleanup (List CleanupRow) pubs (List PubRow) pins (List Nat) forks (List ForkRow)
-    pending-act Nat released Bool next-id Nat})
+    pending-act Nat released Bool next-id Nat close-failures (List CloseFailure)})
 
 (defn- setter [f] (symbol (str "set-" f)))
 (defn- proj [f x] (list (keyword f) x))

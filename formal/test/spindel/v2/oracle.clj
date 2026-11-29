@@ -28,6 +28,7 @@
             [spindel.v2.oracle.i15 :as i15]
             [spindel.v2.oracle.i15-model :as coherence-model]
             [spindel.v2.state :as s]
+            [spindel.v2.cleanup :as cleanup]
             [spindel.v2.edits :as ed]
             [spindel.v2.reach :as reach]
             [spindel.v2.retain :as rt]
@@ -80,6 +81,15 @@
 ;; ===========================================================================
 ;; Model World -> engine projection shape
 
+(defn- boundary-projection [fs]
+  (let [[_ body q] (:boundary (first fs))]
+    {:finalizer (when (and body (pos? (:tag body)))
+                  {:region (:region body) :outcome [(if (= 2 (:tag body)) :err :ok) (:value body)]
+                   :success (:success body) :failure (:failure body) :prior (vec (:prior body))})
+     :cleanup-wait (when q (merge (into {} (:token q))
+                                  {:target (if (zero? (:resource q)) (:owner-world q)
+                                               {:world (:owner-world q) :resource (:resource q)}) :operation (:operation q) :joining (:joining q) :success (:success q) :failure (:failure q)}))}))
+
 (defn world->proj
   "The model World in the engine's projection shape (verify.clj `projection`)."
   [w]
@@ -109,10 +119,10 @@
                                              :local (boolean (:local k))}
                                       (contains? k :inputs) (assoc :inputs (vec (:inputs k))))))
      :runs (tbl (:runs w)
-                (fn [x] {:of (:of x) :stamp (:stamp x) :epoch (:epoch x) :scope (:scope x)
+                (fn [x] (merge (boundary-projection (:finalizers x)) {:of (:of x) :stamp (:stamp x) :epoch (:epoch x) :scope (:scope x)
                          :act (kw-of run-acts (:act x)) :mode (kw-of run-modes (:mode x)) :slice (:slice x)
-                         :effect-index (:effect-index x) :finalizers (vec (repeat (count (filter en/fin-region (:finalizers x))) 0))
-                         :resources (vec (:resources x))}))
+                         :effect-index (:effect-index x) :finalizers (mapv :generation (filter en/fin-region (:finalizers x)))
+                         :resources (vec (:resources x))})))
      :sources (tbl (:sources w)
                    (fn [x] (let [k (kw-of source-kinds (:kind x))]
                              (cond-> {:owner (opt0 (:owner x)) :kind k
@@ -154,6 +164,7 @@
      :pins (into (sorted-map) (frequencies (:pins w)))
      :pending-act (opt0 (:pending-act w))
      :released (:released w)
+     :close-failures (mapv #(into {} %) (:close-failures w))
      :next-id (:next-id w)}))
 
 ;; ===========================================================================
@@ -174,13 +185,28 @@
   d43a321). The model's inputs are (List Nat): a single Nat n is [n], nil is []."
   [x] (cond (sequential? x) (vec x) (nil? x) [] :else [x]))
 
-(defn opaque-finalizers [n] (vec (repeat n (s/map->Finalizer {:f 0 :at 0 :refs []}))))
+(defn opaque-finalizers [n] (vec (repeat n (s/map->Finalizer {:boundary [0] :at 0 :refs [] :generation 0}))))
+
+(defn- target-wait [token target operation joining success failure]
+  (cleanup/->CleanupWait token operation (if (map? target) (:world target) target)
+                         (if (map? target) (:resource target) 0) joining success failure))
+
+(defn- cleanup-wait [{:keys [origin run region sequence target operation joining success failure]}]
+  (target-wait (cleanup/->CleanupToken origin run region sequence) target operation joining success failure))
+
+(defn- projected-regions [{:keys [finalizers finalizer] q :cleanup-wait}]
+  (let [opened (mapv #(assoc %1 :generation %2) (opaque-finalizers (count finalizers)) finalizers)]
+    (if finalizer
+      (let [[tag value] (:outcome finalizer)
+            body (cleanup/->FinalizerBody (:region finalizer) (if (= tag :err) 2 1) value (:success finalizer) (:failure finalizer) (:prior finalizer))]
+        (into [(s/map->Finalizer {:at 0 :refs [] :generation (:region finalizer) :boundary (if q [2 body (cleanup-wait q)] [1 body])})] opened))
+      opened)))
 
 (defn proj->world
   "The model World of an engine projection. Lossy where the projection is (reconstructed):
   - edge `base-version` := the projected seen (the engine projects (value, seen));
   - adoption basis `at` := 0 and adoption baseline `version` := 0 (not projected);
-  - run finalizers := N opaque entries (F 0, at 0, refs []) (the engine projects a count);
+  - open finalizers retain their projected generation; their unprojected refs and offsets are empty and zero;
   - activation `spawned` := the member debtors that are tasks owned by the run's scope (the
     engine's loser rule), since the item's `mine` list is not projected;
   - cleanup rows := `rule/cleanup-rows-of` for each projected cleanup key (the engine keeps the
@@ -225,7 +251,7 @@
                           (s/map->RunRow {:id id :of (:of x) :stamp (:stamp x) :epoch (:epoch x) :scope (:scope x)
                                           :act (code-of run-acts (:act x)) :mode (code-of run-modes (:mode x))
                                           :slice (boolean (:slice x)) :effect-index (:effect-index x)
-                                          :finalizers (opaque-finalizers (count (:finalizers x)))
+                                          :finalizers (projected-regions x)
                                           :resources (vec (:resources x))})))
             :sources (rows :sources (fn [id x] (with-new-fields s/map->SourceRow
                                                 {:id id :owner (nil0 (:owner x)) :kind (code-of source-kinds (:kind x))
@@ -267,6 +293,7 @@
             :forks (rows :forks (fn [id x] (s/map->ForkRow {:id id :child (:child x) :owner (:owner x)})))
             :pending-act (nil0 (:pending-act p))
             :released (boolean (:released p))
+            :close-failures (mapv cleanup/map->CloseFailure (:close-failures p))
             :next-id (:next-id p)})
         ;; activation `spawned`: member debtors that are tasks owned by the run's scope
         spawned (fn [act]
@@ -351,8 +378,7 @@
   (let [b (set (:basis x)) bl (set (:baselines x))] (when (or (seq b) (seq bl)) {:basis b :baselines bl})))
 
 (defn canon
-  "Comparison normal form of a projection (either side). Agreed deviations: `:runs :finalizers`
-  count only; `:cleanup` keys only; basis/validity/adoption/resources compare as sets; pins with a
+  "Comparison normal form of a projection (either side). Agreed deviations: `:cleanup` keys only; basis/validity/adoption/resources compare as sets; pins with a
   zero count dropped; `ignored-fields` removed; enums as keywords."
   [p]
   (letfn [(rows [t f] (into (sorted-map) (map (fn [[id x]] [id (apply dissoc (f x) (ignored-fields t))])) (get p t)))]
@@ -370,7 +396,7 @@
      :comps (rows :comps #(-> % (update :basis set) (update :validity canon-validity)
                               (update :adoption canon-adoption) (update :inputs inputs-val)))
      :tasks (rows :tasks #(cond-> % (contains? % :inputs) (update :inputs inputs-val)))
-     :runs (rows :runs #(-> % (update :finalizers count) (update :resources set)
+     :runs (rows :runs #(-> (merge {:finalizer nil :cleanup-wait nil} %) (update :resources set)
                             (update :act (partial kw-of run-acts)) (update :mode (partial kw-of run-modes))))
      :sources (rows :sources #(cond-> (update % :kind (partial kw-of source-kinds))
                                 (and (:mailbox-state *deviations*) (= :mailbox (kw-of source-kinds (:kind %))))
@@ -390,6 +416,7 @@
      :pins (into (sorted-map) (remove (comp zero? val)) (:pins p))
      :pending-act (:pending-act p)
      :released (boolean (:released p))
+     :close-failures (vec (:close-failures p))
      :next-id (:next-id p)}))
 
 ;; C1c stage B: the fork markers (the model's W-OWNED-N / W-NORMALIZE) are not compared row by row: the engine keeps
@@ -415,7 +442,7 @@
                                 :when (not= (get er f) (get mr f))]
                             {:table t :id id :field f :engine (get er f) :model (get mr f)}))]
         d)
-      (for [t [:cleanup :pins :pending-act :released :next-id]
+      (for [t [:cleanup :pins :pending-act :released :next-id :close-failures]
             :when (not= (get e t) (get m t))]
         {:table t :id nil :field t :engine (get e t) :model (get m t)})))))
 
@@ -424,14 +451,16 @@
 
 (defn item-ctors
   "{:tag {:idx n :arity k}} from the kernel's `Item` inductive (constructor order = runtime tag)."
-  []
-  (let [env ^ansatz.kernel.Env @a/ansatz-env
-        ci (.lookup env (ansatz.kernel.Name/fromString "Item"))]
-    (into {} (map-indexed (fn [i n] (let [c (.lookup env n)]
-                                      [(keyword (subs (str n) (count "Item."))) {:idx i :arity (.numFields c)}]))
-                          (.ctors ci)))))
+  ([] (item-ctors "Item"))
+  ([type-name]
+   (let [env ^ansatz.kernel.Env @a/ansatz-env
+         ci (.lookup env (ansatz.kernel.Name/fromString type-name))]
+     (into {} (map-indexed (fn [i n] (let [c (.lookup env n)]
+                                       [(keyword (subs (str n) (inc (count type-name)))) {:idx i :arity (.numFields c)}]))
+                           (.ctors ci))))))
 
 (def ctors (delay (item-ctors)))
+(def ^:private lexical-ctors (delay (item-ctors "LexicalItem")))
 (defn ctor-idx [tag] (:idx (get @ctors tag)))
 (defn ctor-tag [idx] (some (fn [[t c]] (when (= idx (:idx c)) t)) @ctors))
 
@@ -585,6 +614,8 @@
       (= tag :fork) {:bump (second args) :fork-run (first args)}
       ;; C1c stage B (spindel.v2.owned): `[:owned-done s child]` and the drain `[:normalize]`
       (= tag :rerun) {:rerun (first args)}
+      (or (and (= :finally-enter tag) (= 2 (count args)))
+          (#{:finalizer-enter :await-finalization :cleanup-complete :finalizer-exit} tag)) {:lexical tag}
       (= tag :owned-done) {:owned-done (vec args)}
       (= tag :normalize) {:normalize true}
       :else {:skip tag})))
@@ -627,8 +658,7 @@
       w))
 
 (defn implicit-finally
-  "Finally regions open and close inside a slice (body contract §7, B3/B8) without an item in
-  the log, and the model has no transition for them yet (pending: finalizer items). Before an
+  "Recover the region count of archived logs that predate explicit boundary items. Before an
   item, the finalizer list of the run that executes it (the item's stamp run, or a run holding
   the slice) is set to the count the engine projects after the commit. Returns the edited
   world, or nil when nothing changes."
@@ -746,6 +776,111 @@
 
 (defn stage-b-log? [log] (boolean (some #(#{:owned-done :normalize} (first (:item %))) log)))
 
+(defn- lexical-step [w world-id native-resources [tag & args]]
+  (let [path (:owners (last args))
+        owners (into {} (map vec (partition 2 1 path)))
+        cells (fn [id] (sys/map->Cell {:world w :owner (get owners id 0) :unborn false :rpend false}))
+        apply-item (fn [kind & fields]
+                     (sys/family-lexical-raw cells world-id (into [(:idx (get @lexical-ctors kind))] fields)))]
+    (case tag
+      :finally-enter (let [[run region] args] (apply-item :register run region))
+      :finalizer-enter (let [[run region outcome [value prior] success failure] args]
+                         (apply-item :enter run (cleanup/->FinalizerBody region outcome value success failure prior)))
+      :await-finalization
+      (let [[run origin region sequence target success failure witness] args
+            {:keys [operation declared terminal cached]} witness
+            [decl-origin decl-target lineage] declared
+            owner (if (map? decl-target) (:world decl-target) decl-target)
+            decl (cleanup/->CleanupDeclaration (or operation 0) (or decl-origin 0) (or owner 0)
+                                               (or (:resource decl-target) 0) (vec lineage))
+            token (cleanup/->CleanupToken origin run region sequence)]
+        (apply-item :wait run (target-wait token target (or operation 0) (not (or terminal cached)) success failure)
+                    (vec (keys owners)) decl (if cached [3 (first cached)] [0])
+                    (boolean terminal) (vec (get native-resources owner))))
+      :cleanup-complete
+      (let [[origin run region sequence outcome] args
+            token (cleanup/->CleanupToken origin run region sequence)
+            failed? (= outcome :error)
+            step (apply-item :deliver token failed?)]
+        (cond-> step
+          (:accepted step)
+          (assoc :sealed-resume (:resume (cleanup/complete-boundary
+                                          (:boundary (first (:finalizers (s/run-find w run))))
+                                          world-id token failed?)))))
+      :finalizer-exit (let [[run region tag value] args]
+                        (let [step (apply-item :exit run region (= tag 2) value)
+                              control (:control (en/t26-finish w run region (= tag 2) value))]
+                          (cond-> step control
+                            (assoc :exit-route [(nth [:returned :unwind :cancelled] (first control)) (last control)
+                                                (if (= 2 (first control)) true
+                                                    (let [result (second control)] [(:value result) (vec (:failures result))]))])))))))
+
+(defn- fork-births [entries]
+  (into #{} (keep (fn [{:keys [accepted item]}]
+                    (when (and accepted (#{:fork :fork-host} (first item))) (peek item)))) entries))
+
+(defn- savepoint-arms [world entries]
+  (into #{} (keep (fn [{:keys [accepted item]}]
+                    (when (and accepted (= :arm (first item)) (= :savepoint (nth item 2 nil)))
+                      [world (peek item)]))) entries))
+
+(defn- ownership-evidence? [births arms entry]
+  (let [{:keys [declared owners owner-cuts]} (last (:item entry))
+        [origin target path] declared
+        child (if (map? target) (:world target) target)
+        edges (:owner-events entry)
+        [declaration observation] owner-cuts
+        valid-path? (fn [cut path]
+                      (let [events (take cut edges)
+                            graph (into {} (filter #(= 2 (count %))) events)
+                            born (into births (keep (fn [[tag instance source arm]]
+                                                     (when (and (= :instance tag) (arms [source arm])) instance)))
+                                       events)]
+                        (and (= child (first path)) (every? born path)
+                             (every? (fn [[c p]] (= p (graph c))) (partition 2 1 path)))))]
+    (and (int? declaration) (int? observation) (<= 0 declaration observation)
+         (= observation (count edges)) (some #{origin} path)
+         (valid-path? declaration path)
+         (or (empty? owners) (valid-path? observation owners)))))
+
+(defn- check-operation
+  "One physical registration and one terminal result per local capability.
+   The counter is sampled at the physical adapter entry, separately from
+   installation of the logical waiter. A fork never registers the copy."
+  [operations w world-id [tag & args] accepted starts]
+  (if-not accepted [operations nil]
+    (case tag
+      :await-finalization
+      (let [[_ _ _ _ _ _ _ {:keys [operation declared cached]}] args
+            prior (get operations operation)
+            registrations (+ (or (:starts prior) 0) (or starts 0))
+            issue (cond
+                    (not (pos-int? operation)) :missing-operation
+                    (and prior (not= declared (:declared prior))) :changed-declaration
+                    (or (not (#{0 1} starts)) (> registrations 1)) :registration-count
+                    (and cached (not (and prior (= 1 registrations)))) :unregistered-cache
+                    (and (:result prior) (not= cached (:result prior))) :changed-cache)]
+        [(assoc operations operation (cond-> (assoc prior :declared declared :starts registrations)
+                                       cached (assoc :result cached))) issue])
+      :cleanup-complete
+      (let [[_ rid _ _ route value _ operation] args
+            [_ _ waiter] (:boundary (first (:finalizers (s/run-find w rid))))
+            prior (get operations operation)
+            result [value (= route :error)]
+            forked? (not= world-id (:origin (:token waiter)))
+            issue (cond
+                    (not (#{:value :error :forked} route)) :unknown-delivery-route
+                    (not= forked? (= route :forked)) :wrong-origin-route
+                    (not= operation (:operation waiter)) :wrong-operation
+                    (and (not forked?) (not= 1 (:starts prior))) :registration-count
+                    (and (not forked?) (:result prior) (not= result (:result prior))) :changed-terminal-result)]
+        [(if forked? operations (assoc-in operations [operation :result] result)) issue])
+      [operations nil])))
+
+(defn- valid-handoff? [[route k result] [receiver failed? cancelled? chain]]
+  (and (= k receiver) (= failed? (not= route :returned))
+       (if (= route :cancelled) cancelled? (= chain result))))
+
 (defn- refusal-state-issues
   "Compare engine snapshots taken around the same refused await. Per-attempt
   snapshots make the check independent of fork-family allocator alignment."
@@ -784,8 +919,7 @@
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
-                 i15? refusal-state? fail-fast? logged-only? checked-step]
-          :or {from 0 max-diffs 8 checked-step step-checked}}]
+                 i15? refusal-state? native-resources family-births family-arms world-id fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -829,7 +963,7 @@
                                                      (update :failed-flags (fnil conj []) :refusal-state))))
                             by-i (:refusal-state-issues acc))
             divs (vals by-i)]
-        (assoc (dissoc acc :model-coherence :refusal-state-issues) :divergences
+        (assoc (dissoc acc :operations :model-coherence :refusal-state-issues) :divergences
                (mapv (fn [d]
                        (let [next-d (by-i (inc (:commit d)))]
                          (assoc d :caught-up?
@@ -863,15 +997,37 @@
                      div? (update :divergences conj {:commit i :item item :model-items [:release-unborn] :class :real
                                                      :accepted {:engine accepted :model true}
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
-          (:rerun a)
+          (or (:rerun a) (:lexical a))
           (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
-                raw (rerun/t27-rerun w0 (:rerun a))
+                raw (if (:lexical a)
+                      (lexical-step w0 world-id native-resources item)
+                      (rerun/t27-rerun w0 (:rerun a)))
                 outcome (en/then-rule-r raw)
                 w1 (:world outcome)
+                [operations issue] (check-operation (:operations acc) w0 world-id item accepted (:adapter-starts entry))
                 failed (failed-flags raw w1)
-                ds (when proj (diff proj (world->proj w1)))]
+                ds (cond-> (if proj (diff proj (world->proj w1)) [])
+                     issue (conj {:table :runs :field :cleanup-operation :issue issue})
+                     (and (= :await-finalization (first item)) accepted
+                          (not (ownership-evidence? (into (conj (or family-births #{}) world-id)
+                                                          (fork-births (take i log)))
+                                                    (into (or family-arms #{}) (savepoint-arms world-id (take i log)))
+                                                    entry)))
+                     (conj {:table :runs :field :declaration-ownership})
+                     (and (= :finalizer-exit (first item)) accepted
+                          (not (valid-handoff? (:exit-route raw) (:handoff entry))))
+                     (conj {:table :runs :id (second item) :field :handoff
+                            :engine (:handoff entry) :model (:exit-route raw)})
+                     (and (= :cleanup-complete (first item)) accepted
+                          (not= (nth item 7 nil) (:sealed-resume raw)))
+                     (conj {:table :runs :id (nth item 2) :field :sealed-resume
+                            :engine (nth item 7 nil) :model (:sealed-resume raw)})
+                     (and (= :finalizer-exit (first item)) accepted
+                          (not= (vec (drop 5 item)) (:exit-route raw)))
+                     (conj {:table :runs :id (second item) :field :exit-route
+                            :engine (vec (drop 5 item)) :model (:exit-route raw)}))]
             (recur (inc i) w1 (or proj prev)
-                   (cond-> (keep (update acc :checked inc) w1)
+                   (cond-> (keep (assoc (update acc :checked inc) :operations operations) w1)
                      (or (not= accepted (:accepted outcome)) (seq ds) (seq failed))
                      (update :divergences conj {:commit i :item item :model-items [item] :class :real
                                                 :accepted {:engine accepted :model (:accepted outcome)}
@@ -982,8 +1138,20 @@
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
   await snapshots in its log. Returns {world {:res :init}}."
-  [spec & {:keys [fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
-  (loop [todo (keys spec) out {}]
+  [spec & {:keys [strict? fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
+  (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
+                            [key (or engine-id id (case kind :root 1
+                                         (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
+                                         :instance nil))]) spec))
+        births (into (into #{} (keep (fn [[key {:keys [kind]}]]
+                                       (when (= :root kind) (ids key))) spec))
+                     (mapcat #(fork-births (:log %)) (vals spec)))
+        arms (into #{} (mapcat (fn [[key {:keys [log]}]] (savepoint-arms (ids key) log)) spec))
+        native-resources (into {} (for [[key {:keys [log]}] spec]
+                                    [(ids key) (keep (fn [{:keys [accepted item proj]}]
+                                                       (when (and accepted (= :arm (first item)) (= :op (nth item 2 nil)))
+                                                         (s/resource-find (proj->world proj) (last item)))) log)]))]
+    (loop [todo (keys spec) out {}]
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
       (let [{:keys [log at kind refusal-state?] parent :from} (spec k)
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
@@ -991,7 +1159,9 @@
                    :root s/empty-world
                    (:fork-host :instance) (pw (inc at))
                    :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
-            res (replay log :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
+            world-id (ids k)
+            res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
+                        :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step
                         :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
@@ -999,7 +1169,7 @@
           (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
             out
             (recur (remove #{k} todo) out))))
-      out)))
+      out))))
 
 
 ;; ---------------------------------------------------------------------------

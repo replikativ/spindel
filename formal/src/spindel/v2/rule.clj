@@ -247,6 +247,13 @@
 (a/defn run-cancel-row [r :- RunRow] RunRow
   (RunRow.mk (:id r) (:of r) (:stamp r) (:epoch r) (:scope r) act-done mode-unwinding (:slice r)
              (:effect-index r) (:finalizers r) (:resources r)))
+(a/theorem cancel-preserves-finalizer-boundary [r :- RunRow]
+  (= (:finalizers (run-cancel-row r)) (:finalizers r)) (rfl))
+
+(a/theorem boundary-prevents-retirement [r :- RunRow]
+  (=> (= (fins-empty (:finalizers r)) false) (= (retirable r) false))
+  (intro h) (simp only [retirable h Bool.false_and Bool.and_false]))
+
 ;; an armed resource is told to cancel; a fired one waits for its acknowledgement
 (a/defn res-cancel-row [z :- ResRow] ResRow
   (if (Nat.beq (:phase z) rp-armed) (ResRow.mk (:id z) (:owner z) (:kind z) (:at z) rp-cancelling) z))

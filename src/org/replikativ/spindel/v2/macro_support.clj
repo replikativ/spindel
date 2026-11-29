@@ -45,30 +45,25 @@
   (or (special-symbol? h)
       (and (:js-globals env) (contains? @(requiring-resolve 'cljs.analyzer/specials) h))))
 
-(def ^:private body-operands
-  "The v2 body forms: each body is a scope of its own; these functions
-   return the operands the caller evaluates."
-  {'org.replikativ.spindel.v2.core/spin (constantly nil)
-   'org.replikativ.spindel.v2.core/task (constantly nil)
-   'org.replikativ.spindel.v2.core/body* (constantly nil)
-   'org.replikativ.spindel.v2.core/task-with (fn [[_ opts]] [opts])           ; (task-with opts & body)
-   'org.replikativ.spindel.v2.core/aseq (fn [[_ [_ init]]] [init])})       ; (aseq [s init] & body)
+(def ^:private caller-path
+  "Index path to the single caller-evaluated operand; [] means body only."
+  {'org.replikativ.spindel.v2.core/spin []
+   'org.replikativ.spindel.v2.core/task []
+   'org.replikativ.spindel.v2.core/body* []
+   'org.replikativ.spindel.v2.core/task-with [1]
+   'org.replikativ.spindel.v2.core/aseq [1 1]})
 
-(def ^:private body-forms
-  "The bodies of each v2 body form: what runs in its own scope, later."
-  {'org.replikativ.spindel.v2.core/spin rest
-   'org.replikativ.spindel.v2.core/task rest
-   'org.replikativ.spindel.v2.core/body* rest
-   'org.replikativ.spindel.v2.core/task-with nnext
-   'org.replikativ.spindel.v2.core/aseq nnext})
+(defn- walk-operand [form [i & path] walk]
+  (let [updated (assoc (vec form) i (if path (walk-operand (nth form i) path walk) (walk (nth form i))))]
+    (with-meta (if (vector? form) updated (apply list updated)) (meta form))))
 
 (defn body-of
   "The body forms of `form` when it is a v2 body form (`spin`, `task`,
    `task-with`, `body*`, `aseq`) in `env`, else nil."
   [env form]
   (when (seq? form)
-    (when-let [f (get body-forms (head-name env (first form)))]
-      (or (f form) ()))))
+    (when-let [path (caller-path (head-name env (first form)))]
+      (if (seq path) (rest (rest form)) (rest form)))))
 
 (defn some-call
   "The first truthy `(f env call)` over the calls of `form` that execute in
@@ -114,8 +109,8 @@
                     (local? env h) (scan-all env (rest x))
                     (special? env h) (scan-special env x)
                     :else
-                    (if-let [operands (get body-operands (head-name env h))]
-                      (scan-all env (operands x))
+                    (if-let [path (caller-path (head-name env h))]
+                      (when (seq path) (scan env (reduce nth x path)))
                       (case (::scope (macro-meta env h))
                         ::opaque nil
                         ::transparent (scan-all env (rest x))
@@ -126,3 +121,145 @@
               (coll? x) (scan-all env x)
               :else nil))]
     (scan env form)))
+
+(defn guard-catch [clause guard]
+  (if (and (seq? clause) (= 'catch (first clause)))
+    (let [[head cls binding & body] clause]
+      (with-meta (list* head cls binding (list guard) body) (meta clause)))
+    clause))
+
+(defn- protected-body [body clauses]
+  (if (next clauses)
+    (list* 'try (concat body (butlast clauses)))
+    (cons 'do body)))
+
+(defn lexical-finally
+  "Keep the clause as compiler input until its outer continuations are known.
+   The protected body and the finalizer each capture their own outcome."
+  [form body clauses catch-type enter intrinsic]
+  (let [protected (protected-body body clauses)
+        capture (fn [expr]
+                  `(~'try [~expr false]
+                          (~'catch ~catch-type error# [error# true])))
+        cleanup (cons 'do (concat (rest (last clauses)) [nil]))]
+    (with-meta
+      `(do (~enter)
+           (~intrinsic ~(capture protected) (~'quote ~(capture cleanup))))
+      (meta form))))
+
+(defn finalizer-breakpoint [invert begin finish ctx k ek]
+  (let [clause (second (nth (:form ctx) 2))
+        ok (gensym "clause_result")
+        err (gensym "clause_error")]
+    (fn [[protected _]]
+      `(do (~begin ~protected ~k ~ek)
+           (let [~ok (fn [outcome#] (~finish outcome#))
+                 ~err (fn [error#] (~finish [error# true]))]
+             ~(invert (assoc ctx :r ok :e err) clause))))))
+
+(defn synchronous-region
+  "Resource acquisition must succeed before an exit handler is installed."
+  [acquire release body enter exit leave]
+  (let [saved (gensym "saved")]
+    `(let [~saved ~acquire]
+       (~enter)
+       (~'try ~@body
+              (~'finally (~exit) (~'try (~release ~saved) (~'finally (~leave))))))))
+
+(defn region-operation?
+  "Calls that create a computation, source or engine-owned region. Suspensions
+   and registered effects are resolved by each compiler's breakpoint table."
+  [sym]
+  (and (= "org.replikativ.spindel.v2.core" (some-> sym namespace))
+       (contains? #{"spin" "task" "task-with" "aseq" "signal" "mailbox" "deferred" "semaphore"
+                    "with-scope" "with-path"} (name sym))))
+
+(defn register-regions
+  "Expand in the caller's execution scope, then lower lexical try forms.
+   Each nested spin/closure owns its body. An inline synchronous try inside
+   cleanup has ordinary language semantics when it contains no engine call."
+  [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic]}]
+  (letfn [(walk-body [env forms obligations]
+            (mapv #(walk env % obligations) forms))
+          (walk [env x obligations]
+            (let [rf #(walk env % obligations)]
+              (cond
+                (seq? x)
+                (let [[h & args] x
+                      resolved (resolve-head env h)
+                      path (caller-path resolved)
+                      binding-rewrite (when binding-form (binding-form env h))]
+                  (when (and obligations (region-call? env h))
+                    (vreset! obligations true))
+                  (cond
+                    path (if (seq path) (walk-operand x path rf) x)
+                    (opaque? env h) x
+                    binding-rewrite
+                    (let [effects (when obligations (volatile! false))
+                          walk-part #(walk env % effects)
+                          [_ pairs & body] x
+                          pairs (with-meta (vec (mapcat (fn [[v e]] [v (walk-part e)]) (partition 2 pairs))) (meta pairs))
+                          parts (with-meta (list* h pairs (mapv walk-part body)) (meta x))]
+                      (cond
+                        (nil? effects) (binding-rewrite parts)
+                        @effects (do (vreset! obligations true)
+                                     (with-meta (list* h pairs (list check-domain) (drop 2 parts)) (meta x)))
+                        :else parts))
+                    (= h 'do) (with-meta (cons h (walk-body env args obligations)) (meta x))
+                    (= h 'try)
+                    (let [[body clauses] (split-with #(not (and (seq? %) (#{'catch 'finally} (first %)))) args)
+                          fin? (= 'finally (first (last clauses)))
+                          contained (when (and fin? obligations) (volatile! false))
+                          body-walk #(walk env % (or contained obligations))
+                          clause-effects (or contained (volatile! false))
+                          cs (mapv (fn [clause]
+                                     (if (= 'finally (first clause))
+                                       (cons 'finally (walk-body env (rest clause) clause-effects))
+                                       (guard-catch (body-walk clause) guard))) clauses)
+                          bs (walk-body env body (or contained obligations))
+                          expr (with-meta (list* 'try (concat bs cs)) (meta x))]
+                      (when (and obligations contained @contained) (vreset! obligations true))
+                      (cond
+                        ;; This try is lexically inside a finalizer. Refuse the
+                        ;; engine boundary inside the language protection: a
+                        ;; macro may already have acquired a resource before
+                        ;; entering its try. No engine region was installed.
+                        (and fin? contained @contained)
+                        (with-meta (list 'try (list check-domain) (protected-body bs cs) (last cs)) (meta x))
+                        (and fin? (nil? obligations)) (lexical-finally x bs cs catch-type enter intrinsic)
+                        :else expr))
+                    (#{'let* 'loop*} h)
+                    (loop [scope env ps (seq (partition 2 (first args))) bindings []]
+                      (if-let [[[b init] & more] ps]
+                        (recur (ioc/bind-locals scope [b]) more (conj bindings b (walk scope init obligations)))
+                        (with-meta (list* h bindings (walk-body scope (rest args) obligations)) (meta x))))
+                    (= 'letfn* h)
+                    (let [[bindings & body] args scope (ioc/bind-locals env (take-nth 2 bindings))]
+                      (with-meta (list* h bindings (walk-body scope body obligations)) (meta x)))
+                    (= '. h)
+                    (let [[target member & operands] args]
+                      (with-meta (list* h (rf target)
+                                        (if (seq? member) (cons (first member) (mapv rf (rest member))) member)
+                                        (mapv rf operands)) (meta x)))
+                    (= 'case* h)
+                    (with-meta
+                      (if (:js-globals env)
+                        (let [[test keys values default] args]
+                          (list h (rf test) keys (mapv rf values) (rf default)))
+                        (let [[test shift mask default table & opts] args]
+                          (list* h (rf test) shift mask (rf default)
+                                 (into (empty table) (map (fn [[k [v expr]]] [k [v (rf expr)]]) table)) opts)))
+                      (meta x))
+                    (= 'catch h)
+                    (let [[cls local & body] args scope (ioc/bind-locals env [local])]
+                      (list* h cls local (walk-body scope body obligations)))
+                    :else
+                    (if-let [[expanded] (expand env x)]
+                      (rf expanded)
+                      (with-meta (apply list (map rf x)) (meta x)))))
+                (record? x) x
+                (vector? x) (with-meta (mapv rf x) (meta x))
+                (map? x) (with-meta (into (empty x) (map (fn [[k v]] [(rf k) (rf v)]) x)) (meta x))
+                (set? x) (with-meta (into #{} (map rf x)) (meta x))
+                :else x)))]
+    (walk env form nil)))

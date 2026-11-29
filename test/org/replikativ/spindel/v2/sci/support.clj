@@ -25,7 +25,7 @@
 
 (def prelude
   "(require '[org.replikativ.spindel.v2.core :refer [spin task task-with aseq await track sleep
-                                                    with-scope with-path offload external await-op
+                                                    with-scope with-path offload external await-finalization await-op
                                                     await-all await-any take! savepoint]]) ")
 
 (defn ev

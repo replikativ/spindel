@@ -268,7 +268,7 @@
    savepoints reach the handlers; its end reaches a terminal site, in every
    world that continues it. Returns the task handle."
   [s f]
-  (when-not (compare-and-set! (:task s) nil ::starting)
+  (when-not (v2/claim-body-state! (:task s) nil ::starting)
     (throw (ex-info "A savepoint session runs one computation" {:type ::already-started})))
   (let [root (:root s)
         hs (handlers-now root nil)
@@ -302,6 +302,7 @@
   "The seed of the next instance of `sp`: derived from `sp`'s seed, its
    address and how many instances of it the session made before."
   [s sp]
+  (v2/require-body!)
   (let [k [(:savepoint/world sp) (:savepoint/address sp) (:savepoint/seq sp)]
         index (dec (get (swap! (:fork-indices s) update k (fnil inc 0)) k))]
     (derive-seed (::seed sp) (:savepoint/address sp) index)))
@@ -357,7 +358,7 @@
     (when @(:closing? s)
       (throw (ex-info "Cannot resume in a closing session" {:type ::session-closing})))
     (if (instance-sp? sp)
-      (when (compare-and-set! (::instance sp) :unborn :born)
+      (when (v2/claim-body-state! (::instance sp) :unborn :born)
         (let [w (:savepoint/world sp)
               hs (handlers-now w nil)]
           (v2/activate! w v)
@@ -419,12 +420,21 @@
   does not wait for their cleanup)."
   [s]
   (fn [resolve reject]
-    (let [resolve (off-world resolve) reject (off-world reject)]
+    (let [root (:root s)
+          resolve (off-world resolve)
+          reject (off-world reject)
+          finish (fn [_]
+                   (try
+                     (unless-released #(v2/assoc-in-world! root [:savepoint/session] nil))
+                     (resolve nil)
+                     (catch #?(:clj Throwable :cljs :default) e (reject e))))]
       (try
         (reset! (:closing? s) true)
         (doseq [w @(:worlds s)] (v2/release-world! w))
         (reset! (:worlds s) #{})
-        ;; a root released by its owner has no session entry left to clear
-        (unless-released #(v2/assoc-in-world! (:root s) [:savepoint/session] nil))
-        (resolve nil)
+        ;; Close is effective now. Only the root metadata write and its
+        ;; acknowledgement must move off a foreign gate (B7).
+        (if (and (v2/cw) (not (identical? root (v2/cw))))
+          ((off-world finish) nil)
+          (finish nil))
         (catch #?(:clj Throwable :cljs :default) e (reject e))))))

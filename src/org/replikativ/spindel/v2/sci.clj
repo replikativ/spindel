@@ -78,6 +78,7 @@
    slice enters the interpreter directly, and a resolver may `sci/fork`
    lazily inside the slice."
   (:require [clojure.java.io :as io]
+            [org.replikativ.spindel.v2.macro-support :as ms]
             [is.simm.partial-cps.runtime :as pr]
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.rows :as rw]
@@ -453,6 +454,7 @@
                    (v2/new-aseq-at site (inputs ins) (fn [s] (body* cap (fn [ok err] ((step s) ok err)))) init)))
      :track (fx (fn [x k ek] (v2/track-effect! (v2/row-of :track x) k ek)))
      :await (fx (fn [x k ek] (v2/await-effect! (v2/row-of :await x) k ek)))
+     :await-finalization (fx v2/await-finalization-effect!)
      :await-all (fx v2/await-all-effect!)
      :await-any (fx v2/await-any-effect!)
      :consume (fx (fn [x k ek] (v2/consume-effect! (v2/row-of :take x) k ek)))
@@ -488,6 +490,16 @@
      ;; innermost open region exits, the innermost running clause leaves
      ;; (B3; unbalanced calls change nothing)
      :enter-finally (fn [] (when-let [b (regions)] (v2/enter-finally!) (aset b 0 (conj (aget b 0) :open))) nil)
+     :guard-catch v2/guard-catch!
+     :begin-finalizer (fn [outcome k ek]
+                        (when-let [b (regions)]
+                          (let [cap (capture home false)]
+                            (v2/begin-finalizer! outcome (k* cap k) (err* cap ek)))
+                          (aset b 0 (conj (pop (aget b 0)) :running))))
+     :finish-finalizer (fn [outcome]
+                         (when-let [b (regions)]
+                           (aset b 0 (pop (aget b 0)))
+                           (v2/finish-finalizer! outcome)))
      :exit-finally (fn [] (when-let [b (regions)]
                             (let [st (aget b 0)]
                               (when (= :open (peek st))
@@ -512,11 +524,11 @@
   "SCI name of each built-in effect -> its ABI key."
   {'track :track 'await :await 'await-all :await-all 'await-any :await-any
    'take! :consume 'acquire! :consume 'offload :offload 'external :external
-   'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
+   'await-finalization :await-finalization 'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
 
 (def ^:private effect-arity
   {:track 1 :await 1 :await-all 1 :await-any 1 :consume 1 :offload 2 :external 1
-   :await-op 2 :sleep 1 :savepoint 2})
+   :await-finalization 1 :await-op 2 :sleep 1 :savepoint 2})
 
 (def ^:private body-macros
   (into #{} (map #(symbol (str core-ns) %)) ["spin" "task" "task-with" "aseq"]))
@@ -536,14 +548,8 @@
   (let [m (meta v)]
     (when (and (:ns m) (:name m)) (symbol (str (:ns m)) (str (:name m))))))
 
-(defn- opaque-head? [env h]
-  (or (#{'quote 'fn 'fn* 'reify 'deftype 'proxy 'letfn 'letfn*} h)
-      (contains? body-macros (some-> (sci-var env h) var-sym))))
-
-(defn- has-finally? [env form]
-  (and (seq? form)
-       (or (and (= 'try (first form)) (some #(and (seq? %) (= 'finally (first %))) form))
-           (and (not (opaque-head? env (first form))) (some #(has-finally? env %) form)))))
+(defn- opaque-head? [_env h]
+  (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h))
 
 (defn- user-macro
   "The SCI macro var a form calls, unless it is one of ours."
@@ -564,41 +570,19 @@
         (set? form) (with-meta (into (empty form) (map realize) form) (meta form))
         :else form))
 
-(defn- catch-or-finally? [x] (and (seq? x) (#{'catch 'finally} (first x))))
-
-(defn- register-finally
-  "§7 B3: each `try` with a `finally` registers its region with the run; a
-   user macro whose expansion has one (`binding`, `with-open`, ...) is
-   expanded so its region registers too. Nested bodies and closures are left
-   alone."
-  [{:keys [env] :as a} form]
-  (let [rf #(register-finally a %)]
-    (cond
-      (seq? form)
-      (let [h (first form)
-            mv (user-macro env h)
-            expanded (when mv (apply @mv form env (rest form)))]
-        (cond
-          (opaque-head? env h) form
-          (and expanded (has-finally? env expanded)) (rf expanded)
-          (= 'try h)
-          (let [clauses (mapv rf (rest form))
-                [body cfs] (split-with (complement catch-or-finally?) clauses)]
-            (if (some #(= 'finally (first %)) cfs)
-              (with-meta
-                `(~'try (do (~(:enter-finally a)) ~@body)
-                        ~@(map (fn [c] (if (= 'finally (first c))
-                                         (list 'finally (list (:exit-finally a))
-                                               (list 'try (cons 'do (rest c)) (list 'finally (list (:leave-finalizer a)))))
-                                         c))
-                               cfs))
-                (meta form))
-              (with-meta (cons 'try clauses) (meta form))))
-          :else (with-meta (apply list (map rf form)) (meta form))))
-      (vector? form) (with-meta (mapv rf form) (meta form))
-      (map? form) (with-meta (into {} (map (fn [[k v]] [(rf k) (rf v)])) form) (meta form))
-      (set? form) (with-meta (into #{} (map rf) form) (meta form))
-      :else form)))
+(defn- register-finally [cfg a env form]
+  (ms/register-regions
+   env form
+   {:opaque? opaque-head? :resolve-head (fn [env h] (some-> (sci-var env h) var-sym))
+    :expand (fn [env [h & args :as form]]
+              (when-let [m (user-macro env h)] [(apply @m form env args)]))
+    :region-call? (fn [env h]
+                    (let [sym (some-> (sci-var env h) var-sym)]
+                      (or (ms/region-operation? sym)
+                          (and (= (str core-ns) (some-> sym namespace)) (contains? builtin-effects (symbol (name sym))))
+                          (contains? (:effects @cfg) sym))))
+    :check-domain v2/require-body! :guard (:guard-catch a) :catch-type 'java.lang.Throwable
+    :enter (:enter-finally a) :intrinsic 'is.simm.partial-cps.runtime/finalizer-clause}))
 
 (defn- captured
   "The locals of `env` that occur in `body`, sorted: the captured inputs."
@@ -616,14 +600,14 @@
 
 (defn- breakpoints [cfg]
   (let [h (:bp @cfg)]
-    (into {} (map (fn [s] [s h]))
+    (into {'is.simm.partial-cps.runtime/finalizer-clause (:finalizer-bp @cfg)} (map (fn [s] [s h]))
           (concat (map #(symbol (str core-ns) (str %)) (keys builtin-effects))
                   (keys (:effects @cfg))))))
 
 (defn- body-fn-form [cfg a env body]
   (let [r (gensym "r") e (gensym "e")
         params {:r r :e e :env env :breakpoints (breakpoints cfg) :opaque-scopes body-macros}]
-    (realize `(fn [~r ~e] ~((:invert @cfg) params (realize (register-finally (assoc a :env env) (cons 'do body))))))))
+    (realize `(fn [~r ~e] ~((:invert @cfg) params (realize (register-finally cfg a env (cons 'do body))))))))
 
 (defn- bp
   "The breakpoint handler of every effect: a value in the breakpoint map, not
@@ -654,17 +638,11 @@
               (list (:new-aseq a) (site-of form) (captured env (list 'fn [s] (cons 'do body)))
                     (list `fn [s] (body-fn-form cfg a env' body)) init)))
     'with-scope (fn [_form _env & body]
-                  (let [s (gensym "scope")]
-                    `(let [~s (~(:open-scope a))]
-                       (~'try (do (~(:enter-finally a)) ~@body)
-                              (~'finally (~(:exit-finally a))
-                                         (~'try (~(:close-scope a) ~s) (~'finally (~(:leave-finalizer a)))))))))
+                  (ms/synchronous-region (list (:open-scope a)) (:close-scope a) body
+                                         (:enter-finally a) (:exit-finally a) (:leave-finalizer a)))
     'with-path (fn [_form _env p & body]
-                 (let [saved (gensym "path")]
-                   `(let [~saved (~(:push-path a) ~p)]
-                      (~'try (do (~(:enter-finally a)) ~@body)
-                             (~'finally (~(:exit-finally a))
-                                        (~'try (~(:pop-path a) ~saved) (~'finally (~(:leave-finalizer a)))))))))}
+                 (ms/synchronous-region (list (:push-path a) p) (:pop-path a) body
+                                        (:enter-finally a) (:exit-finally a) (:leave-finalizer a)))}
    (fn [m] (fn [& args] (realize (apply m args))))))
 
 (defn- outside [n] (fn [& _] (throw (ex-info (str n " outside a body") {:type ::outside-body}))))
@@ -760,9 +738,12 @@
                            (into {:obj n*}
                                  (map (fn [[n f]] [n (sci/new-var n f (read-only n*))]))
                                  {'->thunk pr/->thunk 'thunk? pr/thunk? 'force-thunk pr/force-thunk
-                                  'scope-continuation pr/scope-continuation})))
+                                  'scope-continuation pr/scope-continuation
+                                  'finalizer-clause (outside 'finalizer-clause)})))
      (swap! cfg assoc
             :invert (load-ioc! ctx)
+            :finalizer-bp (fn [ictx k ek]
+                            (ms/finalizer-breakpoint (:invert @cfg) (:begin-finalizer a) (:finish-finalizer a) ictx k ek))
             :bp (with-meta (bp cfg a) {:is.simm.partial-cps.ioc/eager-arguments true}))
      (let [n* (read-only-ns ctx core-ns)]
        (sci/add-namespace! ctx core-ns
