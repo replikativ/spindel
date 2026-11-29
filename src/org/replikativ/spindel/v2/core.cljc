@@ -1726,17 +1726,17 @@
   [w c]
   (s! c rw/C-QUEUED false)
   (when (needs-run? w c)
-    (when-let [old (rv w (g c rw/C-RUN))] (cancel! w old ::cancelled))
     (let [ins (gm c rw/C-INS)
           restart? (g c rw/C-RESTART)
           ei (when-not restart? (earliest-fired w c))
           e (when ei (rv w (anth ins ei)))
           old-unread (g c rw/C-UNREAD)
-          old-kept (g c rw/C-KEPT-K)
-          k (when (and e (not (and old-unread (contains? old-unread (edge-site e)))))
+          expired? (and e old-unread (contains? old-unread (edge-site e)))
+          k (when (and e (not expired?))
               (g e rw/E-CONT))
           body? (nil? k)
           at (if e (gl e rw/E-AT) -1)]
+      (when-let [old (rv w (g c rw/C-RUN))] (cancel! w old ::cancelled))
       (s! c rw/C-RESTART false)
       ;; The cut (`comp-cut-row`): the latest suffix replaces the adoption
       ;; basis and baselines, also when it is empty. The previous ones are
@@ -1744,16 +1744,29 @@
       ;; task nothing else retains (§3.3 step 1.2).
       (let [old-ab (g c rw/C-ADOPT)
             old-abk (g c rw/C-ADOPT-K)
-            old-bs (g c rw/C-ADOPT-BASE)]
+            old-bs (g c rw/C-ADOPT-BASE)
+            rej (take-rejected! w c)]
         (s! c rw/C-ADOPT nil)
         (s! c rw/C-ADOPT-K nil)
         (s! c rw/C-ADOPT-BASE nil)
-        (s! c rw/C-KEPT-K nil)
+        ;; Expired candidates have no baseline or adoption in the replacement.
+        (release-prefix! w c)
+        (doseq [x (take-rejected! w c)] (release-adopted! w (rv w x)))
         ;; Suffix: dep edges after E are removed; those with a baseline keep
         ;; their debtors through the adoption baselines (§4.4, Z#21; the
         ;; model's `bases-of`). The baselines take their references before
         ;; any suffix edge is unlinked.
-        (let [keep (if ei (inc (long ei)) (if restart? 0 (acount ins)))]
+        (let [keep (cond
+                     restart? 0
+                     (and e old-unread)
+                     (loop [n (acount ins)]
+                       (if (zero? n) 0
+                           (let [last-edge (rv w (anth ins (dec n)))
+                                 site (gl last-edge rw/E-AT)]
+                             (if (or (> site at) (and (== site at) (> (gl last-edge rw/ID) (gl e rw/ID))))
+                               (recur (dec n)) n))))
+                     ei (inc (long ei))
+                     :else (acount ins))]
           (when (> (acount ins) keep)
             (let [bs (alist)
                   gone (alist)]
@@ -1767,20 +1780,17 @@
                   (recur)))
               (dotimes [i (acount gone)] (unlink! w (anth gone i)))
               (s! c rw/C-ADOPT-BASE bs))))
-        (when (or old-unread (and e body?))
+        (when (and e body? (pos? (acount ins)))
           (s! c rw/C-UNREAD
-              (not-empty
-               (loop [i 0 unread (transient {})]
-                 (if (< i (acount ins))
-                   (let [edge (rv w (anth ins i)) site (edge-site edge)]
-                     (recur (inc i) (if (or body? (contains? old-unread site))
-                                      (assoc! unread site edge) unread)))
-                   (persistent! unread))))))
+              (loop [i 0 unread {}]
+                (if (< i (acount ins))
+                  (let [edge (rv w (anth ins i))]
+                    (recur (inc i) (assoc unread (edge-site edge) edge)))
+                  unread))))
         ;; Suffix creations become the adoption basis: keyed ones (Z#82) by
         ;; their creation key, positional ones in a list. The rows the last
         ;; run rejected from the basis (Z#83) were adoption rows: dropped.
-        (let [rej (take-rejected! w c)
-              basis (g c rw/C-BASIS)]
+        (let [basis (g c rw/C-BASIS)]
           (when (and basis (pos? (acount basis)))
             (let [ab (alist)
                   kept (alist)
@@ -1800,12 +1810,12 @@
               ;; A run that restarts from the body (E without a continuation)
               ;; counts its creations afresh, so it re-creates the kept prefix
               ;; too. The index holds every creation still awaiting a revisit.
-              (when (and e (or body? old-kept))
-                (s! c rw/C-KEPT-K (not-empty (loop [i 0 kk (transient {})]
-                                               (if (< i (acount kept))
-                                                 (let [x (anth kept i) key (g x rw/KEY)]
-                                                   (recur (inc i) (if (or body? (contains? old-kept key)) (assoc! kk key x) kk)))
-                                                 (persistent! kk))))))))
+              (when (and e body? (pos? (acount kept)))
+                (s! c rw/C-KEPT-K (loop [i 0 kk {}]
+                                    (if (< i (acount kept))
+                                      (let [x (anth kept i) key (g x rw/KEY)]
+                                        (recur (inc i) (assoc kk key x)))
+                                      kk))))))
           (drop-adoption! w old-ab old-abk old-bs)
           (doseq [x rej] (ref-dec! w (rv w x)))))
       ;; A forced restart cut all the old edges above. An empty INS
@@ -1816,10 +1826,10 @@
             go (if (and e k)
                  (let [d (rv w (g e rw/E-DEBTOR))]
                    (restore-ordinals! w c r)
-                   (s! r rw/R-CURSOR (inc (long ei)))
+                   (s! r rw/R-CURSOR (acount ins))
                    (s! r rw/R-EIDX (inc at))
                    (s! e rw/E-ARMED true)
-                   (let [ds (when (source? d) (deltas-since d (gl e rw/E-SEEN)))]
+                   (let [ds (when (and (source? d) (some? (g e rw/E-SEEN))) (deltas-since d (gl e rw/E-SEEN)))]
                      (s! e rw/E-SEEN (g d rw/VERSION))
                      (if (source? d)
                        (let [old (g e rw/E-BASE) v (g d rw/X-VALUE)
@@ -1833,7 +1843,7 @@
                  ;; Restart from the body. E (if any) is re-armed (removed if its
                  ;; debtor is final); its baseline advances when the new run reads
                  ;; it (Z#22).
-                 (do (when e
+                 (do (when (and e (not expired?))
                        (if (final? (rv w (g e rw/E-DEBTOR))) (remove-dep! w e) (s! e rw/E-ARMED true)))
                      #((g c rw/C-BODY) ok-k err-k)))]
         (commit! w [(if t5? :start :dispatch) (g c rw/ID) (g r rw/ID)])
@@ -1918,6 +1928,19 @@
 (defn cycle-ex [c d]
   (ex-info "dependency cycle" {:spindel/cycle [(g c rw/ID) (g d rw/ID)]}))
 
+(defn- insert-dep! [w ins e]
+  ;; Usually append. A reshaped read can precede retained later sites.
+  ;; Fresh ids follow all existing siblings at the same site.
+  (let [n (acount ins) at (gl e rw/E-AT)]
+    (aadd! ins e)
+    (loop [i n]
+      (when (pos? i)
+        (let [prev (rv w (anth ins (dec i)))]
+          (when (> (gl prev rw/E-AT) at)
+            (aput! ins i prev)
+            (aput! ins (dec i) e)
+            (recur (dec i))))))))
+
 (defn- site-edge!
   "The dep edge of `c` at site `at` on `d`: reused when the prefix already
    has it, otherwise created. Returns [edge reused?]. A new edge that would
@@ -1934,7 +1957,7 @@
         [nil false]
         (let [e (link! w rw/EK-DEP c d at)]
           (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
-          (aadd! (gm c rw/C-INS) e)
+          (insert-dep! w (gm c rw/C-INS) e)
           (s! r rw/R-CURSOR (inc (gl r rw/R-CURSOR)))
           [e false])))))
 
@@ -2119,8 +2142,8 @@
                   v (g x rw/X-VALUE)
                   b (when-not reused? (adoption-baseline! w c at x))
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
-                  ds (cond reused? (deltas-since x (gl e rw/E-SEEN))
-                           b (deltas-since x (gl b rw/E-SEEN)))]
+                  ds (when-let [seen (cond reused? (g e rw/E-SEEN) b (g b rw/E-SEEN))]
+                       (deltas-since x seen))]
               (s! e rw/E-BASE v)
               (s! e rw/E-SEEN (g x rw/VERSION))
               (s! e rw/E-ARMED true)
@@ -2339,7 +2362,8 @@
               in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
                          (if (nil? e)
                            (vreset! refused d)
-                           (do (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE)))
+                           (do (when reused? (s! e rw/E-SEEN nil))
+                               (when (and (not reused?) (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE)))
                                ;; §4.4: a suffix debtor stays cached until the new run awaits
                                ;; it again: the re-await's own edge retains it now
                                (when-not reused? (adoption-baseline! w x at d))
@@ -2361,7 +2385,9 @@
               (let [d (row-of (nth ds i))
                     e (rv w (aget members i))]
                 (when (and (nil? @winner) (or (nil? e) (settled? d)))
-                  (when e (s! e rw/E-SEEN (g d rw/VERSION)))
+                  (when e
+                    (s! e rw/E-SEEN (g d rw/VERSION))
+                    (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE))))
                   (aset slots i (debtor-result d))
                   (aset members i nil)
                   (vswap! remaining dec)
@@ -3081,7 +3107,7 @@
               (let [e (link! w rw/EK-DEP c d at)]
                 (s! e rw/E-SEEN ver)
                 (s! e rw/E-BASE base)
-                (aadd! ins e)))))
+                (insert-dep! w ins e)))))
         (s! c rw/C-DONE-EPOCH (g c rw/C-EPOCH)))
       ;; B2: an invalid idle computation with a result steps its epoch so it
       ;; stays dirty while it runs; a fresh one needs no step.
