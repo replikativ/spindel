@@ -3520,6 +3520,11 @@
      [& body]
      `(without-inline-turns (fn [] ~@body))))
 
+(defn- admit-world! [w]
+  (when (or (g w rw/W-RELEASED) (g w rw/W-SHUT))
+    (when-not (and (identical? w (cw)) (active-run))
+      (throw (if (g w rw/W-RELEASED) (released-ex) (shut-ex w))))))
+
 #?(:clj
    (defmacro ingress-body
      "The body of host!/internal!: `admit?` is a literal, so the release
@@ -3533,19 +3538,8 @@
                     `(g ~w' rw/W-INLINE)
                     `(and (g ~w' rw/W-INLINE) (inline-turns?)))]
        `(let [~w' ~w ~f' ~f ~lk (g ~w' rw/W-LOCK)]
+          (when ~admit? (admit-world! ~w'))
           (cond
-            ~@(cond
-                (true? admit?)
-                [`(and (g ~w' rw/W-RELEASED) (not (and (identical? ~w' (cw)) (active-run))))
-                 `(throw (released-ex))
-                 `(and (g ~w' rw/W-SHUT) (not (and (identical? ~w' (cw)) (active-run))))
-                 `(throw (shut-ex ~w'))]
-                (false? admit?) []
-                :else
-                [`(and ~admit? (g ~w' rw/W-RELEASED) (not (and (identical? ~w' (cw)) (active-run))))
-                 `(throw (released-ex))
-                 `(and ~admit? (g ~w' rw/W-SHUT) (not (and (identical? ~w' (cw)) (active-run))))
-                 `(throw (shut-ex ~w'))])
             (hs/held? ~lk) (if (identical? ~w' (cw))
                              (~f')
                              (let [~prev (enter-world! ~w')]
@@ -5262,14 +5256,14 @@
       (hs/kids-add! k 1)
       (when-not (install-owner-edge! child w nil t) (kid-done! t)))))
 
-(defn- internal-after!
-  "`(f)` as an internal item of `w`, never taking two gates: from inside
+(defn- dispatch-after!
+  "Dispatch an already admitted or internal item without taking two gates: from inside
    another world's gate it is scheduled after that gate is left."
   [w f]
   (if (and (holding-gate?) (not (identical? w (cw))))
     (do (hs/mpsc-add! (g w rw/W-INGRESS) f)
         (aadd! (g (cw) rw/W-AFTER) w))
-    (internal! w f)))
+    (ingress* w f false)))
 
 (defn on-complete
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
@@ -5279,7 +5273,7 @@
   (require-body!)
   (require-world :on-complete w)
   (let [live (hs/flag true)]
-    (internal-after! w (fn []
+    (dispatch-after! w (fn []
                          (if (g w rw/W-COMPLETE)
                            (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb)))
                            (let [subs (or (g w rw/W-COMPLETE-SUBS) (let [l (alist)] (s! w rw/W-COMPLETE-SUBS l) l))]
@@ -5347,7 +5341,7 @@
   (admit-kind! h :join)
   (let [w (world-of h)
         live (hs/flag true)]
-    (internal-after! w (fn []
+    (dispatch-after! w (fn []
                          (let [k (row-of h)]
                            (cond
                              (not (and k (task? k))) nil   ; an unbound handle that named no task
@@ -6492,13 +6486,17 @@
   "S7 = T14: the run parked on the savepoint is cancelled; the resource joins
    at once."
   [w zid state]
-  (when (compare-and-set! state :pending :abandoned)
-    (internal-after! w
-                     #(if-let [z (sp-res w zid)]
-                        (let [r (rv w (g z rw/OWNER))]
-                          (cancel! w r ::abandoned)
-                          (commit! w [:cancel (g r rw/ID)]))
-                        (refuse! w [:cancel zid]))))
+  (when (= :pending @state)
+    ;; S7 is release-like even from a foreign finalizer. H1 still checks the
+    ;; target before the synchronous claim; a settled publication is inert.
+    (admit-world! w)
+    (when (compare-and-set! state :pending :abandoned)
+      (dispatch-after! w
+                       #(if-let [z (sp-res w zid)]
+                          (let [r (rv w (g z rw/OWNER))]
+                            (cancel! w r ::abandoned)
+                            (commit! w [:cancel (g r rw/ID)]))
+                          (refuse! w [:cancel zid])))))
   nil)
 
 (defn abandon!

@@ -1014,3 +1014,16 @@
         (flush! w)
         (doseq [h handles]
           (dotimes [_ 2] (is (released-call? #(v2/release! h)))))))))
+
+(deftest released-world-refuses-host-abandonment
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) publication (atom nil)
+            _ (v2/install-handlers! w {:p #(reset! publication %)})
+            t (binding [v2/*world* w] (task (v2/savepoint :p nil)))]
+        (flush! publication some?)
+        (v2/release-world! w)
+        (flush! w)
+        (is (released-call? #(v2/abandon! @publication)))
+        (is (= :pending @(:state @publication)))
+        (host/fence! t)))))
