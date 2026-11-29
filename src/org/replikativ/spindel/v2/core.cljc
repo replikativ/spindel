@@ -106,10 +106,13 @@
                   (st v))
                 nil m)))
 
+(declare require-body!)
+
 (defn push-bindings!
   "CLJS body `binding` (B10): binds `entries` [[k getter setter value] ...]
    in the running run. Returns what `pop-bindings!` restores."
   [entries]
+  (require-body!)
   #?(:clj (throw (ex-info "push-bindings! is CLJS only" {}))
      :cljs (let [r (active-run)
                  olds (mapv (fn [[_ gt]] (gt)) entries)
@@ -2724,6 +2727,7 @@
   "§8.2 P1, entering `with-path`: appends `p` to the running run's path.
    Returns the path to restore at exit; nil outside a body."
   [p]
+  (require-body!)
   (when-let [r (active-run)]
     (let [prev (g r rw/R-PATH)]
       (s! r rw/R-PATH (not-empty (into (or prev []) p)))
@@ -6528,85 +6532,43 @@
         'org.replikativ.spindel.v2.core/savepoint `bp-savepoint
         'org.replikativ.spindel.v2.core/sleep `bp-sleep
         'org.replikativ.spindel.v2.core/acquire! `bp-consume})
-     (declare register-finally)
-     (defn- catch-or-finally? [x] (and (seq? x) (#{'catch 'finally} (first x))))
-     (def ^:private ^:dynamic *env* nil)
-     (defn- opaque-head? [h]
-       (or (#{'quote 'fn 'fn* 'reify 'deftype 'proxy 'letfn 'letfn*} h)
+     (defn- opaque-head? [env h]
+       (or (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h)
            (contains? #{`spin `task 'org.replikativ.spindel.v2.core/task-with
-                        'org.replikativ.spindel.v2.core/aseq 'clojure.core/fn 'cljs.core/fn}
-                      (ms/head-name *env* h))))
-     (defn- has-finally?
-       "Whether a form contains a `try` with a `finally` outside closures."
-       [form]
-       (and (seq? form)
-            (or (and (= 'try (first form)) (some #(and (seq? %) (= 'finally (first %))) form))
-                (and (not (opaque-head? (first form))) (some has-finally? form)))))
-     (defn- user-macro
-       "The macro var a form calls, unless it is a local, a special form, our
-        own body macro, or the target is ClojureScript."
-       [h]
-       (when (and (symbol? h) (not (contains? *env* h)) (not (special-symbol? h))
-                  (not (:ns *env*)))
-         (let [v (resolve h)]
-           (when (and (var? v) (:macro (meta v)) (not (opaque-head? h))
-                      (not (#{'org.replikativ.spindel.v2.core/with-scope 'org.replikativ.spindel.v2.core/with-path}
-                            (symbol (str (.-ns ^clojure.lang.Var v)) (str (.-sym ^clojure.lang.Var v))))))
-             v))))
+                        'org.replikativ.spindel.v2.core/aseq 'org.replikativ.spindel.v2.core/body*
+                        'clojure.core/fn 'cljs.core/fn}
+                      (ms/head-name env h))))
      (defn- var-key
        "A stable key for dynamic var `v` (its qualified name) in `env`."
        [env v]
        (keyword (str (or (ioc/var-name env v) v))))
-     (defn- cljs-binding?
-       "A CLJS `binding` (not a local of that name): B10 keeps it in the run."
-       [h]
-       (and (:ns *env*) (#{'binding 'cljs.core/binding} h)
-            (not (contains? (:locals *env*) h))))
-     (defn- cljs-binding
-       "CLJS `binding` in a body: the vars are bound in the running run, so
-        the binding survives effects and slice! sets and restores them."
-       [[_ bvec & body :as form]]
-       (let [saved (gensym "bindings")]
-         (with-meta
-           `(let [~saved (push-bindings!
-                          [~@(doall (for [[v e] (partition 2 bvec)]
-                                      `[~(var-key *env* v) (fn [] ~v) (fn [x#] (set! ~v x#)) ~(register-finally e)]))])]
-              (~'try (do (enter-finally!) ~@(mapv register-finally body))
-                     (~'finally (exit-finally!) (~'try (pop-bindings! ~saved) (~'finally (leave-finalizer!))))))
-           (meta form))))
-     (defn- register-finally
-       "Body contract (§7): each `try` with a `finally` registers its region
-        with the run, so cancellation can unwind through it (T14). A user
-        macro whose expansion has one (`with-open`, `binding`, ...) is
-        expanded so its region registers too (JVM). Nested bodies and
-        closures are left alone (they register their own)."
-       [form]
-       (cond
-         (seq? form)
-         (let [h (first form)
-               mv (user-macro h)
-               expanded (when mv (apply @mv form *env* (rest form)))]
-           (cond
-             (cljs-binding? h) (cljs-binding form)
-             (opaque-head? h) form
-             (and expanded (has-finally? expanded)) (register-finally expanded)
-             (= 'try h)
-             (let [clauses (mapv #(ms/guard-catch (register-finally %) `guard-catch!) (rest form))   ; eager: *env* is bound only here
-                   [body cfs] (split-with (complement catch-or-finally?) clauses)]
-               (if (some #(= 'finally (first %)) cfs)
-                 (ms/lexical-finally form body cfs (if (:ns *env*) :default 'Throwable)
-                                     `enter-finally! `finalizer-clause)
-                 (with-meta (cons 'try clauses) (meta form))))
-             :else (with-meta (apply list (map register-finally form)) (meta form))))
-         (vector? form) (with-meta (mapv register-finally form) (meta form))
-         (map? form) (with-meta (into {} (map (fn [[k v]] [(register-finally k) (register-finally v)])) form) (meta form))
-         (set? form) (with-meta (into #{} (map register-finally) form) (meta form))
-         :else form))
+     (defn- cljs-binding [env h]
+       (when (and (:ns env) (#{'binding 'cljs.core/binding} h) (not (ms/local? env h)))
+         (fn [[_ bvec & body] walk]
+           (ms/synchronous-region
+            `(push-bindings! [~@(for [[v e] (partition 2 bvec)]
+                                  `[~(var-key env v) (fn [] ~v) (fn [x#] (set! ~v x#)) ~(walk e)])])
+            `pop-bindings! (mapv walk body) `enter-finally! `exit-finally! `leave-finalizer!))))
+     (defn- register-finally [env form]
+       (ms/register-regions
+        env form
+        {:opaque? opaque-head?
+         :expand (fn [env x]
+                   (let [h (first x)]
+                     (when (and (symbol? h) (not (ms/local? env h)) (ms/macro-meta env h)
+                                (not (#{`with-path `with-scope} (ms/head-name env h))))
+                       (ioc/expand-macro x env))))
+         :region-call? (fn [env h]
+                         (let [sym (ms/head-name env h)]
+                           (or (ms/region-operation? sym) (contains? breakpoints sym)
+                               (contains? @extra-breakpoints sym))))
+         :binding-form cljs-binding :guard `guard-catch!
+         :catch-type (if (:ns env) :default 'Throwable) :enter `enter-finally! :intrinsic `finalizer-clause}))
      (defn- body-fn [env body]
        (let [r (gensym "r") e (gensym "e")
              params {:r r :e e :env env :breakpoints (merge breakpoints @extra-breakpoints)
                      :opaque-scopes #{`spin `task}}]
-         `(fn [~r ~e] ~(ioc/invert params (binding [*env* env] (register-finally (cons 'do body)))))))
+         `(fn [~r ~e] ~(ioc/invert params (register-finally env (cons 'do body))))))
      (defn- inputs-form
        "The captured values as an array, built without an intermediate vector."
        [frees]
@@ -6636,10 +6598,7 @@
        "An explicit scope (T16): tasks spawned inside are owned by it and are
         cancelled when it closes, at normal exit, on error or on cancel."
        [& body]
-       (let [s (gensym "scope")]
-         `(let [~s (open-scope!)]
-            (~'try (do (enter-finally!) ~@body)
-                   (~'finally (exit-finally!) (~'try (close-scope-fx! ~s) (~'finally (leave-finalizer!))))))))
+       (ms/synchronous-region `(open-scope!) `close-scope-fx! body `enter-finally! `exit-finally! `leave-finalizer!))
      (defmacro convey
        "B10: host-level `binding`s of dynamic var `v` reach the tasks and
         computations created under them. JVM: every binding does; no-op. CLJS:
@@ -6654,10 +6613,7 @@
         inherit it. Restored when `body` exits, however it exits. Outside a
         body it runs `body` unlabeled."
        [p & body]
-       (let [saved (gensym "path")]
-         `(let [~saved (push-path! ~p)]
-            (~'try (do (enter-finally!) ~@body)
-                   (~'finally (exit-finally!) (~'try (pop-path! ~saved) (~'finally (leave-finalizer!))))))))
+       (ms/synchronous-region `(push-path! ~p) `pop-path! body `enter-finally! `exit-finally! `leave-finalizer!))
      (defmacro with-key
        "§5.2 (Z#82): the creations in `body` (also in the functions it calls),
         in the running run, have the creation key [site K n]: K the keys of
