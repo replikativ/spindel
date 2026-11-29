@@ -680,9 +680,14 @@
                       (el/div {:on-commit (fn [_] (when (< i n) (v2/write! v (node (inc i)))) nil)} (str i)))
                _ (v2/write! v (node 0))
                ctl (render/render! :container v (:discharge (:mock env)))
-               turns (fx/pump! (:q env))]
+               ^java.util.concurrent.BlockingQueue q (:q env)]
+           (dotimes [_ 2]
+             (if-let [r (.poll q fx/wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)]
+               (.run ^Runnable r)
+               (is false "expected another handed-off turn")))
+           (is (< (render/revision (:state ctl)) (inc n)) "two turns cannot finish the chain")
+           (fx/settle! env)
            (is (= [[:div {} (str n)]] (mock/dom (:discharge (:mock env)) :container)) "the chain completes")
-           (is (<= 3 turns) (str "it took " turns " turns"))
            (fx/unmount! env ctl))))))
 
 ;; ---------------------------------------------------------------------------
