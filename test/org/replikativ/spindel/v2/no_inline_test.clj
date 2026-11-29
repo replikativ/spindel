@@ -7,7 +7,8 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await take! offload]]
             [org.replikativ.spindel.v2.host :as hs]
             [org.replikativ.spindel.v2.verify :as verify]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+            [org.replikativ.spindel.incremental.interval :as iv])
+  (:import [java.util.concurrent CompletableFuture TimeUnit]))
 
 (def ^:dynamic *divergences* nil)
 
@@ -167,23 +168,27 @@
   (checked
    (let [[ex run-all pass!] (held-executor)
          w (vworld {:executor ex})
-         gate (promise)
+         entered (promise)
+         gate (CompletableFuture.)
          s (binding [v2/*world* w] (v2/signal 0))
-         ;; an offload that ignores interrupts: its acknowledgement comes
-         ;; after the release
          t (binding [v2/*world* w]
-             (task (offload #(loop [] (when-not (realized? gate) (Thread/onSpinWait) (recur)))
+             ;; Join ignores cancellation interrupts until the test opens the gate.
+             (task (offload #(do (deliver entered true)
+                                 (.join (.orTimeout gate 30 TimeUnit/SECONDS)))
                             {:pool @hs/default-executor})))]
-     (is (fn? @(off-thread #(v2/release-world! w))) "release returns its rows-left fn before it commits")
-     (is (not (v2/complete? w)))
-     (is (= 1 @(off-thread #(v2/write! s 1)))
-         "admitted before the release committed: refused in its item, not at the call")
-     (run-all)
-     (is (= ::released (try (v2/write! s 1) (catch clojure.lang.ExceptionInfo e (when (:spindel/released (ex-data e)) ::released))))
-         "after the release committed, admission refuses")
-     (pass!)
-     (is (= ::timeout (v2/await-complete w 100 ::timeout)) "the offload is outstanding")
-     (deliver gate :done)
+     (try
+       (is (true? (deref entered 5000 false)) "the offload entered before release")
+       (is (fn? (deref (off-thread #(v2/release-world! w)) 5000 ::timeout))
+           "release returns its rows-left fn before it commits")
+       (is (not (v2/complete? w)))
+       (is (= 1 (deref (off-thread #(v2/write! s 1)) 5000 ::timeout))
+           "the write is admitted until release commits")
+       (run-all)
+       (is (= ::released (try (v2/write! s 1) (catch clojure.lang.ExceptionInfo e (when (:spindel/released (ex-data e)) ::released))))
+           "after the release committed, admission refuses")
+       (pass!)
+       (is (= ::timeout (v2/await-complete w 100 ::timeout)) "the offload is outstanding")
+       (finally (.complete gate :done)))
      (is (true? (v2/await-complete w 5000 ::timeout)) "its acknowledgement is accepted after release")
      (is (v2/handle? t)))))
 
