@@ -303,7 +303,7 @@
              (= (:rworld (sys-fork cells k m owner true m)) (:world (cells k))))))
   (intro h)
   (simp only [sys-fork h fupd-same fork-cell])
-  (exact (And.intro (rfl) (And.intro (rfl) (rfl)))))
+  (exact (And.intro True.intro (And.intro True.intro True.intro))))
 
 (a/theorem sinv-fork [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool]
   (=> (sinv cells) (= (:live (cells k)) true) (sinv (sys-fork cells k m owner mergeable)))
@@ -740,12 +740,17 @@
   (= (act-ok (sys-activate cells m v m)) false)
   (cases hg (act-ok (cells m)))
   (case [false] (simp only [sys-activate hg]))
-  (case [true] (simp only [sys-activate hg fupd-same act-cell act-ok Bool.false_and])))
+  (case [true] (simp only [sys-activate hg fupd-same]) (try (rfl))))
 
 (a/theorem activate-once [cells :- (=> Nat Cell), m :- Nat, v :- Nat, v2 :- Nat]
   (= (sys-activate (sys-activate cells m v) m v2) (sys-activate cells m v))
   (have hb := (activate-born cells m v))
-  (simp only [sys-activate hb]))
+  (change (= (if (act-ok (sys-activate cells m v m))
+                 (fupd (sys-activate cells m v) m (act-cell (sys-activate cells m v m) v2))
+                 (sys-activate cells m v))
+              (sys-activate cells m v)))
+  (rw [hb])
+  (try (rfl)))
 
 ;; ---------------------------------------------------------------------------
 ;; L9 (S7): abandon. The publishing run is cancelled (T14) and the publication ends.
@@ -1918,8 +1923,8 @@
   (cases ht (task-complete w (:target j))) (all_goals (simp only [hj-due ht hj-done-tg])))
 (a/theorem done-np [j :- Join] (= (jnp (hj-done j)) true)
   (cases hp (jpend j))
-  (case [true] (simp only [jnp hj-done hp jpend js-delivered js-pending]))
-  (case [false] (simp only [jnp hj-done hp Bool.not_false])))
+  (case [true] (simp only [hj-done hp]) (try (rfl)))
+  (case [false] (simp only [hj-done hp]) (simp only [jnp hp Bool.not_false])))
 (a/theorem done-fix [j :- Join] (=> (= (jpend j) false) (= (hj-done j) j)) (intro hp) (simp only [hj-done hp]))
 (a/theorem drop-fix [j :- Join] (=> (= (jpend j) false) (= (hj-drop j) j)) (intro hp) (simp only [hj-drop hp]))
 (a/theorem due-fix [w :- World, j :- Join] (=> (= (jpend j) false) (= (hj-due w j) j))
@@ -2446,8 +2451,9 @@
   (intros hs hl hu)
   (have c := (drain-clean (:world (cells k)) (:norm (cells k)) (sinv-live cells k hs hl)))
   (cases hr (complete-ready (fupd cells k (drain-cell (cells k))) k))
-  (case [false] (simp only [sys-drain hu sys-complete hr fupd-same drain-cell true_and]) (exact c))
-  (case [true] (simp only [sys-drain hu sys-complete hr fupd-same complete-cell drain-cell true_and]) (exact c)))
+  (all_goals (simp only [sys-drain hu sys-complete hr]))
+  (all_goals (simp only [fupd-same]))
+  (all_goals (exact (And.intro (rfl) c))))
 
 ;; ---------------------------------------------------------------------------
 ;; C2 R6: transfer of a fork to another owner (dvergr `transfer-fork!`): its kid token moves; its lineage
@@ -2769,7 +2775,7 @@
       (= (merge-world (:world (sys-seal cells m k)) (:world (sys-seal cells m m)) b rv (seals-ok (sys-seal cells m k) (sys-seal cells m m)))
          (merge-world (:world (cells k)) (:world (cells m)) b rv (Bool.not (:sealed (cells k))))))
   (intro hne)
-  (simp only [sys-seal fupd-same seal-cell fupd (nbeq-ne k m hne) seals-ok Bool.true_and]))
+  (simp only [sys-seal fupd-same seal-cell fupd (nbeq-ne k m hne) Nat.beq_refl seals-ok Bool.true_and]))
 
 ;; ===========================================================================
 ;; Z#77 fork-local tasks, layer 2 (`fork-local-design.md` §3, §7; spec F6, T28)
