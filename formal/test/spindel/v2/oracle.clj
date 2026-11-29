@@ -27,6 +27,7 @@
             [ansatz.core :as a]
             [spindel.v2.state :as s]
             [spindel.v2.edits :as ed]
+            [spindel.v2.reach :as reach]
             [spindel.v2.retain :as rt]
             [spindel.v2.step :as st]
             [spindel.v2.inv :as inv]
@@ -683,22 +684,29 @@
   "Rule R's honest hypotheses (rule.clj/engine.clj) and the compiled tripwire for an accepted
   raw world `rw` and the step's result `w'`."
   [rw w']
-  (let [n (r/normalize (r/rule-r-last-input rw))]
+  (let [n (r/normalize (r/rule-r-last-input rw))
+        before (rt/live n)
+        after (rt/live w')
+        before-ids (:visited before)
+        after-ids (:visited after)
+        before-cleanup (rt/cleanup-rows n)
+        after-cleanup (rt/cleanup-rows w')
+        before-storage (rt/storage-with n before-ids)
+        after-storage (rt/storage-with w' after-ids)]
     {:rule-r-safe (r/rule-r-safe rw)
-     :live-converged-pre (rt/live-converged n)
-     :live-converged (rt/live-converged w')
-     :normalized (r/normalized n)
-     :filter-safe (r/filter-safe n)
+     :live-converged-pre (:converged before)
+     :live-converged (:converged after)
+     :normalized (r/normalized-with n before-ids)
+     :filter-safe (r/filter-safe-for (fn [y] (rt/keep-with n before-ids before-cleanup before-storage y)) n)
      :no-orphans (r/no-orphans w')
      :inv-sample (ed/well-formed w')
      :acts-alive (casc/acts-alive rw)
      :ga (acts/acts-parked w')
      ;; I3 as qworld's `i3` (tbl-all (keep-fn w) all-ids), with keep-fn's live list, cleanup rows and
      ;; storage computed once (keep-fn = keep-with w (live-list w) (cleanup-rows w) (storage w))
-     :i3 (let [lv (rt/live-list w') cl (rt/cleanup-rows w') st (rt/storage w')]
-           (s/tbl-all (fn [y] (rt/keep-with w' lv cl st y)) (s/all-ids w')))
-     :i4 (every? #(or (= s/act-done (:act %)) (rt/in-live w' (:id %))) (:runs w'))
-     :step-normalized (r/normalized w')
+     :i3 (s/tbl-all (fn [y] (rt/keep-with w' after-ids after-cleanup after-storage y)) (s/all-ids w'))
+     :i4 (every? #(or (= s/act-done (:act %)) (reach/reach-mem (:id %) after-ids)) (:runs w'))
+     :step-normalized (r/normalized-with w' after-ids)
      :inv-all (inv/inv-all w')
      ;; the spec's literal readings of I1/I5/I7/I8/I9/I10 (hold since the alignment pass; I5's
      ;; dep part since Z#48: T7 on a closed source consumes its edge)
@@ -714,7 +722,7 @@
   "world-step plus flags: {:world :accepted :failed-flags}."
   [w it]
   (let [raw (en/raw w it)
-        o (en/world-step w it)]
+        o (en/then-rule-r raw)]
     {:world (:world o) :accepted (:accepted o)
      :failed-flags (failed-flags raw (:world o))}))
 
@@ -741,7 +749,9 @@
   `pending-deviations`), :from (first commit index, default 0: start at
   `empty-world`, else re-sync from the projection of commit from - 1), :resync-on-divergence?
   (default false: lockstep, re-sync only after skipped items), :max-diffs (per divergence, 8),
-  :init (the model world to start from, default `empty-world`: a fork's log starts from its
+  :checked-step (the pure model step with flags, default `step-checked`), :fail-fast? (stop
+  after the first divergence or skipped item), :logged-only? (require explicit
+  schedule, slice exit and finalizer items), :init (the model world to start from, default `empty-world`: a fork's log starts from its
   parent's world at the fork commit), :family? (the log is of a world with forks: `align` the
   allocator before every item), :worlds? (keep the model world after every commit as :worlds),
   :unborn? (an instance's log: a `[:release-world]` before its activation, the first
@@ -749,14 +759,15 @@
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
-  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from] :or {from 0 max-diffs 8}}]
+  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
+                 fail-fast? logged-only? checked-step] :or {from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         ;; logs with `[:finally-enter st]`/`[:finally-exit st]` items (sample 4 on) need no
         ;; implicit finally regions or cleanup exits
-        explicit-finally? (some #(#{:finally-enter :finally-exit} (first (:item %))) log)
+        explicit-finally? (or logged-only? (some #(#{:finally-enter :finally-exit} (first (:item %))) log))
         ;; logs with `[:slice-exit r]` items (Z#49, sample 7 on) need no implicit exits
-        explicit-exits? (some #(= :slice-exit (first (:item %))) log)
+        explicit-exits? (or logged-only? (some #(= :slice-exit (first (:item %))) log))
         ;; C1c stage B: the inherited markers (W-NORMALIZE) are the markers of the world the log starts from
         norm0 (mapv :id (:forks (or init s/empty-world)))
         ;; a log of an engine with the stage B counts (it commits `[:owned-done]` / `[:normalize]` somewhere in the
@@ -768,7 +779,8 @@
          acc {:format fmt :commits (- (count log) from) :checked 0 :markers 0 :skipped {} :resyncs 0
               :implicit-schedules 0 :implicit-finally 0 :divergences [] :skipped-ids 0
               :worlds (when worlds? [])}]
-    (if (>= i (count log))
+    (if (or (>= i (count log))
+            (and fail-fast? (or (seq (:divergences acc)) (seq (:skipped acc)))))
       (let [divs (:divergences acc)
             by-i (into {} (map (juxt :commit identity)) divs)]
         (assoc acc :divergences
@@ -779,14 +791,15 @@
                :n-divergences (count divs)
                :n-real (count (filter #(= :real (:class %)) divs))
                :n-granularity (count (filter #(= :granularity (:class %)) divs))))
-      (let [{:keys [item accepted proj]} (nth log i)
+      (let [{:keys [item accepted proj allocator-before]} (nth log i)
+            w (if allocator-before (skip-to w allocator-before) w)
             ctx {:w w :post proj :prev prev}
             a (adapt fmt ctx item)
             keep (fn [acc w] (cond-> acc worlds? (update :worlds conj w)))]
         (cond
           (and unborn? (= :release-world (first item))
                (not-any? #(= :resource-fire (first (:item %))) (take i log)))
-          (let [w1 (cond-> (en/release-unborn w) (and family? proj) (skip-to (:next-id proj)))
+          (let [w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
                 ds (if proj (diff proj (world->proj w1)) [])
                 div? (or (not= accepted true) (seq ds))]
             (recur (inc i) w1 (or proj prev)
@@ -811,7 +824,7 @@
           (or (:owned-done a) (:normalize a))
           (let [w1 (cond-> (if-let [[sc c] (:owned-done a)] (ow/owned-done-world w sc c) (ow/drain-world w norm0))
                      ;; id-less items: the family counter (W-NEXT) moves with the relatives' allocations
-                     (and family? proj) (skip-to (:next-id proj)))
+                     (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
                 ds (if proj (diff proj (world->proj w1)) [])
                 div? (or (not= accepted true) (seq ds))]
             (recur (inc i) w1 (or proj prev)
@@ -826,7 +839,9 @@
                 wc (skip-to w c)
                 w1 (if (and owned? rr (en/own-ok wc sc)) (ow/own-world wc sc c) (skip-to w (inc c)))
                 ds (if proj (diff proj (world->proj w1)) [])
-                div? (or (< c (:next-id w)) (seq ds))]
+                div? (or (not (true? accepted))
+                         (if allocator-before (not= c allocator-before) (< c (:next-id w)))
+                         (seq ds))]
             (recur (inc i) w1 (or proj prev)
                    (cond-> (keep (update acc :checked inc) w1)
                      div? (update :divergences conj {:commit i :item item :model-items [] :class :real
@@ -838,20 +853,20 @@
           :else
           (let [main (:item a)
                 cl (when (and main proj (not explicit-finally?)) (implicit-cleanup w proj))
-                w (reduce (fn [w it] (:world (step-checked w it))) w cl)
+                w (reduce (fn [w it] (:world (checked-step w it))) w cl)
                 ex (when (and main proj (not explicit-exits?)) (implicit-exits w proj))
-                w (reduce (fn [w it] (:world (step-checked w it))) w ex)
+                w (reduce (fn [w it] (:world (checked-step w it))) w ex)
                 wf (when (and main (not explicit-finally?)) (implicit-finally w proj main))
                 w (or wf w)
-                pre (when main (implicit-schedule w main))
-                s0 (when pre (step-checked w pre))
+                pre (when (and main (not logged-only?)) (implicit-schedule w main))
+                s0 (when pre (checked-step w pre))
                 w0 (if s0 (:world s0) w)
                 n0 (:next-id w0)
-                w0 (if (and family? main) (align w0 main proj) w0)
+                w0 (if (and family? main (nil? allocator-before)) (align w0 main proj) w0)
                 s1 (when main
                      (if (and sealed-from (>= i sealed-from) (sys/seal-shut true w0 main))
                        {:world w0 :accepted false}
-                       (step-checked w0 main)))
+                       (checked-step w0 main)))
                 w1 (if s1 (:world s1) w0)
                 m-acc (if main (:accepted s1) true)
                 ;; a refused item carries no projection (oracle contract): only the accepted
@@ -911,7 +926,7 @@
   commit i: the fork-host commit, the savepoint's arm), :fork (the fork effect `[:fork r c]` at
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Returns {world {:res :init}}."
-  [spec]
+  [spec & {:keys [fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
   (loop [todo (keys spec) out {}]
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
       (let [{:keys [log at kind] parent :from} (spec k)
@@ -921,8 +936,12 @@
                    (:fork-host :instance) (pw (inc at))
                    :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
             res (replay log :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
+                        :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step
                         :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
-        (recur (remove #{k} todo) (assoc out k {:res res :init init})))
+        (let [out (assoc out k {:res res :init init})]
+          (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
+            out
+            (recur (remove #{k} todo) out))))
       out)))
 
 
