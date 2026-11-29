@@ -2211,6 +2211,15 @@
     (have n := (tbl-all-mem CompRow (not-idle-if-id (:id c)) c cs ha hm))
     (simp [not-idle-if-id hi] at n)))
 
+(a/theorem i7-idle-not-creditor [w :- World, c :- CompRow, e :- EdgeRow]
+  (=> (= (i7-idle w) true) (List.Mem c (:comps w)) (= (:idle c) true)
+      (List.Mem e (:edges w)) (Not (= (:creditor e) (:id c))))
+  (intros h hc hi he hcred)
+  (have hgood := (cred-awake-mem w e (i7-idle-well-formed w h) (i7-idle-rest-of w h) he))
+  (simp only [cred-awake] at hgood)
+  (rw [hcred (idle-not-awake (:comps w) c hc hi)] at hgood)
+  (cases hgood))
+
 (a/theorem dm-no-cred [cs :- (List CompRow), x :- Nat, e :- EdgeRow]
   (=> (= (awake cs x) false) (= (dm-one cs e) true) (= (no-cred x e) true))
   (intros ha hd)
