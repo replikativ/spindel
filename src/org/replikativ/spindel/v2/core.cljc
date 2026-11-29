@@ -385,7 +385,7 @@
 (declare internal!)
 
 (defn- cell-ordinal ^long [^objects c] (long (aget c 0)))
-(defn- cell-live? [^objects c] (not (identical? :dead (aget c 1))))
+(defn- cell-live? [^objects c] (not (= :dead (aget c 1))))
 
 (defn- first-at-least
   "Index of the first cell in `l` with ordinal >= a."
@@ -1380,13 +1380,17 @@
     ;; last: a complete world implies every task in it is complete (C1c)
     (maybe-complete! w)))
 
-(defn- fins ^long [r] (count (g r rw/R-FINS)))
+(defn- fins ^long [r] (count (:regions (g r rw/R-FINS))))
+
+(defn- no-finalizers? [r]
+  (or (nil? (g r rw/R-FINS))
+      (and (zero? (fins r)) (zero? (long (or (g r rw/R-INFIN) 0))))))
 
 (defn- retire-check!
   "T13: retired iff done, no slice, no finalizers, no resources."
   [w r]
   (when (and (== rw/ACT-DONE (gl r rw/R-ACT)) (not (g r rw/R-SLICE))
-             (zero? (fins r)) (zero? (long (or (g r rw/R-INFIN) 0))) (nil? (g r rw/R-CLEANUP-WAIT)) (nil? (g r rw/R-RES)) (not (== 2 (gl r rw/R-MODE))))
+             (no-finalizers? r) (nil? (g r rw/R-RES)) (not (== 2 (gl r rw/R-MODE))))
     (retire! w r)))
 
 (defn- release-members!
@@ -1576,7 +1580,7 @@
 (defn- complete!
   "T12."
   [r v err?]
-  (when (and r (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (nil? (g r rw/R-PENDING)))
+  (when (and r (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (nil? (some-> (g r rw/R-FINS) :pending)))
     (let [w (cw)
           x (rv w (g r rw/R-OF))]
       (s! r rw/R-ACT rw/ACT-DONE)
@@ -1901,7 +1905,7 @@
    A site inside a running clause is not re-entrant: T11 would resume the
    new run inside a clause it never entered (B3, B8)."
   [r k]
-  (when (and (zero? (fins r)) (zero? (long (or (g r rw/R-INFIN) 0))) (nil? (g r rw/R-RES))) k))
+  (when (and (no-finalizers? r) (nil? (g r rw/R-RES))) k))
 
 (defn- finalizer-refusal []
   (when-let [r (active-run)]
@@ -1924,36 +1928,50 @@
   []
   (require-body!)
   (when-let [r (active-run)]
-    (let [region (inc (long (or (g r rw/R-REGION-SEQ) 0)))]
-      (s! r rw/R-REGION-SEQ region)
-      (s! r rw/R-FINS (conj (or (g r rw/R-FINS) []) region)))
-    (commit! (cw) [:finally-enter (g r rw/ID) (peek (g r rw/R-FINS))])))
+    (let [state (g r rw/R-FINS)
+          region (inc (long (or (:generation state) 0)))]
+      (s! r rw/R-FINS (assoc state :generation region :regions (conj (or (:regions state) []) region)))
+      (commit! (cw) [:finally-enter (g r rw/ID) region]))))
+
+(def ^:private lexical-failure-marker #?(:clj (Object.) :cljs (js-obj)))
+
+(defn ^:no-doc lexical-result
+  "Verification view of the value actually carried by a continuation."
+  [[value error?]]
+  (let [data (when error? (ex-data value))]
+    (if (identical? lexical-failure-marker (::lexical-failure data))
+      [(ex-cause value) (:spindel/cleanup-failures data)]
+      [value []])))
+
+(defn- log-result [outcome]
+  (let [[primary failures] (lexical-result outcome)]
+    [[:opaque primary] [:opaque-seq failures]]))
 
 (defn exit-finally!
   "A `finally` region closes; its block runs now (C1 W4: the run is in a
    finally clause until `leave-finalizer!`)."
   []
   (when-let [r (active-run)]
-    (s! r rw/R-FINS (pop (g r rw/R-FINS)))
+    (s! r rw/R-FINS (update (g r rw/R-FINS) :regions pop))
     (s! r rw/R-INFIN (inc (long (or (g r rw/R-INFIN) 0))))
-    (commit! (cw) (if-let [[region [v error?] k ek] (g r rw/R-PENDING)]
-                    [:finalizer-enter (id-of r) region (if error? 2 1) [:opaque v] [:opaque k] [:opaque ek]]
+    (commit! (cw) (if-let [[region [v error?] k ek] (:pending (g r rw/R-FINS))]
+                    [:finalizer-enter (id-of r) region (if error? 2 1) (log-result [v error?]) [:opaque k] [:opaque ek]]
                     [:finally-exit (id-of r)]))))
 
 (defn leave-finalizer!
   "The finally clause entered by `exit-finally!` ended (also by a throw).
    Without a running clause it is refused, as in the model (a refused log
    entry), and throws: the body broke the region protocol."
-  ([] (leave-finalizer! nil))
-  ([outcome]
+  ([] (leave-finalizer! nil nil))
+  ([outcome delivered]
    (when-let [r (active-run)]
-     (let [boundary (g r rw/R-PENDING)
+     (let [boundary (:pending (g r rw/R-FINS))
            n (long (or (g r rw/R-INFIN) 0))]
        (if (zero? n)
          (do (refuse! (cw) [:finally-leave (g r rw/ID)])
              (throw (ex-info "finally-leave without a running finally clause (B3)"
                              {:spindel/invalid :finally-leave})))
-         (do (s! r rw/R-PENDING nil)
+         (do (s! r rw/R-FINS (dissoc (g r rw/R-FINS) :pending))
              (s! r rw/R-INFIN (dec n))
              (commit! (cw) (if (and boundary outcome)
                              (let [[region [_ body-failed?] k ek] boundary
@@ -1961,33 +1979,31 @@
                                                (or body-failed? (second outcome)) :unwind
                                                :else :returned)]
                                [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
-                                [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]])
+                                [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
+                                (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered))])
                              [:finally-leave (id-of r)]))))))))
 
 (defn begin-finalizer!
   "T23. Keep the protected outcome on the run until the clause exits."
   [outcome k ek]
   (let [r (active-run)]
-    (when (or (not (pos? (fins r))) (g r rw/R-PENDING))
+    (when (or (not (pos? (fins r))) (:pending (g r rw/R-FINS)))
       (throw (ex-info "no open lexical region at finalizer entry" {:spindel/invalid :finalizer})))
-    (s! r rw/R-PENDING [(peek (g r rw/R-FINS)) outcome k ek])
+    (s! r rw/R-FINS (assoc (g r rw/R-FINS) :pending [(peek (:regions (g r rw/R-FINS))) outcome k ek]))
     (exit-finally!)))
 
 (declare continue!)
-
-(def ^:private lexical-failure-marker #?(:clj (Object.) :cljs (js-obj)))
 
 (defn finish-finalizer!
   "T26. Clear the boundary before resuming its saved outer continuation."
   [[failure failed?]]
   (let [r (active-run)
-        [region [body body-failed?] k ek] (g r rw/R-PENDING)
+        [region [body body-failed?] k ek] (:pending (g r rw/R-FINS))
         w (cw)]
     (when (and failed? (g w rw/W-RELEASED))
       (let [report (or (g w rw/W-CLOSE-FAILURES) (sorted-map))]
         (s! w rw/W-CLOSE-FAILURES
             (update report (id-of r) (fnil conj []) [region (gl r rw/R-EIDX) failure]))))
-    (leave-finalizer! [failure failed?])
     (let [outcome
           (cond
             (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
@@ -2001,6 +2017,7 @@
                         (if prior (ex-cause body) body)) true])
             failed? [failure true]
             :else [body body-failed?])]
+      (leave-finalizer! [failure failed?] outcome)
       ;; Leave the clause's catch frame before the outer continuation runs.
       (pr/->thunk #(continue! outcome k ek)))))
 
@@ -3159,6 +3176,8 @@
     (hs/remove-first! l)
     x))
 
+(declare drain-inherited-wait!)
+
 (defn- drain-step!
   "One unit of internal work (a cleanup slice, a task start, a resumption or
    a dispatch), then Rule R. False when there is none."
@@ -3168,6 +3187,7 @@
         start (g w rw/W-START)
         cleanup (g w rw/W-CLEANUP)]
     (cond
+      (g w rw/W-INHERITED-WAITS) (do (drain-inherited-wait! w) (rule-r! w) true)
       (pos? (acount cleanup))
       (let [[r0 ek ex] (pop-first! w cleanup)
             r (rv w r0)]                     ; an entry a fork inherited names a basis row
@@ -3249,7 +3269,7 @@
         t0 (if (pos? slice) (hs/now) 0)]
     ;; E4: an unborn instance commits host items only: its inherited work and
     ;; dormant resources wait for activate!
-    (when (and (not unborn?) (or (g w rw/W-INHERITED-WAITS) (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
+    (when (and (not unborn?) (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
     (when (and (not unborn?) (g w rw/W-NORMALIZE)) (normalize! w))
     (try
       (loop [n budget unborn? unborn? delivered? false]
@@ -4654,10 +4674,10 @@
   (s! z rw/Z-ORIGIN (g w rw/ID)))
 
 (defn- consume-cleanup! [w r origin region sequence result inherited?]
-  (let [[expected current-region ticket _ k ek :as wait] (g r rw/R-CLEANUP-WAIT)]
-    (when (and wait (= origin expected) (= region current-region (first (g r rw/R-PENDING))) (= sequence ticket)
+  (let [[expected current-region ticket _ k ek :as wait] (:wait (g r rw/R-FINS))]
+    (when (and wait (= origin expected) (= region current-region (first (:pending (g r rw/R-FINS)))) (= sequence ticket)
                (= inherited? (not= origin (g w rw/ID))))
-      (s! r rw/R-CLEANUP-WAIT nil)
+      (s! r rw/R-FINS (dissoc (g r rw/R-FINS) :wait))
       (s! w rw/W-WAITING-FINALIZERS
           (not-empty (dissoc (g w rw/W-WAITING-FINALIZERS) (id-of r))))
       (s! r rw/R-SLICE true)
@@ -4666,12 +4686,15 @@
                   [:opaque (if (second result) ek k)]])
       (slice! r #(continue! result k ek)))))
 
-(defn- activate-cleanup-waits! [w]
-  (s! w rw/W-INHERITED-WAITS false)
-  (doseq [basis (vals (g w rw/W-WAITING-FINALIZERS))]
-    (let [r (rv w basis)
-          [origin region sequence] (g r rw/R-CLEANUP-WAIT)]
-      (consume-cleanup! w r origin region sequence [(forked-ex) true] true))))
+(defn- drain-inherited-wait! [w]
+  (let [pending (g w rw/W-INHERITED-WAITS)
+        [rid basis] (first pending)]
+    (s! w rw/W-INHERITED-WAITS (next pending))
+    ;; A fork-local run may already have retired at first entry (T28).
+    (when (get (g w rw/W-WAITING-FINALIZERS) rid)
+      (let [r (rv w basis)
+            [origin region sequence] (:wait (g r rw/R-FINS))]
+        (consume-cleanup! w r origin region sequence [(forked-ex) true] true)))))
 
 (defn- activate-dormant!
   "§8.1: a fork's inherited armed resources, at its first turn. A timer
@@ -4680,7 +4703,6 @@
    ::forked into its edges and joins at once. An instance's pending
    savepoint has fired by then (activate!)."
   [w]
-  (when (g w rw/W-INHERITED-WAITS) (activate-cleanup-waits! w))
   ;; C1 R1: inherited resources that were cancelling or fired but not yet
   ;; acknowledged have no counterpart here: they acknowledge now, without
   ;; touching the source's controller
@@ -4756,8 +4778,6 @@
       (s! r rw/R-MODE 1)
       (s! r rw/R-SLICE false)
       (s! r rw/R-INFIN nil)
-      (s! r rw/R-PENDING nil)
-      (s! r rw/R-CLEANUP-WAIT nil)
       (s! r rw/R-FINS nil))
     (s! w rw/W-WAITING-FINALIZERS (not-empty (apply dissoc (g w rw/W-WAITING-FINALIZERS) ids)))
     (let [zids @zids
@@ -5385,6 +5405,7 @@
    (unless shared): nothing in it can read an inherited row any more."
   [w]
   (when (and (g w rw/W-RELEASED) (g w rw/W-META-CLOSED)
+             (nil? (g w rw/W-WAITING-FINALIZERS))
              (not (work-pending? w))
              (let [a (g w rw/W-ARMED)] (or (nil? a) (zero? (hs/oset-count a)))))
     (finish-token! w)))
@@ -5547,7 +5568,7 @@
                                                 (or (g w rw/W-NORMALIZE) {}) (g w rw/W-OWNED-N))))
      (s! c rw/W-HOLDER nil)
      (s! c rw/W-AFTER (alist))
-     (s! c rw/W-INHERITED-WAITS (some? (g w rw/W-WAITING-FINALIZERS)))
+     (s! c rw/W-INHERITED-WAITS (seq (g w rw/W-WAITING-FINALIZERS)))
      (s! c rw/W-UNBORN false)
      (s! c rw/W-SHUT nil)
      (s! c rw/W-PUB-WORLD nil)
@@ -5984,7 +6005,7 @@
   (let [w (cw)
         r (active-run)]
     (cond
-      (not (and r (g r rw/R-SLICE) (g r rw/R-PENDING)))
+      (not (and r (g r rw/R-SLICE) (:pending (g r rw/R-FINS))))
       (ek (invalid-op :await-finalization "cleanup wait outside an active lexical finalizer"))
       (not (instance? CleanupOperation op))
       (ek (invalid-op :await-finalization "expected a declared cleanup operation"))
@@ -5994,21 +6015,21 @@
             ;; denotes an origin outside this replay's family in that case.
             (let [origin (.-origin-id ^CleanupOperation op)]
               (refuse! w [:await-finalization (id-of r) (if (= origin (id-of w)) 0 origin)
-                          (first (g r rw/R-PENDING)) (gl r rw/R-EIDX) (.-target ^CleanupOperation op)
+                          (first (:pending (g r rw/R-FINS))) (gl r rw/R-EIDX) (.-target ^CleanupOperation op)
                           [:opaque k] [:opaque ek]])))
           (ek (forked-ex)))
-      (g r rw/R-CLEANUP-WAIT)
+      (:wait (g r rw/R-FINS))
       (ek (invalid-op :await-finalization "the active finalizer already has a waiter"))
       :else
       (let [state (.-state ^CleanupOperation op)
             target (hs/deref-weak (.-child ^CleanupOperation op))
             origin (g w rw/ID)
             rid (id-of r)
-            region (first (g r rw/R-PENDING))]
-        (if-not (and target (owned-below? target w))
+            region (first (:pending (g r rw/R-FINS)))]
+        (if-not (or (:outcome @state) (and target (owned-below? target w)))
           (ek (invalid-op :await-finalization "cleanup target is outside the owned subtree"))
           (let [sequence (next-at! r)]
-            (s! r rw/R-CLEANUP-WAIT [origin region sequence (.-target ^CleanupOperation op) k ek])
+            (s! r rw/R-FINS (assoc (g r rw/R-FINS) :wait [origin region sequence (.-target ^CleanupOperation op) k ek]))
             (s! w rw/W-WAITING-FINALIZERS (assoc (g w rw/W-WAITING-FINALIZERS) rid r))
             (s! r rw/R-SLICE false)
             (commit! w [:await-finalization rid origin region sequence (.-target ^CleanupOperation op) [:opaque k] [:opaque ek]])
@@ -6415,7 +6436,7 @@
              (sp-fire! w zid v))
            ;; the other inherited resources: this item is the first turn's
            ;; work, so they are settled here, not at a later turn entry
-           (when (and born? (or (g w rw/W-INHERITED-WAITS) (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
+           (when (and born? (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
            (when (and born? (g w rw/W-NORMALIZE)) (normalize! w))))
   w)
 

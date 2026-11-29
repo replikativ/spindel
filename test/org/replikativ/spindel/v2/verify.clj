@@ -106,9 +106,9 @@
     (let [seen (java.util.IdentityHashMap.)]
       (loop [todo (vec (map canon
                             (mapcat #(when (and (== rw/T-RUN (t %)) (or (== rw/ACT-DONE (long (f % rw/R-ACT)))
-                                                                        (seq (f % rw/R-FINS))
-                                                                        (f % rw/R-PENDING)
-                                                                        (f % rw/R-CLEANUP-WAIT)))
+                                                                        (seq (:regions (f % rw/R-FINS)))
+                                                                        (:pending (f % rw/R-FINS))
+                                                                        (:wait (f % rw/R-FINS))))
                                      ;; the run row, its scope subtree, its entity as a tombstone
                                        (concat (remove nil? [% (f % rw/R-SROW) (f % rw/R-OF)]) (f % rw/R-RES)))
                                     (rows w))))]
@@ -273,11 +273,13 @@
                          :mode ([:normal :unwinding] (f r rw/R-MODE))
                          :slice (f r rw/R-SLICE) :effect-index (f r rw/R-EIDX)
                          ;; The model stack is innermost first.
-                         :finalizers (vec (rseq (vec (f r rw/R-FINS))))
-                         :finalizer (when-let [[region [v err?] k ek] (f r rw/R-PENDING)]
-                                      {:region region :outcome [(if err? :err :ok) (intern! w v)]
-                                       :success (intern! w k) :failure (intern! w ek)})
-                         :cleanup-wait (when-let [[origin region sequence target k ek] (f r rw/R-CLEANUP-WAIT)]
+                         :finalizers (vec (rseq (vec (:regions (f r rw/R-FINS)))))
+                         :finalizer (when-let [[region [v err?] k ek] (:pending (f r rw/R-FINS))]
+                                      (let [[primary failures] (v2/lexical-result [v err?])]
+                                        {:region region :outcome [(if err? :err :ok) (intern! w primary)]
+                                         :prior (mapv #(intern! w %) failures)
+                                         :success (intern! w k) :failure (intern! w ek)}))
+                         :cleanup-wait (when-let [[origin region sequence target k ek] (:wait (f r rw/R-FINS))]
                                          {:origin origin :run (id r) :region region :sequence sequence
                                           :target target :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))

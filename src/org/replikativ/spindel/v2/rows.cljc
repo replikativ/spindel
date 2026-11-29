@@ -65,15 +65,15 @@
 (deftype Token [^long ordinal cell])
 (defn token [o cell] (Token. o cell))
 (defn token-cell [^Token t] (.-cell t))
-(defn token-dead? [^Token t] (identical? :dead (aget ^objects (.-cell t) 1)))
+(defn token-dead? [^Token t] (= :dead (aget ^objects (.-cell t) 1)))
 (defn token-share! [^Token t]
-  (let [^objects c (.-cell t)] (when (identical? :live (aget c 1)) (aset c 1 :shared))) nil)
+  (let [^objects c (.-cell t)] (when (= :live (aget c 1)) (aset c 1 :shared))) nil)
 (defn token-finish!
   "Ends the token unless it was shared (called by its own world, serially
    with token-share!). True when it ended now."
   [^Token t]
   (let [^objects c (.-cell t)]
-    (when (identical? :live (aget c 1)) (aset c 1 :dead) true)))
+    (when (= :live (aget c 1)) (aset c 1 :dead) true)))
 
 #?(:clj
    (defmacro locking-row
@@ -311,7 +311,7 @@
 (def ^:const R-MODE 7)       ; 0 normal, 1 unwinding
 (def ^:const R-SLICE 8)
 (def ^:const R-EIDX 9)
-(def ^:const R-FINS 10)
+(def ^:const R-FINS 10)      ; immutable lexical state, allocated at first entry
 (def ^:const R-RES 11)
 (def ^:const R-ACTV 12)      ; the activation the run is parked on
 (def ^:const R-CURSOR 13)    ; position in the computation's INS
@@ -323,10 +323,7 @@
 (def ^:const R-INFIN 19)     ; depth of executing finally clauses
 (def ^:const R-KEY 20)       ; the keys of the active `with-key` forms, outermost first, or nil (Z#82)
 (def ^:const R-KORD 21)      ; keyed creation counts: persistent map [site K] -> next n, or nil (Z#82)
-(def ^:const R-PENDING 22)   ; active lexical boundary: [region [value error?] outer-k outer-ek]
-(def ^:const R-CLEANUP-WAIT 23) ; [origin id, sequence, sealed k, sealed ek]
-(def ^:const R-REGION-SEQ 24) ; latest lexical region registered in this run
-(def ^:const R-SIZE 25)
+(def ^:const R-SIZE 22)
 
 (def ^:const ACT-ACTIVE 0)
 (def ^:const ACT-PARKED 1)
