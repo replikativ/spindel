@@ -191,7 +191,8 @@
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
             [spindel.v2.edits :refer :all]
-            [spindel.v2.reach :refer [reach-run reach-mem]]))
+            [spindel.v2.reach :refer [reach-run reach-mem]]
+            [spindel.v2.retain :refer [opt-test]]))
 
 (a/load-init!)
 
