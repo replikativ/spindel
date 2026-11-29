@@ -613,7 +613,10 @@
   (= (unseen-cost (dep-debtors (List.nil EdgeRow)) (List.nil Nat) us) 0)
   (induction us)
   (case [nil] (simp only [unseen-cost]))
-  (case [cons x t ih] (simp only [unseen-cost dep-debtors List.length ih Nat.add_zero])))
+  (case [cons x t ih]
+    (change (= (+ 0 (unseen-cost (dep-debtors (List.nil EdgeRow)) (List.nil Nat) t)) 0))
+    (rw [ih])
+    (try (rfl))))
 
 (a/theorem current-members-dep-cost-cons [us :- (List Nat), e :- EdgeRow, es :- (List EdgeRow)]
   (= (unseen-cost (dep-debtors (List.cons EdgeRow e es)) (List.nil Nat) us)
@@ -622,17 +625,25 @@
   (induction us)
   (case [nil] (simp only [unseen-cost tbl-count]))
   (case [cons x t ih]
+    (change (= (+ (List.length (dep-debtors (List.cons EdgeRow e es) x))
+                  (unseen-cost (dep-debtors (List.cons EdgeRow e es)) (List.nil Nat) t))
+               (+ (if (Nat.beq (:kind e) ek-dep)
+                    (tbl-count (fn [v :- Nat] (Nat.beq v (:creditor e))) (List.cons Nat x t)) 0)
+                  (+ (List.length (dep-debtors es x)) (unseen-cost (dep-debtors es) (List.nil Nat) t)))))
+    (rw [ih])
     (cases kind (Nat.beq (:kind e) ek-dep))
     (case [false]
-      (simp only [unseen-cost reach-mem dep-debtors dep-of kind Bool.and_false tbl-count List.length ih]) (all_goals (omega)))
+      (simp only [dep-debtors kind Bool.and_false Nat.zero_add]))
     (case [true]
       (cases creditor (Nat.beq (:creditor e) x))
       (case [false]
         (have inverse (= (Nat.beq x (:creditor e)) false)) (rw [beq-comm]) (exact creditor)
-        (simp only [unseen-cost reach-mem dep-debtors dep-of kind creditor inverse Bool.false_and Bool.true_and tbl-count List.length ih]) (all_goals (omega)))
+        (simp only [dep-debtors kind creditor inverse Bool.false_and tbl-count])
+        (all_goals (omega)))
       (case [true]
         (have inverse (= (Nat.beq x (:creditor e)) true)) (rw [beq-comm]) (exact creditor)
-        (simp only [unseen-cost reach-mem dep-debtors dep-of kind creditor inverse Bool.false_and Bool.true_and tbl-count List.length ih]) (all_goals (omega))))))
+        (simp only [dep-debtors kind creditor inverse Bool.true_and tbl-count List.length])
+        (all_goals (omega))))))
 
 (a/theorem current-members-dep-cost-bound [es :- (List EdgeRow)]
   (forall [us :- (List Nat)]
@@ -683,6 +694,18 @@
   (exact (current-members-dep-absent (:edges w) (:comps w) x valid absent))
   (have bound := (current-members-dep-cost-bound (:edges w) (tbl-ids comp-id (:comps w)) (comps-nodup w hs)))
   (simp only [cycle-fuel List.length list-length-append ids-len]) (omega))
+
+;; On well-formed input the explicit graph precheck is exact for a computation
+;; creditor. The separate rank-raise loop still has its own refusal path.
+(a/theorem await-cycle-iff [w :- World, r :- RunRow, ds :- (List Nat)]
+  (=> (= (well-formed w) true) (= (in-comp w r) true)
+      (Iff (= (await-cycle w r ds) true)
+           (Reach (dep-debtors (:edges w)) ds (:of r))))
+  (intros hw hc)
+  (have hv := (current-members-cycle-converged w ds hw))
+  (rw [reach-run-l-eq] at hv)
+  (simp only [await-cycle hc Bool.true_and reach-run-l-eq])
+  (exact (reach-run-iff _ _ _ _ hv)))
 
 (a/theorem current-members-entry-not-self [xm :- (List Nat), w :- World, r :- RunRow, ds :- (List Nat), mode :- Nat, st :- Nat, fresh :- Nat]
   (=> (current-members-entry xm w r ds mode st fresh) (= (comp-has w (:of r)) true)
