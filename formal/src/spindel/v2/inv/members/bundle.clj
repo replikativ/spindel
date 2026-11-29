@@ -355,7 +355,7 @@
         (apply Or.inr)
         (have hcw := (hc3 (current-members-run-key r) o1 hcur))
         (cases ob)
-        (case [inl z] (simp only [current-members-run-key] at hxo) (rw [hxo] at z) (cases z))
+        (case [inl z] (rw [hxo] at z) (cases z))
         (case [inr z]
           (cases z)
           (case [inl z2] (simp only [hcw Bool.not_true] at z2) (cases z2))
@@ -2059,7 +2059,7 @@
         (have q2 (= (comp-id q) x)) (exact (Eq.trans (Nat.eq_of_beq_eq_true (And.left hq)) (Nat.eq_of_beq_eq_true hb)))
         (rw [q2] at z) (rw [hcx] at z) (cases z)
         (cases ob)
-        (case [inl q] (simp only [current-members-run-key] at hxo) (rw [(current-members-rm-cons-ne _ x xm q nox)] at hxo) (cases hxo))
+        (case [inl q] (rw [(current-members-rm-cons-ne _ x xm q nox)] at hxo) (cases hxo))
         (case [inr q]
           (cases q)
           (case [inl q2] (rw [hcur] at q2) (cases q2))

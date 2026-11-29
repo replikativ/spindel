@@ -542,7 +542,7 @@
   (have upd := (tbl-find-upd-same EdgeRow edge-id (:id e) (edge-reawait (await-cont r mode k))
                  (edge-reawait-edge-id _) (:edges (:world acc)) e found))
   (simp only [await-step hd hf])
-  (exact (And.intro True.intro (And.intro True.intro (And.intro True.intro upd))))
+  (exact (And.intro (rfl) (And.intro True.intro (And.intro True.intro upd))))
 
 )
 
