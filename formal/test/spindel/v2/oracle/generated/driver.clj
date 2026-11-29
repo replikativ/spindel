@@ -68,6 +68,7 @@
   (if error?
     [:error (cond (v2/cancelled? v) :cancelled
                   (:spindel/released (ex-data v)) :released
+                  (:spindel/forked (ex-data v)) :forked
                   :else {:message (ex-message v) :data (ex-data v)})]
     [:ok v]))
 
@@ -91,7 +92,8 @@
      (remove nil?
              (concat
               [(check :lineage (count (aget w row/W-LINEAGE)) fork-depth)]
-              (map (fn [[_ run]] (check :finalizers (count (:finalizers run)) depth)) (:runs proj))
+              (for [[_ {:keys [finalizers finalizer]}] (:runs proj)]
+                (check :finalizers (+ (count finalizers) (if finalizer 1 0)) depth))
               (mapcat (fn [[_ {:keys [slots members]}]]
                         [(check :slots (count slots) width)
                          (check :members (count members) (count slots))]) (:acts proj))
@@ -105,7 +107,7 @@
 
 (defn- limits [instructions]
   (let [depths (reduce (fn [m {:keys [id world op]}]
-                        (if (#{:fork :instantiate} op)
+                        (if (#{:fork :fork-after-cleanup :instantiate} op)
                           (assoc m id (inc (get m world 0)))
                           m))
                       {:root 0} instructions)
@@ -115,7 +117,7 @@
                    (max-arg #{:signal} #(if (vector? (first %)) (count (first %)) 0))
                    (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
     {:fork-depth (apply max (vals depths))
-     :depth (max-arg #{:scoped-task} first)
+     :depth (max (max-arg #{:cleanup-task} (constantly 1)) (max-arg #{:scoped-task} first))
      :width width :effects (+ width 2)}))
 
 (defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
@@ -138,6 +140,12 @@
       :track (let [s (handle a)] (out (spin (iv/get-new (track s)))))
       :derive (let [h (handle a)] (out (spin (await h))))
       :task (let [d (handle a)] (out (task (await d))))
+      :cleanup-task
+      (let [ack (volatile! nil)
+            op (v2/cleanup-operation w (@worlds a) (fn [ok _] (vreset! ack ok) nil))]
+        (put ack)
+        (out (task (try b (finally (v2/await-finalization op))))))
+      :finish-cleanup (@(get-result a) b)
       :all (let [hs (mapv handle a)] (out (spin (await-all hs))))
       :any (let [hs (mapv handle a)] (out (task (await-any hs))))
       :scoped-task (out (scope-task a (handle b) c))
@@ -161,10 +169,13 @@
                               (vswap! trace conj {:world (v2/world-id w) :index before :item (:item entry)
                                                  :next-id (:next-id post)}))
                             (put (assoc (select-keys entry [:item :accepted]) :preserved? (= pre post)))))
-      :fork (let [child (v2/fork! w {:mergeable? true})
-                  idx (last-index w #(= [:fork-host (v2/world-id child)] %))]
-              (vswap! boundaries assoc id {:kind :fork-host :from world :at idx})
-              (vswap! worlds assoc id child))
+      (:fork :fork-after-cleanup)
+      (do
+        (when (= op :fork-after-cleanup) (@(get-result a) b))
+        (let [child (v2/fork! w {:mergeable? true})
+              idx (last-index w #(= [:fork-host (v2/world-id child)] %))]
+          (vswap! boundaries assoc id {:kind :fork-host :from world :at idx})
+          (vswap! worlds assoc id child)))
       :seal (v2/seal! w)
       :merge (put (v2/merge! w (get @worlds a)))
       :release-world (v2/release-world! w)
@@ -257,7 +268,7 @@
           (let [pending
                 (reduce (fn [pending {:keys [id world op needs] :as cmd}]
                           (doseq [k (sort needs)] (await-reply! scheduler (pending k) k))
-                          (when (#{:publication :observer-value} op) (drain! scheduler))
+                          (when (#{:publication :observer-value :finish-cleanup :fork-after-cleanup} op) (drain! scheduler))
                           (let [w (@worlds world)
                                 reply (promise)]
                             (v2/host! w (fn []
@@ -267,7 +278,7 @@
                                                        (execute! state w cmd)
                                                        [:ok nil]
                                                        (catch Exception e [:error e]))))))
-                            (when (#{:read :observer-value :merge :refused-delivery :publication} op)
+                            (when (#{:read :observer-value :merge :refused-delivery :publication :cleanup-task} op)
                               (await-reply! scheduler reply id)
                               (drain! scheduler)
                               (check! failures state cmd))

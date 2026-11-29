@@ -868,7 +868,7 @@
                                                      :accepted {:engine accepted :model true}
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
           (or (:rerun a) (:lexical a))
-          (let [w0 (if (and family? proj) (skip-to w (:next-id proj)) w)
+          (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
                 raw (if (:lexical a)
                       (lexical-step w0 world-id
                                     (fork-owners owners world-id (take i log) declared-owners)
@@ -999,8 +999,8 @@
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Returns {world {:res :init}}."
   [spec & {:keys [strict? fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
-  (let [ids (into {} (map (fn [[key {:keys [kind from at id]}]]
-                            [key (or id (case kind :root 1
+  (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
+                            [key (or engine-id id (case kind :root 1
                                          (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
                                          :instance nil))]) spec))
         declared (into {} (keep (fn [[key {:keys [owner]}]]

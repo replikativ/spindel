@@ -3,7 +3,7 @@
   (:import [java.util Random]))
 
 (defn- choose [^Random rng xs] (nth xs (.nextInt rng (count xs))))
-(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal])
+(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup])
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -57,6 +57,18 @@
             w (add :watch-result [t] [t])
             c (add :cancel [t] [t w])]
         (add :observer-value [w [:error :cancelled]] [w c]))
+
+      :cleanup
+      (let [target (add :fork [] [])
+            t (add :cleanup-task [target x] [target])]
+        (if (.nextBoolean rng)
+          (let [watch (add :watch-result [t] [t])
+                cancel (add :cancel [t] [t watch])
+                observed (add :observer-value [watch [:error :cancelled]] [watch cancel])]
+            (add :finish-cleanup [t y] [t observed]))
+          (let [copy (add :fork-after-cleanup [t y] [t])]
+            (read! t x copy)
+            (emit! instructions copy :read [t #{[:error :forked]}] [t copy]))))
 
       :keyed
       (let [xs (vec (range 1 (+ n 2)))
