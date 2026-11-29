@@ -94,4 +94,20 @@
       (assert (= :body (v2/value observer 2000 :timeout))))
     (finally (v2/release-world! child) (v2/release-world! w)))
   (assert (true? (v2/await-complete w 2000 :timeout)))
-  (spit "formal/test/spindel/v2/oracle/log-sample-z66-resource.edn" (with-out-str (pp/pprint (verify/log w)))))
+  (spit "formal/test/spindel/v2/oracle/log-sample-z66-resource.edn" (with-out-str (pp/pprint (verify/log w))))
+  (spit "formal/test/spindel/v2/oracle/log-sample-z66-resource-child.edn"
+      (with-out-str (pp/pprint (verify/log child)))))
+
+;; Two distinct declarations on one terminal target; A is observed twice.
+(let [w (v2/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
+      child (v2/fork! w)
+      declare-op #(v2/cleanup-operation w child (fn [ok _] (v2/on-complete child (fn [] (ok %)))))
+      a (declare-op :first) b (declare-op :second)]
+  (v2/release-world! child)
+  (assert (true? (v2/await-complete child 2000 :timeout)))
+  (doseq [op [a b a]]
+    (let [t (binding [v2/*world* w] (task (try :body (finally (v2/await-finalization op)))))]
+      (assert (= :body (v2/value t 2000 :timeout)))))
+  (v2/release-world! w)
+  (assert (true? (v2/await-complete w 2000 :timeout)))
+  (spit "formal/test/spindel/v2/oracle/log-sample-z66-operations.edn" (with-out-str (pp/pprint (verify/log w)))))

@@ -6,7 +6,7 @@
 (a/load-init!)
 
 (a/structure CleanupToken [] (origin Nat) (run Nat) (region Nat) (sequence Nat))
-(a/structure CleanupWait [] (token CleanupToken) (operation Nat) (owner-world Nat) (success Nat) (failure Nat))
+(a/structure CleanupWait [] (token CleanupToken) (operation Nat) (owner-world Nat) (resource Nat) (success Nat) (failure Nat))
 (a/structure FinalizerBody [] (region Nat) (tag Nat) (value Nat) (success Nat) (failure Nat) (prior (List Nat)))
 (a/inductive LexicalBoundary []
   (inactive)
@@ -148,6 +148,11 @@
   (registering [observers (List Nat)] [claim (Option Nat)])
   (armed [observers (List Nat)] [detachable Bool])
   (settled [value Nat]))
+
+(a/structure CleanupDeclaration [] (identity Nat) (origin Nat) (owner Nat) (resource Nat) (lineage (List Nat)))
+
+(a/defn adapter-settled [s :- AdapterState] Bool
+  (match s (cold) false (registering qs v) false (armed qs d) false (settled v) true))
 
 (a/structure AdapterStep [] (state AdapterState) (register Bool) (withdraw Bool)
              (value Nat) (observers (List Nat)))

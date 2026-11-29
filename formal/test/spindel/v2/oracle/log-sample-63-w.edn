@@ -540,7 +540,8 @@
      :kind :observe,
      :at 0,
      :debtor 5}},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [10 true false [12 []]]}
  {:item [:complete 7 2 12],
   :accepted true,
   :proj

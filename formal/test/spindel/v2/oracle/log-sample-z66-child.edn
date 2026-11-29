@@ -30,6 +30,7 @@
       :region 1,
       :sequence 0,
       :target 3,
+      :operation 4,
       :success 8,
       :failure 9},
      :effect-index 1,
@@ -61,7 +62,7 @@
      :at 0,
      :debtor 4}},
    :cleanup {}}}
- {:item [:cleanup-complete 1 5 1 0 :forked 11 9],
+ {:item [:cleanup-complete 1 5 1 0 :forked 11 9 4],
   :accepted true,
   :proj
   {:scopes
@@ -167,7 +168,8 @@
      :kind :wait,
      :at 0,
      :debtor 4}},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [6 false false [5 []]]}
  {:item [:complete 5 1 5],
   :accepted true,
   :proj

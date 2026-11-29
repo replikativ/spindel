@@ -449,7 +449,8 @@
      :finalizer nil}},
    :acts {},
    :edges {},
-   :cleanup {5 {:rows []}}}}
+   :cleanup {5 {:rows []}}},
+  :handoff [7 true true [1 []]]}
  {:item [:finalizer-enter 5 1 2 [1 []] 9 10],
   :accepted true,
   :proj
@@ -538,7 +539,8 @@
      :finalizer nil}},
    :acts {},
    :edges {},
-   :cleanup {5 {:rows []}}}}
+   :cleanup {5 {:rows []}}},
+  :handoff [10 true true [1 []]]}
  {:item [:slice-exit 5],
   :accepted true,
   :proj

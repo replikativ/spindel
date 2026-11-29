@@ -1077,7 +1077,8 @@
      :kind :observe,
      :at 0,
      :debtor 9}},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [14 true false [16 []]]}
  {:item [:complete 11 2 16],
   :accepted true,
   :proj

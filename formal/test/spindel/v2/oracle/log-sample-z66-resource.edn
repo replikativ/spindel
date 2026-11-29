@@ -186,7 +186,20 @@
    :acts {},
    :edges {},
    :cleanup {}}}
- {:item [:await-finalization 11 1 1 0 {:world 3, :resource 7} 12 13],
+ {:item
+  [:await-finalization
+   11
+   1
+   1
+   0
+   {:world 3, :resource 7}
+   12
+   13
+   {:declared [1 {:world 3, :resource 7} [3 1]],
+    :owners [3 1],
+    :terminal false,
+    :cached nil,
+    :operation 9}],
   :accepted true,
   :proj
   {:scopes
@@ -218,6 +231,7 @@
       :region 1,
       :sequence 0,
       :target {:world 3, :resource 7},
+      :operation 9,
       :success 12,
       :failure 13},
      :effect-index 1,
@@ -238,8 +252,9 @@
       :failure 11}}},
    :acts {},
    :edges {},
-   :cleanup {}}}
- {:item [:cleanup-complete 1 11 1 0 :value 15 12],
+   :cleanup {}},
+  :adapter-starts 1}
+ {:item [:cleanup-complete 1 11 1 0 :value 15 12 9],
   :accepted true,
   :proj
   {:scopes
@@ -325,7 +340,8 @@
      :finalizer nil}},
    :acts {},
    :edges {},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [7 false false [10 []]]}
  {:item [:complete 11 1 10],
   :accepted true,
   :proj

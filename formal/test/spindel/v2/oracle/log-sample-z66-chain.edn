@@ -248,7 +248,8 @@
      :finalizer nil}},
    :acts {},
    :edges {},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [9 true false [4 [5]]]}
  {:item [:finalizer-enter 4 1 2 [4 [5]] 10 11],
   :accepted true,
   :proj
@@ -335,7 +336,8 @@
      :finalizer nil}},
    :acts {},
    :edges {},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [11 true false [4 [5 6]]]}
  {:item [:complete 4 2 12],
   :accepted true,
   :proj

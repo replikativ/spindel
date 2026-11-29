@@ -1257,8 +1257,45 @@
 (deftest declared-native-resource-replay
   (let [entries (log "z66-resource")
         target (some #(when (= :await-finalization (first (:item %))) (nth (:item %) 5)) entries)
-        res (o/replay entries :strict? true :family? true)]
+        child (log "z66-resource-child")
+        at (first (keep-indexed #(when (= :fork-host (first (:item %2))) %1) entries))
+        family {:w {:log entries :kind :root}
+                :child {:log child :from :w :at at :kind :fork-host}}
+        replay #(o/replay-family % :strict? true)
+        results (replay family)
+        unknown (clojure.walk/postwalk-replace {target (update target :resource + 1000)} entries)]
+    (is (seq (get-in (replay (assoc-in family [:w :log] unknown)) [:w :res :divergences])))
     (is (pos? (:resource target)))
     (is (pos? (:world target)))
     (is (not= (:world target) (:resource target)))
-    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))))
+    (doseq [[_ {:keys [res]}] results]
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res))))))
+
+(deftest operation-identity-registration-and-terminal-admission
+  (let [entries (log "z66-operations")
+        replay #(o/replay % :strict? true)
+        waits (filterv #(= :await-finalization (first (:item %))) entries)
+        at (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) entries)
+        [a b again] (map (comp :operation last :item) waits)
+        delivery (first (keep-indexed #(when (= :cleanup-complete (first (:item %2))) %1) entries))]
+    (is (not= a b))
+    (is (= a again))
+    (is (every? (comp :terminal last :item) waits))
+    (is (every? #(= 1 (count (:owners (last (:item %))))) waits))
+    (is (empty? (:divergences (replay entries))))
+    ;; With no owner edge, a cold declaration needs terminal evidence.
+    ;; A populated cache independently authorizes the last observation.
+    (is (seq (:divergences (replay (assoc-in entries [(first at) :item 8 :terminal] false)))))
+    (is (empty? (:divergences (replay (assoc-in entries [(last at) :item 8 :terminal] false)))))
+    (doseq [bad [(assoc-in entries [(first at) :item 8 :declared 2] [])
+                 (assoc-in entries [delivery :item 8] b)
+                 (assoc-in entries [(last at) :adapter-starts] 1)
+                 (assoc-in entries [(first at) :adapter-starts] 2)]]
+      (is (seq (:divergences (replay bad)))))))
+
+(deftest actual-outer-continuation-receives-inner-aggregate
+  (let [entries (log "z66-chain")
+        at (first (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) entries))
+        truncated (assoc-in entries [at :handoff 3 1] [])]
+    (is (seq (get-in entries [at :handoff 3 1])))
+    (is (some #(= :handoff (:field %)) (mapcat :diffs (:divergences (o/replay truncated :strict? true)))))))

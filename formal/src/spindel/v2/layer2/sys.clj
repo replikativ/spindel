@@ -3065,12 +3065,49 @@
   (intros hn ho)
   (simp only [cleanup-owned-join owned-under ho hn Nat.beq_refl Bool.not_false Bool.true_and Bool.false_or]))
 
+;; Physical declaration evidence outlives the live Z row. Its source
+;; is the owner's accepted arm transition; a copied row cannot declare O.
+(a/defn native-arm-witness [id :- Nat, z :- ResRow] Bool
+  (Bool.and (Nat.beq id (:id z)) (Bool.and (Nat.beq (:kind z) rk-op) (Nat.beq (:phase z) rp-armed))))
+
+(a/defn declared-descendant [op :- CleanupDeclaration] Bool
+  (match (:lineage op)
+    nil false
+    (cons target parents)
+    (Bool.and (Nat.beq target (:owner op))
+              (Bool.and (Bool.not (Nat.beq target (:origin op))) (nat-mem (:origin op) parents)))))
+
+(a/defn declared-target [op :- CleanupDeclaration, q :- CleanupWait, arms :- (List ResRow)] Bool
+  (Bool.and (Bool.and (declared-descendant op) (Bool.not (Nat.beq (:identity op) 0)))
+    (Bool.and (Nat.beq (:identity op) (:operation q))
+      (Bool.and (Nat.beq (:origin op) (:origin (:token q)))
+        (Bool.and (Nat.beq (:owner op) (:owner-world q))
+          (Bool.and (Nat.beq (:resource op) (:resource q))
+                    (Bool.or (Nat.beq (:resource op) 0) (tbl-any (native-arm-witness (:resource op)) arms))))))))
+
+(a/defn cleanup-observable [live :- Bool, terminal :- Bool, adapter :- AdapterState] Bool
+  (Bool.or live (Bool.or terminal (adapter-settled adapter))))
+
+(a/theorem completed-declaration-observable [adapter :- AdapterState]
+  (= (cleanup-observable false true adapter) true)
+  (simp only [cleanup-observable Bool.true_or Bool.false_or]))
+
+(a/theorem cached-declaration-observable [value :- Nat]
+  (= (cleanup-observable false false (AdapterState.settled value)) true) (rfl))
+
+(a/theorem declared-resource-must-match [op :- CleanupDeclaration, q :- CleanupWait, arms :- (List ResRow)]
+  (=> (= (Nat.beq (:resource op) (:resource q)) false) (= (declared-target op q arms) false))
+  (intro h) (simp only [declared-target h Bool.false_and Bool.and_false]))
+
 (a/defn family-cleanup-await [cells :- (=> Nat Cell), world :- Nat, stamp :- Nat,
-                              q :- CleanupWait, fuel :- (List Nat)] Outcome
-  (let [c (cells world)]
+                              q :- CleanupWait, fuel :- (List Nat), op :- CleanupDeclaration,
+                              adapter :- AdapterState, terminal :- Bool, arms :- (List ResRow)] Outcome
+  (let [c (cells world)
+        live (cleanup-owned-join cells world (:origin op) (:owner op) fuel)
+        admitted (Bool.and (declared-target op q arms)
+                           (cleanup-observable live terminal adapter))]
     (if (Bool.or (:unborn c) (:rpend c)) (refuse (:world c))
-      (t24-await (:world c) stamp world
-                 (cleanup-owned-join cells world (:origin (:token q)) (:owner-world q) fuel) q))))
+      (t24-await (:world c) stamp world admitted q))))
 
 (a/defn family-cleanup-complete [cells :- (=> Nat Cell), world :- Nat, token :- CleanupToken, failed :- Bool] Outcome
   (let [c (cells world)]
@@ -3082,7 +3119,8 @@
 (a/inductive LexicalItem []
   (register [stamp Nat] [region Nat])
   (enter [stamp Nat] [body FinalizerBody])
-  (wait [stamp Nat] [waiter CleanupWait] [fuel (List Nat)])
+  (wait [stamp Nat] [waiter CleanupWait] [fuel (List Nat)] [op CleanupDeclaration]
+        [adapter AdapterState] [terminal Bool] [arms (List ResRow)])
   (deliver [token CleanupToken] [failed Bool])
   (exit [stamp Nat] [region Nat] [failed Bool] [value Nat]))
 
@@ -3092,7 +3130,7 @@
       (match it
         (register st region) (register-lexical-region w st region)
         (enter st b) (t23-enter w st b)
-        (wait st q fuel) (family-cleanup-await cells k st q fuel)
+        (wait st q fuel op adapter terminal ids) (family-cleanup-await cells k st q fuel op adapter terminal ids)
         (deliver token failed) (family-cleanup-complete cells k token failed)
         (exit st region failed value) (:step (t26-finish w st region failed value))))))
 
