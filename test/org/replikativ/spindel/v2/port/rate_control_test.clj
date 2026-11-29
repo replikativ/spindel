@@ -106,3 +106,39 @@
       (is (= [[:new false]] @seen))
       (is (= :new (v2/value latest 2000 ::timeout)))
       (finally (stop)))))
+
+(deftest overlapping-relief-in-two-worlds-publishes-each-worlds-value
+  ;; Force a switch between a host atom write and the continuation's next
+  ;; instruction. The observation also releases the child when the parent
+  ;; publishes its result directly without an intermediate atom write.
+  (let [source (v2/deferred)
+        latest (relieve source)
+        child (v2/fork! v2/*world*)
+        child-source (v2/in-world child source)
+        parent-value (Object.) child-value (Object.)
+        parent-published (promise) child-finished (promise)
+        parent-result (promise) child-result (promise)
+        stop-parent (v2/observe! latest (fn [v _]
+                                          (deliver parent-result v)
+                                          (deliver parent-published true)))
+        stop-child (v2/observe! (v2/in-world child latest) (fn [v _] (deliver child-result v)))
+        worker (future
+                 (try
+                   (when (= true (deref parent-published 5000 ::timeout))
+                     (v2/deliver! child-source child-value))
+                   (finally (deliver child-finished true))))
+        publish! reset!]
+    (try
+      (with-redefs [clojure.core/reset!
+                    (fn [a v]
+                      (let [ret (publish! a v)]
+                        (when (and (instance? clojure.lang.Atom a) (identical? parent-value v))
+                          (deliver parent-published true)
+                          (is (= true (deref child-finished 5000 ::timeout))))
+                        ret))]
+        (v2/deliver! source parent-value))
+      (is (identical? parent-value (deref parent-result 5000 ::timeout)))
+      (is (identical? child-value (deref child-result 5000 ::timeout)))
+      (finally (deliver parent-published true)
+               (deref worker 5000 ::timeout)
+               (stop-child) (stop-parent) (v2/release-world! child)))))
