@@ -149,6 +149,25 @@
     (is (nil? (find-row retired :runs rid)))
     (is (nil? (some #(when (= rid (:run %)) %) (:cleanup retired))))))
 
+(deftest computation-wait-delivery-requires-coherence
+  (let [c (:next-id s/empty-world)
+        w (step! s/empty-world (create-comp-top root c [] 0))
+        [_ rid w] (task-with-slice w)
+        w (step! w (await* (stamp w rid) [c] s/am-one 0 (:next-id w) []))
+        edge (:id (first (filter #(= c (:debtor %)) (:edges w))))
+        crun (:next-id w)
+        started (step! w (start c crun))]
+    (is (false? (st/comp-live (find-row w :comps c))))
+    (is (= s/act-parked (:act (find-row w :runs rid))))
+    (step! w (fire edge s/res-ok 42) :refused)
+    (step! w (fire edge s/res-err 1) :refused)
+    (let [scheduled (step! started (schedule crun))
+          settled (step! scheduled (complete (stamp scheduled crun) s/res-ok 42))
+          cancelled (r/t14-cancel started crun false)]
+      (is (= s/act-active (:act (find-row settled :runs rid))))
+      (is (:accepted cancelled))
+      (is (= s/act-active (:act (find-row (:world cancelled) :runs rid)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scenarios
 

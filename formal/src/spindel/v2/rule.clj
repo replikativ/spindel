@@ -439,8 +439,8 @@
 ;; Part D. T14 cancel (local part), T13 retire, T16 close (local part)
 ;; ===========================================================================
 
-;; debtor side (R#14): wait creditors of the entity get err ::cancelled (T9 fire), and for a
-;; computation's current run, every armed dep edge on it is an invalidation (§4.5.3)
+;; T14 notifies wait creditors with err ::cancelled without a coherent result.
+;; For a computation's current run, every armed dep edge on it is invalidated (§4.5.3).
 (a/defn fire-waits-cancelled [w :- World, d :- Nat] World
   (nat-fold (fire-edge res-cancelled) w (waits-on d (:edges w))))
 (a/defn armed-dep-on [d :- Nat, e :- EdgeRow] Bool

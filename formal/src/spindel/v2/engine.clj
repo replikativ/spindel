@@ -3878,7 +3878,7 @@
   (simp only [transition in-cleanup opt-test t7-track (run-tok-none w _ hg) refuse])
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
-  (simp only [item-token-ok] at hg) (simp only [transition t9-fire hg refuse])
+  (simp only [item-token-ok] at hg) (simp only [transition t9-fire t9-fire-ok hg Bool.false_and refuse])
   (simp only [item-token-ok] at hg) (simp only [transition t15-resource-ack hg refuse])
   (simp only [transition arm-refused in-finally in-cleanup opt-test t17-arm (run-tok-none w _ hg) refuse Bool.or_false])
   (simp only [transition t18-resource-fire (res-tok-none w _ hg) refuse])

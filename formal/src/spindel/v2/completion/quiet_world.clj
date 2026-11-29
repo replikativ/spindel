@@ -750,7 +750,7 @@
   (cases it)
   (all_goals (simp only [host-item] at hh))
   (all_goals (simp only [transition create-in-scope-refused create-refused world-released hr Bool.or_true Bool.true_or refuse]))
-  (all_goals (simp [t7-track t9-fire fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t18-resource-fire t5-start t6-await t11-dispatch
+  (all_goals (simp [t7-track t9-fire t9-fire-ok fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t18-resource-fire t5-start t6-await t11-dispatch
                     t12-complete t-schedule t-take t-finalize t-open-scope t-finally-enter t-finally-exit t-finally-leave t-slice-exit
                     t21-release-world tok-run run-find comp-find edge-find resource-find resource-has source-find rn cn en zn sn hr
                     tbl-find tbl-has refuse in-cleanup arm-refused in-finally await-refused take-refused complete-refused fins-open opt-test
