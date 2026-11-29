@@ -24,7 +24,7 @@
 
 #?(:clj (set! *warn-on-reflection* true))
 
-(declare create-source-top-host! row-of world-of cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
+(declare create-source-top-host! row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
          deliver-observe! value cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
 
 ;; ---------------------------------------------------------------------------
@@ -733,10 +733,13 @@
      [w item]
      `(do (receipt-commit! ~w ~item) nil)))
 
-(defn- refuse! [w item]
-  (when-let [log (g w rw/W-LOG)]
-    (aadd! log {:item (opaque-item w item) :accepted false}))
-  nil)
+(defn- refuse!
+  ([w item] (refuse! w item nil))
+  ([w item refusal-state]
+   (when-let [log (g w rw/W-LOG)]
+     (aadd! log (cond-> {:item (opaque-item w item) :accepted false}
+                  refusal-state (assoc :refusal-state refusal-state))))
+   nil))
 
 ;; ---------------------------------------------------------------------------
 ;; Status (§2)
@@ -1886,8 +1889,8 @@
 
 (defn- site-edge!
   "The dep edge of `c` at site `at` on `d`: reused when the prefix already
-   has it, otherwise created. Returns [edge reused?]. A new edge that would
-   close a computation cycle is refused (I12): returns [nil false]."
+   has it, otherwise created. Returns [edge reused?]. Computation debtors
+   have already passed T6's cycle check."
   [w r c d at k ek]
   (let [ins (gm c rw/C-INS)
         cur (gl r rw/R-CURSOR)]
@@ -1898,14 +1901,14 @@
       (let [e (rv w (anth ins cur))]
         (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
         [e true])
-      (do (loop []                              ; a diverged prefix: drop the rest
+      (do (when (and (comp? d) (not (raise-rank! w c d)))
+            (throw (ex-info "admitted dependency violates I12" {})))
+          (loop []                              ; a diverged prefix: drop the rest
             (when (> (acount ins) cur) (unlink! w (rv w (apop! ins))) (recur)))
-          (if (and (comp? d) (or (identical? c d) (not (raise-rank! w c d))))
-            (do (s! r rw/R-CURSOR cur) [nil false])
-            (let [e (link! w rw/EK-DEP c d at)]
-              (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
-              (aadd! ins e)
-              [e false]))))))
+          (let [e (link! w rw/EK-DEP c d at)]
+            (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
+            (aadd! ins e)
+            [e false])))))
 
 (defn- reentrant-k
   "§2: `cont` is the continuation only for `one` awaits in a run without
@@ -2245,13 +2248,13 @@
     (let [vs (g y rw/C-VALIDITY)]
       ;; a fresh one is never reactivated: its validity re-links nothing
       (if (and (sequential? vs) (some? (g y rw/C-DONE-EPOCH)))
-        (into [] (keep (fn [[d]] (let [d (rv w d)] (when (and d (comp? d)) d)))) vs)
+        (into [] (keep (fn [[d]] (let [d (when d (peek-row w d))] (when (and d (comp? d)) d)))) vs)
         []))
     (let [ins (g y rw/C-INS)]
       (loop [i 0 acc []]
         (if (and ins (< i (acount ins)))
-          (let [e (rv w (anth ins i))
-                d (when e (rv w (g e rw/E-DEBTOR)))]
+          (let [e (peek-row w (anth ins i))
+                d (peek-row w (g e rw/E-DEBTOR))]
             (recur (inc i) (if (and d (comp? d)) (conj acc d) acc)))
           acc)))))
 
@@ -2262,7 +2265,7 @@
   [w x ds]
   (let [xid (long (g x rw/ID))]
     (some (fn [h]
-            (let [d (row-of h)]
+            (let [d (row-view-of w h)]
               (when (comp? d)
                 (loop [todo [d] seen #{}]
                   (when-let [y (peek todo)]
@@ -2272,57 +2275,57 @@
                             :else (recur (into todo (comp-debtors w y)) (conj seen id)))))))))
           ds)))
 
+(defn- await-state [w r]
+  {:next-id (peek-id w) :effect-index (gl r rw/R-EIDX) :cursor (gl r rw/R-CURSOR)})
+
+(defn- refuse-await! [w r before item]
+  (refuse! w item {:before before :after (await-state w r)}))
+
 (defn- await-group!
   "T6: an activation over `ds` with `mode` (:one :all :any). A cycle is
    refused before anything changes (the model's refusal is atomic)."
   [ds mode k ek]
-  (if-not (valid-run)
-    (unwind! ek)
-    (let [r (valid-run)]
-      (let [w (cw)
-            x (rv w (g r rw/R-OF))
-            at (next-at! r)
-            aid (alloc-id! w)
-            n (count ds)
-            by-debtor (when (> n 1) (hs/imap))
-            members (object-array n)
-            slots (object-array n)
-            in-comp? (comp? x)
-            refused (volatile! nil)
+  (if-let [r (valid-run)]
+    (let [w (cw)
+          x (peek-row w (g r rw/R-OF))
+          in-comp? (comp? x)
+          before (when (and in-comp? (logging? w)) (await-state w r))]
+      (if-let [d (when in-comp? (await-cycle w x ds))]
+        (do (when before
+              (refuse-await! w r before [:await (id-of r) (mapv #(id-of (row-view-of w %)) ds) mode (:next-id before)]))
+            (ek (cycle-ex x d)))
+        (let [x (rv w (g r rw/R-OF))
+              at (next-at! r)
+              aid (alloc-id! w)
+              n (count ds)
+              by-debtor (when (> n 1) (hs/imap))
+              members (object-array n)
+              slots (object-array n)
           ;; group sites restart (Y#3); `one` sites re-enter when allowed (§2)
-            kk (when (= mode :one) (reentrant-k r k))]
-        (when in-comp?
-          (when-let [d (await-cycle w x ds)] (vreset! refused d)))
-      ;; Reactivation of valid idle debtors first, then member edges in
-      ;; debtor-list order (the model's allocation order).
-        (when-not @refused
+              kk (when (= mode :one) (reentrant-k r k))]
+          ;; Reactivation restores only edges already walked by await-cycle.
+          ;; The member edges all leave x, so none can create a new path to x.
           (dotimes [i n]
             (let [d (row-of (nth ds i))]
-              (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d)))))
-      ;; Member edges; a repeated debtor shares its edge.
-        (dotimes [i (if @refused 0 n)]
-          (let [d (row-of (nth ds i))
-                prev (when by-debtor (hs/mget by-debtor d))]
-            (cond
-              prev (aset members i prev)
-              in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
-                         (if (nil? e)
-                           (vreset! refused d)
-                           (do (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE)))
-                               ;; §4.4: a suffix debtor stays cached until the new run awaits
-                               ;; it again: the re-await's own edge retains it now
-                               (when-not reused? (adoption-baseline! w x at d))
-                               (aset members i e))))
-              (and (source? d) (not (deferred? d))) nil       ; a task reads a signal once
-              (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
-              :else (aset members i (link! w rw/EK-WAIT nil d at)))
-            ;; Edge-less reads retain their per-slot T6 allocation behaviour.
-            (when (and by-debtor (nil? prev))
-              (when-let [edge (aget members i)]
-                (hs/mput! by-debtor d edge)))))
-        (if-let [d @refused]
-          (do (refuse! w [:await (g r rw/ID) (mapv #(g (row-of %) rw/ID) ds) mode aid])
-              (ek (cycle-ex x d)))
+              (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))))
+          ;; Member edges in debtor-list order. A repeated debtor shares its edge.
+          (dotimes [i n]
+            (let [d (row-of (nth ds i))
+                  prev (when by-debtor (hs/mget by-debtor d))]
+              (cond
+                prev (aset members i prev)
+                in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
+                           (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE)))
+                           ;; §4.4: the re-await's own edge now retains the suffix debtor.
+                           (when-not reused? (adoption-baseline! w x at d))
+                           (aset members i e))
+                (and (source? d) (not (deferred? d))) nil       ; a task reads a signal once
+                (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
+                :else (aset members i (link! w rw/EK-WAIT nil d at)))
+              ;; Edge-less reads retain their per-slot T6 allocation behaviour.
+              (when (and by-debtor (nil? prev))
+                (when-let [edge (aget members i)]
+                  (hs/mput! by-debtor d edge)))))
       ;; Fast path: settled members fill their slots in this commit.
           (let [remaining (volatile! n)
                 winner (volatile! nil)]
@@ -2374,7 +2377,8 @@
                       (continue! (g a rw/A-RESULT) k ek))
                   (do (s! a rw/A-INLINE false)
                       (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
-                      nil))))))))))
+                      nil))))))))
+    (unwind! ek)))
 
 (declare consume-effect!)
 
@@ -2388,31 +2392,35 @@
 
 (defn await-effect!
   "T6 with mode `one`; on a mailbox it is `take` (Z#54)."
-  [d k ek]
-  (if-let [refusal (finalizer-refusal)]
-    (do (refuse! (cw) [:await (id-of (active-run)) [(id-of d)] :one [:opaque k] 0 []])
+  [h k ek]
+  (let [w (cw)
+        d (row-view-of w (require-handle :await h))]
+    (if (running-finalizer?)
+      (let [r (active-run)
+            before (when (logging? w) (await-state w r))
+            refusal (finalizer-refusal)]
+        (when before (refuse-await! w r before [:await (id-of r) [(id-of d)] :one [:opaque k] 0 []]))
         (ek refusal))
-    (cond
-      (stream? d) (ek (stream-ex))
-      (consuming? d)
-      (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
-        (consume-effect! d k ek)
-        (ek (invalid-op :await "await on a semaphore: use acquire!")))
-      :else (await-group! [d] :one k ek))))
-
-(declare require-handle)
+      (cond
+        (stream? d) (ek (stream-ex))
+        (consuming? d)
+        (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
+          (consume-effect! (row-of h) k ek)
+          (ek (invalid-op :await "await on a semaphore: use acquire!")))
+        :else (await-group! [h] :one k ek)))))
 
 (defn- group-effect! [ds mode k ek]
-  (let [ds (vec ds)]
+  (let [ds (vec ds)
+        w (cw)]
     (doseq [h ds] (require-handle mode h))
     (if-let [refusal (or (when (and (= mode :any) (empty? ds))
                            (invalid-op :any "await-any needs at least one input"))
                          (finalizer-refusal))]
       (ek refusal)
       (cond
-        (some #(consuming? (row-of %)) ds)
+        (some #(consuming? (row-view-of w %)) ds)
         (ek (invalid-op mode "a group await cannot take from a mailbox or semaphore"))
-        (some #(stream? (row-of %)) ds) (ek (stream-ex))
+        (some #(stream? (row-view-of w %)) ds) (ek (stream-ex))
         :else (await-group! ds mode k ek)))))
 
 (defn await-all-effect! [ds k ek] (group-effect! ds :all k ek))
@@ -2660,17 +2668,29 @@
   (ex-info "the row belongs to a world outside this world's lineage"
            {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
 
+(defn- handle-row [w h]
+  (if (instance? Handle h)
+    (let [home (.-w ^Handle h)
+          x (aget ^objects (.-cell ^Handle h) 0)]
+      (when (and w (not (identical? w home))
+                 (not (and x (identical? (g w rw/W-FAMILY) (g home rw/W-FAMILY))
+                           (inherited? w x))))
+        (throw (lineage-ex x)))
+      x)
+    h))
+
+(defn- row-view-of
+  "Inspect an operand at admission without materializing a fork copy."
+  [w h]
+  (let [x (handle-row w h)]
+    (if (and w x) (peek-row w x) x)))
+
 (defn row-of
   "The row behind a handle, as the processed world sees it. A handle of
    another world must name a row this world inherited."
   ([op h] (row-of (require-handle op h)))
   ([h] (let [w (cw)
-             hd? (instance? Handle h)
-             x (if hd? (aget ^objects (.-cell ^Handle h) 0) h)]
-         (when (and w hd? (not (identical? w (.-w ^Handle h)))
-                    (not (and x (identical? (g w rw/W-FAMILY) (g (.-w ^Handle h) rw/W-FAMILY))
-                              (inherited? w x))))
-           (throw (lineage-ex x)))
+             x (handle-row w h)]
          (if w (rv w x) x))))
 
 (defn- debtor-row [w type size owner key at handles]
@@ -2936,11 +2956,21 @@
     r))
 
 (defn- fork-local-opt
-  "The `task-with` options: only `:fork-local` is known (Z#77)."
+  "Validate `task-with` options before allocating anything for T4."
   [opts]
   (when opts
-    (when-let [bad (seq (remove #{:fork-local} (keys opts)))]
+    (when-let [bad (seq (remove #{:fork-local :limits} (keys opts)))]
       (throw (invalid-op :task-with (str "task-with: unknown options " (vec bad)))))
+    (when-some [limits (:limits opts)]
+      (if (and (map? limits)
+               (seq limits)
+               (every? (fn [[k n]]
+                         (and (#{:work-units :retained-units :timeout-ms} k)
+                              (integer? n)
+                              (<= 0 n 9007199254740991)))
+                       limits))
+        (throw (ex-info "task-with: limits are reserved" {:spindel/invalid :task-with :reason :limits-unavailable}))
+        (throw (ex-info "task-with: invalid limits" {:spindel/invalid :task-with :reason :invalid-limits}))))
     (boolean (:fork-local opts))))
 
 (defn spawn!
@@ -4292,12 +4322,14 @@
   [h]
   (require-handle :release-handle h)
   (let [w (world-of h)
-        key (.-home-dropped ^Handle h)]
-    (host! w #(when-let [x (row-of h)]
-                (when (if (identical? w (.-w ^Handle h))
-                        (hs/flag-cas! key false true)
-                        (claim-foreign-drop! w key))
-                  (handle-drop! w x)))))
+        key (.-home-dropped ^Handle h)
+        home? (identical? w (.-w ^Handle h))]
+    (host! w #(when-let [x (row-view-of w h)]
+                (when-not (if home? (hs/flag? key) (some-> (g w rw/W-HANDLE-DROPS) (hs/mget key)))
+                  (if (zero? (gl x rw/HANDLES))
+                    (refuse! w [:handle-drop (id-of x)])
+                    (when (if home? (hs/flag-cas! key false true) (claim-foreign-drop! w key))
+                      (handle-drop! w (row-of h))))))))
   nil)
 
 (defn cancel-task!
@@ -6398,7 +6430,7 @@
     (hs/on-collect! p (fn []
                         (when (= :pending @state)
                           (when-let [w (hs/deref-weak ww)]
-                            (try (abandon-act! w aid state)
+                            (try (abandon-act! w aid state nil)
                                  (catch #?(:clj Throwable :cljs :default) _ nil))))))
     p))
 
@@ -6457,15 +6489,14 @@
   (let [zid (long zid)
         z (some #(when (== (id-of %) zid) %)
                 (concat (some-> (g w rw/W-ARMED) hs/oset-vals) (g w rw/W-DORMANT)))]
-    (when z
-      (let [z (rv w z)] (when (== rw/Z-ARMED (gl z rw/Z-PHASE)) z)))))
+    (when (and z (== rw/Z-ARMED (gl (peek-row w z) rw/Z-PHASE))) z)))
 
 (defn- sp-fire!
   "S2/S4 = T18 then T15: the savepoint fires `ok v` and joins."
-  [w zid v]
-  (if-let [z (sp-res w zid)]
-    (do (resource-fire! w z [v false]) (resource-ack! w z))
-    (refuse! w [:resource-fire zid])))
+  [w z v]
+  (let [z (rv w z)]
+    (resource-fire! w z [v false])
+    (resource-ack! w z)))
 
 (defn ^:no-doc claim-body-state!
   "Admit a one-shot body operation before making its claim visible."
@@ -6476,24 +6507,33 @@
 (defn resume!
   "S2: continues the publication's own world with `v`, at most once."
   [pub v]
-  (let [w (:world pub)]
-    (when (claim-body-state! (:state pub) :pending :resumed)
-      (let-go-world! pub)
-      (gated w (sp-fire! w (:act pub) v)))
-    nil))
+  (require-body!)
+  (let [state (:state pub)]
+    (when (= :pending @state)
+      (when-let [w (:world pub)]
+        (gated w
+               (when (= :pending @state)
+                 (let [zid (:act pub)]
+                   (if-let [z (sp-res w zid)]
+                     (do (reset! state :resumed)
+                         (let-go-world! pub)
+                         (sp-fire! w z v))
+                     (refuse! w [:resource-fire zid]))))))))
+  nil)
 
 (defn- abandon-act!
   "S7 = T14: the run parked on the savepoint is cancelled; the resource joins
    at once."
-  [w zid state]
+  [w zid state on-accept]
   (when (= :pending @state)
-    ;; S7 is release-like even from a foreign finalizer. H1 still checks the
-    ;; target before the synchronous claim; a settled publication is inert.
+    ;; S7 is release-like even from a foreign finalizer.
     (admit-world! w)
-    (when (compare-and-set! state :pending :abandoned)
-      (dispatch-after! w
-                       #(if-let [z (sp-res w zid)]
+    (dispatch-after! w
+                     #(when (= :pending @state)
+                        (if-let [z (sp-res w zid)]
                           (let [r (rv w (g z rw/OWNER))]
+                            (reset! state :abandoned)
+                            (when on-accept (on-accept))
                             (cancel! w r ::abandoned)
                             (commit! w [:cancel (g r rw/ID)]))
                           (refuse! w [:cancel zid])))))
@@ -6503,9 +6543,19 @@
   "S7: cancels the run suspended at the publication with err ::abandoned."
   [pub]
   (when-let [w (:world pub)]
-    (abandon-act! w (:act pub) (:state pub)))
-  (when-not (= :pending @(:state pub)) (let-go-world! pub))
+    (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub)))
   nil)
+
+(defn- require-instance-family! [basis owner]
+  (when-not (identical? (g owner rw/W-FAMILY) (g basis rw/W-FAMILY))
+    (throw (ex-info "instantiate: the owner belongs to an unrelated world" {:spindel/invalid :lineage}))))
+
+(defn- publish-instance! [child basis act]
+  (publish-world! child)
+  (when (logging? child)
+    (lt/locked #(swap! (:owner-events (g child rw/W-FAMILY)) conj
+                       [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act])))
+  child)
 
 (defn instantiate
   "S3: a frozen fork of the publication's basis, not yet activated: the
@@ -6525,22 +6575,15 @@
                    (throw (ex-info "instantiate: the publication's world is gone; name an owner"
                                    {:spindel/invalid :owner})))]
      (require-world :instantiate owner)
-     (when-not (identical? (g owner rw/W-FAMILY) (g b rw/W-FAMILY))
-       (throw (ex-info "instantiate: the owner belongs to an unrelated world" {:spindel/invalid :lineage})))
+     (require-instance-family! b owner)
      (when (:fork-local pub)
        (throw (invalid-op :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
      ;; nobody else can reach the instance yet: its initial state is set
      ;; directly, without a host item (so also from another world's slice),
      ;; and computed before anything is allocated
      (let [st (if init-state (init-state (g b rw/W-STATE)) (g b rw/W-STATE))
-           c (instance-world* b (:act pub) owner st)]
-       ;; published with every birth field set: the family's maintenance
-       ;; can enter it from here on, and finds it unborn
-       (publish-world! c)
-       (when (logging? c)
-         (lt/locked #(swap! (:owner-events (g c rw/W-FAMILY)) conj
-                            [:instance (id-of c) (ffirst (g b rw/W-LINEAGE)) (:act pub)])))
-       c))))
+           act (:act pub)]
+       (publish-instance! (instance-world* b act owner st) b act)))))
 
 (defn consume
   "S8: continues the run suspended at the publication only in `k` new
@@ -6556,29 +6599,41 @@
   ([pub k owner init-of]
    (require-body!)
    (let [w (or (:world pub) (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
-         owner (require-world :consume (or owner w))]
-     (host-call! w #(let [z (sp-res w (:act pub))
-                          r (when z (rv w (g z rw/OWNER)))
-                          res (when r (g r rw/R-RES))]
-                      (cond
-                        (or (nil? z) (not= :pending @(:state pub)))
-                        (do (refuse! w [:consume (:act pub)])
-                            (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
-                        (:fork-local pub)
-                        (do (refuse! w [:consume (:act pub)])
-                            (throw (invalid-op :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
-                        (and res (> (acount res) 1))
-                        (do (refuse! w [:consume (:act pub)])
-                            (throw (ex-info "consume: the run holds resources besides its savepoint (S6)"
-                                            {:spindel/invalid :consume})))
-                        :else
-                        (do (reset! (:state pub) :consumed)
-                            ;; its continuation lives on in the instances only
-                            (s! r rw/R-FINS nil)
-                            (commit! w [:consume (:act pub) k])))))
-     (let [is (mapv (fn [i] (instantiate pub owner (when init-of (init-of i)))) (range k))]
-       (let-go-world! pub)
-       is))))
+         owner (require-world :consume (or owner w))
+         act (:act pub)
+         state (:state pub)]
+     (host-call!
+      w
+      (fn []
+        (let [z (sp-res w act)
+              r (when z (rv w (g z rw/OWNER)))
+              basis (:basis pub)]
+          (cond
+            (or (nil? z) (nil? basis) (not= :pending @state))
+            (do (refuse! w [:consume act])
+                (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
+            (:fork-local pub)
+            (do (refuse! w [:consume act])
+                (throw (invalid-op :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
+            (> (acount (g r rw/R-RES)) 1)
+            (do (refuse! w [:consume act])
+                (throw (ex-info "consume: the run holds resources besides its savepoint (S6)"
+                                {:spindel/invalid :consume})))
+            :else
+            (do
+              (require-instance-family! basis owner)
+              ;; Evaluate all initializers before allocating the first instance.
+              (let [initial (g basis rw/W-STATE)
+                    states (mapv (fn [i]
+                                   (if-let [init (when init-of (init-of i))] (init initial) initial))
+                                 (range k))
+                    instances (mapv #(instance-world* basis act owner %) states)]
+                (reset! state :consumed)
+                (s! r rw/R-FINS nil)    ; the continuation lives on in the instances only
+                (commit! w [:consume act k])
+                (let-go-world! pub)
+                (doseq [child instances] (publish-instance! child basis act))
+                instances)))))))))
 
 (defn dispose!
   "S9: ends a publication used as an anchor. A pending one is abandoned
@@ -6598,23 +6653,23 @@
   (require-body!)
   (require-world :activate w)
   (gated w
-         (when-let [pw (and (g w rw/W-UNBORN) (g w rw/W-PUB-WORLD))]
-      ;; F2: the owner's table is the publication world's; its gate is only
-      ;; tried, never waited for. A released owner releases the instance.
-           (try (host! pw #(own-child! pw (rv pw (g pw rw/W-ROOT)) w false))
-                (catch #?(:clj Exception :cljs :default) _
-                  (release-world* w))))                 ; still unborn: nothing runs
-         (let [zid (when-not (g w rw/W-RELEASED) (g w rw/W-PENDING-ACT))
-               born? (and (g w rw/W-UNBORN) (not (g w rw/W-RELEASED)))]
-           (when born? (s! w rw/W-UNBORN false))
-           ;; the pending savepoint fires first, while it is still dormant
-           (when zid
-             (s! w rw/W-PENDING-ACT nil)
-             (sp-fire! w zid v))
-           ;; the other inherited resources: this item is the first turn's
-           ;; work, so they are settled here, not at a later turn entry
-           (when (and born? (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
-           (when (and born? (g w rw/W-NORMALIZE)) (normalize! w))))
+         (when (and (g w rw/W-UNBORN) (not (g w rw/W-RELEASED)))
+           (let [zid (g w rw/W-PENDING-ACT)]
+             (if-let [z (sp-res w zid)]
+               (do
+                 ;; F2: a released owner releases the still-unborn instance.
+                 (when-let [pw (g w rw/W-PUB-WORLD)]
+                   (try (host! pw #(own-child! pw (rv pw (g pw rw/W-ROOT)) w false))
+                        (catch #?(:clj Exception :cljs :default) _
+                          (release-world* w))))
+                 (when-not (g w rw/W-RELEASED)
+                   (s! w rw/W-UNBORN false)
+                   (s! w rw/W-PENDING-ACT nil)
+                   (sp-fire! w z v)
+                   ;; Settle the other inherited resources in this first turn.
+                   (when (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE)) (activate-dormant! w))
+                   (when (g w rw/W-NORMALIZE) (normalize! w))))
+               (refuse! w [:resource-fire zid])))))
   w)
 
 (defn offload [& _] (throw (ex-info "offload outside a body" {})))
@@ -6674,7 +6729,7 @@
           :error (ek (nth op 1))
           :external (external-effect! (nth op 1) k ek)
           :savepoint (savepoint-effect! (nth op 1) (nth op 2) k ek)
-          :await (await-effect! (row-of :await (nth op 1)) k ek)
+          :await (await-effect! (nth op 1) k ek)
           (ek (ex-info "an effect handler returned no op" {:spindel/invalid :effect :effect sym :op op}))))
       (unwind! ek))))
 
@@ -6686,7 +6741,7 @@
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-track [_ctx r e]
        (fn [[x]] `(track-effect! (row-of :track ~x) ~r ~e)))
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await [_ctx r e]
-       (fn [[x]] `(await-effect! (row-of :await ~x) ~r ~e)))
+       (fn [[x]] `(await-effect! ~x ~r ~e)))
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-all [_ctx r e]
        (fn [[xs]] `(await-all-effect! ~xs ~r ~e)))
      (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-any [_ctx r e]
@@ -6841,7 +6896,8 @@
         (Z#77): the task, and every task its runs create under their scopes,
         is retired in every fork of the world without running anything (no
         finalizer); its waiters there get ::forked with :spindel/fork-local.
-        Refused inside a computation."
+        Fork-local tasks are refused inside a computation. `:limits` is
+        reserved. Omitted or nil limits allow ordinary task admission."
        [opts & body]
        (let [frees (vec (sort-by str (filter symbol? (free-vars/free-variables-or-all &env (cons 'do body)))))]
          `(spawn! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))

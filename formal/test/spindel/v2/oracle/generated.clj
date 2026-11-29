@@ -1,6 +1,9 @@
 (ns spindel.v2.oracle.generated
-  "Acceptance gate. From formal/: clojure -M:oracle '{:seed 20261129 :count 10000}'"
-  (:require [clojure.edn :as edn]
+  "Engine/model oracle and D1 repeatability gate. From formal/:
+   clojure -M:oracle '{:seed 20261129 :count 10000}'
+   clojure -M:oracle '{:determinism? true :count 1000}'"
+  (:require [clojure.data :as data]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
             [spindel.v2.oracle :as oracle]
@@ -83,6 +86,37 @@
      (catch Exception e
        {:failure (reported-exception :harness-exception e)}))))
 
+(defn- first-log-difference [a b]
+  (some (fn [world]
+          (let [a (get-in a [world :log])
+                b (get-in b [world :log])]
+            (some (fn [i]
+                    (let [x (get a i) y (get b i)]
+                      (when (not= x y)
+                        (let [[left right] (data/diff x y)]
+                          {:event :log :world world :commit i
+                           :tag (first (:item (or x y))) :first left :second right}))))
+                  (range (max (count a) (count b))))))
+        (distinct (concat (keys a) (keys b)))))
+
+(defn run-determinism-case [p schedule deadline]
+  (try
+    (let [a (driver/run-program p schedule deadline)
+          b (driver/run-program p schedule deadline)
+          ;; The controlled programs produce no host UUIDs. The verification
+          ;; log already interns opaque values. All engine IDs, including
+          ;; allocator and refusal snapshots, compare as recorded.
+          diff (when (not= a b)
+                 (or (first-log-difference (:family a) (:family b))
+                     (let [[left right] (data/diff a b)]
+                       {:event :run :first left :second right})))]
+      (assoc a :commits (log-coverage (:family a))
+             :failure (or (first (:failures a))
+                          (first (:failures b))
+                          (when diff (assoc diff :kind :determinism)))))
+    (catch Exception e
+      {:failure (reported-exception :harness-exception e)})))
+
 (defn- signature [{:keys [kind event accepted failed-flags diffs]}]
   [kind event
    (when (and accepted (not= (:engine accepted) (:model accepted))) accepted)
@@ -107,13 +141,13 @@
             (< n width) (recur current (min width (* 2 n)))
             :else current))))))
 
-(defn- shrink [p s initial seconds]
+(defn- shrink [runner p s initial seconds]
   (let [deadline (+ (System/nanoTime) (* 1000000000 seconds))
         expired? #(>= (System/nanoTime) deadline)
         target (signature (:failure initial))
         best (volatile! initial)
         keeps? (fn [[p s]]
-                 (let [r (run-case p s deadline)]
+                 (let [r (runner p s deadline)]
                    (when (= target (signature (:failure r)))
                      (vreset! best r)
                      true)))
@@ -132,14 +166,15 @@
 
 (defn- elapsed [start] (/ (- (System/nanoTime) start) 1e9))
 
-(defn- persist! [seed index p schedule result seconds]
-  (let [path (io/file failure-dir (str "seed-" seed "-program-" index ".edn"))
-        reduced (shrink p schedule result seconds)]
+(defn- persist! [determinism? seed index p schedule result seconds]
+  (let [path (io/file failure-dir (str (when determinism? "d1-") "seed-" seed "-program-" index ".edn"))
+        runner (if determinism? run-determinism-case run-case)
+        reduced (shrink runner p schedule result seconds)]
     (io/make-parents path)
     (with-open [w (io/writer path)]
       (binding [*out* w]
-        (pp/pprint {:seed seed :index index :original {:program p :schedule schedule
-                                                       :failure (:failure result)}
+        (pp/pprint {:seed seed :index index :determinism? determinism? :original {:program p :schedule schedule
+                                                                                  :failure (:failure result)}
                     :reduced reduced})))
     (str path)))
 
@@ -162,13 +197,14 @@
       (update :executor-contended-turns + (count (filter #(< 1 (first %)) (:decisions run))))))
 
 (defn gate [options]
-  (let [{:keys [seed offset size seconds progress reducer-seconds] n :count} (merge defaults options)
+  (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count} (merge defaults options)
         start (System/nanoTime)
         deadline (+ start (* seconds 1000000000))
         summary (fn [done stats status]
                   (let [t (elapsed start)]
                     (merge stats {:status status :programs done :requested n :seed seed :offset offset :size size
-                                  :seconds t :programs-per-second (/ done t)})))]
+                                  :seconds t :programs-per-second (/ done t)}
+                           (when determinism? {:determinism? true}))))]
     (when-not (and (integer? seed) (nat-int? offset) (every? pos-int? [n size seconds progress reducer-seconds]))
       (throw (ex-info "expected integer seed, nonnegative offset and positive count, size and budgets" options)))
     (loop [done 0
@@ -183,8 +219,9 @@
               ;; Schedules often reach the same model world with the same item.
               ;; Every commit still compares its own projection and acceptance.
               checked-step (memoize oracle/step-checked)
+              runner (if determinism? run-determinism-case #(run-case %1 %2 %3 checked-step))
               outcome (reduce (fn [stats schedule]
-                                (let [r (run-case p schedule deadline checked-step)]
+                                (let [r (runner p schedule deadline)]
                                   (if-let [failure (:failure r)]
                                     (reduced {:failure failure :schedule schedule :run r :stats stats})
                                     (coverage stats p r))))
@@ -194,7 +231,7 @@
                   expired? (>= (System/nanoTime) deadline)]
               (if (and expired? (= {:kind :scheduler :event :budget} failure))
                 (summary done stats :time-budget)
-                (let [path (persist! seed index p schedule run reducer-seconds)]
+                (let [path (persist! determinism? seed index p schedule run reducer-seconds)]
                   (assoc (summary done stats :divergence) :index index :failure failure :fixture path))))
             (let [stats (update outcome :fragments #(merge-with + % (frequencies (:fragments p))))]
               (when (zero? (mod (inc done) progress))
@@ -204,8 +241,10 @@
 (defn -main [& [arg]]
   (let [options (if arg (edn/read-string arg) {})
         summary (if-let [path (:replay options)]
-                  (let [{:keys [program schedule]} (:reduced (edn/read-string (slurp path)))
-                        r (run-case program schedule (+ (System/nanoTime) 30000000000))]
+                  (let [{:keys [reduced determinism?]} (edn/read-string (slurp path))
+                        {:keys [program schedule]} reduced
+                        runner (if determinism? run-determinism-case run-case)
+                        r (runner program schedule (+ (System/nanoTime) 30000000000))]
                     {:status (if (:failure r) :divergence :pass)
                      :failure (:failure r) :commits (:commits r)})
                   (gate options))]

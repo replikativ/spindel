@@ -488,7 +488,6 @@
            :instance {:log (log "38-instance") :from :parent :kind :instance
                       :at (c1-idx p #(= [:arm :savepoint] [(first %) (nth % 2 nil)]))}})})
 
-
 (deftest c1-samples
   (doseq [[n spec] (merge c1-specs c1c-specs c1c-b-specs)]
     (let [fam (o/replay-family spec)
@@ -643,7 +642,6 @@
   (doseq [n ["39-parent" "39-child" "40-parent" "40-child" "41-parent" "41-child" "42-root"]]
     (is (= [] (o/roundtrip (log n))) (str "sample " n))))
 
-
 ;; ---------------------------------------------------------------------------
 ;; Refusal samples 43-50 (engine #297 and fix/v2-raise-cycle-atomic, generator oracle/gen/samples-refusals.clj):
 ;; every world replays with no divergence, refusals included, and the model's derived completion state matches the
@@ -658,7 +656,8 @@
            {:root {:log r :kind :root}
             :hostfork {:log (log "43-hostfork") :from :root :kind :fork-host :at (c1-idx r #(= :fork-host (first %)))}
             :effect {:log (log "43-effect") :from :root :kind :fork :at (c1-idx r #(= :fork (first %)))}})}
-   (into {} (for [n ["44" "45" "46" "47" "48" "49" "50"]] [n {:w {:log (log (str n "-w")) :kind :root}}]))))
+   (into {} (for [n ["44" "45" "46" "47" "48" "49" "50"]]
+              [n {:w {:log (log (str n "-w")) :kind :root :refusal-state? (= n "44")}}]))))
 
 (deftest refusal-samples
   (doseq [[n spec] refusal-specs]
@@ -685,16 +684,19 @@
   (let [entries (vec (log "44-w"))
         refusal (first (keep-indexed (fn [i entry] (when (false? (:accepted entry)) i)) entries))
         before {:next-id 12 :effect-index 0 :cursor 0}
+        missing (update entries refusal dissoc :refusal-state)
         instrument (fn [after] (assoc-in entries [refusal :refusal-state] {:before before :after after}))
         replay (fn [l required? & opts]
                  (get-in (apply o/replay-family {:w {:log l :kind :root :refusal-state? required?}} opts)
                          [:w :res]))
         refusal-issues (fn [result]
                          (some #(when (= refusal (:commit %)) (:refusal-state %)) (:divergences result)))]
-    (is (zero? (:n-divergences (replay entries false))))
+    (is (zero? (:n-divergences (replay entries true))))
+    (is (= {:before before :after before} (:refusal-state (entries refusal))))
+    (is (zero? (:n-divergences (replay missing false))))
     (is (zero? (:n-divergences (replay (instrument before) true))))
     (is (= #{:next-id :effect-index :cursor}
-           (into #{} (map :field) (refusal-issues (replay entries true)))))
+           (into #{} (map :field) (refusal-issues (replay missing true)))))
     (let [drift (instrument {:next-id 13 :effect-index 1 :cursor 1})
           result (replay drift false)
           fail-fast (replay drift false :fail-fast? true)]
@@ -738,7 +740,7 @@
          [["57" (let [r (log "57-root")]
                   {:root {:log r :kind :root}
                    :instance {:log (log "57-instance") :from :root :kind :instance
-                           :at (c1-idx r #(= [:arm :savepoint] [(first %) (nth % 2 nil)]))}})]])))
+                              :at (c1-idx r #(= [:arm :savepoint] [(first %) (nth % 2 nil)]))}})]])))
 
 ;; the derived world of a fork-local family (:child, or :instance for 57)
 (defn- derived [m] (or (:child m) (:instance m)))
@@ -831,13 +833,12 @@
   (doseq [n ["61-w" "62-w"]]
     (is (= [] (o/roundtrip (log n))) (str "sample " n))))
 
-
 ;; ---------------------------------------------------------------------------
 ;; Samples 63 and 64 run the original Z#81 programs under B8. A refusal
 ;; precedes dependency installation. Sample 65 exercises the orphan leave.
 (def ^:private running-clause-specs
   {"63" {:w {:log (log "63-w") :kind :root}}
-   "64" {:w {:log (log "64-w") :kind :root}}
+   "64" {:w {:log (log "64-w") :kind :root :refusal-state? true}}
    "65" {:w {:log (log "65-w") :kind :root}}})
 
 (deftest running-clause-samples
