@@ -5,7 +5,8 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await offload sleep]]
             [org.replikativ.spindel.v2.rows :as rw]
             [org.replikativ.spindel.v2.verify :as verify]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+            [org.replikativ.spindel.incremental.interval :as iv])
+  (:import [java.util.concurrent CompletableFuture CountDownLatch TimeUnit]))
 
 (def ^:dynamic *divergences* nil)
 
@@ -52,17 +53,16 @@
    (let [w (vworld)]
      (binding [v2/*world* w]
        (let [started (promise)
-             release (atom false)
-              ;; ignores interrupts: the join must wait for the function
+             release (CompletableFuture.)
              t (task (offload #(do (deliver started true)
-                                   (while (not @release) (Thread/onSpinWait))
-                                   :late)))]
-         (deref started 5000 nil)
-         (v2/cancel-task! t)
-         (is (v2/cancelled? (try (v2/value t 1000 ::timeout) (catch Exception e e))))
-         (is (= 1 (:runs (census w))) "the run stays in cleanup until the resource joins")
-         (reset! release true)
-         (is (wait-until #(zero? (:runs (census w)))) "then it retires")
+                                   (.join (.orTimeout release 15 TimeUnit/SECONDS)))))]
+         (try
+           (is (true? (deref started 5000 false)) "the worker entered before cancellation")
+           (v2/cancel-task! t)
+           (is (v2/cancelled? (try (v2/value t 1000 ::timeout) (catch Exception e e))))
+           (is (= 1 (:runs (census w))) "the run stays in cleanup until the resource joins")
+           (finally (.complete release :late)))
+         (is (true? (v2/await-joined t 5000 ::timeout)) "then it retires")
          (is (zero? (:res (census w)))))))))
 
 (deftest cancel-interrupts-blocking-offload
@@ -70,10 +70,18 @@
    (let [w (vworld)]
      (binding [v2/*world* w]
        (let [started (promise)
-             t (task (offload #(do (deliver started true) (Thread/sleep 60000))))]
-         (deref started 5000 nil)
-         (v2/cancel-task! t)
-         (is (wait-until #(zero? (:runs (census w)))) "the interrupted function returned and joined"))))))
+             interrupted (promise)
+             gate (CountDownLatch. 1)
+             t (task (offload #(do (deliver started true)
+                                   (try (.await gate 15 TimeUnit/SECONDS)
+                                        (catch InterruptedException _
+                                          (deliver interrupted true))))))]
+         (try
+           (is (true? (deref started 5000 false)) "the worker entered before cancellation")
+           (v2/cancel-task! t)
+           (is (true? (deref interrupted 5000 false)) "cancellation interrupted the worker")
+           (finally (.countDown gate)))
+         (is (true? (v2/await-joined t 5000 ::timeout)) "the interrupted function returned and joined"))))))
 
 (deftest cancel-unschedules-a-timer
   (checked
@@ -118,10 +126,15 @@
    (let [w (vworld)]
      (binding [v2/*world* w]
        (let [started (promise)
+             release (CompletableFuture.)
              _ (task (offload #(do (deliver started true)
-                                   (try (Thread/sleep 300) (catch InterruptedException _ (Thread/sleep 50)))
-                                   :done)))]
-         (deref started 1000 nil)
-         (let [left (v2/release-world! w)]
-           (is (wait-until #(zero? (left))) "no rows left once the offload returned")
+                                   (.join (.orTimeout release 15 TimeUnit/SECONDS)))))]
+         (let [left (try
+                      (is (true? (deref started 5000 false)) "the worker entered before release")
+                      (let [left (v2/release-world! w)]
+                        (is (pos? (left)) "the offload is outstanding")
+                        left)
+                      (finally (.complete release :done)))]
+           (is (true? (v2/await-complete w 5000 ::timeout)))
+           (is (zero? (left)) "no rows left once the offload returned")
            (is (= 1 (reg-size w)) "only the root scope")))))))
