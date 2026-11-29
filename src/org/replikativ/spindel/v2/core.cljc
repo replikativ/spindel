@@ -106,7 +106,7 @@
                   (st v))
                 nil m)))
 
-(declare require-body!)
+(declare require-body! admit-host-domain!)
 
 (defn push-bindings!
   "CLJS body `binding` (B10): binds `entries` [[k getter setter value] ...]
@@ -1912,7 +1912,7 @@
     (when (pos? (long (or (g r rw/R-INFIN) 0)))
       (ex-info "effect outside the lexical finalizer domain" {:spindel/invalid :finalizer}))))
 
-(defn- require-body! []
+(defn ^:no-doc require-body! []
   (when-let [refusal (finalizer-refusal)] (throw refusal)))
 
 (defn guard-catch!
@@ -3567,6 +3567,7 @@
    release and write (Z#40, Z#56)."
   [w f]
   (require-world :host w)
+  (admit-host-domain! w false)
   (ingress* w f true))
 
 (defn- internal!
@@ -4308,9 +4309,13 @@
   []
   (when-let [c (cw)] (hs/held? (g c rw/W-LOCK))))
 
+(defn- admit-host-domain! [w deferred?]
+  (when (or deferred? (not (identical? w (cw)))) (require-body!)))
+
 (defn- host-call-for!
   [op w f]
   (require-world op w)
+  (admit-host-domain! w false)
   (cond
     (and (identical? w (cw)) (hs/held? (g w rw/W-LOCK))) (f)
     (holding-gate?)
@@ -4349,6 +4354,7 @@
    current gate is left, so no thread processes two worlds at once."
   [w f]
   (require-world :send-world w)
+  (admit-host-domain! w true)
   (when (g w rw/W-RELEASED) (throw (released-ex)))
   (when (g w rw/W-SHUT) (throw (shut-ex w)))
   (hs/mpsc-add! (g w rw/W-INGRESS) f)
@@ -6680,7 +6686,7 @@
                          (let [sym (ms/head-name env h)]
                            (or (ms/region-operation? sym) (contains? breakpoints sym)
                                (contains? @extra-breakpoints sym))))
-         :binding-form cljs-binding :guard `guard-catch!
+         :binding-form cljs-binding :check-domain `require-body! :guard `guard-catch!
          :catch-type (if (:ns env) :default 'Throwable) :enter `enter-finally! :intrinsic `finalizer-clause}))
      (defn- body-fn [env body]
        (let [r (gensym "r") e (gensym "e")

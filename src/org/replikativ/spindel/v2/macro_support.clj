@@ -175,13 +175,33 @@
   "Expand in the caller's execution scope, then lower lexical try forms.
    Each nested spin/closure owns its body. An inline synchronous try inside
    cleanup has ordinary language semantics when it contains no engine call."
-  [env form {:keys [opaque? resolve-head expand region-call? binding-form guard catch-type enter intrinsic]}]
-  (letfn [(walk [env x obligations]
+  [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic]}]
+  (letfn [(admit-bindings [outer effects installation]
+            (if (and effects @effects)
+              (do (vreset! outer true) (list 'do (list check-domain) installation))
+              installation))
+          (walk-body [env forms obligations]
+            ;; JVM and SCI binding expand to a primitive push followed by
+            ;; the protected try. Guard the installation, including when a
+            ;; user macro has already expanded away the binding symbol.
+            (loop [forms (seq forms) out []]
+              (if-not forms out
+                      (let [[push protected] forms]
+                        (if (and obligations (seq? push)
+                                 (= 'clojure.core/push-thread-bindings (resolve-head env (first push)))
+                                 (seq? protected) (= 'try (first protected)))
+                          (let [effects (volatile! false)
+                                install (walk env push effects)
+                                body (walk env protected effects)]
+                            (recur (nnext forms) (conj out (admit-bindings obligations effects install) body)))
+                          (recur (next forms) (conj out (walk env push obligations))))))))
+          (walk [env x obligations]
             (let [rf #(walk env % obligations)]
               (cond
                 (seq? x)
                 (let [[h & args] x
-                      path (caller-path (resolve-head env h))
+                      resolved (resolve-head env h)
+                      path (caller-path resolved)
                       binding-rewrite (when binding-form (binding-form env h))]
                   (when (and obligations (region-call? env h))
                     (vreset! obligations true))
@@ -194,8 +214,9 @@
                           [_ pairs & body] x
                           pairs (with-meta (vec (mapcat (fn [[v e]] [v (walk-part e)]) (partition 2 pairs))) (meta pairs))
                           parts (with-meta (list* h pairs (mapv walk-part body)) (meta x))]
-                      (when (and effects @effects) (vreset! obligations true))
-                      (if (and effects (not @effects)) parts (binding-rewrite parts)))
+                      (if (and effects (not @effects)) parts
+                          (admit-bindings obligations effects (binding-rewrite parts))))
+                    (= h 'do) (with-meta (cons h (walk-body env args obligations)) (meta x))
                     (= h 'try)
                     (let [[body clauses] (split-with #(not (and (seq? %) (#{'catch 'finally} (first %)))) args)
                           fin? (= 'finally (first (last clauses)))
@@ -204,9 +225,9 @@
                           clause-effects (or contained (volatile! false))
                           cs (mapv (fn [clause]
                                      (if (= 'finally (first clause))
-                                       (cons 'finally (mapv #(walk env % clause-effects) (rest clause)))
+                                       (cons 'finally (walk-body env (rest clause) clause-effects))
                                        (guard-catch (body-walk clause) guard))) clauses)
-                          bs (mapv body-walk body)
+                          bs (walk-body env body (or contained obligations))
                           expr (with-meta (list* 'try (concat bs cs)) (meta x))]
                       (when (and obligations contained @contained) (vreset! obligations true))
                       (if (and fin? (or (nil? obligations) @contained))
@@ -216,10 +237,10 @@
                     (loop [scope env ps (seq (partition 2 (first args))) bindings []]
                       (if-let [[[b init] & more] ps]
                         (recur (ioc/bind-locals scope [b]) more (conj bindings b (walk scope init obligations)))
-                        (with-meta (list* h bindings (mapv #(walk scope % obligations) (rest args))) (meta x))))
+                        (with-meta (list* h bindings (walk-body scope (rest args) obligations)) (meta x))))
                     (= 'letfn* h)
                     (let [[bindings & body] args scope (ioc/bind-locals env (take-nth 2 bindings))]
-                      (with-meta (list* h bindings (mapv #(walk scope % obligations) body)) (meta x)))
+                      (with-meta (list* h bindings (walk-body scope body obligations)) (meta x)))
                     (= '. h)
                     (let [[target member & operands] args]
                       (with-meta (list* h (rf target)
@@ -236,7 +257,7 @@
                       (meta x))
                     (= 'catch h)
                     (let [[cls local & body] args scope (ioc/bind-locals env [local])]
-                      (list* h cls local (mapv #(walk scope % obligations) body)))
+                      (list* h cls local (walk-body scope body obligations)))
                     :else
                     (if-let [[expanded] (expand env x)]
                       (rf expanded)

@@ -581,7 +581,7 @@
                       (or (ms/region-operation? sym)
                           (and (= (str core-ns) (some-> sym namespace)) (contains? builtin-effects (symbol (name sym))))
                           (contains? (:effects @cfg) sym))))
-    :guard (:guard-catch a) :catch-type 'java.lang.Throwable
+    :check-domain v2/require-body! :guard (:guard-catch a) :catch-type 'java.lang.Throwable
     :enter (:enter-finally a) :intrinsic 'is.simm.partial-cps.runtime/finalizer-clause}))
 
 (defn- captured
