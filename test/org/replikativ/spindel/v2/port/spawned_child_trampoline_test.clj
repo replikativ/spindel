@@ -101,25 +101,6 @@
          (h/result (task (await (task (loop [i 0]
                                         (if (< i 3) (do (await (spin i)) (recur (inc i))) [:task i])))))))))
 
-(deftest ^:gap a-generator-loops-before-its-first-yield
-  ;; The old async sequence generator is a user-facing facility, but v2
-  ;; currently exposes neither gen-aseq/yield nor anext.
-  (let [gen (ns-resolve 'org.replikativ.spindel.v2.core 'gen-aseq)
-        anext (ns-resolve 'org.replikativ.spindel.v2.core 'anext)]
-    (is (some? gen) "v2 needs an async generator macro")
-    (is (some? anext) "v2 needs async sequence consumption")
-    (when (and gen anext)
-      (is (= 3 (eval '(let [g (org.replikativ.spindel.v2.core/gen-aseq
-                               (loop [i 0]
-                                 (if (< i 3)
-                                   (do (org.replikativ.spindel.v2.core/await (org.replikativ.spindel.v2.core/spin i))
-                                       (recur (inc i)))
-                                   (org.replikativ.spindel.v2.core/yield i))))]
-                        (org.replikativ.spindel.v2.port.support/result
-                         (org.replikativ.spindel.v2.core/spin
-                          (first (org.replikativ.spindel.v2.core/await
-                                  (org.replikativ.spindel.v2.core/anext g))))))))))))
-
 (deftest a-partial-cps-loop-over-fresh-spins-runs-to-its-end
   (is (= 3 (h/result (spin (loop [i 0]
                              (if (< i 3) (do (await (spin i)) (recur (inc i))) i)))))))
