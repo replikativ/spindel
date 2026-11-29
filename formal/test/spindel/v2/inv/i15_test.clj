@@ -103,7 +103,7 @@
     (is (replay/coherent? before world evidence))
     (is (false? (replay/coherent? before world (assoc-in evidence [4 :reads 0 :version] 1))))))
 
-(deftest revisited-await-member-that-loses-carries-an-older-delivery
+(deftest revisited-await-member-that-loses-is-undelivered
   (let [program (into (pop skipped-read-program)
                       [(t/await* 12 [4 3] s/am-any 1 14 [])
                        (t/complete 12 s/res-ok 41)])
@@ -112,6 +112,6 @@
         loser (s/edge-find world 10)]
     (is (every? coherent? (butlast states)))
     (is (= [[4 0 41]] (mapv (juxt :debtor :version :value) (:reads (first (:results ghost))))))
-    (is (= [3 true 0] ((juxt :debtor :has-seen :seen) loser)))
+    (is (= [3 false 0] ((juxt :debtor :has-seen :seen) loser)))
     (is (= 1 (st/deb-version world 3)))
-    (is (false? (coherent? post)))))
+    (is (coherent? post))))

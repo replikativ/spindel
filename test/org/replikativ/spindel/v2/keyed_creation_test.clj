@@ -1180,3 +1180,34 @@
       (v2/write! trigger 2)
       (is (= :skipped (now c)))
       (finally (stop)))))
+
+(deftest interrupted-prefix-expires-at-the-next-dispatch
+  (let [w v2/*world* key-input (atom 0) trigger (v2/signal 0) gate (v2/deferred)
+        fins (atom 0)
+        c (spin (v2/with-key (deref key-input) (fin-task :child gate fins))
+                (try (track trigger) (await gate) (finally nil)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (doseq [i (range 1 17)]
+        (reset! key-input i)
+        (v2/write! trigger i)
+        (is (= 2 (count (:basis (adoption w c)))) "one inherited and one new creation")
+        (is (= (dec i) @fins) "each replacement cancels the prior skipped task"))
+      (finally (stop)))))
+
+(deftest continuation-cut-preserves-earlier-reshaped-read
+  (let [a (v2/signal 1) b (v2/signal 20) tick (v2/signal 0) initial? (atom true)
+        c (spin (if (deref initial?)
+                  (try [(iv/get-new (track a)) (iv/get-new (track tick))] (finally nil))
+                  [(iv/get-new (track b)) (iv/get-new (track tick))]))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= [1 0] (now c)))
+      (reset! initial? false)
+      (v2/write! tick 1)
+      (is (= [20 1] (now c)))
+      (v2/write! tick 2)
+      (is (= [20 2] (now c)))
+      (v2/write! b 99)
+      (is (= [99 2] (now c)))
+      (finally (stop)))))
