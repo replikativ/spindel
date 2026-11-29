@@ -2956,11 +2956,21 @@
     r))
 
 (defn- fork-local-opt
-  "The `task-with` options: only `:fork-local` is known (Z#77)."
+  "Validate `task-with` options before allocating anything for T4."
   [opts]
   (when opts
-    (when-let [bad (seq (remove #{:fork-local} (keys opts)))]
+    (when-let [bad (seq (remove #{:fork-local :limits} (keys opts)))]
       (throw (invalid-op :task-with (str "task-with: unknown options " (vec bad)))))
+    (when-some [limits (:limits opts)]
+      (if (and (map? limits)
+               (seq limits)
+               (every? (fn [[k n]]
+                         (and (#{:work-units :retained-units :timeout-ms} k)
+                              (integer? n)
+                              (<= 0 n 9007199254740991)))
+                       limits))
+        (throw (ex-info "task-with: limits are reserved" {:spindel/invalid :task-with :reason :limits-unavailable}))
+        (throw (ex-info "task-with: invalid limits" {:spindel/invalid :task-with :reason :invalid-limits}))))
     (boolean (:fork-local opts))))
 
 (defn spawn!
@@ -6886,7 +6896,8 @@
         (Z#77): the task, and every task its runs create under their scopes,
         is retired in every fork of the world without running anything (no
         finalizer); its waiters there get ::forked with :spindel/fork-local.
-        Refused inside a computation."
+        Fork-local tasks are refused inside a computation. `:limits` is
+        reserved. Omitted or nil limits allow ordinary task admission."
        [opts & body]
        (let [frees (vec (sort-by str (filter symbol? (free-vars/free-variables-or-all &env (cons 'do body)))))]
          `(spawn! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))
