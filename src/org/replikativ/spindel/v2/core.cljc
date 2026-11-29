@@ -1972,6 +1972,8 @@
 
 (declare continue!)
 
+(def ^:private lexical-failure-marker #?(:clj (Object.) :cljs (js-obj)))
+
 (defn finish-finalizer!
   "T26. Clear the boundary before resuming its saved outer continuation."
   [[failure failed?]]
@@ -1987,9 +1989,12 @@
           (cond
             (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
             (and failed? body-failed?)
-            (let [prior (:spindel/cleanup-failures (ex-data body))]
+            (let [data (ex-data body)
+                  prior (when (identical? lexical-failure-marker (::lexical-failure data))
+                          (:spindel/cleanup-failures data))]
               [(ex-info "lexical cleanup failed"
-                        {:spindel/cleanup-failures (conj (vec prior) failure)}
+                        {::lexical-failure lexical-failure-marker
+                         :spindel/cleanup-failures (conj (vec prior) failure)}
                         (if prior (ex-cause body) body)) true])
             failed? [failure true]
             :else [body body-failed?])]
@@ -4653,7 +4658,8 @@
           (not-empty (dissoc (g w rw/W-WAITING-FINALIZERS) (id-of r))))
       (s! r rw/R-SLICE true)
       (commit! w [:cleanup-complete origin (id-of r) region sequence
-                  (if inherited? :forked (if (second result) :error :value)) [:opaque (first result)]])
+                  (if inherited? :forked (if (second result) :error :value)) [:opaque (first result)]
+                  [:opaque (if (second result) ek k)]])
       (slice! r #(continue! result k ek)))))
 
 (defn- activate-cleanup-waits! [w]

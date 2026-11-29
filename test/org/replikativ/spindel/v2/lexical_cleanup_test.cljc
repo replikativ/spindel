@@ -12,7 +12,7 @@
 
 (deftest body-error-survives-throwing-finalizers
   (let [w (v2/world {:slice-ms 0})
-        body (ex-info "body" {})
+        body (ex-info "body" {:spindel/cleanup-failures [:application-data]})
         inner (ex-info "inner" {})
         outer (ex-info "outer" {})
         seen (atom [])]
