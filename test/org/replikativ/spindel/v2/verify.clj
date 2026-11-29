@@ -2,7 +2,8 @@
   "Reference Rule R (§3): `live(W)` by a full trace from the §3.1 roots over
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
-  (:require [org.replikativ.spindel.v2.rows :as rw]))
+  (:require [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.rows :as rw]))
 
 (defn- t [^objects row] (long (aget row rw/TYPE)))
 (defn- f [^objects row i] (aget row (int i)))
@@ -205,7 +206,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Projection of the engine state to the §2 tables (oracle input, §11.4)
 
-(defn- intern! [w x] ((requiring-resolve 'org.replikativ.spindel.v2.core/intern-opaque!) w x))
+(defn- intern! [w x] (v2/intern-opaque! w x))
 
 (defn- id [row] (when row (f row rw/ID)))
 
@@ -342,6 +343,42 @@
                                                     (= :release-world (first item)) (assoc :released true))
                                                   (catch Throwable t {:projection-error (str t)})))))
      (when inner (inner w item)))))
+
+(defn versioned-value
+  "A generated input. The driver assigns the source version at creation/write.
+   Metadata preserves equality and survives delivery through a continuation."
+  [v version]
+  (with-meta [v] {::version version}))
+
+(defn body-read
+  "Call with the actual delivered value in the body, including on re-entry."
+  [debtor delivered]
+  (let [r (v2/active-run)
+        version (::version (meta delivered))]
+    (assert (nat-int? version) "untagged I15 input")
+    {:debtor (id (v2/row-of debtor)) :version version :epoch (f r rw/R-EPOCH)
+     :value (intern! (v2/cw) delivered)}))
+
+(defn body-result
+  "Attach reads from lexical body inputs. The result compares equal across
+   same-value reruns and keeps its own evidence when copied into a fork."
+  [value reads]
+  (let [r (v2/active-run)
+        result [value]]
+    (with-meta result
+      {::result {:creditor (id (f r rw/R-OF)) :epoch (f r rw/R-EPOCH)
+                 :result [:ok (intern! (v2/cw) result)] :reads (vec reads)}})))
+
+(defn coherence-hook
+  "Compose with projecting-hook to save evidence from the actual cached
+   objects on each commit, before opaque interning discards their metadata."
+  [w _item]
+  (let [^java.util.ArrayList log (f w rw/W-LOG)
+        i (dec (.size log))
+        witnesses (into {} (for [c (rows w) :when (= rw/T-COMP (t c))
+                                 :let [p (::result (meta (f c rw/C-RESULT)))] :when p]
+                             [(id c) p]))]
+    (.set log i (assoc (.get log i) :witnesses witnesses))))
 
 (defn log
   "The commit log (opaque payloads are interned Nats already)."

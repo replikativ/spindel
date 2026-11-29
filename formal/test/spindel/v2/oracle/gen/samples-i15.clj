@@ -1,0 +1,62 @@
+;; From the repo root: clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/v2/oracle/gen/samples-i15.clj
+(ns samples-i15
+  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
+            [org.replikativ.spindel.v2.verify :as v]
+            [org.replikativ.spindel.incremental.interval :as iv]))
+
+(defn world []
+  (v2/world {:verify? true :slice-ms nil :budget 4096
+             :hook (v/projecting-hook v/coherence-hook)}))
+
+(defn dump! [name w]
+  (v2/release-world! w)
+  (assert (true? (v2/await-complete w 2000 ::timeout)))
+  (spit (str "formal/test/spindel/v2/oracle/i15-" name ".edn")
+        (str (pr-str (v/log w)) "\n")))
+
+(defn output [s x] (v/body-result (first x) [(v/body-read s x)]))
+
+;; The first version completes and is validated without a run. Two writes
+;; under one gate overtake the first invalidation. Then an equal-value write
+;; produces an equal result carrying different read metadata.
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [s (v2/signal (v/versioned-value 5 0))
+          c (spin (output s (iv/get-new (track s))))
+          cb (fn [_ _])
+          stop (v2/observe! c cb)]
+      (assert (= [5] (v2/value c 2000 ::timeout)))
+      (stop)
+      (let [stop (v2/observe! c cb)]
+        (v2/call-in! w #(do (v2/write! s (v/versioned-value 6 1))
+                            (v2/write! s (v/versioned-value 7 2))))
+        (assert (= [7] (v2/value c 2000 ::timeout)))
+        (v2/write! s (v/versioned-value 7 3))
+        (assert (= [7] (v2/value c 2000 ::timeout)))
+        (stop))))
+  (dump! "writes" w))
+
+;; Invalidating one's own read before returning submits a stale completion.
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [s (v2/signal (v/versioned-value 1 0))
+          c (spin (let [x (iv/get-new (track s))
+                        p (output s x)]
+                    (when (= 1 (first x)) (v2/write! s (v/versioned-value 2 1)))
+                    p))]
+      (assert (= [2] (v2/value c 2000 ::timeout)))))
+  (dump! "stale" w))
+
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [s (v2/signal (v/versioned-value 1 0))
+          c (spin (output s (iv/get-new (track s))))
+          _ (assert (= [1] (v2/value c 2000 ::timeout)))
+          child (v2/fork! w)]
+      (v2/write! (v2/in-world child s) (v/versioned-value 3 1))
+      (assert (= [3] (v2/value (v2/in-world child c) 2000 ::timeout)))
+      (assert (= [1] (v2/value c 2000 ::timeout)))
+      (dump! "child" child)))
+  (dump! "parent" w))
+
+(shutdown-agents)
