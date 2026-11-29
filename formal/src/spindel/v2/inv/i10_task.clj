@@ -127,7 +127,7 @@
 
 ;; ---- T12 (complete): the run is done, its task gets the result (ok/err, never none)
 
-(tree/restate! GL '[well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold])
+(tree/restate! GL '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold])
 
 (a/theorem i10-task-complete-body-mid [w :- World, r :- RunRow, res :- RunResult]
   (=> (List.Mem r (:runs w)) (= (Nat.beq (:tag res) res-none) false) (= (i10-task w) true)
@@ -155,9 +155,9 @@
     (case [false] (simp only [complete-body hc he]) (exact hg))
     (case [true]
       (simp only [complete-body hc he complete-comp])
-      (exact (i10-task-settle _ (:id c) _ (i10-task-cancel-res _ r
+      (exact (i10-task-settle _ (:id c) _ (i10-task-drop-edges _ (keep-completed-edge c) (i10-task-cancel-res _ r
                (i10-task-comp-upd _ (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) hg)))))))
+                 (comp-result-row-pending res (:epoch r)) hg))))))))
 
 (tree/restate! GL '[well-formed-retire-after well-formed-run-cascade well-formed-finalize-if-final])
 

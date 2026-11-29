@@ -2965,7 +2965,7 @@
   (=> (= (edge-debtor-kept (:id e) (:debtor e) w) true) (= (i5-seen w) true) (= (i5-seen (consume-entry w e)) true))
   (intros hx h)
   (cases hf (deb-final w (:debtor e)))
-  (cases hr (Nat.beq (:cont e) cont-restart))
+  (cases hr (body-entry w e))
   (simp only [consume-entry hr hf])
   (exact (i5-seen-edge-upd-q w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))
            (edge-rearm-edge-id _ _) (edge-rearm-kind _ _) (edge-rearm-creditor _ _) (edge-rearm-debtor _ _) (edge-rearm-marked _ _)

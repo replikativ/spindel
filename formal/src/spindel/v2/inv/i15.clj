@@ -92,7 +92,7 @@
 
 (a/defn i15-dispatch-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
   (match (entry-edge w cid) none g
-    (some e) (if (Nat.beq (:cont e) cont-restart) g
+    (some e) (if (body-entry w e) g
                (match (tbl-find i15-capture-id (:id e) (:captures g))
                  none g
                  (some p) (match (run-find after fresh) none g

@@ -1296,6 +1296,24 @@
   (=> (= (not-idle-if-id d c) true) (= (not-idle-if-id d (comp-result-row res ep c)) true))
   (intro h) (exact h))
 
+(a/theorem dropped-prefix-dep [c :- CompRow, e :- EdgeRow]
+  (=> (= (keep-completed-edge c e) false)
+      (And (= (:kind e) ek-dep) (= (:creditor e) (:id c))))
+  (intro h)
+  (cases hd (dep-of (:id c) e))
+  (case [false] (simp [keep-completed-edge hd] at h))
+  (case [true] (simp only [dep-of Bool.and_eq_true Nat.beq_eq] at hd) (exact hd)))
+
+(a/theorem completed-drop-ok [xm :- (List Nat), w :- World, c :- CompRow]
+  (= (tbl-all (hk-dok (List.cons Nat (:id c) xm) (:comps w) (keep-completed-edge c)) (:edges w)) true)
+  (apply all-of-mem)
+  (intros e m)
+  (cases hp (keep-completed-edge c e))
+  (case [true] (simp only [hk-dok hp Bool.true_or]))
+  (case [false]
+    (have ec := (And.right (dropped-prefix-dep c e hp)))
+    (simp only [hk-dok hp hk-safe ec reach-mem Nat.beq_refl Bool.true_or Bool.or_true])))
+
 (a/theorem marks-waiting-complete-body-x [hxm :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true) (= (comp-facts w) true) (= (i7-idle w) true)
       (= (awake (:comps w) (:of r)) true) (= (marks-waiting hxm w) true)
@@ -1323,7 +1341,10 @@
       (rw [hk-comps-cancel-res]) (simp only [awake comp-upd set-comps]) (simp only [awake] at ha) (rw [ic])
       (exact (hk-cs-upd (not-idle-if-id (:of r)) (comp-result-row res (:epoch r)) (hk-aw-result (:of r) res (:epoch r)) (:of r) (:comps w) ha))
       (simp only [complete-body hc he complete-comp])
-      (exact (marks-waiting-settle-x hxm _ (:id c) _ g1 s1 a1 h1)))))
+      (exact (marks-waiting-settle-x hxm _ (:id c) _
+               (comp-facts-drop-edges _ _ g1) (i7-idle-drop-edges _ _ s1)
+               (Eq.trans (awake-resync _ _ _) a1)
+               (marks-waiting-drop-edges _ _ _ (completed-drop-ok hxm _ c) h1))))))
 (tree/restate! HMK '[well-formed-retire-after])
 (a/theorem marks-waiting-complete-raw-x [hxm :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-u1 r) (:runs w))) true) (= (comp-facts w) true) (= (i7-idle w) true)

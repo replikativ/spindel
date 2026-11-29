@@ -107,7 +107,7 @@
   (intros hk k hfr h)
   (cases hf (deb-final w (:debtor e)))
   (case [false]
-    (cases hr (Nat.beq (:cont e) cont-restart))
+    (cases hr (body-entry w e))
     (case [false]
       (simp only [consume-entry hr hf])
       (have p6 (forall [q :- EdgeRow] (=> (= (Nat.beq (:phase q) ph-armed) true)
@@ -208,8 +208,8 @@
   (have h1 := (current-members-drop-edges xm w (keep-prefix cid has entry-id) p f h))
   (simp only [cut-suffix])
   (exact (current-members-comp-upd-m xm (drop-edges w (keep-prefix cid has entry-id)) cid
-           (comp-cut-row has cut (bases-of (tbl-filter (suffix-edge cid has entry-id) (:edges w))))
-           (comp-cut-row-id has cut _) (comp-cut-row-pending has cut _)
+           (comp-cut-row (restart-entry w entry-id) (prefix-read-sites cid entry-id (:edges w)) has cut (bases-of (tbl-filter (suffix-edge cid has entry-id) (:edges w))))
+           (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
            (fn [q :- CompRow] (Nat.le_refl (:epoch q)))
            (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq)
            (fn [q :- CompRow, hq :- (= (Nat.blt (:done-epoch q) (:epoch q)) true)] hq)
@@ -383,7 +383,7 @@
     (have hk1 := (marks-waiting-cut-suffix (List.nil Nat) (cancel-pred w c) (:id c) true (:at e) (:id e) s1
                    (marks-waiting-cancel-pred (List.nil Nat) w c (chain-to-edge-kinds-marks-waiting w hp))))
     (simp only [dispatch-raw he])
-    (exact (current-members-new-run-of xm _ c (entry-ei e)
+    (exact (current-members-new-run-of xm _ c (entry-ei w e)
              (current-members-consume-entry xm (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e hk1 (edge-debtor-kept-rest-of _ _ _ k1)
                (current-members-entry-free-after-cut xm w c e hp h mc hd he)
                (And.left (current-members-cut-suffix xm (cancel-pred w c) (:id c) true (:at e) (:id e) cp s1 nh)))))))

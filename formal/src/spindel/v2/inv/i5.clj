@@ -576,7 +576,7 @@
   (=> (= (edge-debtor-kept (:id e) (:debtor e) w) true) (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (consume-entry w e)) true))
   (intros hx h)
   (cases hf (deb-final w (:debtor e)))
-  (cases hr (Nat.beq (:cont e) cont-restart))
+  (cases hr (body-entry w e))
   (simp only [consume-entry hr hf])
   (exact (i5-dep-final-edge-upd-q x5d w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))
            (edge-rearm-edge-id _ _) (edge-rearm-kind _ _) (edge-rearm-creditor _ _) (edge-rearm-debtor _ _) (edge-rearm-marked _ _)
@@ -1443,7 +1443,7 @@
   (simp only [debtor-side hc he])
   (exact (i5-dep-final-invalidate-dependents x5d _ (:of r) (i5-dep-final-fire-waits-cancelled x5d w (:of r) h))))
 
-(tree/restate! G5 '[well-formed-settle well-formed-cancel-res well-formed-comp-upd])
+(tree/restate! G5 '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-comp-upd])
 (a/theorem i5-dep-final-complete-body [x5d :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
   (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (:world (complete-body w r res))) true))
   (intro h)
@@ -1459,9 +1459,9 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp])
-      (exact (i5-dep-final-settle x5d _ (:id c) _ (i5-dep-final-cancel-res x5d _ r
+      (exact (i5-dep-final-settle x5d _ (:id c) _ (i5-dep-final-drop-edges x5d _ (keep-completed-edge c) (i5-dep-final-cancel-res x5d _ r
                (i5-dep-final-comp-upd x5d w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) h)))))))
+                 (comp-result-row-pending res (:epoch r)) h))))))))
 
 (tree/restate! G5 '[well-formed-fire-edge well-formed-nat-fold well-formed-t10-finalize-debtor])
 (a/theorem i5-dep-final-t-deliver [x5d :- (List Nat), w :- World, x :- Nat, v :- Nat]

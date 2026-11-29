@@ -271,7 +271,7 @@
   :pass '{well-formed-transition-complete {well-formed-t12-complete [(refused-tag-ok w st tag hc)]}})   ; complete not refused
 
 ;; T12: the result written is ok or err (complete-refused), so run 0 with a result stays not held
-(tree/restate! GST '[well-formed-nat-fold well-formed-fire-edge well-formed-cancel-res well-formed-settle well-formed-comp-upd])
+(tree/restate! GST '[well-formed-drop-edges well-formed-nat-fold well-formed-fire-edge well-formed-cancel-res well-formed-settle well-formed-comp-upd])
 (a/theorem task-unheld-scope-absent-complete-body [tk9 :- Nat, sc9 :- Nat, w :- World, r :- RunRow, res :- RunResult]
   (=> (= (Nat.beq (:tag res) res-none) false) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (:world (complete-body w r res))) true))
   (intros ht h)
@@ -289,9 +289,9 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp])
-      (exact (task-unheld-scope-absent-settle tk9 sc9 _ (:id c) _ (task-unheld-scope-absent-cancel-res tk9 sc9 _ r
+      (exact (task-unheld-scope-absent-settle tk9 sc9 _ (:id c) _ (task-unheld-scope-absent-drop-edges tk9 sc9 _ (keep-completed-edge c) (task-unheld-scope-absent-cancel-res tk9 sc9 _ r
                (task-unheld-scope-absent-comp-upd tk9 sc9 w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) h)))))))
+                 (comp-result-row-pending res (:epoch r)) h))))))))
 (tree/restate! GST '[well-formed-finalize-if-final well-formed-run-cascade well-formed-retire-after well-formed-run-upd])
 (a/theorem task-unheld-scope-absent-complete-raw [tk9 :- Nat, sc9 :- Nat, w :- World, r :- RunRow, res :- RunResult]
   (=> (= (Nat.beq (:tag res) res-none) false) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (complete-raw w r res)) true))

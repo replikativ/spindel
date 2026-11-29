@@ -761,7 +761,7 @@
 (a/theorem alive-run-latest-runs-consume [w :- World, e :- EdgeRow] (= (:runs (consume-entry w e)) (:runs w))
   (cases hf (deb-final w (:debtor e)))
   (case [true] (simp only [consume-entry hf]) (exact (runs-remove-edge w (:id e))))
-  (case [false] (cases hc (Nat.beq (:cont e) cont-restart)) (all_goals (simp only [consume-entry hf hc edge-upd set-edges]))))
+  (case [false] (cases hc (body-entry w e)) (all_goals (simp only [consume-entry hf hc edge-upd set-edges]))))
 (tree/restate! AR '[well-formed-cancel-pred well-formed-cut-suffix well-formed-consume-entry])
 (a/theorem alive-run-latest-dispatch-raw [w :- World, c :- CompRow]
   (=> (= (acts-alive w) true) (List.Mem c (:comps w)) (= (alive-run-latest w) true) (= (alive-run-latest (dispatch-raw w c)) true))
@@ -781,7 +781,7 @@
     (have c2 := (comp-exists-consume-entry (:id c) _ e (comp-exists-cut-suffix (:id c) _ (:id c) true (:at e) (:id e) c1)))
     (have n2 (= (tbl-all (not-alive-of (:id c)) (:runs (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e))) true))
     (rw [alive-run-latest-runs-consume alive-run-latest-runs-cut]) (exact n1)
-    (exact (alive-run-latest-new-run-of-x _ c (entry-ei e) (comp-exists-rest-of (:id c) _ c2) n2
+    (exact (alive-run-latest-new-run-of-x _ c (entry-ei w e) (comp-exists-rest-of (:id c) _ c2) n2
              (alive-run-latest-consume-entry _ e (alive-run-latest-cut-suffix _ (:id c) true (:at e) (:id e) h1))))))
 
 

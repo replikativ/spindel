@@ -1156,7 +1156,7 @@
 (a/theorem sl-consume-entry [x :- Nat, w :- World, e :- EdgeRow]
   (= (i10-slice-at x (consume-entry w e)) (i10-slice-at x w))
   (cases hf (deb-final w (:debtor e)))
-  (all_goals (cases hc (Nat.beq (:cont e) cont-restart)))
+  (all_goals (cases hc (body-entry w e)))
   (all_goals (simp only [consume-entry hc hf sl-edge-upd sl-remove-edge])))
 
 (a/theorem sl-cancel-pred [x :- Nat, w :- World, c :- CompRow]
@@ -1251,7 +1251,7 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp cancel-res])
-      (exact (sl-settle x _ _ _ (sl-fold-frame x res-cancel (sl-res-cancel x) _ _ (Eq.trans (sl-comp-upd x w _ _) h)))))))
+      (exact (sl-settle x _ _ _ (Eq.trans (sl-drop-edges x _ (keep-completed-edge c)) (sl-fold-frame x res-cancel (sl-res-cancel x) _ _ (Eq.trans (sl-comp-upd x w _ _) h))))))))
 
 (a/theorem sl-retire-after [x :- Nat, w :- World, rid :- Nat]
   (= (i10-slice-at x (retire-after w rid)) (i10-slice-at x w))
@@ -3151,7 +3151,7 @@
 (a/theorem s9-consume-entry [w :- World, e :- EdgeRow]
   (= (inv-i9 (consume-entry w e)) (inv-i9 w))
   (cases hf (deb-final w (:debtor e)))
-  (all_goals (cases hc (Nat.beq (:cont e) cont-restart)))
+  (all_goals (cases hc (body-entry w e)))
   (all_goals (simp only [consume-entry hc hf s9-edge-upd s9-remove-edge])))
 
 (a/theorem s9-cancel-pred [w :- World, c :- CompRow]
@@ -3246,7 +3246,7 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp cancel-res])
-      (exact (s9-settle _ _ _ (s9-fold-frame res-cancel s9-res-cancel _ _ (Eq.trans (s9-comp-upd w _ _) h)))))))
+      (exact (s9-settle _ _ _ (Eq.trans (s9-drop-edges _ (keep-completed-edge c)) (s9-fold-frame res-cancel s9-res-cancel _ _ (Eq.trans (s9-comp-upd w _ _) h))))))))
 
 (a/theorem s9-retire-after [w :- World, rid :- Nat]
   (= (inv-i9 (retire-after w rid)) (inv-i9 w))

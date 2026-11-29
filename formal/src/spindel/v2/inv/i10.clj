@@ -2335,7 +2335,7 @@
     (simp only [dispatch-raw he])
     (have k2 := (i10-current-transport-consume-entry _ _ _ _ _ e (i10-current-transport-cut-suffix _ _ _ _ _ (:id c) true (:at e) (:id e) k1)))
     (have c2 := (comp-exists-consume-entry (:id c) _ e (comp-exists-cut-suffix (:id c) _ (:id c) true (:at e) (:id e) c1)))
-    (exact (i10-current-exempt-new-run-of gxz gkz _ c (entry-ei e)
+    (exact (i10-current-exempt-new-run-of gxz gkz _ c (entry-ei w e)
              (i10-current-exempt-consume-entry gxz gkz _ e (i10-current-exempt-cut-suffix gxz gkz _ (:id c) true (:at e) (:id e) h1)) k2 (comp-exists-rest-of (:id c) _ c2)))))
 
 (a/theorem t11-dispatch-g-idle [fresh :- Nat, n :- Nat, w :- World, c :- CompRow]
@@ -2606,7 +2606,7 @@
   (case [jclose s] (simp only [job-ok])))
 
 (tree/restate! NQ '[well-formed-complete-body well-formed-retire-after])
-(tree/restate! G10 '[well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold well-formed-retire-after well-formed-finalize-if-final])
+(tree/restate! G10 '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold well-formed-retire-after well-formed-finalize-if-final])
 
 (a/theorem rest-tr [gxz :- (List Nat), gkz :- (List Nat), w0 :- World, r :- RunRow, res :- RunResult, xs :- (List Nat)]
   (=> (= (well-formed w0) true) (= (tbl-all (fn [x :- Nat] (ncw gxz gkz x w0)) xs) true)
@@ -2700,10 +2700,10 @@
   (simp only [complete-body ef hc he])
   (have hw (= (i10-current-exempt gxz gkz (:world (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
   (simp only [eb complete-comp])
-  (exact (i10-current-exempt-settle gxz gkz _ (:id c) _ (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-result gxz gkz (run-upd w (:id r) run-complete-row) c res (:epoch r) h0c mc0 ee))))
+  (exact (i10-current-exempt-settle gxz gkz _ (:id c) _ (i10-current-exempt-drop-edges gxz gkz _ (keep-completed-edge c) (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-result gxz gkz (run-upd w (:id r) run-complete-row) c res (:epoch r) h0c mc0 ee)))))
   (have er (= (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (cancel-jobs (released-runs (run-upd w (:id r) run-complete-row) c))))
   (simp only [eb complete-comp])
-  (have hj := (rest-tr gxz gkz (run-upd w (:id r) run-complete-row) r res (task-runs (run-upd w (:id r) run-complete-row) (tbl-filter (released-run (run-upd w (:id r) run-complete-row) (created-ids (:basis c))) (created-ids (:adopt-basis c)))) hs0 (task-runs-ncw2 gxz (List.cons Nat (:of r) gxz) gkz (run-upd w (:id r) run-complete-row) (tbl-filter (released-run (run-upd w (:id r) run-complete-row) (created-ids (:basis c))) (created-ids (:adopt-basis c))) h0)))
+  (have hj := (rest-tr gxz gkz (run-upd w (:id r) run-complete-row) r res (task-runs (run-upd w (:id r) run-complete-row) (released-task-ids (run-upd w (:id r) run-complete-row) c)) hs0 (task-runs-ncw2 gxz (List.cons Nat (:of r) gxz) gkz (run-upd w (:id r) run-complete-row) (released-task-ids (run-upd w (:id r) run-complete-row) c) h0)))
   (have hj2 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r))) (cancel-jobs (released-runs (run-upd w (:id r) run-complete-row) c))) true))
   (simp only [released-runs]) (exact hj)
   (have hj3 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)))

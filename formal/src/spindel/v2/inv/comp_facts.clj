@@ -1135,7 +1135,7 @@
            (dispatch-epoch-kept-cut-suffix (:id c) (:epoch c) (cancel-pred w c) (:id c) false 0 0 k1)
            (comp-facts-cut-suffix (cancel-pred w c) (:id c) false 0 0 h1)))
   (simp only [dispatch-raw he])
-  (exact (comp-facts-new-run-of (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei e)
+  (exact (comp-facts-new-run-of (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei w e)
            (dispatch-epoch-kept-consume-entry (:id c) (:epoch c) (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e
              (dispatch-epoch-kept-cut-suffix (:id c) (:epoch c) (cancel-pred w c) (:id c) true (:at e) (:id e) k1))
            (comp-facts-consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e
@@ -1173,7 +1173,7 @@
   (intros q hq) (simp only [comp-facts-noal] at hq) (simp only [comp-facts-ncur]) (exact hq)
   (exact (comp-facts-c-intro _ _ _ g1 (And.left (And.right p)) (And.left (And.right (And.right p))) g4)))
 
-(tree/restate! GD '[well-formed-settle well-formed-cancel-res well-formed-nat-fold well-formed-fire-edge well-formed-task-upd])
+(tree/restate! GD '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-nat-fold well-formed-fire-edge well-formed-task-upd])
 (a/theorem comp-facts-complete-body [w :- World, r :- RunRow, res :- RunResult]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true) (= (comp-facts w) true)
       (= (comp-facts (:world (complete-body w r res))) true))
@@ -1210,7 +1210,7 @@
       (have h1 := (comp-facts-intro _ (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
                                 (comp-result-row-pending res (:epoch r)) hs) r1))
       (simp only [complete-body hc he complete-comp])
-      (exact (comp-facts-settle _ (:id c) _ (comp-facts-cancel-res _ r h1))))))
+      (exact (comp-facts-settle _ (:id c) _ (comp-facts-drop-edges _ (keep-completed-edge c) (comp-facts-cancel-res _ r h1)))))))
 
 (a/theorem comp-facts-noal-done [o :- Nat, e :- Nat, q :- RunRow] (= (comp-facts-noal o e (run-complete-row q)) true)
   (simp [comp-facts-noal run-complete-row run-alive act-done]))

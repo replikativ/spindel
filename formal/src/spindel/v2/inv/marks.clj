@@ -1540,8 +1540,8 @@
   (have h1 := (marks-waiting-drop-edges hxm w (keep-prefix c has cid) p h))
   (simp only [cut-suffix])
   (exact (marks-waiting-comp-upd-m hxm (drop-edges w (keep-prefix c has cid)) c
-           (comp-cut-row has cut (bases-of (tbl-filter (suffix-edge c has cid) (:edges w))))
-           (comp-cut-row-id has cut _) (comp-cut-row-pending has cut _)
+           (comp-cut-row (restart-entry w cid) (prefix-read-sites c cid (:edges w)) has cut (bases-of (tbl-filter (suffix-edge c has cid) (:edges w))))
+           (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
            (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq) h1)))
 (a/theorem hk-edge-debtor-kept-found [kxy :- Nat, kxd :- Nat, w :- World, e2 :- EdgeRow]
   (=> (= (edge-debtor-kept-rest kxy kxd w) true) (= (edge-find w kxy) (Option.some EdgeRow e2)) (= (:debtor e2) kxd))
@@ -1568,7 +1568,7 @@
   (=> (= (edge-debtor-kept-rest (:id e) (:debtor e) w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (consume-entry w e)) true))
   (intros k h)
   (cases hf (deb-final w (:debtor e)))
-  (cases hr (Nat.beq (:cont e) cont-restart))
+  (cases hr (body-entry w e))
   (simp only [consume-entry hr hf])
   (exact (marks-waiting-edge-upd hxm w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))
            (edge-rearm-edge-id _ _) (edge-rearm-kind _ _) (edge-rearm-creditor _ _) (edge-rearm-debtor _ _) (edge-rearm-marked _ _) h))
@@ -1593,7 +1593,7 @@
   (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) (cancel-pred w c) (:id c) true (:at e) (:id e)
                 (edge-debtor-kept-cancel-pred (:id e) (:debtor e) w c k0)))
   (simp only [dispatch-raw he])
-  (exact (marks-waiting-new-run-of hxm (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei e)
+  (exact (marks-waiting-new-run-of hxm (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei w e)
            (marks-waiting-consume-entry hxm (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e
              (edge-debtor-kept-rest-of _ _ _ k1)
              (marks-waiting-cut-suffix hxm (cancel-pred w c) (:id c) true (:at e) (:id e) s1 h1)))))

@@ -199,7 +199,7 @@
                 (=> (forall [r :- EdgeRow] (= (:phase (f r)) ph-armed))
                     (forall [r :- EdgeRow] (=> (= (z59-p1 c (:id e) r) true) (= (Nat.beq (edge-id r) (:id e)) true) (= (z59-nf c (f r)) true))))))
     (intros f hfa r p q) (exact (z59-armed-nf c (f r) (hfa r)))
-    (cases hr (Nat.beq (:cont e) cont-restart))
+    (cases hr (body-entry (cut-suffix w c true k (:id e)) e))
     (case [true]
       (simp only [consume-entry hf hr edge-upd])
       (exact (tbl-all-upd EdgeRow edge-id (:id e) _ _ _ (hin (edge-set-phase ph-armed) (fn [r :- EdgeRow] (Eq.refl ph-armed))) hout _ h1)))
