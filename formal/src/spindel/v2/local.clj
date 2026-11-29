@@ -7,18 +7,21 @@
 
   Theorem: `loc1-runs`, the run half of LOC1 holds in every world (a run of a fork-local task makes its own run scope
   fork-local, `scope-local` reading the scope itself first). The task half and LOC2 are invariants of the step (T4's
-  inheritance, the detach guard, the refused `(fork)` effect). The fresh-task and detach cases
-  of LOC1 and the marker-admission case of LOC2 have local theorems.
-  Preservation through every other
-  item is the open part of the Z#77 model stage (notes/history/PLAN.md); the oracle evaluates both on every replayed world of
-  the fork-local samples (oracle_test `fork-local-closure`)."
+  inheritance, the detach guard, the refused `(fork)` effect). The fresh-task and detach admission cases
+  of LOC1 and the marker-admission case of LOC2 have local theorems. Rule R's final table filter
+  preserves both. The oracle evaluates both on every replayed world of the fork-local samples
+  (oracle_test `fork-local-closure`)."
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
             [spindel.v2.edits]
+            [spindel.v2.reach]
             [spindel.v2.retain :refer :all]
+            [spindel.v2.rule]
             [spindel.v2.engine :refer :all]
             [spindel.v2.inv]
+            [spindel.v2.inv.acyclic]
             [spindel.v2.inv.copier]
+            [spindel.v2.inv.rank]
             [spindel.v2.inv.rank-step]))
 
 (a/load-init!)
@@ -78,6 +81,109 @@
     (have hs (= (local-run-scope w (:scope r)) true))
     (simp only [local-run-scope]) (exact (any-of-mem RunRow (run-scope-of-local w (:scope r)) r (:runs w) m hr))
     (simp only [loc1-run scope-local tbl-any hs Bool.true_or Bool.or_true])))
+
+;; Filtering rows can lose a witness of locality but cannot create one.
+(a/theorem local-any-witness [p :- (=> Nat Bool), xs :- (List Nat)]
+  (=> (= (tbl-any p xs) true)
+      (Exists (fn [x :- Nat] (And (List.Mem x xs) (= (p x) true)))))
+  (induction xs)
+  (case [nil] (intro h) (simp [tbl-any] at h))
+  (case [cons x xs ih]
+    (intro h)
+    (simp only [tbl-any Bool.or_eq_true] at h)
+    (cases h)
+    (case [inl hx]
+      (apply (Exists.intro x))
+      (apply And.intro)
+      (exact (List.Mem.head xs))
+      (exact hx))
+    (case [inr ht]
+      (have w := (ih ht))
+      (cases w)
+      (case [intro y hy]
+        (apply (Exists.intro y))
+        (apply And.intro)
+        (exact (List.Mem.tail x (And.left hy)))
+        (exact (And.right hy))))))
+
+(a/theorem scope-local-back [w :- World, w2 :- World, s :- Nat]
+  (=> (forall [x :- Nat, y :- Nat] (=> (List.Mem y (scope-up w2 x)) (List.Mem y (scope-up w x))))
+      (forall [x :- Nat] (=> (= (local-run-scope w2 x) true) (= (local-run-scope w x) true)))
+      (= (scope-local w2 s) true) (= (scope-local w s) true))
+  (intros parents runs h)
+  (simp only [scope-local tbl-any Bool.or_eq_true] at h)
+  (simp only [scope-local tbl-any Bool.or_eq_true])
+  (cases h)
+  (case [inl hs] (exact (Or.inl (runs s hs))))
+  (case [inr ha]
+    (have witness := (local-any-witness (local-run-scope w2) (scope-ancestors w2 s) ha))
+    (cases witness)
+    (case [intro x hx]
+      (have path := (Iff.mp (cy-anc-iff w2 s x)
+                    (Iff.mpr (reach-mem-iff x (scope-ancestors w2 s)) (And.left hx))))
+      (have old := (cy-reach-sub (scope-up w) (scope-up w2) (scope-up w s) (scope-up w2 s) x
+                   (parents s) parents path))
+      (exact (Or.inr (any-of-mem Nat (local-run-scope w) x (scope-ancestors w s)
+                       (Iff.mp (reach-mem-iff x (scope-ancestors w s)) (Iff.mpr (cy-anc-iff w s x) old))
+                       (runs x (And.right hx))))))))
+
+(a/theorem task-local-id-filter-back [w :- World, K :- (=> Nat Bool), x :- Nat]
+  (=> (= (task-local-id (filter-world K w) x) true) (= (task-local-id w x) true))
+  (intro h)
+  (change (= (opt-test task-is-local (tbl-find task-id x (tbl-keep K task-id (:tasks w)))) true) at h)
+  (cases hk (K x))
+  (case [false] (simp [(keep-find-out TaskRow K task-id x (:tasks w) hk) opt-test] at h))
+  (case [true]
+    (rw [(keep-find-in TaskRow K task-id x (:tasks w) hk)] at h)
+    (exact h)))
+
+(a/theorem scope-local-filter-back [w :- World, K :- (=> Nat Bool), s :- Nat]
+  (=> (= (scope-local (filter-world K w) s) true) (= (scope-local w s) true))
+  (intro local)
+  (apply (scope-local-back w (filter-world K w) s))
+  (intros x y h)
+  (rw [(cy-up (filter-world K w) x)] at h)
+  (rw [(cy-up w x)])
+  (exact (cy-par-keep K x y (:scopes w) h))
+  (intros x h)
+  (change (= (tbl-any (run-scope-of-local (filter-world K w) x) (tbl-keep K run-id (:runs w))) true) at h)
+  (apply (tbl-any-mono RunRow (run-scope-of-local (filter-world K w) x) (run-scope-of-local w x) _ (:runs w)
+           (tbl-any-keep RunRow (run-scope-of-local (filter-world K w) x) K run-id (:runs w) h)))
+  (intros r hr)
+  (simp only [run-scope-of-local Bool.and_eq_true] at hr)
+  (simp only [run-scope-of-local (And.left hr) (task-local-id-filter-back w K (:of r) (And.right hr)) Bool.and_self])
+  (exact local))
+
+(a/theorem loc1-filter-world [w :- World, K :- (=> Nat Bool)]
+  (=> (= (loc1 w) true) (= (loc1 (filter-world K w)) true))
+  (intro h)
+  (simp only [loc1 Bool.and_eq_true] at h)
+  (simp only [loc1 Bool.and_eq_true])
+  (apply And.intro)
+  (change (= (tbl-all (loc1-task (filter-world K w)) (tbl-keep K task-id (:tasks w))) true))
+  (apply (tbl-all-keep-same TaskRow K task-id (loc1-task (filter-world K w)) (:tasks w)))
+  (apply (tbl-all-mono TaskRow (loc1-task w) (loc1-task (filter-world K w)) _ (:tasks w) (And.left h)))
+  (intros t ht)
+  (cases hs (scope-local (filter-world K w) (:owner t)))
+  (case [false] (simp only [loc1-task hs Bool.not_false Bool.true_or]))
+  (case [true]
+    (have old := (scope-local-filter-back w K (:owner t) hs))
+    (simp only [loc1-task old Bool.not_true Bool.false_or] at ht)
+    (simp only [loc1-task hs Bool.not_true Bool.false_or ht]))
+  (exact (loc1-runs (filter-world K w))))
+
+(a/theorem loc2-filter-world [w :- World, K :- (=> Nat Bool)]
+  (=> (= (loc2 w) true) (= (loc2 (filter-world K w)) true))
+  (intro h)
+  (change (= (tbl-all (loc2-fork (filter-world K w)) (tbl-keep K fork-id (:forks w))) true))
+  (apply (tbl-all-keep-same ForkRow K fork-id (loc2-fork (filter-world K w)) (:forks w)))
+  (apply (tbl-all-mono ForkRow (loc2-fork w) (loc2-fork (filter-world K w)) _ (:forks w) h))
+  (intros f hf)
+  (cases hs (scope-local (filter-world K w) (:owner f)))
+  (case [false] (simp only [loc2-fork hs Bool.not_false]))
+  (case [true]
+    (have old := (scope-local-filter-back w K (:owner f) hs))
+    (simp [loc2-fork old] at hf)))
 
 (a/theorem t6-private-resource-refused [w :- World, st :- Nat, ds :- (List Nat), d :- Nat,
                                         mode :- Nat, k :- Nat, fresh :- Nat, mine :- (List Nat)]
