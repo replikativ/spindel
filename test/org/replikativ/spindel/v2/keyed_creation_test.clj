@@ -1149,3 +1149,17 @@
     (is (true? (v2/await-complete w 5000 ::timeout)) "the world completes")
     (is (= 2 @fins) "both tasks were cancelled")
     (is (empty? @acc) (str "Rule R divergences: " (vec (take 3 @acc))))))
+
+(deftest distinct-vanished-prefix-keys-accumulate-until-demotion
+  (let [w v2/*world* key-input (atom 0) trigger (v2/signal 0)
+        c (spin (v2/with-key (deref key-input) (spin :child))
+                ;; Tracking inside an open region forces a restart from the body.
+                (try (iv/get-new (track trigger)) (finally nil)))
+        stop (v2/observe! c (fn [_ _]))]
+    (doseq [i (range 1 17)]
+      (reset! key-input i)
+      (v2/write! trigger i)
+      (is (= i (now c)))
+      (is (= (inc i) (count (:basis (adoption w c))))))
+    (stop)
+    (is (empty? (:basis (adoption w c))))))

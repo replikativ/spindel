@@ -111,11 +111,6 @@ and `await-drain-complete!` (the REPL barrier in `engine.impl.simple`
   savepoints: `sample` / `observe` / `factor` sites are savepoints, so
   SMC particles and MCMC moves are forks of worlds, and trace addresses are
   deterministic by site.
-- **Distributed scopes** — [`defn-spin-remote`](src/org/replikativ/spindel/distributed/macros.cljc)
-  lets you define a function that executes on a remote peer with
-  explicit boundary-crossing arguments; pairs with
-  [`distributed-scope`](https://github.com/simm-is/distributed-scope)
-  for kabel-WebSocket transport.
 
 ## Built with Spindel
 
@@ -167,7 +162,6 @@ index. The essentials:
 | [Engine](docs/engine.md) | State shape, addressing, CPS / trampoline, executors, drain loop, overlay backend, GC. The implementation deep-dive. |
 | [Engine Formalism](docs/engine-formalism.md) | Algebraic properties, flow diagrams, correctness laws. |
 | [Pub/Sub](docs/pubsub.md) | `mult`, `pub`, buffers, async-sequence-based fan-out. |
-| [Distributed](docs/distributed.md) | `defn-spin-remote`, `spin-remote`, spin↔channel bridge; convergent signal sync; workspace reflection + cross-system forking. |
 | [SCI Integration](docs/sci-integration.md) | Sandboxed spin execution via the Small Clojure Interpreter. |
 | [World Scopes and Search](docs/world-scopes.md) | Finite families of canonical forked worlds, Monte Carlo tree search, recursive SCI interpreters. Inference over worlds is [foerster](https://github.com/replikativ/foerster). |
 

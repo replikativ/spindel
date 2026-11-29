@@ -114,25 +114,20 @@
   "A computation of `source`'s latest value: a run whose value was overtaken
    while it waited delivers the newest one."
   [source]
-  (let [latest (clojure.core/atom nil)
-        version (clojure.core/atom 0)]
-    (if (v2/handle? source)
-      (spin (let [mine (swap! version inc)
-                  v (await source)]
-              (reset! latest v)
-              (if (= @version mine) v @latest)))
-      (spin source))))
+  ;; Only the current run can publish. A replaced run's late delivery
+  ;; is discarded by the engine before its await continuation can run.
+  (if (v2/handle? source)
+    (spin (await source))
+    (spin source)))
 
 (defn accumulate
   "A computation tracking `signal` that merges each new interval into the
    ones not yet delivered, with the associative `merge-fn` (e.g.
    iv/merge-intervals), so rate control loses no deltas."
   [signal merge-fn]
-  (let [acc (clojure.core/atom nil)]
-    (spin (let [cur (v2/track signal)
-                merged (merge-fn @acc cur)]
-            (reset! acc merged)
-            merged))))
+  (let [acc (v2/atom nil)]
+    (spin (let [cur (v2/track signal)]
+            (swap! acc merge-fn cur)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Errors as values (old attempt/absolve)

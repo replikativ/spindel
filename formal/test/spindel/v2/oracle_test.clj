@@ -41,6 +41,7 @@
             [spindel.v2.engine :as en]
             [spindel.v2.inv :as inv]
             [spindel.v2.oracle :as o]
+            [spindel.v2.rerun :as rerun]
             [spindel.v2.layer2.sys :as sys]
             [spindel.v2.local :as lc]))
 
@@ -685,20 +686,26 @@
         refusal (first (keep-indexed (fn [i entry] (when (false? (:accepted entry)) i)) entries))
         before {:next-id 12 :effect-index 0 :cursor 0}
         instrument (fn [after] (assoc-in entries [refusal :refusal-state] {:before before :after after}))
-        replay (fn [l required?]
-                 (get-in (o/replay-family {:w {:log l :kind :root :refusal-state? required?}}) [:w :res]))
+        replay (fn [l required? & opts]
+                 (get-in (apply o/replay-family {:w {:log l :kind :root :refusal-state? required?}} opts)
+                         [:w :res]))
         refusal-issues (fn [result]
                          (some #(when (= refusal (:commit %)) (:refusal-state %)) (:divergences result)))]
     (is (zero? (:n-divergences (replay entries false))))
     (is (zero? (:n-divergences (replay (instrument before) true))))
     (is (= #{:next-id :effect-index :cursor}
            (into #{} (map :field) (refusal-issues (replay entries true)))))
-    (let [result (replay (instrument {:next-id 13 :effect-index 1 :cursor 1}) false)]
+    (let [drift (instrument {:next-id 13 :effect-index 1 :cursor 1})
+          result (replay drift false)
+          fail-fast (replay drift false :fail-fast? true)]
       (is (= 1 (:n-real result)))
       (is (= [{:field :next-id :reason :changed :before 12 :after 13}
               {:field :effect-index :reason :changed :before 0 :after 1}
               {:field :cursor :reason :changed :before 0 :after 1}]
-             (refusal-issues result))))))
+             (refusal-issues result)))
+      (is (= (count entries) (count (:worlds result))))
+      (is (= (inc refusal) (count (:worlds fail-fast))))
+      (is (= (:divergences result) (:divergences fail-fast))))))
 
 (deftest projection-roundtrip-refusals
   (doseq [n ["43-root" "43-hostfork" "43-effect" "44-w" "45-w" "46-w" "47-w" "48-w" "49-w" "50-w"]]
@@ -1184,3 +1191,30 @@
       (let [entries (:log (spec world))]
         (is (= [(count entries) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str world))
         (is (= 1 (count (filter #(= :resource-ack (first (:item %))) entries))))))))
+
+(deftest host-rerun-replays-in-lockstep
+  (doseq [n [85 86]]
+    (let [log (o/read-log (str dir "log-sample-" n "-w.edn"))
+          res (o/replay log :strict? true)]
+      (is (= 1 (count (filter #(= :rerun (first (:item %))) log))))
+      (is (= (count log) (:checked res)))
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (str "sample " n)))))
+
+(deftest forced-restart-takes-priority-over-a-fired-edge
+  (let [log (o/read-log (str dir "log-sample-86-w.edn"))
+        before (vec (take-while #(not= :rerun (first (:item %))) log))
+        world (peek (:worlds (o/replay before :worlds? true)))
+        [_ cid] (:item (nth log (count before)))
+        [_ _ debtor] (:item (first (filter #(= :track (first (:item %))) before)))
+        write (:item (o/adapt :table {:w world} [:write debtor 42]))
+        fired (:world (en/world-step world write))
+        forced (:world (en/then-rule-r (rerun/t27-rerun fired cid)))]
+    (is (some? (en/entry-edge fired cid)))
+    (is (true? (:restart (s/comp-find forced cid))))
+    (is (nil? (en/entry-edge forced cid)))
+    (let [o (en/t11-dispatch forced cid (:next-id forced))
+          c (s/comp-find (:world o) cid)]
+      (is (:accepted o))
+      (is (false? (:restart c)))
+      (is (= [debtor] (mapv :source (:adopt-baselines c))))
+      (is (= 1 (count (:adopt-basis c)))))))

@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.v2.lifetime-gc
   "Run compiled Node artifact with --expose-gc. Real GC supplements finite tests."
   (:require [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.v2.dom.elements :as el]
             [org.replikativ.spindel.v2.host :as hs]
             [org.replikativ.spindel.v2.rows :as rw]))
 
@@ -116,10 +117,20 @@
            #(expect-value (v2/resolve-ref p ref) :value
                           (fn [] (v2/release-world! p) (next))))))
 
+(defn- static-vnode []
+  (el/aside (el/span "static child")))
+
+(defn- constant-placement [next]
+  (let [ref (hs/weak (static-vnode))]
+    (until "a hoisted placement releases an unreferenced vnode"
+           #(nil? (hs/deref-weak ref))
+           next)))
+
 (defn -main []
   (when-not (exists? js/gc) (throw (js/Error. "Run node with --expose-gc")))
   (let [done (fn [] (println "LIFETIME GC OK"))
-        neutral (fn [] (neutral-reference done))
+        constant (fn [] (constant-placement done))
+        neutral (fn [] (neutral-reference constant))
         isolated (fn [] (parent-isolation neutral))
         alias (fn [] (surviving-alias isolated))
         churn (fn [] (token-churn alias))
