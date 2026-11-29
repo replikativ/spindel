@@ -707,6 +707,25 @@
   (simp only [await-cycle hc Bool.true_and reach-run-l-eq])
   (exact (reach-run-iff _ _ _ _ hv)))
 
+(a/theorem await-reachable-debtor-refused [w :- World, r :- RunRow, st :- Nat,
+                                           ds :- (List Nat), mode :- Nat, k :- Nat,
+                                           fresh :- Nat, mine :- (List Nat)]
+  (=> (= (well-formed w) true) (= (tok-run w st) (Option.some RunRow r))
+      (= (in-comp w r) true) (Reach (dep-debtors (:edges w)) ds (:of r))
+      (= (world-step w (Item.await st ds mode k fresh mine)) (refuse w)))
+  (intros wf token comp path)
+  (have cyclic := (Iff.mpr (await-cycle-iff w r ds wf comp) path))
+  (have no (= (await-ok w r ds mode fresh) false))
+  (simp only [await-ok cyclic Bool.not_true Bool.and_false])
+  (have refused (= (transition w (Item.await st ds mode k fresh mine)) (refuse w)))
+  (cases guard (await-refused w st ds mode))
+  (case [false] (simp only [transition guard t6-await token no Bool.false_and]))
+  (case [true] (simp only [transition guard]))
+  (apply (step-refuse w (Item.await st ds mode k fresh mine)))
+  (simp only [raw then-cancel-losers
+              (host-guarded-transition-non-host w (Item.await st ds mode k fresh mine) (rfl))
+              refused refuse]))
+
 (a/theorem current-members-entry-not-self [xm :- (List Nat), w :- World, r :- RunRow, ds :- (List Nat), mode :- Nat, st :- Nat, fresh :- Nat]
   (=> (current-members-entry xm w r ds mode st fresh) (= (comp-has w (:of r)) true)
       (= (reach-mem (:of r) ds) false))
