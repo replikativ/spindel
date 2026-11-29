@@ -300,7 +300,9 @@ the remaining obligations for formal acceptance.
     `k2` takes the holder in an item queued before `m` can complete; any
     failure undoes the reservation. Refused: a counted `(fork)`-effect
     child (it stays in its scope), `k2` the current owner, released or
-    complete, or `k2` = `m` or a world `m` owns (a cycle). The token move is
+    complete, or `k2` = `m` or a world `m` owns. A move is also refused if it
+    would close a cycle through a designated owner awaiting acceptance or
+    an outstanding cleanup join. The token move is
     no log item. `descendant?(w, a)` is the lineage test; transfers change
     no answer.
   - Z#75 (I12, I14, §4.5.6, C1 Q5/Q8, T1/T2/T20; found by the ansatz formal
@@ -2007,7 +2009,11 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    The family admission rule checks the capability, declaration, native
    resource identity and live, terminal or cached admission evidence. Strict
    replay checks physical registration counts per capability and the actual
-   T26 continuation, cause and ordered cleanup failures at handoff. The adapter
+   T26 continuation, cause and ordered cleanup failures at handoff. These
+   identity checks apply to JVM verification journals, including JVM-hosted
+   SCI. CLJS uses zero for opaque identities. Node tests check observable
+   behavior. Replay checks declaration edges against the installation and
+   transfer history and checks target birth in the world or family journal. The adapter
    lemmas cover shared registration, first terminal claim, late withdrawal
    and inert repeated return. Family replay does not reconstruct the physical
    claim, registration return and withdrawal interleaving.
