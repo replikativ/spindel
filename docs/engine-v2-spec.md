@@ -286,8 +286,9 @@ prototypes are not acceptance evidence for this smaller operation API.
     Forks and instances start unsealed. `unseal` is refused in a released
     world. `diff(W′)` lists the inherited sources the mergeable fork changed,
     with base and current value; the base value is recorded at the fork's
-    first copy of the row, which precedes its first change. `merge` requires
-    the child sealed and quiescent as above (no unretired run, cleanup entry
+    first copy of the row, which precedes its first change. `merge` uses this
+    recorded basis and requires the child's recorded parent as its target.
+    It requires the child sealed and quiescent as above (no unretired run, cleanup entry
     or outstanding resource, empty ingress; model F2: a run parked on an
     armed resource could fire and write after the seal), and the parent
     unsealed. A source both sides changed is passed to the caller's

@@ -56,9 +56,10 @@
         [hj (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (:joins (cells k)) (List.nil Join))))]
         [hp (forall [p :- Nat] (= (:live (pubs p)) false))]
         [hr0 (forall [k :- Nat] (= (:rpend (cells k)) false))]
+        [hm0 (forall [k :- Nat] (= (:mergeable (cells k)) false))]
         :where [cells pubs])
   (step [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [it Item] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-step cells k it) pubs])
-  (fork [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] :where [(sys-fork cells k m owner) pubs])
+  (fork [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner Nat] [mergeable Bool] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] :where [(sys-fork cells k m owner mergeable) pubs])
   (wake [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-wake cells k) pubs])
   (accept [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [r (SysReach cells pubs)]  :where [(sys-accept cells k m) pubs])
   (complete [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-complete cells k) pubs])
@@ -69,8 +70,8 @@
   (instantiate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [m Nat] [owner Nat] [r (SysReach cells pubs)] [hlp (= (:live (pubs p)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] :where [(sys-instantiate-g cells pubs p m owner) pubs])
   (activate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [v Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells m)) false)] :where [(sys-activate cells m v) pubs])
   (abandon [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-abandon cells pubs p) (pubs-abandon pubs p)])
-  (merge [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [b World] [rv (=> Nat Nat Nat Nat (Option Nat))] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] [hr1 (= (:rpend (cells m)) false)] :where [(sys-merge cells k m b rv) pubs])
-  (merge-release [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [b World] [rv (=> Nat Nat Nat Nat (Option Nat))] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] [hr1 (= (:rpend (cells m)) false)] :where [(sys-merge-release cells k m b rv) pubs])
+  (merge [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [rv (=> Nat Nat Nat Nat (Option Nat))] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] [hr1 (= (:rpend (cells m)) false)] :where [(sys-merge cells k m rv) pubs])
+  (merge-release [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [rv (=> Nat Nat Nat Nat (Option Nat))] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] [hr1 (= (:rpend (cells m)) false)] :where [(sys-merge-release cells k m rv) pubs])
   (seal [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-seal cells k) pubs])
   (idle-release [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [r (SysReach cells pubs)]  :where [(sys-idle-release cells m) pubs])
   (release-unborn [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-release-unborn cells k) pubs])
@@ -91,17 +92,17 @@
 (a/theorem sys-reach-inv [cells :- (=> Nat Cell), pubs :- (=> Nat Pub)] (=> (SysReach cells pubs) (sysinv cells pubs))
   (intro hr)
   (induction hr)
-  (case [init cells pubs h0 hc hj hp hr0]
+  (case [init cells pubs h0 hc hj hp hr0 hm0]
     (exact (sysinv-mk cells pubs (sinv-init cells h0) (pinv-none pubs hp) (cinv-none cells hc) (qsinv-init cells h0)
              (qpinv-none pubs hp) (jinv-init cells hj))))
   (case [step cells pubs k it r hr0 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-step cells k it S) Pp (cinv-step-q cells k it S Q Cc) (qsinv-step cells k it S Q) QP (jinv-step cells k it J))))
-  (case [fork cells pubs k m owner r hl hf hr0 hnr ih]
+  (case [fork cells pubs k m owner mergeable r hl hf hr0 hnr ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-fork cells k m owner S hl) Pp (cinv-fork cells k m owner Cc hf) (qsinv-fork cells k m owner Q hl) QP (jinv-fork cells k m owner J))))
+    (exact (sysinv-mk _ _ (sinv-fork cells k m owner mergeable S hl) Pp (cinv-fork cells k m owner mergeable Cc hf) (qsinv-fork cells k m owner mergeable Q hl) QP (jinv-fork cells k m owner mergeable J))))
   (case [wake cells pubs k r hr0 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
@@ -142,14 +143,14 @@
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-step cells (:cell (pubs p)) (Item.cancel (:run (pubs p))) S) (pinv-abandon pubs p Pp) (cinv-abandon-q cells pubs p S Q Cc) (qsinv-abandon cells pubs p S Q) (qpinv-abandon pubs p QP) (jinv-abandon cells pubs p J))))
-  (case [merge cells pubs k m b rv r hr0 hr1 ih]
+  (case [merge cells pubs k m rv r hr0 hr1 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-merge cells k m b rv S) Pp (cinv-merge-q cells k m b rv S Q Cc) (qsinv-merge cells k m b rv S Q) QP (jinv-merge cells k m b rv J))))
-  (case [merge-release cells pubs k m b rv r hr0 hr1 ih]
+    (exact (sysinv-mk _ _ (sinv-merge cells k m rv S) Pp (cinv-merge-q cells k m rv S Q Cc) (qsinv-merge cells k m rv S Q) QP (jinv-merge cells k m rv J))))
+  (case [merge-release cells pubs k m rv r hr0 hr1 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-merge-release cells k m b rv S) Pp (cinv-merge-release-q cells k m b rv S Q Cc) (qsinv-merge-release cells k m b rv S Q) QP (jinv-merge-release cells k m b rv J))))
+    (exact (sysinv-mk _ _ (sinv-merge-release cells k m rv S) Pp (cinv-merge-release-q cells k m rv S Q Cc) (qsinv-merge-release cells k m rv S Q) QP (jinv-merge-release cells k m rv J))))
   (case [seal cells pubs k r hr0 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
@@ -217,9 +218,9 @@
 (a/theorem sys-reach-rinv [cells :- (=> Nat Cell), pubs :- (=> Nat Pub)] (=> (SysReach cells pubs) (rinv cells))
   (intro hr)
   (induction hr)
-  (case [init cells pubs h0 hc hj hp hr0] (exact (rinv-init cells hr0)))
+  (case [init cells pubs h0 hc hj hp hr0 hm0] (exact (rinv-init cells hr0)))
   (case [step cells pubs k it r hr0 ih] (exact (rinv-step cells k it ih hr0)))
-  (case [fork cells pubs k m owner r hl hf hr0 hnr ih] (exact (rinv-fork cells k m owner ih)))
+  (case [fork cells pubs k m owner mergeable r hl hf hr0 hnr ih] (exact (rinv-fork cells k m owner mergeable ih)))
   (case [wake cells pubs k r hr0 ih] (exact (rinv-wake cells k ih hr0)))
   (case [accept cells pubs k m r ih] (exact (rinv-accept cells k m ih)))
   (case [complete cells pubs k r ih] (exact (rinv-complete cells k ih)))
@@ -230,8 +231,8 @@
   (case [instantiate cells pubs p m owner r hlp hf ih] (exact (rinv-instantiate-g cells pubs p m owner ih)))
   (case [activate cells pubs m v r hr0 ih] (exact (rinv-activate cells m v ih hr0)))
   (case [abandon cells pubs p r hr0 ih] (simp only [sys-abandon]) (exact (rinv-step cells _ _ ih hr0)))
-  (case [merge cells pubs k m b rv r hr0 hr1 ih] (exact (rinv-merge cells k m b rv ih hr0)))
-  (case [merge-release cells pubs k m b rv r hr0 hr1 ih] (exact (rinv-merge-release cells k m b rv ih hr0 hr1)))
+  (case [merge cells pubs k m rv r hr0 hr1 ih] (exact (rinv-merge cells k m rv ih hr0)))
+  (case [merge-release cells pubs k m rv r hr0 hr1 ih] (exact (rinv-merge-release cells k m rv ih hr0 hr1)))
   (case [seal cells pubs k r hr0 ih] (exact (rinv-seal cells k ih)))
   (case [idle-release cells pubs m r ih] (exact (rinv-idle-release cells m ih)))
   (case [release-unborn cells pubs k r hr0 ih] (exact (rinv-release-unborn cells k ih hr0)))

@@ -136,11 +136,18 @@
 (deftest c2-seal-and-merge-release
   (let [{:keys [basis parent child]} (fork-worlds)
         it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
-        cell (fn [w sealed] (sys/->Cell w true 1 s/root-scope-id [] false 0 [] false [] [] sealed false w))
-        cells (fn [sealed] (fn [k] (case (long k) 1 (cell parent false) 2 (cell child sealed) (cell s/empty-world false))))
-        sealed ((sys/sys-seal (cells false) 2) 2)
+        cell (fn [w sealed] (sys/->Cell w true 1 s/root-scope-id [] false 0 [] false [] [] sealed false w false))
+        cells (fn [mergeable?]
+                (let [initial (fn [k] (cell (if (#{1 3} k) basis s/empty-world) false))
+                      forked (sys/sys-fork initial 1 2 s/root-scope-id mergeable?)]
+                  (fn [k] (case (long k)
+                            1 (assoc (forked k) :world parent)
+                            2 (assoc (forked k) :world child)
+                            (forked k)))))
+        sealed ((sys/sys-seal (cells true) 2) 2)
         w (:world sealed)]
     (is (true? (:sealed sealed)))
+    (is (= basis (:rworld sealed)) "the merge sees the recorded inherited values and versions")
     (is (false? (en/slice-held w)) "the host acts between slices")
     (is (= w (:world (sys/cell-step sealed (it :write 3 7)))) "a host write is refused")
     (is (not= w (:world (sys/cell-step (cell child false) (it :write 3 7)))) "unsealed it is taken")
@@ -148,20 +155,25 @@
     (is (not= w (:world (sys/cell-step sealed (it :spawn-top s/root-scope-id 1 (:next-id w) [] false))))
         "a spawn item is processed: admissions are refused at admission, before any item (Z#74)")
     (is (true? (:released (:world (sys/cell-step sealed (it :release-world))))) "release is taken")
-    (let [c0 (cells false) c1 (sys/sys-merge-release c0 1 2 basis sys/refuse-all)]
+    (let [c0 (cells true) c1 (sys/sys-merge-release c0 1 2 sys/refuse-all)]
       (is (= (map c0 [1 2]) (map c1 [1 2])) "unsealed: the system is unchanged"))
-    (let [c0 (sys/sys-seal (cells false) 2) c1 (sys/sys-merge-release c0 1 2 basis sys/refuse-all)]
+    (let [c0 (sys/sys-seal (cells true) 2) c1 (sys/sys-merge-release c0 1 2 sys/refuse-all)]
       (is (= (sys/merge-world parent child basis sys/refuse-all true) (:world (c1 1))) "the parent is merged")
       (is (true? (:released (:world (c1 2)))) "the child is released")
-      (is (= (map c0 [1 2]) (map (sys/sys-merge-release c0 2 2 basis sys/refuse-all) [1 2])) "into itself: refused"))
-    (let [c0 (sys/sys-seal (sys/sys-seal (cells false) 2) 1) c1 (sys/sys-merge-release c0 1 2 basis sys/refuse-all)]
+      (is (= (map c0 [1 2]) (map (sys/sys-merge-release c0 2 2 sys/refuse-all) [1 2])) "into itself: refused")
+      (is (= (map c0 [1 2 3]) (map (sys/sys-merge-release c0 3 2 sys/refuse-all) [1 2 3]))
+          "the unrelated world sees the same signal id but cannot receive the merge"))
+    (let [c0 (sys/sys-seal (cells false) 2)]
+      (is (= (map c0 [1 2]) (map (sys/sys-merge-release c0 1 2 sys/refuse-all) [1 2]))
+          "an ordinary sealed fork is refused"))
+    (let [c0 (sys/sys-seal (sys/sys-seal (cells true) 2) 1) c1 (sys/sys-merge-release c0 1 2 sys/refuse-all)]
       (is (= (map c0 [1 2]) (map c1 [1 2])) "a sealed parent refuses (Z#74)"))
     (is (true? (sys/settled child)) "the sample's child is settled (§9)")))
 
 (deftest idle-release-fires-on-an-idle-world-only
   (let [{:keys [child]} (fork-worlds)
         it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
-        cell (fn [w] (sys/->Cell w true 1 s/root-scope-id [] false 0 [] false [] [] false false w))
+        cell (fn [w] (sys/->Cell w true 1 s/root-scope-id [] false 0 [] false [] [] false false w false))
         cells (fn [w] (fn [k] (cell (if (= k 2) w s/empty-world))))
         step (fn [w i] (let [o (en/world-step w i)] (is (:accepted o) (pr-str i)) (:world o)))
         ;; the host lets go: every handle dropped, every host edge removed
@@ -244,7 +256,7 @@
     (:world (en/world-step w3 (it :await st [(dec (:next-id w3))] s/am-one 1 (:next-id w3) [])))))
 
 (defn- c1-cell [w & {:keys [parent unborn pending] :or {parent 0 unborn false pending 0}}]
-  (sys/->Cell w true parent s/root-scope-id [] unborn pending [] false [] [] false false w))
+  (sys/->Cell w true parent s/root-scope-id [] unborn pending [] false [] [] false false w false))
 (defn- c1-cells [m] (fn [k] (get m k (c1-cell s/empty-world))))
 (defn- released [w] (:world (en/world-step w [(o/ctor-idx :release-world)])))
 
@@ -288,7 +300,7 @@
 (deftest c1-fork-discharge
   (let [w (released-busy)
         z (:id (first (:res w)))
-        cells (sys/sys-fork (c1-cells {1 (c1-cell w)}) 1 2 s/root-scope-id)
+        cells (sys/sys-fork (c1-cells {1 (c1-cell w)}) 1 2 s/root-scope-id false)
         woken (sys/sys-wake cells 2)]
     (is (= s/rp-cancelling (:phase (first (:res w)))) "released with a cancelling offload")
     (is (some #{z} (:dormant (cells 2))) "inherited by the fork")
@@ -307,12 +319,12 @@
     (is (true? (:unborn (e4 3)))) (is (true? (:released (:world (e4 3)))) "E4: released, still unborn")
     (doseq [[label cells] [["an unborn instance" unborn] ["an E4-released instance" e4]]]
       (testing label
-        (let [f (sys/sys-fork cells 3 4 s/root-scope-id)
+        (let [f (sys/sys-fork cells 3 4 s/root-scope-id false)
               fe (sys/sys-fork-effect cells 3 4 s/root-scope-id (:stamp r) 0 7)]
           (is (= [(cells 3) (cells 4)] [(f 3) (f 4)]) "host fork refused: no child, the source unchanged")
           (is (= [(cells 3) (cells 4)] [(fe 3) (fe 4)]) "fork effect refused"))))
     (testing "a born cell forks (both forms)"
-      (let [f (sys/sys-fork born 3 4 s/root-scope-id)
+      (let [f (sys/sys-fork born 3 4 s/root-scope-id false)
             fe (sys/sys-fork-effect born 3 4 s/root-scope-id (:stamp r) 0 7)]
         (is (= w (:world (f 4))) "the child starts from the parent's world")
         (is (= [3 3] [(:parent (f 4)) (:parent (fe 4))]))
@@ -400,7 +412,7 @@
         r (first (:runs w))
         k (:id (first (:tasks w)))
         cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 (sys/->TaskHandle 1 k))
-        f (sys/sys-fork cells 1 2 s/root-scope-id)
+        f (sys/sys-fork cells 1 2 s/root-scope-id false)
         fe (sys/sys-fork-effect cells 1 2 s/root-scope-id (:stamp r) 0 7)
         inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 1 99 (:id r) w true)) 0 2 s/root-scope-id)]
     (is (= [k] (pj (cells 1))))
@@ -491,7 +503,7 @@
   (let [{:keys [w sc mid cells]} (forked)
         [k items] (finish-task w)
         done (reduce (fn [cs i] (sys/sys-step cs 1 i)) cells items)
-        f (sys/sys-fork done 1 3 s/root-scope-id)
+        f (sys/sys-fork done 1 3 s/root-scope-id false)
         rel (sys/sys-step f 3 [(o/ctor-idx :release-world)])
         dr (sys/sys-drain rel 3)]
     (is (= [mid] (:norm (f 3))) "the inherited marker is the child's W-NORMALIZE")
@@ -505,7 +517,7 @@
     (is (empty? (:norm (dr 3))))
     (is (= (dr 1) (rel 1) (done 1)) "the parent keeps its count")
     (testing "the parent's pending W-NORMALIZE is inherited too (a fork of the undrained child)"
-      (is (= [mid] (:norm ((sys/sys-fork rel 3 4 s/root-scope-id) 4)))))
+      (is (= [mid] (:norm ((sys/sys-fork rel 3 4 s/root-scope-id false) 4)))))
     (testing "an unborn cell does not drain"
       (let [u (c1-cells {5 (assoc (c1-cell (:world (f 3)) :unborn true :pending 99) :norm [mid])})]
         (is (= (u 5) ((sys/sys-drain u 5) 5)))))))
@@ -513,7 +525,7 @@
 ;; C2 R6, the engine's protocol: reserve in the new owner, then move; a completion in between, a counted fork
 ;; or a cycle undoes or refuses it; lineage stays; unseal clears the flag unless released
 (deftest c2-transfer-protocol
-  (let [cell (fn [parent owner kids] (sys/->Cell s/empty-world true parent owner [] false 0 kids false [] [] false false s/empty-world))
+  (let [cell (fn [parent owner kids] (sys/->Cell s/empty-world true parent owner [] false 0 kids false [] [] false false s/empty-world false))
         cells (fn [k] (case (long k) 1 (cell 0 0 [2 3]) 2 (cell 1 1 []) 3 (cell 1 1 []) (cell 0 0 [])))
         fuel [0 0 0 0]
         root s/root-scope-id
