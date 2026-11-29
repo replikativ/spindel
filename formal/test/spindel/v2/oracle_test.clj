@@ -1299,3 +1299,36 @@
         truncated (assoc-in entries [at :handoff 3 1] [])]
     (is (seq (get-in entries [at :handoff 3 1])))
     (is (some #(= :handoff (:field %)) (mapcat :diffs (:divergences (o/replay truncated :strict? true)))))))
+
+(deftest strict-ownership-and-origin-evidence
+  (let [xs (log "z66-operations")
+        at (fn [tag] (second (keep-indexed #(when (= tag (first (:item %2))) %1) xs)))
+        q (at :await-finalization) d (at :cleanup-complete) rid (get-in xs [q :item 1])
+        reroute (assoc-in xs [d :item 5] :forked)]
+    (doseq [changed [reroute (assoc-in reroute [q :adapter-starts] 0)
+                     (-> xs (assoc-in [q :item 5] 9000)
+                         (assoc-in [q :item 8 :declared] [1 9000 [9000 1]])
+                         (assoc-in [q :item 8 :owners] [9000])
+                         (assoc-in [q :proj :runs rid :cleanup-wait :target] 9000))
+                     (assoc-in xs [q :item 8 :declared 2] [3 9000 1])]]
+      (is (seq (:divergences (o/replay changed :strict? true)))))))
+
+(deftest declaration-uses-the-owner-at-its-cut
+  (let [root (log "z66-transfer-root") observer (log "z66-transfer-observer")
+        fork (first (keep-indexed #(when (= :fork-host (first (:item %2))) %1) root))
+        q (first (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) observer))
+        replay (fn [xs] (get-in (o/replay-family {:root {:kind :root :log root}
+                                                  :observer {:kind :fork-host :from :root :at fork :log xs}}
+                                                 :strict? true) [:observer :res :divergences]))
+        [decl observed] (get-in observer [q :item 8 :owner-cuts])]
+    (is (< decl observed))
+    (is (empty? (replay observer)))
+    (is (seq (replay (assoc-in observer [q :item 8 :owner-cuts] [observed observed]))))))
+
+(deftest instance-target-requires-a-real-savepoint-birth
+  (let [xs (log "z66-instance")
+        q (first (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) xs))
+        replay #(get-in (o/replay-family {:root {:log % :kind :root}} :strict? true) [:root :res :divergences])]
+    (is (empty? (replay xs)))
+    (is (seq (replay (update-in xs [q :owner-events]
+                                (fn [events] (mapv #(if (= :instance (first %)) (assoc % 3 9999) %) events))))))))

@@ -88,7 +88,7 @@
                    :success (:success body) :failure (:failure body) :prior (vec (:prior body))})
      :cleanup-wait (when q (merge (into {} (:token q))
                                   {:target (if (zero? (:resource q)) (:owner-world q)
-                                               {:world (:owner-world q) :resource (:resource q)}) :operation (:operation q) :success (:success q) :failure (:failure q)}))}))
+                                               {:world (:owner-world q) :resource (:resource q)}) :operation (:operation q) :joining (:joining q) :success (:success q) :failure (:failure q)}))}))
 
 (defn world->proj
   "The model World in the engine's projection shape (verify.clj `projection`)."
@@ -187,12 +187,12 @@
 
 (defn opaque-finalizers [n] (vec (repeat n (s/map->Finalizer {:boundary [0] :at 0 :refs [] :generation 0}))))
 
-(defn- target-wait [token target operation success failure]
+(defn- target-wait [token target operation joining success failure]
   (cleanup/->CleanupWait token operation (if (map? target) (:world target) target)
-                         (if (map? target) (:resource target) 0) success failure))
+                         (if (map? target) (:resource target) 0) joining success failure))
 
-(defn- cleanup-wait [{:keys [origin run region sequence target operation success failure]}]
-  (target-wait (cleanup/->CleanupToken origin run region sequence) target operation success failure))
+(defn- cleanup-wait [{:keys [origin run region sequence target operation joining success failure]}]
+  (target-wait (cleanup/->CleanupToken origin run region sequence) target operation joining success failure))
 
 (defn- projected-regions [{:keys [finalizers finalizer] q :cleanup-wait}]
   (let [opened (mapv #(assoc %1 :generation %2) (opaque-finalizers (count finalizers)) finalizers)]
@@ -794,7 +794,7 @@
             decl (cleanup/->CleanupDeclaration (or operation 0) (or decl-origin 0) (or owner 0)
                                                (or (:resource decl-target) 0) (vec lineage))
             token (cleanup/->CleanupToken origin run region sequence)]
-        (apply-item :wait run (target-wait token target (or operation 0) success failure)
+        (apply-item :wait run (target-wait token target (or operation 0) (not (or terminal cached)) success failure)
                     (vec (keys owners)) decl (if cached [3 (first cached)] [0])
                     (boolean terminal) (vec (get native-resources owner))))
       :cleanup-complete
@@ -815,11 +815,39 @@
                                                 (if (= 2 (first control)) true
                                                     (let [result (second control)] [(:value result) (vec (:failures result))]))])))))))
 
+(defn- fork-births [entries]
+  (into #{} (keep (fn [{:keys [accepted item]}]
+                    (when (and accepted (#{:fork :fork-host} (first item))) (peek item)))) entries))
+
+(defn- savepoint-arms [world entries]
+  (into #{} (keep (fn [{:keys [accepted item]}]
+                    (when (and accepted (= :arm (first item)) (= :savepoint (nth item 2 nil)))
+                      [world (peek item)]))) entries))
+
+(defn- ownership-evidence? [births arms entry]
+  (let [{:keys [declared owners owner-cuts]} (last (:item entry))
+        [origin target path] declared
+        child (if (map? target) (:world target) target)
+        edges (:owner-events entry)
+        [declaration observation] owner-cuts
+        valid-path? (fn [cut path]
+                      (let [events (take cut edges)
+                            graph (into {} (filter #(= 2 (count %))) events)
+                            born (into births (keep (fn [[tag instance source arm]]
+                                                     (when (and (= :instance tag) (arms [source arm])) instance)))
+                                       events)]
+                        (and (= child (first path)) (every? born path)
+                             (every? (fn [[c p]] (= p (graph c))) (partition 2 1 path)))))]
+    (and (int? declaration) (int? observation) (<= 0 declaration observation)
+         (= observation (count edges)) (some #{origin} path)
+         (valid-path? declaration path)
+         (or (empty? owners) (valid-path? observation owners)))))
+
 (defn- check-operation
   "One physical registration and one terminal result per local capability.
    The counter is sampled at the physical adapter entry, separately from
    installation of the logical waiter. A fork never registers the copy."
-  [operations w [tag & args] accepted starts]
+  [operations w world-id [tag & args] accepted starts]
   (if-not accepted [operations nil]
     (case tag
       :await-finalization
@@ -839,8 +867,10 @@
             [_ _ waiter] (:boundary (first (:finalizers (s/run-find w rid))))
             prior (get operations operation)
             result [value (= route :error)]
-            forked? (= route :forked)
+            forked? (not= world-id (:origin (:token waiter)))
             issue (cond
+                    (not (#{:value :error :forked} route)) :unknown-delivery-route
+                    (not= forked? (= route :forked)) :wrong-origin-route
                     (not= operation (:operation waiter)) :wrong-operation
                     (and (not forked?) (not= 1 (:starts prior))) :registration-count
                     (and (not forked?) (:result prior) (not= result (:result prior))) :changed-terminal-result)]
@@ -889,7 +919,7 @@
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
-                 i15? refusal-state? native-resources world-id fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+                 i15? refusal-state? native-resources family-births family-arms world-id fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -974,10 +1004,16 @@
                       (rerun/t27-rerun w0 (:rerun a)))
                 outcome (en/then-rule-r raw)
                 w1 (:world outcome)
-                [operations issue] (check-operation (:operations acc) w0 item accepted (:adapter-starts entry))
+                [operations issue] (check-operation (:operations acc) w0 world-id item accepted (:adapter-starts entry))
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
                      issue (conj {:table :runs :field :cleanup-operation :issue issue})
+                     (and (= :await-finalization (first item)) accepted
+                          (not (ownership-evidence? (into (conj (or family-births #{}) world-id)
+                                                          (fork-births (take i log)))
+                                                    (into (or family-arms #{}) (savepoint-arms world-id (take i log)))
+                                                    entry)))
+                     (conj {:table :runs :field :declaration-ownership})
                      (and (= :finalizer-exit (first item)) accepted
                           (not (valid-handoff? (:exit-route raw) (:handoff entry))))
                      (conj {:table :runs :id (second item) :field :handoff
@@ -1107,6 +1143,10 @@
                             [key (or engine-id id (case kind :root 1
                                          (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
                                          :instance nil))]) spec))
+        births (into (into #{} (keep (fn [[key {:keys [kind]}]]
+                                       (when (= :root kind) (ids key))) spec))
+                     (mapcat #(fork-births (:log %)) (vals spec)))
+        arms (into #{} (mapcat (fn [[key {:keys [log]}]] (savepoint-arms (ids key) log)) spec))
         native-resources (into {} (for [[key {:keys [log]}] spec]
                                     [(ids key) (keep (fn [{:keys [accepted item proj]}]
                                                        (when (and accepted (= :arm (first item)) (= :op (nth item 2 nil)))
@@ -1120,7 +1160,7 @@
                    (:fork-host :instance) (pw (inc at))
                    :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
             world-id (ids k)
-            res (replay log :strict? strict? :world-id world-id :native-resources native-resources
+            res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step

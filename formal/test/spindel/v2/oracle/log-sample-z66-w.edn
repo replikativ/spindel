@@ -196,6 +196,7 @@
    8
    9
    {:declared [1 3 [3 1]],
+    :owner-cuts [1 1],
     :owners [3 1],
     :terminal false,
     :cached nil,
@@ -226,14 +227,15 @@
    :runs
    {5
     {:cleanup-wait
-     {:origin 1,
-      :run 5,
-      :region 1,
-      :sequence 0,
-      :target 3,
+     {:run 5,
+      :failure 9,
       :operation 4,
+      :region 1,
       :success 8,
-      :failure 9},
+      :sequence 0,
+      :joining true,
+      :origin 1,
+      :target 3},
      :effect-index 1,
      :epoch 0,
      :stamp 5,
@@ -253,7 +255,8 @@
    :acts {},
    :edges {},
    :cleanup {}},
-  :adapter-starts 1}
+  :adapter-starts 1,
+  :owner-events [[3 1]]}
  {:item [:cleanup-complete 1 5 1 0 :value 10 8 4],
   :accepted true,
   :proj

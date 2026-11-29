@@ -1,4 +1,4 @@
-[{:item [:host-await 4 9],
+[{:item [:cleanup-complete 1 5 1 0 :forked 11 9 4],
   :accepted true,
   :proj
   {:scopes
@@ -6,71 +6,7 @@
     2 {:parent nil, :kind :root, :open true}},
    :pubs {},
    :pins {},
-   :next-id 10,
-   :sources {},
-   :pending-act nil,
-   :tasks
-   {4
-    {:owner 2,
-     :run 5,
-     :inputs [4],
-     :result nil,
-     :handles 1,
-     :local false}},
-   :close-failures [],
-   :comps {},
-   :released false,
-   :forks {},
-   :res {},
-   :runs
-   {5
-    {:cleanup-wait
-     {:origin 1,
-      :run 5,
-      :region 1,
-      :sequence 0,
-      :target 3,
-      :operation 4,
-      :success 8,
-      :failure 9},
-     :effect-index 1,
-     :epoch 0,
-     :stamp 5,
-     :mode :normal,
-     :scope 6,
-     :act :active,
-     :finalizers [],
-     :slice false,
-     :resources [],
-     :of 4,
-     :finalizer
-     {:region 1,
-      :outcome [:ok 5],
-      :prior [],
-      :success 6,
-      :failure 7}}},
-   :acts {},
-   :edges
-   {9
-    {:baseline nil,
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 0,
-     :seen nil,
-     :kind :wait,
-     :at 0,
-     :debtor 4}},
-   :cleanup {}}}
- {:item [:cleanup-complete 1 5 1 0 :forked 11 9 4],
-  :accepted true,
-  :proj
-  {:scopes
-   {6 {:parent 2, :kind :run, :open true},
-    2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
-   :pins {},
-   :next-id 10,
+   :next-id 8,
    :sources {},
    :pending-act nil,
    :tasks
@@ -106,17 +42,7 @@
       :success 6,
       :failure 7}}},
    :acts {},
-   :edges
-   {9
-    {:baseline nil,
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 0,
-     :seen nil,
-     :kind :wait,
-     :at 0,
-     :debtor 4}},
+   :edges {},
    :cleanup {}}}
  {:item [:finalizer-exit 5 1 1 0 :returned 6 [5 []]],
   :accepted true,
@@ -126,7 +52,7 @@
     2 {:parent nil, :kind :root, :open true}},
    :pubs {},
    :pins {},
-   :next-id 10,
+   :next-id 8,
    :sources {},
    :pending-act nil,
    :tasks
@@ -157,20 +83,36 @@
      :of 4,
      :finalizer nil}},
    :acts {},
-   :edges
-   {9
-    {:baseline nil,
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 0,
-     :seen nil,
-     :kind :wait,
-     :at 0,
-     :debtor 4}},
+   :edges {},
    :cleanup {}},
   :handoff [6 false false [5 []]]}
  {:item [:complete 5 1 5],
+  :accepted true,
+  :proj
+  {:scopes {2 {:parent nil, :kind :root, :open true}},
+   :pubs {},
+   :pins {},
+   :next-id 8,
+   :sources {},
+   :pending-act nil,
+   :tasks
+   {4
+    {:owner 2,
+     :run nil,
+     :inputs [4],
+     :result [:ok 5],
+     :handles 1,
+     :local false}},
+   :close-failures [],
+   :comps {},
+   :released false,
+   :forks {},
+   :res {},
+   :runs {},
+   :acts {},
+   :edges {},
+   :cleanup {}}}
+ {:item [:host-await 4 9],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},

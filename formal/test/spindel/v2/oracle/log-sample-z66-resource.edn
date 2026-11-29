@@ -196,6 +196,7 @@
    12
    13
    {:declared [1 {:world 3, :resource 7} [3 1]],
+    :owner-cuts [1 1],
     :owners [3 1],
     :terminal false,
     :cached nil,
@@ -226,14 +227,15 @@
    :runs
    {11
     {:cleanup-wait
-     {:origin 1,
-      :run 11,
-      :region 1,
-      :sequence 0,
-      :target {:world 3, :resource 7},
+     {:run 11,
+      :failure 13,
       :operation 9,
+      :region 1,
       :success 12,
-      :failure 13},
+      :sequence 0,
+      :joining true,
+      :origin 1,
+      :target {:world 3, :resource 7}},
      :effect-index 1,
      :epoch 0,
      :stamp 11,
@@ -253,7 +255,8 @@
    :acts {},
    :edges {},
    :cleanup {}},
-  :adapter-starts 1}
+  :adapter-starts 1,
+  :owner-events [[3 1]]}
  {:item [:cleanup-complete 1 11 1 0 :value 15 12 9],
   :accepted true,
   :proj
@@ -262,7 +265,7 @@
     2 {:parent nil, :kind :root, :open true}},
    :pubs {},
    :pins {},
-   :next-id 14,
+   :next-id 13,
    :sources {},
    :pending-act nil,
    :tasks
@@ -308,7 +311,7 @@
     2 {:parent nil, :kind :root, :open true}},
    :pubs {},
    :pins {},
-   :next-id 14,
+   :next-id 13,
    :sources {},
    :pending-act nil,
    :tasks

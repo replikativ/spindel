@@ -111,3 +111,38 @@
   (v2/release-world! w)
   (assert (true? (v2/await-complete w 2000 :timeout)))
   (spit "formal/test/spindel/v2/oracle/log-sample-z66-operations.edn" (with-out-str (pp/pprint (verify/log w)))))
+
+;; Declaration after a transfer, first observation after a second transfer
+;; and physical completion. Birth, declaration and admission have different cuts.
+(let [root (v2/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
+      w (v2/fork! root) target (v2/fork! root)]
+  (assert (v2/transfer! target w))
+  (let [op (v2/cleanup-operation w target (fn [ok _] (v2/on-complete target #(ok :done))))]
+    (assert (v2/transfer! target root))
+    (v2/release-world! target)
+    (assert (true? (v2/await-complete target 2000 :timeout)))
+    (let [t (binding [v2/*world* w] (task (try :body (finally (v2/await-finalization op)))))]
+      (assert (= :body (v2/value t 2000 :timeout)))))
+  (v2/release-world! root)
+  (assert (true? (v2/await-complete root 2000 :timeout)))
+  (doseq [[suffix world] [["root" root] ["observer" w]]]
+    (spit (str "formal/test/spindel/v2/oracle/log-sample-z66-transfer-" suffix ".edn")
+          (with-out-str (pp/pprint (verify/log world))))))
+
+;; Instances have a savepoint birth rather than a :fork-host item.
+(let [w (v2/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
+      pub (promise)]
+  (v2/install-handlers! w {:p #(deliver pub %)})
+  (let [source (binding [v2/*world* w] (task (v2/savepoint :p 0)))
+        p (deref pub 2000 nil)
+        child (v2/instantiate p)]
+    (v2/activate! child :born)
+    (let [op (v2/cleanup-operation w child (fn [ok _] (ok :done) nil))
+          t (binding [v2/*world* w] (task (try :body (finally (v2/await-finalization op)))))]
+      (assert (= :body (v2/value t 2000 :timeout))))
+    (v2/dispose! p)
+    (v2/release-world! child)
+    (v2/release-world! w)
+    (assert (true? (v2/await-complete w 2000 :timeout)))
+    (spit "formal/test/spindel/v2/oracle/log-sample-z66-instance.edn"
+          (with-out-str (pp/pprint (verify/log w))))))
