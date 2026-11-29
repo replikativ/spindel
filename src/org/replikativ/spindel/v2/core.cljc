@@ -2182,6 +2182,7 @@
             at (next-at! r)
             aid (alloc-id! w)
             n (count ds)
+            by-debtor (when (> n 1) (hs/imap))
             members (object-array n)
             slots (object-array n)
             in-comp? (comp? x)
@@ -2199,9 +2200,7 @@
       ;; Member edges; a repeated debtor shares its edge.
         (dotimes [i (if @refused 0 n)]
           (let [d (row-of (nth ds i))
-                prev (loop [j 0] (when (< j i)
-                                   (let [m (rv w (aget members j))]
-                                     (if (and m (identical? d (rv w (g m rw/E-DEBTOR)))) m (recur (inc j))))))]
+                prev (when by-debtor (hs/mget by-debtor d))]
             (cond
               prev (aset members i prev)
               in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
@@ -2214,7 +2213,11 @@
                                (aset members i e))))
               (and (source? d) (not (deferred? d))) nil       ; a task reads a signal once
               (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
-              :else (aset members i (link! w rw/EK-WAIT nil d at)))))
+              :else (aset members i (link! w rw/EK-WAIT nil d at)))
+            ;; Edge-less reads retain their per-slot T6 allocation behaviour.
+            (when (and by-debtor (nil? prev))
+              (when-let [edge (aget members i)]
+                (hs/mput! by-debtor d edge)))))
         (if-let [d @refused]
           (do (refuse! w [:await (g r rw/ID) (mapv #(g (row-of %) rw/ID) ds) mode aid])
               (ek (cycle-ex x d)))
