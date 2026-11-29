@@ -1,5 +1,7 @@
 (ns org.replikativ.spindel.v2.lexical-cleanup-test
-  (:require #?(:clj [clojure.test :refer [deftest is]]
+  #?(:cljs (:require-macros [org.replikativ.spindel.v2.cleanup-macros :refer [closing recovering]]))
+  (:require #?(:clj [org.replikativ.spindel.v2.cleanup-macros :refer [closing recovering]])
+            #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.rows :as rows]
@@ -274,3 +276,118 @@
           (let [census (v2/release-world! w)]
             (flush! w)
             (is (zero? (census)) (pr-str (remaining-rows w)))))))))
+
+(defn- reply [t]
+  (let [r (atom nil)]
+    (v2/value-async t (fn [v e] (reset! r [v e])))
+    r))
+
+(deftest expanded-catch-cannot-restore-cancelled-body
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) target (v2/fork! w)
+            ok (atom nil) events (atom [])
+            op (v2/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
+        (binding [v2/*world* w]
+          (let [t (task (recovering (closing op)) (swap! events conj :suffix))
+                result (reply t)]
+            (v2/cancel-task! t)
+            (v2/cancel-task! t)
+            (@ok :done)
+            (flush!)
+            (is (v2/cancelled? (first @result)))
+            (is (empty? @events))))
+        (v2/release-world! w)
+        (flush! w)))))
+
+(def ^:dynamic *cleanup-test-binding* :outside)
+
+(deftest refused-entry-leaves-enclosing-finalizers-intact
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) events (atom [])]
+        (binding [v2/*world* w]
+          (let [r (reply
+                   (task
+                    (try
+                      (try :body
+                           (finally
+                             (try (v2/with-path [:path] (swap! events conj :unexpected))
+                                  (catch #?(:clj Throwable :cljs :default) _ (swap! events conj :refused)))
+                             #?(:cljs
+                                (try (binding [*cleanup-test-binding* :inside] (swap! events conj :unexpected))
+                                     (catch :default _ (swap! events conj *cleanup-test-binding*))))))
+                      (finally (swap! events conj :outer)))))]
+            (flush!)
+            (is (= [:body false] @r))
+            (is (= #?(:clj [:refused :outer] :cljs [:refused :outside :outer]) @events))))
+        (v2/release-world! w)
+        (flush! w)))))
+
+(deftest pure-inline-finally-in-a-cleanup-clause
+  (let [w (v2/world {:slice-ms 0}) events (atom [])]
+    (binding [v2/*world* w]
+      (let [r (reply (task (try :body
+                                (finally (try (swap! events conj :inner)
+                                              (finally (swap! events conj :exit)))))))]
+        (is (= [:body false] @r))
+        (is (= [:inner :exit] @events))))
+    (v2/release-world! w)))
+
+(deftest waiting-fork-keeps-its-version-token
+  (with-turns
+    (fn [flush!]
+      (let [p (v2/world {:slice-ms 0}) w (v2/fork! p) target (v2/fork! p {:owner w})
+            token (nth (first (rows/g w rows/W-LINEAGE)) 3)
+            ok (atom nil) op (v2/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
+        (binding [v2/*world* w]
+          (v2/observe! (spin (try :body (finally (v2/await-finalization op)))) (fn [_ _])))
+        (flush!)
+        (v2/release-world! w)
+        (flush!)
+        (is (not (rows/token-dead? token)))
+        (is (not (v2/complete? w)))
+        (@ok :done)
+        (flush! w)
+        (is (rows/token-dead? token))
+        (v2/release-world! p)
+        (flush! p)))))
+
+(deftest completed-child-operation-is-shared-and-repeatable
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0}) child (v2/fork! w)
+            seen (atom []) starts (atom 0)
+            op (v2/cleanup-operation w child (fn [ok _] (swap! starts inc) (v2/on-complete child #(ok :closed))))
+            observe (fn [] (task (try :body (finally (swap! seen conj (v2/await-finalization op))))))]
+        (binding [v2/*world* w]
+          (let [a (reply (observe)) b (reply (observe))]
+            (v2/release-world! child)
+            (flush! child)
+            (let [c (reply (observe))]
+              (flush!)
+              (is (= [:body false] @a @b @c))
+              (is (= [:closed :closed :closed] @seen))
+              (is (= 1 @starts)))))
+        (v2/release-world! w)
+        (flush! w)))))
+
+(deftest inherited-waiters-use-separate-turn-units
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0 :budget 1}) target (v2/fork! w)
+            ok (atom nil) visits (atom 0)
+            op (v2/cleanup-operation w target (fn [f _] (reset! ok f) nil))
+            tasks (binding [v2/*world* w]
+                    (mapv (fn [_] (task (try :body (finally (try (v2/await-finalization op)
+                                                                 (catch #?(:clj Throwable :cljs :default) _
+                                                                   (swap! visits inc))))))) (range 5)))]
+        (flush!)
+        (let [child (v2/fork! w)]
+          (v2/host! child (fn []))
+          (is (<= @visits 1))
+          (flush!)
+          (is (= (count tasks) @visits))
+          (@ok :done)
+          (v2/release-world! w)
+          (flush! w))))))

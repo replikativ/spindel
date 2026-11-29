@@ -35,3 +35,26 @@
        (when finish (finish nil))
        (is (= :body (v2/value t 2000 ::timeout)))
        (finally (v2/release-world! child) (v2/release-world! w))))))
+
+(deftest macro-catch-and-nested-finalizers
+  (checked
+   (let [w (s/vworld) child (v2/fork! w) ready (promise) events (atom [])
+         op (v2/cleanup-operation w child (fn [ok _] (deliver ready ok) nil))
+         p (s/interpreter {:bindings {'op op 'note #(swap! events conj %)}})]
+     (try
+       (let [t (ev w p "(defmacro recover [& b] (list 'try (cons 'do b) '(catch java.lang.Throwable e :recovered)))
+                        (defmacro closing [op] (list 'try :body (list 'finally (list 'await-finalization op))))
+                        (task (recover (closing op)) (note :suffix))")
+             finish (deref ready 2000 nil) joined (promise)]
+         (v2/on-joined t #(deliver joined true))
+         (v2/cancel-task! t)
+         (when finish (finish nil))
+         (is (= true (deref joined 2000 false)))
+         (is (empty? @events)))
+       (reset! events [])
+       (is (= :body (s/outcome (ev w p "(task (try :body (finally (try (note :inner) (finally (note :exit))))))"))))
+       (is (= [:inner :exit] @events))
+       (reset! events [])
+       (is (= :body (s/outcome (ev w p "(task (try (try :body (finally (try (with-path [:x] (note :bad)) (catch java.lang.Throwable e (note :refused))))) (finally (note :outer))))"))))
+       (is (= [:refused :outer] @events))
+       (finally (v2/release-world! w))))))
