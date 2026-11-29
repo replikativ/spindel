@@ -480,8 +480,10 @@ released flag). `layer2.mvcc` refines its ghost value-copy tables.
 incomplete cells and live publication bases. Under `mv-system-rep`, `mv-related-cell-read`
 and `mv-related-publication-read` give physical read correspondence. The empty world has a
 representation, a physical fork copies it to the child, and pruning preserves the relation
-(`mv-initial-world-rep`, `mv-related-fork-copy`, `mv-related-system-prune`). Preservation across
-the full semantic and physical operation sequences, including release and row removal, remains open.
+(`mv-initial-world-rep`, `mv-related-fork-copy`, `mv-related-system-prune`). A semantic drop or
+ready completion corresponds to deactivating its physical slot when the slot is unshared
+(`mv-related-system-drop`, `mv-related-system-finish`). Full simulation still needs the
+reachable slot separation invariant and the correspondence for row edits, release, and publication.
 
 ### Progress obligations
 

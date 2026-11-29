@@ -6,6 +6,7 @@
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
             [spindel.v2.reach :refer [reach-mem]]
+            [spindel.v2.util]
             [spindel.v2.layer2.sys]
             [spindel.v2.layer2.mvcc :refer :all]))
 
@@ -95,3 +96,78 @@
   (have tables := (And.right (And.right copied)))
   (rw [(And.left tables) (And.right tables)])
   (exact ((And.right rep) i)))
+
+(a/defn mv-cell-slot-unshared [cells :- (=> Nat Cell), pubs :- (=> Nat Pub),
+                              cell-slot :- (=> Nat Nat), pub-slot :- (=> Nat Nat), k :- Nat] Prop
+  (And (forall [j :- Nat] (=> (= (Nat.beq j k) false) (= (:live (cells j)) true) (= (:complete (cells j)) false)
+                               (= (Nat.beq (cell-slot j) (cell-slot k)) false)))
+       (forall [p :- Nat] (=> (= (:live (pubs p)) true) (= (Nat.beq (pub-slot p) (cell-slot k)) false)))))
+
+(a/theorem mv-related-world-drop-other [s :- MSt, slot :- Nat, removed :- Nat,
+                                        w :- World, encode :- (=> World Nat Nat)]
+  (=> (= (Nat.beq slot removed) false) (mv-world-rep s slot w encode)
+      (mv-world-rep (mv-drop s removed) slot w encode))
+  (intros distinct rep)
+  (apply And.intro)
+  (change (= ((mv-upd (:act s) removed false) slot) true))
+  (simp only [mv-upd distinct])
+  (exact (And.left rep))
+  (exact (And.right rep)))
+
+(a/theorem mv-related-cell-deactivated [s :- MSt, cells :- (=> Nat Cell), cells2 :- (=> Nat Cell),
+                                        pubs :- (=> Nat Pub), cell-slot :- (=> Nat Nat), pub-slot :- (=> Nat Nat),
+                                        encode :- (=> World Nat Nat), k :- Nat]
+  (=> (mv-system-rep s cells pubs cell-slot pub-slot encode)
+      (mv-cell-slot-unshared cells pubs cell-slot pub-slot k)
+      (forall [j :- Nat] (=> (= (Nat.beq j k) false) (= (cells2 j) (cells j))))
+      (Or (= (:live (cells2 k)) false) (= (:complete (cells2 k)) true))
+      (mv-system-rep (mv-drop s (cell-slot k)) cells2 pubs cell-slot pub-slot encode))
+  (intros rep distinct same inactive)
+  (apply And.intro)
+  (intros j live incomplete)
+  (cases eq (Nat.beq j k))
+  (case [true]
+    (have id := (Nat.eq_of_beq_eq_true eq))
+    (rw [id] at live incomplete)
+    (cases inactive)
+    (case [inl gone] (rw [gone] at live) (cases live))
+    (case [inr done] (rw [done] at incomplete) (cases incomplete)))
+  (case [false]
+    (have cell := (same j eq))
+    (rw [cell] at live incomplete)
+    (rw [cell])
+    (have old := ((And.left rep) j live incomplete))
+    (exact (And.intro (And.left old)
+             (mv-related-world-drop-other s (cell-slot j) (cell-slot k) (:world (cells j)) encode
+               ((And.left distinct) j eq live incomplete) (And.right old)))))
+  (intros p live)
+  (have old := ((And.right rep) p live))
+  (exact (And.intro (And.left old)
+           (mv-related-world-drop-other s (pub-slot p) (cell-slot k) (:basis (pubs p)) encode
+             ((And.right distinct) p live) (And.right old)))))
+
+(a/theorem mv-related-system-drop [s :- MSt, cells :- (=> Nat Cell), pubs :- (=> Nat Pub),
+                                   cell-slot :- (=> Nat Nat), pub-slot :- (=> Nat Nat),
+                                   encode :- (=> World Nat Nat), k :- Nat]
+  (=> (mv-system-rep s cells pubs cell-slot pub-slot encode)
+      (mv-cell-slot-unshared cells pubs cell-slot pub-slot k)
+      (mv-system-rep (mv-drop s (cell-slot k)) (sys-drop cells k) pubs cell-slot pub-slot encode))
+  (intros rep separated)
+  (apply (mv-related-cell-deactivated s cells (sys-drop cells k) pubs cell-slot pub-slot encode k rep separated))
+  (intros j other) (simp only [sys-drop fupd other])
+  (apply Or.inl)
+  (simp only [sys-drop fupd-same drop-cell]))
+
+(a/theorem mv-related-system-finish [s :- MSt, cells :- (=> Nat Cell), pubs :- (=> Nat Pub),
+                                     cell-slot :- (=> Nat Nat), pub-slot :- (=> Nat Nat),
+                                     encode :- (=> World Nat Nat), k :- Nat]
+  (=> (mv-system-rep s cells pubs cell-slot pub-slot encode)
+      (mv-cell-slot-unshared cells pubs cell-slot pub-slot k)
+      (= (complete-ready cells k) true)
+      (mv-system-rep (mv-finish s (cell-slot k)) (sys-complete cells k) pubs cell-slot pub-slot encode))
+  (intros rep separated ready)
+  (change (mv-system-rep (mv-drop s (cell-slot k)) (sys-complete cells k) pubs cell-slot pub-slot encode))
+  (apply (mv-related-cell-deactivated s cells (sys-complete cells k) pubs cell-slot pub-slot encode k rep separated))
+  (intros j other) (simp only [sys-complete ready fupd other])
+  (apply Or.inr)
+  (simp only [sys-complete ready fupd-same complete-cell]))
