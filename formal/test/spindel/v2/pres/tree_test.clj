@@ -98,7 +98,7 @@
   ;; i7-idle and its companions comp-awake-owns-run (awc awr) and alive-runs-listed (kc0 kl0 kd0): parameterised parts, Q := (B p)
   ;; a computation edit is one site per row function, generic in its arguments
   (is (some #{'(comp-start-row rid)} (tree/site-keys 'well-formed-comp-upd)))
-  (is (contains? (get-in @tree/parts ['comp-awake-owns-run :sites]) '[well-formed-comp-upd (comp-cut-row h k bs)]))
+  (is (contains? (get-in @tree/parts ['comp-awake-owns-run :sites]) '[well-formed-comp-upd (comp-cut-row restart reads h k bs)]))
   ;; T6, T-take, T17, T11, schedule, finalize: plumbing in the table, not i7-idle's own proofs
   (doseq [x '[well-formed-t6-await well-formed-t-take well-formed-t17-arm well-formed-t11-dispatch well-formed-t-schedule well-formed-t-finalize well-formed-take-park well-formed-arm-park]]
     (is (tree/variant? idle/G7 x) (str x))))
