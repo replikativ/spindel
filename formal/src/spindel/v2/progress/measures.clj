@@ -36,19 +36,12 @@
   `finalize r` (the cleanup slice is scheduled) leaves mu-f unchanged (pend was already 1).
 
   For a done run, `l2-eventually-retires` proves eventual retirement under `l2-fair-cleanup`
-  on a sequence of snapshots. This premise supplies a later strict decrease or retirement
-  at each observation of a done row. Deriving the premise from dispatch and acknowledgement
-  fairness, and lifting it to release-world, remain paper arguments. Take a done run r. By (b) its measure
-  (mu-f, mu-z) never increases; by (a) every finalizer exit, slice return and acknowledgement
-  strictly decreases it, lexicographically. Under the environment assumptions of L2 (B9: every
-  cleanup slice is finite, so a scheduled cleanup slice performs its `finally-exit`s and returns;
-  a fair scheduler issues `finalize r` while r has a finalizer and no slice is held; every offload
-  returns and every resource is acknowledged) a step that decreases mu(r) is always eventually taken
-  while mu(r) > (0, 0), so by well-foundedness of N x N (lex) mu(r) reaches (0, 0) after finitely
-  many steps, and by (c) r is retired in that step. Release-world (T21) cancels every remaining run
-  (new entries of the measure), each of which is then retired by the same argument; the world
-  measure (the sum of mu over the finitely many done runs) decreases with every such event and
-  never increases for existing runs, so `release-world` completes.
+  on a sequence of snapshots. On an actual step trace, `l2-fair-selection` supplies later
+  retirement or selection of an accepted cleanup action for that run: a finalizer exit or
+  leave, a slice exit, or a resource acknowledgement. `l2-eventually-retires-under-selection`
+  derives retirement from this premise and the trace's chain and slice invariants. Deriving
+  selection from scheduler and environment fairness (B9), and lifting retirement to
+  release-world, remain open.
 
   L5, safety half (`l5-safety`, `l5-dirty`): in a quiescent world (`quiescent`: every run parked
   or done, none holding the slice), a computation c0 that is not idle and not live (in particular
@@ -1301,6 +1294,125 @@
         (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))
   (intros fair hr hd)
   (exact (l2-eventually-retires-within-measure worlds rid (+ (mu-f r) (mu-z r)) fair n r hr hd (Nat.le_refl _))))
+
+;; Cleanup fairness at the level of selected items. Each constructor identifies
+;; an accepted step that decreases one measure component if the run survives.
+(a/inductive CleanupAdvance [w World r RunRow] :in Prop :indices [it Item]
+  (exit [st Nat] [ht (= (tok-run w st) (Option.some RunRow r))]
+    :where [(Item.finally-exit st)])
+  (leave [st Nat] [ht (= (tok-run w st) (Option.some RunRow r))]
+    :where [(Item.finally-leave st)])
+  (slice :where [(Item.slice-exit (:id r))])
+  (ack [z Nat] [resource ResRow] [hf (= (resource-find w z) (Option.some ResRow resource))]
+       [he (= (:id r) (:owner resource))]
+    :where [(Item.resource-ack z)]))
+
+(a/theorem l2-selected-action-decreases [w :- World, r :- RunRow, it :- Item, q :- RunRow]
+  (=> (= (chain-start w) true) (= (slice-holder-ok w) true)
+      (= (run-find w (:id r)) (Option.some RunRow r)) (= (run-done r) true)
+      (CleanupAdvance w r it) (= (:accepted (transition w it)) true)
+      (List.Mem q (:runs (:world (world-step w it)))) (= (:id q) (:id r))
+      (< (+ (mu-f q) (mu-z q)) (+ (mu-f r) (mu-z r))))
+  (intros chain holder found done progress accepted member same)
+  (cases progress)
+  (case [exit st token]
+    (have dec := (finally-exit-dec w st r q chain holder token done accepted member same))
+    (have f := (And.left dec)) (have z := (And.right dec)) (omega))
+  (case [leave st token]
+    (have dec := (finally-leave-dec w st r q chain holder token done accepted member same))
+    (have f := (And.left dec)) (have z := (And.right dec)) (omega))
+  (case [slice]
+    (have dec := (slice-exit-dec w (:id r) r q chain holder found accepted member same))
+    (have f := (And.left dec)) (have z := (And.right dec)) (omega))
+  (case [ack z resource hf he]
+    (have hr := (tbl-find-mem RunRow run-id (:id r) r (:runs w) found))
+    (have dec := (ack-dec w z resource r q chain holder hf hr he done accepted member same))
+    (have f := (And.right dec)) (have z1 := (And.left dec)) (omega)))
+
+(a/defn step-trace [worlds :- (=> Nat World), items :- (=> Nat Item)] Prop
+  (forall [n :- Nat] (= (worlds (+ n 1)) (:world (world-step (worlds n) (items n))))))
+
+(a/theorem l2-trace-measure [worlds :- (=> Nat World), items :- (=> Nat Item),
+                            rid :- Nat, f :- Nat, z :- Nat, n :- Nat, d :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (= (l2-measure rid f z 0 (worlds n)) true)
+      (= (l2-measure rid f z 0 (worlds (+ n d))) true))
+  (intros step chain initial)
+  (induction d)
+  (case [zero] (simp only [Nat.add_zero]) (exact initial))
+  (case [succ d ih]
+    (have after := (step-l2-measure-total rid f z 0 (worlds (+ n d)) (items (+ n d)) (chain (+ n d)) ih))
+    (rw [← (step (+ n d))] at after)
+    (exact after)))
+
+(a/defn l2-fair-selection [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat] Prop
+  (forall [n :- Nat, r :- RunRow]
+    (=> (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+        (Exists (fn [m :- Nat]
+          (Or (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow)))
+              (And (<= n m)
+                (Exists (fn [q :- RunRow]
+                  (And (= (run-find (worlds m) rid) (Option.some RunRow q))
+                       (And (CleanupAdvance (worlds m) q (items m))
+                            (= (:accepted (transition (worlds m) (items m))) true))))))))))))
+
+(a/theorem l2-fair-cleanup-of-selection [worlds :- (=> Nat World), items :- (=> Nat Item), rid :- Nat]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true))
+      (l2-fair-selection worlds items rid) (l2-fair-cleanup worlds rid))
+  (intros step chain holder fair n r hr hd)
+  (have chosen := (fair n r hr hd))
+  (cases chosen)
+  (case [intro m hm]
+    (cases hm)
+    (case [inl absent]
+      (apply (Exists.intro m))
+      (apply (And.intro (And.left absent)))
+      (intros q hq) (rw [(And.right absent)] at hq) (cases hq))
+    (case [inr selected]
+      (have event := (And.right selected))
+      (have ge := (And.left selected))
+      (cases event)
+      (case [intro q hq]
+        (have hrm := (tbl-find-mem RunRow run-id rid r (:runs (worlds n)) hr))
+        (have hri (= (:id r) rid))
+        (exact (tbl-find-id RunRow run-id rid r (:runs (worlds n)) hr))
+        (have initial := (l2-measure-of-done (worlds n) r (holder n) hrm hd))
+        (rw [hri] at initial)
+        (have bound := (l2-trace-measure worlds items rid (mu-f r) (mu-z r) n (- m n) step chain initial))
+        (have index (= (+ n (- m n)) m)) (omega)
+        (rw [index] at bound)
+        (have hqf := (And.left hq))
+        (have hqm := (tbl-find-mem RunRow run-id rid q (:runs (worlds m)) hqf))
+        (have hqi (= (:id q) rid))
+        (exact (tbl-find-id RunRow run-id rid q (:runs (worlds m)) hqf))
+        (have bq := (l2-measure-row-track rid (mu-f r) (mu-z r) q
+                     (l2-measure-row-mem rid (mu-f r) (mu-z r) 0 (worlds m) q bound hqm) hqi))
+        (have own (= (run-find (worlds m) (:id q)) (Option.some RunRow q))) (rw [hqi]) (exact hqf)
+        (apply (Exists.intro (+ m 1)))
+        (have later (< n (+ m 1))) (omega)
+        (apply (And.intro later))
+        (intros next found)
+        (have hnm := (tbl-find-mem RunRow run-id rid next (:runs (worlds (+ m 1))) found))
+        (have hni := (tbl-find-id RunRow run-id rid next (:runs (worlds (+ m 1))) found))
+        (have same (= (:id next) (:id q))) (exact (Eq.trans hni (Eq.symm hqi)))
+        (rw [(step m)] at hnm)
+        (have decrease := (l2-selected-action-decreases (worlds m) q (items m) next (chain m) (holder m)
+                            own (And.left bq) (And.left (And.right hq)) (And.right (And.right hq)) hnm same))
+        (have remains := (step-mu-le (worlds m) (items m) q next (chain m) (holder m) hqm (And.left bq) hnm same))
+        (have f := (And.left (And.right bq))) (have z := (And.right (And.right bq)))
+        (apply (And.intro (And.left remains)))
+        (omega)))))
+
+(a/theorem l2-eventually-retires-under-selection [worlds :- (=> Nat World), items :- (=> Nat Item),
+                                                 rid :- Nat, n :- Nat, r :- RunRow]
+  (=> (step-trace worlds items) (forall [j :- Nat] (= (chain-start (worlds j)) true))
+      (forall [j :- Nat] (= (slice-holder-ok (worlds j)) true))
+      (l2-fair-selection worlds items rid)
+      (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+      (Exists (fn [m :- Nat] (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))
+  (intros step chain holder fair found done)
+  (exact (l2-eventually-retires worlds rid n r (l2-fair-cleanup-of-selection worlds items rid step chain holder fair) found done)))
 
 ;; ===========================================================================
 ;; Part F. L5, the safety half
