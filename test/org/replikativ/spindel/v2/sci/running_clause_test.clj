@@ -46,6 +46,7 @@
                         (defmacro closing [op] (list 'try :body (list 'finally (list 'await-finalization op))))
                         (task (recover (closing op)) (note :suffix))")
              finish (deref ready 2000 nil) joined (promise)]
+         (is (some? finish) "the finalizer registered its wait before cancellation")
          (v2/on-joined t #(deliver joined true))
          (v2/cancel-task! t)
          (when finish (finish nil))
@@ -57,7 +58,9 @@
        (reset! events [])
        (is (= :body (s/outcome (ev w p "(task (try (try :body (finally (try (with-path [:x] (note :bad)) (catch java.lang.Throwable e (note :refused))))) (finally (note :outer))))"))))
        (is (= [:refused :outer] @events))
-       (finally (v2/release-world! w))))))
+       ;; A cleanup operation observes its target weakly. Keep the child
+       ;; alive through registration and release it with the fixture.
+       (finally (v2/release-world! child) (v2/release-world! w))))))
 
 (deftest completed-target-remains-observable-in-sci
   (checked
