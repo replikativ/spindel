@@ -7,7 +7,8 @@
 
   Theorem: `loc1-runs`, the run half of LOC1 holds in every world (a run of a fork-local task makes its own run scope
   fork-local, `scope-local` reading the scope itself first). The task half and LOC2 are invariants of the step (T4's
-  inheritance, the detach guard, the refused `(fork)` effect). `loc2-t-own` proves preservation for marker admission.
+  inheritance, the detach guard, the refused `(fork)` effect). The fresh-task and detach cases
+  of LOC1 and the marker-admission case of LOC2 have local theorems.
   Preservation through every other
   item is the open part of the Z#77 model stage (notes/history/PLAN.md); the oracle evaluates both on every replayed world of
   the fork-local samples (oracle_test `fork-local-closure`)."
@@ -24,6 +25,24 @@
 (a/defn loc1 [w :- World] Bool (Bool.and (tbl-all (loc1-task w) (:tasks w)) (tbl-all (loc1-run w) (:runs w))))
 (a/defn loc2-fork [w :- World, f :- ForkRow] Bool (Bool.not (scope-local w (:owner f))))
 (a/defn loc2 [w :- World] Bool (tbl-all (loc2-fork w) (:forks w)))
+
+(a/theorem loc1-fresh-task-under-local [w :- World, owner :- Nat, inputs :- (List Nat), flag :- Bool]
+  (=> (= (scope-local w owner) true)
+      (= (task-find (spawn-rows w owner inputs (spawn-loc w owner flag)) (:next-id w))
+         (Option.some TaskRow (new-task-row (:next-id w) owner (+ (:next-id w) 1) inputs true))))
+  (intro h)
+  (have local (= (spawn-loc w owner flag) true)) (simp only [spawn-loc h Bool.or_true])
+  (rw [local])
+  (change (= (tbl-find task-id (:next-id w)
+               (List.cons TaskRow (new-task-row (:next-id w) owner (+ (:next-id w) 1) inputs true) (:tasks w)))
+             (Option.some TaskRow (new-task-row (:next-id w) owner (+ (:next-id w) 1) inputs true))))
+  (simp only [tbl-find new-task-row task-id Nat.beq_refl]))
+
+(a/theorem loc1-unmarked-detach-refused [w :- World, k :- Nat, s :- Nat]
+  (=> (= (scope-local w s) true) (= (task-local-id w k) false)
+      (= (transition w (Item.detach k s)) (refuse w)))
+  (intros hs hk)
+  (simp only [transition detach-local-refused hs hk Bool.not_false Bool.and_self]))
 
 (a/theorem loc2-t-own [w :- World, s :- Nat, m :- Nat]
   (=> (= (loc2 w) true) (= (loc2 (:world (t-own w s m))) true))
