@@ -2012,8 +2012,8 @@
   (have hall (= (tbl-all (id-in-range (+ (:next-id w) 1)) (all-ids w)) true))
   (exact (tbl-all-mono Nat (id-in-range (:next-id w)) (id-in-range (+ (:next-id w) 1)) hmono (all-ids w) (And.right hb)))
   (have hb2 (= (ids-below (bump w)) true))
-  (simp only [ids-below Bool.and_eq_true (next-id-bump-pos w) (all-ids-bump w) true_and])
-  (exact hall)
+  (simp only [ids-below Bool.and_eq_true (all-ids-bump w)])
+  (exact (And.intro (next-id-bump-pos w) hall))
   (simp only [ids-ok hu hb2 Bool.and_self]))
 
 (a/theorem well-formed-bump [w :- World]

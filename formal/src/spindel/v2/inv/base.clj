@@ -2105,13 +2105,13 @@
   (cases hs (tbl-has source-id d (:sources w)))
   (case [false]
     (have n := (find-none-of-has SourceRow source-id d (:sources w) hs))
-    (cases hc (comp-find w d))
-    (case [none] (simp only [deb-version source-find n hc dvk hs fv comp-find]) (simp only [comp-find] at hc) (simp only [hc]))
-    (case [some c] (simp only [deb-version source-find n hc dvk hs fv comp-find]) (simp only [comp-find] at hc) (simp only [hc cver])))
+    (simp only [deb-version source-find n dvk hs fv comp-find cver]))
   (case [true]
     (cases hf (source-find w d))
     (case [none] (have z := (tbl-find-none-has SourceRow source-id d (:sources w) hf)) (rw [hs] at z) (cases z))
-    (case [some s] (simp only [deb-version hf dvk hs fv]) (simp only [source-find] at hf) (simp only [hf sver]))))
+    (case [some s]
+      (have hfs (= (tbl-find source-id d (:sources w)) (Option.some SourceRow s))) (exact hf)
+      (simp only [deb-version hf dvk hs fv hfs sver]))))
 
 ;; ---- fv under the table edits
 

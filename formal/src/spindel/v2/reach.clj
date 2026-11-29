@@ -98,7 +98,7 @@
   (simp [reach-mem List.append])
   (change (= (reach-mem x (List.cons head (List.append tail b))) (Bool.or (reach-mem x (List.cons head tail)) (reach-mem x b))))
   (cases hb (Nat.beq x head))
-  (all_goals (simp [reach-mem hb ih])))
+  (all_goals (simp only [reach-mem hb ih Bool.false_or Bool.true_or])))
 
 (a/theorem reach-mem-app [x :- Nat, a :- (List Nat), b :- (List Nat)]
   (= (reach-mem x (HAppend.hAppend a b)) (Bool.or (reach-mem x a) (reach-mem x b)))

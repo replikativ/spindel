@@ -2145,9 +2145,7 @@
   (case [true]
     (simp only [kc-c hx Bool.not_true Bool.false_or Bool.and_eq_true Nat.ble_eq] at h)
     (have b (= (Nat.ble ep (+ (:epoch k) 1)) true)) (simp only [Nat.ble_eq]) (have z := (And.left h)) (omega)
-    (have hx2 (= (Nat.beq (:id (cs-step k)) cid) true)) (exact hx)
-    (have hi (= (:idle (cs-step k)) (:idle k))) (rfl)
-    (simp only [kc-c hx2 hi b (And.right h) Bool.not_true Bool.false_or Bool.and_self])))
+    (simp only [kc-c cs-step hx b (And.right h) Bool.not_true Bool.false_or Bool.and_self])))
 
 (a/defn kcq [gkz :- (List Nat), cid :- Nat, ep :- Nat, w :- World] Bool
   (i10-current-transport (kc-r gkz cid ep) (kc-c cid ep) (kc-r-m gkz cid ep) (kc-c-m cid ep) w))

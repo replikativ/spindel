@@ -976,9 +976,11 @@
   (case [none] (simp only [remove-edge hf]))
   (case [some e]
     (cases hm (:marked e))
-    (case [false] (simp only [remove-edge hf hm edge-find edge-del set-edges])
+    (case [false] (simp only [remove-edge hf hm])
+      (simp only [edge-find edge-del set-edges])
       (exact (tbl-find-del-self EdgeRow edge-id y (:edges w))))
-    (case [true] (simp only [remove-edge hf hm edge-find comp-upd set-comps edge-del set-edges])
+    (case [true] (simp only [remove-edge hf hm])
+      (simp only [edge-find comp-upd set-comps edge-del set-edges])
       (exact (tbl-find-del-self EdgeRow edge-id y (:edges w))))))
 
 (a/theorem tbl-find-upd-self-cont [f :- (=> EdgeRow EdgeRow), c :- Nat, x :- Nat, e :- EdgeRow, xs :- (List EdgeRow)]
@@ -1324,8 +1326,7 @@
   (case' [nil])
   (simp [nat-mem pin-count tbl-count])
   (cases hb (Nat.beq h x))
-  (all_goals (simp_all [nat-mem pin-count nat-eq-to tbl-count beq-comm]))
-  (omega))
+  (all_goals (simp_all [nat-mem pin-count nat-eq-to tbl-count beq-comm])))
 
 (a/theorem well-formed-t20-pin [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t20-pin w x))) true))
