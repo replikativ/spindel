@@ -26,6 +26,7 @@
             [clojure.set :as set]
             [ansatz.core :as a]
             [spindel.v2.oracle.i15 :as i15]
+            [spindel.v2.oracle.i15-model :as coherence-model]
             [spindel.v2.state :as s]
             [spindel.v2.edits :as ed]
             [spindel.v2.retain :as rt]
@@ -773,13 +774,14 @@
               :worlds (when worlds? [])}]
     (if (>= i (count log))
       (let [by-i (into (sorted-map) (map (juxt :commit identity)) (:divergences acc))
+            coherence (merge-with into coherence (:model-coherence acc))
             by-i (reduce-kv (fn [ds i issues]
                               (update ds i #(-> (or % {:commit i :item (:item (nth log i))})
                                                 (assoc :class :real :i15 issues)
                                                 (update :failed-flags (fnil conj []) :i15))))
                             by-i coherence)
             divs (vals by-i)]
-        (assoc acc :divergences
+        (assoc (dissoc acc :model-coherence) :divergences
                (mapv (fn [d]
                        (let [next-d (by-i (inc (:commit d)))]
                          (assoc d :caught-up?
@@ -790,10 +792,15 @@
                :n-divergences (count divs)
                :n-real (count (filter #(= :real (:class %)) divs))
                :n-granularity (count (filter #(= :granularity (:class %)) divs))))
-      (let [{:keys [item accepted proj]} (nth log i)
+      (let [{:keys [item accepted proj witnesses]} (nth log i)
             ctx {:w w :post proj :prev prev}
             a (adapt fmt ctx item)
-            keep (fn [acc w] (cond-> acc worlds? (update :worlds conj w)))]
+            keep (fn [acc after]
+                   (cond-> acc
+                     worlds? (update :worlds conj after)
+                     (and accepted (map? witnesses)
+                          (not (coherence-model/coherent? w after witnesses)))
+                     (assoc-in [:model-coherence i] [{:reason :model-coherence :commit i :item item}])))]
         (cond
           (and unborn? (= :release-world (first item))
                (not-any? #(= :resource-fire (first (:item %))) (take i log)))

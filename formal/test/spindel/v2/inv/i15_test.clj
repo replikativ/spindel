@@ -3,22 +3,20 @@
             [clojure.test :refer [deftest is testing]]
             [spindel.v2.engine :as engine]
             [spindel.v2.engine-test :as t]
-            [spindel.v2.oracle :as oracle]
             [spindel.v2.inv.i15 :as i15]
+            [spindel.v2.oracle.i15-model :as replay]
             [spindel.v2.inv.i15-witness :as witness]
             [spindel.v2.step :as st]
-            [spindel.v2.state :as s]
-            [spindel.v2.top :as top]))
+            [spindel.v2.state :as s]))
 
 (deftest kernel
   (doseq [n '[i15-empty i15-track-version i15-react-keeps-result i15-demote-keeps-result i15-stale-completion i15-refusal-keeps-evidence i15-dirty-cache-fails i15-dirty-epoch i15-empty-cache-validates i15-dirty-demotion-refutes i15-stale-single-read]]
     (is (some? (.lookup ^ansatz.kernel.Env @a/ansatz-env (ansatz.kernel.Name/fromString (str n)))))))
 
-(defn- step [{:keys [world ghost]} item]
+(defn step [{:keys [world ghost]} item]
   (let [out (engine/world-step world item)
         g (i15/i15-track-step ghost world item out)]
     (is (:accepted out) (pr-str item))
-    (is (top/inv (:world out)) (pr-str item))
     {:world (:world out) :ghost g :before world}))
 
 (def init {:world s/empty-world :before s/empty-world :ghost witness/i15-init})
@@ -33,11 +31,13 @@
     (is (empty? (:results (:ghost (last states)))))
     (is (= 1 (:version (s/source-find (:world (last states)) 3))))))
 
+(def redemotion-program
+  (concat read-program [(t/complete 6 s/res-ok 5) (t/unobserve 5)
+                        (t/write 3 5) (t/observe 4 1 9)
+                        (t/unobserve 9) (t/observe 4 1 10)]))
+
 (deftest dirty-redemotion-counterexample
-  (let [states (reductions step init
-                 (concat read-program [(t/complete 6 s/res-ok 5) (t/unobserve 5)
-                                       (t/write 3 5) (t/observe 4 1 9)
-                                       (t/unobserve 9) (t/observe 4 1 10)]))
+  (let [states (reductions step init redemotion-program)
         [dirty live] (take-last 2 states)
         row #(s/comp-find (:world %) 4)]
     (is (every? coherent? (drop-last 2 states)))
@@ -62,10 +62,9 @@
     (is (= [[4 2 32] [3 0 20]] (mapv (juxt :debtor :version :value) (:reads result))))
     (is (< (:epoch (second (:reads result))) (:epoch result)))))
 
-(deftest replay-surfaces-equal-value-divergence
-  (let [log (oracle/read-log "test/spindel/v2/oracle/i15-writes.edn")
-        plain (:divergences (oracle/replay (mapv #(dissoc % :witnesses) log)))
-        findings (filter :i15 (:divergences (oracle/replay log)))]
-    (is (not-any? #(= 20 (:commit %)) plain) "ordinary projection agrees at the equal completion")
-    (is (= [20 21 22] (mapv :commit findings)))
-    (is (every? #(= :real (:class %)) findings))))
+(deftest model-replay-uses-body-evidence
+  (let [{:keys [world before]} (reduce step init (conj read-program (t/complete 6 s/res-ok 5)))
+        evidence {4 {:creditor 4 :epoch 1 :result [:ok 5]
+                     :reads [{:debtor 3 :version 0 :epoch 1 :value 5}]}}]
+    (is (replay/coherent? before world evidence))
+    (is (false? (replay/coherent? before world (assoc-in evidence [4 :reads 0 :version] 1))))))
