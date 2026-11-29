@@ -145,6 +145,8 @@
         w (step! w (host-await resource (:next-id w)) :refused)
         retired (step! w [48 42])]
     (is (= rid (:run (find-row w :acts (:creditor waiter)))))
+    (let [[_ caller with-slice] (task-with-slice w)]
+      (step! with-slice (await* (stamp with-slice caller) [resource] s/am-one 0 (:next-id with-slice) []) :refused))
     (is (nil? (find-row retired :res resource)))
     (is (nil? (find-row retired :runs rid)))
     (is (nil? (some #(when (= rid (:run %)) %) (:cleanup retired))))))
