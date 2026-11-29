@@ -974,7 +974,11 @@
      :at 0,
      :debtor 9}},
    :cleanup {}}}
- {:item [:await 11 [4] :one 15 0 []], :accepted false}
+ {:item [:await 11 [4] :one 15 0 []],
+  :accepted false,
+  :refusal-state
+  {:before {:next-id 13, :effect-index 0, :cursor 0},
+   :after {:next-id 13, :effect-index 0, :cursor 0}}}
  {:item [:finalizer-exit 11 1 2 16 :unwind 14 [16 []]],
   :accepted true,
   :proj

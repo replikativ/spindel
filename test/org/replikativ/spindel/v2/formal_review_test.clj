@@ -54,14 +54,18 @@
            _ (is (wait-until #(= 1 (queued))))
            op2 (future (binding [v2/*world* w] (task (reset! ran true) :ran)))
            _ (is (wait-until #(= 2 (queued))))
-           ops [op1 op2]]
+           drop (future (v2/release! s))]
+       (is (nil? (deref drop 1000 ::timeout)))
+       (is (= 3 (queued)))
        (#'v2/release-world* w)                  ; T21 first
        (hs/unlock! lk)
        (is (nil? (try (#'v2/process! w) nil (catch Throwable t t))))
-       (run! #(deref % 1000 ::timeout) ops)
+       (run! #(deref % 1000 ::timeout) [op1 op2])
        (is (true? (v2/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
-       (is (= [[:release-world true] [:write false] [:spawn-top false]]
+       (is (false? (hs/flag? (.-home-dropped ^org.replikativ.spindel.v2.core.Handle s)))
+           "the refused handle drop did not claim its receipt")
+       (is (= [[:release-world true] [:write false] [:spawn-top false] [:handle-drop false]]
               (mapv (juxt (comp first :item) :accepted)
                     (drop-while #(not= :release-world (first (:item %))) (verify/log w)))))))))
 
@@ -251,18 +255,31 @@
 
 (deftest a-refused-multi-member-await-changes-nothing
   ;; T6 refusal is atomic: the second member closes a cycle, so the first member gets no edge
-  ;; and no rank changes
+  ;; or copy-on-write row, and no rank changes.
   (checked
-   (let [w (pworld)]
+   (let [parent (pworld)
+         e (binding [v2/*world* parent] (spin 5))
+         w (v2/fork! parent)]
      (binding [v2/*world* w]
        (let [cell (atom nil)
-             e (spin 5)
-             a (spin (v2/await-all [e (deref cell)]))
+             refused-state (atom nil)
+             state (fn []
+                     (let [r (#'v2/active-run)]
+                       [(#'v2/peek-id w) (aget ^objects r rw/R-EIDX) (aget ^objects r rw/R-CURSOR)
+                        (set (keys (aget ^objects w rw/W-FWD)))]))
+             a (spin (let [before (state)]
+                       (try (v2/await-all [e (deref cell)])
+                            (catch clojure.lang.ExceptionInfo ex
+                              (reset! refused-state [before (state)])
+                              (throw ex)))))
              b (spin (inc (first (await a))))
              _ (reset! cell b)]
          ;; b first: b's edge on a exists when a's await reaches its second member, b
          (is (some? (try (v2/value b 1000 ::timeout) nil
                          (catch clojure.lang.ExceptionInfo ex ex))) "b fails (a's await was refused)")
+         (let [[before after] @refused-state]
+           (is (some? before))
+           (is (= before after) "allocator, effect index, cursor and fork copies survive refusal"))
          (is (some #(and (= :await (first (:item %))) (false? (:accepted %))) (verify/log w))
              "the await was refused")
          ;; the commit right after the refusal: no dep edge from a was left behind
@@ -274,4 +291,5 @@
                                (:edges (:proj nxt))))
                (str "edges after the refusal: " (:edges (:proj nxt)))))
          (v2/release-world! w)
-         (is (true? (v2/await-complete w 2000 ::timeout))))))))
+         (is (true? (v2/await-complete w 2000 ::timeout)))))
+     (v2/release-world! parent))))
