@@ -22,6 +22,8 @@
             (Bool.and (Bool.not (Nat.beq (:tag (:result c)) res-none))
                       (tbl-all (fn [v :- Valid] (Bool.not (Nat.beq (:debtor v) 0))) (:validity c)))))
 
+;; RunResult values are opaque representatives of completion equality (§3.4).
+;; The witness is from the producer even when T12 retains an older equal object.
 (a/defn i15-row [w :- World, ps :- (List I15Result), c :- CompRow] Bool
   (if (Bool.or (comp-live c) (i15-idle-cache c))
     (match (tbl-find i15-result-id (:id c) ps)
@@ -81,18 +83,60 @@
          (some r) (match (comp-find w (:of r)) none g
                          (some c) (i15-publish g r c res))))
 
+(a/defn i15-delivered-read [w :- World, r :- RunRow, d :- Nat] I15Read
+  (I15Read.mk d (deb-version w d) (:epoch r) (:val (deb-result w d))))
+
 (a/defn i15-dispatch-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
   (match (entry-edge w cid) none g
     (some e) (if (Nat.beq (:cont e) cont-restart) g
                (match (tbl-find i15-capture-id (:id e) (:captures g))
                  none g
                  (some p) (match (run-find after fresh) none g
-                            (some r) (match (source-find w (:debtor e)) none g
-                                       (some s) (i15-resume g r (i15-track-read r s) p)))))))
+                            (some r) (i15-resume g r (i15-delivered-read w r (:debtor e)) p))))))
+
+;; Record the payload of deliver-dep. A dep fire with no waiting member
+;; invalidates the computation and supplies no value to its body.
+(a/defn i15-fire-event [g :- I15Ghost, w :- World, eid :- Nat] I15Ghost
+  (match (edge-find w eid)
+    none g
+    (some e)
+    (if (Bool.and (Nat.beq (:phase e) ph-armed) (Nat.beq (:kind e) ek-dep))
+      (match (act-with-member eid (:acts w))
+        none g
+        (some a)
+        (if (Bool.and (run-current-of w (:run a) (:creditor e)) (deb-avail w (:debtor e)))
+          (match (run-find w (:run a))
+            none g
+            (some r) (i15-record g r (i15-delivered-read w r (:debtor e))))
+          g))
+      g)))
+
+;; Use the same sequence of fast fills as await-post. A group's winner may
+;; remove its activation before the next ready member is visited.
+(a/defn i15-fast-reads [g :- I15Ghost, w :- World, ps :- (List DE), ds :- (List Nat)] I15Ghost
+  (match ds nil g
+    (cons d t) (i15-fast-reads
+                 (if (fast-ready w d) (i15-fire-event g w (pair-edge d ps)) g)
+                 (fast-fill ps w d) ps t)))
+
+(a/defn i15-await-reads [g :- I15Ghost, r :- RunRow, a :- Nat, m :- Nat, k :- Nat,
+                        acc :- AwAcc, ds :- (List Nat)] I15Ghost
+  (i15-fast-reads
+    (match ds nil g (cons d t) (if (Nat.beq (await-cont r m k) cont-restart) g
+                                  (i15-capture g r (pair-edge d (:pairs acc)))))
+    (act-upd (:world acc) a (act-set-members (mk-members (:pairs acc) 0 ds)))
+    (:pairs acc) (nat-distinct ds)))
+
+(a/defn i15-await-event [g :- I15Ghost, w :- World, st :- Nat, ds :- (List Nat), m :- Nat,
+                        k :- Nat, mine :- (List Nat)] I15Ghost
+  (match (tok-run w st) none g
+    (some r) (i15-await-reads g r (:next-id w) m k (await-acc w r ds m k mine) ds)))
 
 (a/defn i15-track-step [g :- I15Ghost, w :- World, it :- Item, out :- Outcome] I15Ghost
   (if (:accepted out)
     (match it
+      (fire e tag val) (i15-fire-event g w e)
+      (await st ds m k fresh mine) (i15-await-event g w st ds m k mine)
       (track st x k fresh) (i15-track-event g w st x)
       (dispatch-comp c fresh) (i15-dispatch-event g w (:world out) c fresh)
       (complete st tag val) (i15-complete-event g w st (RunResult.mk tag val))
@@ -111,8 +155,8 @@
   (case [some p] (simp only [i15-row hcache Bool.or_true hp i15-result-epoch hepoch Bool.false_and])))
 
 
-;; Z#64 counterexample at the validator: once a dirty demotion saves the
-;; empty list, any nonzero done-epoch is accepted, including an old one.
+;; The unconstrained row constructor and validator explain the historical
+;; regression. Dirty demotion now supplies the sentinel before making the row.
 (a/theorem i15-empty-cache-validates [w :- World, c :- CompRow]
   (=> (= (Nat.beq (:done-epoch c) 0) false) (= (:validity c) (List.nil Valid))
       (= (valid-idle w c) true))
@@ -128,3 +172,39 @@
   (simp only [i15-idle-cache comp-demote-row demote-idle hresult Bool.not_false Bool.true_or
               tbl-all Bool.and_self])
   (exact hepoch))
+
+(a/theorem i15-dirty-demotion-invalid [w :- World, x :- Nat]
+  (=> (= (dirty-cache w x) true)
+      (= (validity-of w x)
+         (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x)) (List.nil Valid))))
+  (intro h)
+  (simp only [validity-of h]))
+
+(a/theorem i15-invalid-demotion-no-cache [w :- World, x :- Nat, c :- CompRow]
+  (=> (= (dirty-cache w x) true)
+      (= (i15-idle-cache (comp-demote-row (validity-of w x) c)) false))
+  (intro h)
+  (cases hi (demote-idle c))
+  (all_goals (simp only [i15-idle-cache comp-demote-row hi (i15-dirty-demotion-invalid w x h)
+                         tbl-all Nat.beq_refl Bool.not_true Bool.false_and Bool.and_false])))
+
+;; T6 keeps a losing dep edge. Its absent seen refutes clause (a)
+;; regardless of what evidence the completing body produces.
+(a/theorem i15-unread-edge [w :- World, e :- EdgeRow]
+  (=> (= (:has-seen e) false) (= (i15-current-edge w e) false))
+  (intro h)
+  (simp only [i15-current-edge h Bool.false_and]))
+
+(a/theorem i15-live-dep-seen [w :- World, ps :- (List I15Result), c :- CompRow, e :- EdgeRow]
+  (=> (= (i15 w ps) true) (List.Mem c (:comps w)) (= (comp-live c) true) (= (:idle c) false)
+      (List.Mem e (tbl-filter (dep-of (:id c)) (:edges w))) (= (:has-seen e) true))
+  (intros hi hc hl ha he)
+  (have row := (tbl-all-mem CompRow (i15-row w ps) c (:comps w) hi hc))
+  (cases hp (tbl-find i15-result-id (:id c) ps))
+  (case [none] (simp only [i15-row hl Bool.true_or hp] at row) (cases row))
+  (case [some p]
+    (simp only [i15-row hl Bool.true_or hp ha Bool.and_eq_true] at row)
+    (have all := (And.left (And.right (And.right row))))
+    (have edge := (tbl-all-mem EdgeRow (i15-current-edge w) e _ all he))
+    (simp only [i15-current-edge Bool.and_eq_true] at edge)
+    (exact (And.left edge))))

@@ -1,6 +1,7 @@
 (ns spindel.v2.inv.i15-test
   (:require [ansatz.core :as a]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is]]
+            [clojure.edn :as edn]
             [spindel.v2.engine :as engine]
             [spindel.v2.engine-test :as t]
             [spindel.v2.inv.i15 :as i15]
@@ -10,7 +11,7 @@
             [spindel.v2.state :as s]))
 
 (deftest kernel
-  (doseq [n '[i15-empty i15-track-version i15-react-keeps-result i15-demote-keeps-result i15-stale-completion i15-refusal-keeps-evidence i15-dirty-cache-fails i15-dirty-epoch i15-empty-cache-validates i15-dirty-demotion-refutes i15-stale-single-read]]
+  (doseq [n '[i15-empty i15-track-version i15-react-keeps-result i15-demote-keeps-result i15-stale-completion i15-refusal-keeps-evidence i15-dirty-cache-fails i15-dirty-epoch i15-empty-cache-validates i15-dirty-demotion-refutes i15-dirty-demotion-invalid i15-invalid-demotion-no-cache i15-unread-edge i15-live-dep-seen i15-stale-single-read]]
     (is (some? (.lookup ^ansatz.kernel.Env @a/ansatz-env (ansatz.kernel.Name/fromString (str n)))))))
 
 (defn step [{:keys [world ghost]} item]
@@ -32,21 +33,36 @@
     (is (= 1 (:version (s/source-find (:world (last states)) 3))))))
 
 (def redemotion-program
-  (concat read-program [(t/complete 6 s/res-ok 5) (t/unobserve 5)
-                        (t/write 3 5) (t/observe 4 1 9)
-                        (t/unobserve 9) (t/observe 4 1 10)]))
+  (mapv :item (edn/read-string (slurp "../.internal/i15/redemotion.edn"))))
 
-(deftest dirty-redemotion-counterexample
+(deftest dirty-redemotion
   (let [states (reductions step init redemotion-program)
-        [dirty live] (take-last 2 states)
+        [dirty demanded] (take-last 2 states)
         row #(s/comp-find (:world %) 4)]
-    (is (every? coherent? (drop-last 2 states)))
-    (is (= [true 1 2 []] ((juxt :idle :done-epoch :epoch (comp vec :validity)) (row dirty))))
-    (is (engine/valid-idle (:world dirty) (row dirty)))
-    (is (false? (coherent? dirty)))
-    (is (st/comp-live (row live)))
-    (is (= 1 (:epoch (first (:results (:ghost live))))))
-    (is (false? (coherent? live)))))
+    (is (every? coherent? states))
+    (is (= [true 1 2] ((juxt :idle :done-epoch :epoch) (row dirty))))
+    (is (= [0] (mapv :debtor (:validity (row dirty)))))
+    (is (false? (engine/valid-idle (:world dirty) (row dirty))))
+    (is (false? (st/comp-live (row demanded))))))
+
+(def await-any-program
+  [(t/create-source-top t/root s/sk-signal 31 3)
+   (t/create-source-top t/root s/sk-signal 41 4)
+   (t/create-comp-top t/root 5 1 1)
+   (t/observe 5 1 6) (t/start 5 7) (t/schedule 7)
+   (t/await* 7 [3 4] s/am-any 1 9 []) (t/complete 7 s/res-ok 31)])
+
+(deftest losing-dep-refutes-i15
+  (let [states (reductions step init await-any-program)
+        {:keys [world before]} (last states)
+        deps (filter #(= s/ek-dep (:kind %)) (:edges world))
+        winner {:debtor 3 :version 0 :epoch 1 :value 31}
+        body {5 {:creditor 5 :epoch 1 :result [:ok 31] :reads [winner]}}]
+    (is (every? coherent? (butlast states)))
+    (is (= [winner] (mapv #(into {} %) (:reads (first (:results (:ghost (last states))))))))
+    (is (st/comp-live (s/comp-find world 5)))
+    (is (= #{[3 true] [4 false]} (set (map (juxt :debtor :has-seen) deps))))
+    (is (false? (replay/coherent? before world body)))))
 
 (deftest reentry-keeps-delivered-prefix
   (let [states (reductions step init

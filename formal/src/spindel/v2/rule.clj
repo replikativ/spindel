@@ -953,7 +953,15 @@
       (Valid.mk 0 0 (:next-id w) (comp-rank-of w (:creditor e)))))
 (a/defn valid-list [w :- World, es :- (List EdgeRow)] (List Valid)
   (match es nil (List.nil Valid) (cons h t) (List.cons Valid (edge-valid w h) (valid-list w t))))
-(a/defn validity-of [w :- World, c :- Nat] (List Valid) (valid-list w (tbl-filter (dep-of c) (:edges w))))
+(a/defn dirty-cache [w :- World, x :- Nat] Bool
+  (match (comp-find w x)
+    none false
+    (some c) (Bool.not (Bool.or (Nat.beq (:done-epoch c) 0) (Nat.beq (:done-epoch c) (:epoch c))))))
+;; Z#64: a failed validation can leave a dirty computation with no edges.
+(a/defn validity-of [w :- World, x :- Nat] (List Valid)
+  (if (dirty-cache w x)
+    (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x)) (List.nil Valid))
+    (valid-list w (tbl-filter (dep-of x) (:edges w)))))
 (a/defn not-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.not (dep-of c e)))
 
 ;; kept: a result or handles > 0 (Z#2): idle; or the body entity of a cleanup entry: a tombstone
