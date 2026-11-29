@@ -712,12 +712,14 @@
   (cases hk (clean-one c))
   (case [false] (simp only [keeps-clean hk Bool.not_false Bool.true_or]))
   (case [true]
+    (simp only [keeps-clean hk Bool.not_true Bool.false_or])
+    (change (= (Bool.or (Bool.not (:idle c)) (Bool.and (Nat.beq (:run c) 0) true)) true))
     (cases hi (:idle c))
-    (case [false] (simp only [keeps-clean clean-one comp-result-row hi Bool.not_false Bool.true_or Bool.or_true]))
+    (case [false] (simp only [hi Bool.not_false Bool.true_or]))
     (case [true]
       (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
-      (simp only [keeps-clean clean-one idle-clean comp-result-row hi Bool.not_true Bool.false_or (And.left hk)
-                  created-empty bases-empty Bool.and_self Bool.or_true]))))
+      (simp only [hi Bool.not_true Bool.false_or Bool.and_true])
+      (exact (And.left hk)))))
 
 (a/theorem comp-clear-run-nsl [c :- CompRow] (= (no-sleep comp-clear-run c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-clear-run hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
@@ -1938,12 +1940,16 @@
   (exact (i7-idle-keys-ok-intro _ _ _ h1 h2 h3 (And.left (And.right (And.right (And.right p)))) (And.right (And.right (And.right (And.right p)))))))
 
 (a/theorem comp-make-idle-clean [vs :- (List Valid), c :- CompRow] (= (clean-one (comp-make-idle vs c)) true)
-  (simp [clean-one idle-clean comp-make-idle created-empty bases-empty]))
+  (rfl))
 ;; the demotion's row (C1 Q6): idle and clean, or a tombstone (not idle)
 (a/theorem comp-demote-row-clean [vs :- (List Valid), c :- CompRow] (= (clean-one (comp-demote-row vs c)) true)
   (cases h (demote-idle c))
   (case [false] (simp only [clean-one comp-demote-row h Bool.not_false Bool.true_or]))
-  (case [true] (simp [clean-one idle-clean comp-demote-row h created-empty bases-empty])))
+  (case [true]
+    (change (= (Bool.or (Bool.not (demote-idle c))
+                 (Bool.and (Nat.beq (if (demote-idle c) 0 (:run c)) 0) true)) true))
+    (rw [h])
+    (try (rfl))))
 
 (a/theorem comp-find-has [w :- World, x :- Nat, c :- CompRow] (=> (= (comp-find w x) (Option.some CompRow c)) (= (tbl-has comp-id x (:comps w)) true))
   (intro hf) (exact (tbl-find-has CompRow comp-id x c (:comps w) hf)))
