@@ -89,7 +89,7 @@
   false in both worlds (guard-keep). `converged w'` is a premise here; fuel sufficiency (P1) is
   `live-converged-all` below; reach-run-frame shows the worklist runs identically at equal fuel."
   (:require [ansatz.core :as a]
-            [spindel.v2.edits :refer [tbl-find-has]]
+            [spindel.v2.edits]
             [spindel.v2.reach :refer :all]
             [spindel.v2.state :refer :all]))
 
