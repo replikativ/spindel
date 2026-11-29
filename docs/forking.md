@@ -379,14 +379,6 @@ across a fork that staleness is *permanent* (the parent eventually drains
 and re-dirties; the fork dropped its copy of the pending event and won't).
 Observe forked spins reactively (`await`/`track`), never with `@`.
 
-### Cross-system / distributed fork
-
-The same O(1) copy-on-write idea is lifted across peers over yggdrasil
-branches by `fork-remote!` / `merge-fork-remote!`: branch off a *followed*
-remote checkout into an isolated single-writer branch, write, then merge
-back on demand via the `:fork-of` merge-base. See
-[Distributed → Workspace Reflection & Cross-System Forking](distributed.md#workspace-reflection--cross-system-forking).
-
 ## Snapshots
 
 Snapshots create an immutable copy of a context's state. Unlike forks, snapshots are completely independent (no parent reference).
