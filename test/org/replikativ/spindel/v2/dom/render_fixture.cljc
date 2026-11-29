@@ -4,8 +4,9 @@
    on `{:inline? false :budget 8}`, both with a manual executor the test
    steps, in verify mode. Reads go through `value-async` while the
    executor is pumped: a blocking read would wait for steps the test must
-   take. Exhaustion is an empty executor queue after pumping, which the
-   handoff guarantees whenever work is pending.
+   take. An inline caller (including a verify-mode handle cleaner) may
+   still own a turn when the executor queue is empty. Check for runnable
+   work under the gate before declaring the world settled.
 
    On CLJS a body runs once, on an inline world without a time slice: its
    operations complete before they return (within the budget), so settling
@@ -13,6 +14,8 @@
   (:require #?(:clj [clojure.test :refer [is testing]]
                :cljs [cljs.test :refer-macros [is testing async]])
             [org.replikativ.spindel.v2.core :as v2]
+            #?(:cljs [org.replikativ.spindel.v2.host :as hs])
+            #?(:cljs [org.replikativ.spindel.v2.rows :as rw])
             #?(:clj [org.replikativ.spindel.v2.verify :as verify])
             [org.replikativ.spindel.v2.dom.render :as render]
             [org.replikativ.spindel.v2.dom.mock :as mock]
@@ -47,6 +50,24 @@
            (throw (ex-info "pump!: the world did not settle" {:steps n})))
          n))))
 
+#?(:clj
+   (defn- settle-world! [w q]
+     (let [deadline (+ (System/nanoTime) (* wait-ms 1000000))]
+       (loop [answer nil]
+         (when (>= (System/nanoTime) deadline)
+           (throw (ex-info "settle!: no idle turn before the deadline" {:ms wait-ms})))
+         (pump! q)
+         (if answer
+           (case (deref answer 1 :waiting)
+             :settled nil
+             :pending (recur nil)
+             :waiting (recur answer))
+           ;; Sample between items, including during teardown after release.
+           ;; Outstanding timers and parked computations may legitimately remain.
+           (let [answer (promise)]
+             (#'v2/internal! w #(deliver answer (if (#'v2/work-pending? w) :pending :settled)))
+             (recur answer)))))))
+
 (def configs
   "The world configurations every test runs on."
   #?(:clj [{:label "inline" :opts {}}
@@ -66,14 +87,14 @@
            divergences (atom [])
            w (v2/world (merge {:verify? true :hook (verify/checking-hook divergences) :executor ex} opts))
            env {:w w :q q :inline? (not (false? (:inline? opts)))
-                :settle! #(pump! q)
+                :settle! #(settle-world! w q)
                 :mock (mock/make-mock)}]
        (disch/collect-violations!)
        (try
          (binding [v2/*world* w] (f env))
          (finally
            (v2/release-world! w)
-           (pump! q)
+           (settle-world! w q)
            (is (empty? @divergences) (str "Rule R divergences: " (vec (take 3 @divergences)))))))
      :cljs
      (let [w (v2/world (merge {:slice-ms nil} opts))
@@ -167,21 +188,23 @@
                 w (v2/world (assoc opts :executor ex))
                 cleanups (atom [])
                 p (promise)]
-            (try (binding [v2/*world* w] (f {:w w :settle! #(pump! q) :cleanups cleanups} #(deliver p true)))
+            (try (binding [v2/*world* w] (f {:w w :settle! #(settle-world! w q) :cleanups cleanups} #(deliver p true)))
                  (is (true? (deref p wait-ms false)) "the test completes")
                  (finally
                    (doseq [c @cleanups] (c))
                    (v2/release-world! w)
-                   (pump! q))))
+                   (settle-world! w q))))
      :cljs (async done*
                   (let [w (v2/world opts)
+                        active? (volatile! true)
                         cleanups (atom [])
                         done (guard-done (fn []
+                                           (vreset! active? false)
                                            (doseq [c @cleanups] (c))
                                            (v2/release-world! w)
                                            (js/setTimeout done* 0)))]
                     (binding [v2/*world* w]
-                      (f {:w w :settle! (constantly 0) :cleanups cleanups} done))))))
+                      (f {:w w :settle! (constantly 0) :cleanups cleanups :active? active?} done))))))
 
 (defn on-revision
   "Calls `(k x)` once the mount's revision reaches `n`, `x` the waiter's
@@ -190,10 +213,19 @@
   #?(:clj (settle! env))
   (render/on-revision state n k))
 
-(defn later
-  "Runs `f` after the current macrotask (JVM: at once, the work is run)."
-  [f]
-  #?(:clj (f) :cljs (js/setTimeout f 0)))
+(defn after-turns
+  "Continues outside the revision callback once the world's handed-off
+   turns have run. On JS, sample between macrotasks without issuing a
+   host item that could itself drive stranded work."
+  [env f]
+  #?(:clj (do (settle! env) (f))
+     :cljs (let [scheduled (aget (:w env) rw/W-SCHEDULED)]
+             (letfn [(step []
+                       (when @(:active? env)
+                         (if (hs/flag? scheduled)
+                           (js/setTimeout step 0)
+                           (f))))]
+               (js/setTimeout step 0)))))
 
 (defn unmount! [env ctl] (call! env (:unmount! ctl)) (settle! env))
 (defn stop! [env ctl] (call! env (:stop! ctl)) (settle! env))
