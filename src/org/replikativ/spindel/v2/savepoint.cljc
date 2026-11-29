@@ -420,15 +420,21 @@
   does not wait for their cleanup)."
   [s]
   (fn [resolve reject]
-    ;; Closing may clear metadata in another world. Perform the entire
-    ;; request off-gate so that its final write obeys B7 as well as B8.
-    ((off-world
-      (fn [_]
-        (try
-          (reset! (:closing? s) true)
-          (doseq [w @(:worlds s)] (v2/release-world! w))
-          (reset! (:worlds s) #{})
-          (unless-released #(v2/assoc-in-world! (:root s) [:savepoint/session] nil))
-          (resolve nil)
-          (catch #?(:clj Throwable :cljs :default) e (reject e)))))
-     nil)))
+    (let [root (:root s)
+          resolve (off-world resolve)
+          reject (off-world reject)
+          finish (fn [_]
+                   (try
+                     (unless-released #(v2/assoc-in-world! root [:savepoint/session] nil))
+                     (resolve nil)
+                     (catch #?(:clj Throwable :cljs :default) e (reject e))))]
+      (try
+        (reset! (:closing? s) true)
+        (doseq [w @(:worlds s)] (v2/release-world! w))
+        (reset! (:worlds s) #{})
+        ;; Close is effective now. Only the root metadata write and its
+        ;; acknowledgement must move off a foreign gate (B7).
+        (if (and (v2/cw) (not (identical? root (v2/cw))))
+          ((off-world finish) nil)
+          (finish nil))
+        (catch #?(:clj Throwable :cljs :default) e (reject e))))))
