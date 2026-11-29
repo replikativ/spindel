@@ -6567,9 +6567,7 @@
         'org.replikativ.spindel.v2.core/acquire! `bp-consume})
      (defn- opaque-head? [env h]
        (or (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h)
-           (contains? #{`spin `task 'org.replikativ.spindel.v2.core/task-with
-                        'org.replikativ.spindel.v2.core/aseq 'org.replikativ.spindel.v2.core/body*
-                        'clojure.core/fn 'cljs.core/fn}
+           (contains? #{'clojure.core/fn 'cljs.core/fn}
                       (ms/head-name env h))))
      (defn- var-key
        "A stable key for dynamic var `v` (its qualified name) in `env`."
@@ -6577,15 +6575,15 @@
        (keyword (str (or (ioc/var-name env v) v))))
      (defn- cljs-binding [env h]
        (when (and (:ns env) (#{'binding 'cljs.core/binding} h) (not (ms/local? env h)))
-         (fn [[_ bvec & body] walk]
+         (fn [[_ bvec & body]]
            (ms/synchronous-region
             `(push-bindings! [~@(for [[v e] (partition 2 bvec)]
-                                  `[~(var-key env v) (fn [] ~v) (fn [x#] (set! ~v x#)) ~(walk e)])])
-            `pop-bindings! (mapv walk body) `enter-finally! `exit-finally! `leave-finalizer!))))
+                                  `[~(var-key env v) (fn [] ~v) (fn [x#] (set! ~v x#)) ~e])])
+            `pop-bindings! body `enter-finally! `exit-finally! `leave-finalizer!))))
      (defn- register-finally [env form]
        (ms/register-regions
         env form
-        {:opaque? opaque-head?
+        {:opaque? opaque-head? :resolve-head ms/head-name
          :expand (fn [env x]
                    (let [h (first x)]
                      (when (and (symbol? h) (not (ms/local? env h)) (ms/macro-meta env h)

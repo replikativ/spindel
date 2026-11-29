@@ -548,9 +548,8 @@
   (let [m (meta v)]
     (when (and (:ns m) (:name m)) (symbol (str (:ns m)) (str (:name m))))))
 
-(defn- opaque-head? [env h]
-  (or (#{'quote 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h)
-      (contains? body-macros (some-> (sci-var env h) var-sym))))
+(defn- opaque-head? [_env h]
+  (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h))
 
 (defn- user-macro
   "The SCI macro var a form calls, unless it is one of ours."
@@ -574,7 +573,7 @@
 (defn- register-finally [cfg a env form]
   (ms/register-regions
    env form
-   {:opaque? opaque-head?
+   {:opaque? opaque-head? :resolve-head (fn [env h] (some-> (sci-var env h) var-sym))
     :expand (fn [env [h & args :as form]]
               (when-let [m (user-macro env h)] [(apply @m form env args)]))
     :region-call? (fn [env h]
