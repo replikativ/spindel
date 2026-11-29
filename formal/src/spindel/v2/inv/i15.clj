@@ -1,0 +1,130 @@
+(ns ^:ansatz/lean spindel.v2.inv.i15
+  "I15. Evidence belongs to the body that returned a value. Read values and
+  versions come from deliveries, before consulting any edge or validity row."
+  (:require [ansatz.core :as a]
+            [spindel.v2.state :refer :all]
+            [spindel.v2.edits :refer [tbl-filter]]
+            [spindel.v2.inv.i15-witness :refer :all]
+            [spindel.v2.step :refer :all]
+            [spindel.v2.retain :refer [dep-of]]
+            [spindel.v2.rule :refer :all]
+            [spindel.v2.engine :refer :all]))
+
+(a/defn i15-current-edge [w :- World, e :- EdgeRow] Bool
+  (Bool.and (:has-seen e) (Nat.beq (:seen e) (deb-version w (:debtor e)))))
+
+(a/defn i15-current-read [w :- World, r :- I15Read] Bool
+  (Bool.and (Nat.beq (:version r) (deb-version w (:debtor r)))
+            (Nat.beq (:value r) (deb-value w (:debtor r)))))
+
+(a/defn i15-idle-cache [c :- CompRow] Bool
+  (Bool.and (:idle c)
+            (Bool.and (Bool.not (Nat.beq (:tag (:result c)) res-none))
+                      (tbl-all (fn [v :- Valid] (Bool.not (Nat.beq (:debtor v) 0))) (:validity c)))))
+
+(a/defn i15-row [w :- World, ps :- (List I15Result), c :- CompRow] Bool
+  (if (Bool.or (comp-live c) (i15-idle-cache c))
+    (match (tbl-find i15-result-id (:id c) ps)
+      none false
+      (some p)
+      (Bool.and (i15-result-epoch c p)
+          (Bool.and (res-same (:result p) (:result c))
+            (if (:idle c) (i15-exact (:validity c) (:reads p))
+              (Bool.and (tbl-all (i15-current-edge w) (tbl-filter (dep-of (:id c)) (:edges w)))
+                        (Bool.and (tbl-all (i15-current-read w) (:reads p))
+                                  (i15-exact (validity-of w (:id c)) (:reads p))))))))
+    true))
+
+(a/defn i15 [w :- World, ps :- (List I15Result)] Bool
+  (tbl-all (i15-row w ps) (:comps w)))
+
+(a/theorem i15-empty [] (= (i15 empty-world (List.nil I15Result)) true) (rfl))
+(a/theorem i15-react-keeps-result [c :- CompRow]
+  (= (:result (comp-react-row c)) (:result c)) (rfl))
+(a/theorem i15-demote-keeps-result [c :- CompRow, vs :- (List Valid)]
+  (= (:result (comp-demote-row vs c)) (:result c)) (rfl))
+
+(a/defn i15-validated-entry [before :- World, after :- World, v :- Valid] Bool
+  (Bool.and (Nat.beq (:version v) (deb-version before (:debtor v)))
+    (match (comp-find before (:debtor v))
+      none (Bool.or (source-has before (:debtor v)) (task-has before (:debtor v)))
+      (some c)
+      (Bool.and (Bool.or (:idle c) (comp-live c))
+        (Bool.and (Bool.not (run-busy before c))
+          (match (comp-find after (:id c)) none false (some d) (comp-live d)))))))
+
+;; Check the entries before they are cleared. An idle computation debtor must
+;; itself have become live, so quantifying over all rows checks its entries
+;; too, including shared descendants. This does not invoke the validator.
+(a/defn i15-reactivated [before :- World, after :- World, c :- CompRow] Bool
+  (match (comp-find before (:id c))
+    none true
+    (some old)
+    (if (Bool.and (:idle old) (comp-live c))
+      (Bool.and (i15-idle-cache old)
+        (Bool.and (Nat.beq (:epoch old) (:done-epoch old))
+                  (tbl-all (i15-validated-entry before after) (:validity old))))
+      true)))
+
+(a/defn i15-after [before :- World, after :- World, ps :- (List I15Result)] Bool
+  (Bool.and (i15 after ps) (tbl-all (i15-reactivated before after) (:comps after))))
+
+;; These events are resolved against the input world (a completing run can
+;; disappear in the output). A rejected item never delivers or publishes.
+(a/defn i15-track-event [g :- I15Ghost, w :- World, st :- Nat, x :- Nat] I15Ghost
+  (match (tok-run w st) none g
+         (some r) (match (source-find w x) none g
+                         (some s) (i15-record (i15-capture g r (track-edge-id w r x)) r (i15-track-read r s)))))
+
+(a/defn i15-complete-event [g :- I15Ghost, w :- World, st :- Nat, res :- RunResult] I15Ghost
+  (match (tok-run w st) none g
+         (some r) (match (comp-find w (:of r)) none g
+                         (some c) (i15-publish g r c res))))
+
+(a/defn i15-dispatch-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
+  (match (entry-edge w cid) none g
+    (some e) (if (Nat.beq (:cont e) cont-restart) g
+               (match (tbl-find i15-capture-id (:id e) (:captures g))
+                 none g
+                 (some p) (match (run-find after fresh) none g
+                            (some r) (match (source-find w (:debtor e)) none g
+                                       (some s) (i15-resume g r (i15-track-read r s) p)))))))
+
+(a/defn i15-track-step [g :- I15Ghost, w :- World, it :- Item, out :- Outcome] I15Ghost
+  (if (:accepted out)
+    (match it
+      (track st x k fresh) (i15-track-event g w st x)
+      (dispatch-comp c fresh) (i15-dispatch-event g w (:world out) c fresh)
+      (complete st tag val) (i15-complete-event g w st (RunResult.mk tag val))
+      _ g)
+    g))
+
+(a/theorem i15-refusal-keeps-evidence [g :- I15Ghost, w :- World, it :- Item]
+  (= (i15-track-step g w it (refuse w)) g) (rfl))
+
+(a/theorem i15-dirty-cache-fails [w :- World, ps :- (List I15Result), c :- CompRow]
+  (=> (= (i15-idle-cache c) true) (= (Nat.beq (:done-epoch c) (:epoch c)) false)
+      (= (i15-row w ps c) false))
+  (intros hcache hepoch)
+  (cases hp (tbl-find i15-result-id (:id c) ps))
+  (case [none] (simp only [i15-row hcache Bool.or_true hp]))
+  (case [some p] (simp only [i15-row hcache Bool.or_true hp i15-result-epoch hepoch Bool.false_and])))
+
+
+;; Z#64 counterexample at the validator: once a dirty demotion saves the
+;; empty list, any nonzero done-epoch is accepted, including an old one.
+(a/theorem i15-empty-cache-validates [w :- World, c :- CompRow]
+  (=> (= (Nat.beq (:done-epoch c) 0) false) (= (:validity c) (List.nil Valid))
+      (= (valid-idle w c) true))
+  (intros hd hv)
+  (simp only [valid-idle hd hv valid-loop valid-fuel Bool.not_false Bool.and_self]))
+
+(a/theorem i15-dirty-demotion-refutes [w :- World, ps :- (List I15Result), c :- CompRow]
+  (=> (= (Nat.beq (:tag (:result c)) res-none) false)
+      (= (Nat.beq (:done-epoch c) (:epoch c)) false)
+      (= (i15-row w ps (comp-demote-row (List.nil Valid) c)) false))
+  (intros hresult hepoch)
+  (apply (i15-dirty-cache-fails w ps (comp-demote-row (List.nil Valid) c)))
+  (simp only [i15-idle-cache comp-demote-row demote-idle hresult Bool.not_false Bool.true_or
+              tbl-all Bool.and_self])
+  (exact hepoch))
