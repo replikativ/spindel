@@ -44,8 +44,9 @@
         (doseq [entry (reverse (file-seq root))]
           (io/delete-file entry))))))
 
-;; Run explicitly until the CPS emitter can AOT-compile long bodies.
-(deftest ^:gap ^:aot-gap long-effect-bodies-aot-compile
+;; partial-cps >= 0.1.74 bounds continuation nesting, so AOT class file names
+;; stay under the 255-byte filesystem limit however long the body is.
+(deftest long-effect-bodies-aot-compile
   (doseq [kind [:task :spin :aseq]]
     (testing (name kind)
       (let [ns-name (symbol (str "aot_repro." (name kind)))]
