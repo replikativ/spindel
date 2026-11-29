@@ -1962,7 +1962,7 @@
     :permits (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
     (:position :append :close) (stream? x)
     (:ready? :position-id) (link? x)
-    :write (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
+    (:write :swap :swap-deltas :swap-changed?) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
     :deliver (and (source? x) (== rw/SRC-DEFERRED (gl x rw/X-KIND)))
     :post (and (source? x) (== rw/SRC-MAILBOX (gl x rw/X-KIND)))
     :release (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
@@ -2389,10 +2389,12 @@
              (-remove-watch [this k] (handle-unwatch! this k) this)
              (-notify-watches [_ _ _] nil)]))
 
+#?(:clj (def ^:private world-array-class (class (object-array 0))))
+
 (defn world?
   "Whether x is a v2 world, including a released world."
   [x]
-  (and #?(:clj (instance? Object/1 x) :cljs (array? x))
+  (and #?(:clj (identical? world-array-class (class x)) :cljs (array? x))
        (== (alength ^objects x) (+ rw/W-SIZE 3))
        (= rw/T-WORLD (g x rw/TYPE))))
 
@@ -2571,11 +2573,11 @@
    another world must name a row this world inherited."
   ([op h] (row-of (require-handle op h)))
   ([h] (let [w (cw)
-            hd? (instance? Handle h)
-            x (if hd? (aget ^objects (.-cell ^Handle h) 0) h)]
-        (when (and w hd? (not (identical? w (.-w ^Handle h))) (not (inherited? w x)))
-          (throw (lineage-ex x)))
-        (if w (rv w x) x))))
+             hd? (instance? Handle h)
+             x (if hd? (aget ^objects (.-cell ^Handle h) 0) h)]
+         (when (and w hd? (not (identical? w (.-w ^Handle h))) (not (inherited? w x)))
+           (throw (lineage-ex x)))
+         (if w (rv w x) x))))
 
 (defn- debtor-row [w type size owner key at handles]
   (let [x (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) size)]
@@ -3315,7 +3317,8 @@
   (and (hs/flag? (g w rw/W-SEALED)) (not (and (identical? w (cw)) (active-run)))))
 
 (def ^:private expected-kind
-  {:write #{:signal :cell} :deliver :deferred :post :mailbox :release :semaphore
+  {:write #{:signal :cell} :swap #{:signal :cell} :swap-deltas #{:signal :cell} :swap-changed? #{:signal :cell}
+   :deliver :deferred :post :mailbox :release :semaphore
    :take #{:mailbox :semaphore} :pin #{:computation :task :source}
    :cancel-task :task :fork-local? :task :join :task :detach :task :rerun :computation
    :permits :semaphore :position :stream :append :stream :close :stream
@@ -4326,29 +4329,29 @@
   "Apply f to the plain source value in one host item. With deltas?, f
    returns [new-value operations] for the source's bounded delta log."
   ([h f] (handle-swap! h f (fn [_ n] n) false))
-  ([h f ret deltas?]
-   (let [w (world-of h)]
-     (host-call! w #(let [x (row-of h)]
-                      (when-not (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
-                        (throw (invalid-op :swap "swap!/reset! is for signals and cells")))
-                      (let [old (g x rw/X-VALUE)
-                            result (f old)
-                            n (if deltas? (nth result 0) result)]
-                        (write-d! h n (when deltas? (nth result 1)))
-                        (ret old n)))))))
+  ([h f ret deltas?] (handle-swap! :swap h f ret deltas?))
+  ([op h f ret deltas?]
+   (admit-kind! h op)
+   (host-call! (world-of h)
+               #(let [x (require-row-kind op (row-of h))
+                      old (g x rw/X-VALUE)
+                      result (f old)
+                      n (if deltas? (nth result 0) result)]
+                  (write-d! h n (when deltas? (nth result 1)))
+                  (ret old n)))))
 
 (defn swap-deltas!
   "Update a signal or cell in one host item. f receives its plain value
    and returns [new-value ops]. ops is a vector of operations that compose
    by concatenation, or nil for unknown deltas. Returns the new value."
   [h f]
-  (handle-swap! h f (fn [_ n] n) true))
+  (handle-swap! :swap-deltas h f (fn [_ n] n) true))
 
 (defn swap-changed?
   "swap! on a signal or cell, returning whether its value changed (old
    swap-signal-changed?)."
   [h f & args]
-  (handle-swap! h #(apply f % args) (fn [old n] (not= old n)) false))
+  (handle-swap! :swap-changed? h #(apply f % args) (fn [old n] (not= old n)) false))
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
@@ -4394,24 +4397,31 @@
   [w]
   (host-call-for! :world-state w #(g w rw/W-STATE)))
 
+(defn- swap-world-for! [op w f args]
+  (host-call-for! op w
+                  #(let [old (g w rw/W-STATE)
+                         new (apply f old args)]
+                     (s! w rw/W-STATE new)
+                     (commit! w [:world-state (some-> (active-run) (g rw/ID)) [:opaque old] [:opaque new]])
+                     new)))
+
 (defn swap-world!
   "Atomically sets the world state to `(apply f state args)`; returns it. An
    effect at its site inside a body (not rolled back on re-run)."
   [w f & args]
-  (host-call-for! :swap-world w #(let [old (g w rw/W-STATE)
-                       new (apply f old args)]
-                   (s! w rw/W-STATE new)
-                   (commit! w [:world-state (some-> (active-run) (g rw/ID)) [:opaque old] [:opaque new]])
-                   new)))
+  (swap-world-for! :swap-world w f args))
 
-(defn reset-world! [w m] (swap-world! w (constantly m)))
-(defn get-in-world [w path] (get-in (world-state w) path))
-(defn assoc-in-world! [w path v] (check-state-value! v) (swap-world! w assoc-in path v))
-(defn update-in-world!
-  [w path f & args]
-  (swap-world! w (fn [m] (let [m (apply update-in m path f args)]
-                           (check-state-value! (get-in m path))
-                           m))))
+(defn reset-world! [w m] (swap-world-for! :reset-world w (constantly m) nil))
+(defn get-in-world [w path] (host-call-for! :get-in-world w #(get-in (g w rw/W-STATE) path)))
+(defn assoc-in-world! [w path v]
+  (check-state-value! v)
+  (swap-world-for! :assoc-in-world w assoc-in [path v]))
+(defn update-in-world! [w path f & args]
+  (swap-world-for! :update-in-world w
+                   (fn [m] (let [new (apply update-in m path f args)]
+                             (check-state-value! (get-in new path))
+                             new))
+                   nil))
 
 ;; ---------------------------------------------------------------------------
 ;; Atoms (M6 R6): clojure.core/atom semantics on a world's private atom
@@ -5141,9 +5151,9 @@
    complete. To wait for work to stop, release and use `on-complete`."
   [w]
   (host-call-for! :idle? w #(and (not (work-pending? w))
-                      (let [o (g w rw/W-OUTSTANDING)] (or (nil? o) (zero? (hs/oset-count o))))
-                      (nil? (g w rw/W-DORMANT))
-                      (nil? (g w rw/W-DISCHARGE)))))
+                                 (let [o (g w rw/W-OUTSTANDING)] (or (nil? o) (zero? (hs/oset-count o))))
+                                 (nil? (g w rw/W-DORMANT))
+                                 (nil? (g w rw/W-DISCHARGE)))))
 
 (defn complete?
   "Whether world `w` is complete (W1): a snapshot."
@@ -5783,8 +5793,8 @@
    reread. Refused (::released) in a released world, a merged one included."
   [w]
   (host-call-for! :unseal w #(do (when (g w rw/W-RELEASED) (throw (released-ex)))
-                     (hs/flag-set! (g w rw/W-SEALED) false)
-                     nil)))
+                                 (hs/flag-set! (g w rw/W-SEALED) false)
+                                 nil)))
 
 (defn sealed? [w] (hs/flag? (g (require-world :sealed? w) rw/W-SEALED)))
 
@@ -5795,14 +5805,14 @@
    that is not mergeable."
   [w]
   (host-call-for! :diff w (fn []
-                  (when-let [mb (g w rw/W-MBASE)]
-                    (let [fwd (g w rw/W-FWD)]
-                      (reduce-kv (fn [acc id [ident ^long base base-v]]
-                                   (let [cx (get fwd id)]
-                                     (if (or (nil? cx) (== base (gl cx rw/VERSION)))
-                                       acc
-                                       (assoc acc (new-handle w ident) {:base base-v :value (g cx rw/X-VALUE)}))))
-                                 {} (into (sorted-map) mb)))))))
+                            (when-let [mb (g w rw/W-MBASE)]
+                              (let [fwd (g w rw/W-FWD)]
+                                (reduce-kv (fn [acc id [ident ^long base base-v]]
+                                             (let [cx (get fwd id)]
+                                               (if (or (nil? cx) (== base (gl cx rw/VERSION)))
+                                                 acc
+                                                 (assoc acc (new-handle w ident) {:base base-v :value (g cx rw/X-VALUE)}))))
+                                           {} (into (sorted-map) mb)))))))
 
 (defn- owner-world
   "The world whose obligation `w` is (its accepted kid token's owner), or nil."

@@ -44,3 +44,18 @@
                (error-data call))))
       (is (false? @ran))
       (finally (v/release-world! w)))))
+
+(deftest world-state-and-signal-updates-name-the-public-operation
+  (let [w (v/world) h (v/deferred w) ran (atom false)
+        f (fn [& _] (reset! ran true))]
+    (try
+      (doseq [[op call] [[:reset-world #(v/reset-world! h {})]
+                         [:get-in-world #(v/get-in-world h [])]
+                         [:assoc-in-world #(v/assoc-in-world! h [] 0)]
+                         [:update-in-world #(v/update-in-world! h [] f)]]]
+        (is (= {:spindel/invalid op :expected :world :actual :handle} (error-data call))))
+      (doseq [[op call] [[:swap-deltas #(v/swap-deltas! h f)]
+                         [:swap-changed? #(v/swap-changed? h f)]]]
+        (is (= {:spindel/invalid op :expected #{:signal :cell} :actual :deferred} (error-data call))))
+      (is (false? @ran))
+      (finally (v/release-world! w)))))
