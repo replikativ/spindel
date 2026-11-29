@@ -121,3 +121,38 @@
     (lexical/check-host-admissions (fn [w f]
                                      (reset! invoke f)
                                      (ev w ctx "(task (try :body (finally (invoke))))")))))
+
+(defn- interpreted-wait [w op]
+  (ev w (s/interpreter {:bindings {'op op}}) "(task (try :body (finally (await-finalization op))))"))
+
+(deftest interpreted-owner-installations
+  (doseq [kind [:instance :consume :fork]] (lexical/check-owner-reservation interpreted-wait kind)))
+(deftest interpreted-detached-observation (lexical/check-detached-terminal interpreted-wait))
+(deftest interpreted-reentrant-receipts (lexical/check-reentrant-receipts interpreted-wait))
+(deftest interpreted-deferred-ingress
+  (lexical/check-deferred-ingress
+   (fn [w f] (ev w (s/interpreter {:bindings {'submit f}}) "(task (try :body (finally (submit))))"))))
+(deftest interpreted-refused-binding-restores-frame
+  (let [w (v2/world) t (v2/fork! w) op (v2/cleanup-operation w t (fn [_ _] nil))
+        cx (s/interpreter {:bindings {'op op}})
+        h (ev w cx "(def ^:dynamic *label* :outside) (def seen (atom []))
+                    (task (try :body (finally (try (binding [*label* :inside] (await-finalization op))
+                                                 (catch java.lang.Throwable e (swap! seen conj *label*)))
+                                               (swap! seen conj *label*))))")]
+    (is (= :body (v2/value h 2000 ::timeout)))
+    (is (= [:outside :outside] (ev w cx "@seen")))
+    (v2/release-world! w)))
+(deftest interpreted-terminal-evidence-uses-one-snapshot (lexical/check-terminal-snapshot interpreted-wait))
+
+(deftest interpreted-expanded-binding-installation-is-guarded
+  (let [w (v2/world) t (v2/fork! w) op (v2/cleanup-operation w t (fn [_ _] nil))
+        cx (s/interpreter {:bindings {'op op}})
+        h (ev w cx "(def ^:dynamic *label* :outside) (def seen (atom nil))
+                    (task (try :body (finally
+                      (try (do (clojure.core/push-thread-bindings {#'*label* :inside})
+                               (try (await-finalization op) (finally (clojure.core/pop-thread-bindings))))
+                           (catch java.lang.Throwable e (reset! seen *label*))))))")]
+    (is (= :body (v2/value h 2000 ::timeout)))
+    (is (= :outside (ev w cx "@seen")))
+    (v2/release-world! t)
+    (v2/release-world! w)))
