@@ -1000,3 +1000,17 @@
          :instance (task (v2/savepoint :p nil) (drop-it))
          :finalizer (task (try (v2/await d) (finally (drop-it))))
          (task (v2/await d) (drop-it)))))))
+
+(defn- released-call? [f]
+  (try (f) false
+       (catch #?(:clj Throwable :cljs :default) e (true? (:spindel/released (ex-data e))))))
+
+(deftest explicit-release-always-checks-host-admission
+  (with-turns
+    (fn [flush!]
+      (let [w (v2/world {:slice-ms 0})
+            handles [(v2/signal w 0) (v2/deferred w)]]
+        (v2/release-world! w)
+        (flush! w)
+        (doseq [h handles]
+          (dotimes [_ 2] (is (released-call? #(v2/release! h)))))))))

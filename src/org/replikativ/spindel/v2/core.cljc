@@ -2436,11 +2436,11 @@
                (and (same-capture? (aget a i) (aget b i)) (recur (inc i))))))))
 
 ;; A host handle (§1): weak, never a liveness reason. `cell` holds the row
-;; (set when the creating item commits). The detached drop key carries only
-;; the Cleaner row id. Each world records its own T19 receipt.
+;; (set when the creating item commits). The home receipt is shared with the Cleaner.
+;; Foreign worlds use its identity as a weak key for their own receipts.
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [w ^objects cell ^objects drop-key]
+(deftype Handle [w ^objects cell home-dropped]
   ;; @h is the host read (B7 outside bodies). On a signal or cell, reset! and
   ;; swap! write it; invoking a deferred delivers it (true when this call won),
   ;; invoking a mailbox posts to it (M6 R8).
@@ -2560,27 +2560,22 @@
       ;; drop follows the canonical token, not whichever alias dies first.
       (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell on-death))))
 
-(defn- submit-handle-drop!
-  "T19 is submitted once per handle and world, even if T21 already shut
-   admission. Synchronize only the weak receipt index. Never enter a gate
-   or execute engine work while holding its monitor."
-  [w drop-key f]
-  (let [claim! (fn []
-                 (let [drops (or (g w rw/W-HANDLE-DROPS)
-                                 (let [m (hs/weak-key-map)] (s! w rw/W-HANDLE-DROPS m) m))]
-                   (when-not (hs/mget drops drop-key)
-                     (hs/mput! drops drop-key true)
-                     true)))]
-    (when #?(:clj (locking w (claim!)) :cljs (claim!))
-      (host! w f))))
+(defn- claim-foreign-drop!
+  "The running slice holds the receiving world's gate."
+  [w key]
+  (let [drops (or (g w rw/W-HANDLE-DROPS)
+                  (let [m (hs/weak-key-map)] (s! w rw/W-HANDLE-DROPS m) m))]
+    (when-not (hs/mget drops key)
+      (hs/mput! drops key true)
+      true)))
 
 (defn- new-handle
   "A fresh handle object for `w`; T19 is enqueued when it is collected. The
-   cleaning action holds only the detached drop key and a weak world."
+   cleaning action holds only the home receipt, a row ID cell and a weak world."
   [w row]
   (let [cell (object-array 3)
-        drop-key (object-array 1)
-        h (Handle. w cell drop-key)]
+        home-dropped (hs/flag false)
+        h (Handle. w cell home-dropped)]
     (aset cell 0 row)
     (attach-watch-token! w cell row)
     ;; T19 on collection matters only where the engine keeps rows that have no
@@ -2588,15 +2583,15 @@
     ;; their handles alone, so the host GC frees them with the handle, and no
     ;; Cleaner traffic competes for the gate (§1, G1).
     (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
-      (let [ww (hs/weak w)]
-        (when row (aset drop-key 0 (g row rw/ID)))
+      (let [ww (hs/weak w) id-cell (object-array [(when row (g row rw/ID))])]
+        (when-not row (aset cell 2 {:drop-id id-cell}))
         (hs/on-collect! h (fn []
-                            (when-let [id (aget drop-key 0)]
-                              (when-let [w (hs/deref-weak ww)]
-                                (submit-handle-drop! w drop-key
-                                                     #(if-let [x (hs/mget (g w rw/W-REG) id)]
-                                                        (handle-drop! w x)
-                                                        (refuse! w [:handle-drop id])))))))))
+                            (when-let [id (aget id-cell 0)]
+                              (when (hs/flag-cas! home-dropped false true)
+                                (when-let [w (hs/deref-weak ww)]
+                                  (host! w #(if-let [x (hs/mget (g w rw/W-REG) id)]
+                                              (handle-drop! w (rv w x))
+                                              (refuse! w [:handle-drop id]))))))))))
     h))
 
 (defn- handle!
@@ -2640,8 +2635,8 @@
   [h row]
   (let [cell (.-cell ^Handle h)]
     (aset ^objects cell 0 row)
-    (when-not (watchable-source? row)
-      (aset ^objects (.-drop-key ^Handle h) 0 (g row rw/ID)))
+    (when-let [id-cell (:drop-id (aget ^objects cell 2))]
+      (aset ^objects id-cell 0 (when-not (watchable-source? row) (g row rw/ID))))
     (when (:ref-cells (aget ^objects cell 2))
       (lt/locked #(let [m (aget ^objects cell 2)]
                     (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
@@ -4292,23 +4287,23 @@
   h)
 
 (defn- handle-drop! [w x]
-  (let [x (rv w x)]
-    (if (zero? (gl x rw/HANDLES))
-      (refuse! w [:handle-drop (g x rw/ID)])
-      (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-          (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
-          (commit! w [:handle-drop (g x rw/ID)])))))
+  (if (zero? (gl x rw/HANDLES))
+    (refuse! w [:handle-drop (g x rw/ID)])
+    (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+        (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
+        (commit! w [:handle-drop (g x rw/ID)]))))
 
 (defn release!
   "T19 by hand. A running slice drops its world's allowance for the handle."
   [h]
   (require-handle :release-handle h)
-  (let [w (world-of h)]
-    ;; A foreign target implies we already hold the slice's gate. Validate
-    ;; its lineage before claiming; a home top handle may still await binding.
-    (when-not (identical? w (.-w ^Handle h)) (row-of h))
-    (submit-handle-drop! w (.-drop-key ^Handle h)
-                         #(when-let [x (aget ^objects (.-cell ^Handle h) 0)] (handle-drop! w x))))
+  (let [w (world-of h)
+        key (.-home-dropped ^Handle h)]
+    (host! w #(when-let [x (row-of h)]
+                (when (if (identical? w (.-w ^Handle h))
+                        (hs/flag-cas! key false true)
+                        (claim-foreign-drop! w key))
+                  (handle-drop! w x)))))
   nil)
 
 (defn cancel-task!
