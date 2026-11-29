@@ -522,3 +522,43 @@
         (is (= 1 (render/revision state)) "one commit")
         (is (= [[:div {:id "v2"} "2"]] (dom env)) "the first commit shows the newest")
         (fx/unmount! env ctl)))))
+
+(deftest settle-includes-the-handoff-of-an-in-flight-turn
+  (let [read-result (promise)
+        empty-poll (promise)
+        handed-off (promise)
+        wait-for (fn [p] (or (deref p fx/wait-ms nil)
+                             (throw (ex-info "handoff test timed out" {}))))
+        q (proxy [java.util.concurrent.LinkedBlockingQueue] []
+            (poll []
+              (or (proxy-super poll)
+                  (do (deliver empty-poll true) (wait-for handed-off) nil))))
+        ex (reify java.util.concurrent.Executor (execute [_ r] (.add q r)))]
+    (with-redefs [fx/manual-executor (fn [] [ex q])]
+      (fx/with-world {:budget 2}
+        (fn [{:keys [w mock] :as env}]
+          (let [v (el/div "fresh")
+                root (v2/signal v)
+                ctl (promise)
+                ;; A competing inline caller owns the turn, as a verify-mode
+                ;; handle drop can. Both callbacks fit; the flush is the next item.
+                worker (future
+                         (try
+                           (v2/host! w
+                                     #(do (deliver ctl (render/render! :container root (:discharge mock)))
+                                          (v2/value-async root
+                                                          (fn [x _]
+                                                            (deliver read-result x)
+                                                            (wait-for empty-poll)))))
+                           true
+                           (finally (deliver handed-off (.size q)))))]
+            (try
+              (is (= v (wait-for read-result)))
+              (fx/settle! env)
+              (is (pos? (wait-for handed-off)) "the competing turn queued its drainer")
+              (is (= 1 (render/revision (:state (wait-for ctl)))))
+              (finally
+                (deliver empty-poll true)
+                (wait-for handed-off)
+                (wait-for worker)
+                (fx/unmount! env (wait-for ctl))))))))))
