@@ -804,19 +804,12 @@
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k))))))
 
 (deftest running-clause-sample-shapes
-  (let [items (fn [n] (mapv :item (log n)))
-        finally-kinds (fn [n r] (mapv first (filter #(and (#{:finally-enter :finally-exit :finally-leave} (first %))
-                                                          (= r (second %)))
-                                                    (items n))))
-        ;; the run the last dispatch (the computation with the clause) schedules
-        rerun (fn [n] (let [its (items n)
-                            i (last (keep-indexed (fn [i x] (when (= :dispatch (first x)) i)) its))]
-                        (second (first (filter #(= :schedule (first %)) (drop i its))))))]
+  (let [tags (fn [n] (map (comp first :item) (log n)))]
     (doseq [n ["63-w" "64-w"]]
-      (is (= [:finally-enter :finally-exit :finally-leave] (finally-kinds n (rerun n)))
-          (str n ": the rerun enters, exits and leaves its own clause (it restarted from the body)")))
-    (is (every? :accepted (log "63-w")))
-    (is (every? :accepted (log "64-w")))
+      (is (= [:finally-enter :finalizer-enter :finalizer-exit]
+             (filter #{:finally-enter :finalizer-enter :finalizer-exit} (tags n))))
+      (is (= [false] (keep #(when (#{:track :await} (first (:item %))) (:accepted %)) (log n)))
+          "the finalizer refuses the ordinary effect before installing a dependency"))
     (is (= [[:finally-leave false]] (keep #(when (= :finally-leave (first (:item %))) [(first (:item %)) (:accepted %)]) (log "65-w")))
         "65: the orphan finally-leave is refused")))
 
@@ -1134,3 +1127,30 @@
       (is (false? (:restart c)))
       (is (= [debtor] (mapv :source (:adopt-baselines c))))
       (is (= 1 (count (:adopt-basis c)))))))
+
+(deftest lexical-cleanup-commits-replay-in-lockstep
+  (let [entries (log "z66-w")
+        tags #{:finalizer-enter :await-finalization :cleanup-complete :finalizer-exit}
+        res (o/replay entries :strict? true :family? true)]
+    (is (= tags (set (filter tags (map (comp first :item) entries)))))
+    (is (= (count entries) (:checked res)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))))
+
+(deftest forked-and-queued-cleanup-replay
+  (let [parent (log "z66-parent")
+        child (log "z66-child")
+        at (last (keep-indexed #(when (= :fork-host (first (:item %2))) %1) parent))
+        spec {:parent {:log parent :kind :root}
+              :child {:log child :kind :fork-host :from :parent :at at}}
+        family (o/replay-family spec :strict? true)]
+    (doseq [[k {:keys [res]}] family]
+      (is (= (count (:log (spec k))) (:checked res)))
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res))))
+    (is (= [:forked] (keep #(when (= :cleanup-complete (first (:item %))) (nth (:item %) 5)) child)))))
+
+(deftest cancellation-close-report-replay
+  (let [entries (log "z66-close")
+        res (o/replay entries :strict? true)]
+    (is (= (count entries) (:checked res)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))
+    (is (= [2 1] (mapv :region (:close-failures (:proj (last entries))))))))

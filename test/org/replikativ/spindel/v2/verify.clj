@@ -274,8 +274,9 @@
                          :slice (f r rw/R-SLICE) :effect-index (f r rw/R-EIDX)
                          ;; The model stack is innermost first.
                          :finalizers (vec (rseq (vec (f r rw/R-FINS))))
-                         :finalizer (when-let [[region [v err?]] (f r rw/R-PENDING)]
-                                      {:region region :outcome [(if err? :err :ok) (intern! w v)]})
+                         :finalizer (when-let [[region [v err?] k ek] (f r rw/R-PENDING)]
+                                      {:region region :outcome [(if err? :err :ok) (intern! w v)]
+                                       :success (intern! w k) :failure (intern! w ek)})
                          :cleanup-wait (when-let [[origin region sequence target k ek] (f r rw/R-CLEANUP-WAIT)]
                                          {:origin origin :run (id r) :region region :sequence sequence
                                           :target target :success (intern! w k) :failure (intern! w ek)})
@@ -333,6 +334,7 @@
      :pubs {} :forks {}
      :pins (into (sorted-map) (map (fn [[i [_ n]]] [i n])) (f w rw/W-PINS))
      :pending-act nil
+     :close-failures (mapv #(update % :error (partial intern! w)) (v2/world-close-failures w))
      :released (boolean (f w rw/W-RELEASED))
      :next-id (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))}))
 
