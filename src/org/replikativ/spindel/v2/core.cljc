@@ -5020,9 +5020,8 @@
 ;; controller: [0 state :new|:started|:never  1 cancelled?  2 result
 ;;              3 start-returned?  4 hooks  5 hooks-pending  6 acked?
 ;;              7 detach?  8 world  9 resource  10 executor  11 optional terminal flag]
-(defn- op-ack-ready? [^objects c]
-  (and (not (aget c 6))
-       (zero? (long (aget c 5)))
+(defn- op-physically-done? [^objects c]
+  (and (zero? (long (aget c 5)))
        ;; cancelled before it started, or started, returned and settled (a
        ;; cancellation after start still waits for the physical result)
        (or (= :never (aget c 0))
@@ -5032,9 +5031,11 @@
   "Acknowledges the resource once every part of the op is done."
   [^objects c]
   (let [wz (rw/locking-row c
-                           (when (op-ack-ready? c)
-                             (when-let [done (aget c 11)] (hs/flag-set! done true)) (aset c 6 true)
-                             (let [wz [(aget c 8) (aget c 9)]] (aset c 8 nil) (aset c 9 nil) wz)))]
+                           (when (op-physically-done? c)
+                             (when-let [done (aget c 11)] (hs/flag-set! done true))
+                             (when-not (aget c 6)
+                               (aset c 6 true)
+                               (let [wz [(aget c 8) (aget c 9)]] (aset c 8 nil) (aset c 9 nil) wz))))]
     (when-let [[w z] wz]
       ;; the result's fire may still be queued: fire it here if not (the
       ;; fire item then finds the resource fired), so the ack never precedes it
@@ -5090,7 +5091,7 @@
                                 (aset c 4 [])
                                 (aset c 5 (#?(:clj num :cljs identity) (+ (long (aget c 5)) (count hooks))))
                                 (if (or before? (aget c 7))
-                                  (do (when-let [done (aget c 11)] (hs/flag-set! done true)) (aset c 6 true) (aset c 8 nil) (aset c 9 nil) [hooks true])
+                                  (do (aset c 6 true) (aset c 8 nil) (aset c 9 nil) [hooks true])
                                   [hooks false])))))]
     (when (seq hooks)
       (let [ex (aget c 10)]
