@@ -35,8 +35,10 @@
   are cancelling or fired (I9), the fire only enables the acknowledgement (T15), which drops mu-z.
   `finalize r` (the cleanup slice is scheduled) leaves mu-f unchanged (pend was already 1).
 
-  Paper argument (not formalized; the model has no executions): fair execution => every cleanup
-  entry is retired and `release-world` completes. Take a done run r. By (b) its measure
+  For a done run, `l2-eventually-retires` proves eventual retirement under `l2-fair-cleanup`
+  on a sequence of snapshots. This premise supplies a later strict decrease or retirement
+  at each observation of a done row. Deriving the premise from dispatch and acknowledgement
+  fairness, and lifting it to release-world, remain paper arguments. Take a done run r. By (b) its measure
   (mu-f, mu-z) never increases; by (a) every finalizer exit, slice return and acknowledgement
   strictly decreases it, lexicographically. Under the environment assumptions of L2 (B9: every
   cleanup slice is finite, so a scheduled cleanup slice performs its `finally-exit`s and returns;
@@ -1242,6 +1244,63 @@
     (have b2 := (l2-measure-step-of-transition (:owner zr) 0 0 1 w (Item.resource-ack z) (rfl) h ha b1))
     (have he3 (= (:id r2) (:owner zr))) (exact (Eq.trans he2 he))
     (exact (l2-measure-row-gone (:owner zr) 0 0 r2 (l2-measure-row-mem (:owner zr) 0 0 1 _ r2 b2 hm2) he3))))
+
+;; An execution makes cleanup progress if from every observation of a done run
+;; a later observation has either retired it or has a done row of smaller measure.
+;; Connecting this assumption to dispatch and acknowledgement fairness is a
+;; separate obligation. The decrease lemmas above identify progress events.
+(a/defn l2-fair-cleanup [worlds :- (=> Nat World), rid :- Nat] Prop
+  (forall [n :- Nat, r :- RunRow]
+    (=> (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+        (Exists (fn [m :- Nat]
+          (And (< n m)
+               (forall [q :- RunRow]
+                 (=> (= (run-find (worlds m) rid) (Option.some RunRow q))
+                     (And (= (run-done q) true) (< (+ (mu-f q) (mu-z q)) (+ (mu-f r) (mu-z r))))))))))))
+
+(a/theorem l2-eventually-retires-within-measure [worlds :- (=> Nat World), rid :- Nat, budget :- Nat]
+  (=> (l2-fair-cleanup worlds rid)
+      (forall [n :- Nat, r :- RunRow]
+        (=> (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+            (<= (+ (mu-f r) (mu-z r)) budget)
+            (Exists (fn [m :- Nat]
+              (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))))
+  (intro fair)
+  (induction budget)
+  (case [zero]
+    (intros n r hr hd bound)
+    (have progress := (fair n r hr hd))
+    (cases progress)
+    (case [intro m hm]
+      (cases hf (run-find (worlds m) rid))
+      (case [none] (apply (Exists.intro m)) (exact (And.intro (And.left hm) hf)))
+      (case [some q]
+        (have lower := (And.right ((And.right hm) q hf)))
+        (omega))))
+  (case [succ k ih]
+    (intros n r hr hd bound)
+    (have progress := (fair n r hr hd))
+    (cases progress)
+    (case [intro m hm]
+      (cases hf (run-find (worlds m) rid))
+      (case [none] (apply (Exists.intro m)) (exact (And.intro (And.left hm) hf)))
+      (case [some q]
+        (have smaller := ((And.right hm) q hf))
+        (have lower := (And.right smaller))
+        (have next-bound (<= (+ (mu-f q) (mu-z q)) k)) (omega)
+        (have done := (ih m q hf (And.left smaller) next-bound))
+        (cases done)
+        (case [intro p hp]
+          (apply (Exists.intro p))
+          (exact (And.intro (Nat.lt_trans (And.left hm) (And.left hp)) (And.right hp))))))))
+
+(a/theorem l2-eventually-retires [worlds :- (=> Nat World), rid :- Nat, n :- Nat, r :- RunRow]
+  (=> (l2-fair-cleanup worlds rid)
+      (= (run-find (worlds n) rid) (Option.some RunRow r)) (= (run-done r) true)
+      (Exists (fn [m :- Nat]
+        (And (< n m) (= (run-find (worlds m) rid) (Option.none RunRow))))))
+  (intros fair hr hd)
+  (exact (l2-eventually-retires-within-measure worlds rid (+ (mu-f r) (mu-z r)) fair n r hr hd (Nat.le_refl _))))
 
 ;; ===========================================================================
 ;; Part F. L5, the safety half
