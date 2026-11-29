@@ -128,7 +128,7 @@
               small (subvec large 0 1000)
               trial (fn [members]
                       (let [t (.getCurrentThreadCpuTime clock)
-                            result (v2/value (task (await-all members)) 5000 ::timeout)
+                            result (v2/value (spin (await-all members)) 5000 ::timeout)
                             elapsed (- (.getCurrentThreadCpuTime clock) t)]
                         (is (= (count members) (count result)))
                         elapsed))]
