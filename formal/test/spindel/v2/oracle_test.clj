@@ -788,10 +788,8 @@
 
 
 ;; ---------------------------------------------------------------------------
-;; Z#81 no re-entry inside a running finally clause, samples 63-65 (generator oracle/gen/samples-t11.clj). A dep
-;; edge registered in a running clause (63: a track, 64: an await of a live computation) restarts the body on
-;; invalidation: the new run enters, exits and leaves its own clause. 65: a finally-leave without a running clause
-;; is refused by the engine as by the model.
+;; Samples 63 and 64 run the original Z#81 programs under B8. A refusal
+;; precedes dependency installation. Sample 65 exercises the orphan leave.
 (def ^:private running-clause-specs
   {"63" {:w {:log (log "63-w") :kind :root}}
    "64" {:w {:log (log "64-w") :kind :root}}
@@ -808,8 +806,15 @@
     (doseq [n ["63-w" "64-w"]]
       (is (= [:finally-enter :finalizer-enter :finalizer-exit]
              (filter #{:finally-enter :finalizer-enter :finalizer-exit} (tags n))))
-      (is (= [false] (keep #(when (#{:track :await} (first (:item %))) (:accepted %)) (log n)))
-          "the finalizer refuses the ordinary effect before installing a dependency"))
+      (let [commits (log n)
+            entities (fn [tag] (keep #(when (= tag (first (:item %))) (second (:item %))) commits))
+            refused (keep #(when (false? (:accepted %)) (first (:item %))) commits)]
+        (is (= [(if (= n "63-w") :track :await)] refused))
+        (is (= 1 (count (filter #{:write} (tags n)))))
+        (if (= n "63-w")
+          (is (some #{:deliver} (tags n)) "the deferred is still delivered after the write")
+          (is (= [(first (entities :observe))] (entities :dispatch))
+              "only the observed inner computation is dispatched after the write"))))
     (is (= [[:finally-leave false]] (keep #(when (= :finally-leave (first (:item %))) [(first (:item %)) (:accepted %)]) (log "65-w")))
         "65: the orphan finally-leave is refused")))
 
