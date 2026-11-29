@@ -1310,7 +1310,7 @@
         open (:world (en/register-lexical-region w run region))
         active (:world (en/t23-enter open run body))
         token (cl/->CleanupToken 1 run region 0)
-        waiter (cl/->CleanupWait token 19 19 0 201 202)
+        waiter (cl/->CleanupWait token 19 19 0 true 201 202)
         parked (:world (en/t24-await active run 1 true waiter))
         resumed (:world (en/t25-complete parked 1 token false))
         exit (en/t26-finish resumed run region true 56)

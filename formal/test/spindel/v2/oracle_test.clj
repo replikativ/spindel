@@ -621,7 +621,7 @@
         cell (fn [parent owner kids] (sys/->Cell w0 true parent owner [] false 0 kids false [] [] false false w0 false))
         c0 (fn [k] (case (long k) 1 (cell 0 0 [3 4]) 3 (cell 1 1 [5]) 4 (cell 1 1 []) 5 (cell 1 3 []) (cell 0 0 [])))
         rel (fn [cs k] (sys/sys-complete (sys/sys-step cs k [(o/ctor-idx :release-world)]) k))
-        c1 (sys/sys-xfer-move (sys/sys-xfer-reserve c0 5 4 [0 0 0 0]) 5 4)
+        c1 (sys/sys-xfer-move (sys/sys-xfer-reserve c0 5 4 [1 3 4 5]) 5 4 [1 3 4 5])
         c2 (rel c1 3)
         c3 (sys/sys-complete (rel (sys/sys-step c2 4 [(o/ctor-idx :release-world)]) 5) 4)
         ids {:root 1 :k1 3 :k2 4 :m 5}

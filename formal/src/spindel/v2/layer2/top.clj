@@ -78,14 +78,16 @@
   (join [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [t TaskHandle] [r (SysReach cells pubs)]  :where [(sys-join cells k t) pubs])
   (deliver [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-deliver cells k) pubs])
   (withdraw [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [x Nat] [r (SysReach cells pubs)]  :where [(sys-withdraw cells k x) pubs])
-  (reown [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k Nat] [r (SysReach cells pubs)]  :where [(sys-reown cells m k) pubs])
-  (xfer-reserve [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k2 Nat] [n (List Nat)] [r (SysReach cells pubs)]  :where [(sys-xfer-reserve cells m k2 n) pubs])
+  (reown [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k Nat] [worlds (List Nat)]
+         [all (family-enumerated cells worlds)] [ok (= (owner-installable cells m k worlds) true)] [r (SysReach cells pubs)]  :where [(sys-reown cells m k) pubs])
+  (xfer-reserve [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k2 Nat] [n (List Nat)] [all (family-enumerated cells n)] [r (SysReach cells pubs)]  :where [(sys-xfer-reserve cells m k2 n) pubs])
   (unseal [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-unseal cells k) pubs])
   (own [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [s Nat] [m Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-own cells k s m) pubs])
   (owned-done [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [s Nat] [c Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-owned-done cells k s c) pubs])
   (drain [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-drain cells k) pubs])
   (disown [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [r (SysReach cells pubs)] [hk (= (:complete (cells k)) false)] :where [(sys-disown cells k m) pubs])
-  (xfer-move [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k2 Nat] [r (SysReach cells pubs)]  :where [(sys-xfer-move cells m k2) pubs])
+  (xfer-move [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k2 Nat] [worlds (List Nat)]
+             [all (family-enumerated cells worlds)] [r (SysReach cells pubs)]  :where [(sys-xfer-move cells m k2 worlds) pubs])
   (retire [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [v Nat] [r (SysReach cells pubs)]  :where [(sys-retire cells k v) pubs]))
 
 ;; Theorem (layer 2): every reachable system satisfies the system invariant
@@ -175,11 +177,11 @@
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-withdraw cells k x S) Pp (cinv-withdraw cells k x Cc) (qsinv-withdraw cells k x Q) QP (jinv-withdraw cells k x J))))
-  (case [reown cells pubs m k r ih]
+  (case [reown cells pubs m k worlds all ok r ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-reown cells m k S) Pp (cinv-reown cells m k Cc) (qsinv-reown cells m k Q) QP (jinv-reown cells m k J))))
-  (case [xfer-reserve cells pubs m k2 n r ih]
+  (case [xfer-reserve cells pubs m k2 n all r ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-xfer-reserve cells m k2 n S) Pp (cinv-xfer-reserve cells m k2 n Cc) (qsinv-xfer-reserve cells m k2 n Q) QP (jinv-xfer-reserve cells m k2 n J))))
@@ -203,10 +205,10 @@
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-disown cells k m S) Pp (cinv-disown cells k m Cc hk) (qsinv-disown cells k m Q) QP (jinv-disown cells k m J))))
-  (case [xfer-move cells pubs m k2 r ih]
+  (case [xfer-move cells pubs m k2 worlds all r ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-xfer-move cells m k2 S) Pp (cinv-xfer-move cells m k2 S Cc) (qsinv-xfer-move cells m k2 S Q) QP (jinv-xfer-move cells m k2 J))))
+    (exact (sysinv-mk _ _ (sinv-xfer-move cells m k2 worlds S) Pp (cinv-xfer-move cells m k2 worlds S Cc) (qsinv-xfer-move cells m k2 worlds S Q) QP (jinv-xfer-move cells m k2 worlds J))))
   (case [retire cells pubs k v r ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
@@ -239,12 +241,12 @@
   (case [join cells pubs k t r ih] (exact (rinv-join cells k t ih)))
   (case [deliver cells pubs k r ih] (exact (rinv-deliver cells k ih)))
   (case [withdraw cells pubs k x r ih] (exact (rinv-withdraw cells k x ih)))
-  (case [reown cells pubs m k r ih] (exact (rinv-reown cells m k ih)))
-  (case [xfer-reserve cells pubs m k2 n r ih] (exact (rinv-xfer-reserve cells m k2 n ih)))
+  (case [reown cells pubs m k worlds all ok r ih] (exact (rinv-reown cells m k ih)))
+  (case [xfer-reserve cells pubs m k2 n all r ih] (exact (rinv-xfer-reserve cells m k2 n ih)))
   (case [unseal cells pubs k r hr0 ih] (exact (rinv-unseal cells k ih)))
   (case [own cells pubs k s m r hr0 ih] (exact (rinv-own cells k s m ih hr0)))
   (case [owned-done cells pubs k s c r hr0 ih] (exact (rinv-owned-done cells k s c ih hr0)))
   (case [drain cells pubs k r hr0 ih] (exact (rinv-drain cells k ih hr0)))
   (case [disown cells pubs k m r hk ih] (exact (rinv-disown cells k m ih)))
-  (case [xfer-move cells pubs m k2 r ih] (exact (rinv-xfer-move cells m k2 ih)))
+  (case [xfer-move cells pubs m k2 worlds all r ih] (exact (rinv-xfer-move cells m k2 worlds ih)))
   (case [retire cells pubs k v r ih] (exact (rinv-retire cells k v ih))))

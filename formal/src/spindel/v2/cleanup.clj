@@ -6,7 +6,7 @@
 (a/load-init!)
 
 (a/structure CleanupToken [] (origin Nat) (run Nat) (region Nat) (sequence Nat))
-(a/structure CleanupWait [] (token CleanupToken) (operation Nat) (owner-world Nat) (resource Nat) (success Nat) (failure Nat))
+(a/structure CleanupWait [] (token CleanupToken) (operation Nat) (owner-world Nat) (resource Nat) (joining Bool) (success Nat) (failure Nat))
 (a/structure FinalizerBody [] (region Nat) (tag Nat) (value Nat) (success Nat) (failure Nat) (prior (List Nat)))
 (a/inductive LexicalBoundary []
   (inactive)

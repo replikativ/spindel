@@ -2618,22 +2618,57 @@
 ;; No layer-1 item: the move is layer-2 state (owner, kids), as an acceptance is.
 (a/defn marks-child [m :- Nat, f :- ForkRow] Bool (Nat.beq (:child f) m))
 (a/defn counted-in [w :- World, m :- Nat] Bool (tbl-any (marks-child m) (:forks w)))
+;; Follow the close dependencies of the moved world. Cell.owner includes
+;; the designated owner of an unborn cell. Only a live local T24 that
+;; installed a join contributes an extra edge (fork copies and observations
+;; of already terminal/cached operations do not).
+(a/defn cleanup-edge [src :- Nat, dst :- Nat, f :- Finalizer] Bool
+  (match (:boundary f) (inactive) false (executing b) false
+    (waiting b q) (Bool.and (:joining q)
+                   (Bool.and (Nat.beq src (:origin (:token q))) (Nat.beq dst (:owner-world q))))))
+
+(a/defn close-edge [cells :- (=> Nat Cell), dst :- Nat, src :- Nat] Bool
+  (Bool.or (Bool.and (Bool.not (:complete (cells dst))) (Nat.beq (:owner (cells dst)) src))
+    (tbl-any (fn [r :- RunRow] (tbl-any (cleanup-edge src dst) (:finalizers r))) (:runs (:world (cells src))))))
+
+(a/defn reached-world [cells :- (=> Nat Cell), reached :- (List Nat), dst :- Nat] Bool
+  (Bool.or (nat-mem dst reached)
+           (Bool.and (:live (cells dst)) (tbl-any (close-edge cells dst) reached))))
+
+(a/defn close-reaches [cells :- (=> Nat Cell), dst :- Nat, worlds :- (List Nat), reached :- (List Nat), fuel :- (List Nat)] Bool
+  (match fuel nil (nat-mem dst reached)
+    (cons h t) (if (nat-mem dst reached) true
+      (close-reaches cells dst worlds
+        (tbl-scan (fn [id :- Nat] id) (reached-world cells reached) worlds) t))))
+
+(a/defn owner-installable [cells :- (=> Nat Cell), m :- Nat, owner :- Nat, worlds :- (List Nat)] Bool
+  (Bool.not (close-reaches cells owner worlds (List.cons Nat m (List.nil Nat)) worlds)))
+
+(a/defn family-enumerated [cells :- (=> Nat Cell), worlds :- (List Nat)] Prop
+  (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (nat-mem k worlds) true))))
+
 (a/defn xfer-reserve-ok [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, n :- (List Nat)] Bool
   (Bool.and (live-open (cells k2))
-            (Bool.and (Bool.not (Nat.beq k2 (:owner (cells m)))) (Bool.not (owned-under cells m k2 n)))))
+            (Bool.and (Bool.not (Nat.beq k2 (:owner (cells m)))) (owner-installable cells m k2 n))))
 (a/defn sys-xfer-reserve [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, n :- (List Nat)] (=> Nat Cell)
   (if (xfer-reserve-ok cells m k2 n) (sys-accept cells k2 m) cells))
-(a/defn xfer-move-ok [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat] Bool
-  (Bool.and (live-open (cells m))
+(a/defn xfer-move-ok [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)] Bool
+  (Bool.and (owner-installable cells m k2 worlds)
+    (Bool.and (live-open (cells m))
     (Bool.and (:live (cells (:owner (cells m))))
       (Bool.and (Bool.not (:complete (cells (:owner (cells m)))))
         (Bool.and (Bool.not (Nat.beq k2 (:owner (cells m))))
-          (Bool.and (Bool.not (counted-in (:world (cells (:owner (cells m)))) m)) (nat-mem m (:kids (cells k2)))))))))
+          (Bool.and (Bool.not (counted-in (:world (cells (:owner (cells m)))) m)) (nat-mem m (:kids (cells k2))))))))))
 ;; the old side: k1 gives the token back, then maybe-complete!
 (a/defn xfer-old [cells :- (=> Nat Cell), m :- Nat] (=> Nat Cell)
   (sys-complete (sys-disown cells (:owner (cells m)) m) (:owner (cells m))))
-(a/defn sys-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat] (=> Nat Cell)
-  (if (xfer-move-ok cells m k2) (sys-reown (xfer-old cells m) m k2) (sys-disown cells k2 m)))
+(a/defn sys-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)] (=> Nat Cell)
+  (if (xfer-move-ok cells m k2 worlds) (sys-reown (xfer-old cells m) m k2) (sys-disown cells k2 m)))
+
+(a/theorem cyclic-transfer-repays-reservation [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)]
+  (=> (= (owner-installable cells m k2 worlds) false)
+      (= (sys-xfer-move cells m k2 worlds) (sys-disown cells k2 m)))
+  (intro h) (simp only [sys-xfer-move xfer-move-ok h Bool.false_and]))
 
 (a/theorem tbl-all-nat-del [p :- (=> Nat Bool), m :- Nat, xs :- (List Nat)]
   (=> (= (tbl-all p xs) true) (= (tbl-all p (nat-del m xs)) true))
@@ -2690,31 +2725,31 @@
   (case [false] (simp only [sys-xfer-reserve h]) (exact hj))
   (case [true] (simp only [sys-xfer-reserve h]) (exact (jinv-accept cells k2 m hj))))
 
-(a/theorem sinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat]
-  (=> (sinv cells) (sinv (sys-xfer-move cells m k2)))
-  (intro hs) (cases h (xfer-move-ok cells m k2))
+(a/theorem sinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)]
+  (=> (sinv cells) (sinv (sys-xfer-move cells m k2 worlds)))
+  (intro hs) (cases h (xfer-move-ok cells m k2 worlds))
   (case [false] (simp only [sys-xfer-move h]) (exact (sinv-disown cells k2 m hs)))
   (case [true] (simp only [sys-xfer-move h xfer-old])
     (exact (sinv-reown _ m k2 (sinv-complete _ (:owner (cells m)) (sinv-disown cells (:owner (cells m)) m hs))))))
-(a/theorem cinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat]
-  (=> (sinv cells) (cinv cells) (cinv (sys-xfer-move cells m k2)))
-  (intros hs hc) (cases h (xfer-move-ok cells m k2))
+(a/theorem cinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)]
+  (=> (sinv cells) (cinv cells) (cinv (sys-xfer-move cells m k2 worlds)))
+  (intros hs hc) (cases h (xfer-move-ok cells m k2 worlds))
   (case [false] (simp only [sys-xfer-move h]) (exact (cinv-disown-any cells k2 m hc)))
   (case [true]
     (simp only [sys-xfer-move h xfer-old])
     (exact (cinv-reown _ m k2 (cinv-complete _ (:owner (cells m))
              (cinv-disown-any cells (:owner (cells m)) m hc))))))
-(a/theorem qsinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat]
-  (=> (sinv cells) (qsinv cells) (qsinv (sys-xfer-move cells m k2)))
-  (intros hs hq) (cases h (xfer-move-ok cells m k2))
+(a/theorem qsinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)]
+  (=> (sinv cells) (qsinv cells) (qsinv (sys-xfer-move cells m k2 worlds)))
+  (intros hs hq) (cases h (xfer-move-ok cells m k2 worlds))
   (case [false] (simp only [sys-xfer-move h]) (exact (qsinv-disown cells k2 m hq)))
   (case [true]
     (simp only [sys-xfer-move h xfer-old])
     (exact (qsinv-reown _ m k2 (qsinv-complete _ (:owner (cells m))
              (qsinv-disown cells (:owner (cells m)) m hq))))))
-(a/theorem jinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat]
-  (=> (jinv cells) (jinv (sys-xfer-move cells m k2)))
-  (intro hj) (cases h (xfer-move-ok cells m k2))
+(a/theorem jinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)]
+  (=> (jinv cells) (jinv (sys-xfer-move cells m k2 worlds)))
+  (intro hj) (cases h (xfer-move-ok cells m k2 worlds))
   (case [false] (simp only [sys-xfer-move h]) (exact (jinv-disown cells k2 m hj)))
   (case [true]
     (simp only [sys-xfer-move h xfer-old])
@@ -2726,18 +2761,18 @@
   (intro j) (cases h (xfer-reserve-ok cells m k2 n))
   (case [false] (simp only [sys-xfer-reserve h]))
   (case [true] (simp only [sys-xfer-reserve h]) (exact (par-accept cells k2 m j))))
-(a/theorem par-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat]
-  (forall [j :- Nat] (= (:parent (sys-xfer-move cells m k2 j)) (:parent (cells j))))
-  (intro j) (cases h (xfer-move-ok cells m k2))
+(a/theorem par-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)]
+  (forall [j :- Nat] (= (:parent (sys-xfer-move cells m k2 worlds j)) (:parent (cells j))))
+  (intro j) (cases h (xfer-move-ok cells m k2 worlds))
   (case [false] (simp only [sys-xfer-move h]) (exact (par-disown cells k2 m j)))
   (case [true] (simp only [sys-xfer-move h xfer-old])
     (rw [(par-reown _ m k2 j) (par-complete _ _ j) (par-disown cells _ m j)])))
 (a/theorem descendant-xfer-reserve [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, n :- (List Nat), a :- Nat, d :- Nat, f :- (List Nat)]
   (= (descendant (sys-xfer-reserve cells m k2 n) a d f) (descendant cells a d f))
   (exact (descendant-par cells (sys-xfer-reserve cells m k2 n) a f (par-xfer-reserve cells m k2 n) d)))
-(a/theorem descendant-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, a :- Nat, d :- Nat, f :- (List Nat)]
-  (= (descendant (sys-xfer-move cells m k2) a d f) (descendant cells a d f))
-  (exact (descendant-par cells (sys-xfer-move cells m k2) a f (par-xfer-move cells m k2) d)))
+(a/theorem descendant-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat), a :- Nat, d :- Nat, f :- (List Nat)]
+  (= (descendant (sys-xfer-move cells m k2 worlds) a d f) (descendant cells a d f))
+  (exact (descendant-par cells (sys-xfer-move cells m k2 worlds) a f (par-xfer-move cells m k2 worlds) d)))
 
 ;; C2 unseal (dvergr merge-room aborts on a conflict and keeps working in the fork): the flag only gates
 ;; host items and merge, so clearing it keeps every invariant. Refused in a released world (a merged one
@@ -3030,8 +3065,8 @@
   (intro h) (cases hx (xfer-reserve-ok cells m k2 n))
   (case [false] (simp only [sys-xfer-reserve hx]) (exact h))
   (case [true] (simp only [sys-xfer-reserve hx]) (exact (rinv-accept cells k2 m h))))
-(a/theorem rinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat] (=> (rinv cells) (rinv (sys-xfer-move cells m k2)))
-  (intro h) (cases hx (xfer-move-ok cells m k2))
+(a/theorem rinv-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)] (=> (rinv cells) (rinv (sys-xfer-move cells m k2 worlds)))
+  (intro h) (cases hx (xfer-move-ok cells m k2 worlds))
   (case [false] (simp only [sys-xfer-move hx]) (exact (rinv-disown cells k2 m h)))
   (case [true] (simp only [sys-xfer-move hx xfer-old])
     (exact (rinv-reown _ m k2 (rinv-complete _ _ (rinv-disown cells _ m h))))))
@@ -3105,7 +3140,9 @@
   (let [c (cells world)
         live (cleanup-owned-join cells world (:origin op) (:owner op) fuel)
         admitted (Bool.and (declared-target op q arms)
-                           (cleanup-observable live terminal adapter))]
+                           (Bool.and (cleanup-observable live terminal adapter)
+                             (if (:joining q) (Bool.not (Bool.or terminal (adapter-settled adapter)))
+                                 (Bool.or terminal (adapter-settled adapter)))))]
     (if (Bool.or (:unborn c) (:rpend c)) (refuse (:world c))
       (t24-await (:world c) stamp world admitted q))))
 

@@ -527,15 +527,15 @@
 (deftest c2-transfer-protocol
   (let [cell (fn [parent owner kids] (sys/->Cell s/empty-world true parent owner [] false 0 kids false [] [] false false s/empty-world false))
         cells (fn [k] (case (long k) 1 (cell 0 0 [2 3]) 2 (cell 1 1 []) 3 (cell 1 1 []) (cell 0 0 [])))
-        fuel [0 0 0 0]
+        fuel [1 2 3 4]
         root s/root-scope-id
         r (sys/sys-xfer-reserve cells 2 3 fuel)
-        mv (sys/sys-xfer-move r 2 3)]
+        mv (sys/sys-xfer-move r 2 3 [1 2 3])]
     (is (= [2] (:kids (r 3))) "reserved: the new owner holds a token")
     (is (= [2 3] (:kids (r 1))) "the old one still holds its own")
     (is (= [3 [3] [2]] [(:owner (mv 2)) (:kids (mv 1)) (:kids (mv 3))]) "moved")
     (let [done (fn [k] (if (= k 2) (assoc (r 2) :complete true) (r k)))
-          u (sys/sys-xfer-move done 2 3)]
+          u (sys/sys-xfer-move done 2 3 [1 2 3])]
       (is (= [1 nil] [(:owner (u 2)) (seq (:kids (u 3)))]) "completed meanwhile: the reservation is undone"))
     (is (= (map cells (range 4)) (map (sys/sys-xfer-reserve cells 2 1 fuel) (range 4))) "to the current owner: refused")
     (is (= 1 (:parent (mv 2))) "the lineage stays")
@@ -548,7 +548,7 @@
     ;; a counted fork: the old owner's world holds its marker; the move undoes the reservation
     (let [w1 (assoc s/empty-world :forks [(s/->ForkRow 9 2 7)])
           cc (fn [k] (if (= k 1) (assoc (r 1) :world w1) (r k)))
-          u (sys/sys-xfer-move cc 2 3)]
+          u (sys/sys-xfer-move cc 2 3 [1 2 3])]
       (is (= [1 nil] [(:owner (u 2)) (seq (:kids (u 3)))]) "a counted (fork)-effect child does not move"))
     (let [sealed ((sys/sys-seal cells 2) 2)]
       (is (false? (:sealed ((sys/sys-unseal (fn [k] (if (= k 2) sealed (cells k))) 2) 2))) "unsealed")
@@ -564,3 +564,20 @@
     (is (false? (sys/settled w)))
     (is (false? (sys/merge-ok s/empty-world w s/empty-world sys/refuse-all true)) "an unretired run: refused")))
 
+
+(deftest transfer-refuses-a-join-through-a-designated-owner
+  ;; World 2 waits for 3. World 4 is designated to be owned by 3.
+  ;; Move 2 into 4 after the reservation on 4 has succeeded.
+  (let [cell #(sys/map->Cell {:live true :complete false :world s/empty-world :owner % :kids []})
+        edges (fn [origin joining]
+                (let [run {:finalizers [{:boundary [2 nil {:token {:origin origin} :joining joining :owner-world 3}]}]}]
+                  {1 (cell 0) 2 (assoc-in (cell 1) [:world :runs] [run])
+                   3 (cell 1) 4 (assoc (cell 3) :unborn true :kids [2])}))
+        ids [1 2 3 4]]
+    (doseq [[origin joining expected-owner] [[2 true 1] [2 false 4] [99 true 4]]]
+      (let [moved (sys/sys-xfer-move (edges origin joining) 2 4 ids)]
+        (let [before (update (edges origin joining) 4 assoc :kids [])
+              reservation (sys/sys-xfer-reserve before 2 4 ids)]
+          (is (= (= expected-owner 4) (boolean (seq (:kids (reservation 4)))))))
+        (is (= expected-owner (:owner (moved 2))))
+        (is (= (= expected-owner 4) (boolean (seq (:kids (moved 4))))))))))

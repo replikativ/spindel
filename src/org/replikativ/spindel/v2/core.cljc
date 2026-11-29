@@ -5978,15 +5978,6 @@
     (let [t (hs/kid-token kc)]
       (when-not (or (nil? t) (keyword? t)) (hs/deref-weak (aget ^objects t 0))))))
 
-(defn- owned-below?
-  "Whether `x` is `w` or a world `w` owns, directly or further down."
-  [x w]
-  (loop [x x n 0]
-    (cond (nil? x) false
-          (identical? x w) true
-          (> n 10000) false
-          :else (recur (owner-world x) (inc n)))))
-
 (defn- transfer-cycle?
   "At the ownership CAS, follow incoming ownership and explicit cleanup edges
    from the proposed owner. Adding owner -> child closes a cycle iff this
@@ -6223,13 +6214,13 @@
   (let [kc (g child rw/W-KID-TOKEN)
         t1 (some-> kc hs/kid-token)
         old (when-not (or (nil? t1) (keyword? t1)) (hs/deref-weak (aget ^objects t1 0)))]
-    (if (or (nil? old) (identical? old new-owner) (some? (aget ^objects t1 2))
-            (owned-below? new-owner child))
+    (if (or (nil? old) (identical? old new-owner) (some? (aget ^objects t1 2)))
       false
       (let [t2 (try
                  (transfer-call! new-owner #(when % (kid-done! %))
                                  (fn []
-                                   (when-not (or (g new-owner rw/W-RELEASED) (g new-owner rw/W-COMPLETE))
+                                   (when-not (or (g new-owner rw/W-RELEASED) (g new-owner rw/W-COMPLETE)
+                                                 (lt/locked #(transfer-cycle? child new-owner)))
                                      (let [k (or (g new-owner rw/W-KIDS)
                                                  (let [k (hs/kids)] (s! new-owner rw/W-KIDS k) k))]
                                        (hs/kids-add! k 1)
