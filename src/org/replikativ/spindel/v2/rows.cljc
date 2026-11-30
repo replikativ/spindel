@@ -259,7 +259,7 @@
 (def ^:const C-ADOPT-K 33)   ; the keyed part of the adoption basis: persistent map creation key -> row, or nil (Z#82)
 (def ^:const C-KEPT-K 34)    ; T11 restart from the body: the creations kept in the basis, creation key -> row, until re-created; or nil
 (def ^:const C-REJ 35)       ; Z#83: keyed basis rows the current run rejected, adoption rows until T12 or the next cut removes them from the basis; vector or nil
-(def ^:const C-UNREAD 36)    ; surviving prefix dep edges by [effect index debtor id]
+(def ^:const C-UNREAD 36)    ; unread INS tail length; after divergence, edges by [at debtor id]
 (def ^:const C-SIZE 37)
 
 ;; Task

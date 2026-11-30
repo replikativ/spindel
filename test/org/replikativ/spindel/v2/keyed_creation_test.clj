@@ -1187,9 +1187,10 @@
         w (v2/world {:verify? true :slice-ms nil
                      :hook (fn [_ [op]]
                              (when (= :dispatch op)
-                               (let [row (v2/row-of @parent)]
+                               (let [row (v2/row-of @parent)
+                                     unread (aget ^objects row rw/C-UNREAD)]
                                  (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
-                                                     (count (aget ^objects row rw/C-UNREAD))]))))})]
+                                                     (if (number? unread) unread (count unread))]))))})]
     (try
       (binding [v2/*world* w]
         (let [key-input (atom 0) trigger (v2/signal 0) gate (v2/deferred) fins (atom 0)

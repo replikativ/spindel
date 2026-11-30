@@ -1006,6 +1006,9 @@
 
 (defn- edge-site [e] [(g e rw/E-AT) (g (g e rw/E-DEBTOR) rw/ID)])
 
+(defn- fewer-unread [n]
+  (when (> (long n) 1) (dec (long n))))
+
 (defn- remove-dep!
   "Removes a dep edge and its prefix candidate, if any (T10, D2)."
   [w e]
@@ -1018,7 +1021,11 @@
         (when-let [r (rv w (g c rw/C-RUN))]
           (when (> (gl r rw/R-CURSOR) i) (s! r rw/R-CURSOR (dec (gl r rw/R-CURSOR)))))
         (when-let [unread (g c rw/C-UNREAD)]
-          (s! c rw/C-UNREAD (not-empty (dissoc unread (edge-site e))))))
+          (if (number? unread)
+            ;; INS already lost e. Was its old position in the unread tail?
+            (when (>= i (- (inc (acount ins)) (long unread)))
+              (s! c rw/C-UNREAD (fewer-unread unread)))
+            (s! c rw/C-UNREAD (not-empty (dissoc unread (edge-site e)))))))
       (unlink! w e))))
 
 ;; ---------------------------------------------------------------------------
@@ -1553,13 +1560,17 @@
     (s! c rw/C-UNREAD nil)
     (let [ins (gm c rw/C-INS)
           n (acount ins)]
-      (loop [i 0 j 0]
-        (if (< i n)
-          (let [e (rv w (anth ins i))]
-            (if (contains? unread (edge-site e))
-              (do (unlink! w e) (recur (inc i) j))
-              (do (aput! ins j e) (recur (inc i) (inc j)))))
-          (dotimes [_ (- n j)] (apop! ins)))))))
+      (if (number? unread)
+        (let [from (- n (long unread))]
+          (dotimes [i unread] (unlink! w (rv w (anth ins (+ from i)))))
+          (dotimes [_ unread] (apop! ins)))
+        (loop [i 0 j 0]
+          (if (< i n)
+            (let [e (rv w (anth ins i))]
+              (if (contains? unread (edge-site e))
+                (do (unlink! w e) (recur (inc i) j))
+                (do (aput! ins j e) (recur (inc i) (inc j)))))
+            (dotimes [_ (- n j)] (apop! ins))))))))
 
 (defn- release-adoption! [w c]
   (s! c rw/C-KEPT-K nil)
@@ -1737,7 +1748,10 @@
           ei (when-not restart? (earliest-fired w c))
           e (when ei (rv w (anth ins ei)))
           old-unread (g c rw/C-UNREAD)
-          expired? (and e old-unread (contains? old-unread (edge-site e)))
+          expired? (and e old-unread
+                        (if (number? old-unread)
+                          (>= (long ei) (- (acount ins) (long old-unread)))
+                          (contains? old-unread (edge-site e))))
           k (when (and e (not expired?))
               (g e rw/E-CONT))
           body? (nil? k)
@@ -1756,8 +1770,9 @@
         (s! c rw/C-ADOPT-K nil)
         (s! c rw/C-ADOPT-BASE nil)
         ;; Expired candidates have no baseline or adoption in the replacement.
-        (release-prefix! w c)
-        (doseq [x (take-rejected! w c)] (release-adopted! w (rv w x)))
+        (when (or old-unread (g c rw/C-KEPT-K))
+          (release-prefix! w c)
+          (doseq [x (take-rejected! w c)] (release-adopted! w (rv w x))))
         ;; Suffix: dep edges after E are removed; those with a baseline keep
         ;; their debtors through the adoption baselines (§4.4, Z#21; the
         ;; model's `bases-of`). The baselines take their references before
@@ -1787,12 +1802,7 @@
               (dotimes [i (acount gone)] (unlink! w (anth gone i)))
               (s! c rw/C-ADOPT-BASE bs))))
         (when (and e body? (pos? (acount ins)))
-          (s! c rw/C-UNREAD
-              (loop [i 0 unread {}]
-                (if (< i (acount ins))
-                  (let [edge (rv w (anth ins i))]
-                    (recur (inc i) (assoc unread (edge-site edge) edge)))
-                  unread))))
+          (s! c rw/C-UNREAD (acount ins)))
         ;; Suffix creations become the adoption basis: keyed ones (Z#82) by
         ;; their creation key, positional ones in a list. The rows the last
         ;; run rejected from the basis (Z#83) were adoption rows: dropped.
@@ -1947,16 +1957,35 @@
             (aput! ins (dec i) e)
             (recur (dec i))))))))
 
+(defn- revisit-dep! [w c d at unread]
+  ;; Before any reshape the unread candidates are exactly the tail of INS.
+  ;; This path needs no per-edge index and does not allocate a lookup key.
+  (loop [pending unread]
+    (if (number? pending)
+      (let [ins (g c rw/C-INS) n (acount ins)
+            from (- n (long pending)) e (rv w (anth ins from))]
+        (if (and (== at (gl e rw/E-AT)) (identical? d (rv w (g e rw/E-DEBTOR))))
+          (do (s! c rw/C-UNREAD (fewer-unread pending)) e)
+          (let [sites (loop [i from m {}]
+                        (if (< i n)
+                          (let [edge (rv w (anth ins i))]
+                            (recur (inc i) (assoc m (edge-site edge) edge)))
+                          m))]
+            (s! c rw/C-UNREAD sites)
+            (recur sites))))
+      (let [site [at (g d rw/ID)]]
+        (when-let [e (get pending site)]
+          (s! c rw/C-UNREAD (not-empty (dissoc pending site)))
+          (rv w e))))))
+
 (defn- site-edge!
   "The dep edge of `c` at site `at` on `d`: reused when the prefix already
    has it, otherwise created. Returns [edge reused?]. Computation debtors
    have already passed T6's cycle check."
   [w r c d at k ek]
-  (let [unread (g c rw/C-UNREAD)
-        site (when unread [at (g d rw/ID)])]
-    (if-let [e (some->> (get unread site) (rv w))]
-      (do (s! c rw/C-UNREAD (not-empty (dissoc unread site)))
-          (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
+  (let [unread (g c rw/C-UNREAD)]
+    (if-let [e (when unread (revisit-dep! w c d at unread))]
+      (do (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
           (s! r rw/R-CURSOR (inc (gl r rw/R-CURSOR)))
           [e true])
       (do (when (and (comp? d) (not (raise-rank! w c d)))
