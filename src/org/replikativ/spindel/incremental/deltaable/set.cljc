@@ -31,7 +31,7 @@
        "Return empty deltaable set"
        (if recording
          (reduce disj this s)
-         (DeltaableSet. #{} [] _meta nil)))
+         (DeltaableSet. (if (sorted? s) (empty s) #{}) [] _meta nil)))
 
      (equiv [this other]
        "DeltaableSet only equals other DeltaableSet with same value + deltas"
@@ -121,7 +121,7 @@
      (-empty [this]
        (if recording
          (reduce disj this s)
-         (DeltaableSet. #{} [] _meta nil)))
+         (DeltaableSet. (if (sorted? s) (empty s) #{}) [] _meta nil)))
 
      IEquiv
      (-equiv [this other]
@@ -183,4 +183,4 @@
      (deltaable-set #{1 2 3})
      (deltaable-set #{{:name \"Alice\"} {:name \"Bob\"}})  ; Nested maps NOT wrapped"
   [coll]
-  (DeltaableSet. (into #{} coll) [] nil nil))
+  (DeltaableSet. (if (sorted? coll) coll (into #{} coll)) [] nil nil))

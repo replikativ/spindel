@@ -270,6 +270,13 @@
 ;; IUnwrapDeltaable Protocol Implementations
 ;; =============================================================================
 
+(defn- empty-plain
+  "An empty collection for an unwrapped copy of `coll`: a sorted collection
+   keeps its kind and comparator, anything else becomes `plain`. Like the
+   plain case, the copy carries no metadata."
+  [coll plain]
+  (if (sorted? coll) (with-meta (empty coll) nil) plain))
+
 ;; Deltaable collections unwrap recursively
 (extend-protocol proto/PUnwrapDeltaable
   #?(:clj DeltaableVector :cljs dvec/DeltaableVector)
@@ -278,13 +285,13 @@
 
   #?(:clj DeltaableMap :cljs dmap/DeltaableMap)
   (unwrap-deltaable [x]
-    (into {} (clojure.core/map (fn [[k v]] [k (proto/unwrap-deltaable v)]))
-          #?(:clj (.deref x) :cljs (-deref x))))
+    (let [m #?(:clj (.deref x) :cljs (-deref x))]
+      (into (empty-plain m {}) (clojure.core/map (fn [[k v]] [k (proto/unwrap-deltaable v)])) m)))
 
   #?(:clj DeltaableSet :cljs dset/DeltaableSet)
   (unwrap-deltaable [x]
-    (into #{} (clojure.core/map proto/unwrap-deltaable)
-          #?(:clj (.deref x) :cljs (-deref x))))
+    (let [s #?(:clj (.deref x) :cljs (-deref x))]
+      (into (empty-plain s #{}) (clojure.core/map proto/unwrap-deltaable) s)))
 
   ;; Default: plain values pass through unchanged
   #?(:clj Object :cljs default)

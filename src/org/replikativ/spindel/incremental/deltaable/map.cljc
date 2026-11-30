@@ -29,7 +29,7 @@
        "Return empty deltaable map"
        (if recording
          (reduce dissoc this (keys m))
-         (DeltaableMap. {} [] _meta nil)))
+         (DeltaableMap. (if (sorted? m) (empty m) {}) [] _meta nil)))
 
      (equiv [this other]
        "DeltaableMap only equals other DeltaableMap with same value + deltas"
@@ -153,7 +153,7 @@
      (-empty [this]
        (if recording
          (reduce dissoc this (keys m))
-         (DeltaableMap. {} [] _meta nil)))
+         (DeltaableMap. (if (sorted? m) (empty m) {}) [] _meta nil)))
 
      IEquiv
      (-equiv [this other]
@@ -235,7 +235,7 @@
      (deltaable-map {:a 1 :b 2})
      (deltaable-map {:users [{:name \"Alice\"}]})  ; Nested vectors/maps NOT wrapped"
   [coll]
-  (DeltaableMap. (into {} coll) [] nil nil))
+  (DeltaableMap. (if (sorted? coll) coll (into {} coll)) [] nil nil))
 
 (defn deltaable-map-with-deltas
   "Create a DeltaableMap with pre-computed deltas.

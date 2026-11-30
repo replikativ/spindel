@@ -1016,9 +1016,26 @@
   (let [[v ops] (d/record-update (subvec [:a :b :c] 1) conj [:d])]
     (is (= [:b :c :d] v))
     (is (= [{:delta :add :path [2] :value :d}] ops)))
-  (let [[m ops] (d/record-update (sorted-map :b 2) assoc [:a 1])]
-    (is (= [[:a 1] [:b 2]] (seq m)))
-    (is (= [{:delta :add :path [:a] :value 1}] ops)))
-  (let [[s ops] (d/record-update (sorted-set 2) conj [1])]
-    (is (= [1 2] (seq s)))
-    (is (= [{:delta :add :path [1] :value 1}] ops))))
+  ;; more than 8 entries, so an array map's insertion order cannot pass
+  ;; for sortedness; a descending comparator shows the comparator is kept
+  (let [base (into (sorted-map-by >) (map (fn [i] [i (* 10 i)])) (range 1 12))
+        [m ops] (d/record-update base assoc [0 0])]
+    (is (sorted? m))
+    (is (= (range 11 -1 -1) (keys m)))
+    (is (= [{:delta :add :path [0] :value 0}] ops))
+    (let [[m] (d/record-update base #(dissoc (assoc % 20 200) 1) [])]
+      (is (sorted? m))
+      (is (= (concat [20] (range 11 1 -1)) (keys m)))))
+  (let [base (into (sorted-set-by >) (range 1 12))
+        [s ops] (d/record-update base conj [0])]
+    (is (sorted? s))
+    (is (= (range 11 -1 -1) (seq s)))
+    (is (= [{:delta :add :path [0] :value 0}] ops)))
+  (testing "a nested wrapper is unwrapped without losing sortedness"
+    (let [[m] (d/record-update (sorted-map :a 1) assoc [:b (d/deltaable-vector [1])])]
+      (is (sorted? m))
+      (is (vector? (:b m)))
+      (is (not (d/deltaable? (:b m)))))
+    (is (sorted? (d/unwrap-deltaable (d/deltaable-set (sorted-set 3 1 2)))))
+    (is (sorted? (d/unwrap-deltaable (empty (d/deltaable-map (sorted-map :a 1))))))
+    (is (sorted? (d/unwrap-deltaable (empty (d/deltaable-set (sorted-set 1))))))))
