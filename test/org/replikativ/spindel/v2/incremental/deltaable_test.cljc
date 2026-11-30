@@ -3,6 +3,11 @@
    Ported from laufzeit."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            #?(:clj [clojure.test.check.clojure-test :refer [defspec]]
+               :cljs [clojure.test.check.clojure-test :refer-macros [defspec]])
+            [clojure.test.check.generators :as gen]
+            #?(:clj [clojure.test.check.properties :as prop]
+               :cljs [clojure.test.check.properties :as prop :include-macros true])
             [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -22,23 +27,17 @@
       (is (= 42 (iv/get-new iv)))
       (is (nil? (iv/get-old iv)))))
 
-  (testing "Interval destructuring via nth"
-    (let [iv (iv/interval 41 42)]
-      (is (= 42 (nth iv 0)) "Index 0 returns new value")
-      (is (= 41 (nth iv 1)) "Index 1 returns old-value")
-      (is (nil? (nth iv 2)) "Index 2 returns deltas (nil for non-deltaable)")))
-
-  (testing "Interval destructuring with let"
+  (testing "Interval map destructuring"
     (let [iv (iv/interval 41 42)
-          [new old deltas] iv]
+          {:keys [new old deltas]} iv]
       (is (= 42 new))
       (is (= 41 old))
       (is (nil? deltas))))
 
-  (testing "Interval out of bounds"
-    (let [iv (iv/interval 41 42)]
-      (is (thrown? #?(:clj IndexOutOfBoundsException :cljs js/Error) (nth iv 3)))
-      (is (= :not-found (nth iv 3 :not-found))))))
+  (testing "No positional or singular access"
+    (let [iv (iv/interval 41 42 [:op])]
+      (is (thrown? #?(:clj UnsupportedOperationException :cljs js/Error) (nth iv 0)))
+      (is (nil? (:delta iv))))))
 
 ;; =============================================================================
 ;; DeltaableValue Tests
@@ -113,7 +112,7 @@
     (let [dv-new (d/deltaable-value 42)
           dv-old (d/deltaable-value 41)
           iv (iv/interval dv-old dv-new)
-          [new old deltas] iv]
+          {:keys [new old deltas]} iv]
       (is (= dv-new new))
       (is (= dv-old old))
       (is (nil? deltas) "DeltaableValue has no structural deltas"))))
@@ -1016,3 +1015,150 @@
         ;; Two top-level key deltas: [:users] and [:config]
         (is (some #(= [:users] (:path %)) deltas))
         (is (some #(= [:config] (:path %)) deltas))))))
+
+(deftest recording-covers-subvecs-and-sorted-collections
+  ;; the same collection kinds record on the JVM and in ClojureScript
+  (let [[v ops] (d/record-update (subvec [:a :b :c] 1) conj [:d])]
+    (is (= [:b :c :d] v))
+    (is (= [{:delta :add :path [2] :value :d}] ops)))
+  ;; more than 8 entries, so an array map's insertion order cannot pass
+  ;; for sortedness; a descending comparator shows the comparator is kept
+  (let [base (into (sorted-map-by >) (map (fn [i] [i (* 10 i)])) (range 1 12))
+        [m ops] (d/record-update base assoc [0 0])]
+    (is (sorted? m))
+    (is (= (range 11 -1 -1) (keys m)))
+    (is (= [{:delta :add :path [0] :value 0}] ops))
+    (let [[m] (d/record-update base #(dissoc (assoc % 20 200) 1) [])]
+      (is (sorted? m))
+      (is (= (concat [20] (range 11 1 -1)) (keys m)))))
+  (let [base (into (sorted-set-by >) (range 1 12))
+        [s ops] (d/record-update base conj [0])]
+    (is (sorted? s))
+    (is (= (range 11 -1 -1) (seq s)))
+    (is (= [{:delta :add :path [0] :value 0}] ops)))
+  (testing "a nested wrapper is unwrapped without losing sortedness"
+    (let [[m] (d/record-update (sorted-map :a 1) assoc [:b (d/deltaable-vector [1])])]
+      (is (sorted? m))
+      (is (vector? (:b m)))
+      (is (not (d/deltaable? (:b m)))))
+    (is (sorted? (d/unwrap-deltaable (d/deltaable-set (sorted-set 3 1 2)))))
+    (is (sorted? (d/unwrap-deltaable (empty (d/deltaable-map (sorted-map :a 1))))))
+    (is (sorted? (d/unwrap-deltaable (empty (d/deltaable-set (sorted-set 1))))))))
+
+;; =============================================================================
+;; Recorded operations reproduce the new value (ops apply to exactly this old
+;; and yield this new)
+;; =============================================================================
+
+(defn- replays?
+  "Applying the operations recorded by updating `old` with `f` gives the
+   stored new value."
+  [old f]
+  (let [[new ops] (d/record-update old f [])]
+    (and (some? ops) (= new (reduce d/apply-delta old ops)))))
+
+(deftest filter-vec-removals-replay
+  (doseq [[v pred] [[[1 2 3 4 5] even?]
+                    [[1 2 3 4 5] odd?]
+                    [[1 3 5 7] even?]
+                    [[2 4 6] even?]
+                    [[1 1 2 2 1 1] odd?]
+                    [[:a :b :c :d :e :f] #{:b :e}]
+                    [[] even?]]]
+    (is (replays? v #(d/filter-vec pred %)) (pr-str v))
+    (is (replays? v #(d/insert-at (d/filter-vec pred (conj % 9)) 0 0)) (pr-str v))))
+
+(deftest positional-vector-edits-replay
+  (is (replays? [:a :b :c] #(d/insert-at % 1 :x)))
+  (is (replays? [:a :b :c] #(-> % (d/insert-at 0 :x) (d/insert-at 4 :y) (d/insert-at 2 :z))))
+  (is (replays? [:a :b :c :d] #(-> % (d/remove-at 1) (d/remove-at 1) (d/remove-at 0))))
+  (is (replays? [:a :b :c :d] #(-> % (d/move-to 0 3) (d/remove-at 2) (d/insert-at 1 :x))))
+  (is (replays? [:a :b :c] empty)))
+
+(deftest set-and-map-edits-replay
+  (is (replays? #{1 2} #(-> % (conj 3) (disj 1))))
+  (is (replays? (sorted-set 1 2) #(-> % (conj 0) (disj 2))))
+  (is (replays? #{1 2} empty))
+  (is (replays? {:a 1} #(-> % (assoc :b 2) (assoc :a 3) (dissoc :b))))
+  (is (replays? (sorted-map 1 :a) #(-> % (assoc 0 :z) (dissoc 1))))
+  (is (replays? {:a 1 :b 2} empty)))
+
+(def ^:private gen-small (gen/choose -4 9))
+
+(def ^:private gen-vector-op
+  (gen/one-of [(gen/tuple (gen/return :conj) gen-small)
+               (gen/return [:pop])
+               (gen/tuple (gen/return :assoc) gen/nat gen-small)
+               (gen/tuple (gen/return :append) gen-small)
+               (gen/tuple (gen/return :update) gen/nat gen-small)
+               (gen/tuple (gen/return :remove-at) gen/nat)
+               (gen/tuple (gen/return :insert-at) gen/nat gen-small)
+               (gen/tuple (gen/return :move-to) gen/nat gen/nat)
+               (gen/tuple (gen/return :filter) gen/boolean)
+               (gen/return [:empty])
+               (gen/tuple (gen/return :into) (gen/vector gen-small 0 3))]))
+
+(defn- vector-op [v [op a b]]
+  (let [n (count v)]
+    (case op
+      :conj (conj v a)
+      :pop (if (pos? n) (pop v) v)
+      :assoc (if (pos? n) (assoc v (mod a n) b) v)
+      :append (assoc v n a)
+      :update (if (pos? n) (update v (mod a n) + b) v)
+      :remove-at (if (pos? n) (d/remove-at v (mod a n)) v)
+      :insert-at (d/insert-at v (mod a (inc n)) b)
+      :move-to (if (pos? n) (d/move-to v (mod a n) (mod b n)) v)
+      :filter (d/filter-vec (if a even? odd?) v)
+      :empty (empty v)
+      :into (into v a))))
+
+(def ^:private gen-map-op
+  (gen/one-of [(gen/tuple (gen/return :assoc) gen-small gen-small)
+               (gen/tuple (gen/return :dissoc) gen-small)
+               (gen/tuple (gen/return :update) gen-small gen-small)
+               (gen/return [:empty])
+               (gen/tuple (gen/return :merge) (gen/map gen-small gen-small {:max-elements 3}))]))
+
+(defn- map-op [m [op a b]]
+  (case op
+    :assoc (assoc m a b)
+    :dissoc (dissoc m a)
+    :update (update m a (fnil + 0) b)
+    :empty (empty m)
+    :merge (merge m a)))
+
+(def ^:private gen-set-op
+  (gen/one-of [(gen/tuple (gen/return :conj) gen-small)
+               (gen/tuple (gen/return :disj) gen-small)
+               (gen/return [:empty])
+               (gen/tuple (gen/return :into) (gen/vector gen-small 0 3))]))
+
+(defn- set-op [s [op a]]
+  (case op
+    :conj (conj s a)
+    :disj (disj s a)
+    :empty (empty s)
+    :into (into s a)))
+
+(def ^:private gen-recorded-update
+  (gen/one-of
+   [(gen/let [v (gen/vector gen-small 0 12)
+              cut (gen/choose 0 2)
+              ops (gen/vector gen-vector-op 0 12)]
+      [(subvec v 0 (- (count v) (min cut (count v)))) vector-op ops])
+    (gen/let [m (gen/map gen-small gen-small {:max-elements 12})
+              sorted? gen/boolean
+              ops (gen/vector gen-map-op 0 12)]
+      [(if sorted? (into (sorted-map) m) m) map-op ops])
+    (gen/let [s (gen/set gen-small {:max-elements 12})
+              sorted? gen/boolean
+              ops (gen/vector gen-set-op 0 12)]
+      [(if sorted? (into (sorted-set) s) s) set-op ops])]))
+
+(defspec recorded-operations-replay 300
+  (prop/for-all [[old step ops] gen-recorded-update]
+                (let [[new recorded] (d/record-update old #(reduce step % ops) [])]
+                  (and (some? recorded)
+                       (= (sorted? old) (sorted? new))
+                       (= new (reduce d/apply-delta old recorded))))))

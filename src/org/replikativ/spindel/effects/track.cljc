@@ -68,7 +68,7 @@
         snapshot (:snapshot node)
         deltas (:deltas node)]
     ;; Return as Interval for unified incremental programming model
-    (iv/->Interval old-snapshot snapshot deltas)))
+    (iv/interval old-snapshot snapshot deltas)))
 
 (defn- interval-since
   "[interval generation]: the signal's Interval as `get-track-value-if-newer`
@@ -80,8 +80,8 @@
   (let [node (sig/get-signal-state signal-ref)
         generation (or (:generation node) 0)]
     [(if (> generation consumed-generation)
-       (iv/->Interval (:old-snapshot node) (:snapshot node) (:deltas node))
-       (iv/->Interval (:snapshot node) (:snapshot node) nil))
+       (iv/interval (:old-snapshot node) (:snapshot node) (:deltas node))
+       (iv/interval (:snapshot node) (:snapshot node) nil))
      generation]))
 
 (defn- track-signal

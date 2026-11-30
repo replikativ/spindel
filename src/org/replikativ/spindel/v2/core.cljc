@@ -1888,8 +1888,10 @@
                    (s! r rw/R-EIDX (inc at))
                    (s! e rw/E-ARMED true)
                    (let [track? (g e rw/E-TRACK)
-                         ds (when track? (when-let [ver (baseline-version e)] (deltas-since d ver)))]
-                     (s! e rw/E-SEEN (g d rw/VERSION))
+                         seen (when track? (baseline-version e))
+                         version (g d rw/VERSION)
+                         ds (when (some? seen) (deltas-since d seen))]
+                     (s! e rw/E-SEEN version)
                      (when (final? d) (remove-dep! w e))
                      (if track?
                        (let [old (g e rw/E-BASE) v (g d rw/X-VALUE)
@@ -1897,7 +1899,7 @@
                          (s! e rw/E-BASE v)
                          (when (logging? w)
                            (coherence-evidence! w :resume r k at d [v false] (final? d)))
-                         #(resume-k k ek (iv/->Interval old v ds)))
+                         #(resume-k k ek (iv/source-interval old v ds seen version)))
                        (let [[v err? :as res] (debtor-result d)
                              ek (g e rw/E-ERRK)]
                          (when (logging? w)
@@ -2225,7 +2227,7 @@
             ;; Inside a task: a snapshot read with no edge (Q1, Z#19).
             (do (next-at! r)
                 (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] 0])
-                (k (iv/->Interval nil (g x rw/X-VALUE) nil)))
+                (k (iv/interval (g x rw/X-VALUE))))
             ;; A stale T7 cannot deliver an interval. Wire its read as T6 one;
             ;; T9 invalidates and the replacement gets its own delivery.
             (not (current? c r)) (await-group! [x] :one k ek true)
@@ -2235,19 +2237,20 @@
                   v (g x rw/X-VALUE)
                   b (when-not reused? (adoption-baseline! w c at x))
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
-                  ds (when-let [seen (cond reused? (baseline-version e) b (baseline-version b))]
-                       (deltas-since x seen))]
+                  seen (cond reused? (baseline-version e) b (baseline-version b))
+                  version (g x rw/VERSION)
+                  ds (when (some? seen) (deltas-since x seen))]
               (when (logging? w)
                 (when-let [kk (g e rw/E-CONT)] (coherence-evidence! w :capture r kk))
                 (coherence-evidence! w :read r at x [v false] (final? x)))
               (s! e rw/E-TRACK true)
               (s! e rw/E-BASE v)
-              (s! e rw/E-SEEN (g x rw/VERSION))
+              (s! e rw/E-SEEN version)
               (s! e rw/E-ARMED true)
           ;; Z#48: a closed (final) source delivers once; its edge is consumed
               (when (final? x) (remove-dep! w e))
               (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] (if reused? 0 (g e rw/ID))])
-              (k (iv/->Interval old v ds)))))
+              (k (iv/source-interval old v ds seen version)))))
         (unwind! ek)))))
 
 (defn- new-activation! [w aid r mode k ek ^objects members ^objects slots remaining]
@@ -2466,13 +2469,19 @@
                 prev (aset members i prev)
                 in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
                            (when (or track? reused?) (s! e rw/E-TRACK track?))
+                           ;; §4.4: an interval has a baseline exactly when
+                           ;; its site saw an earlier version. A re-awaited
+                           ;; site keeps the version it saw. A new edge records
+                           ;; the source's state as the model's baseline, but
+                           ;; no interval baseline version: its site has not
+                           ;; received that state (a stale T7, an `any` loser),
+                           ;; so a later T11 resume or adoption is a first read.
                            (if reused?
                              (do (s! e rw/E-ARMED true)
                                  (when-let [ver (g e rw/E-SEEN)]
                                    (s! e rw/E-UNDELIVERED-BASE-VERSION ver)
                                    (s! e rw/E-SEEN nil)))
                              (when (and (source? d) (not (deferred? d)))
-                               (s! e rw/E-UNDELIVERED-BASE-VERSION (g d rw/VERSION))
                                (s! e rw/E-BASE (g d rw/X-VALUE))))
                            ;; §4.4: the re-await's own edge now retains the suffix debtor.
                            (when-not reused? (adoption-baseline! w x at d))
@@ -4706,7 +4715,12 @@
 
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f
-   returns [new-value operations] for the source's bounded delta log."
+   returns exactly [new-value operations], operations nil or a vector, for
+   the source's bounded delta log; any other result throws before the write.
+   f runs inline in the world, so it can itself write the source. Its
+   operations then describe a value the write does not replace: the write
+   records unknown deltas (§4.4) and, as a plain swap! does, replaces the
+   nested write's value."
   ([h f] (handle-swap! h f (fn [_ n] n) false))
   ([h f ret deltas?] (handle-swap! :swap h f ret deltas?))
   ([op h f ret deltas?]
@@ -4714,10 +4728,18 @@
    (host-call! (world-of h)
                #(let [x (require-row-kind op (row-of h))
                       old (g x rw/X-VALUE)
-                      result (f old)
-                      n (if deltas? (nth result 0) result)]
-                  (write-d! h n (when deltas? (nth result 1)))
-                  (ret old n)))))
+                      ver (gl x rw/VERSION)
+                      result (f old)]
+                  (when (and deltas?
+                             (not (and (vector? result)
+                                       (= 2 (count result))
+                                       (let [ops (nth result 1)]
+                                         (or (nil? ops) (vector? ops))))))
+                    (throw (ex-info (str (name op) " expects the updater to return [new ops], ops nil or a vector")
+                                    {:spindel/invalid op :expected '[new ops-or-nil]})))
+                  (let [n (if deltas? (nth result 0) result)]
+                    (write-d! h n (when (and deltas? (== ver (gl x rw/VERSION))) (nth result 1)))
+                    (ret old n))))))
 
 (defn swap-deltas!
   "Update a signal or cell in one host item. f receives its plain value

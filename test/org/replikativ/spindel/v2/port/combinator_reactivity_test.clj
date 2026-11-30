@@ -99,7 +99,11 @@
     (try
       (is (= [] (:new (h/result outer))))
       (ic/swap! s conj :a)
-      (is (= [:a] (:new (h/result outer)))) (is (some? (:deltas (h/result outer))))
+      (is (= [:a] (:new (h/result outer))))
+      ;; the accumulation starts at the first track, which has no baseline,
+      ;; so its merged deltas stay unknown (typed interval contract)
+      (is (nil? (:old (h/result outer))))
+      (is (nil? (:deltas (h/result outer))))
       (ic/swap! s conj :b)
       (is (= [:a :b] (:new (h/result outer))))
       (finally (stop)))))

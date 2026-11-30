@@ -27,7 +27,10 @@
                [org.replikativ.spindel.incremental.sequence-algebra :as sa]
                [org.replikativ.spindel.test-helpers :as th])
      :cljs
-     (:require [cljs.test :refer-macros [deftest is testing]])))
+     (:require [cljs.test :refer-macros [deftest is testing]]
+               [org.replikativ.spindel.incremental.combinators :as ic]
+               [org.replikativ.spindel.incremental.interval :as iv]
+               [org.replikativ.spindel.test-helpers :as th])))
 
 ;; =============================================================================
 ;; Hand-written sanity tests — one per combinator
@@ -253,3 +256,11 @@
            (is (= [2 4] (iv/get-new f)))
            (is (= [4 8] (iv/get-new m)))
            (is (= 12 (iv/get-new r))))))))
+
+(deftest missed-advisory-no-op
+  (th/with-ctx [_ctx]
+    (let [loc {:file "advisory" :line 1 :column 1}
+          read! #(ic/map* loc inc %)]
+      (is (= [2] (iv/get-new (read! (iv/interval [1])))))
+      (is (= [11] (iv/get-new (read! (iv/unchanged [10])))))
+      (is (iv/no-change? (read! (iv/unchanged [10])))))))

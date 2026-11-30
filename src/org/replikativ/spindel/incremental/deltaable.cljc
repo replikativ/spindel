@@ -178,38 +178,52 @@
        ;; Plain vectors: wrap shallowly (NO nested wrapping)
        clojure.lang.IPersistentVector
        (wrap-deltaable [x]
-                       (DeltaableVector. x [] nil))
+                       (DeltaableVector. x [] nil nil))
 
        ;; Plain maps: wrap shallowly (NO nested wrapping)
        ;; Note: Records don't match this due to IRecord extension above
        clojure.lang.IPersistentMap
        (wrap-deltaable [x]
-                       (DeltaableMap. x [] nil))
+                       (DeltaableMap. x [] nil nil))
 
        ;; Plain sets: wrap shallowly (NO nested wrapping)
        clojure.lang.IPersistentSet
        (wrap-deltaable [x]
-                       (DeltaableSet. x [] nil))]
+                       (DeltaableSet. x [] nil nil))]
 
       :cljs
-      [;; Plain vectors: wrap shallowly (NO nested wrapping)
+      [;; Plain vectors: wrap shallowly (NO nested wrapping). The concrete
+       ;; types mirror the JVM's IPersistentVector/Map/Set extensions, so a
+       ;; subvec (e.g. from remove-at) or a sorted collection records too.
        cljs.core/PersistentVector
        (wrap-deltaable [x]
-                       (dvec/DeltaableVector. x [] nil))
+                       (dvec/DeltaableVector. x [] nil nil))
+
+       cljs.core/Subvec
+       (wrap-deltaable [x]
+                       (dvec/DeltaableVector. x [] nil nil))
+
+       cljs.core/PersistentTreeMap
+       (wrap-deltaable [x]
+                       (dmap/DeltaableMap. x [] nil nil))
+
+       cljs.core/PersistentTreeSet
+       (wrap-deltaable [x]
+                       (dset/DeltaableSet. x [] nil nil))
 
        ;; Plain maps: wrap shallowly (NO nested wrapping)
        cljs.core/PersistentArrayMap
        (wrap-deltaable [x]
-                       (dmap/DeltaableMap. x [] nil))
+                       (dmap/DeltaableMap. x [] nil nil))
 
        cljs.core/PersistentHashMap
        (wrap-deltaable [x]
-                       (dmap/DeltaableMap. x [] nil))
+                       (dmap/DeltaableMap. x [] nil nil))
 
        ;; Plain sets: wrap shallowly (NO nested wrapping)
        cljs.core/PersistentHashSet
        (wrap-deltaable [x]
-                       (dset/DeltaableSet. x [] nil))])
+                       (dset/DeltaableSet. x [] nil nil))])
 
   ;; Default: return unchanged (scalars, records, etc.)
   #?(:clj Object :cljs default)
@@ -238,16 +252,16 @@
   [deltaable]
   (cond
     (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) deltaable)
-    #?(:clj  (DeltaableVector. (.-v ^DeltaableVector deltaable) [] (.-_meta ^DeltaableVector deltaable))
-       :cljs (dvec/DeltaableVector. (.-v deltaable) [] (.-_meta deltaable)))
+    #?(:clj  (DeltaableVector. (.-v ^DeltaableVector deltaable) [] (.-_meta ^DeltaableVector deltaable) nil)
+       :cljs (dvec/DeltaableVector. (.-v deltaable) [] (.-_meta deltaable) nil))
 
     (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) deltaable)
-    #?(:clj  (DeltaableMap. (.-m ^DeltaableMap deltaable) [] (.-_meta ^DeltaableMap deltaable))
-       :cljs (dmap/DeltaableMap. (.-m deltaable) [] (.-_meta deltaable)))
+    #?(:clj  (DeltaableMap. (.-m ^DeltaableMap deltaable) [] (.-_meta ^DeltaableMap deltaable) nil)
+       :cljs (dmap/DeltaableMap. (.-m deltaable) [] (.-_meta deltaable) nil))
 
     (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) deltaable)
-    #?(:clj  (DeltaableSet. (.-s ^DeltaableSet deltaable) [] (.-_meta ^DeltaableSet deltaable))
-       :cljs (dset/DeltaableSet. (.-s deltaable) [] (.-_meta deltaable)))
+    #?(:clj  (DeltaableSet. (.-s ^DeltaableSet deltaable) [] (.-_meta ^DeltaableSet deltaable) nil)
+       :cljs (dset/DeltaableSet. (.-s deltaable) [] (.-_meta deltaable) nil))
 
     :else
     deltaable))
@@ -255,6 +269,13 @@
 ;; =============================================================================
 ;; IUnwrapDeltaable Protocol Implementations
 ;; =============================================================================
+
+(defn- empty-plain
+  "An empty collection for an unwrapped copy of `coll`: a sorted collection
+   keeps its kind and comparator, anything else becomes `plain`. Like the
+   plain case, the copy carries no metadata."
+  [coll plain]
+  (if (sorted? coll) (with-meta (empty coll) nil) plain))
 
 ;; Deltaable collections unwrap recursively
 (extend-protocol proto/PUnwrapDeltaable
@@ -264,13 +285,13 @@
 
   #?(:clj DeltaableMap :cljs dmap/DeltaableMap)
   (unwrap-deltaable [x]
-    (into {} (clojure.core/map (fn [[k v]] [k (proto/unwrap-deltaable v)]))
-          #?(:clj (.deref x) :cljs (-deref x))))
+    (let [m #?(:clj (.deref x) :cljs (-deref x))]
+      (into (empty-plain m {}) (clojure.core/map (fn [[k v]] [k (proto/unwrap-deltaable v)])) m)))
 
   #?(:clj DeltaableSet :cljs dset/DeltaableSet)
   (unwrap-deltaable [x]
-    (into #{} (clojure.core/map proto/unwrap-deltaable)
-          #?(:clj (.deref x) :cljs (-deref x))))
+    (let [s #?(:clj (.deref x) :cljs (-deref x))]
+      (into (empty-plain s #{}) (clojure.core/map proto/unwrap-deltaable) s)))
 
   ;; Default: plain values pass through unchanged
   #?(:clj Object :cljs default)
@@ -479,12 +500,21 @@
          (if (= 1 (count path))
           ;; Single level
            (let [k (first path)]
-             (if (vector? coll)
-              ;; Vector: always add at end (conj), ignore path index
-              ;; (path is just metadata from source, not target position)
-               (conj coll value)
-              ;; Map/Set: use key from path
-               (assoc coll k value)))
+             (cond
+               (vector? coll)
+               ;; Vector: insert at the index, as insert-at records it and
+               ;; the DOM discharge reads it. An index at or past the end
+               ;; appends, so a stream transduced from another vector (e.g.
+               ;; through filter-delta) still appends.
+               (if (and (integer? k) (<= 0 k) (< k (count coll)))
+                 (if (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) coll)
+                   (dvec/insert-at coll k value)
+                   (into (conj (subvec coll 0 k) value) (subvec coll k)))
+                 (conj coll value))
+               ;; Set: the path is the element
+               (set? coll) (conj coll value)
+               ;; Map: use key from path
+               :else (assoc coll k value)))
           ;; Multi-level: use assoc-in
            (assoc-in coll path value)))
 
@@ -677,3 +707,34 @@
   "Unwrap deltaable to plain collection. See PUnwrapDeltaable."
   [x]
   (proto/unwrap-deltaable x))
+
+(defn- recording-id [x]
+  (cond
+    (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) x)
+    (.-recording ^DeltaableVector x)
+    (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) x)
+    (.-recording ^DeltaableMap x)
+    (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) x)
+    (.-recording ^DeltaableSet x)))
+
+(defn ^:no-doc record-update
+  "Call the updater with a clean wrapper carrying a fresh recording identity
+   and return [plain-new-value operations]. Operations are nil unless the
+   result descends from that wrapper."
+  [old f args]
+  (let [wrapped (wrap-deltaable old)
+        origin #?(:clj (Object.) :cljs (js-obj))
+        input (cond
+                (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) wrapped)
+                (#?(:clj DeltaableVector. :cljs dvec/DeltaableVector.)
+                 @wrapped [] (meta wrapped) origin)
+                (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) wrapped)
+                (#?(:clj DeltaableMap. :cljs dmap/DeltaableMap.)
+                 @wrapped [] (meta wrapped) origin)
+                (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) wrapped)
+                (#?(:clj DeltaableSet. :cljs dset/DeltaableSet.)
+                 @wrapped [] (meta wrapped) origin)
+                :else wrapped)
+        result (apply f input args)]
+    [(unwrap-deltaable result)
+     (when (identical? origin (recording-id result)) (get-deltas result))]))

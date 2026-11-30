@@ -1,48 +1,7 @@
 (ns org.replikativ.spindel.incremental.combinators
-  "Incremental combinators on the typed delta algebra.
-
-   Each combinator follows the same skeleton (`with-cache`):
-
-     - retrieve previous output (a typed-interval map) at this
-       source-loc's address;
-     - coerce the source to a PInterval and read its `:new`;
-     - compute the new value as a *pure function* of source-new (and
-       any free vars). `:new` is authoritative; source `:deltas` are
-       advisory hints only.
-     - derive a delta in the output algebra. The strategy that
-       satisfies the four monoid laws for every combinator is
-       *state-diff against the cached previous output*. When the
-       source declares verified-no-change AND a cache exists, emit
-       the algebra's empty deltas (the verified-no-change marker).
-
-   Combinator surface
-   ------------------
-
-   - `map*`     — `Seq T → Seq U` via `f`. Output algebra: sequence.
-   - `filter*`  — `Seq T → Seq T` via `pred`. Output algebra: sequence.
-   - `reduce*`  — `Seq T → U`     via `rf`/`init`. Output algebra: scalar.
-   - `slice*`   — windowed view `Seq T → Seq T`. Output algebra: sequence.
-   - `for-each*`— `Seq T → Seq U` via `transform-fn`, memoised by
-                  `key-fn`. Output algebra: sequence. The memoisation
-                  is the entire reason this primitive exists; in every
-                  other respect it is `map*`.
-
-   Intervals
-   ---------
-   Combinators consume any value that satisfies `PInterval` (legacy
-   `iv/Interval`, typed-interval maps, deltaable collections, or plain
-   values via `as-interval`'s Object extension). They *produce* typed-
-   interval maps with explicit `{:algebra :old :new :deltas}` keys.
-   These maps interoperate with `iv/get-new` / `:new` / destructuring;
-   downstream code never needs to distinguish.
-
-   Caching
-   -------
-   Each call site has a stable address derived from `source-loc`.
-   Previous output is stored at `[:incremental address]` in the
-   execution context. The macro layer (`imap`, `ifilter`, etc.)
-   captures `&form` metadata into `source-loc` so each call site gets
-   its own address."
+  "Legacy cached combinators. State diffs describe changes from the last
+   output. Input deltas are advisory until their baseline matches the last
+   input at the site."
   (:refer-clojure :exclude [filter map reduce])
   (:require [org.replikativ.spindel.engine.core :as ec]
             [org.replikativ.spindel.incremental.algebra :as a]
@@ -59,201 +18,89 @@
   [source-loc]
   (keyword (str "comb-" (:file source-loc) "-" (:line source-loc) "-" (:column source-loc))))
 
-(defn- prev-output [addr] (ec/get-state [:incremental addr]))
-(defn- store-output! [addr v] (ec/swap-state! [:incremental addr] (constantly v)) v)
-
-(defn- with-cache [source-loc compute-fn]
+(defn- with-cache
+  "Run compute at the call site of source-loc. The cached output is kept
+   only when the source certifies no change from the input this site last
+   consumed, under the same algebra, version and params. compute receives
+   the source's new value and the previous per-key memo."
+  [source-loc algebra params source compute]
   (let [addr (combinator-address source-loc)
-        prev (prev-output addr)
-        out  (compute-fn prev)]
-    (store-output! addr out)
+        prev (ec/get-state [:incremental addr])
+        src (iv/as-interval source)
+        new (iv/get-new src)
+        keep? (and prev (= params (:params prev))
+                   (iv/matches-baseline? src (:input prev) (:algebra prev) (:version prev))
+                   (iv/no-change? src))
+        old (when prev (iv/get-new (:output prev)))
+        [result by-key] (if keep?
+                          [old (:by-key prev)]
+                          (compute new (:by-key prev)))
+        out (cond
+              (nil? prev) (iv/typed-interval algebra result)
+              keep? (iv/typed-interval algebra old old (a/empty-deltas algebra {:value old}))
+              :else (iv/typed-interval algebra old result (a/state-diff algebra old result)))]
+    (ec/swap-state! [:incremental addr]
+                    (constantly {:input new :algebra (:algebra src) :version (:version src)
+                                 :output out :params params :by-key by-key}))
     out))
 
-;; =============================================================================
-;; Sequence-algebra output builders
-;; =============================================================================
-
-(defn- seq-no-change
-  "Verified-no-change typed interval over the cached value."
-  [cached-new]
-  {:algebra sa/sequence-algebra
-   :old     cached-new
-   :new     cached-new
-   :deltas  (a/empty-deltas sa/sequence-algebra {:size (count cached-new)})})
-
-(defn- seq-result
-  "Build a sequence-algebra typed interval, deriving deltas via
-   state-diff against `prev-new` when present. With no cache, deltas
-   are `nil` (consumer recomputes)."
-  [prev-new new-value]
-  {:algebra sa/sequence-algebra
-   :old     prev-new
-   :new     new-value
-   :deltas  (when prev-new
-              (a/state-diff sa/sequence-algebra prev-new new-value))})
-
-(defn- scalar-result
-  "Build a scalar-algebra typed interval. `:deltas` is `::no-change`
-   when the value equals prev-new; otherwise `[::replace new-value]`."
-  [prev-new new-value]
-  {:algebra a/scalar-algebra
-   :old     prev-new
-   :new     new-value
-   :deltas  (cond
-              (nil? prev-new)         nil
-              (= prev-new new-value)  (a/empty-deltas a/scalar-algebra)
-              :else                   (a/scalar-replace new-value))})
-
-;; =============================================================================
-;; map*
-;; =============================================================================
-
 (defn ^:no-doc map*
-  "Apply `f` to every element of the source sequence. Output algebra:
-   sequence."
+  "Apply f to each source item. Output algebra: sequence."
   [source-loc f source]
-  (with-cache source-loc
-    (fn [prev]
-      (let [src     (iv/as-interval source)
-            src-new (iv/get-new src)]
-        (if (and prev (iv/no-change? src))
-          (seq-no-change (:new prev))
-          (seq-result (:new prev) (mapv f src-new)))))))
+  (with-cache source-loc sa/sequence-algebra [f] source
+    (fn [new _] [(mapv f new) nil])))
 
 (defn ^:no-doc map [f source]
-  ;; Static-source convenience: synthesise a source-loc from a stable
-  ;; tag. Discouraged for production — prefer the `imap` macro.
   (map* {:file "unknown" :line 0 :column 0} f source))
 
-;; =============================================================================
-;; filter*
-;; =============================================================================
-
 (defn ^:no-doc filter*
-  "Retain elements of the source sequence for which `pred` returns
-   truthy. Output algebra: sequence."
+  "Retain the source items that match pred. Output algebra: sequence."
   [source-loc pred source]
-  (with-cache source-loc
-    (fn [prev]
-      (let [src     (iv/as-interval source)
-            src-new (iv/get-new src)]
-        (if (and prev (iv/no-change? src))
-          (seq-no-change (:new prev))
-          (seq-result (:new prev) (filterv pred src-new)))))))
+  (with-cache source-loc sa/sequence-algebra [pred] source
+    (fn [new _] [(filterv pred new) nil])))
 
 (defn ^:no-doc filter [pred source]
   (filter* {:file "unknown" :line 0 :column 0} pred source))
 
-;; =============================================================================
-;; reduce*
-;; =============================================================================
-
 (defn ^:no-doc reduce*
-  "Fold the source sequence with `rf` and `init`. Output algebra:
-   scalar.
-
-   The `enter-fn`/`exit-fn` pair from earlier iterations is gone — the
-   new design recomputes the fold whenever the source isn't verified-
-   no-change. For ordinary commutative monoids this is the same wall-
-   clock work as the enter/exit version (one pass over source-new vs
-   one pass over deltas), and the simplicity wins. Reducers with
-   expensive `rf` can wrap their input in `for-each*` to memoise per
-   element."
+  "Fold the source items with rf and init. Output algebra: scalar."
   [source-loc rf init source]
-  (with-cache source-loc
-    (fn [prev]
-      (let [src     (iv/as-interval source)
-            src-new (iv/get-new src)]
-        (if (and prev (iv/no-change? src))
-          {:algebra a/scalar-algebra
-           :old     (:new prev)
-           :new     (:new prev)
-           :deltas  (a/empty-deltas a/scalar-algebra)}
-          (scalar-result (:new prev)
-                         (clojure.core/reduce rf init src-new)))))))
+  (with-cache source-loc a/scalar-algebra [rf init] source
+    (fn [new _] [(clojure.core/reduce rf init new) nil])))
 
-(defn ^:no-doc reduce
-  ([rf init source]
-   (reduce* {:file "unknown" :line 0 :column 0} rf init source)))
-
-;; =============================================================================
-;; slice*
-;; =============================================================================
-
-(defn- subvec-safe [v start end]
-  (let [len (count v)
-        s (max 0 (min start len))
-        e (max s (min end len))]
-    (if (= s e) [] (subvec v s e))))
+(defn ^:no-doc reduce [rf init source]
+  (reduce* {:file "unknown" :line 0 :column 0} rf init source))
 
 (defn ^:no-doc slice*
-  "Positional window: items from source in `[start, end)`. Window may be
-   a static map `{:start :end}` or a PInterval carrying such a map."
+  "Slice the source in [start, end). Window may be a map or interval."
   [source-loc window source]
-  (with-cache source-loc
-    (fn [prev]
-      (let [win-new (if (satisfies? iv/PInterval window)
-                      (iv/get-new window)
-                      window)
-            src     (iv/as-interval source)
-            src-new (iv/get-new src)
-            slice   (subvec-safe src-new (:start win-new 0) (:end win-new 0))]
-        (if (and prev (iv/no-change? src)
-                 (= win-new (:window (meta prev))))
-          (seq-no-change (:new prev))
-          (let [out (seq-result (:new prev) slice)]
-            ;; Stash the window so subsequent calls can detect no-change.
-            (with-meta out {:window win-new})))))))
+  (let [w (iv/get-new window)]
+    (with-cache source-loc sa/sequence-algebra [w] source
+      (fn [new _]
+        (let [len (count new)
+              start (max 0 (min (:start w 0) len))
+              end (max start (min (:end w 0) len))]
+          [(if (= start end) [] (subvec new start end)) nil])))))
 
 (defn ^:no-doc slice [window source]
   (slice* {:file "unknown" :line 0 :column 0} window source))
 
-;; =============================================================================
-;; for-each*
-;;
-;; map* with per-element memoisation: when `(= (key-fn t-now) (key-fn
-;; t-prev))` AND the inputs compare equal, reuse the previous
-;; transformed output. This is the right primitive for rendering lists
-;; where `transform-fn` is expensive (building vnodes, creating TipTap
-;; editors, etc.).
-;;
-;; The output algebra is sequence; deltas come from state-diff like the
-;; other combinators.
-;; =============================================================================
-
 (defn ^:no-doc for-each*
-  "Apply `transform-fn` to every element of the source sequence,
-   memoising results by `key-fn`. Input-equal items at the same key
-   reuse the prior `transform-fn` output. Output algebra: sequence.
-
-   Note: `key-fn` is used for memoisation only. The output `:deltas`
-   come from `state-diff` on the transformed vectors — a *value-based*
-   sequence diff that does not recognise reorders (a reorder degrades to
-   change-everything). A consumer that needs a reorder-aware keyed diff
-   should use `sequence-algebra/keyed-seq-diff` — which is what the DOM
-   `dom/foreach` layer does."
+  "Map transform-fn over the source, reusing the previous output of an
+   equal item at the same key. Output algebra: sequence."
   [source-loc key-fn transform-fn source]
-  (with-cache source-loc
-    (fn [prev]
-      (let [src     (iv/as-interval source)
-            src-new (iv/get-new src)]
-        (if (and prev (iv/no-change? src))
-          (seq-no-change (:new prev))
-          (let [prev-by-key (:by-key (meta prev) {})
-                [new-by-key new-vec]
-                (clojure.core/reduce
-                 (fn [[bk vs] item]
-                   (let [k (key-fn item)
-                         [prev-input prev-output] (get prev-by-key k)
-                         transformed (if (and (some? prev-input) (= prev-input item))
-                                       prev-output
-                                       (transform-fn item))]
-                     [(assoc bk k [item transformed])
-                      (conj vs transformed)]))
-                 [{} []]
-                 src-new)
-                out (seq-result (:new prev) new-vec)]
-            (with-meta out {:by-key new-by-key})))))))
+  (with-cache source-loc sa/sequence-algebra [key-fn transform-fn] source
+    (fn [new prev-by-key]
+      (clojure.core/reduce
+       (fn [[values by-key] item]
+         (let [k (key-fn item)
+               [prev-input prev-output] (get prev-by-key k)
+               result (if (and (some? prev-input) (= prev-input item))
+                        prev-output
+                        (transform-fn item))]
+           [(conj values result) (assoc by-key k [item result])]))
+       [[] {}]
+       new))))
 
 (defn ^:no-doc for-each [key-fn transform-fn source]
   (for-each* {:file "unknown" :line 0 :column 0} key-fn transform-fn source))

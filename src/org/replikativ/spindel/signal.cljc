@@ -269,7 +269,6 @@
 ;; The Interval type supports:
 ;; - @interval → current value (new)
 ;; - (:new interval), (:old interval), (:deltas interval) → map access
-;; - (let [[new old deltas] interval] ...) → sequential destructuring
 ;; - (let [{:keys [new old deltas]} interval] ...) → map destructuring
 
 (defn signal-interval
@@ -278,11 +277,11 @@
    This is the replacement for signal-delta-view.
    Typically called via get-signal-detailed or track effect."
   ([value]
-   (iv/->Interval nil value nil))
+   (iv/interval value))
   ([old-value value]
-   (iv/->Interval old-value value nil))
+   (iv/interval old-value value nil))
   ([old-value value deltas]
-   (iv/->Interval old-value value deltas)))
+   (iv/interval old-value value deltas)))
 
 ;; =============================================================================
 ;; Signal Creation and Manipulation
@@ -543,7 +542,6 @@
   "Get signal value wrapped in Interval for dual perspective access.
 
   Returns an Interval that can be destructured:
-     (let [[new old deltas] (get-signal-detailed sig)] ...)
      (let [{:keys [new old deltas]} (get-signal-detailed sig)] ...)
 
   Deltas:

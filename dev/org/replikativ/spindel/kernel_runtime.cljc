@@ -152,7 +152,7 @@
     (rank-dependency! rt (first *run*) (:id source))
     (step! rt {:t :t05 :w *world* :r *run* :kind :track
                :debtor [:entity (:world source) (:id source)] :order order :cont cont})
-    (cps/invoke-continuation resolve (iv/->Interval value value nil))))
+    (cps/invoke-continuation resolve (iv/interval value value nil))))
 
 (defn await-effect! [source resolve reject]
   (let [rt *runtime*
@@ -219,7 +219,7 @@
                    (step! rt {:t :t05 :w world :r run :kind :track
                               :debtor (:debtor obligation) :order (:order cont)
                               :cont (assoc cont :last value)}))
-                 (cps/invoke-continuation (:resolve cont) (iv/->Interval (:last cont) value nil)))
+                 (cps/invoke-continuation (:resolve cont) (iv/interval (:last cont) value nil)))
                (let [result (step! rt {:t :await :w world :r run :kind (:kind obligation)
                                        :debtor (:debtor obligation) :order (:order cont) :cont cont})]
                  (when (:inline? result) (deliver-continuation cont (:value result))))))))))))

@@ -328,8 +328,8 @@
       (let [edge (record-dep! self src)
             old (g edge E-BASE)]
         (s! edge E-BASE v)
-        (r (iv/->Interval old v nil)))
-      (r (iv/->Interval nil v nil)))))      ; Q1: a task's track is a snapshot read
+        (r (iv/interval old v nil)))
+      (r (iv/interval v)))))      ; Q1: a task's track is a snapshot read
 
 (defn await-effect! [self x r e]
   (let [xk (long (g x KIND))]

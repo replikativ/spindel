@@ -400,7 +400,7 @@
                render-spin (spin
                             (let [iv (track counter)
                                   new-val @iv
-                                  old-val (nth iv 1)]
+                                  old-val (:old iv)]
                               (reset! captured-new new-val)
                               (reset! captured-old old-val)
                               (el/div {:class "counter"}

@@ -444,7 +444,7 @@
         v (gf (row w src) RESULT)
         old (gf (row w eid) E-BASE)]
     (sf! (own! w eid) E-BASE v)
-    (r (iv/->Interval old v nil))))
+    (r (iv/interval old v nil))))
 
 (defn await-effect! [self x r e]
   (let [^objects w (aget ^objects active 0)

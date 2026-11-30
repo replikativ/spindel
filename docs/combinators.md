@@ -122,37 +122,27 @@ When the observer is slower than the producer, drop intermediate values and alwa
     (render-dashboard data)))
 ```
 
-### `accumulate` — Preserve Deltas
+### `accumulate` — Merge Intervals
 
-When used with `throttle`, intermediate deltas are normally lost. `accumulate` preserves all deltas by merging intervals:
+`accumulate` tracks a signal and folds every interval it reads into one
+accumulator with an associative merge function, such as
+`iv/merge-intervals`:
 
 ```clojure
-;; Without accumulate — intermediate deltas may be lost
-(spin
-  (let [items (await (throttle (track items-signal) 10 (fn [_ new] new)))]
-    ;; deltas may be incomplete
-    ))
-
-;; With accumulate — all deltas preserved
 (spin
   (let [iv (await (throttle
                     (accumulate items-signal iv/merge-intervals)
                     10
                     (fn [_ new] new)))]
-    ;; iv contains ALL deltas since last delivery. The raw
-    ;; `:add`/`:remove`/`:update` walk below works on
-    ;; deltaable-collection signals (the input edge); typed
-    ;; combinators output algebra records — pipe `iv` into
-    ;; `ifor-each` / `imap` / `ifilter` rather than walking
-    ;; deltas by hand for any DOM-bound consumer.
-    (doseq [{:keys [delta path value]} (iv/get-deltas iv)]
-      (case delta
-        :add    (render-item-at path value)
-        :remove (remove-item-at path)
-        :update (update-item-at path value)))))
+    (render-all (iv/get-new iv))))
 ```
 
-`merge-intervals` is **associative** (CRDT-like): `merge(merge(a,b),c) = merge(a,merge(b,c))`. It preserves the original baseline (`:old`), uses the latest value (`:new`), and concatenates + compacts deltas.
+The accumulator starts at the spin's first read and is never reset. That
+read has no baseline, so the merged interval has the current value as
+`:new`, no old endpoint and unknown (`nil`) deltas: `accumulate` does not
+carry deltas through rate control, and a consumer recomputes from `:new`.
+
+`merge-intervals` is **associative**: `merge(merge(a,b),c) = merge(a,merge(b,c))`. It keeps the first interval's baseline (`:old`), uses the latest value (`:new`), and concatenates the operations of contiguous intervals with known deltas; otherwise the merged deltas are unknown.
 
 ## Error Handling
 

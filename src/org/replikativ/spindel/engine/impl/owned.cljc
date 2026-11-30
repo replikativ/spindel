@@ -1980,8 +1980,8 @@
           value (a node n-value)]
       (put ob o-signal-generation generation)
       (if (or first? (nil? consumed) (> generation consumed))
-        (iv/->Interval (:old-snapshot packet) value (:deltas packet))
-        (iv/->Interval value value nil)))))
+        (iv/interval (:old-snapshot packet) value (:deltas packet))
+        (iv/interval value value nil)))))
 
 (defn- register-track!
   ([rt run order id resolve reject] (register-track! rt run order id resolve reject nil))
@@ -2009,7 +2009,7 @@
    (let [frame (current-activation) rt (a frame 0) run (a frame 1)
          order (put frame 2 (inc (long (a frame 2))))
          value (register-track! rt run order id resume-resolve resume-reject expected-source)]
-     (cps/invoke-continuation resolve (or (a frame 9) (iv/->Interval value value nil))))))
+     (cps/invoke-continuation resolve (or (a frame 9) (iv/interval value value nil))))))
 
 (defn- check-source! [rt source]
   (when-not (identical? (runtime-field rt :family-id) (:family source))
@@ -2723,11 +2723,11 @@
       (let [moved? (and (identical? run (a ob o-run)) (= (a run r-gen) (a ob o-creditor-generation)))]
         (if (= :track (a ob o-kind))
           (if moved?
-            (cps/invoke-continuation (a ob o-resolve) (or (a activation 9) (iv/->Interval (a activation 7) (a activation 5) nil)))
+            (cps/invoke-continuation (a ob o-resolve) (or (a activation 9) (iv/interval (a activation 7) (a activation 5) nil)))
             (let [order (a ob o-order)
                   value (register-track! rt run order (a (a ob o-debtor) n-id) (a ob o-resolve) (a ob o-reject))]
               (put activation 2 order)
-              (cps/invoke-continuation (a ob o-resolve) (or (a activation 9) (iv/->Interval (a activation 7) value nil)))))
+              (cps/invoke-continuation (a ob o-resolve) (or (a activation 9) (iv/interval (a activation 7) value nil)))))
           (if moved?
             (deliver-cont! ob (a ob o-value))
             (do (put activation 2 (dec (long (a ob o-order))))

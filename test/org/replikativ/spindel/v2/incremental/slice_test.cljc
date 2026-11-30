@@ -35,18 +35,18 @@
 ;; =============================================================================
 
 (deftest slice-projection
-  (let [src (iv/interval nil [1 2 3 4 5] nil)]
+  (let [src (iv/interval [1 2 3 4 5])]
     (is (= [3 4] (iv/get-new (ic/islice {:start 2 :end 4} src))))
     (is (= [] (iv/get-new (ic/islice {:start 0 :end 0} src))))
     (is (= [1 2 3 4 5] (iv/get-new (ic/islice {:start 0 :end 10} src))))
     (is (= sa/sequence-algebra (:algebra (ic/islice {:start 0 :end 1} src))))))
 
 (deftest slice-bounds-clamping
-  (let [src (iv/interval nil [1 2 3] nil)]
+  (let [src (iv/interval [1 2 3])]
     (is (= [1 2 3] (iv/get-new (ic/islice {:start -5 :end 100} src))))
     (is (= [] (iv/get-new (ic/islice {:start 100 :end 200} src))))
     (is (= [] (iv/get-new (ic/islice {:start 5 :end 2} src))))
-    (is (= [] (iv/get-new (ic/islice {:start 0 :end 10} (iv/interval nil [] nil)))))))
+    (is (= [] (iv/get-new (ic/islice {:start 0 :end 10} (iv/interval [])))))))
 
 ;; =============================================================================
 ;; Window changes
@@ -68,7 +68,7 @@
       (is (= [2 3 4] (iv/get-new r2)))
       (is (= [2 3 4] (iv/get-old r2)) "not r1's output")))
   (testing "a window interval with no old value gives no :old"
-    (let [r (ic/islice (iv/interval nil {:start 0 :end 2} nil) (iv/interval [1 2 3] [1 2 3] []))]
+    (let [r (ic/islice (iv/interval {:start 0 :end 2}) (iv/interval [1 2 3] [1 2 3] []))]
       (is (= [1 2] (iv/get-new r)))
       (is (nil? (iv/get-old r)))
       (is (nil? (iv/get-deltas r))))))
@@ -79,7 +79,7 @@
 
 (deftest slice-source-changes
   (let [win {:start 0 :end 3}
-        r1 (ic/islice win (iv/interval nil [1 2 3 4] nil))
+        r1 (ic/islice win (iv/interval [1 2 3 4]))
         r2 (ic/islice win (iv/interval [1 2 3 4] [1 2 3 4 5] nil))
         r3 (ic/islice win (iv/interval [1 2 3 4 5] [10 2 3 4 5] nil))]
     (is (= [1 2 3] (iv/get-new r1)))
@@ -103,7 +103,7 @@
 (defspec islice-equals-subvec 100
   (prop/for-all [src (gen/vector gen/small-integer 0 15) w gen-window]
                 (= (subvec-safe src (:start w) (:end w))
-                   (iv/get-new (ic/islice w (iv/interval nil src nil))))))
+                   (iv/get-new (ic/islice w (iv/interval src))))))
 
 (defspec islice-source-change-correctness 100
   (prop/for-all [pre (gen/vector gen/small-integer 0 10)

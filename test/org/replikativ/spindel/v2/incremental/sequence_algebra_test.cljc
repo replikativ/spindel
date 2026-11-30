@@ -332,3 +332,22 @@
       (is (bijective? (:permutation (self-keyed-diff [:a :k :b] [:a :b])))
           "control: a truthy key")
       (is (not (bijective? (:permutation (self-keyed-diff [:a k :b] [:a :b]))))))))
+
+(deftest invalid-sequence-diffs
+  (let [id (sa/empty-diff 2)]
+    (is (false? (a/empty-deltas? alg {})))
+    (doseq [bad [{}
+                 (assoc id :degree -1)
+                 (assoc id :degree 2.5)
+                 (assoc id :grow 0.5)
+                 (assoc id :shrink 3)
+                 (assoc id :permutation {0 1})
+                 (assoc id :permutation {0 2, 2 0})
+                 (assoc id :change {2 :outside})
+                 (assoc id :freeze #{-1})]]
+      (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                   (a/apply-deltas alg [:a :b] bad)))
+      (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                   (a/compose-deltas alg id bad))))
+    (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                 (a/apply-deltas alg [:a :b] (sa/empty-diff 1))))))

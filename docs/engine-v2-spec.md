@@ -968,7 +968,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
 `baseline = (value, version)`: the state its creditor last observed there.
 
 - **First track at a site:** the edge is created with the current state as
-  baseline. The creditor receives `⟨old = nil, new = value, deltas = nil⟩`.
+  baseline. The creditor receives a shallow `Interval` with no old endpoint,
+  `new = value` and `deltas = nil`. A task snapshot likewise has no baseline.
+  The accessor returns nil for an absent old endpoint. Presence is independent
+  of the endpoint, so an observed nil remains a baseline.
 - **Delivery after a fire:** the creditor receives
   `⟨old = baseline.value, new = current value, deltas⟩`. The baseline is then
   advanced.
@@ -979,8 +982,32 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   consumes its entry; otherwise it is a first track. The map is discarded
   together with the adoption basis. It is bounded by the number of suffix
   edges.
-- **Deltas:** `deltas` is the composition of the source's deltas since
-  `baseline.version`, or `nil` when they are not available.
+- **Interval baseline:** a delivered interval has an old endpoint exactly
+  when its site has received an earlier state of the source. A `dep` member
+  that was wired but never delivered (a read in a stale run, which T7 wires
+  as T6; a losing member of `any`) records the source's state as its edge
+  baseline, but its site has not received it: a T11 resume at that edge, or
+  a read that consumes its adoption entry, delivers no old endpoint and
+  unknown deltas, as a first track. A re-awaited site keeps the state it
+  last received.
+- **Deltas:** `deltas` concatenates the recorded shallow operations in source
+  version order, from the last observed version through this read. A first
+  read, a gap due to truncation, or a replacement without recorded operations
+  yields unknown deltas (`nil`). An empty vector certifies no change only
+  when both endpoints are equal and the baseline is present.
+- **Explicit updates:** `swap-deltas!` requires a two-element vector
+  `[new ops]` with `ops` nil or a vector. Operations are opaque to the
+  engine. Supplying them promises that applying them to the old value gives
+  `new`. An invalid result leaves value, version and log intact. The
+  updater runs inline in the world; if it writes the same source itself,
+  its operations describe a value the update does not replace, so the
+  update records unknown deltas (and, as `swap!`, replaces the nested
+  write's value).
+- **Advisory intervals:** transforms give `TypedInterval` values describing
+  the supplied endpoints. Before using a shortcut, a consumer must have
+  seen the old endpoint, match its version when supplied, match the algebra
+  and check that the delta is valid. If a check fails, recompute from the new
+  endpoint and update the consumer's baseline.
 - **Delta log:** a source keeps its log back to the oldest armed baseline,
   truncated at a constant bound `B`. A truncated range yields `nil`.
 

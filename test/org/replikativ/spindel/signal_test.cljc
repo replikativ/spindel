@@ -170,7 +170,7 @@
        (with-ctx [_ctx]
          (let [counter (sig/signal 0)]
            ;; Initial state
-           (let [[new old deltas] (sig/get-signal-detailed counter)]
+           (let [{:keys [new old deltas]} (sig/get-signal-detailed counter)]
              (is (= 0 new) "Initial value is 0")
              (is (nil? old) "No old value initially")
              (is (nil? deltas) "No deltas for simple values"))
@@ -178,7 +178,7 @@
            ;; After swap
            (swap! counter inc)
 
-           (let [[new old deltas] (sig/get-signal-detailed counter)]
+           (let [{:keys [new old deltas]} (sig/get-signal-detailed counter)]
              (is (= 1 new) "New value is 1")
              (is (= 0 old) "Old value is 0")
              (is (nil? deltas) "No deltas for simple values"))
@@ -213,8 +213,8 @@
 
           ;; Map destructuring
                (let [map-spin (spin
-                               (let [{:keys [new old delta]} (track counter)]
-                                 {:new new :old old :delta delta}))]
+                               (let [{:keys [new old deltas]} (track counter)]
+                                 {:new new :old old :deltas deltas}))]
                  (run-spin! map-spin
                             (fn [result]
                               (is (= 10 (:new result)))
@@ -259,13 +259,13 @@
                             (let [view (track counter)]
                               {:new (:new view)
                                :old (:old view)
-                               :delta (:delta view)}))]
+                               :deltas (:deltas view)}))]
 
            ;; Initial execution
            (let [result @spin-result]
              (is (= 0 (:new result)))
              (is (nil? (:old result)))
-             (is (nil? (:delta result)) "Scalars don't have deltas"))
+             (is (nil? (:deltas result)) "Scalars don't have deltas"))
 
            ;; After update
            (swap! counter inc)
@@ -273,7 +273,7 @@
            (let [result @spin-result]
              (is (= 1 (:new result)))
              (is (= 0 (:old result)))
-             (is (nil? (:delta result)) "Scalars don't have deltas")))))))
+             (is (nil? (:deltas result)) "Scalars don't have deltas")))))))
 
 #?(:clj
    (deftest test-signal-interval-vector
@@ -284,7 +284,7 @@
                             (let [view (track todos)]
                               {:new (:new view)
                                :old (:old view)
-                               :delta (:delta view)}))]
+                               :deltas (:deltas view)}))]
 
            ;; Initial execution
            (let [result @spin-result]
@@ -299,7 +299,7 @@
                  old-val (d/unwrap-deltaable (:old result))]
              (is (= [{:text "Spin 1"}] new-val))
              (is (= [] old-val))
-             (is (some? (:delta result)))))))))
+             (is (some? (:deltas result)))))))))
 
 #?(:clj
    (deftest test-signal-interval-deltaable-operations
@@ -307,8 +307,8 @@
        (with-ctx [rt]
          (let [items (sig/signal [])
                deltas-spin (spin
-                            (let [{:keys [delta]} (track items)]
-                              delta))]
+                            (let [{:keys [deltas]} (track items)]
+                              deltas))]
 
            ;; Initial state
            @deltas-spin

@@ -4,9 +4,11 @@
   `imap`, `ifilter`, `ireduce` and `islice` are plain functions with no
   per-call-site state. Each output is a typed interval: the transformation
   of the input interval's endpoints under the parameters of this call.
-  `:new` comes from the input's new value, `:old` from its old value (nil
-  when the input has none), `:deltas` is the output algebra's state-diff
-  from `:old` to `:new` (nil without `:old`). Input deltas are not read.
+  `:new` comes from the input's new value and `:old` from its old value.
+  An input without a baseline (a first read, a raw value) gives an output
+  without one and nil `:deltas`; old-side evaluation is skipped only then.
+  A present nil old value is transformed like any other. With a baseline,
+  `:deltas` is the output algebra's state-diff from `:old` to `:new`.
 
   `:old` equals the previous output of the same call site only while the
   parameters stay the same between the two runs: the same pure function
@@ -28,45 +30,34 @@
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.incremental])))
 
 (defn swap!
-  "Apply f and args to a shallow delta-tracking view of the signal or cell.
-   Store and return the plain result. A replacement without a delta log
-   records unknown deltas for this write."
+  "Apply f and args to a clean shallow delta-tracking view of the source.
+   Record only edits descended from that view. Store and return the plain
+   result."
   [h f & args]
-  (v2/swap-deltas! h (fn [old]
-                       (let [n (apply f (d/wrap-deltaable old) args)]
-                         (if (d/deltaable? n)
-                           [(d/unwrap-deltaable n) (d/get-deltas n)]
-                           [n nil])))))
+  (v2/swap-deltas! h #(d/record-update % f args)))
 
-(defn- typed
-  "The typed interval of `algebra` from the endpoints `old` and `new` of an
-   input through `f`; `old` nil means the input has none."
-  [algebra f old new]
-  (if (nil? old)
-    {:algebra algebra :old nil :new (f new) :deltas nil}
-    (let [o (f old) n (f new)]
-      {:algebra algebra :old o :new n :deltas (a/state-diff algebra o n)})))
-
-(defn- endpoints [in]
-  (let [i (iv/as-interval in)] [(iv/get-old i) (iv/get-new i)]))
+(defn- transform [algebra f input]
+  (let [i (iv/as-interval input)]
+    (if (iv/baseline? i)
+      (let [old (f (iv/get-old i))
+            new (f (iv/get-new i))]
+        (iv/typed-interval algebra old new (a/state-diff algebra old new)))
+      (iv/typed-interval algebra (f (iv/get-new i))))))
 
 (defn imap
-  "`f` over the input sequence: `(mapv f new)`, `(mapv f old)`. Output
-   algebra: sequence."
+  "Map f over the supplied sequence endpoints. Output algebra: sequence."
   [f in]
-  (let [[o n] (endpoints in)] (typed sa/sequence-algebra #(mapv f %) o n)))
+  (transform sa/sequence-algebra #(mapv f %) in))
 
 (defn ifilter
-  "The items of the input sequence for which `p` is truthy: `(filterv p
-   new)`, `(filterv p old)`. Output algebra: sequence."
+  "Filter the supplied sequence endpoints. Output algebra: sequence."
   [p in]
-  (let [[o n] (endpoints in)] (typed sa/sequence-algebra #(filterv p %) o n)))
+  (transform sa/sequence-algebra #(filterv p %) in))
 
 (defn ireduce
-  "The input sequence folded with `rf` from `init`. Output algebra:
-   scalar."
+  "Fold the supplied sequence endpoints from init. Output algebra: scalar."
   [rf init in]
-  (let [[o n] (endpoints in)] (typed a/scalar-algebra #(reduce rf init %) o n)))
+  (transform a/scalar-algebra #(reduce rf init %) in))
 
 (defn- clamped-slice [v {:keys [start end] :or {start 0 end 0}}]
   (let [len (count v)
@@ -81,13 +72,15 @@
    value; a window without an old value gives no `:old`. Output algebra:
    sequence."
   [window in]
-  (let [[o n] (endpoints in)
-        wo (iv/get-old window)
-        wn (iv/get-new window)]
-    (if (or (nil? o) (nil? wo))
-      {:algebra sa/sequence-algebra :old nil :new (clamped-slice n wn) :deltas nil}
-      (let [os (clamped-slice o wo) sn (clamped-slice n wn)]
-        {:algebra sa/sequence-algebra :old os :new sn :deltas (a/state-diff sa/sequence-algebra os sn)}))))
+  (let [i (iv/as-interval in)
+        w (if (iv/interval? window) window (iv/unchanged window))]
+    (if (and (iv/baseline? i) (iv/baseline? w))
+      (let [old (clamped-slice (iv/get-old i) (iv/get-old w))
+            new (clamped-slice (iv/get-new i) (iv/get-new w))]
+        (iv/typed-interval sa/sequence-algebra old new
+                           (a/state-diff sa/sequence-algebra old new)))
+      (iv/typed-interval sa/sequence-algebra
+                         (clamped-slice (iv/get-new i) (iv/get-new w))))))
 
 #?(:clj
    (defmacro for-keyed
