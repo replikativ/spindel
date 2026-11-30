@@ -217,12 +217,15 @@
 
 (defn world
   "A new world. `:verify? true` keeps an id->row registry and a commit log
-   (test only); `:hook` runs after every commit in verify mode. A turn ends
-   after `:budget` units (items and slices) or, checked between units, once
-   `:slice-ms` milliseconds have passed (H2; nil: no time slice; default
-   5 on JS, none on the JVM)."
+   (test only); `:hook` runs after every commit in verify mode.
+   `:verify-rows? true` alone keeps the registry for diagnostics (row counts
+   in `diagnostics/census`) without a log, journals or a hook. Forks and
+   savepoint instances inherit these modes. A turn ends after `:budget`
+   units (items and slices) or, checked between units, once `:slice-ms`
+   milliseconds have passed (H2; nil: no time slice; default 5 on JS, none
+   on the JVM)."
   ([] (world {}))
-  ([{:keys [verify? hook inline? budget slice-ms executor]
+  ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
    (prohibit-initializer-reentry!)
    (let [w (rw/new-row nil nil rw/W-SIZE)
@@ -260,8 +263,9 @@
      (s! w rw/W-META-CLOSED false)
      (s! w rw/W-RUNS 0)                       ; C1 W1; kids, subscriptions and the
      (s! w rw/W-COMPLETE false)               ; outstanding set are made on first use
+     (when (or verify? verify-rows?)
+       (s! w rw/W-REG (hs/lmap)))
      (when verify?
-       (s! w rw/W-REG (hs/lmap))
        (s! w rw/W-LOG (alist))
        (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)   ; reserved: 1 ::cancelled, 2 ::closed
                                       [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (java.util.WeakHashMap.) n])
@@ -5942,7 +5946,8 @@
                                   (.put ^java.util.Map m (.getKey e) (image (.getValue e))))
                            :cljs (doseq [[k v] (vec (es6-iterator-seq (.entries m)))]
                                    (.set m k (image v))))
-                        m))
+                        m)))
+     (when (logging? w)
        (s! c rw/W-LOG (alist)))
      c)))
 
@@ -6004,7 +6009,8 @@
     (s! c rw/W-ADMITTING (hs/kids))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
-      (s! c rw/W-REG (hs/mcopy reg))
+      (s! c rw/W-REG (hs/mcopy reg)))
+    (when (logging? b)
       (s! c rw/W-LOG (alist)))
     c))
 
