@@ -1354,3 +1354,65 @@
               (is (= n (now c)))
               (stop))))
         (finally (v2/release-world! w))))))
+
+(deftest a-stale-await-cannot-spawn
+  (let [w (v2/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
+    (try
+      (binding [v2/*world* w]
+        (let [never (v2/deferred) gate (v2/deferred) ready (v2/deferred)
+              child (atom nil) spawned (atom 0)
+              owner (spin (reset! child (task (await never))) :owner)
+              stop-owner (v2/observe! owner (fn [_ _]))
+              _ (now owner)
+              x @child
+              _ (v2/deliver! ready :ready)
+              y (task (await gate)) s (v2/signal 1)
+              c (spin (let [result (try (await-any [x ready]) (catch Throwable _ :cancelled))]
+                        (if (= result :cancelled)
+                          (await (task (swap! spawned inc)))
+                          (do (await-any [y s]) (await-any [ready owner]) (await never)))))
+              stop (v2/observe! c (fn [_ _]))]
+          (try
+            (stop-owner)
+            (v2/deliver! gate :go)
+            (is (= 1 (now c)))
+            (is (= 1 @spawned))
+            (let [events (verify/log v2/*world*)
+                  cid (hid v2/*world* c)
+                  stale (first (for [{[_ creditor run :as item] :item p :proj} events
+                                     :when (and (= :dispatch (first item)) (= cid creditor)
+                                                (> (get-in p [:comps cid :epoch]) (get-in p [:runs run :epoch])))]
+                                 run))]
+              (is (some? stale))
+              (is (empty? (keep (fn [{:keys [item]}] (when (= [:spawn stale] (take 2 item)) item)) events))))
+            (finally (stop)))))
+      (finally (v2/release-world! w)))))
+
+(deftest stale-single-reads-park-before-their-continuation
+  (doseq [kind [:one :track :take]]
+    (let [s (v2/signal 0) ready (v2/signal 17) mailbox (v2/mailbox)
+          _ (v2/post! mailbox 17)
+          deliveries (atom [])
+          c (spin (let [n (iv/get-new (track s))]
+                    (when (zero? n) (v2/write! s 1))
+                    (let [x (case kind
+                              :one (await ready)
+                              :track (iv/get-new (track ready))
+                              :take (take! mailbox))]
+                      (swap! deliveries conj [n x])
+                      x)))
+          stop (v2/observe! c (fn [_ _]))]
+      (try
+        (is (= 17 (now c)) (str kind))
+        (is (= [[1 17]] @deliveries) (str kind))
+        (finally (stop))))))
+
+(deftest singleton-source-reentry-delivers-the-read-kind
+  (let [s (v2/signal 4)
+        c (spin (inc (await s)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= 5 (now c)))
+      (v2/write! s 8)
+      (is (= 9 (now c)))
+      (finally (stop)))))

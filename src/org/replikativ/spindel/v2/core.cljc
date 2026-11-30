@@ -1094,17 +1094,19 @@
             (s! a rw/A-WINNER i))))
       (when (act-done? a) (resume-at-fill! w a)))))
 
-(defn- fill!
-  "T9 delivery into the activation `a` that dep edge `e` is an unfilled
-   member of."
-  [w e a]
-  (let [r (rv w (g a rw/A-RUN))
-        d (rv w (g e rw/E-DEBTOR))]
-    (when (and (run-current? w r) (== rw/ACT-PARKED (gl r rw/R-ACT)))   ; §4.5.4
-      (s! e rw/E-ACT nil)
-      (s! e rw/E-ARMED true)
-      (s! e rw/E-SEEN (g d rw/VERSION))
-      (slot-fill! w a e (debtor-result d)))))
+(defn- fire-dep!
+  "T9: a current parked member receives the result. Every other armed dep
+   fire invalidates the creditor, including a member of a stale run."
+  [w e]
+  (when (g e rw/E-ARMED)
+    (let [a (rv w (g e rw/E-ACT))
+          r (when a (rv w (g a rw/A-RUN)))]
+      (if (and r (== rw/ACT-PARKED (gl r rw/R-ACT)) (run-current? w r))
+        (let [d (rv w (g e rw/E-DEBTOR))]
+          (s! e rw/E-ACT nil)
+          (s! e rw/E-SEEN (g d rw/VERSION))
+          (slot-fill! w a e (debtor-result d)))
+        (invalidate! w e)))))
 
 (defn- fire-wait!
   "T9 on a wait edge: fills its activation's slot, or resolves the host
@@ -1122,17 +1124,6 @@
       (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
         (aadd! (g w rw/W-CALLBACKS) [cred res])))))
 
-(defn- fire-dep!
-  "T9 on a dep edge whose debtor changed."
-  [w e]
-  (when (g e rw/E-ARMED)
-    ;; this world's copy: a pointer inherited from a fork's basis must not be
-    ;; filled in place (the other world shares that row)
-    (let [a (rv w (g e rw/E-ACT))]
-      (if (and a (run-current? w (rv w (g a rw/A-RUN))))
-        (fill! w e a)
-        (invalidate! w e)))))
-
 (defn- settle!
   "§4.5.2: `d` became live (or final). Changed out-edges fire before they
    are unmarked; unfilled members of a current activation are delivered
@@ -1146,9 +1137,8 @@
               k (gl e rw/E-KIND)]
           (cond
             (== k rw/EK-DEP)
-            (do (if-let [a (rv w (g e rw/E-ACT))]
-                  (fill! w e a)
-                  (when (not= ver (g e rw/E-SEEN)) (fire-dep! w e)))
+            (do (when (or (g e rw/E-ACT) (not= ver (g e rw/E-SEEN)))
+                  (fire-dep! w e))
                 (unmark! w e))
             (== k rw/EK-OBSERVE) (deliver-observe! w e)
             (== k rw/EK-WAIT) (fire-wait! w e))))
@@ -1844,16 +1834,18 @@
                    (s! r rw/R-CURSOR (acount ins))
                    (s! r rw/R-EIDX (inc at))
                    (s! e rw/E-ARMED true)
-                   (let [ds (when (source? d) (when-let [ver (baseline-version e)] (deltas-since d ver)))]
+                   (let [track? (g e rw/E-TRACK)
+                         ds (when track? (when-let [ver (baseline-version e)] (deltas-since d ver)))]
                      (s! e rw/E-SEEN (g d rw/VERSION))
-                     (if (source? d)
+                     (when (final? d) (remove-dep! w e))
+                     (if track?
                        (let [old (g e rw/E-BASE) v (g d rw/X-VALUE)
                              ek (g e rw/E-ERRK)]
                          (s! e rw/E-BASE v)
                          #(resume-k k ek (iv/->Interval old v ds)))
                        (let [[v err?] (debtor-result d)
                              ek (g e rw/E-ERRK)]
-                         (when (final? d) (remove-dep! w e))   ; consumed: removed, not re-armed
+                         (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE v))
                          (if err? #(ek v) #(resume-k k ek v))))))
                  ;; Restart from the body. E (if any) is re-armed (removed if its
                  ;; debtor is final); its baseline advances when the new run reads
@@ -2157,6 +2149,8 @@
    :post "post! is for mailboxes" :release "release is for semaphores"
    :take "take!/acquire! are for mailboxes and semaphores" :pin "pin! is for computations, tasks and sources"})
 
+(declare await-group!)
+
 (defn track-effect!
   "T7, on signals and cells (Z#54)."
   [x k ek]
@@ -2167,18 +2161,25 @@
       (ek (invalid-op :track "track is for signals and cells"))
       (if-let [r (valid-run)]
         (let [w (cw)
-              c (rv w (g r rw/R-OF))
-              at (next-at! r)]
-          (if-not (comp? c)
-        ;; Inside a task: a snapshot read with no edge (Q1, Z#19).
-            (do (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] 0])
+              c (rv w (g r rw/R-OF))]
+          (cond
+            (not (comp? c))
+            ;; Inside a task: a snapshot read with no edge (Q1, Z#19).
+            (do (next-at! r)
+                (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] 0])
                 (k (iv/->Interval nil (g x rw/X-VALUE) nil)))
-            (let [[e reused?] (site-edge! w r c x at (reentrant-k r k) ek)
+            ;; A stale T7 cannot deliver an interval. Wire its read as T6 one;
+            ;; T9 invalidates and the replacement gets its own delivery.
+            (not (current? c r)) (await-group! [x] :one k ek true)
+            :else
+            (let [at (next-at! r)
+                  [e reused?] (site-edge! w r c x at (reentrant-k r k) ek)
                   v (g x rw/X-VALUE)
                   b (when-not reused? (adoption-baseline! w c at x))
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
                   ds (when-let [seen (cond reused? (baseline-version e) b (baseline-version b))]
                        (deltas-since x seen))]
+              (s! e rw/E-TRACK true)
               (s! e rw/E-BASE v)
               (s! e rw/E-SEEN (g x rw/VERSION))
               (s! e rw/E-ARMED true)
@@ -2370,7 +2371,7 @@
 (defn- await-group!
   "T6: an activation over `ds` with `mode` (:one :all :any). A cycle is
    refused before anything changes (the model's refusal is atomic)."
-  [ds mode k ek]
+  [ds mode k ek track?]
   (if-let [r (valid-run)]
     (let [w (cw)
           x (peek-row w (g r rw/R-OF))
@@ -2401,10 +2402,12 @@
               (cond
                 prev (aset members i prev)
                 in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
+                           (when (or track? reused?) (s! e rw/E-TRACK track?))
                            (if reused?
-                             (when-let [ver (g e rw/E-SEEN)]
-                               (s! e rw/E-UNDELIVERED-BASE-VERSION ver)
-                               (s! e rw/E-SEEN nil))
+                             (do (s! e rw/E-ARMED true)
+                                 (when-let [ver (g e rw/E-SEEN)]
+                                   (s! e rw/E-UNDELIVERED-BASE-VERSION ver)
+                                   (s! e rw/E-SEEN nil)))
                              (when (and (source? d) (not (deferred? d)))
                                (s! e rw/E-UNDELIVERED-BASE-VERSION (g d rw/VERSION))
                                (s! e rw/E-BASE (g d rw/X-VALUE))))
@@ -2420,19 +2423,24 @@
                   (hs/mput! by-debtor d edge)))))
       ;; Fast path: settled members fill their slots in this commit.
           (let [remaining (volatile! n)
-                winner (volatile! nil)]
+                winner (volatile! nil)
+                deliver? (or (not in-comp?) (current? x r))]
             (dotimes [i n]
               (let [d (row-of (nth ds i))
                     e (rv w (aget members i))]
                 (when (and (nil? @winner) (or (nil? e) (settled? d)))
-                  (when e
-                    (s! e rw/E-SEEN (g d rw/VERSION))
-                    (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE))))
-                  (aset slots i (debtor-result d))
-                  (aset members i nil)
-                  (vswap! remaining dec)
-                  (when (or (= mode :any) (and (= mode :all) (nth (aget slots i) 1)))
-                    (vreset! winner i)))))
+                  (if-not deliver?
+                    ;; Repeated slots share one edge. T9 fires it once.
+                    (when (g e rw/E-ARMED) (invalidate! w e))
+                    (do
+                      (when e
+                        (s! e rw/E-SEEN (g d rw/VERSION))
+                        (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE))))
+                      (aset slots i (debtor-result d))
+                      (aset members i nil)
+                      (vswap! remaining dec)
+                      (when (or (= mode :any) (and (= mode :all) (nth (aget slots i) 1)))
+                        (vreset! winner i)))))))
             (if (or (zero? @remaining) (some? @winner))
               (do
             ;; complete at once: unfilled any-losers and final dep edges go
@@ -2501,7 +2509,7 @@
         (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
           (consume-effect! (row-of h) k ek)
           (ek (invalid-op :await "await on a semaphore: use acquire!")))
-        :else (await-group! [h] :one k ek)))))
+        :else (await-group! [h] :one k ek false)))))
 
 (defn- group-effect! [ds mode k ek]
   (let [ds (vec ds)
@@ -2515,7 +2523,7 @@
         (some #(consuming? (row-view-of w %)) ds)
         (ek (invalid-op mode "a group await cannot take from a mailbox or semaphore"))
         (some #(stream? (row-view-of w %)) ds) (ek (stream-ex))
-        :else (await-group! ds mode k ek)))))
+        :else (await-group! ds mode k ek false)))))
 
 (defn await-all-effect! [ds k ek] (group-effect! ds :all k ek))
 (defn await-any-effect! [ds k ek] (group-effect! ds :any k ek))
@@ -3869,9 +3877,10 @@
           (if-let [r (valid-run)]
             (let [w (cw)
                   at (next-at! r)
-                  aid (alloc-id! w)]
+                  aid (alloc-id! w)
+                  deliver? (run-current? w r)]
               (cond
-                (available? x)
+                (and deliver? (available? x))
                 (let [v (consume! x)]
                   (alloc-id! w)                             ; the consumed wait edge
                   (s! x rw/VERSION (inc (gl x rw/VERSION)))
@@ -3879,7 +3888,7 @@
                   (k v))
         ;; Z#57: closed and empty, nothing can arrive: fail at once, like a
         ;; waiter woken by the close (Z#53)
-                (closed? x)
+                (and deliver? (closed? x))
                 (do (alloc-id! w)                           ; the consumed wait edge
                     (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
                     (ek (closed-ex)))

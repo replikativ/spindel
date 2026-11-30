@@ -629,7 +629,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (sl-run-upd x w _ _ (keeps-run-tick x) h))
-  (cases hg (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) s))))
+  (cases hg (track-deliverable w r s fresh))
   (simp only [t7-track ht hs hk hc hg refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hg accept]) (exact (sl-track-raw x w r s sr k h)))
 
@@ -1521,7 +1521,7 @@
       (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable sr))))
       (case [false] (simp only [t-take ht hf hg refuse]) (exact h))
       (case [true]
-        (cases ha (take-ready sr))
+        (cases ha (take-ready w r sr))
         (case [false]
           (simp only [t-take ht hf hg ha accept take-park])
           (exact (sl-run-upd x _ _ _ (keeps-run-tick-park x)
@@ -2625,7 +2625,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (s9-run-upd w _ _ keeps9-run-tick h))
-  (cases hg (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) s))))
+  (cases hg (track-deliverable w r s fresh))
   (simp only [t7-track ht hs hk hc hg refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hg accept]) (exact (s9-track-raw w r s sr k h)))
 
@@ -3523,7 +3523,7 @@
         (have hg2 := hg)
         (simp only [Bool.and_eq_true] at hg2)
         (have hn := (tok-not-of w st r hs ht (And.left (And.right hg2))))
-        (cases ha (take-ready sr))
+        (cases ha (take-ready w r sr))
         (case [false]
           (simp only [t-take ht hf hg ha accept take-park])
           (have hc (= (tbl-all (run-not-of (:run (take-act w r k))) (:runs w)) true))

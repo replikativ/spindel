@@ -1170,7 +1170,7 @@
   (simp only [t-take ht hs refuse]) (exact h)
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse]) (exact h)
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hg hv accept]) (exact (acts-parked-take-park w r x k (And.left p) (And.right p) h))
   (simp only [t-take ht hs hg hv accept]) (exact (acts-parked-take-now w r x h)))
 

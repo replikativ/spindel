@@ -2287,7 +2287,8 @@
 ;; commit as the available path without the consumption (`take-now`, `source-consume` leaves
 ;; the row unchanged; no version step, as the engine). Otherwise (open, nothing available)
 ;; A {one, slot 0, cont k} with the wait edge E on X (at = effect-index); the run parks.
-(a/defn take-ready [s :- SourceRow] Bool (Bool.or (source-available s) (Bool.not (:open s))))
+(a/defn take-ready [w :- World, r :- RunRow, s :- SourceRow] Bool
+  (Bool.and (run-current w (:id r)) (Bool.or (source-available s) (Bool.not (:open s)))))
 (a/defn takeable [s :- SourceRow] Bool
   (Bool.or (Nat.beq (:kind s) sk-mailbox) (Nat.beq (:kind s) sk-semaphore)))
 (a/defn run-tick-park [r :- RunRow] RunRow
@@ -2309,7 +2310,7 @@
     (some r) (match (source-find w x)
                none (refuse w)
                (some s) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s)))
-                            (if (take-ready s) (accept (take-now w r x)) (accept (take-park w r x k)))
+                            (if (take-ready w r s) (accept (take-now w r x)) (accept (take-park w r x k)))
                             (refuse w)))))
 
 (a/theorem well-formed-take-park [w :- World, r :- RunRow, x :- Nat, k :- Nat]
@@ -2335,7 +2336,7 @@
   (simp only [t-take ht hs refuse]) (exact h)
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse]) (exact h)
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hg hv accept]) (exact (well-formed-take-park w r x k h))
   (simp only [t-take ht hs hg hv accept]) (exact (well-formed-take-now w r x h)))
 
@@ -2348,7 +2349,7 @@
   (simp only [t-take ht hs refuse])
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse])
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (all_goals (simp [t-take ht hs hg hv accept] at ha)))
 
 (a/theorem t-take-l4 [w :- World, st :- Nat, x :- Nat, k :- Nat, fresh :- Nat]

@@ -1068,7 +1068,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (i7-idle-run-upd w (:id r) run-tick run-tick-run-id (fn [q :- RunRow] (Eq.refl (i7-idle-run-key q))) h))
-  (cases hf (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x))))
+  (cases hf (track-deliverable w r x fresh))
   (simp only [t7-track ht hs hk hc hf refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hf accept]) (exact (i7-idle-track-raw w r x s k hc hs haw h)))
 

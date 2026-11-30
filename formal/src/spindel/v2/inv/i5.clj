@@ -703,7 +703,7 @@
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse]) (exact h)
   (have tk (= (takeable s) true)) (simp only [Bool.and_eq_true] at hg) (exact (And.right (And.right hg)))
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hg hv accept]) (exact (i5-dep-final-take-park x5d w r x k h))
   (simp only [t-take ht hs hg hv accept take-now])
   (exact (i5-dep-final-bump x5d _ (i5-dep-final-bump x5d _ (i5-dep-final-run-upd x5d _ (:id r) run-tick run-tick-run-id

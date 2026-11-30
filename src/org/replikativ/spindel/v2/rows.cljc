@@ -348,6 +348,7 @@
 (def ^:const E-ACT 13)       ; activation while an unfilled member
 (def ^:const E-UNDELIVERED-BASE-VERSION 14) ; interval baseline while an await member has no delivered read
 (def ^:const E-ORIGIN 15)    ; host edges: id of the world whose host made them (Z#45)
+(def ^:const E-TRACK 15)     ; dep edges only: re-entry delivers a track interval
 (def ^:const E-SIZE 16)
 
 (def ^:const EK-DEP 0)

@@ -865,6 +865,9 @@
                                 (:of r) (comp-consume-adopt (:effect-index r) x)))
            (:id r) run-tick))
 
+(a/defn track-deliverable [w :- World, r :- RunRow, x :- Nat, fresh :- Nat] Bool
+  (Bool.and (run-current w (:id r))
+            (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x)))))
 (a/defn t7-track [w :- World, st :- Nat, x :- Nat, k :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
@@ -874,7 +877,7 @@
       (some s)
       (if (trackable s)
           (if (comp-has w (:of r))
-              (if (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x)))
+              (if (track-deliverable w r x fresh)
                   (accept (track-raw w r x s k)) (refuse w))
               (if (task-has w (:of r)) (accept (run-upd w (:id r) run-tick)) (refuse w)))
           (refuse w)))))
@@ -929,7 +932,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (well-formed-run-upd w (:id r) run-tick run-tick-run-id h))
-  (cases hf (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x))))
+  (cases hf (track-deliverable w r x fresh))
   (simp only [t7-track ht hs hk hc hf refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hf accept]) (exact (well-formed-track-raw w r x s k hc hs h)))
 
@@ -946,7 +949,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse])
   (simp [t7-track ht hs hk hc hta accept] at ha)
-  (cases hf (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x))))
+  (cases hf (track-deliverable w r x fresh))
   (simp only [t7-track ht hs hk hc hf refuse])
   (simp [t7-track ht hs hk hc hf accept] at ha))
 
@@ -1071,7 +1074,7 @@
   (simp [t7-track ht hs refuse] at ha)
   (cases hk (trackable s))
   (simp [t7-track ht hs hk refuse] at ha)
-  (cases hg (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x))))
+  (cases hg (track-deliverable w r x fresh))
   (simp [t7-track ht hs hk hc hg refuse] at ha)
   (simp only [t7-track ht hs hk hc hg accept] at hf)
   (rw [(track-raw-edge-cont w r x s k e hf)]) (exact hk0))
