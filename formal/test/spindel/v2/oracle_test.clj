@@ -1013,15 +1013,17 @@
     (let [l (log "73-w")
           [y h] (keep #(when (= :create-comp-top (first (:item %))) (nth (:item %) 2)) l)
           [uy uh] (map :proj (filter #(= :unobserve (first (:item %))) l))
-          starts (keep #(when (= [:start h] (vec (take 2 (:item %)))) (nth (:item %) 2)) l)]
+          starts (for [{[op c r] :item} l :when (and (= c h) (#{:start :dispatch} op))] [op r])]
       (is (nil? (get-in uy [:comps y :run])) "73: demoted with its run in cleanup, y keeps no run")
       (is (and (get-in uh [:comps h :idle]) (nil? (get-in uh [:comps h :run]))) "73: h idle, no run")
-      (is (some? (get-in uh [:runs (first starts)])) "73: h's old run is in cleanup")
-      (is (= 2 (count starts)) "73: re-observed while that cleanup is pending, h starts a fresh run"))
+      (is (some? (get-in uh [:runs (second (first starts))])) "73: h's old run is in cleanup")
+      (is (= [:start :dispatch] (map first starts)) "73: h dispatches again while its predecessor is in cleanup"))
     (let [l (log "74-w")
           y (some #(when (= :create-comp-top (first (:item %))) (nth (:item %) 2)) l)
-          [r1 r2] (keep #(when (= [:start y] (vec (take 2 (:item %)))) (nth (:item %) 2)) l)
+          starts (for [{[op c r] :item} l :when (and (= c y) (#{:start :dispatch} op))] [op r])
+          [r1 r2] (map second starts)
           [a b] (map :proj (filter #(= :resource-ack (first (:item %))) l))]   ; run 2's offload acks first
+      (is (= [:start :dispatch] (map first starts)) "74: two distinct runs of y")
       (is (and (get-in a [:runs r1]) (nil? (get-in a [:runs r2]))) "74: run 2 retires first")
       (is (some? (get-in a [:comps y])) "74: y stays while run 1 is in cleanup")
       (is (nil? (get-in b [:runs r1])))
