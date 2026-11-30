@@ -893,23 +893,39 @@
   (and (= k receiver) (= failed? (not= route :returned))
        (if (= route :cancelled) cancelled? (= chain result))))
 
+(defn- await-cursor [w run]
+  ;; C-INS includes unread prefix candidates on a body restart. The cursor
+  ;; counts only edges already visited by this run (or its captured prefix).
+  (let [cid (:of run)
+        unread (:prefix-reads (s/comp-find w cid))]
+    (count (filter #(and (rt/dep-of cid %)
+                         (< (:at %) (:effect-index run))
+                         (en/revisited-edge unread %))
+                   (:edges w)))))
+
 (defn- refusal-state-issues
-  "Compare engine snapshots taken around the same refused await. Per-attempt
-  snapshots make the check independent of fork-family allocator alignment."
-  [required? {:keys [item accepted refusal-state] :as entry}]
+  [w required? {:keys [item accepted refusal-state] :as entry}]
   (when (and (false? accepted) (= :await (first item))
              (or required? (contains? entry :refusal-state)))
-    (into []
-          (keep (fn [field]
-                  (let [before (get-in refusal-state [:before field])
-                        after (get-in refusal-state [:after field])]
-                    (cond
-                      (not (and (nat-int? before) (nat-int? after)))
-                      {:field field :reason :missing-or-invalid :before before :after after}
+    (let [run (s/run-find w (second item))
+          expected {:next-id (:next-id w)
+                    :effect-index (:effect-index run)
+                    :cursor (when run (await-cursor w run))}]
+      (into []
+            (keep (fn [field]
+                    (let [before (get-in refusal-state [:before field])
+                          after (get-in refusal-state [:after field])
+                          model (field expected)]
+                      (cond
+                        (not (and (nat-int? before) (nat-int? after)))
+                        {:field field :reason :missing-or-invalid :before before :after after}
 
-                      (not= before after)
-                      {:field field :reason :changed :before before :after after}))))
-          [:next-id :effect-index :cursor])))
+                        (not= before after)
+                        {:field field :reason :changed :before before :after after}
+
+                        (not= before model)
+                        {:field field :reason :model-before :before before :model model}))))
+            [:next-id :effect-index :cursor]))))
 
 (defn replay
   "Replays `log` through the model. Options: :format (default `log-format`), :strict? (no
@@ -931,7 +947,7 @@
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
-                 i15? refusal-state? native-resources family-births family-arms world-id close-events fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+                 i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -987,8 +1003,6 @@
                :n-real (count (filter #(= :real (:class %)) divs))
                :n-granularity (count (filter #(= :granularity (:class %)) divs))))
       (let [{:keys [item accepted proj allocator-before witnesses] :as entry} (nth log i)
-            issues (refusal-state-issues refusal-state? entry)
-            acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
             w (if allocator-before (skip-to w allocator-before) w)
             ctx {:w w :post proj :prev prev}
             a (adapt fmt ctx item)
@@ -1000,7 +1014,7 @@
                      (assoc-in [:model-coherence i] [{:reason :model-coherence :commit i :item item}])))]
         (cond
           (and unborn? (= :release-world (first item))
-               (not-any? #(= :resource-fire (first (:item %))) (take i log)))
+               (not-any? #(and (:accepted %) (= :resource-fire (first (:item %)))) (take i log)))
           (let [w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
                 ds (if proj (diff proj (world->proj w1)) [])
                 div? (or (not= accepted true) (seq ds))]
@@ -1011,9 +1025,11 @@
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
           (or (:rerun a) (:lexical a))
           (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
-                cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
-                prefix (if (and close-events (nat-int? cut))
-                         (subvec close-events 0 (min cut (count close-events)))
+                exit? (= :finalizer-exit (first item))
+                cut (when exit? (nth item 9 nil))
+                observed-cut (when exit? (get finalizer-cuts [world-id (second item) (nth item 2)]))
+                prefix (if close-events
+                         (when observed-cut (subvec close-events 0 observed-cut))
                          (:request-events entry))
                 raw (if (:lexical a)
                       (lexical-step w0 world-id native-resources prefix item)
@@ -1024,10 +1040,11 @@
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
                      issue (conj {:table :runs :field :cleanup-operation :issue issue})
-                     (and (= :finalizer-exit (first item)) (or (:request-events entry) (> (count item) 9))
-                          (not (and (vector? prefix) (= prefix (:request-events entry))
+                     (and exit? (or close-events (:request-events entry) (> (count item) 9))
+                          (not (and (vector? prefix)
+                                    (= prefix (:request-events entry))
                                     (= cut (count prefix))
-                                    (= (nth item 8) (boolean (some #{[:request world-id]} prefix))))))
+                                    (= (nth item 8 nil) (boolean (some #{[:request world-id]} prefix))))))
                      (conj {:table :runs :field :request-cut})
                      (and (= :await-finalization (first item)) accepted
                           (not (ownership-evidence? (into (conj (or family-births #{}) world-id)
@@ -1102,7 +1119,8 @@
                        (checked-step w0 main)))
                 w1 (if s1 (:world s1) w0)
                 m-acc (if main (:accepted s1) true)
-                ;; Refusal snapshots are checked independently of projection alignment.
+                issues (refusal-state-issues w0 refusal-state? entry)
+                acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
                 ds (if proj (diff proj (world->proj w1)) [])
                 dq (when (seq ds) (diff (world->proj (resync proj)) (world->proj w1)))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1)))
@@ -1159,11 +1177,15 @@
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
   await snapshots in its log. Returns {world {:res :init}}."
-  [spec & {:keys [strict? fail-fast? logged-only? checked-step close-events] :or {checked-step step-checked}}]
+  [spec & {:keys [strict? fail-fast? logged-only? checked-step close-events i15?] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
                                          (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
                                          :instance nil))]) spec))
+        finalizer-cuts (into {} (keep-indexed (fn [i [tag & key]]
+                                                  (when (= tag :finalizer-cut) [(vec key) i])))
+                             close-events)
+        owned? (or (some? close-events) (boolean (some (comp stage-b-log? :log) (vals spec))))
         births (into (into #{} (keep (fn [[key {:keys [kind]}]]
                                        (when (= :root kind) (ids key))) spec))
                      (mapcat #(fork-births (:log %)) (vals spec)))
@@ -1183,9 +1205,9 @@
             world-id (ids k)
             res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
-                        :refusal-state? refusal-state?
+                        :refusal-state? refusal-state? :i15? i15?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step :close-events close-events
-                        :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
+                        :owned? owned? :finalizer-cuts finalizer-cuts)]
         (let [out (assoc out k {:res res :init init})]
           (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
             out
@@ -1249,7 +1271,8 @@
   (let [step-idx (fn [s] (first (keep-indexed (fn [i o] (when (= s (:step o)) i)) obs)))
         at* (fn [k n] (let [{:keys [res init]} (fam k)] (if (zero? n) init (nth (:worlds res) (dec n)))))
         unborn-at? (fn [k n] (and (= :instance (:kind (spec k)))
-                                  (not-any? #(= :resource-fire (first (:item %))) (take n (:log (spec k))))))
+                                  (not-any? #(and (:accepted %) (= :resource-fire (first (:item %))))
+                                            (take n (:log (spec k))))))
         joins (vec (mapcat (fn [[k x]] (map (fn [[step t]] [k step t]) (:joins x))) spec))
         inherited-mat (fn inherited-mat [k]
                         (let [{p :from at :at} (spec k)]
@@ -1263,7 +1286,7 @@
                                        (and (or (nil? a) (>= idx (step-idx a)))
                                             ;; an instance is accepted at its activation (activate!)
                                             (or (not= :instance (:kind (spec c)))
-                                                (some #(= :resource-fire (first (:item %)))
+                                                (some #(and (:accepted %) (= :resource-fire (first (:item %))))
                                                       (take (get log-length c 0) (:log (spec c))))))))
                    at (fn [k] (at* k (get log-length k 0)))
                    exists? (fn [k] (let [{:keys [at] parent :from} (spec k)]
@@ -1354,27 +1377,52 @@
        d))))
 
 (defn check-close-events
-  "Replay the family reservation/acknowledgement journal in ingress order.
-   A reservation's index identifies its token independently of child ids
-   (the same child can participate in multiple transfer reservations)."
-  [events live-worlds]
-  (let [empty-ledger (close/->CloseLedger false [] 0)]
+  "Check reservation and terminal receipts against ingress order and the model
+   world after each receipt's local commit count. A reservation's journal
+   index identifies its token independently of the child's id."
+  [events spec replayed]
+  (let [keys-by-id (into {} (map (fn [[k {:keys [engine-id]}]] [engine-id k])) spec)
+        cut (fn [world n]
+              (when-let [{:keys [init res]} (get replayed (keys-by-id world))]
+                (when (nat-int? n) (if (zero? n) init (get (:worlds res) (dec n))))))
+        locally-ready?
+        (fn [world n w]
+          (let [k (keys-by-id world)
+                init (:init (get replayed k))
+                inherited (set (map :id (:forks init)))
+                prefix (take n (:log (spec k)))
+                unborn? (and (= :instance (:kind (spec k)))
+                             (not-any? #(and (:accepted %) (= :resource-fire (first (:item %)))) prefix))
+                normalize? (and (seq inherited)
+                                (not-any? #(and (:accepted %) (= [:normalize] (:item %))) prefix))
+                owned? (some #(not (inherited (:id %))) (:forks w))]
+            (and (:released w) (not owned?)
+                 (or unborn? (and (empty? (:runs w)) (not normalize?))))))
+        empty-ledger (close/->CloseLedger false [] 0)]
     (:failure
      (reduce-kv
-      (fn [{:keys [ledgers terminal children reservations] :as state} index [kind world a b c d :as event]]
+      (fn [{:keys [ledgers terminal children reservations cuts] :as state}
+           index [kind world a b c d :as event]]
         (let [ledger (get ledgers world empty-ledger)
+              admit? (when (= kind :reserve)
+                       (case c
+                         :foreign (not (:requested ledger))
+                         (:local :transfer) (when-let [w (cut world d)] (not (:released w)))
+                         nil))
               next (case kind
                      :request (close/close-request ledger)
-                     :reserve (close/close-reserve ledger index (and (not d) (or c (not (:requested ledger)))))
+                     :reserve (close/close-reserve ledger index (true? admit?))
                      :ack (close/close-ack ledger a)
-                     :terminal ledger)
+                     ledger)
               valid? (case kind
                        :request (not (:requested ledger))
-                       :reserve (= b (:debt next) (inc (:debt ledger)))
+                       :finalizer-cut (not (contains? cuts [world a b]))
+                       :reserve (and (boolean? admit?)
+                                     (= b (when admit? (:debt next))))
                        :ack (and (= c (:debt next) (dec (:debt ledger)))
                                  (case b
                                    :done (contains? terminal (children a))
-                                   :collected (not (or (contains? live-worlds (children a))
+                                   :collected (not (or (contains? keys-by-id (children a))
                                                        (contains? terminal (children a))))
                                    ;; A move reserves the second owner before releasing
                                    ;; either the old token or the rejected reservation.
@@ -1382,12 +1430,16 @@
                                    :rollback (some (fn [[token owner]] (and (< token a) (not= world owner)))
                                                    (reservations (children a)))
                                    false))
-                       :terminal (and c (= d (:debt ledger)) (close/terminal-close ledger (or b (zero? a)))))]
-          (if (and valid? (not (contains? terminal world)))
+                       :terminal (and (= b (:debt ledger))
+                                      (close/terminal-close ledger (boolean (locally-ready? world a (cut world a)))))
+                       false)]
+          (if (and valid? (or (not (contains? terminal world))
+                              (and (= kind :reserve) (false? admit?))))
             (cond-> (assoc-in state [:ledgers world] next)
-              (= kind :reserve) (assoc-in [:children index] a)
-              (= kind :reserve) (assoc-in [:reservations a index] world)
-              (= kind :terminal) (update :terminal conj world))
+              (and (= kind :reserve) admit?) (assoc-in [:children index] a)
+              (and (= kind :reserve) admit?) (assoc-in [:reservations a index] world)
+              (= kind :terminal) (update :terminal conj world)
+              (= kind :finalizer-cut) (update :cuts conj [world a b]))
             (reduced {:failure {:kind :model-replay :event :world-close :index index
                                 :item event :ledger ledger}}))))
-      {:ledgers {} :terminal #{} :children {} :reservations {}} events))))
+      {:ledgers {} :terminal #{} :children {} :reservations {} :cuts #{}} events))))

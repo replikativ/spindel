@@ -4,7 +4,7 @@
   {:scopes {2 {:parent nil, :kind :root, :open false}},
    :pubs {},
    :pins {},
-   :next-id 12,
+   :next-id 13,
    :sources {},
    :pending-act nil,
    :tasks {},

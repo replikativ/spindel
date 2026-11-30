@@ -23,13 +23,16 @@
   [family trace]
   (let [worlds (into {} (map (fn [[k v]] [(:engine-id v) k])) family)]
     (reduce
-     (fn [{:keys [next-id] :as state} {:keys [world index item instance-id] post :next-id :as event}]
+     (fn [{:keys [next-id] :as state} {:keys [world index item instance-id refused-await?] post :next-id :as event}]
        (cond
          instance-id
          (if (= next-id instance-id)
            (update state :next-id inc)
            (reduced (assoc state :failure {:kind :freshness :event :instantiate
                                            :expected next-id :actual instance-id})))
+
+         refused-await?
+         (assoc-in state [:family (worlds world) :log index :allocator-before] next-id)
 
          (not (and (integer? post) (<= next-id post)))
          (reduced (assoc state :failure (assoc event :kind :freshness :event (first item) :before next-id)))
@@ -52,11 +55,16 @@
            (or (when (and from (not (nat-int? at)))
                  {:kind :tooling :event :missing-boundary :world k})
                (some (fn [[i {:keys [item accepted proj allocator-before]}]]
-                       (when (and accepted (or (nil? proj) (:projection-error proj) (nil? allocator-before)))
-                         {:kind :tooling :event :projection :world k :commit i :item item :projection proj}))
+                       (cond
+                         (and accepted (or (nil? proj) (:projection-error proj) (nil? allocator-before)))
+                         {:kind :tooling :event :projection :world k :commit i :item item :projection proj}
+
+                         (and (false? accepted) (= :await (first item)) (nil? allocator-before))
+                         {:kind :tooling :event :missing-refusal-cut :world k :commit i :item item}))
                      (map-indexed vector log))))
          family)
-   (let [model (oracle/replay-family family :fail-fast? true :logged-only? true :checked-step checked-step :close-events close-events)]
+   (let [model (oracle/replay-family family :strict? true :fail-fast? true :logged-only? true :i15? true
+                                     :checked-step checked-step :close-events close-events)]
      (or
       (some (fn [[k {:keys [res]}]]
               (or (when-let [d (first (:divergences res))]
@@ -64,6 +72,7 @@
                   (when-let [tag (first (keys (:skipped res)))]
                     {:kind :tooling :event :unmodelled-item :tag tag :world k})))
             model)
+      (oracle/check-close-events close-events family model)
       (when-let [obs (first (oracle/check-observations family model observations))]
         (assoc obs :kind :host-model :event (:field obs)))))))
 
@@ -71,19 +80,24 @@
   (or (:failure (ex-data e))
       {:kind :tooling :event event :message (ex-message e) :data (ex-data e)}))
 
+(defn check-run
+  "Check one recorded engine execution, including journals exported by Node."
+  [{:keys [family observations failures trace close-events] :as run} checked-step]
+  (let [allocation (allocator-trace family trace)]
+    (assoc run :failure (or (:failure allocation)
+                            (replay-failure (:family allocation) observations checked-step close-events)
+                            (first failures))
+           :commits (log-coverage family))))
+
 (defn run-case
   ([p s deadline] (run-case p s deadline oracle/step-checked))
   ([p s deadline checked-step]
    (try
-     (let [{:keys [family observations failures trace close-events] :as run} (driver/run-program p s deadline)]
-       (assoc run :failure (try
-                             (let [allocation (allocator-trace family trace)]
-                               (or (:failure allocation)
-                                   (oracle/check-close-events close-events (set (map :engine-id (vals family))))
-                                   (replay-failure (:family allocation) observations checked-step close-events)
-                                   (first failures)))
-                             (catch Exception e (reported-exception :replay-exception e)))
-              :commits (log-coverage family)))
+     (let [run (driver/run-program p s deadline)]
+       (try
+         (check-run run checked-step)
+         (catch Exception e
+           (assoc run :failure (reported-exception :replay-exception e)))))
      (catch Exception e
        {:failure (reported-exception :harness-exception e)}))))
 
@@ -179,10 +193,42 @@
                     :reduced reduced})))
     (str path)))
 
+(defn- path-coverage [{:keys [family close-events]}]
+  (frequencies
+   (concat
+    (keep (fn [[tag _ _ debt route]]
+            (when (and (= :reserve tag) (= :foreign route))
+              (if debt :foreign-reserved :foreign-refused)))
+          close-events)
+    (mapcat (fn [{:keys [log]}]
+              (keep (fn [[prev {:keys [item accepted proj witnesses]}]]
+                      (when accepted
+                        (let [[tag r] item
+                              pre (:proj prev)
+                              stale? (fn [p rid]
+                                       (when-let [{:keys [of epoch]} (get-in p [:runs rid])]
+                                         (when-let [current (get-in p [:comps of :epoch])]
+                                           (< epoch current))))]
+                          (cond
+                            (= :rerun tag) (if (get-in pre [:comps r :idle]) :rerun-idle :rerun-live)
+                            (and (= :dispatch tag) (stale? proj (peek item))) :stale-dispatch
+                            (and (= :await tag) (= :parked (get-in proj [:runs r :act]))
+                                 (stale? proj r)) :stale-await
+                            (and (= :complete tag) (stale? pre r)) :stale-complete
+                            (and (= :await-finalization tag) (:close-operation? (peek item))) :close-join
+                            (and (= :cleanup-complete tag) (= :forked (nth item 5))) :forked-cleanup
+                            (and (= :track tag) (= 0 (peek item))) :track-without-allocation
+                            (and (= :complete tag)
+                                 (let [{:keys [of epoch]} (get-in pre [:runs r])]
+                                   (and of (= epoch (get-in witnesses [of :epoch]))))) :producer-witness))))
+                    (partition 2 1 (cons nil log))))
+            (vals family)))))
+
 (defn- coverage [stats p run]
   (-> stats
       (update :schedules inc)
       (update :commit-tags #(merge-with + % (:commits run)))
+      (update :paths #(merge-with + % (path-coverage run)))
       (update :max-fork-depth max (get-in run [:limits :fork-depth]))
       (update :max-scope-depth max (get-in run [:limits :depth]))
       (update :max-dependency-depth max
@@ -209,7 +255,7 @@
     (when-not (and (integer? seed) (nat-int? offset) (every? pos-int? [n size seconds progress reducer-seconds]))
       (throw (ex-info "expected integer seed, nonnegative offset and positive count, size and budgets" options)))
     (loop [done 0
-           stats {:fragments {} :commit-tags {} :schedules 0 :executor-turns 0 :executor-contended-turns 0
+           stats {:fragments {} :commit-tags {} :paths {} :schedules 0 :executor-turns 0 :executor-contended-turns 0
                   :max-fork-depth 0 :max-scope-depth 0 :max-join-width 0 :max-dependency-depth 0}]
       (cond
         (= n done) (summary done stats :pass)
@@ -241,14 +287,25 @@
 
 (defn -main [& [arg]]
   (let [options (if arg (edn/read-string arg) {})
-        summary (if-let [path (:replay options)]
-                  (let [{:keys [reduced determinism?]} (edn/read-string (slurp path))
+        summary (cond
+                  (:journals options)
+                  (let [runs (edn/read-string (slurp (:journals options)))
+                        failure (some (fn [[i run]]
+                                        (when-let [failure (:failure (check-run run (memoize oracle/step-checked)))]
+                                          (assoc failure :index i)))
+                                      (map-indexed vector runs))]
+                    (if failure {:status :divergence :failure failure}
+                        {:status :pass :schedules (count runs)}))
+
+                  (:replay options)
+                  (let [path (:replay options)
+                        {:keys [reduced determinism?]} (edn/read-string (slurp path))
                         {:keys [program schedule]} reduced
                         runner (if determinism? run-determinism-case run-case)
                         r (runner program schedule (+ (System/nanoTime) 30000000000))]
                     {:status (if (:failure r) :divergence :pass)
                      :failure (:failure r) :commits (:commits r)})
-                  (gate options))]
+                  :else (gate options))]
     (prn summary)
     (when-not (= :pass (:status summary))
       (System/exit 1))))

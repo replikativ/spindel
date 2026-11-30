@@ -708,6 +708,11 @@
                    (or (get @strong k)
                        (let [v (vswap! n inc)] (vswap! strong assoc k v) v))))))))
 
+(defn- coherence-evidence! [w event & args]
+  (when-let [hook (::coherence (meta (g w rw/W-HOOK)))]
+    (try (apply hook w event args)
+         (catch #?(:clj Throwable :cljs :default) t (report! "coherence observer" t)))))
+
 (defn- opaque-item [w x]
   (cond (and (vector? x) (= :opaque (first x)) (== 2 (count x))) (intern-opaque! w (second x))
         ;; captures: element-wise, so equal captures (§1.6) give equal vectors
@@ -763,8 +768,12 @@
   ([w item] (refuse! w item nil))
   ([w item refusal-state]
    (when-let [log (g w rw/W-LOG)]
-     (aadd! log (cond-> {:item (opaque-item w item) :accepted false}
-                  refusal-state (assoc :refusal-state refusal-state))))
+     (let [item (opaque-item w item)]
+       (aadd! log (cond-> {:item item :accepted false}
+                    refusal-state (assoc :refusal-state refusal-state)))
+       (when-let [hook (and refusal-state (::refused-await (meta (g w rw/W-HOOK))))]
+         (try (hook w (dec (acount log)) item)
+              (catch #?(:clj Throwable :cljs :default) t (report! "refusal observer" t))))))
    nil))
 
 ;; ---------------------------------------------------------------------------
@@ -1130,7 +1139,9 @@
         (let [d (rv w (g e rw/E-DEBTOR))]
           (s! e rw/E-ACT nil)
           (s! e rw/E-SEEN (g d rw/VERSION))
-          (slot-fill! w a e (debtor-result d)))
+          (let [res (debtor-result d)]
+            (when (logging? w) (coherence-evidence! w :read r (gl e rw/E-AT) d res (final? d)))
+            (slot-fill! w a e res)))
         (invalidate! w e)))))
 
 (defn- fire-wait!
@@ -1662,6 +1673,8 @@
   (when (and r (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (nil? (some-> (g r rw/R-FINS) :pending)))
     (let [w (cw)
           x (rv w (g r rw/R-OF))]
+      (when (and (logging? w) (comp? x))
+        (coherence-evidence! w :complete r x [v err?]))
       (s! r rw/R-ACT rw/ACT-DONE)
       (if (comp? x)
         (do
@@ -1878,9 +1891,13 @@
                        (let [old (g e rw/E-BASE) v (g d rw/X-VALUE)
                              ek (g e rw/E-ERRK)]
                          (s! e rw/E-BASE v)
+                         (when (logging? w)
+                           (coherence-evidence! w :resume r k at d [v false] (final? d)))
                          #(resume-k k ek (iv/->Interval old v ds)))
-                       (let [[v err?] (debtor-result d)
+                       (let [[v err? :as res] (debtor-result d)
                              ek (g e rw/E-ERRK)]
+                         (when (logging? w)
+                           (coherence-evidence! w :resume r k at d res (final? d)))
                          (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE v))
                          (if err? #(ek v) #(resume-k k ek v))))))
                  ;; Restart from the body. E (if any) is re-armed (removed if its
@@ -2108,7 +2125,7 @@
     (s! r rw/R-FINS (assoc (g r rw/R-FINS) :pending [(peek (:regions (g r rw/R-FINS))) outcome k ek]))
     (exit-finally!)))
 
-(declare continue!)
+(declare continue! close-event!)
 
 (defn ^:no-doc log-cleanup-failure! [event]
   (log/error :world/cancellation-cleanup-failure event))
@@ -2123,7 +2140,7 @@
         request-cut (when (or cancellation-failure? (logging? w))
                       (with-close-lock w #(vector (some? (g w rw/W-CLOSE))
                                                   (when (logging? w)
-                                                    (count @(:close-events (g w rw/W-FAMILY)))))))]
+                                                    (close-event! w [:finalizer-cut (id-of w) (id-of r) region])))))]
     (when cancellation-failure?
       (let [run (id-of r) release (gl r rw/R-EIDX)]
         (if (first request-cut)
@@ -2216,6 +2233,9 @@
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
                   ds (when-let [seen (cond reused? (baseline-version e) b (baseline-version b))]
                        (deltas-since x seen))]
+              (when (logging? w)
+                (when-let [kk (g e rw/E-CONT)] (coherence-evidence! w :capture r kk))
+                (coherence-evidence! w :read r at x [v false] (final? x)))
               (s! e rw/E-TRACK true)
               (s! e rw/E-BASE v)
               (s! e rw/E-SEEN (g x rw/VERSION))
@@ -2427,6 +2447,8 @@
               slots (object-array n)
           ;; group sites restart (Y#3); `one` sites re-enter when allowed (§2)
               kk (when (= mode :one) (reentrant-k r k))]
+          (when (and kk in-comp? (logging? w))
+            (coherence-evidence! w :capture r kk))
           ;; Reactivation restores only edges already walked by await-cycle.
           ;; The member edges all leave x, so none can create a new path to x.
           (dotimes [i n]
@@ -2473,7 +2495,10 @@
                       (when e
                         (s! e rw/E-SEEN (g d rw/VERSION))
                         (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE))))
-                      (aset slots i (debtor-result d))
+                      (let [res (debtor-result d)]
+                        (when (and in-comp? (logging? w))
+                          (coherence-evidence! w :read r at d res (final? d)))
+                        (aset slots i res))
                       (aset members i nil)
                       (vswap! remaining dec)
                       (when (or (= mode :any) (and (= mode :all) (nth (aget slots i) 1)))
@@ -5432,8 +5457,8 @@
              (or (g w rw/W-UNBORN) (nil? (g w rw/W-NORMALIZE)))
              (nil? (:outcome (g w rw/W-CLOSE))))
     (when (logging? w)
-      (close-event! w [:terminal (id-of w) (gl w rw/W-RUNS) (boolean (g w rw/W-UNBORN))
-                       (boolean (g w rw/W-RELEASED)) (hs/kids-count (g w rw/W-KIDS))]))
+      (close-event! w [:terminal (id-of w) (acount (g w rw/W-LOG))
+                       (hs/kids-count (g w rw/W-KIDS))]))
     (let [report (world-close-failures w)
           state (lt/with-ownership
                   (g w rw/W-FAMILY)
@@ -5495,26 +5520,31 @@
   "Reserve under the owner's close monitor. The owner's gate serializes
    local admissions with T21. A foreign admission also checks the request
    cut while holding this monitor."
-  [w child sid]
+  [w child sid route]
   (let [counter (or (g w rw/W-KIDS)
                     (let [k (hs/kids)] (s! w rw/W-KIDS k) k))
         debt (hs/kids-add! counter 1)
         token [(hs/weak w) (hs/flag false) sid (id-of child)]]
     (object-array
      (cond-> token
-       (logging? w) (conj (close-event! w [:reserve (id-of w) (id-of child) debt
-                                           (identical? w (cw)) (boolean (g w rw/W-RELEASED))]))))))
+       (logging? w) (conj (close-event! w [:reserve (id-of w) (id-of child) debt route
+                                           (when (not= route :foreign) (acount (g w rw/W-LOG)))]))))))
 
 (defn- accept-child! [w child sid]
-  (let [t (with-close-lock w #(reserve-child! w child sid))]
+  (let [t (with-close-lock w #(reserve-child! w child sid :local))]
     (when-not (install-owner-edge! child w nil t) (kid-done! t (hs/kid-token (g child rw/W-KID-TOKEN))))))
 
 (defn- publish-owned-child!
   "Reserve the owner's debt before publishing its holder through ingress.
    T21 can run between these steps. The reservation survives that cut."
   [owner child publish]
-  (let [token (with-close-lock owner #(when-not (or (g owner rw/W-CLOSE) (g owner rw/W-SHUT))
-                                        (reserve-child! owner child nil)))]
+  (let [token (with-close-lock
+                owner
+                #(if (or (g owner rw/W-CLOSE) (g owner rw/W-SHUT))
+                   (do (when (logging? owner)
+                         (close-event! owner [:reserve (id-of owner) (id-of child) nil :foreign nil]))
+                       nil)
+                   (reserve-child! owner child nil :foreign)))]
     (when (and token (not (install-owner-edge! child owner nil token)))
       (kid-done! token (hs/kid-token (g child rw/W-KID-TOKEN))))
     (when publish
@@ -6592,7 +6622,7 @@
                                  (fn []
                                    (when-not (or (g new-owner rw/W-RELEASED) (g new-owner rw/W-COMPLETE)
                                                  (lt/with-ownership (g child rw/W-FAMILY) #(transfer-cycle? child new-owner)))
-                                     (with-close-lock new-owner #(reserve-child! new-owner child nil)))))
+                                     (with-close-lock new-owner #(reserve-child! new-owner child nil :transfer)))))
                  ;; a released new owner refuses the host item: no reservation
                  (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
                    (if (:spindel/released (ex-data e)) nil (throw e))))]

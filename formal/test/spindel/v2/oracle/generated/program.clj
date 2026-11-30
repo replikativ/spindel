@@ -1,9 +1,13 @@
 (ns spindel.v2.oracle.generated.program
   "Seeded EDN programs. Instruction ids also name the results they produce."
+  (:require [clojure.edn :as edn])
   (:import [java.util Random]))
 
 (defn- choose [^Random rng xs] (nth xs (.nextInt rng (count xs))))
-(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle :world-close :cut-chain])
+(def fragments
+  [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle
+   :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
+   :redispatch-chain :stale-adoption :stale-result])
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -46,11 +50,11 @@
         (when (= :all kind)
           (apply read! join (mapv second deliveries) d0 rest-ds)))
 
-      :cut-chain
+      :redispatch-chain
       (let [gate (add :deferred [] [])
             ready (add :signal [x] [])
             tick (add :signal [0] [])
-            owners (mapv (fn [_] (add :task-owner [gate] [gate])) (range (inc n)))
+            owners (mapv (fn [_] (add :task-owner [gate] [gate])) (range (+ 2 n)))
             stops (mapv #(add :observe [%] [%]) owners)
             reader (add :chain-reader [owners ready tick] (concat owners stops [ready tick]))
             observe (add :observe [reader] [reader])
@@ -59,6 +63,79 @@
             changed (add :write [tick y] (cons tick released))
             last-read (read! reader [(count owners) y] changed)]
         (add :unobserve [observe] [observe last-read]))
+
+      :stale-adoption
+      (let [never (add :deferred [] [])
+            gain (add :deferred [] [])
+            first-ready (add :deferred [] [])
+            second-ready (add :deferred [] [])
+            first-set (add :deliver [first-ready x] [first-ready])
+            second-set (add :deliver [second-ready y] [second-ready])
+            owner (add :task-owner [never] [never])
+            stop (add :observe [owner] [owner])
+            started (read! owner :owner stop)
+            waiting (add :task [gain] [gain])
+            ready (add :signal [y] [])
+            reader (add :stale-adoption [owner waiting ready never first-ready second-ready]
+                        [started waiting ready never first-set second-set])
+            watched (add :observe [reader] [reader])
+            parked (add :fence [] [watched])
+            cold (add :unobserve [stop] [stop parked])
+            delivered (add :deliver [gain x] [gain cold])
+            final-read (read! reader :early delivered)]
+        (add :unobserve [watched] [watched final-read]))
+
+      :stale-result
+      (let [s (add :signal [x] [])
+            c (add :self-write [s x y] [s])
+            stop (add :observe [c] [c])
+            first-read (read! c y stop)
+            equal-write (add :write [s y] [first-read])
+            stable (read! c y equal-write)]
+        (add :unobserve [stop] [stable]))
+
+      :rerun
+      (let [c (add :count-runs [x] [])
+            stop (add :observe [c] [c])
+            first-read (read! c (inc x) stop)
+            live-rerun (add :rerun [c] [first-read])
+            second-read (read! c (+ 2 x) live-rerun)
+            idle (add :unobserve [stop] [second-read])
+            idle-rerun (add :rerun [c] [idle])]
+        (read! c (+ 3 x) idle-rerun))
+
+      :vanished-key
+      (let [tick (add :signal [x] [])
+            c (add :vanished-key [tick] [tick])
+            o (add :observe [c] [c])
+            before (read! c x o)
+            after (add :change [c tick y] [before])]
+        (add :unobserve [o] [(read! c y after)]))
+
+      :reshaped-reads
+      (let [left (add :signal [x] [])
+            right (add :signal [y] [])
+            tick (add :signal [0] [])
+            c (add :reshaped-reads [left right tick] [left right tick])
+            o (add :observe [c] [c])
+            before (read! c [x 0] o)
+            changed (add :change [c tick 1] [before])
+            after (read! c [y 1] changed)
+            changed (add :write [tick 2] [after])
+            again (read! c [y 2] changed)]
+        (add :unobserve [o] [again]))
+
+      :interrupted
+      (let [tick (add :signal [0] [])
+            left (add :signal [x] [])
+            right (add :signal [y] [])
+            gate (add :deferred [] [])
+            c (add :interrupted [left right tick gate] [left right tick gate])
+            o (add :observe [c] [c])
+            last-step (reduce (fn [prev i] (add :change [c tick i] [prev])) o (range 1 (+ 3 n)))
+            finish (add :deliver [gate x] [last-step])
+            result (read! c x finish)]
+        (add :unobserve [o] [result]))
 
       :scope
       (let [d (add :deferred [] [])
@@ -91,10 +168,20 @@
             joining (add :close-task [target y] [target held])
             copy (add :fork [] [joining])
             watch (add :watch-result [joining] [joining copy])
-            cancel (add :cancel [joining] [joining watch])
+            joined (add :watch-join [joining] [joining copy])
+            cancel (add :cancel [joining] [joining watch joined])
             observed (add :observer-value [watch [:error :cancelled]] [watch cancel])
-            finish (add :finish-cleanup [held x] [held observed])]
-        (emit! instructions copy :read [joining #{[:error :forked]}] [joining copy finish]))
+            pending (add :join-count [joined 0] [joined observed])
+            inherited (emit! instructions copy :read [joining #{[:error :forked]}] [joining pending])
+            finish (add (choose rng [:finish-cleanup :fail-cleanup]) [held x] [held inherited])]
+        (add :join-count [joined 1] [joined finish]))
+
+      :close-reservation
+      (let [owner (add :fork [] [])
+            origin (add :fork [] [])
+            accepted (emit! instructions origin :fork-owned [owner] [owner])
+            close (add :close-request [owner] [accepted])]
+        (emit! instructions origin :fork-owned [owner] [close]))
 
       :keyed
       (let [xs (vec (range 1 (+ n 2)))
@@ -156,6 +243,40 @@
           [{:inline? true :budget 64}
            {:inline? false :budget (inc (.nextInt rng 3))}
            {:inline? false :budget 64 :slice-ms 1 :ticks-per-read (choose rng [250000 500000 1000000])}])))
+
+(defn- z66b-sample []
+  ;; Same host sequence as gen/samples-z66b.clj, with controlled turns in place
+  ;; of its blocking JVM calls.
+  (let [instructions (volatile! [])
+        add (partial emit! instructions :root)
+        target (add :fork [] [])
+        native (emit! instructions target :fork [] [target])
+        held (emit! instructions target :cleanup-task [native nil] [native])
+        parent (add :close-task [target nil] [held])
+        copy (add :fork [] [parent])
+        joined (add :watch-join [parent] [copy])
+        cancel (add :cancel [parent] [joined])
+        read-copy (emit! instructions copy :read [parent #{[:error :forked]}] [cancel])
+        complete (add :finish-cleanup [held nil] [read-copy])]
+    (add :join-count [joined 1] [complete])
+    {:fragments [:sample-z66b] :instructions @instructions}))
+
+(defn -main
+  "Print portable program/schedule pairs for the Node recorder."
+  [arg]
+  (let [{:keys [seed offset size samples?] n :count}
+        (merge {:seed 20261129 :offset 0 :size 4 :count 32} (edn/read-string arg))]
+    (prn (vec (if samples?
+                (for [program (cons (z66b-sample)
+                                    (for [kind [:cycle :world-close :close-reservation :vanished-key :reshaped-reads
+                                                :interrupted :redispatch-chain :stale-adoption :stale-result :rerun]
+                                          :let [instructions (volatile! [])]]
+                                      (do (fragment! instructions (Random. seed) size kind)
+                                          {:fragments [kind] :instructions @instructions})))
+                      schedule (schedules seed offset size)]
+                  {:program program :schedule schedule})
+                (for [i (range offset (+ offset n)) schedule (schedules seed i size)]
+                  {:program (generate seed i size) :schedule schedule}))))))
 
 (defn without-instructions
   "Remove the requested commands and the commands that depend on their effects."
