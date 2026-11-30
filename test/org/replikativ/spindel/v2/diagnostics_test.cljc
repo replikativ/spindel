@@ -48,6 +48,9 @@
                  (into {} (keep (fn [[kind tag]] (when-let [n (get row-kinds kind)] [tag n])))
                        {:scope rw/T-SCOPE :computation rw/T-COMP :task rw/T-TASK :run rw/T-RUN
                         :source rw/T-SOURCE :edge rw/T-EDGE :activation rw/T-ACT :resource rw/T-RES})))
+          (is (every? #(or (nil? %) (number? %) (keyword? %) (boolean? %) (map? %))
+                      (tree-seq map? vals snapshot))
+              "the snapshot holds only plain values")
           (is (= snapshot (v2/host-call! w #(diag/census w))))
           (v2/unpin! s)
           (is (= 1 (:pins (diag/census w))) "a second pin on the same row is one entry")
