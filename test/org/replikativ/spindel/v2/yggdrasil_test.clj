@@ -12,7 +12,8 @@
              :refer [caught close-world! dh-system done! eventually gs-system put! root st
                      text-in val-in with-stores write!]]
             [org.replikativ.spindel.v2.yggdrasil :as ygg]
-            [yggdrasil.protocols :as yp]))
+            [yggdrasil.protocols :as yp])
+  (:import [java.util.concurrent CountDownLatch TimeUnit]))
 
 (deftest a-fork-records-a-frozen-base-and-branches-on-first-resolution
   (with-stores
@@ -384,6 +385,37 @@
       (is (= #{[:open :parent-ended] [:closed :parent-ended]} (eventually #(when (= 2 (count @hooks)) (set @hooks)))))
       (is (= :merged (st merged)))
       (is (eventually #(nil? (ygg/fork-of (:world open)))) "no holder of the lineage remains"))))
+
+(deftest completed-lineage-retires-holders-and-settlements
+  (with-stores
+    (let [w (root [(dh-system "kb")])
+          live (ygg/fork! w {})
+          closed (ygg/fork! w {})
+          nested (ygg/fork! (:world live) {})
+          forks [live closed nested]
+          worlds (cons w (map :world forks))
+          holder-keys (into #{} (map #(v2/get-in-world % [::ygg/holder])) worlds)
+          fork-ids (mapv :id forks)
+          completed! @#'ygg/world-completed!
+          processed (CountDownLatch. (count worlds))]
+      (is (= 4 (count holder-keys)))
+      (is (every? (deref @#'ygg/holders) holder-keys))
+      (is (every? (deref @#'ygg/settlements) fork-ids))
+      (is (every? ygg/fork-handle? forks))
+      (is (not-any? ygg/fork-handle? worlds))
+      (with-redefs-fn
+        {#'ygg/world-completed!
+         (fn [hk]
+           (try (completed! hk)
+                (finally (when (holder-keys hk) (.countDown processed)))))}
+        (fn []
+          (close-world! (:world closed))
+          (done! w)
+          (is (.await processed 5 TimeUnit/SECONDS))
+          (is (every? #(= :discarded (st %)) forks))
+          (is (every? ygg/fork-handle? forks))
+          (is (not-any? (deref @#'ygg/holders) holder-keys))
+          (is (not-any? (deref @#'ygg/settlements) fork-ids)))))))
 
 (deftest a-child-only-system-is-adopted-on-merge-and-cleaned-on-discard
   (with-stores

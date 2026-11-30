@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.v2.lifetime-gc
   "Run compiled Node artifact with --expose-gc. Real GC supplements finite tests."
   (:require [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.v2.diagnostics :as diag]
             [org.replikativ.spindel.v2.dom.elements :as el]
             [org.replikativ.spindel.v2.host :as hs]
             [org.replikativ.spindel.v2.rows :as rw]))
@@ -167,9 +168,24 @@
                 (v2/release-world! parent)
                 (next)))))
 
+(defn- census-fixture []
+  (let [w (v2/world {:verify-rows? true})
+        payload (js-obj)
+        handle (v2/signal w payload)
+        reg (aget w rw/W-REG)
+        row (hs/mget reg (second (hs/mkeys reg)))]
+    [(diag/census w) (mapv hs/weak [w handle row payload])]))
+
+(defn- detached-census [next]
+  (let [[snapshot refs] (census-fixture)]
+    (until "retained census releases world, handle, row and payload"
+           #(every? (comp nil? hs/deref-weak) refs)
+           #(do (assert (= {:scope 1 :source 1} (:rows-by-kind snapshot)))
+                (next)))))
+
 (defn -main []
   (when-not (exists? js/gc) (throw (js/Error. "Run node with --expose-gc")))
-  (let [done (fn [] (println "LIFETIME GC OK"))
+  (let [done (fn [] (detached-census #(println "LIFETIME GC OK")))
         constant (fn [] (constant-placement (fn [] (detached-close (fn [] (pending-withdrawal done))))))
         neutral (fn [] (neutral-reference constant))
         isolated (fn [] (parent-isolation neutral))
