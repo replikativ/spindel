@@ -9,8 +9,9 @@
    remove 2; s8 unmount. Each step waits until the committed vdom is the
    root's value (§5.3).
 
-   A2 runs the same steps on the old engine (old namespaces, its
-   MockDischarge) and compares the normalized operation logs step by step."
+   A2 compares the normalized operation logs step by step with the old
+   engine's: its run of the same steps with its MockDischarge, frozen in
+   todo_slice_old_ops.edn."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
@@ -24,17 +25,8 @@
             [org.replikativ.spindel.v2.dom.mock :as mock]
             [org.replikativ.spindel.v2.dom.render-fixture :as fx]
             [org.replikativ.spindel.dom.ssr :as ssr]
-            ;; The v1 operation-log comparison uses the JVM's blocking drain.
-            #?@(:clj [[org.replikativ.spindel.dom.elements :as oel]
-                      [org.replikativ.spindel.dom.foreach :as ofe]
-                      [org.replikativ.spindel.dom.render :as orender]
-                      [org.replikativ.spindel.dom.discharge :as disch]
-                      [org.replikativ.spindel.incremental.combinators :as oic]
-                      [org.replikativ.spindel.signal :as osig]
-                      [org.replikativ.spindel.effects.track :as otrack]
-                      [org.replikativ.spindel.spin.cps :as ocps]
-                      [org.replikativ.spindel.test-helpers :refer [with-ctx]]
-                      [org.replikativ.spindel.test-async :refer [await-drain]]])))
+            #?@(:clj [[clojure.edn :as edn]
+                      [clojure.java.io :as io]])))
 
 ;; ---------------------------------------------------------------------------
 ;; The app, v2
@@ -58,27 +50,6 @@
                   (el/ul {:class "list"}
                          (ifor-each :id visible
                                     (fn [t] (swap! item-runs update (:id t) (fnil inc 0)) (todo-item t))))))))
-
-;; ---------------------------------------------------------------------------
-;; The app, old engine: the item root carries the :key the old ifor-each needs
-
-#?(:clj
-   (defn old-todo-item [t]
-     (oel/li {:key (:id t) :class (if (:done t) "done" "pending")}
-             (oel/span {:class "text"} (:text t))
-             (oel/button {:class "toggle"} (if (:done t) "Undo" "Done")))))
-
-#?(:clj
-   (defn old-app [todos mode]
-     (ocps/spin (let [tiv (otrack/track todos)
-                      m (iv/get-new (otrack/track mode))
-                      all (iv/get-new tiv)
-                      visible (if (= m :active) (oic/ifilter (complement :done) tiv) tiv)]
-                  (oel/div {:class "todo-app"}
-                           (oel/h1 "Todos")
-                           (oel/span {:class "count"} (str (count (remove :done all)) " left"))
-                           (oel/ul {:class "list"}
-                                   (ofe/ifor-each :id visible (fn [t] (old-todo-item t)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Steps
@@ -184,30 +155,6 @@
        :violations (fx/violations)})))
 
 ;; ---------------------------------------------------------------------------
-;; The old run
-
-#?(:clj
-   (defn- old-run
-     "The old engine's normalized operation log per step (s0-s7)."
-     []
-     (with-ctx [rt]
-       (let [{:keys [discharge log]} (disch/make-mock-discharge)
-             ids (atom {})
-             todos (osig/signal [])
-             mode (osig/signal :all)
-             app-spin (old-app todos mode)
-             _ (orender/render-spin! nil app-spin discharge)
-             _ @app-spin
-             _ (await-drain rt)
-             s0 {:step :s0 :ops (normalize ids (take-ops! log))}]
-         (loop [out [s0] [[step [k f]] & more] steps]
-           (if-not step
-             out
-             (do (if (= k :todos) (swap! todos f) (reset! mode f))
-                 (await-drain rt)
-                 (recur (conj out {:step step :ops (normalize ids (take-ops! log))}) more))))))))
-
-;; ---------------------------------------------------------------------------
 ;; Facts
 
 (defn- by-step [run] (into {} (map (juxt :step identity)) (:steps run)))
@@ -280,13 +227,18 @@
          (is (= {3 1} (:items (run-delta (st :s6b) (st :s6)))) "insert at the head: one new item run"))))))
 
 ;; ---------------------------------------------------------------------------
-;; A2: the differential against the old engine. s0-s7 are compared; s8 is
-;; not: the old render has no unmount (its stop! cancels the spin and
-;; writes nothing), so only the v2 side has operations there (A5).
+;; A2: the differential against the old engine's frozen operation logs.
+;; s0-s7 are compared; s8 is not: the old render had no unmount (its stop!
+;; cancelled the spin and wrote nothing), so only the v2 side has
+;; operations there (A5). The fixture was recorded by the old engine
+;; (old-run, removed with its namespaces) under the same `normalize`: ids
+;; renumbered in first-seen order across the steps of one run.
 
 #?(:clj
    (deftest a2-the-op-logs-match-the-old-engine
-     (let [old-ops (into {} (map (juxt :step :ops)) (old-run))]
+     (let [old-ops (edn/read-string
+                    (slurp (io/resource "org/replikativ/spindel/v2/dom/todo_slice_old_ops.edn")))]
+       (is (= (set (into [:s0] (map first) steps)) (set (keys old-ops))) "the fixture covers s0-s7")
        (fx/each-world
         (fn [env]
           (let [ids (atom {})
