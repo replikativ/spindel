@@ -102,6 +102,7 @@
                                :else (do (System/gc) (Thread/sleep 25) (recur (inc n)))))
              "the stuck fork is collected")
          (is (true? (deref joined 2000 ::timeout)) "its collection ends the count")
+         (is (zero? (hs/kids-count (aget ^objects w rw/W-KIDS))) "owner ingress consumes the world debt")
          (is (= {:owned {} :normalize #{}} (counts w))))))))
 
 (deftest a-host-fork-inherits-and-drains-counts

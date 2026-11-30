@@ -214,10 +214,13 @@
   (checked
    (let [owner (s/vworld) target (v2/fork! owner) copy (v2/fork! owner)
          gate (v2/deferred target) seen (atom []) report (promise)
-         p (s/interpreter {:bindings {'gate gate 'fail (fn [tag] (throw (ex-info "release" {:site tag})))}})]
+         entered {:early (promise) :late (promise)}
+         p (s/interpreter {:bindings {'gate gate 'enter #(deliver (entered %) true)
+                                      'fail (fn [tag] (throw (ex-info "release" {:site tag})))}})]
      (try
-       (let [early (ev target p "(task (try (await gate) (finally (fail :early))))")
-             late (ev target p "(task (try (await gate) (finally (fail :late))))")]
+       (let [early (ev target p "(task (try (enter :early) (await gate) (finally (fail :early))))")
+             late (ev target p "(task (try (enter :late) (await gate) (finally (fail :late))))")]
+         (is (every? #(true? (deref % 3000 false)) (vals entered)))
          (with-redefs [v2/log-cleanup-failure! #(swap! seen conj %)]
            (v2/cancel-task! early)
            (is (true? (v2/await-joined early 3000 false))))

@@ -4,7 +4,6 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.core :as v :refer [task]]
             [org.replikativ.spindel.v2.host :as host]
-            [org.replikativ.spindel.v2.lifetime :as lifetime]
             [org.replikativ.spindel.v2.rows :as rw]
             [org.replikativ.spindel.v2.lexical-cleanup-test :refer [with-turns]]))
 
@@ -168,12 +167,15 @@
       (doseq [throw? [false true]]
         (let [w (v/world {:slice-ms 0}) owner (v/fork! w)
               admitted (atom nil) report (atom nil)
-              register lifetime/register-world!
-              publish (fn [& args]
-                        (reset! admitted (host/kids-count (rw/g owner rw/W-KIDS)))
-                        (v/observe-close! (v/close-world! w owner) #(reset! report %))
-                        (if throw? (throw (ex-info "publication failed" {})) (apply register args)))]
-          (let [failed? (try (with-redefs [lifetime/register-world! publish] (v/fork! w {:owner owner}))
+              worlds (:worlds (rw/g w rw/W-FAMILY))
+              insert host/mput!
+              publish (fn [table id value]
+                        (when (identical? worlds table)
+                          (reset! admitted (host/kids-count (rw/g owner rw/W-KIDS)))
+                          (v/observe-close! (v/close-world! w owner) #(reset! report %))
+                          (when throw? (throw (ex-info "publication failed" {}))))
+                        (insert table id value))]
+          (let [failed? (try (with-redefs [host/mput! publish] (v/fork! w {:owner owner}))
                              false (catch #?(:clj Throwable :cljs :default) _ true))]
             (is (= throw? failed?))
             (is (= 1 @admitted)))
@@ -283,19 +285,19 @@
             ack (atom nil) abandoned (atom nil)
             op (v/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
             held (binding [v/*world* child] (task (try nil (finally (v/await-finalization op)))))
-            physical? #(some (fn [[kind id]] (and (= :terminal kind) (= (v/world-id instance) id)))
-                             @(:close-events (rw/g instance rw/W-FAMILY)))]
+            journal (:close-events (rw/g instance rw/W-FAMILY))
+            physical? #(some (fn [[kind id]] (and (= :terminal kind) (= (v/world-id instance) id))) %)]
         (flush! ack some?)
         (v/on-complete instance #(reset! abandoned true))
         (v/discard! instance)
-        (flush!)
+        (flush! abandoned true?)
         (is (true? @abandoned))
         (is (v/complete? instance))
         (is (pos? (host/kids-count (rw/g instance rw/W-KIDS))))
-        (is (not (physical?)))
+        (is (not (physical? @journal)))
         (@ack nil)
-        (flush!)
-        (is (physical?))
+        (flush! journal physical?)
+        (is (physical? @journal))
         (is (zero? (host/kids-count (rw/g instance rw/W-KIDS))))
         (v/dispose! @publication)
         (v/release-world! w)
@@ -320,15 +322,12 @@
            (add-watch result ::published
                       (fn [_ _ prior next]
                         (when (and (nil? (:outcome prior)) (:outcome next))
-                          (deliver published true)
+                          (deliver published (if (host/held? lock) :inside-gate :after-gate))
                           (deref release-notification 5000 false))))
            (deliver release-turn true)
-           (is (= true (deref published 3000 false)))
-           (v/observe-close! cap (fn [_]
-                                   (let [free? (host/try-lock! lock)]
-                                     (when free? (host/unlock! lock))
-                                     (deliver callback free?))))
-           (is (= true (deref callback 3000 false))))
+           (is (= :after-gate (deref published 3000 ::timeout)))
+           (v/observe-close! cap #(deliver callback %))
+           (is (= [] (deref callback 3000 ::timeout))))
          (finally (deliver release-turn true) (deliver release-notification true)
                   (deref worker 5000 ::timeout) (v/release-world! w))))))
 
