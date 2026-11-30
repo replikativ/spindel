@@ -70,6 +70,36 @@
 (deftest receipt-cuts
   (check-receipt-cuts (fn [w f] (binding [v/*world* w] (task (f))))))
 
+(deftest ref-aliases-share-the-handle-drop
+  (doseq [drop-alias [:release :collect]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v/world {:verify? true :slice-ms 0})
+              cleaners (atom [])
+              register (fn [_ f] (swap! cleaners conj f))
+              old (with-redefs [hs/on-collect! register] (v/deferred w))
+              row (v/row-of old)
+              id (rw/g row rw/ID)
+              href (rw/g row rw/HREF)
+              deref-weak hs/deref-weak
+              h (v/host-call! w #(with-redefs [hs/deref-weak (fn [ref] (when-not (identical? ref href) (deref-weak ref)))]
+                                   (#'v/handle! w row)))
+              alias (with-redefs [hs/on-collect! register] (v/resolve-ref w (v/world-ref h)))
+              drops #(filter (fn [entry] (= [:handle-drop id] (:item entry))) (rw/g w rw/W-LOG))]
+          (try
+            (is (= 2 (handles w id)))
+            (v/release! h)
+            (flush!)
+            (is (= 1 (handles w id)))
+            (case drop-alias :release (v/release! alias) :collect ((second @cleaners)))
+            (flush!)
+            (is (= 1 (handles w id)) (name drop-alias))
+            ((first @cleaners))
+            (flush!)
+            (is (nil? (handles w id)))
+            (is (= [true true] (mapv :accepted (drops))) (name drop-alias))
+            (finally (v/release-world! w) (flush! w) (hs/fence! [old h alias]))))))))
+
 #?(:clj
    (defn check-pending-release [run]
      (doseq [[kind create] [[:source v/deferred]
@@ -127,7 +157,7 @@
                         (= op :instantiate) nil
                         :else {:spindel/forked true}) false] (update @out 0 #(when % (select-keys % [:spindel/invalid :spindel/forked])))) [op relation]))
             (when (and (= :instantiate op) (= :inherited relation))
-              (is (identical? w (some-> @instance (rw/g rw/W-PUB-WORLD)))))
+              (is (identical? caller (some-> @instance (rw/g rw/W-PUB-WORLD)))))
             (is (identical? basis (:basis p)) [op relation])
             (is (= :pending @(:state p)) [op relation])
             (v/resume! p :host)
@@ -141,6 +171,86 @@
 
 (deftest publication-routing
   (check-publication-routing (fn [w f] (binding [v/*world* w] (task (f))))))
+
+(deftest closing-a-descendant-waits-for-its-slice-owned-instance
+  (with-turns
+    (fn [flush!]
+      (let [root (v/world {:slice-ms 0})
+            origin (v/fork! root)
+            [pub _] (published origin)
+            _ (flush! pub some?)
+            fork (v/fork! origin {:owner root})
+            p @pub
+            answer (binding [v/*world* fork] (result (task (v/instantiate p))))]
+        (flush! answer some?)
+        (let [[inst error?] @answer]
+          (is (false? error?))
+          (v/activate! inst :start)
+          (flush!)
+          (let [target (v/fork! inst)
+                ack (atom nil)
+                op (v/cleanup-operation inst target (fn [ok _] (reset! ack ok) nil))
+                cleanup (binding [v/*world* inst] (task (try :body (finally (v/await-finalization op)))))
+                origin-closed (atom nil)
+                fork-closed (atom nil)]
+            (try
+              (flush! ack some?)
+              (v/dispose! p)
+              (v/observe-close! (v/close-world! root origin) #(reset! origin-closed %))
+              (v/observe-close! (v/close-world! root fork) #(reset! fork-closed %))
+              (flush!)
+              (is (= [] @origin-closed))
+              (is (nil? @fork-closed))
+              (is (false? (v/complete? inst)))
+              (finally
+                (when-let [done @ack] (done :done))
+                (v/release-world! root)
+                (flush! root)
+                (hs/fence! cleanup)))
+            (is (= [] @fork-closed))
+            (is (v/complete? inst))))))))
+
+#?(:clj
+   (defn- publication-without-an-origin [root ^java.lang.ref.ReferenceQueue queue flush!]
+     (let [origin (v/fork! root)
+           pub (atom nil)]
+       (v/install-handlers! origin {:p #(reset! pub %)})
+       ;; A dynamic *world* binding would itself be saved in the basis's frame.
+       (with-redefs [v/*world* origin] (task (v/savepoint :p nil)))
+       (flush! pub some?)
+       (let [fork (v/fork! origin {:owner root})
+             p @pub]
+         (v/resume! p :origin)
+         (v/release-world! origin)
+         (flush! origin)
+         [p fork (java.lang.ref.WeakReference. origin queue)]))))
+
+#?(:clj
+   (deftest a-descendant-slice-can-instantiate-after-origin-collection
+     (with-turns
+       (fn [flush!]
+         ;; Verify mode lets the frozen basis keep rows without rooting their handles.
+         (let [root (v/world {:verify? true :slice-ms 0})
+               queue (java.lang.ref.ReferenceQueue.)
+               [p fork origin-ref] (publication-without-an-origin root queue flush!)]
+           (try
+             (is (identical? origin-ref
+                             (some (fn [_] (System/gc) (.remove queue 50)) (range 100))))
+             (is (nil? (:world p)))
+             (is (= :owner (:spindel/invalid (failure #(v/instantiate p)))))
+             (let [answer (binding [v/*world* fork] (result (task (v/instantiate p))))]
+               (flush! answer some?)
+               (let [[inst error?] @answer]
+                 (is (false? error?) (when error? (str inst)))
+                 (when-not error?
+                   (is (identical? fork (rw/g inst rw/W-PUB-WORLD)))
+                   (v/activate! inst :instance)
+                   (flush!)
+                   (is (false? (rw/g inst rw/W-UNBORN))))))
+             (finally
+               (v/dispose! p)
+               (v/release-world! root)
+               (flush! root))))))))
 
 (defn check-consume-initializers [run]
   (doseq [op [:cancel :dispose :close] stage [:factory :initializer]]
@@ -170,6 +280,28 @@
 (deftest consume-initializers-cannot-enter-the-engine
   (check-consume-initializers (fn [w f] (binding [v/*world* w] (task (f)))))
   (check-consume-initializers (fn [w f] (let [value (f)] (binding [v/*world* w] (task value))))))
+
+(deftest throwing-instance-initializers-clear-the-guard
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms 0})
+            [pub target] (published w)
+            _ (flush! pub some?)
+            p @pub
+            answer (result target)
+            reenter (fn [_] (v/host-call! w (constantly :unreachable)))]
+        (try
+          (is (= :init-state (:spindel/invalid (failure #(v/instantiate p nil reenter)))))
+          (is (= :pending @(:state p)))
+          (let [inst (v/instantiate p nil identity)]
+            (v/discard! inst)
+            (flush! inst))
+          (v/resume! p :resumed)
+          (flush! answer some?)
+          (is (= [:resumed false] @answer))
+          (finally
+            (v/release-world! w)
+            (flush! w)))))))
 
 (deftest spawn-refuses-before-preserving-the-owner
   (let [w (v/world {:slice-ms 0})

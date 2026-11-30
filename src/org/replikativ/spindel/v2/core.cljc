@@ -109,9 +109,21 @@
 
 (def ^:private ^:dynamic *initializing-instance* false)
 
+#?(:clj (def ^:private ^java.util.concurrent.atomic.AtomicInteger instance-initializers
+          (java.util.concurrent.atomic.AtomicInteger.)))
+
 (defn- prohibit-initializer-reentry! []
-  (when *initializing-instance*
+  ;; A JVM Var keeps checking the binding frame after its first binding.
+  ;; Skip that lookup when there is no initializer in progress.
+  (when #?(:clj (and (pos? (.get instance-initializers)) *initializing-instance*)
+           :cljs *initializing-instance*)
     (throw (ex-info "instance initializers must be pure" {:spindel/invalid :init-state}))))
+
+(defn- with-instance-initializer [f x]
+  #?(:clj (do (.incrementAndGet instance-initializers)
+              (try (binding [*initializing-instance* true] (f x))
+                   (finally (.decrementAndGet instance-initializers))))
+     :cljs (binding [*initializing-instance* true] (f x))))
 
 (declare require-body! admit-host-domain!)
 
@@ -4565,11 +4577,11 @@
 
 (defn handle? [x] (instance? Handle x))
 
-(deftype Ref [^objects cell family])
+(deftype Ref [^objects cell family receipt])
 
 (defn world-ref
-  "A world-neutral row reference. Capsule ownership belongs to Handle
-   objects and must never be copied into a Ref."
+  "A world-neutral row reference carrying the handle's release receipt.
+   Capsule ownership belongs to the handle objects."
   [h]
   (require-handle :world-ref h)
   (try
@@ -4586,7 +4598,7 @@
                         (aset ^objects ref-cell 0 row)
                         (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
                                                       (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs)))))))))
-      (Ref. ref-cell (g (.-w ^Handle h) rw/W-FAMILY)))
+      (Ref. ref-cell (g (.-w ^Handle h) rw/W-FAMILY) (.-receipt ^Handle h)))
     (finally (hs/fence! h))))
 
 (defn ref? [x] (instance? Ref x))
@@ -4612,7 +4624,7 @@
    (let [x (aget ^objects (.-cell ^Ref r) 0)]
      ;; a ref to a row whose creation is still queued binds later (world-ref)
      (when (and x (not (inherited? w x))) (throw (lineage-ex x)))
-     (new-handle w x))))
+     (new-handle w x (.-receipt ^Ref r)))))
 
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f
@@ -6716,10 +6728,10 @@
                                      :basis (aget cell 1) :state state :fork-local local nf))]))
 
 (defn- publication-world
-  "Choose the slice's world for a publication operation (Z#46). A fork
-   inherits the row but no publication authority. S3 alone reads the frozen
-   host anchor without acting on the original savepoint edge."
-  [^Publication pub use-basis?]
+  "Choose the slice's world for a publication operation (Z#46), or the
+   origin for a host call. S3 allows a descendant to use the frozen basis
+   while leaving the original savepoint edge alone."
+  [^Publication pub allow-descendant?]
   (prohibit-initializer-reentry!)
   (if (active-run)
     (let [w (cw)
@@ -6728,9 +6740,9 @@
                      (inherited-id? w origin (.-act pub)))
         (throw (ex-info "the publication is outside this world's lineage"
                         {:spindel/invalid :lineage :row (.-act pub)})))
-      (when (and (not use-basis?) (not= origin (id-of w)))
+      (when (and (not allow-descendant?) (not= origin (id-of w)))
         (throw (forked-ex)))
-      (if use-basis? (:world pub) w))
+      w)
     (:world pub)))
 
 (defn- let-go-world!
@@ -6885,8 +6897,9 @@
   "S3: a frozen fork of the publication's basis, not yet activated: the
    run's copy is parked on its savepoint, which is the fork's pending
    activation. Any number of instances are independent. The root scope of
-   `owner` (default: the publication's world) owns the instance once it is
-   activated. The owner must be of the same family. The pure `init-state`
+   `owner` owns the instance once it is activated. This defaults to the
+   slice's world in a slice, or the publication's world on the host. The
+   owner must be of the same family. The pure `init-state`
    (state -> state) runs before anyone can reach the instance."
   ([pub] (instantiate pub nil nil))
   ([pub owner] (instantiate pub owner nil))
@@ -6902,11 +6915,10 @@
      (require-instance-family! b owner)
      (when (:fork-local pub)
        (throw (invalid-op :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
-     ;; nobody else can reach the instance yet: its initial state is set
-     ;; directly, without a host item (so also from another world's slice),
-     ;; and computed before anything is allocated
+     ;; Compute the initial state before allocating the instance, then set
+     ;; it directly while the instance is still private.
      (let [initial (g b rw/W-STATE)
-           st (if init-state (binding [*initializing-instance* true] (init-state initial)) initial)
+           st (if init-state (with-instance-initializer init-state initial) initial)
            act (:act pub)]
        (publish-instance! (instance-world* b act owner st) b act owner)))))
 
@@ -6950,10 +6962,13 @@
               (require-instance-family! basis owner)
               ;; Evaluate all initializers before allocating the first instance.
               (let [initial (g basis rw/W-STATE)
-                    states (binding [*initializing-instance* true]
-                             (mapv (fn [i]
-                                     (if-let [init (when init-of (init-of i))] (init initial) initial))
-                                   (range k)))
+                    indices (range k)
+                    states (if init-of
+                             (with-instance-initializer
+                               (fn [indices]
+                                 (mapv (fn [i] (if-let [init (init-of i)] (init initial) initial)) indices))
+                               indices)
+                             (mapv (constantly initial) indices))
                     instances (mapv #(instance-world* basis act owner %) states)]
                 (reset! state :consumed)
                 (s! (rv w run) rw/R-FINS nil)    ; the continuation lives on in the instances only
