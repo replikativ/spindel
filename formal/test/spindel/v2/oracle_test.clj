@@ -1528,6 +1528,20 @@
     (is (= 1 (:index (check marked [ready ready] 1))) "normalize is pending even at zero runs")
     (is (nil? (check marked [ready ready] 2)))))
 
+(deftest a-retiring-item-places-its-terminal-after-its-commit
+  (let [run (s/->RunRow 6 5 6 0 7 2 1 false 1 [] [])
+        live (assoc s/empty-world :released true :runs [run])
+        ready (assoc s/empty-world :released true)
+        spec {:root {:kind :root :engine-id 1
+                     :log [{:item [:release-world] :accepted true} {:item [:slice-exit 6] :accepted true}]}}
+        check (fn [terminal]
+                (o/check-close-events [[:request 1] terminal]
+                                      spec {:root {:init s/empty-world :res {:worlds [live ready]}}}))]
+    (is (nil? (check [:terminal 1 1 0 6])))
+    (is (= 1 (:index (check [:terminal 1 1 0]))) "between items the cut still holds the run")
+    (is (= 1 (:index (check [:terminal 1 1 0 9]))) "the next item must retire the named run")
+    (is (= 1 (:index (check [:terminal 1 2 0 6]))) "a retired run cannot place a later terminal")))
+
 (deftest finalizer-exit-replays-the-family-request-prefix
   (let [sample (log "z66b-root") events (log "z66b-events")
         i (first (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) sample))

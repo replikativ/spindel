@@ -1398,6 +1398,17 @@
                 owned? (some #(not (inherited (:id %))) (:forks w))]
             (and (:released w) (not owned?)
                  (or unborn? (and (empty? (:runs w)) (not normalize?))))))
+        ;; A terminal fired by a run's retirement inside an item belongs after
+        ;; that item's commit: the run is live before it and retired after it.
+        terminal-ready?
+        (fn [world n retired]
+          (if retired
+            (let [run? (fn [w] (some #(= retired (:id %)) (:runs w)))
+                  before (cut world n)
+                  after (cut world (inc n))]
+              (and before after (run? before) (not (run? after))
+                   (locally-ready? world (inc n) after)))
+            (locally-ready? world n (cut world n))))
         empty-ledger (close/->CloseLedger false [] 0)]
     (:failure
      (reduce-kv
@@ -1431,7 +1442,7 @@
                                                    (reservations (children a)))
                                    false))
                        :terminal (and (= b (:debt ledger))
-                                      (close/terminal-close ledger (boolean (locally-ready? world a (cut world a)))))
+                                      (close/terminal-close ledger (boolean (terminal-ready? world a c))))
                        false)]
           (if (and valid? (or (not (contains? terminal world))
                               (and (= kind :reserve) (false? admit?))))

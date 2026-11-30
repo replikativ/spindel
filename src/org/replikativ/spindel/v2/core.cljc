@@ -1436,7 +1436,7 @@
     ;; a computation kept only as this run's tombstone (§3.2) goes now
     (when (and (comp? x) (zero? (gl x rw/REFS)) (zero? (gl x rw/HANDLES))) (aadd! (g w rw/W-RQ) x))
     ;; last: a complete world implies every task in it is complete (C1c)
-    (maybe-complete! w)))
+    (maybe-complete! w (g r rw/ID))))
 
 (defn- fins ^long [r] (count (:regions (g r rw/R-FINS))))
 
@@ -5447,37 +5447,40 @@
 
 (defn- maybe-complete!
   "Publish physical closure once local cleanup and every accepted child have
-   retired. An unborn world's host joins may have been abandoned already."
-  [w]
-  (assert (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE)) "released world without a close request")
-  (when (and (g w rw/W-RELEASED)
-             (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS)))
-             (zero? (hs/kids-count (g w rw/W-KIDS)))
-             (nil? (g w rw/W-OWNED-N))
-             (or (g w rw/W-UNBORN) (nil? (g w rw/W-NORMALIZE)))
-             (nil? (:outcome (g w rw/W-CLOSE))))
-    (when (logging? w)
-      (close-event! w [:terminal (id-of w) (acount (g w rw/W-LOG))
-                       (hs/kids-count (g w rw/W-KIDS))]))
-    (let [report (world-close-failures w)
-          state (lt/with-ownership
-                  (g w rw/W-FAMILY)
-                  #(with-close-lock
-                     w
-                     (fn []
-                       (let [request (g w rw/W-CLOSE)]
-                         (s! w rw/W-CLOSE
-                             (assoc request :outcome report
-                                    :path (mapv id-of (take-while some? (iterate close-owner w)))
-                                    :cut (when (logging? w) (count @(:owner-events (g w rw/W-FAMILY))))))
-                         (s! w rw/W-PUB-WORLD nil)
-                         (:result request)))))]
+   retired. An unborn world's host joins may have been abandoned already.
+   `retired` names the run whose retirement inside an item called this: the
+   verify journal then places the terminal after that item's commit."
+  ([w] (maybe-complete! w nil))
+  ([w retired]
+   (assert (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE)) "released world without a close request")
+   (when (and (g w rw/W-RELEASED)
+              (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS)))
+              (zero? (hs/kids-count (g w rw/W-KIDS)))
+              (nil? (g w rw/W-OWNED-N))
+              (or (g w rw/W-UNBORN) (nil? (g w rw/W-NORMALIZE)))
+              (nil? (:outcome (g w rw/W-CLOSE))))
+     (when (logging? w)
+       (close-event! w [:terminal (id-of w) (acount (g w rw/W-LOG))
+                        (hs/kids-count (g w rw/W-KIDS)) retired]))
+     (let [report (world-close-failures w)
+           state (lt/with-ownership
+                   (g w rw/W-FAMILY)
+                   #(with-close-lock
+                      w
+                      (fn []
+                        (let [request (g w rw/W-CLOSE)]
+                          (s! w rw/W-CLOSE
+                              (assoc request :outcome report
+                                     :path (mapv id-of (take-while some? (iterate close-owner w)))
+                                     :cut (when (logging? w) (count @(:owner-events (g w rw/W-FAMILY))))))
+                          (s! w rw/W-PUB-WORLD nil)
+                          (:result request)))))]
       ;; Record terminal authority before removing the owner edge. Publish
       ;; to host observers only after this gate (and any enclosing gate).
-      (s! w rw/W-CLOSE-FAILURES nil)
-      (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))]
-        (aadd! (g w rw/W-AFTER) #(publish-close-outcome! state report owner-token))))
-    (complete-host-joins! w)))
+       (s! w rw/W-CLOSE-FAILURES nil)
+       (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))]
+         (aadd! (g w rw/W-AFTER) #(publish-close-outcome! state report owner-token))))
+     (complete-host-joins! w))))
 
 (defn- owned-done!
   "C1c stage B: the counted child `cid` of scope `sid` completed or was
