@@ -62,7 +62,8 @@
                       :when (and (or (live? c) (= read-version (version p debtor)))
                                  (or (not= value (debtor-value p debtor))
                                      (not= (or tag :ok)
-                                           (or (first (get-in p [:comps debtor :result])) :ok))))]
+                                           (or (first (get-in p [:comps debtor :result]))
+                                               (first (get-in p [:tasks debtor :result])) :ok))))]
                   {:reason :read-value :debtor debtor :body value :current (debtor-value p debtor)})
                 (when (live? c)
                   (for [{:keys [debtor seen]} es :when (not= seen (version p debtor))]

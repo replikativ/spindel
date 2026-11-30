@@ -1166,10 +1166,10 @@
   (intro h)
   (cases hc (comp-find w cid)) (case' [some c]) (case' [none])
   (simp only [t11-dispatch hc refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+  (cases hg (dispatchable w c fresh))
   (simp only [t11-dispatch hc hg refuse]) (exact h)
   (have hd (= (Nat.beq (:done-epoch c) (:epoch c)) false))
-  (simp only [needs-run Bool.and_eq_true] at hg) (exact (bnot-true _ (And.left (And.left (And.right (And.right hg))))))
+  (simp only [dispatchable needs-run Bool.and_eq_true] at hg) (exact (bnot-true _ (And.left (And.left (And.right (And.right (And.right hg)))))))
   (simp only [t11-dispatch hc hg accept]) (exact (comp-facts-dispatch-raw w c (tbl-find-mem CompRow comp-id cid c (:comps w) hc) hd h)))
 
 ;; ---- T12: done-epoch := epoch for the completed current run's computation; its run is done and,

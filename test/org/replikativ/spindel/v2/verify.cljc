@@ -3,20 +3,26 @@
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
   (:require [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.rows :as rw]))
+            [org.replikativ.spindel.v2.host :as hs]
+            [org.replikativ.spindel.v2.rows :as rw #?@(:clj [:refer [acount anth aput!]])])
+  #?(:cljs (:require-macros [org.replikativ.spindel.v2.rows :refer [acount anth aput!]])))
 
 (defn- t [^objects row] (long (aget row rw/TYPE)))
 (defn- f [^objects row i] (aget row (int i)))
 
-(defn- rows [w] (vals (f w rw/W-REG)))
+(defn- rows [w] (hs/mvals (f w rw/W-REG)))
+
+(defn- row-array? [x]
+  #?(:clj (instance? (Class/forName "[Ljava.lang.Object;") x)
+     :cljs (array? x)))
 
 (def ^:dynamic *reg* nil)
 
 (defn- canon
   "M5: the world's current row for a reference (copies are registered by ID)."
   [x]
-  (if (and *reg* (instance? (Class/forName "[Ljava.lang.Object;") x))
-    (or (.get ^java.util.Map *reg* (aget ^objects x rw/ID)) x)
+  (if (and *reg* (row-array? x))
+    (or (hs/mget *reg* (f x rw/ID)) x)
     x))
 
 (defn- current-or-predecessor
@@ -48,7 +54,7 @@
                          (filter #(identical? row (canon (f (canon %) rw/E-ACT))) (f x rw/C-INS)))
                        (filter #(and % (== rw/EK-WAIT (long (f (canon %) rw/E-KIND)))) (f row rw/A-MEMBERS))))
     rw/T-SCOPE (concat (some-> (f row rw/S-PARENT) list)
-                       (keep #(f (canon %) rw/K-RUN) (.values ^java.util.Map (f row rw/S-TASKS))))
+                       (keep #(f (canon %) rw/K-RUN) (hs/mvals (f row rw/S-TASKS))))
     rw/T-TASK (some-> (f row rw/K-RUN) list)
     rw/T-EDGE [(f row rw/E-DEBTOR)]
     nil))
@@ -75,13 +81,13 @@
                                                  (or (== k rw/EK-OBSERVE)
                                                      (and (== k rw/EK-WAIT) (fn? (f % rw/E-CRED))))))
                                          reg)))
-        seen (java.util.IdentityHashMap.)]
+        seen (hs/imap)]
     (loop [todo (vec roots)]
       (when-let [x (peek todo)]
         (let [todo (pop todo)]
-          (if (.containsKey seen x)
+          (if (hs/mget seen x)
             (recur todo)
-            (do (.put seen x true)
+            (do (hs/mput! seen x true)
                 (recur (into todo (remove nil?) (successors x))))))))
     seen))
 
@@ -103,7 +109,7 @@
    that scope's subtree as storage."
   [w]
   (binding [*reg* (f w rw/W-REG)]
-    (let [seen (java.util.IdentityHashMap.)]
+    (let [seen (hs/imap)]
       (loop [todo (vec (map canon
                             (mapcat #(when (and (== rw/T-RUN (t %)) (or (== rw/ACT-DONE (long (f % rw/R-ACT)))
                                                                         (seq (:regions (f % rw/R-FINS)))
@@ -114,9 +120,9 @@
                                     (rows w))))]
         (when-let [x (peek todo)]
           (let [todo (pop todo)]
-            (if (.containsKey seen x)
+            (if (hs/mget seen x)
               (recur todo)
-              (do (.put seen x true)
+              (do (hs/mput! seen x true)
                   (recur (into todo (when (== rw/T-SCOPE (t x)) (map canon (f x rw/S-CHILDREN))))))))))
       seen)))
 
@@ -125,18 +131,18 @@
    computations outside live (§3.3 normalization)."
   [w]
   (let [lv (live w)
-        _ (.putAll ^java.util.IdentityHashMap lv ^java.util.Map (cleanup-rows w))]
+        _ (doseq [row (hs/mkeys (cleanup-rows w))] (hs/mput! lv row true))]
     (into
      (vec (for [row (rows w)
-                :when (not (.containsKey ^java.util.IdentityHashMap lv row))
+                :when (not (hs/mget lv row))
                 :when (not (admitted? row))]
             {:type (t row) :id (f row rw/ID)
              :idle (when (== rw/T-COMP (t row)) (f row rw/C-IDLE))}))
      ;; the reverse: a row the reference retains that the engine removed
      (let [reg (f w rw/W-REG)]
-       (for [row (keys lv)
-             :when (instance? (Class/forName "[Ljava.lang.Object;") row)
-             :when (not (.containsKey ^java.util.Map reg (f row rw/ID)))]
+       (for [row (hs/mkeys lv)
+             :when (row-array? row)
+             :when (not (hs/mget reg (f row rw/ID)))]
          {:type (t row) :id (f row rw/ID) :removed true})))))
 
 (defn- basis-rows
@@ -203,7 +209,7 @@
     (try
       (let [v (into (violations w) (key-violations w))]
         (when (seq v) (swap! acc conj {:item item :violations v})))
-      (catch Throwable t
+      (catch #?(:clj Throwable :cljs :default) t
         (swap! acc conj {:item item :observer-error t})))))
 
 ;; ---------------------------------------------------------------------------
@@ -221,8 +227,8 @@
   "The owner's id, or nil once a scope owner is removed: Rule R's detach
    (Z#23, Z#25) leaves surviving rows without an owner."
   [w x]
-  (when (and x (instance? (Class/forName "[Ljava.lang.Object;") x))
-    (when (or (not= rw/T-SCOPE (t x)) (some? (.get ^java.util.Map (f w rw/W-REG) (id x))))
+  (when (row-array? x)
+    (when (or (not= rw/T-SCOPE (t x)) (some? (hs/mget (f w rw/W-REG) (id x))))
       (id x))))
 
 (defn projection
@@ -236,7 +242,7 @@
               (into {} (map (fn [r] (let [x (f r rw/R-OF)
                                           o (f x rw/OWNER)]
                                       [(f r rw/R-SCOPE)
-                                       {:parent (when (and (== rw/T-TASK (t x)) (instance? (Class/forName "[Ljava.lang.Object;") o)
+                                       {:parent (when (and (== rw/T-TASK (t x)) (row-array? o)
                                                            (== rw/T-SCOPE (t o)))
                                                   (id o))
                                         :kind :run :open true}])))
@@ -285,7 +291,7 @@
                          :resources (mapv id (f r rw/R-RES))}))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))
-                                 row-of (fn [h] (when h (aget ^objects (.-cell ^org.replikativ.spindel.v2.core.Handle h) 0)))]
+                                 row-of (fn [h] (when h (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.v2.core.Handle h :cljs ^v2/Handle h)) 0)))]
                              (cond-> {:owner (owner-id w (f x rw/OWNER))
                                       :kind (rw/kind-names kind)
                                       ;; a stream's state is its tail link's handle: projected as :tail
@@ -338,7 +344,8 @@
      :pending-act nil
      :close-failures (mapv #(update % :error (partial intern! w)) (v2/world-close-failures w))
      :released (boolean (f w rw/W-RELEASED))
-     :next-id (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))}))
+     :next-id #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))
+                 :cljs (aget (f w rw/W-NEXT) 0))}))
 
 (defn projecting-hook
   "A world hook that attaches the projection to every log entry, and runs
@@ -346,14 +353,14 @@
   ([] (projecting-hook nil))
   ([inner]
    (fn [w item]
-     (let [^java.util.ArrayList log (f w rw/W-LOG)
-           i (dec (.size log))]
+     (let [log (f w rw/W-LOG)
+           i (dec (acount log))]
        ;; the observer of T21 runs with the world released already
        ;; (a projection that throws is recorded on the entry: the engine
        ;; isolates its observer, so the throw alone would go unnoticed)
-       (.set log i (assoc (.get log i) :proj (try (cond-> (projection w)
-                                                    (= :release-world (first item)) (assoc :released true))
-                                                  (catch Throwable t {:projection-error (str t)})))))
+       (aput! log i (assoc (anth log i) :proj (try (cond-> (projection w)
+                                                     (= :release-world (first item)) (assoc :released true))
+                                                   (catch #?(:clj Throwable :cljs :default) t {:projection-error (str t)})))))
      (when inner (inner w item)))))
 
 (defn versioned-value
@@ -373,7 +380,12 @@
      (cond-> {:debtor (id row) :version version :epoch (f r rw/R-EPOCH)
               :value (intern! (v2/cw) delivered)}
        (= :err tag) (assoc :tag tag)
-       (#'v2/final? row) (assoc :immutable true)))))
+       (or (and (= (t row) rw/T-TASK) (f row rw/K-DONE))
+           (and (= (t row) rw/T-SOURCE)
+                (or (not (f row rw/X-OPEN))
+                    (and (#{rw/SRC-DEFERRED rw/SRC-LINK} (f row rw/X-KIND))
+                         (pos? (f row rw/VERSION))))))
+       (assoc :immutable true)))))
 
 (defn body-result
   "Record the producing run's actual reads before T12 applies the equality cutoff.
@@ -419,14 +431,72 @@
                                  [cid (assoc (dissoc p :value :completed?)
                                              :result-equal? equal?
                                              :result [:ok (intern! w (if equal? cached v))])]))
-               ^java.util.ArrayList log (f w rw/W-LOG)
-               i (dec (.size log))]
+               log (f w rw/W-LOG)
+               i (dec (acount log))]
            (swap! ledger (fn [m]
                            (cond-> (assoc m wid journal)
                              (#{:fork-host :fork} op) (assoc (peek item) journal)
                              (= :release-world op) (dissoc wid))))
-           (.set log i (assoc (.get log i) :witnesses witnesses)))))
+           (aput! log i (assoc (anth log i) :witnesses witnesses)))))
       {::ledger ledger})))
+
+(defn delivery-coherence-hook
+  "Capture read payloads at delivery and producer results before T12's
+   equality cutoff. The tape follows the actual continuation on T11."
+  [inner]
+  (let [ledger (atom {})
+        receipt (fn [w event r & args]
+                  (let [wid (id w)
+                        rid (id r)
+                        tape [wid :reads rid]
+                        read! (fn [at debtor [v err?] final?]
+                                (let [d (id debtor)
+                                      version (if (== rw/T-TASK (t debtor)) 1 (f debtor rw/VERSION))]
+                                  (swap! ledger update-in tape (fnil assoc (sorted-map)) [at d]
+                                         {:debtor d :epoch (f r rw/R-EPOCH) :version version
+                                          :value (intern! w v) :tag (if err? :err :ok) :immutable final?})))]
+                    (case event
+                      :capture (let [[k] args]
+                                 (swap! ledger assoc-in [wid :captures (intern! w k)]
+                                        (get-in @ledger tape (sorted-map))))
+                      :read (apply read! args)
+                      :resume (let [[k & delivery] args]
+                                (swap! ledger assoc-in tape (get-in @ledger [wid :captures (intern! w k)]))
+                                (apply read! delivery))
+                      :complete (let [[c [v err?]] args]
+                                  (swap! ledger assoc-in [wid :pending rid]
+                                         {:creditor (id c) :epoch (f r rw/R-EPOCH)
+                                          :result [(if err? :err :ok) (intern! w v)]
+                                          :reads (vec (vals (get-in @ledger tape)))})))))
+        hook (projecting-hook
+              (fn [w [op run kind :as item]]
+                (let [wid (id w)
+                      log (f w rw/W-LOG)
+                      i (dec (acount log))
+                      entry (anth log i)
+                      comps (get-in entry [:proj :comps])
+                      runs (get-in entry [:proj :runs])
+                      {:keys [pending published reads] :as journal} (get @ledger wid)
+                      produced (when (= :complete op) (get pending run))
+                      c (get comps (:creditor produced))
+                      published (cond-> (select-keys published (keys comps))
+                                  (and c (= (:epoch produced) (:done-epoch c) (:epoch c)))
+                                  (assoc (:creditor produced) produced))
+                      journal (assoc journal :reads (select-keys reads (keys runs))
+                                     :pending (dissoc pending (when (= :complete op) run))
+                                     :published published)]
+                  (swap! ledger (fn [m]
+                                  (cond-> (assoc m wid journal)
+                                    (#{:fork-host :fork} op) (assoc (peek item) journal)
+                                    (and (= :arm op) (= :savepoint kind)) (assoc [wid (peek item)] journal))))
+                  (aput! log i (assoc entry :witnesses published)))
+                (when inner (inner w item))))]
+    (with-meta hook
+      {::v2/coherence receipt ::delivery-ledger ledger})))
+
+(defn inherit-coherence! [parent arm child]
+  (when-let [ledger (::delivery-ledger (meta (f parent rw/W-HOOK)))]
+    (swap! ledger assoc (id child) (get @ledger [(id parent) arm]))))
 
 (defn close-events [^objects w] @(:close-events (aget w rw/W-FAMILY)))
 
@@ -443,11 +513,12 @@
               cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
         (f w rw/W-LOG)))
 
-(defn gc-settle!
-  "Forces collection so weak handles drop (T19), then waits for the world to
+#?(:clj
+   (defn gc-settle!
+     "Forces collection so weak handles drop (T19), then waits for the world to
    process the drops (the census gate, §0)."
-  [w]
-  (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-  ((requiring-resolve 'org.replikativ.spindel.v2.core/call-in!) w (fn [] nil))
-  (Thread/sleep 20)
-  ((requiring-resolve 'org.replikativ.spindel.v2.core/call-in!) w (fn [] nil)))
+     [w]
+     (dotimes [_ 3] (System/gc) (Thread/sleep 20))
+     (v2/call-in! w (fn [] nil))
+     (Thread/sleep 20)
+     (v2/call-in! w (fn [] nil))))

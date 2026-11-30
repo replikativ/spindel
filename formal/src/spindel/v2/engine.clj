@@ -1193,11 +1193,23 @@
       none prepared
       (some current) (dispatch-selected prepared current))))
 
+(a/defn dispatchable [w :- World, c :- CompRow, fresh :- Nat] Bool
+  (Bool.and (Nat.beq fresh (:next-id w))
+    (Bool.and (Bool.not (startable w c))
+      (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c))))))
+
+(a/theorem dispatchable-ready [w :- World, c :- CompRow, fresh :- Nat]
+  (=> (= (dispatchable w c fresh) true)
+      (= (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c))) true))
+  (intro h)
+  (simp only [dispatchable Bool.and_eq_true] at h)
+  (simp only [Bool.and_eq_true])
+  (exact (And.right (And.right h))))
+
 (a/defn t11-dispatch [w :- World, cid :- Nat, fresh :- Nat] Outcome
   (match (comp-find w cid)
     none (refuse w)
-    (some c) (if (Bool.and (Nat.beq fresh (:next-id w))
-                           (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c))))
+    (some c) (if (dispatchable w c fresh)
                  (accept (dispatch-raw w c))
                  (refuse w))))
 
@@ -1257,7 +1269,7 @@
   (intro h)
   (cases hc (comp-find w cid)) (case' [some c]) (case' [none])
   (simp only [t11-dispatch hc refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+  (cases hg (dispatchable w c fresh))
   (simp only [t11-dispatch hc hg refuse]) (exact h)
   (simp only [t11-dispatch hc hg accept]) (exact (well-formed-dispatch-raw w c h)))
 
@@ -1266,7 +1278,7 @@
   (intro ha)
   (cases hc (comp-find w cid)) (case' [some c]) (case' [none])
   (simp only [t11-dispatch hc refuse])
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+  (cases hg (dispatchable w c fresh))
   (simp only [t11-dispatch hc hg refuse])
   (simp [t11-dispatch hc hg accept] at ha))
 

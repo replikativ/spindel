@@ -1954,7 +1954,7 @@
 (a/defn l5-dispatchable [w :- World, cid :- Nat] Bool
   (match (comp-find w cid)
     none false
-    (some c) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+    (some c) (dispatchable w c (:next-id w))))
 
 (a/theorem l5-dispatch-accepted [w :- World, cid :- Nat]
   (=> (= (l5-dispatchable w cid) true)
@@ -1965,7 +1965,7 @@
   (case [some c]
     (simp only [l5-dispatchable hc] at h)
     (have hr (= (:accepted (transition w (Item.dispatch-comp cid (:next-id w)))) true))
-    (simp only [transition t11-dispatch hc Nat.beq_refl Bool.true_and h accept])
+    (simp only [transition t11-dispatch hc h accept])
     (have hh (= (host-item (Item.dispatch-comp cid (:next-id w))) false)) (rfl)
     (simp only [world-step then-rule-r raw (host-guarded-transition-non-host w _ hh) then-cancel-losers hr accept])))
 

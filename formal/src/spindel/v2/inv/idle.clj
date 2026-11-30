@@ -1364,10 +1364,10 @@
 ;; T11: the computation the guard accepts is not idle, so awake
 (a/theorem t11-dispatch-awake [w :- World, cid :- Nat, fresh :- Nat, c :- CompRow]
   (=> (= (well-formed w) true) (= (comp-find w cid) (Option.some CompRow c))
-      (= (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))) true)
+      (= (dispatchable w c fresh) true)
       (= (awake (:comps w) (:id c)) true))
   (intros h hc hg)
-  (have hi (= (:idle c) false)) (simp only [Bool.and_eq_true] at hg) (exact (bnot-true _ (And.left (And.right hg))))
+  (have hi (= (:idle c) false)) (simp only [dispatchable Bool.and_eq_true] at hg) (exact (bnot-true _ (And.left (And.right (And.right hg)))))
   (have e (= (:id c) cid)) (exact (tbl-find-id CompRow comp-id cid c (:comps w) hc))
   (rw [e]) (exact (find-awake w cid c h hc hi)))
 
