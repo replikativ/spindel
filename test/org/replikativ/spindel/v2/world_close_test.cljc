@@ -404,13 +404,16 @@
   (doseq [reason [:done :collected]]
     (let [owner (v/world {:slice-ms 0}) lock (rw/g owner rw/W-LOCK)
           collector (atom nil) register host/on-collect! try-lock host/try-lock!
+          ;; MVCC prunes versions on a separate JVM metadata thread.
+          #?@(:clj [caller (Thread/currentThread)])
           child (with-redefs [host/on-collect! (fn [x f]
                                                  (when (v/world? x) (reset! collector f))
                                                  (register x f))]
                   (v/fork! owner))
           turns (atom 0)]
       (with-redefs [host/try-lock! (fn [lk]
-                                     (when (identical? lk lock) (swap! turns inc))
+                                     (when (and (identical? lk lock) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
+                                       (swap! turns inc))
                                      (try-lock lk))]
         (case reason
           :done (v/release-world! child)
