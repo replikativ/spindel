@@ -125,14 +125,11 @@ An `Interval` packages the old value, new value, and deltas from a signal change
 
 ### Destructuring
 
-Intervals support both map and sequential destructuring:
+Intervals support named lookup and map destructuring:
 
 ```clojure
 ;; Map destructuring
 (let [{:keys [new old deltas]} (track sig)] ...)
-
-;; Sequential destructuring
-(let [[new-val old-val deltas] (track sig)] ...)
 
 ;; Deref for just the current value
 @(track sig)  ;; => current value
@@ -140,23 +137,22 @@ Intervals support both map and sequential destructuring:
 
 ### Merging Intervals
 
-`merge-intervals` combines two intervals, preserving the oldest baseline and concatenating deltas:
+`merge-intervals` combines two intervals, preserving the oldest baseline. Compatible shallow deltas are concatenated in operation order:
 
 ```clojure
 (def iv1 (iv/interval :a :b [{:delta :add :path [0] :value :b}]))
 (def iv2 (iv/interval :b :c [{:delta :update :path [0] :value :c :old-value :b}]))
 
 (iv/merge-intervals iv1 iv2)
-;; => {:old :a, :new :c, :deltas [compacted-deltas...]}
+;; => Interval with :old :a, :new :c and both operations
 ```
 
 This is **associative**: `merge(merge(a,b),c) = merge(a,merge(b,c))`. Used by `accumulate` to preserve deltas under rate control.
 
 ## Typed Delta Algebra
 
-Combinators output a **typed interval** — a map carrying the value, its
-predecessor, the deltas, and the *algebra* under which those deltas
-compose and apply:
+Combinators output a **TypedInterval** carrying the value, its old endpoint,
+the deltas, and the algebra under which those deltas compose and apply:
 
 ```clojure
 {:algebra <delta-algebra>
@@ -167,7 +163,20 @@ compose and apply:
 
 The same accessors (`iv/get-new`, `iv/get-old`, `iv/get-deltas`, `:new`,
 `:old`, `:deltas`) work uniformly on both the `Interval` deftype returned
-by `track` and the typed-interval map returned by combinators.
+by `track` and the `TypedInterval` returned by combinators. Plain maps
+and records are values even if they contain every interval key. Their
+direct interval operations return the value as `new`, nil for `old`
+and `deltas`, false for `has-deltas?`, and the original value on commit.
+
+In v2 a source track interval describes changes since the site's last
+delivery. A first read, expired history, or a replacement without an operation
+log has unknown deltas. Transform intervals describe the supplied endpoints.
+A present nil old endpoint is transformed just like any other value. An absent
+baseline skips old-side evaluation.
+
+`swap-recording-deltas!` applies an ordinary updater to a clean shallow
+wrapper. Only a log descended from the wrapper supplied to that invocation
+is recorded. Plain or unrelated wrapper replacements record unknown deltas.
 
 ### The 3-state `:deltas` contract
 
@@ -176,11 +185,14 @@ by `track` and the typed-interval map returned by combinators.
 | Value | Meaning | Consumer action |
 |-------|---------|-----------------|
 | `nil` | "I don't know what changed." | Recompute from `:new`. |
-| algebra identity (e.g. `(a/empty-deltas alg)`) | "I verified — nothing changed." | Keep cached output. |
+| identity for the endpoints | Verified unchanged for these endpoints. | Keep cached output after validating the baseline. |
 | populated Δ (subject to `apply(:old, Δ) = :new`) | "These changes happened." | Apply Δ incrementally. |
 
-Use `iv/no-change?` to test for the verified-no-change state across both
-legacy and typed intervals.
+Use `iv/no-change?` to test for equal endpoints and valid identity
+operations. Before using any shortcut, require a present last-seen
+baseline matching `old` and its version when available, the same algebra,
+and valid deltas. Otherwise recompute from `new` and reset the baseline.
+`iv/has-deltas?` checks for effective operations through the algebra.
 
 ### Algebras
 
@@ -193,7 +205,16 @@ One collection algebra ships in
   `for-each*`.
 
 A scalar algebra (`a/scalar-algebra`) covers single-value outputs like
-`ireduce`'s result.
+`ireduce`'s result. Scalar replacements can carry nil.
+
+A sequence diff has an integral nonnegative degree D. Grow and shrink
+are integral and between 0 and D, inclusive. The permutation is a
+bijection on [0, D), with unlisted positions fixed. Change and freeze
+indices are within [0, D − shrink). The two endpoints must have sizes
+D − grow and D − shrink. An identity has degree equal to the endpoint
+size and zero operations. Composing two interval diffs requires compatible
+sizes and equal intermediate endpoints. The composed diff applies the
+same changes as applying both diffs in order.
 
 Each algebra forms a monoid `(D, ·, id)` with apply / compose / empty
 operations; combinators rely on these laws (associativity, identity) so
