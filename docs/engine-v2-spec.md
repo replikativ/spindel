@@ -998,7 +998,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
 - **Explicit updates:** `swap-deltas!` requires a two-element vector
   `[new ops]` with `ops` nil or a vector. Operations are opaque to the
   engine. Supplying them promises that applying them to the old value gives
-  `new`. An invalid result leaves value, version and log intact.
+  `new`. An invalid result leaves value, version and log intact. The
+  updater runs inline in the world; if it writes the same source itself,
+  its operations describe a value the update does not replace, so the
+  update records unknown deltas (and, as `swap!`, replaces the nested
+  write's value).
 - **Advisory intervals:** transforms give `TypedInterval` values describing
   the supplied endpoints. Before using a shortcut, a consumer must have
   seen the old endpoint, match its version when supplied, match the algebra
