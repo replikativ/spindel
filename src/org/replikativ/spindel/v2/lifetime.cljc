@@ -2,18 +2,24 @@
   "Detached weak lifetime metadata. No operation enters a world or calls user code."
   (:require [org.replikativ.spindel.v2.host :as hs]))
 
-;; One lock for indexes and owner memberships: no path from this lock takes a
-;; world gate. Application watch maps themselves are changed under that gate.
+;; Weak registries and watch capsule memberships share this lock. Ownership
+;; paths and cleanup joins use the family lock. Neither takes a world gate.
 (defonce ^:private monitor #?(:clj (Object.) :cljs (js-obj)))
 (defn locked [f] #?(:clj (locking monitor (f)) :cljs (f)))
 (defonce ^:private next-id (atom 0))
 (defn- fresh-id [] (swap! next-id inc))
 
-(defrecord Family [worlds generation joins])
+(defrecord Family [worlds generation joins ownership-lock])
 (defrecord Capsule [callbacks owners death])
 (defrecord Owner [id capsules weak-capsules])
 
-(defn family [] (->Family (hs/vmap) (atom 0) (atom {})))
+(defn family []
+  (->Family (hs/vmap) (atom 0) (atom {}) #?(:clj (Object.) :cljs nil)))
+
+(defn with-ownership
+  "Order changes to ownership paths and cleanup joins within a family."
+  [family f]
+  #?(:clj (locking (:ownership-lock family) (f)) :cljs (f)))
 (defn index [] (hs/vmap))
 (defn generation [family] @(:generation family))
 
@@ -113,13 +119,14 @@
   "The world's collection action, built in its own function: a JS closure
    shares its enclosing function's context, so one made in
    `register-world!` (where the world is a local) would keep it alive."
-  [worlds joins idx id ww collected!]
+  [family idx id ww collected!]
   (fn []
     (clear-index! idx id)
-    (locked (fn []
-              (remove-exact! worlds id ww)
-              (doseq [rid (keys (get-in @joins [:targets id]))]
-                (remove-join! joins id rid))))
+    (locked #(remove-exact! (:worlds family) id ww))
+    (with-ownership family
+      #(let [joins (:joins family)]
+         (doseq [rid (keys (get-in @joins [:targets id]))]
+           (remove-join! joins id rid))))
     (when collected! (collected!))))
 
 (defn register-world!
@@ -143,7 +150,7 @@
      ;; Installed before the insertion: a published world always has it (its
      ;; collection removes its entry and acknowledges its owner); before the
      ;; insertion its run removes nothing.
-     (hs/on-collect! w (collection-action worlds (:joins family) idx id ww collected!))
+     (hs/on-collect! w (collection-action family idx id ww collected!))
      (locked #(hs/mput! worlds id ww))
      (try (when (< copied-generation (generation family)) (request! w))
           (catch #?(:clj Throwable :cljs :default) t
