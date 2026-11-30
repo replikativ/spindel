@@ -497,10 +497,12 @@
 (deftest refused-owner-reservation-grants-no-terminal-observation
   (with-turns
     (fn [flush!]
-      (let [w (v/world {:slice-ms 0}) owner (v/fork! w)]
+      (let [w (v/world {:slice-ms 0}) owner (v/fork! w) source (v/fork! w)]
         (v/release-world! owner)
         (flush! owner)
-        (let [child (v/fork! w {:owner owner})]
+        ;; Releasing the owner schedules MVCC pruning on its parent's gate.
+        ;; Fork from its live sibling so this synchronous host call can run.
+        (let [child (v/fork! source {:owner owner})]
           (flush! child)
           (is (try (v/close-world! owner child) false
                    (catch #?(:clj Exception :cljs :default) e (= :close-world (:spindel/invalid (ex-data e)))))))
