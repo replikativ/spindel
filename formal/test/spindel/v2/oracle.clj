@@ -29,6 +29,7 @@
             [spindel.v2.oracle.i15-model :as coherence-model]
             [spindel.v2.state :as s]
             [spindel.v2.cleanup :as cleanup]
+            [spindel.v2.world-close :as close]
             [spindel.v2.edits :as ed]
             [spindel.v2.reach :as reach]
             [spindel.v2.retain :as rt]
@@ -808,8 +809,9 @@
                                           (:boundary (first (:finalizers (s/run-find w run))))
                                           world-id token failed?)))))
       :finalizer-exit (let [[run region tag value] args]
-                        (let [step (apply-item :exit run region (= tag 2) value)
-                              control (:control (en/t26-finish w run region (= tag 2) value))]
+                        (let [requested (nth args 7 (:released w))
+                              step (apply-item :exit run region (= tag 2) value requested)
+                              control (:control (en/t26-finish w run region (= tag 2) value requested))]
                           (cond-> step control
                             (assoc :exit-route [(nth [:returned :unwind :cancelled] (first control)) (last control)
                                                 (if (= 2 (first control)) true
@@ -1023,9 +1025,9 @@
                      (conj {:table :runs :id (nth item 2) :field :sealed-resume
                             :engine (nth item 7 nil) :model (:sealed-resume raw)})
                      (and (= :finalizer-exit (first item)) accepted
-                          (not= (vec (drop 5 item)) (:exit-route raw)))
+                          (not= (subvec (vec item) 5 8) (:exit-route raw)))
                      (conj {:table :runs :id (second item) :field :exit-route
-                            :engine (vec (drop 5 item)) :model (:exit-route raw)}))]
+                            :engine (subvec (vec item) 5 8) :model (:exit-route raw)}))]
             (recur (inc i) w1 (or proj prev)
                    (cond-> (keep (assoc (update acc :checked inc) :operations operations) w1)
                      (or (not= accepted (:accepted outcome)) (seq ds) (seq failed))
@@ -1331,3 +1333,35 @@
               (when (and (contains? e :normalize) (not= (set (:normalize e)) mn))
                 [{:step step :world k :field :normalize :engine (:normalize e) :model mn}]))]
        d))))
+
+(defn check-close-events
+  "Replay the family reservation/acknowledgement journal in ingress order.
+   A reservation's index identifies its token independently of child ids
+   (the same child can participate in multiple transfer reservations)."
+  [events]
+  (let [empty-ledger (close/->CloseLedger false [] 0)]
+    (:failure
+     (reduce-kv
+      (fn [{:keys [ledgers terminal children] :as state} index [kind world a b c d :as event]]
+        (let [ledger (get ledgers world empty-ledger)
+              next (case kind
+                     :request (close/close-request ledger)
+                     :reserve (close/close-reserve ledger index (and (not d) (or c (not (:requested ledger)))))
+                     :ack (close/close-ack ledger a)
+                     :terminal ledger)
+              valid? (case kind
+                       :request (not (:requested ledger))
+                       :reserve (= b (:debt next) (inc (:debt ledger)))
+                       :ack (and (= c (:debt next) (dec (:debt ledger)))
+                                 (case b
+                                   :done (contains? terminal (children a))
+                                   (:transfer :rollback :collected) true
+                                   false))
+                       :terminal (and c (= d (:debt ledger)) (close/terminal-close ledger (or b (zero? a)))))]
+          (if (and valid? (not (contains? terminal world)))
+            (cond-> (assoc-in state [:ledgers world] next)
+              (= kind :reserve) (assoc-in [:children index] a)
+              (= kind :terminal) (update :terminal conj world))
+            (reduced {:failure {:kind :model-replay :event :world-close :index index
+                                :item event :ledger ledger}}))))
+      {:ledgers {} :terminal #{} :children {}} events))))

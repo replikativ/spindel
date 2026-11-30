@@ -4127,7 +4127,7 @@
 
 (a/structure LexicalExit [] (step Outcome) (control (Option ExitControl)))
 (a/defn t26-finish [w :- World, stamp :- Nat, region :- Nat,
-                     failed :- Bool, value :- Nat] LexicalExit
+                     failed :- Bool, value :- Nat, requested :- Bool] LexicalExit
   (let [step (t26-exit w stamp region)
         refused (LexicalExit.mk step (Option.none ExitControl))]
     (if (:accepted step)
@@ -4140,7 +4140,7 @@
             (waiting b q) refused
             (executing b)
             (let [post (:world step)
-                  report (if (Bool.and (:released w) failed)
+                  report (if (Bool.and requested (Bool.and (run-unwinding r) failed))
                            (accept (set-close-failures post
                              (report-failure (CloseFailure.mk (:id r) region (:effect-index r) value)
                                              (:close-failures post))))

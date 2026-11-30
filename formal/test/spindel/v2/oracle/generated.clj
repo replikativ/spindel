@@ -75,10 +75,11 @@
   ([p s deadline] (run-case p s deadline oracle/step-checked))
   ([p s deadline checked-step]
    (try
-     (let [{:keys [family observations failures trace] :as run} (driver/run-program p s deadline)]
+     (let [{:keys [family observations failures trace close-events] :as run} (driver/run-program p s deadline)]
        (assoc run :failure (try
                              (let [allocation (allocator-trace family trace)]
                                (or (:failure allocation)
+                                   (oracle/check-close-events close-events)
                                    (replay-failure (:family allocation) observations checked-step)
                                    (first failures)))
                              (catch Exception e (reported-exception :replay-exception e)))

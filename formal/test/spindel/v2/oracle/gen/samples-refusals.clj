@@ -201,7 +201,7 @@
                  (q! #(v2/pin! c))
                  (q! #(v2/observe! c (fn [_ _])))
                  (q! #(v2/value-async c (fn [_ _])))]]
-        (#'v2/release-world* w)                  ; T21 first
+        (v2/release-world! w)                  ; T21 first
         (hs/unlock! lk)
         (#'v2/process! w)
         (prn :43-ops (mapv #(deref % 2000 :timeout) ops)))

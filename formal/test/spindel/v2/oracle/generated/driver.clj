@@ -118,7 +118,7 @@
                    (max-arg #{:signal} #(if (vector? (first %)) (count (first %)) 0))
                    (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
     {:fork-depth (apply max (vals depths))
-     :depth (max (max-arg #{:cleanup-task} (constantly 1)) (max-arg #{:scoped-task} first))
+     :depth (max (max-arg #{:cleanup-task :close-task} (constantly 1)) (max-arg #{:scoped-task} first))
      :width width :effects (+ width 2)}))
 
 (defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
@@ -151,6 +151,8 @@
             op (v2/cleanup-operation w (@worlds a) (fn [ok _] (vreset! ack ok) nil))]
         (put ack)
         (out (task (try b (finally (v2/await-finalization op))))))
+      :close-task (let [target (@worlds a)]
+                    (out (task (try b (finally (v2/await-finalization (v2/close-world! target)))))))
       :finish-cleanup (@(get-result a) b)
       :all (let [hs (mapv handle a)] (out (spin (await-all hs))))
       :any (let [hs (mapv handle a)] (out (task (await-any hs))))
@@ -282,7 +284,7 @@
                                                        (execute! state w cmd)
                                                        [:ok nil]
                                                        (catch Exception e [:error e]))))))
-                            (when (#{:read :observer-value :merge :refused-delivery :publication :cleanup-task} op)
+                            (when (#{:read :observer-value :merge :refused-delivery :publication :cleanup-task :close-task} op)
                               (await-reply! scheduler reply id)
                               (drain! scheduler)
                               (check! failures state cmd))
@@ -299,14 +301,19 @@
                   (v2/release-world! w))
               _ (drain! scheduler)
               obs (checkpoint @worlds :finished)
+              events (verify/close-events root)
+              terminals (into #{} (keep (fn [[tag id]] (when (= tag :terminal) id))) events)
               family (into (by-world)
                            (map (fn [[k w]]
                                   (let [log (verify/log w)]
                                     (when-not (and (v2/complete? w)
+                                                   (terminals (v2/world-id w))
+                                                   (zero? (host/kids-count (aget ^objects w row/W-KIDS)))
+                                                   (nil? (aget ^objects w row/W-CLOSING-KIDS))
                                                    (= 1 (.size ^java.util.Map (aget ^objects w row/W-REG))))
                                       (vswap! failures conj {:kind :host :event :final-state :world k
                                                              :observation (get-in obs [:obs k])}))
                                     [k (assoc (get @(:boundaries state) k)
                                               :log log :engine-id (v2/world-id w) :refusal-state? true)]))) @worlds)]
-          {:family family :observations [settled obs] :failures @failures
+          {:family family :close-events events :observations [settled obs] :failures @failures
            :trace @trace :decisions @(:decisions scheduler) :limits limits})))))

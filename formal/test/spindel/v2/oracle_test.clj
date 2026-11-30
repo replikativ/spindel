@@ -1333,3 +1333,24 @@
     (is (empty? (replay xs)))
     (is (seq (replay (update-in xs [q :owner-events]
                                 (fn [events] (mapv #(if (= :instance (first %)) (assoc % 3 9999) %) events))))))))
+
+(deftest world-close-join-cancelled-while-fork-inherits-wait
+  (let [root (log "z66b-root") target (log "z66b-target")
+        forks (fn [xs] (keep-indexed #(when (= :fork-host (first (:item %2))) %1) xs))
+        [target-at copy-at] (forks root)
+        family {:root {:kind :root :log root}
+                :target {:kind :fork-host :from :root :at target-at :log target}
+                :native {:kind :fork-host :from :target :at (first (forks target)) :log (log "z66b-native")}
+                :copy {:kind :fork-host :from :root :at copy-at :log (log "z66b-copy")}}]
+    (doseq [[k {:keys [res]}] (o/replay-family family :strict? true)]
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (name k)))))
+
+(deftest close-debt-checked-at-every-transition
+  (let [events (log "z66b-events")
+        at (first (keep-indexed #(when (= :ack (first %2)) %1) events))
+        item (events at)]
+    (is (nil? (o/check-close-events events)))
+    (is (some? (o/check-close-events (assoc-in events [at 2] 90000))))
+    (is (some? (o/check-close-events (update-in events [at 4] inc))))
+    (is (some? (o/check-close-events (into (subvec events 0 at) (subvec events (inc at))))))
+    (is (some? (o/check-close-events (into (conj (subvec events 0 at) item) (subvec events at)))))))
