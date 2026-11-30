@@ -23,6 +23,7 @@
             [org.replikativ.spindel.dom.commit :as commit]
             [org.replikativ.spindel.dom.cache :as cache]
             [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.incremental.sequence-algebra :as sa]
             [org.replikativ.spindel.dom.foreach :as foreach]
@@ -91,7 +92,7 @@
   (testing "a conditional child appears; five distinct builds of the new
             state committed in sequence insert it exactly once"
     (with-ctx [_rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             base (vn :div :el-shell {:class "shell"} nil (text "static"))
             ;; five DISTINCT builds of the expanded state — distinct objects,
             ;; equal content: exactly what the N-builds window produces and
@@ -117,7 +118,7 @@
             legitimate re-add — but a collapse build replayed after expand
             removes once, not twice (no live-sibling deletion)"
     (with-ctx [_rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             collapsed (fn [] (vn :div :el-shell {:class "shell"} nil (text "s")))
             expanded  (fn [] (vn :div :el-shell {:class "shell"}
                                  (vn :ul :el-items {:class "items"} (text "one"))
@@ -136,7 +137,7 @@
   (testing "an attr change applies once across distinct builds; a genuinely
             newer build still applies its residual"
     (with-ctx [_rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             v (fn [cls] (vn :div :el-shell {:class cls} (text "s")))]
         (mount! discharge (v "a"))
         (reset! log [])
@@ -168,7 +169,7 @@
             once — the .sub-items duplication of the acceptance test, at
             unit scale"
     (with-ctx [_rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)]
+      (let [{:keys [discharge log]} (make-mock-discharge)]
         (mount! discharge (shell-with-frag ["a" "b"]))
         (reset! log [])
         (dotimes [_ 3]
@@ -181,7 +182,7 @@
             child appears; repeated commits of distinct builds insert the
             nested container once (recursion into surviving keyed items)"
     (with-ctx [_rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             item (fn [open?]
                    (let [slots [(cache/make-slot (text "hd"))
                                 (cache/make-slot

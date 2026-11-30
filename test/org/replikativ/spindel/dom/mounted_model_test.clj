@@ -22,6 +22,7 @@
             [org.replikativ.spindel.dom.commit :as commit]
             [org.replikativ.spindel.dom.cache :as cache]
             [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.test-helpers :refer [with-ctx]]))
 
@@ -50,7 +51,7 @@
   (testing "prev-minus-new addresses lose caches and registry entries;
             addresses in both trees are untouched"
     (with-ctx [_ctx]
-      (let [{:keys [discharge elements]} (disch/make-mock-discharge)
+      (let [{:keys [discharge elements]} (make-mock-discharge)
             prev (vn :div :el-root (vn :span :el-keep) (vn :ul :el-gone))
             new' (vn :div :el-root (vn :span :el-keep) nil)]
         (doseq [a [:el-root :el-keep :el-gone]]
@@ -69,7 +70,7 @@
             present in BOTH trees — even under a different parent — is not
             in the difference, so nothing can evict it"
     (with-ctx [_ctx]
-      (let [{:keys [discharge]} (disch/make-mock-discharge)
+      (let [{:keys [discharge]} (make-mock-discharge)
             prev (vn :div :el-root (vn :section :el-old-parent (vn :p :el-moved)))
             new' (vn :div :el-root (vn :article :el-new-parent (vn :p :el-moved)))]
         (cache/set-slot-cache! :el-moved [])
@@ -83,7 +84,7 @@
   (testing "the keyed-cache leak (dead fragment) and the PR#39 bug (live
             fragment evicted via a dead parent) — both structural now"
     (with-ctx [_ctx]
-      (let [{:keys [discharge]} (disch/make-mock-discharge)
+      (let [{:keys [discharge]} (make-mock-discharge)
             fragment (assoc (frag/keyed-fragment [(li "a")] nil) :addr :el-frag)
             with-frag (vn :div :el-root (vn :section :el-sec fragment))
             ;; the fragment SURVIVES a parent churn (moves to a new section)

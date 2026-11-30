@@ -12,7 +12,7 @@
             [examples.todo-app :as app]
             [org.replikativ.spindel.engine.core :as ec]
             [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.test-helpers :refer [async with-ctx run-spin!]]
@@ -100,7 +100,7 @@
    (deftest test-remove-todo-with-rendering
      (testing "Removing todo triggers correct DOM operations"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                todos (app/make-todos-signal)
                filter-sig (app/make-filter-signal)
                app (app/make-app-spin todos filter-sig)]
@@ -197,7 +197,7 @@
    (deftest test-app-spin-reactive-updates
      (testing "App spin re-renders on signal changes"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                todos (app/make-todos-signal)
                filter-sig (app/make-filter-signal)
                app (app/make-app-spin todos filter-sig)
@@ -224,7 +224,7 @@
      "Run a test scenario that exercises the full reactive cycle."
      []
      (let [rt (ctx/create-execution-context)
-           {:keys [discharge log]} (disch/make-mock-discharge)
+           {:keys [discharge log]} (make-mock-discharge)
            execution-trace (atom [])]
        (try
          (binding [ec/*execution-context* rt]
@@ -298,7 +298,7 @@
    (deftest test-o-delta-rendering
      (testing "Rendering is O(delta), not O(n)"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                todos (app/make-todos-signal)
                filter-sig (app/make-filter-signal)
                app (app/make-app-spin todos filter-sig)]

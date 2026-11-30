@@ -12,6 +12,7 @@
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.v2.dom.commit :as commit]
             [org.replikativ.spindel.v2.dom.cache :as cache]
+            [org.replikativ.spindel.v2.dom.mock :as mock]
             [org.replikativ.spindel.dom.discharge :as disch]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.dom.core :as dom-core]))
@@ -46,7 +47,7 @@
   (testing "prev-minus-new addresses lose caches and registry entries;
             addresses in both trees are untouched"
     (let [store (cache/new-store)
-          {:keys [discharge elements]} (disch/make-mock-discharge)
+          {:keys [discharge elements]} (mock/make-mock)
           prev (vn :div :el-root (vn :span :el-keep) (vn :ul :el-gone))
           new' (vn :div :el-root (vn :span :el-keep) nil)]
       (doseq [a [:el-root :el-keep :el-gone]]
@@ -64,7 +65,7 @@
   (testing "an address present in both trees, even under a different
             parent, is not in the difference, so nothing evicts it"
     (let [store (cache/new-store)
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (mock/make-mock)
           prev (vn :div :el-root (vn :section :el-old-parent (vn :p :el-moved)))
           new' (vn :div :el-root (vn :article :el-new-parent (vn :p :el-moved)))]
       (cache/set-slot-cache! store :el-moved [])
@@ -79,7 +80,7 @@
   (testing "a live fragment survives a dead parent; a dead fragment's keyed
             cache retires with no cascade"
     (let [store (cache/new-store)
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (mock/make-mock)
           f (fragment :el-frag ["a"])
           with-frag (vn :div :el-root (vn :section :el-sec f))
           churned (vn :div :el-root (vn :article :el-sec2 f))
@@ -108,7 +109,7 @@
   "Mounts `vnode` on a fresh mock and store: render-initial! and seed."
   [vnode]
   (let [store (cache/new-store)
-        {:keys [discharge] :as m} (disch/make-mock-discharge)]
+        {:keys [discharge] :as m} (mock/make-mock)]
     (binding [disch/*rendered-addrs* (atom {})]
       (disch/render-initial! discharge vnode))
     (commit/seed-subtree-caches! store vnode)
@@ -160,7 +161,7 @@
   (testing "a commit of an address with no element records a violation"
     (disch/collect-violations!)
     (let [store (cache/new-store)
-          {:keys [discharge]} (disch/make-mock-discharge)]
+          {:keys [discharge]} (mock/make-mock)]
       (commit/commit-update! discharge store nil (vn :div :el-unbound))
       (is (= [::commit/commit-unbound-addr] (mapv :kind (disch/drain-violations!)))))))
 

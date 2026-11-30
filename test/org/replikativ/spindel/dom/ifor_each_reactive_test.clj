@@ -21,7 +21,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.dom.elements :as el]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.foreach :as foreach]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.signal :as sig]
@@ -73,7 +73,7 @@
                                             {:file "test" :line 1 :column 1}
                                             :id render-fn items))]
                            (el/ul {:class "items"} frag)))
-            {:keys [discharge log]} (disch/make-mock-discharge)]
+            {:keys [discharge log]} (make-mock-discharge)]
         (render/render-spin! nil parent-spin discharge)
         @parent-spin
         (await-drain ctx)

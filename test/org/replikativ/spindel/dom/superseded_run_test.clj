@@ -21,7 +21,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.dom.elements :as el]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.signal :as sig]
             [org.replikativ.spindel.effects.track :refer [track]]
@@ -46,7 +46,7 @@
   (testing "run builds, suspends, is superseded — the committed run must still
             carry the attribute update and the conditional child"
     (with-ctx [rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             a (sig/signal 0)
             s (spin
                (let [{av :new} (track a)
@@ -86,7 +86,7 @@
   (testing "after a superseded transition, the following transition operates on
             children the DOM actually holds — not on the cache's fiction"
     (with-ctx [rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             a (sig/signal 0)
             s (spin
                (let [{av :new} (track a)
@@ -133,7 +133,7 @@
             tree's caches were never promoted, the re-run reconciles against
             nil and re-emits the whole mount as :add deltas"
     (with-ctx [rt]
-      (let [{:keys [discharge log]} (disch/make-mock-discharge)
+      (let [{:keys [discharge log]} (make-mock-discharge)
             a (sig/signal 0)
             s (spin
                (let [{_ :new} (track a)]

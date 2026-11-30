@@ -17,6 +17,7 @@
                :cljs [cljs.test :refer-macros [deftest is testing use-fixtures]])
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.dom.foreach :as foreach]
             [org.replikativ.spindel.dom.fragment :as frag]
@@ -76,7 +77,7 @@
    (deftest test-todo-app-initial-render
      (testing "Todo app renders initial empty state"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                todos (sig/signal [])
                app-spin (spin
                          (let [{:keys [new]} (track todos)]
@@ -105,7 +106,7 @@
    (deftest test-todo-app-add-item
      (testing "Adding todo item triggers re-render"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                todos (sig/signal [])
                render-count (atom 0)
                app-spin (spin
@@ -133,7 +134,7 @@
    (deftest test-todo-app-multiple-items
      (testing "Multiple todos render correctly"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                todos (sig/signal [])
                last-item-count (atom 0)
                app-spin (spin
@@ -170,7 +171,7 @@
    (deftest test-todo-app-update-item
      (testing "Updating todo triggers re-render with new state"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                todos (sig/signal [{:id "1" :text "Buy milk" :done false}])
                last-done-status (atom nil)
                app-spin (spin
@@ -202,7 +203,7 @@
    (deftest test-todo-app-stats-update
      (testing "Stats update correctly when items change"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                todos (sig/signal [])
                last-stats (atom {:total 0 :done 0})
                app-spin (spin
@@ -251,7 +252,7 @@
 #?(:clj
    (deftest test-keyed-fragment-in-parent
      (testing "KeyedFragment renders correctly as child of element"
-       (let [{:keys [discharge log]} (disch/make-mock-discharge)
+       (let [{:keys [discharge log]} (make-mock-discharge)
              items [(el/li "A") (el/li "B") (el/li "C")]
              fragment (frag/keyed-fragment items nil)
              parent (el/ul fragment)]

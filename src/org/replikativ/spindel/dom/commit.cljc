@@ -65,6 +65,90 @@
             [replikativ.logging :as log]))
 
 ;; =============================================================================
+;; Mount refs as a commit effect (R5)
+;; =============================================================================
+;;
+;; Inside a commit, `render-initial!` creates a subtree DETACHED — its
+;; parent's `append-child!` / `insert-child!` / `replace-child!` runs only
+;; after it returns — so a ref fired from inside it saw a node with no parent.
+;; While a commit is in progress mount refs are therefore QUEUED, through the
+;; discharge's `*mount-hooks*`, and `with-mount-effects` fires them once every
+;; DOM write of the commit has landed (and the caches have advanced).
+;;
+;; Order: each created subtree contributes its refs in POST-ORDER (descendants
+;; before their ancestor, siblings left to right); subtrees contribute in the
+;; order the commit created them. Unmount refs (nil) are NOT queued: they fire
+;; during the walk, while the departing element is still attached.
+;;
+;; Attachment is tracked, so a commit that throws partway still fires the refs
+;; of the subtrees it DID attach, and none of the subtree that was built but
+;; never attached. The queue is two vectors: `:pending` (the subtree under
+;; construction) and `:attached`; every attach of a `render-initial!` result
+;; calls `subtree-attached!` (the discharge through the `:attached` hook),
+;; which moves `:pending` over.
+
+(def ^:dynamic *mount-effects*
+  "A volatile of `{:attached [[vnode el] ...] :pending [[vnode el] ...]}` —
+   the mount refs pending for the current commit — or nil outside a commit."
+  nil)
+
+(defn- call-ref! [vnode el]
+  (when-let [ref-fn (:ref vnode)]
+    (try
+      (ref-fn el)
+      (catch #?(:clj Throwable :cljs :default) e
+        (log/error ::ref-callback-error {:tag (:tag vnode) :el el :error e})))))
+
+(defn subtree-attached!
+  "Record that the subtree(s) `render-initial!` just built have been attached
+   to the committed tree (or the render container). Their queued mount refs
+   now fire even if the rest of the commit throws. A no-op outside
+   `with-mount-effects`."
+  []
+  (when-let [q *mount-effects*]
+    (vswap! q (fn [{:keys [attached pending]}]
+                {:attached (into attached pending) :pending []}))))
+
+(def ^:private mount-effect-hooks
+  {:created (fn [vnode el]
+              (when (:ref vnode)
+                (vswap! *mount-effects* update :pending conj [vnode el])))
+   ;; unmount refs fire inline, during the walk
+   :removed (fn [vnode]
+              (binding [disch/*mount-hooks* nil]
+                (disch/call-refs-on-unmount! vnode)))
+   :attached subtree-attached!})
+
+(defn with-mount-effects
+  "Run `(f)` as one commit step: every mount ref `render-initial!` produces
+   inside it is deferred until `f` returns, then fired in queue order (see
+   `*mount-effects*`). Returns `f`'s value.
+
+   If `f` throws, the refs of the subtrees it had already attached
+   (`subtree-attached!`) fire, in queue order, and the exception is rethrown;
+   refs of a subtree built but never attached are dropped.
+
+   Nested calls get their own queue — a commit triggered synchronously from
+   inside another commit's ref flushes on its own completion."
+  [f]
+  (let [q (volatile! {:attached [] :pending []})
+        result (try
+                 (binding [*mount-effects* q
+                           disch/*mount-hooks* mount-effect-hooks]
+                   (f))
+                 (catch #?(:clj Throwable :cljs :default) e
+                   (doseq [[vnode el] (:attached @q)]
+                     (call-ref! vnode el))
+                   (throw e)))
+        {:keys [attached pending]} @q]
+    ;; on completion everything queued is in the tree: a `render-initial!`
+    ;; result the commit attaches without calling `subtree-attached!` is
+    ;; still `:pending` here, and it fires in creation order all the same
+    (doseq [[vnode el] (into attached pending)]
+      (call-ref! vnode el))
+    result))
+
+;; =============================================================================
 ;; Helpers
 ;; =============================================================================
 
@@ -273,9 +357,9 @@
    the render effect's `:current-vdom`.
 
    Mount refs of subtrees the walk creates fire after BOTH steps, on
-   attached elements (R5, `disch/with-mount-effects`)."
+   attached elements (R5, `with-mount-effects`)."
   [discharge prev-vdom new-vdom]
-  (disch/with-mount-effects
+  (with-mount-effects
     (fn []
       (binding [disch/*rendered-addrs* (atom {})]
         (commit-reconcile* discharge new-vdom))
@@ -292,11 +376,11 @@
    CURRENT state, which is exactly what should be applied.
 
    One commit step: mount refs of created subtrees fire after the walk,
-   on attached elements (R5, `disch/with-mount-effects`).
+   on attached elements (R5, `with-mount-effects`).
 
    Returns nil."
   [discharge vnode]
-  (disch/with-mount-effects #(commit-reconcile* discharge vnode)))
+  (with-mount-effects #(commit-reconcile* discharge vnode)))
 
 (defn- commit-reconcile*
   [discharge vnode]

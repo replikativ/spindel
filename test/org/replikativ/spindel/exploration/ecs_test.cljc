@@ -24,7 +24,7 @@
             [org.replikativ.spindel.engine.core :as ec]
             [org.replikativ.spindel.engine.context :as ctx]
             [org.replikativ.spindel.dom.elements :as el]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.dom.foreach :as foreach]
             #?(:clj [org.replikativ.spindel.test-async :refer [await-drain]])
@@ -450,7 +450,7 @@
    (deftest test-world-render-with-signal
      (testing "World renders correctly through signal + spin"
        (th/with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                world-sig (sig/signal (make-world [(make-entity "e1" :health 100)
                                                   (make-entity "e2" :health 50)]))
                render-count (atom 0)
@@ -481,7 +481,7 @@
    (deftest test-add-entity-triggers-render
      (testing "Adding entity triggers re-render"
        (th/with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                world-sig (sig/signal (make-world [(make-entity "e1" :health 100)]))
                entity-counts (atom [])
 
@@ -511,7 +511,7 @@
    (deftest test-remove-entity-triggers-render
      (testing "Removing entity triggers re-render"
        (th/with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                world-sig (sig/signal (make-world [(make-entity "e1" :health 100)
                                                   (make-entity "e2" :health 50)
                                                   (make-entity "e3" :health 75)]))
@@ -537,7 +537,7 @@
    (deftest test-sparse-updates-efficient
      (testing "Updating 1 of 100 entities only re-renders once"
        (th/with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                ;; Create world with 100 entities
                initial-entities (for [i (range 100)]
                                   (make-entity (str "e" i) :health 100))

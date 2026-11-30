@@ -5,6 +5,8 @@
             [org.replikativ.spindel.dom.core :as dom]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
+            [org.replikativ.spindel.dom.commit :as commit]
             [org.replikativ.spindel.dom.foreign :as foreign]
             [org.replikativ.spindel.engine.core :as ec]
             [org.replikativ.spindel.engine.context :as ctx]
@@ -18,7 +20,7 @@
   (testing "Ref callback is called with element on mount"
     (let [ref-calls (atom [])
           ref-fn (fn [el] (swap! ref-calls conj {:event :call :el el}))
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           app (dom/make-vnode :div {:ref ref-fn})]
       (disch/render-initial! discharge app)
       ;; Ref callback should have been called once with the element
@@ -32,7 +34,7 @@
   (testing "Ref callbacks are called for nested elements"
     (let [outer-calls (atom [])
           inner-calls (atom [])
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           app (dom/make-vnode :div {:ref (fn [el] (swap! outer-calls conj el))}
                               [(dom/make-vnode :span {:ref (fn [el] (swap! inner-calls conj el))})])]
       (disch/render-initial! discharge app)
@@ -43,7 +45,7 @@
   (testing "inside with-mount-effects, mount refs wait for the commit to
             finish and then fire in post-order (R5)"
     (let [calls (atom [])
-          {:keys [discharge log]} (disch/make-mock-discharge)
+          {:keys [discharge log]} (make-mock-discharge)
           rec (fn [label] (fn [el] (when el (swap! calls conj label))))
           app (dom/make-vnode :div {:ref (rec :root)}
                               [(dom/make-vnode :section {:ref (rec :section)}
@@ -51,7 +53,7 @@
                                                 (dom/make-vnode :b {:ref (rec :leaf-2)})])
                                (dom/make-vnode :p {:ref (rec :tail)})])
           seen-inside (atom nil)]
-      (disch/with-mount-effects
+      (commit/with-mount-effects
         (fn []
           (let [el (disch/render-initial! discharge app)]
             (disch/append-child! discharge :container el))
@@ -63,10 +65,10 @@
           "the attaching write happened before any ref")))
   (testing "a commit that throws before attaching fires none of its mount refs"
     (let [calls (atom [])
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           app (dom/make-vnode :div {:ref (fn [el] (swap! calls conj el))})]
       (is (thrown? #?(:clj Exception :cljs :default)
-                   (disch/with-mount-effects
+                   (commit/with-mount-effects
                      (fn []
                        (disch/render-initial! discharge app)
                        (throw (ex-info "commit failed" {}))))))
@@ -76,7 +78,7 @@
   (testing "a commit that throws partway fires the mount refs of the subtrees
             it attached, and none of the subtree it never attached (R5)"
     (let [calls (atom [])
-          {:keys [discharge log]} (disch/make-mock-discharge)
+          {:keys [discharge log]} (make-mock-discharge)
           ;; the mock records every write by swapping `log`: a validator that
           ;; rejects one attribute write makes the discharge throw right there
           _ (set-validator! log (fn [entries]
@@ -91,7 +93,7 @@
                                   (dom/make-vnode :b {:ref (rec :item-2-boom)
                                                       :data-boom "x"})])]
       (is (thrown? #?(:clj Exception :cljs :default)
-                   (disch/with-mount-effects
+                   (commit/with-mount-effects
                      (fn []
                        (disch/apply-child-delta! discharge :list
                                                  {:delta :add-fragment
@@ -108,7 +110,7 @@
     (let [ref-calls (atom [])
           ref-fn (fn [el] (swap! ref-calls conj el))
           vnode (dom/make-vnode :div {:ref ref-fn})
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           parent-el :mock-parent]
       ;; First render the element
       (let [el (disch/render-initial! discharge vnode)]
@@ -127,7 +129,7 @@
           new-calls (atom [])
           old-vnode (dom/make-vnode :div {:ref (fn [el] (swap! old-calls conj el))})
           new-vnode (dom/make-vnode :span {:ref (fn [el] (swap! new-calls conj el))})
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           parent-el :mock-parent]
       ;; First render the old element
       (disch/render-initial! discharge old-vnode)
@@ -152,7 +154,7 @@
           ref-fn (fn [_el]
                    (reset! error-thrown true)
                    (throw (#?(:clj Exception. :cljs js/Error.) "Test error")))
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           app (dom/make-vnode :div {:ref ref-fn})]
       ;; Should not throw
       (disch/render-initial! discharge app)
@@ -217,7 +219,7 @@
               vnode (foreign/foreign-node*
                      {:file "test" :line 1 :column 1}
                      {:on-mount (fn [el] (swap! mount-calls conj el))})
-              {:keys [discharge]} (disch/make-mock-discharge)]
+              {:keys [discharge]} (make-mock-discharge)]
           (disch/render-initial! discharge vnode)
           (is (= 1 (count @mount-calls)))
           (is (some? (first @mount-calls))))))))
@@ -230,7 +232,7 @@
               vnode (foreign/foreign-node*
                      {:file "test" :line 1 :column 1}
                      {:on-unmount (fn [_] (swap! unmount-calls conj :unmounted))})
-              {:keys [discharge]} (disch/make-mock-discharge)
+              {:keys [discharge]} (make-mock-discharge)
               parent-el :mock-parent]
           (disch/render-initial! discharge vnode)
           (is (empty? @unmount-calls) "Unmount should not be called yet")
@@ -252,7 +254,7 @@
                       :on-unmount (fn [_]
                                     (reset! unmount-error true)
                                     (throw (#?(:clj Exception. :cljs js/Error.) "Unmount error")))})
-              {:keys [discharge]} (disch/make-mock-discharge)
+              {:keys [discharge]} (make-mock-discharge)
               parent-el :mock-parent]
           (disch/render-initial! discharge vnode)
           (is @mount-error "Mount callback should have been called")
@@ -278,7 +280,7 @@
                                               :class "new"
                                               :data-x "2"})
                         (assoc :key "k1" :addr ::keyed-child-1))
-          {:keys [discharge log]} (disch/make-mock-discharge)
+          {:keys [discharge log]} (make-mock-discharge)
           parent-el :mock-parent]
       ;; Initial mount.
       (let [el (disch/render-initial! discharge old-vnode)]
@@ -314,7 +316,7 @@
                              (assoc :addr ::tag-old))
                new-vnode (-> (dom/make-vnode :span {:ref (fn [el] (swap! new-calls conj el))})
                              (assoc :addr ::tag-old))
-               {:keys [discharge]} (disch/make-mock-discharge)
+               {:keys [discharge]} (make-mock-discharge)
                parent-el :mock-parent]
            (disch/render-initial! discharge old-vnode)
            (reset! old-calls [])
@@ -336,7 +338,7 @@
                (-> (dom/make-vnode :div {:ref ref-fn :data-i (str i)})
                    (assoc :key "stable" :addr ::stable-child)))
           v0 (mk 0)
-          {:keys [discharge]} (disch/make-mock-discharge)
+          {:keys [discharge]} (make-mock-discharge)
           parent-el :mock-parent]
       (disch/render-initial! discharge v0)
       (is (= 1 @ref-calls) "Initial mount fires ref once")

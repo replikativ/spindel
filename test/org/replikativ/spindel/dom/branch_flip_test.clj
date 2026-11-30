@@ -32,7 +32,7 @@
   either discharge or fail loudly."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.effects.await :refer [await]]
@@ -46,7 +46,7 @@
   "Mount `mk`'s spin with the signal true, flip it to false, and report what the
   flip discharged. Returns {:ops n :texts [...] :parent n :child n}."
   [rt mk]
-  (let [{:keys [discharge log]} (disch/make-mock-discharge)
+  (let [{:keys [discharge log]} (make-mock-discharge)
         loading? (sig/signal true)
         parent-runs (atom 0)
         child-runs (atom 0)

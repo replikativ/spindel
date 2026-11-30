@@ -69,10 +69,10 @@
   "Perform initial mount of vdom to container.
 
   Mount refs fire after the root is appended to `container` and the caches
-  are seeded (R5, `disch/with-mount-effects`)."
+  are seeded (R5, `commit/with-mount-effects`)."
   [render-state vdom]
   (let [{:keys [container discharge]} render-state]
-    (disch/with-mount-effects
+    (commit/with-mount-effects
       (fn []
         ;; Clear any existing content
         (when container
@@ -82,7 +82,7 @@
           ;; Append to container
           (when (and container root-el)
             (.appendChild container root-el)
-            (disch/subtree-attached!)))
+            (commit/subtree-attached!)))
         ;; The whole tree just reached the DOM: SEED the caches from the tree
         ;; itself. This replaces promoting the build's staging — staging is
         ;; last-write-wins per address, so when several builds raced before
@@ -118,7 +118,7 @@
       (do
         (log/debug :render/root-replace {:old (:addr current-vdom)
                                          :new (:addr new-vdom)})
-        (disch/with-mount-effects
+        (commit/with-mount-effects
           (fn []
             (binding [disch/*rendered-addrs* (atom {})]
               ;; Refs cycle for the WHOLE old tree — every element is physically
@@ -132,7 +132,7 @@
                   (set! (.-innerHTML container) "")
                   (when root-el
                     (.appendChild container root-el)
-                    (disch/subtree-attached!))))
+                    (commit/subtree-attached!))))
               ;; The new tree is in the DOM: seed its caches from the tree, then
               ;; retire everything the old tree held that the new one does not —
               ;; the mounted model is the difference between the two committed

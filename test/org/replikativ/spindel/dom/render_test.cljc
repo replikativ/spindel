@@ -12,6 +12,7 @@
             [org.replikativ.spindel.dom.core :as dom]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.dom.foreach :as foreach]
@@ -69,7 +70,7 @@
 
 (deftest test-initial-mount
   (testing "Initial mount creates elements"
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
+    (let [{:keys [discharge log]} (make-mock-discharge)
           vdom (el/div {:class "app"}
                        (el/h1 "Hello")
                        (el/p "World"))
@@ -83,7 +84,7 @@
 
 (deftest test-update-render-no-deltas
   (testing "Update render with same attrs does minimal work"
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
+    (let [{:keys [discharge log]} (make-mock-discharge)
           ;; Build BOTH roots from ONE call site. Identity is the address, and an
           ;; address embeds the source location: two `el/div` forms on different
           ;; lines are two different elements, and re-rendering "the same" root
@@ -130,7 +131,7 @@
 
 (deftest test-discharge-keyed-fragment
   (testing "Discharge renders KeyedFragment items"
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
+    (let [{:keys [discharge log]} (make-mock-discharge)
           items [(el/li "A") (el/li "B")]
           frag (frag/keyed-fragment items nil)]
       (disch/render-initial! discharge frag)
@@ -145,7 +146,7 @@
 
 (deftest test-address-based-element-refs
   (testing "Element references are stored and found by address"
-    (let [{:keys [discharge]} (disch/make-mock-discharge)
+    (let [{:keys [discharge]} (make-mock-discharge)
           ;; one source location, invoked twice — builds are pure values
           ;; under commit-time reconciliation, and identity is the address
           build (fn [] (el/div {:class "test"} (el/span "Hello")))
@@ -165,7 +166,7 @@
    (deftest test-initial-render-creates-elements
      (testing "Initial render creates all DOM elements"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                counter (sig/signal 0)
                render-spin (spin
                             (let [iv (track counter)
@@ -189,7 +190,7 @@
    (deftest test-signal-update-triggers-rerender
      (testing "Signal update triggers spin re-execution"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                counter (sig/signal 0)
                render-count (atom 0)
                last-value (atom nil)
@@ -218,7 +219,7 @@
    (deftest test-deltaable-collection-deltas-available
      (testing "Deltaable collection deltas are available in track"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                items (sig/signal [])
                captured-deltas (atom nil)
                render-spin (spin
@@ -252,7 +253,7 @@
    (deftest test-multiple-updates-produce-deltas
      (testing "Multiple signal updates produce corresponding deltas"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                items (sig/signal [])
                delta-history (atom [])
                render-spin (spin
@@ -301,7 +302,7 @@
    (deftest test-remove-produces-remove-delta
      (testing "Removing from deltaable produces :remove delta"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                items (sig/signal [{:id "1" :text "A"}
                                   {:id "2" :text "B"}
                                   {:id "3" :text "C"}])
@@ -335,7 +336,7 @@
    (deftest test-filter-vec-produces-multiple-remove-deltas
      (testing "filter-vec produces :remove delta for each filtered item"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                items (sig/signal [{:id "1" :done false}
                                   {:id "2" :done true}
                                   {:id "3" :done false}
@@ -367,7 +368,7 @@
    (deftest test-render-count-matches-signal-updates
      (testing "Render count matches number of signal updates"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                counter (sig/signal 0)
                render-count (atom 0)
                render-spin (spin
@@ -393,7 +394,7 @@
    (deftest test-old-value-available-in-interval
      (testing "Old value is available via interval for comparison"
        (with-ctx [rt]
-         (let [{:keys [discharge]} (disch/make-mock-discharge)
+         (let [{:keys [discharge]} (make-mock-discharge)
                counter (sig/signal 0)
                captured-old (atom nil)
                captured-new (atom nil)

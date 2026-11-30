@@ -36,6 +36,7 @@
                :cljs [cljs.test :refer-macros [deftest is testing use-fixtures]])
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.dom.foreach :as foreach]
             [org.replikativ.spindel.dom.fragment :as frag]
@@ -200,7 +201,7 @@
 (defn render-vdom-to-dom
   "Render a vdom to MockDischarge and return DOM state."
   [vdom]
-  (let [{:keys [discharge log]} (disch/make-mock-discharge)]
+  (let [{:keys [discharge log]} (make-mock-discharge)]
     (disch/render-initial! discharge vdom)
     (simulate-dom @log)))
 
@@ -245,7 +246,7 @@
                 direct-structure (vdom-to-structure direct-vdom)]
 
             ;; Incremental path: use signal + spin with delta-producing mutation
-            (let [{:keys [discharge]} (disch/make-mock-discharge)
+            (let [{:keys [discharge]} (make-mock-discharge)
                   ;; Create signal with initial state
                   state-sig (sig/signal initial-state)
                   captured-deltas (atom nil)
@@ -539,7 +540,7 @@
    (deftest test-signal-based-list-add
      (testing "Signal-based list addition produces correct deltas"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                items (sig/signal [])
                render-count (atom 0)
                captured-deltas (atom nil)
@@ -576,7 +577,7 @@
    (deftest test-signal-based-list-remove
      (testing "Signal-based list removal produces correct deltas"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                items (sig/signal [{:id "1" :text "A"}
                                   {:id "2" :text "B"}])
                captured-deltas (atom nil)
@@ -608,7 +609,7 @@
    (deftest test-signal-based-list-update
      (testing "Signal-based list update produces correct deltas"
        (with-ctx [rt]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                items (sig/signal [{:id "1" :text "A"}
                                   {:id "2" :text "B"}])
                captured-deltas (atom nil)
