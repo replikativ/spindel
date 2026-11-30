@@ -431,9 +431,11 @@
   [w]
   (mapv (fn [entry]
           (let [item (:item entry)
+                request-cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
                 cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
             (cond-> entry
               (:adapter-starts entry) (update :adapter-starts deref)
+              request-cut (assoc :request-events (subvec (close-events w) 0 request-cut))
               cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
         (f w rw/W-LOG)))
 

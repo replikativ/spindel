@@ -777,7 +777,7 @@
 
 (defn stage-b-log? [log] (boolean (some #(#{:owned-done :normalize} (first (:item %))) log)))
 
-(defn- lexical-step [w world-id native-resources [tag & args]]
+(defn- lexical-step [w world-id native-resources request-events [tag & args]]
   (let [path (:owners (last args))
         owners (into {} (map vec (partition 2 1 path)))
         cells (fn [id] (sys/map->Cell {:world w :owner (get owners id 0) :unborn false :rpend false}))
@@ -809,7 +809,9 @@
                                           (:boundary (first (:finalizers (s/run-find w run))))
                                           world-id token failed?)))))
       :finalizer-exit (let [[run region tag value] args]
-                        (let [requested (nth args 7 (:released w))
+                        (let [requested (if (some? request-events)
+                                          (boolean (some #{[:request world-id]} request-events))
+                                          (:released w))
                               step (apply-item :exit run region (= tag 2) value requested)
                               control (:control (en/t26-finish w run region (= tag 2) value requested))]
                           (cond-> step control
@@ -834,7 +836,12 @@
         [declaration observation] owner-cuts
         valid-path? (fn [cut path]
                       (let [events (take cut edges)
-                            graph (into {} (filter #(= 2 (count %))) events)
+                            graph (reduce (fn [g [c p _ _ designated :as edge]]
+                                            (cond
+                                              (= 2 (count edge)) (assoc g c p)
+                                              (and (= :instance c) (:close-operation? (last (:item entry))) designated)
+                                              (assoc g p designated)
+                                              :else g)) {} events)
                             born (into births (keep (fn [[tag instance source arm]]
                                                      (when (and (= :instance tag) (arms [source arm])) instance)))
                                        events)]
@@ -921,7 +928,7 @@
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
-                 i15? refusal-state? native-resources family-births family-arms world-id fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+                 i15? refusal-state? native-resources family-births family-arms world-id close-events fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -1001,8 +1008,12 @@
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
           (or (:rerun a) (:lexical a))
           (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
+                cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
+                prefix (if (and close-events (nat-int? cut))
+                         (subvec close-events 0 (min cut (count close-events)))
+                         (:request-events entry))
                 raw (if (:lexical a)
-                      (lexical-step w0 world-id native-resources item)
+                      (lexical-step w0 world-id native-resources prefix item)
                       (rerun/t27-rerun w0 (:rerun a)))
                 outcome (en/then-rule-r raw)
                 w1 (:world outcome)
@@ -1010,6 +1021,11 @@
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
                      issue (conj {:table :runs :field :cleanup-operation :issue issue})
+                     (and (= :finalizer-exit (first item)) (or (:request-events entry) (> (count item) 9))
+                          (not (and (vector? prefix) (= prefix (:request-events entry))
+                                    (= cut (count prefix))
+                                    (= (nth item 8) (boolean (some #{[:request world-id]} prefix))))))
+                     (conj {:table :runs :field :request-cut})
                      (and (= :await-finalization (first item)) accepted
                           (not (ownership-evidence? (into (conj (or family-births #{}) world-id)
                                                           (fork-births (take i log)))
@@ -1140,7 +1156,7 @@
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
   await snapshots in its log. Returns {world {:res :init}}."
-  [spec & {:keys [strict? fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
+  [spec & {:keys [strict? fail-fast? logged-only? checked-step close-events] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
                                          (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
@@ -1165,7 +1181,7 @@
             res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state?
-                        :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step
+                        :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step :close-events close-events
                         :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
         (let [out (assoc out k {:res res :init init})]
           (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
