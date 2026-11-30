@@ -23,6 +23,29 @@
                    (->> (str "test/spindel/v2/oracle/i15-" sample ".edn")
                         oracle/read-log oracle/replay :divergences (filter :i15)))]
     (is (empty? (findings "await-any")))
-    (let [d (first (findings "restart-skips-read"))]
-      (is (= :complete (first (:item d))))
-      (is (= #{:current-version :reads :model-coherence} (set (map :reason (:i15 d))))))))
+    (is (empty? (findings "restart-skips-read")))))
+
+(deftest final-read-survives-collection
+  (let [log (oracle/read-log "test/spindel/v2/oracle/i15-final-read.edn")
+        released (first (filter #(= :handle-drop (first (:item %))) log))
+        read (first (:reads (first (vals (:witnesses released)))))]
+    (is (true? (:immutable read)))
+    (is (nil? (get-in released [:proj :sources (:debtor read)])))
+    (is (empty? (:divergences (oracle/replay log :strict? true))))
+    (let [[cid _] (first (:witnesses released))
+          corrupted (update-in log [(.indexOf log released) :witnesses cid :reads 0] dissoc :immutable)]
+      (is (seq (filter :i15 (:divergences (oracle/replay corrupted :strict? true))))
+          "a missing debtor alone cannot establish that the read was final"))))
+
+(deftest skipped-read-restored-at-the-second-completion-is-stale
+  (let [log (oracle/read-log "test/spindel/v2/oracle/i15-restart-skips-read.edn")
+        [first-done second-done] (keep-indexed #(when (= :complete (first (:item %2))) %1) log)
+        old-edge (get-in log [first-done :proj :edges 10])
+        corrupted (assoc-in log [second-done :proj :edges 10] old-edge)
+        reports (:divergences (oracle/replay corrupted :strict? true))]
+    (is (= 0 (:seen old-edge)))
+    (is (nil? (get-in log [second-done :proj :edges 10])))
+    (is (empty? (:divergences (oracle/replay log :strict? true))))
+    (is (some #(and (= second-done (:commit %))
+                    (some (fn [issue] (= :current-version (:reason issue))) (:i15 %)))
+              reports))))

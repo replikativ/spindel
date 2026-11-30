@@ -117,6 +117,7 @@
 (a/structure Member [] (edge Nat) (idx Nat))
 
 (a/structure ScopeRow [] (id Nat) (parent Nat) (kind Nat) (open Bool))
+(a/structure PrefixRead [] (site Nat) (debtor Nat))
 (a/structure CompRow []
   (id Nat) (owner Nat) (inputs (List Nat)) (body Nat) (run Nat)
   (epoch Nat) (done-epoch Nat) (pending Nat) (rank Nat) (version Nat)
@@ -126,7 +127,11 @@
   ;; in cleanup (§3.2): non-idle, kept by the cleanup entry; normalization does not demote it again
   (tomb Bool)
   ;; T3/T27: the next dispatch starts from the body even with fired dependencies.
-  (restart Bool))
+  (restart Bool)
+  ;; Candidates identify existing basis entries and dep edges. Rule R already retains both.
+  (prefix-creations (List Nat)) (prefix-reads (List PrefixRead))
+  ;; T5 is first demand even when an unfinished predecessor retired at epoch 1.
+  (started Bool))
 ;; Z#77: `local` = fork-local (created with the option or owned by a fork-local scope; fixed at creation)
 (a/structure TaskRow [] (id Nat) (owner Nat) (run Nat) (result RunResult) (handles Nat) (inputs (List Nat)) (local Bool))
 (a/structure RunRow []
@@ -645,3 +650,6 @@
   (simp only [nat-mem-app Bool.or_eq_false_iff] at hm)
   (rw [(And.left hm)])
   (exact (ih (And.right hn))))
+
+(a/defn created-empty [xs :- (List Created)] Bool (match xs nil true (cons h t) false))
+(a/defn bases-empty [xs :- (List AdoptBase)] Bool (match xs nil true (cons h t) false))

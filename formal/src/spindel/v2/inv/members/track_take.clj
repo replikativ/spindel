@@ -275,7 +275,7 @@
   (simp only [t7-track ht hs hkk hc hta accept])
   (exact (current-members-run-upd-m xm w (:id r) run-tick run-tick-run-id (fn [q :- RunRow] (Eq.refl (:of q))) (fn [q :- RunRow] (Eq.refl (:epoch q)))
            (fn [q :- RunRow, z :- (= (run-alive q) true)] z) h))
-  (cases hf (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x))))
+  (cases hf (track-deliverable w r x fresh))
   (simp only [t7-track ht hs hkk hc hf refuse]) (exact h)
   (simp only [t7-track ht hs hkk hc hf accept])
   (exact (current-members-track-raw xm w r x s k hc hs hk (current-members-t7-track-free xm w st r hcl ht hg hga har hc h) h)))
@@ -951,7 +951,7 @@
   (simp only [t-take ht hs hgg refuse]) (exact h)
   (simp only [Bool.and_eq_true] at hgg)
   (have al := (normal-alive r (And.left (And.right hgg))))
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hgg hv accept]) (exact (current-members-take-park xm w r x k s hg hd (And.left p) al hs h))
   (simp only [t-take ht hs hgg hv accept]) (exact (current-members-take-now xm w r x h)))
 (a/theorem current-members-arm-eok [w :- World, r :- RunRow, kind :- Nat, k :- Nat]

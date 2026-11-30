@@ -1660,6 +1660,7 @@
          well-formed-complete-raw     [hn (= (tbl-any (act-of-run (:id r)) (:acts w)) false) hga (= (acts-parked w) true)]
          well-formed-retire-one       [hga (= (acts-parked w) true)]
          well-formed-t11-dispatch              [hga (= (acts-parked w) true)]
+         well-formed-cancel-pred      [hga (= (acts-parked w) true)]
          well-formed-dispatch-raw     [hga (= (acts-parked w) true) hc (= (comp-has w (:id c)) true)]}
   :gates '{well-formed-require-root-open hc0}                                                                 ; C0: the root scope is open
   :pass '{;; transition's guards, per item: create-in-scope-refused gives cur-closed (P10); C0's gate gives root-open-if
@@ -1712,6 +1713,8 @@
           well-formed-complete-raw     {well-formed-run-cascade [(acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hn hga)))]}
           well-formed-retire-one       {well-formed-complete-raw [(retire-r1-noact w r r1 rid hf hf1) (acts-parked-retire-pre w r hga)]
                                 well-formed-run-cascade [(acts-parked-retire-pre w r hga)]}
+          well-formed-cancel-pred {well-formed-cancel-predecessor [hga]
+                                   well-formed-run-cascade [(acts-parked-drop-edges _ (keep-completed-edge c) (acts-parked-cancel-predecessor w c hga))]}
           well-formed-t11-dispatch              {well-formed-dispatch-raw [hga (find-comp-has w cid c hc)]}}
   ;; T11: the predecessor's cancel takes acts-parked; comp-has (:id c) survives cancel-pred, cut-suffix and
   ;; consume-entry, which keep the computation ids (the copier's bundle `comp-exists`, as i10-task)
@@ -1721,14 +1724,19 @@
            (intros hga hc h)
            (have h1 := (well-formed-cancel-pred w c hga h))
            (have k1 := (comp-exists-cancel-pred (:id c) w c (comp-exists-intro (:id c) w (base-of w h) hc)))
-           (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-           (simp only [dispatch-raw he])
-           (exact (well-formed-new-run-of _ c 0 (comp-exists-rest-of (:id c) _ (comp-exists-cut-suffix (:id c) _ (:id c) false 0 0 k1))
-                    (well-formed-cut-suffix _ (:id c) false 0 0 h1)))
-           (simp only [dispatch-raw he])
-           (exact (well-formed-new-run-of _ c _
-                    (comp-exists-rest-of (:id c) _ (comp-exists-consume-entry (:id c) _ e (comp-exists-cut-suffix (:id c) _ (:id c) true (:at e) (:id e) k1)))
-                    (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id c) true (:at e) (:id e) h1)))))})
+           (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+           (case' [some current]) (case' [none])
+           (simp only [dispatch-raw hfresh]) (exact h1)
+           (have cid (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ hfresh))
+           (rw [← cid] at k1)
+           (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+           (simp only [dispatch-raw hfresh dispatch-selected he])
+           (exact (well-formed-new-run-of _ current 0 (comp-exists-rest-of (:id current) _ (comp-exists-cut-suffix (:id current) _ (:id current) false 0 0 k1))
+                    (well-formed-cut-suffix _ (:id current) false 0 0 h1)))
+           (simp only [dispatch-raw hfresh dispatch-selected he])
+           (exact (well-formed-new-run-of _ current _
+                    (comp-exists-rest-of (:id current) _ (comp-exists-consume-entry (:id current) _ e (comp-exists-cut-suffix (:id current) _ (:id current) true (:at e) (:id e) k1)))
+                    (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id current) true (:at e) (:id e) h1)))))})
 
 ;; ---- i8-closed's own proofs (the table's :over), over the cells and restated lemmas they use
 

@@ -92,8 +92,8 @@
 ;; RESOLVED by Z#59 (engine e735039, oracle sample 13 is the engine's trace): (b) T11's E is the
 ;; earliest fired dep edge in creation order (21) and every dep edge created after it is cut,
 ;; the sibling 22 at E's own site included; (a) a write marks only from computations whose dep
-;; edge on the written source fires (was armed). A write to 15 (no edge left) marks nothing; a
-;; write to 14 fires the re-armed E, invalidates 16 (needs-run, eligible), and 23 waits on it.
+;; edge on the written source fires (was armed). Current T12 releases 21 if skipped.
+;; If revisited it survives and a later write to 14 invalidates 16 while 23 waits.
 (def fired-sibling
   (into it/base
         [[1 2 0 0 14] [1 2 0 0 15]                                          ; signals 14, 15
@@ -122,24 +122,32 @@
                          (let [o (en/world-step w item)] (is (true? (:accepted o)) (pr-str item)) (:world o)))
                        s/empty-world fired-sibling)
         w (last ws)
-        e21 (find-row w :edges 21)]
+        pre (last (butlast ws))
+        e21 (find-row pre :edges 21)]
     (is (every? true? (map pr/h-mark ws)) "h-mark after every step")
     (is (and (= s/ph-armed (:phase e21)) (= 16 (:creditor e21)) (= 14 (:debtor e21)))
         "E = 21 (the earliest fired edge in creation order) is re-armed for the restart")
-    (is (nil? (find-row w :edges 22)) "its sibling 22 at the same site is cut (Z#59)")
+    (is (nil? (find-row w :edges 21)) "the body skipped E before completing")
+    (is (nil? (find-row pre :edges 22)) "its sibling 22 at the same site is cut (Z#59)")
     (is (live? (find-row w :comps 16)))
     (is (live? (find-row w :comps 23)))
     (let [w2 (:world (en/world-step w [2 15 9]))]
       (is (empty? (filter :marked (:edges w2))) "a write to 15 marks nothing")
       (is (live? (find-row w2 :comps 23)))
-      (let [w3 (reduce (fn [w item] (let [o (en/world-step w item)] (is (true? (:accepted o)) (pr-str item)) (:world o)))
-                       w2 [[2 14 10] [21 6] [20 6 1 1] [21 9] [20 9 1 1]])   ; write 14, quiesce
-            c16 (find-row w3 :comps 16)]
-        (is (true? (:marked (find-row w3 :edges 28))) "a write to 14 fires E: 16 invalidated, 28 marked")
-        (is (and (not (live? c16)) (en/needs-run w3 c16) (en/eligible w3 c16)) "16 is dirty, needs-run and eligible")
-        (is (true? (pr/h-mark w3)))
-        (is (true? (pr/quiescent w3)))
-        (is (true? (l5-holds? w3 23)) "L5's safety half holds for 23")))))
+      (let [written (en/world-step w2 [2 14 10])]
+        (is (:accepted written))
+        (is (every? #(live? (find-row (:world written) :comps %)) [16 23]))
+        (is (empty? (filter :marked (:edges (:world written)))))))
+    ;; A separate branch revisits 21 before completing. Keep a non-vacuous
+    ;; L5 check for a dependent waiting on a dirty, eligible computation.
+    (let [w3 (reduce (fn [w item] (let [o (en/world-step w item)] (is (true? (:accepted o)) (pr-str item)) (:world o)))
+                     pre [[3 29 14 1 0] [20 29 1 5] [2 15 9] [2 14 10] [21 6] [20 6 1 1] [21 9] [20 9 1 1]])   ; write 14, quiesce
+          c16 (find-row w3 :comps 16)]
+      (is (true? (:marked (find-row w3 :edges 28))) "a write to 14 fires E: 16 invalidated, 28 marked")
+      (is (and (not (live? c16)) (en/needs-run w3 c16) (en/eligible w3 c16)) "16 is dirty, needs-run and eligible")
+      (is (true? (pr/h-mark w3)))
+      (is (true? (pr/quiescent w3)))
+      (is (true? (l5-holds? w3 23)) "L5's safety half holds for 23"))))
 
 ;; Tripwire: h-mark and h-mem2 on every commit of the oracle samples 7-13 (sample 13 is the engine's
 ;; trace of the former counterexample)

@@ -260,19 +260,22 @@
 (a/defn comp-clear-run [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) 0 (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 ;; I7 idle shape: no run, empty basis, no adoption; validity from the removed dep edges
 (a/defn comp-make-idle [vs :- (List Valid), c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) 0 (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) true vs (List.nil Created)
-              (List.nil Created) (List.nil AdoptBase) (:handles c) false (:restart c)))
+              (List.nil Created) (List.nil AdoptBase) (:handles c) false (:restart c)
+              (List.nil Nat) (List.nil PrefixRead) (:started c)))
 ;; C1 Q6 (§3.2 cleanup table, §3.3 step 1.3): a demoted computation with neither a result nor a
 ;; handle whose run is in cleanup stays as a tombstone: not idle, no validity, C.run still names its
 ;; (stale, epoch-stepped) cancelled run until T13; basis and adoption are released, as demote!
 (a/defn comp-tomb-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (List.nil Created)
-              (List.nil Created) (List.nil AdoptBase) (:handles c) true (:restart c)))
+              (List.nil Created) (List.nil AdoptBase) (:handles c) true (:restart c)
+              (List.nil Nat) (List.nil PrefixRead) (:started c)))
 ;; idle when it has a result or a handle (Z#2), else the tombstone
 (a/defn demote-idle [c :- CompRow] Bool
   (Bool.or (Bool.not (Nat.beq (:tag (:result c)) res-none)) (Nat.blt 0 (:handles c))))
@@ -282,7 +285,8 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (if (demote-idle c) 0 (:run c)) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (demote-idle c)
               (if (demote-idle c) vs (List.nil Valid)) (List.nil Created)
-              (List.nil Created) (List.nil AdoptBase) (:handles c) (Bool.not (demote-idle c)) (:restart c)))
+              (List.nil Created) (List.nil AdoptBase) (:handles c) (Bool.not (demote-idle c)) (:restart c)
+              (List.nil Nat) (List.nil PrefixRead) (:started c)))
 (a/defn source-close-row [s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) false (:handles s) (:queue s)
                 (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))
@@ -1055,7 +1059,8 @@
 (a/defn comp-detach-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) 0 (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn detach-comp [w :- World, x :- Nat] World (comp-upd w x comp-detach-row))
 (a/defn detach [w :- World] World
   (nat-fold detach-comp

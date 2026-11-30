@@ -4,13 +4,17 @@
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]))
 
-(a/structure I15Read [] (debtor Nat) (version Nat) (epoch Nat) (value Nat))
+(a/structure I15Read [] (debtor Nat) (version Nat) (epoch Nat) (value Nat) (tag Nat) (immutable Bool))
 (a/structure I15Result [] (creditor Nat) (epoch Nat) (result RunResult) (reads (List I15Read)))
 
 ;; T7 reads the source in the input world. The caller supplies the run and
 ;; source resolved for an accepted track. No edge (including seen) is an input.
 (a/defn i15-track-read [r :- RunRow, s :- SourceRow] I15Read
-  (I15Read.mk (:id s) (:version s) (:epoch r) (:state s)))
+  (I15Read.mk (:id s) (:version s) (:epoch r) (:state s) res-ok (Bool.not (:open s))))
+
+;; Finality is witnessed at delivery, while the debtor still exists. Its
+;; tagged payload remains on the tape even if Rule R later collects the row.
+(a/defn i15-mutable [r :- I15Read] Bool (Bool.not (:immutable r)))
 
 (a/defn i15-finish [r :- RunRow, res :- RunResult, reads :- (List I15Read)] I15Result
   (I15Result.mk (:of r) (:epoch r) res reads))

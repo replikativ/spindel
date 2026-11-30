@@ -13,8 +13,8 @@
   (done-epoch := epoch on an idle computation: no alive run, i7-idle's a7), T5/T11 (a new run at C's
   epoch: C needs a run, done-epoch /= its epoch), new runs of tasks (their `of` is no computation).
   Threads: i7-idle (reactivation: T6, T8, T22) and i10-current (T12) from the step's input (own facts); T11's
-  new run is at the epoch read before the predecessor's cancel: watch bundle `dispatch-epoch-kept c e` (rows with id
-  c keep epoch >= e and done-epoch /= e), a parameterised part restated through cancel-pred/cut-suffix/consume-entry; parks
+  new run is at the epoch read after candidate expiry, before the cut: watch bundle `dispatch-epoch-kept c e` (rows with id
+  c keep epoch >= e and done-epoch < e), a parameterised part restated through cancel-pred/cut-suffix/consume-entry; parks
   reuse i8's KA. Theorems: step-comp-facts (i7-idle w, i10-current w, comp-facts w, rule-r-safe raw -> comp-facts (world-step w it)),
   chain-to-comp-facts = chain-to-i8-closed && comp-facts with step-chain-to-comp-facts / chain-to-comp-facts-empty (no honest hypothesis), step-comp-facts-facts-total.
   Part F (toward h-mark, PLAN z59 (1)): `reach-closure-inv`/`reach-run-inv` (a visited node is a
@@ -784,10 +784,9 @@
   (case [false]
     (have se (= (start-epoch c) (:epoch c))) (simp only [start-epoch hi Bool.false_and])
     (rw [se])
-    (simp only [startable hi Bool.not_false Bool.false_and Bool.true_and Bool.false_or Bool.or_eq_true Bool.and_eq_true] at hs)
-    (cases hs)
-    (case [inl a1] (have z := (Nat.eq_of_beq_eq_true (And.left a1))) (rw [z]) (exact (comp-facts-beq-lt2 _ _ d2)))
-    (case [inr a1] (exact (bnot-true _ (And.left a1))))))
+    (simp only [startable Bool.and_eq_true] at hs)
+    (have z := (Nat.eq_of_beq_eq_true (And.left (And.right hs))))
+    (rw [z]) (exact (comp-facts-beq-lt2 _ _ d2))))
 (a/theorem comp-facts-runs-below [w :- World] (=> (= (well-formed w) true) (= (tbl-all (fn [r :- RunRow] (Nat.blt (:id r) (:next-id w))) (:runs w)) true))
   (intro hs)
   (have b := (runs-below w hs))
@@ -893,11 +892,11 @@
   (have hst (= (startable w c) true)) (simp only [Bool.and_eq_true] at hg) (exact (And.right hg))
   (simp only [t5-start hc hg accept]) (exact (comp-facts-start-raw w c (tbl-find-mem CompRow comp-id cid c (:comps w) hc) hst h)))
 
-;; ---- T11: the new run is at C's epoch e as read before the predecessor's cancel. Bundle dispatch-epoch-kept c e:
-;; every row with id c has epoch >= e and done-epoch /= e (cmono edits keep it: the epoch only
+;; ---- T11: the new run is at C's epoch e as read after expiry, before the suffix cut. Bundle dispatch-epoch-kept c e:
+;; every row with id c has epoch >= e and done-epoch < e (cmono edits keep it: the epoch only
 ;; grows, done-epoch is kept or cleared, e > 0); at C's dispatch, needs-run gives it
 (a/defn dispatch-epoch-kept-one [kc :- Nat, ke :- Nat, k :- GDK] Bool
-  (Bool.or (Bool.not (Nat.beq (:id k) kc)) (Bool.and (Nat.ble ke (:epoch k)) (Bool.not (Nat.beq (:done k) ke)))))
+  (Bool.or (Bool.not (Nat.beq (:id k) kc)) (Bool.and (Nat.ble ke (:epoch k)) (Nat.blt (:done k) ke))))
 (a/defn dispatch-epoch-kept-rest [kc :- Nat, ke :- Nat, w :- World] Bool (Bool.and (Nat.blt 0 ke) (tbl-all (dispatch-epoch-kept-one kc ke) (gdkeys (:comps w)))))
 (a/defn dispatch-epoch-kept [kc :- Nat, ke :- Nat, w :- World] Bool (Bool.and (well-formed w) (dispatch-epoch-kept-rest kc ke w)))
 (a/theorem dispatch-epoch-kept-well-formed [kc :- Nat, ke :- Nat, w :- World] (=> (= (dispatch-epoch-kept kc ke w) true) (= (well-formed w) true))
@@ -925,12 +924,12 @@
   (case [inl a1] (simp only [a1 Bool.true_or]))
   (case [inr a1]
     (have q1 := (comp-facts-le-of _ _ (And.left a1)))
-    (have q2 := (bnot-true _ (And.right a1)))
+    (have q2 := (And.right a1))
     (have r1 := (comp-facts-ble-of _ _ (Nat.le_trans q1 hep)))
-    (have r2 (= (Nat.beq (:done d) ke) false))
+    (have r2 (= (Nat.blt (:done d) ke) true))
     (cases hd)
     (case [inl z] (rw [(Nat.eq_of_beq_eq_true z)]) (exact q2))
-    (case [inr z] (rw [(Nat.eq_of_beq_eq_true z)]) (exact (comp-facts-beq-lt2 _ _ e0)))
+    (case [inr z] (rw [(Nat.eq_of_beq_eq_true z)]) (exact he))
     (simp only [r1 r2 Bool.not_false Bool.and_self Bool.or_true])))
 (a/theorem dispatch-epoch-kept-comp-upd [kc :- Nat, ke :- Nat, w :- World, x :- Nat, f :- (=> CompRow CompRow),
                         hid :- (forall [c :- CompRow] (= (comp-id (f c)) (comp-id c))),
@@ -1033,11 +1032,15 @@
 (prim! HKW 'well-formed-comp-del-unref '(hkwr-comp-del hkc hke w x R))
 (prim! HKW 'well-formed-filter-world '(hkwr-filter-world hkc hke w K R))
 ;; dispatch-epoch-kept on the generic tree: a computation edit keeps dispatch-epoch-kept by comp-facts's key lemmas (as comp-facts's sites)
+(defn dispatch-epoch-edit-proof [cid epoch f]
+  (let [head (gd-fhead f)
+        monotone? (contains? gd-cm head)]
+    (list (if monotone? 'dispatch-epoch-kept-comp-upd-m 'dispatch-epoch-kept-comp-upd)
+          cid epoch 'w 'x f 'hid 'hp
+          (if monotone? (gd-lapp f (symbol (str head "-gcm"))) '(fn [c :- CompRow] (Eq.refl (gdkey c)))))))
 (tree/part! HKW
   :sites (tree/row-sites 'well-formed-comp-upd (constantly true)
-                         (fn [F] (if (contains? gd-cm (gd-fhead F))
-                                   (list 'dispatch-epoch-kept-comp-upd-m 'hkc 'hke 'w 'x F 'hid 'hp (gd-lapp F (symbol (str (gd-fhead F) "-gcm"))) 'h0)
-                                   (list 'dispatch-epoch-kept-comp-upd 'hkc 'hke 'w 'x F 'hid 'hp '(fn [c :- CompRow] (Eq.refl (gdkey c))) 'h0)))))
+                         (fn [f] (concat (dispatch-epoch-edit-proof 'hkc 'hke f) '[h0]))))
 (tree/restate! HKW '[well-formed-cancel-pred well-formed-cut-suffix well-formed-consume-entry])
 
 (a/theorem dispatch-epoch-kept-ok-new [kc :- Nat, ke :- Nat, k :- GDK] (=> (= (dispatch-epoch-kept-one kc ke k) true) (= (comp-facts-ok-new kc ke k) true))
@@ -1050,7 +1053,7 @@
     (case [false] (simp only [comp-facts-ok-new he Bool.not_false Bool.true_or Bool.or_true]))
     (case [true]
       (have e := (Nat.eq_of_beq_eq_true he))
-      (have d (= (Nat.beq (:done k) (:epoch k)) false)) (rw [e]) (exact (bnot-true _ (And.right a1)))
+      (have d (= (Nat.beq (:done k) (:epoch k)) false)) (rw [e]) (exact (comp-facts-beq-lt2 _ _ (comp-facts-lt-of _ _ (And.right a1))))
       (simp only [comp-facts-ok-new d Bool.not_false Bool.or_true]))))
 (a/theorem comp-facts-setrun-c [rs :- (List RunRow), n :- Nat, k :- GDK, c :- Nat, e :- Nat, ei :- Nat]
   (=> (= (comp-facts-c (tbl-ins (new-run-row n c e (+ n 1) ei) rs) (+ (+ n 1) 1) k) true)
@@ -1109,8 +1112,9 @@
   (have q := (And.right p)) (rw [all-gdkeys] at q)
   (have hc0 := (tbl-all-mem CompRow (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey x))) c (:comps w) q hm))
   (have dl := (And.left (comp-facts-c-parts _ _ _ hc0))) (simp only [comp-facts-dle gdkey Bool.and_eq_true] at dl)
+  (have lt := (comp-facts-blt-of _ _ (Nat.lt_of_le_of_ne (comp-facts-le-of _ _ (And.left dl)) (Nat.ne_of_beq_eq_false hd))))
   (have qc (= (dispatch-epoch-kept-one (:id c) (:epoch c) (gdkey c)) true))
-  (simp only [dispatch-epoch-kept-one gdkey comp-facts-ble-refl hd Bool.not_false Bool.and_self Bool.or_true])
+  (simp only [dispatch-epoch-kept-one gdkey comp-facts-ble-refl lt Bool.not_false Bool.and_self Bool.or_true])
   (have u := (comp-facts-same-id w c (fn [x :- CompRow] (dispatch-epoch-kept-one (:id c) (:epoch c) (gdkey x))) hs hm qc))
   (have r (= (dispatch-epoch-kept-rest (:id c) (:epoch c) w) true))
   (simp only [dispatch-epoch-kept-rest (And.right dl) Bool.true_and])
@@ -1123,23 +1127,40 @@
   (exact (dispatch-epoch-kept-intro _ _ w hs r)))
 
 (tree/restate! GD '[well-formed-cancel-pred well-formed-cut-suffix well-formed-consume-entry])
+(a/theorem dispatch-epoch-refresh [w :- World, c :- CompRow, old :- Nat]
+  (=> (= (comp-facts w) true) (List.Mem c (:comps w)) (= (dispatch-epoch-kept (:id c) old w) true)
+      (= (dispatch-epoch-kept (:id c) (:epoch c) w) true))
+  (intros h m kept)
+  (have kr := (dispatch-epoch-kept-rest-of _ _ _ kept))
+  (simp only [dispatch-epoch-kept-rest Bool.and_eq_true] at kr)
+  (have q := (And.right kr)) (rw [all-gdkeys] at q)
+  (have one := (tbl-all-mem CompRow (fn [k :- CompRow] (dispatch-epoch-kept-one (:id c) old (gdkey k))) c _ q m))
+  (simp only [dispatch-epoch-kept-one gdkey Nat.beq_refl Bool.not_true Bool.false_or Bool.and_eq_true Nat.ble_eq Nat.blt_eq] at one)
+  (exact (dispatch-epoch-kept-start w c h m (comp-facts-beq-lt2 _ _ (Nat.lt_of_lt_of_le (And.right one) (And.left one))))))
+
 (a/theorem comp-facts-dispatch-raw [w :- World, c :- CompRow]
   (=> (List.Mem c (:comps w)) (= (Nat.beq (:done-epoch c) (:epoch c)) false) (= (comp-facts w) true) (= (comp-facts (dispatch-raw w c)) true))
   (intros hm hd h)
   (have k0 := (dispatch-epoch-kept-start w c h hm hd))
   (have h1 := (comp-facts-cancel-pred w c h))
   (have k1 := (dispatch-epoch-kept-cancel-pred (:id c) (:epoch c) w c k0))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he])
-  (exact (comp-facts-new-run-of (cut-suffix (cancel-pred w c) (:id c) false 0 0) c 0
-           (dispatch-epoch-kept-cut-suffix (:id c) (:epoch c) (cancel-pred w c) (:id c) false 0 0 k1)
-           (comp-facts-cut-suffix (cancel-pred w c) (:id c) false 0 0 h1)))
-  (simp only [dispatch-raw he])
-  (exact (comp-facts-new-run-of (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei e)
-           (dispatch-epoch-kept-consume-entry (:id c) (:epoch c) (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e
-             (dispatch-epoch-kept-cut-suffix (:id c) (:epoch c) (cancel-pred w c) (:id c) true (:at e) (:id e) k1))
-           (comp-facts-consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e
-             (comp-facts-cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (have cid (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ hfresh))
+  (rw [← cid] at k1)
+  (have fresh-key := (dispatch-epoch-refresh _ current (:epoch c) h1 (tbl-find-mem CompRow comp-id _ _ _ hfresh) k1))
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (comp-facts-new-run-of (cut-suffix (cancel-pred w c) (:id current) false 0 0) current 0
+           (dispatch-epoch-kept-cut-suffix (:id current) (:epoch current) (cancel-pred w c) (:id current) false 0 0 fresh-key)
+           (comp-facts-cut-suffix (cancel-pred w c) (:id current) false 0 0 h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (comp-facts-new-run-of (consume-entry (cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e)) e) current (entry-ei (cancel-pred w c) e)
+           (dispatch-epoch-kept-consume-entry (:id current) (:epoch current) (cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e)) e
+             (dispatch-epoch-kept-cut-suffix (:id current) (:epoch current) (cancel-pred w c) (:id current) true (:at e) (:id e) fresh-key))
+           (comp-facts-consume-entry (cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e)) e
+             (comp-facts-cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e) h1)))))
 (a/theorem comp-facts-t11-dispatch [w :- World, cid :- Nat, fresh :- Nat]
   (=> (= (comp-facts w) true) (= (comp-facts (:world (t11-dispatch w cid fresh))) true))
   (intro h)
@@ -1173,7 +1194,7 @@
   (intros q hq) (simp only [comp-facts-noal] at hq) (simp only [comp-facts-ncur]) (exact hq)
   (exact (comp-facts-c-intro _ _ _ g1 (And.left (And.right p)) (And.left (And.right (And.right p))) g4)))
 
-(tree/restate! GD '[well-formed-settle well-formed-cancel-res well-formed-nat-fold well-formed-fire-edge well-formed-task-upd])
+(tree/restate! GD '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-nat-fold well-formed-fire-edge well-formed-task-upd])
 (a/theorem comp-facts-complete-body [w :- World, r :- RunRow, res :- RunResult]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true) (= (comp-facts w) true)
       (= (comp-facts (:world (complete-body w r res))) true))
@@ -1210,7 +1231,7 @@
       (have h1 := (comp-facts-intro _ (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
                                 (comp-result-row-pending res (:epoch r)) hs) r1))
       (simp only [complete-body hc he complete-comp])
-      (exact (comp-facts-settle _ (:id c) _ (comp-facts-cancel-res _ r h1))))))
+      (exact (comp-facts-settle _ (:id c) _ (comp-facts-drop-edges _ (keep-completed-edge c) (comp-facts-cancel-res _ r h1)))))))
 
 (a/theorem comp-facts-noal-done [o :- Nat, e :- Nat, q :- RunRow] (= (comp-facts-noal o e (run-complete-row q)) true)
   (simp [comp-facts-noal run-complete-row run-alive act-done]))

@@ -113,4 +113,17 @@
       (stop)))
   (dump! "restart-skips-read" w))
 
+;; Final delivery is part of the producer tape even after its handle goes.
+(let [w (world)]
+  (binding [v2/*world* w]
+    (let [d (v2/deferred)
+          _ (v2/deliver! d (v/versioned-value 42 1))
+          c (spin (output d (await d)))
+          stop (v2/observe! c (fn [_ _]))]
+      (assert (= [42] (v2/value c 2000 ::timeout)))
+      (v2/release! d)
+      (assert (= [42] (v2/value c 2000 ::timeout)))
+      (stop)))
+  (dump! "final-read" w))
+
 (shutdown-agents)

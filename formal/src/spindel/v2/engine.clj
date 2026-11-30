@@ -13,7 +13,7 @@
        (`react-loop`, `demand-reactive`)
     C  T4 spawn (task, run, run scope; Z#26 parent = the owner scope or 0), T5 start (fresh or
        invalid idle; parent 0), T3 create-comp (absent / adopt / replace)
-    D  T11 dispatch (needs-run, eligible; E = earliest fired dep edge in creation order (least id), Z#59; predecessor
+    D  T11 dispatch (needs-run, eligible; E = earliest fired dep edge in (effect index, id) order, Z#59; predecessor
        cancel(R, replace); dep edges created after E removed (siblings at E's site too, Z#59), baselines to adoption (Z#21), creations split
        basis/adoption; E consumed: restart re-arms with the OLD baseline (Z#22), resume with
        the new one; removed when the debtor is final, on resume and restart (Z#39); new run
@@ -74,7 +74,7 @@
   Readings (numbered; the rule.clj list continues to apply):
     B1. Demand (T6, T8, T22): only the reactive revalidation of a valid idle computation
         happens inside the transition (it allocates its edges after the item's own rows).
-        Starting a fresh or invalid computation (T5) and re-running a needs-run one (T11) are
+        Starting a fresh computation (T5) and re-running a needs-run one (T11) are
         separate items the engine issues next (\"the demanded debtor's first slice is the next
         step\"); the T5/T11 fresh-id order of the contract is then per item.
     B2. T5 on an idle computation with a result (invalid) steps its epoch, so it is dirty, not
@@ -117,8 +117,8 @@
         that the new run did not re-adopt (re-creation or re-spawn moves an id back into the
         basis), and the basis creations a creation of the run rejected (`t-reject`, Z#83:
         `[:reject st x]` moves x from the basis to the adoption basis before the creation);
-        their running tasks are cancelled; prefix creations stay; the adoption basis and
-        baselines are discarded.
+        and unrevisited entries from a body restart. Their running tasks are cancelled.
+        Unrevisited prefix dep edges are unlinked before settling.
     B12. The scheduling choice gives the slice to an active, normal run when no run holds
         one; a cleanup slice is given by `finalize R` (Part F2).
     B13. Z#32: computations are never final (rule.clj `comp-final` is false): dep edges on
@@ -179,9 +179,7 @@
         run's current scope (B15).
     B23. Z#33: every demand (T6 in any run, T8, T22) on an idle computation clears `idle` in
         the demanding transition: a valid one is reactivated, a fresh or invalid one keeps no
-        validity, and an invalid one gets the epoch step (B2 moves here), so the following T5
-        starts it (`startable` admits it: not idle, done-epoch /= epoch, no run, no dep
-        edges). Z#34: a fill resumes the run in the filling commit (active, slice-less); every
+        validity, and an invalid one gets the epoch step (B2 moves here), so an invalid predecessor restarts by T11. Z#34: a fill resumes the run in the filling commit (active, slice-less); every
         new run (T4, T5, T11) is slice-less until `schedule` (as before).
     B24. Z#55: a resource effect is one item `arm st kind k fresh` (T17 + its park): resource
         fresh, `one` activation fresh + 1 (cont k), its wait edge fresh + 2 (at = the effect
@@ -458,7 +456,8 @@
 (a/defn comp-set-rank [n :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) n (:version c) (:result c) (:idle c) (:validity c) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-set-rank-id [n :- Nat, c :- CompRow] (= (comp-id (comp-set-rank n c)) (comp-id c)) (rfl))
 (a/theorem comp-set-rank-pending [n :- Nat, c :- CompRow] (= (:pending (comp-set-rank n c)) (:pending c)) (rfl))
 (a/structure RJ [] (node Nat) (need Nat))
@@ -526,7 +525,8 @@
 (a/defn comp-react-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn valid-edge [w :- World, c :- Nat, v :- Valid] EdgeRow
   (EdgeRow.mk 0 ek-dep c (:debtor v) cont-restart 0 ph-armed false true (:version v)
               true (deb-value w (:debtor v)) (:version v)))
@@ -568,13 +568,13 @@
 ;; left to the T5/T11 item the engine issues next (reading B1)
 ;; Z#33: demand on any idle computation clears `idle` in the demanding transition; a valid one
 ;; is reactivated (above); a fresh or invalid one leaves idle with its validity cleared, and an
-;; invalid one (it has a result) gets the epoch step of B2 here (dirty, not live), so the T5
-;; item that follows starts it (`startable`)
+;; invalid one (it has a result) gets the epoch step of B2 here (dirty, not live), so its next run is T11
 (a/defn comp-demand-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c)
               (if (Nat.beq (:done-epoch c) 0) (:epoch c) (+ (:epoch c) 1)) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-demand-row-id [c :- CompRow] (= (comp-id (comp-demand-row c)) (comp-id c)) (rfl))
 (a/theorem comp-demand-row-pending [c :- CompRow] (= (:pending (comp-demand-row c)) (:pending c)) (rfl))
 (a/defn demand-reactive [w :- World, d :- Nat] World
@@ -689,7 +689,8 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
               (List.cons Created b (tbl-filter (created-other (:id b)) (:basis c)))
-              (tbl-filter (created-other (:id b)) (:adopt-basis c)) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)))
+              (tbl-filter (created-other (:id b)) (:adopt-basis c)) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
+              (nat-del (:id b) (:prefix-creations c)) (:prefix-reads c) (:started c)))
 (a/theorem comp-rebasis-id [b :- Created, c :- CompRow] (= (comp-id (comp-rebasis b c)) (comp-id c)) (rfl))
 (a/theorem comp-rebasis-pending [b :- Created, c :- CompRow] (= (:pending (comp-rebasis b c)) (:pending c)) (rfl))
 (a/defn respawn-raw [w :- World, r :- RunRow, x :- Nat] World
@@ -706,7 +707,8 @@
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
               (if (:idle c) (:basis c) (tbl-filter (created-other x) (:basis c)))
               (if (:idle c) (:adopt-basis c) (List.append Created (tbl-filter (created-is x) (:basis c)) (:adopt-basis c)))
-              (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)))
+              (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
+              (nat-del x (:prefix-creations c)) (:prefix-reads c) (:started c)))
 (a/theorem comp-reject-row-id [x :- Nat, c :- CompRow] (= (comp-id (comp-reject-row x c)) (comp-id c)) (rfl))
 (a/theorem comp-reject-row-pending [x :- Nat, c :- CompRow] (= (:pending (comp-reject-row x c)) (:pending c)) (rfl))
 (a/defn t-reject [w :- World, st :- Nat, x :- Nat] Outcome
@@ -834,19 +836,18 @@
 (a/defn comp-start-row [rid :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) rid (start-epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) false false))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) false false
+              (:prefix-creations c) (:prefix-reads c) true))
 (a/theorem comp-start-row-id [rid :- Nat, c :- CompRow] (= (comp-id (comp-start-row rid c)) (comp-id c)) (rfl))
 (a/theorem comp-start-row-pending [rid :- Nat, c :- CompRow] (= (:pending (comp-start-row rid c)) (:pending c)) (rfl))
 
-;; T5 applies to a fresh computation (no run in progress) or an invalid one: still idle
-;; (undemanded), or demanded (Z#33: not idle, epoch stepped at the demand: done-epoch /= epoch,
-;; no run, no dep edges)
 (a/defn startable [w :- World, c :- CompRow] Bool
-  (Bool.or (Bool.and (Nat.beq (:done-epoch c) 0) (Bool.not (run-busy w c)))
-   (Bool.or (Bool.and (:idle c) (Bool.not (valid-idle w c)))
-            (Bool.and (Bool.not (:idle c))
-             (Bool.and (Bool.not (Nat.beq (:done-epoch c) (:epoch c)))
-              (Bool.and (Nat.beq (:run c) 0) (Bool.not (tbl-any (dep-of (:id c)) (:edges w)))))))))
+  (Bool.and (Nat.beq (:run c) 0)
+    (Bool.and (Nat.beq (:done-epoch c) 0)
+      (Bool.and (Nat.beq (:epoch c) 1)
+        (Bool.and (Bool.not (Bool.or (:started c) (:restart c)))
+          (Bool.and (created-empty (:adopt-basis c))
+            (Bool.and (bases-empty (:adopt-baselines c)) (Bool.not (tbl-any (dep-of (:id c)) (:edges w))))))))))
 (a/defn start-raw [w :- World, c :- CompRow] World
   (comp-upd (add-run-scope w (:id c) (start-epoch c) 0 0) (:id c) (comp-start-row (:next-id w))))
 
@@ -894,12 +895,14 @@
 ;;     done-epoch := none, validity cleared)
 (a/defn new-comp-row [w :- World, id :- Nat, owner :- Nat, inputs :- (List Nat), body :- Nat] CompRow
   (CompRow.mk id owner inputs body 0 1 0 (marked-in id (:edges w)) 0 0 none-result false
-              (List.nil Valid) (List.nil Created) (List.nil Created) (List.nil AdoptBase) 1 false false))
+              (List.nil Valid) (List.nil Created) (List.nil Created) (List.nil AdoptBase) 1 false false
+              (List.nil Nat) (List.nil PrefixRead) false))
 (a/defn comp-adopt-row [c :- CompRow] CompRow c)
 (a/defn comp-replace-row [inputs :- (List Nat), body :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) inputs body (:run c) (+ (:epoch c) 1) (if (:idle c) 0 (:done-epoch c))
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) false (Bool.not (:idle c))))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) false (Bool.not (:idle c))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-adopt-row-id [c :- CompRow] (= (comp-id (comp-adopt-row c)) (comp-id c)) (rfl))
 (a/theorem comp-adopt-row-pending [c :- CompRow] (= (:pending (comp-adopt-row c)) (:pending c)) (rfl))
 (a/theorem comp-replace-row-id [i :- (List Nat), b :- Nat, c :- CompRow] (= (comp-id (comp-replace-row i b c)) (comp-id c)) (rfl))
@@ -1049,14 +1052,15 @@
   (Bool.or (Bool.not (dep-of c e)) (debtor-settled w bl e)))
 (a/defn eligible [w :- World, c :- CompRow] Bool (tbl-all (dep-ok-for w (blocked-set w) (:id c)) (:edges w)))
 
-;; E: the earliest fired dep edge of C in CREATION order (Z#59; the engine's C.ins order). Ids come
-;; from one allocator and an edge keeps its id, so creation order is id order: the least id.
+;; Effect order reconstructs the captured prefix after a reshaped body.
+(a/defn site-before [a :- Nat, i :- Nat, b :- Nat, j :- Nat] Bool
+  (Bool.or (Nat.blt a b) (Bool.and (Nat.beq a b) (Nat.blt i j))))
 (a/defn fired-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.and (dep-of c e) (Nat.beq (:phase e) ph-fired)))
 (a/defn earliest [best :- (Option EdgeRow), es :- (List EdgeRow)] (Option EdgeRow)
   (match es
     nil best
     (cons h t) (earliest (match best none (Option.some EdgeRow h)
-                                (some b) (if (Nat.blt (:id h) (:id b)) (Option.some EdgeRow h) best)) t)))
+                                (some b) (if (site-before (:at h) (:id h) (:at b) (:id b)) (Option.some EdgeRow h) best)) t)))
 (a/defn restart-forced [w :- World, c :- Nat] Bool
   (match (comp-find w c) none false (some row) (:restart row)))
 (a/defn entry-edge [w :- World, c :- Nat] (Option EdgeRow)
@@ -1070,13 +1074,17 @@
   (case [false] (simp only [entry-edge hf] at h) (exact h))
   (case [true] (simp [entry-edge hf] at h)))
 
-;; the cut: `has` = an entry edge exists; edges are cut by creation order (`cid` = E's id: every dep
-;; edge of C created after E, siblings at E's site included, Z#59), creations by site (`cut` = E's
-;; at); without an entry edge (the rerun-source restart of T3, or an invalid idle computation)
-;; everything is suffix
+(a/defn expired-reads [w :- World, c :- Nat] (List PrefixRead)
+  (match (comp-find w c) none (List.nil PrefixRead) (some row) (:prefix-reads row)))
+(a/defn revisited-edge [reads :- (List PrefixRead), e :- EdgeRow] Bool
+  (tbl-all (prefix-read-other (:at e) (:debtor e)) reads))
 (a/defn after-cut [has :- Bool, cut :- Nat, at :- Nat] Bool (if has (Nat.blt cut at) true))
-(a/defn suffix-edge [c :- Nat, has :- Bool, cid :- Nat, e :- EdgeRow] Bool (Bool.and (dep-of c e) (after-cut has cid (:id e))))
-(a/defn keep-prefix [c :- Nat, has :- Bool, cid :- Nat, e :- EdgeRow] Bool (Bool.not (suffix-edge c has cid e)))
+(a/defn suffix-edge [c :- Nat, has :- Bool, cut :- Nat, cid :- Nat, unread :- (List PrefixRead), e :- EdgeRow] Bool
+  (Bool.and (dep-of c e)
+    (Bool.or (Bool.not (revisited-edge unread e))
+             (if has (site-before cut cid (:at e) (:id e)) true))))
+(a/defn keep-prefix [c :- Nat, has :- Bool, cut :- Nat, cid :- Nat, unread :- (List PrefixRead), e :- EdgeRow] Bool
+  (Bool.not (suffix-edge c has cut cid unread e)))
 (a/defn edge-base [e :- EdgeRow] AdoptBase (AdoptBase.mk (:at e) (:debtor e) (:base-value e) (:base-version e)))
 (a/defn bases-of [es :- (List EdgeRow)] (List AdoptBase)
   (match es nil (List.nil AdoptBase)
@@ -1085,17 +1093,25 @@
 (a/defn created-upto [has :- Bool, cut :- Nat, b :- Created] Bool (Bool.not (after-cut has cut (:at b))))
 ;; basis := prefix creations, adoption basis := suffix creations (only the latest), adoption
 ;; baselines := the suffix edges' baselines (§4.4)
-(a/defn comp-cut-row [has :- Bool, cut :- Nat, bs :- (List AdoptBase), c :- CompRow] CompRow
-  (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
-              (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
-              (tbl-filter (created-upto has cut) (:basis c)) (tbl-filter (created-after has cut) (:basis c))
-              bs (:handles c) (:tomb c) (:restart c)))
+(a/defn pending-creation [c :- CompRow, b :- Created] Bool (reach-mem (:id b) (:prefix-creations c)))
+(a/defn creation-revisited [c :- CompRow, b :- Created] Bool
+  (Bool.not (pending-creation c b)))
+(a/defn comp-cut-row [restart :- Bool, reads :- (List PrefixRead), has :- Bool, cut :- Nat, bs :- (List AdoptBase), c :- CompRow] CompRow
+  (let [current (tbl-filter (creation-revisited c) (:basis c))
+        kept (tbl-filter (created-upto has cut) current)]
+    (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
+                (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
+                kept (tbl-filter (created-after has cut) current)
+                bs (:handles c) (:tomb c) (:restart c)
+                (if restart (created-ids kept) (List.nil Nat))
+                (if restart reads (List.nil PrefixRead)) (:started c))))
 (a/defn comp-set-run [rid :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) rid (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) (:handles c) false false))
-(a/theorem comp-cut-row-id [h :- Bool, k :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (comp-id (comp-cut-row h k bs c)) (comp-id c)) (rfl))
-(a/theorem comp-cut-row-pending [h :- Bool, k :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (:pending (comp-cut-row h k bs c)) (:pending c)) (rfl))
+              (:adopt-basis c) (:adopt-baselines c) (:handles c) false false
+              (:prefix-creations c) (:prefix-reads c) true))
+(a/theorem comp-cut-row-id [restart :- Bool, reads :- (List PrefixRead), h :- Bool, k :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (comp-id (comp-cut-row restart reads h k bs c)) (comp-id c)) (rfl))
+(a/theorem comp-cut-row-pending [restart :- Bool, reads :- (List PrefixRead), h :- Bool, k :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (:pending (comp-cut-row restart reads h k bs c)) (:pending c)) (rfl))
 (a/theorem comp-set-run-id [rid :- Nat, c :- CompRow] (= (comp-id (comp-set-run rid c)) (comp-id c)) (rfl))
 (a/theorem comp-set-run-pending [rid :- Nat, c :- CompRow] (= (:pending (comp-set-run rid c)) (:pending c)) (rfl))
 
@@ -1104,33 +1120,78 @@
 
 ;; E consumed (§4.2): removed when its debtor is final, on resume and on restart (Z#39);
 ;; otherwise restart re-arms it with its OLD baseline (Z#22) and a resume with the new one
+;; A retained edge can invalidate before its new body gets to the read.
+;; Only a continuation installed by a revisited site can resume that body.
+(a/defn body-entry [w :- World, e :- EdgeRow] Bool
+  (Bool.or (Nat.beq (:cont e) cont-restart)
+           (match (comp-find w (:creditor e))
+             none false
+             (some c) (Bool.not (tbl-all (prefix-read-other (:at e) (:debtor e)) (:prefix-reads c))))))
 (a/defn consume-entry [w :- World, e :- EdgeRow] World
   (if (deb-final w (:debtor e))
       (remove-edge w (:id e))
-      (if (Nat.beq (:cont e) cont-restart)
+      (if (body-entry w e)
           (edge-upd w (:id e) (edge-set-phase ph-armed))
           (edge-upd w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))))))
-(a/defn entry-ei [e :- EdgeRow] Nat (if (Nat.beq (:cont e) cont-restart) 0 (+ (:at e) 1)))
+(a/defn entry-ei [w :- World, e :- EdgeRow] Nat (if (body-entry w e) 0 (+ (:at e) 1)))
 
 ;; predecessor: the run C.run, if not done, is cancelled with cancel(R, replace) (Y#2)
-(a/defn cancel-pred [w :- World, c :- CompRow] World
-  (match (run-find w (:run c))
-    none w
-    (some r) (if (run-alive r)
-                 (run-cascade w (List.cons Job (Job.jcancel (:id r) true) (List.nil Job)))
-                 w)))
+(a/defn released-run [w :- World, keep :- (List Nat), x :- Nat] Bool
+  (Bool.and (Bool.not (reach-mem x keep))
+            (match (task-find w x) none false
+                   (some t) (opt-test run-alive (run-find w (:run t))))))
+(a/defn task-run-of [w :- World, x :- Nat] Nat (match (task-find w x) none 0 (some t) (:run t)))
+(a/defn task-runs [w :- World, xs :- (List Nat)] (List Nat)
+  (match xs nil (List.nil Nat) (cons h t) (List.cons Nat (task-run-of w h) (task-runs w t))))
+(a/defn expired-task-ids [w :- World, c :- CompRow] (List Nat)
+  (tbl-filter (released-run w (List.nil Nat)) (:prefix-creations c)))
+(a/defn expired-jobs [w :- World, c :- CompRow] (List Job)
+  (cancel-jobs (task-runs w (expired-task-ids w c))))
+(a/defn keep-completed-edge [c :- CompRow, e :- EdgeRow] Bool
+  (Bool.or (Bool.not (dep-of (:id c) e))
+           (tbl-all (prefix-read-other (:at e) (:debtor e)) (:prefix-reads c))))
 
+(a/defn cancel-predecessor [w :- World, c :- CompRow] World
+  (run-cascade w
+    (match (run-find w (:run c))
+      none (List.nil Job)
+      (some r) (if (run-alive r) (List.cons Job (Job.jcancel (:id r) true) (List.nil Job)) (List.nil Job)))))
+
+;; Remove unread subscriptions before cancelling the skipped tasks: their
+;; final results may invalidate other, revisited sites of this computation.
+(a/defn cancel-pred [w :- World, c :- CompRow] World
+  (let [cut (drop-edges (cancel-predecessor w c) (keep-completed-edge c))]
+    (run-cascade cut (expired-jobs cut c))))
+
+(a/defn restart-entry [w :- World, cid :- Nat] Bool
+  (match (edge-find w cid) none false (some e) (body-entry w e)))
+(a/defn prefix-read-sites [c :- Nat, es :- (List EdgeRow)] (List PrefixRead)
+  (match es nil (List.nil PrefixRead)
+    (cons e t) (if (dep-of c e)
+                   (List.cons PrefixRead (PrefixRead.mk (:at e) (:debtor e)) (prefix-read-sites c t))
+                   (prefix-read-sites c t))))
+(a/defn cut-reads [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat] (List PrefixRead)
+  (prefix-read-sites c (tbl-filter (keep-prefix c has cut cid (expired-reads w c)) (:edges w))))
+(a/defn cut-bases [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat] (List AdoptBase)
+  (bases-of (tbl-filter (revisited-edge (expired-reads w c))
+             (tbl-filter (suffix-edge c has cut cid (List.nil PrefixRead)) (:edges w)))))
 (a/defn cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat] World
-  (comp-upd (drop-edges w (keep-prefix c has cid)) c
-            (comp-cut-row has cut (bases-of (tbl-filter (suffix-edge c has cid) (:edges w))))))
+  (comp-upd (drop-edges w (keep-prefix c has cut cid (expired-reads w c))) c
+            (comp-cut-row (restart-entry w cid) (cut-reads w c has cut cid) has cut (cut-bases w c has cut cid))))
 
 (a/defn new-run-of [w :- World, c :- CompRow, ei :- Nat] World
   (comp-upd (add-run-scope w (:id c) (:epoch c) 0 ei) (:id c) (comp-set-run (:next-id w))))
 
-(a/defn dispatch-raw [w :- World, c :- CompRow] World
+(a/defn dispatch-selected [w :- World, c :- CompRow] World
   (match (entry-edge w (:id c))
-    none (new-run-of (cut-suffix (cancel-pred w c) (:id c) false 0 0) c 0)
-    (some e) (new-run-of (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei e))))
+    none (new-run-of (cut-suffix w (:id c) false 0 0) c 0)
+    (some e) (new-run-of (consume-entry (cut-suffix w (:id c) true (:at e) (:id e)) e) c (entry-ei w e))))
+
+(a/defn dispatch-raw [w :- World, c :- CompRow] World
+  (let [prepared (cancel-pred w c)]
+    (match (comp-find prepared (:id c))
+      none prepared
+      (some current) (dispatch-selected prepared current))))
 
 (a/defn t11-dispatch [w :- World, cid :- Nat, fresh :- Nat] Outcome
   (match (comp-find w cid)
@@ -1140,27 +1201,26 @@
                  (accept (dispatch-raw w c))
                  (refuse w))))
 
+(a/theorem well-formed-cancel-predecessor [w :- World, c :- CompRow]
+  (=> (= (well-formed w) true) (= (well-formed (cancel-predecessor w c)) true))
+  (intro h) (exact (well-formed-run-cascade w _ h)))
+
 (a/theorem well-formed-cancel-pred [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (well-formed (cancel-pred w c)) true))
-  (intro h)
-  (cases hr (run-find w (:run c))) (case' [some r]) (case' [none])
-  (simp only [cancel-pred hr]) (exact h)
-  (cases ha (run-alive r))
-  (simp only [cancel-pred hr ha]) (exact h)
-  (simp only [cancel-pred hr ha]) (exact (well-formed-run-cascade w _ h)))
+  (intro h) (exact (well-formed-run-cascade _ _ (well-formed-drop-edges _ _ (well-formed-cancel-predecessor w c h)))))
 
 (a/theorem well-formed-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (cut-suffix w c has cut cid)) true))
   (intro h)
   (simp only [cut-suffix])
-  (exact (well-formed-comp-upd _ c _ (comp-cut-row-id has cut _) (comp-cut-row-pending has cut _)
-           (well-formed-drop-edges w (keep-prefix c has cid) h))))
+  (exact (well-formed-comp-upd _ c _ (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
+           (well-formed-drop-edges w (keep-prefix c has cut cid (expired-reads w c)) h))))
 
 (a/theorem well-formed-consume-entry [w :- World, e :- EdgeRow]
   (=> (= (well-formed w) true) (= (well-formed (consume-entry w e)) true))
   (intro h)
   (cases hf (deb-final w (:debtor e)))
-  (cases hr (Nat.beq (:cont e) cont-restart))
+  (cases hr (body-entry w e))
   (simp only [consume-entry hr hf])
   (exact (well-formed-edge-upd w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))
            (edge-rearm-edge-id _ _) (edge-rearm-kind _ _) (edge-rearm-creditor _ _)
@@ -1175,15 +1235,22 @@
   (exact (well-formed-comp-upd _ (:id c) (comp-set-run (:next-id w)) (comp-set-run-id (:next-id w))
            (comp-set-run-pending (:next-id w)) (well-formed-add-run-scope w (:id c) (:epoch c) 0 ei h))))
 
+(a/theorem well-formed-dispatch-selected [w :- World, c :- CompRow]
+  (=> (= (well-formed w) true) (= (well-formed (dispatch-selected w c)) true))
+  (intro h)
+  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
+  (simp only [dispatch-selected he])
+  (exact (well-formed-new-run-of _ c 0 (well-formed-cut-suffix _ (:id c) false 0 0 h)))
+  (simp only [dispatch-selected he])
+  (exact (well-formed-new-run-of _ c _ (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id c) true (:at e) (:id e) h)))))
+
 (a/theorem well-formed-dispatch-raw [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (well-formed (dispatch-raw w c)) true))
   (intro h)
-  (have h1 := (well-formed-cancel-pred w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he])
-  (exact (well-formed-new-run-of _ c 0 (well-formed-cut-suffix _ (:id c) false 0 0 h1)))
-  (simp only [dispatch-raw he])
-  (exact (well-formed-new-run-of _ c _ (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id c) true (:at e) (:id e) h1)))))
+  (have hp := (well-formed-cancel-pred w c h))
+  (cases hr (comp-find (cancel-pred w c) (:id c)))
+  (case [none] (simp only [dispatch-raw hr]) (exact hp))
+  (case [some current] (simp only [dispatch-raw hr]) (exact (well-formed-dispatch-selected _ current hp))))
 
 (a/theorem well-formed-t11-dispatch [w :- World, cid :- Nat, fresh :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t11-dispatch w cid fresh))) true))
@@ -1336,7 +1403,8 @@
 (a/defn comp-result-row [res :- RunResult, ep :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) ep
               (:pending c) (:rank c) (if (res-same res (:result c)) (:version c) (+ (:version c) 1)) res (:idle c)
-              (:validity c) (:basis c) (List.nil Created) (List.nil AdoptBase) (:handles c) (:tomb c) (:restart c)))
+              (:validity c) (tbl-filter (creation-revisited c) (:basis c)) (List.nil Created) (List.nil AdoptBase) (:handles c) (:tomb c) (:restart c)
+              (List.nil Nat) (List.nil PrefixRead) (:started c)))
 (a/theorem comp-result-row-id [res :- RunResult, ep :- Nat, c :- CompRow] (= (comp-id (comp-result-row res ep c)) (comp-id c)) (rfl))
 (a/theorem comp-result-row-pending [res :- RunResult, ep :- Nat, c :- CompRow] (= (:pending (comp-result-row res ep c)) (:pending c)) (rfl))
 (a/defn task-result-row [res :- RunResult, t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) res (:handles t) (:inputs t) (:local t)))
@@ -1344,21 +1412,18 @@
 
 ;; creations of the predecessor that this run did not re-create are released: the tasks
 ;; among them that still run are cancelled (§5.2)
-(a/defn released-run [w :- World, keep :- (List Nat), x :- Nat] Bool
-  (Bool.and (Bool.not (reach-mem x keep))
-            (match (task-find w x) none false
-                   (some t) (opt-test run-alive (run-find w (:run t))))))
-(a/defn task-run-of [w :- World, x :- Nat] Nat (match (task-find w x) none 0 (some t) (:run t)))
-(a/defn task-runs [w :- World, xs :- (List Nat)] (List Nat)
-  (match xs nil (List.nil Nat) (cons h t) (List.cons Nat (task-run-of w h) (task-runs w t))))
+(a/defn released-task-ids [w :- World, c :- CompRow] (List Nat)
+  (tbl-filter (released-run w (created-ids (tbl-filter (creation-revisited c) (:basis c))))
+              (nat-app (:prefix-creations c) (created-ids (:adopt-basis c)))))
 (a/defn released-runs [w :- World, c :- CompRow] (List Nat)
-  (task-runs w (tbl-filter (released-run w (created-ids (:basis c))) (created-ids (:adopt-basis c)))))
+  (task-runs w (released-task-ids w c)))
 
 ;; the edges a completed task fires: `on-task` (rule.clj), its wait creditors (activations
 ;; and host waits) and the dep edges of computations awaiting it
 
 (a/defn complete-comp [w :- World, r :- RunRow, c :- CompRow, res :- RunResult] Casc
-  (Casc.mk (settle (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r) (:id c)
+  (Casc.mk (settle (drop-edges (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r)
+                              (keep-completed-edge c)) (:id c)
                    (Bool.not (res-same res (:result c))))
            (cancel-jobs (released-runs w c))))
 (a/defn complete-task [w :- World, r :- RunRow, k :- Nat, res :- RunResult] Casc
@@ -1407,9 +1472,9 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp])
-      (exact (well-formed-settle _ (:id c) _ (well-formed-cancel-res _ r
-               (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) h)))))))
+      (exact (well-formed-settle _ (:id c) _ (well-formed-drop-edges _ (keep-completed-edge c)
+               (well-formed-cancel-res _ r (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r))
+                 (comp-result-row-id res (:epoch r)) (comp-result-row-pending res (:epoch r)) h))))))))
 
 (a/theorem well-formed-retire-after [w :- World, rid :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (retire-after w rid)) true))
@@ -1534,7 +1599,7 @@
       (EdgeRow.mk 0 ek-wait a d cont-restart (:effect-index r) ph-armed false false 0 false 0 0)))
 ;; re-await of an existing site edge: re-armed with the new cont (its baseline stays)
 (a/defn edge-reawait [c :- Nat, e :- EdgeRow] EdgeRow
-  (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) c (:at e) ph-armed (:marked e) (:has-seen e) (:seen e)
+  (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) c (:at e) ph-armed (:marked e) false 0
               (:has-base e) (:base-value e) (:base-version e)))
 
 ;; T6: the cont of the edges it writes. The wiring (`await-step`) writes, per distinct debtor, either
@@ -1914,7 +1979,8 @@
 (a/defn comp-first-handle [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) 1 (:tomb c) (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) 1 (:tomb c) (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn task-first-handle [t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) (:result t) 1 (:inputs t) (:local t)))
 (a/defn source-first-handle [s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) 1 (:queue s) (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))
@@ -2216,7 +2282,8 @@
 ;; commit as the available path without the consumption (`take-now`, `source-consume` leaves
 ;; the row unchanged; no version step, as the engine). Otherwise (open, nothing available)
 ;; A {one, slot 0, cont k} with the wait edge E on X (at = effect-index); the run parks.
-(a/defn take-ready [s :- SourceRow] Bool (Bool.or (source-available s) (Bool.not (:open s))))
+(a/defn take-ready [w :- World, r :- RunRow, s :- SourceRow] Bool
+  (Bool.and (run-current w (:id r)) (Bool.or (source-available s) (Bool.not (:open s)))))
 (a/defn takeable [s :- SourceRow] Bool
   (Bool.or (Nat.beq (:kind s) sk-mailbox) (Nat.beq (:kind s) sk-semaphore)))
 (a/defn run-tick-park [r :- RunRow] RunRow
@@ -2238,7 +2305,7 @@
     (some r) (match (source-find w x)
                none (refuse w)
                (some s) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s)))
-                            (if (take-ready s) (accept (take-now w r x)) (accept (take-park w r x k)))
+                            (if (take-ready w r s) (accept (take-now w r x)) (accept (take-park w r x k)))
                             (refuse w)))))
 
 (a/theorem well-formed-take-park [w :- World, r :- RunRow, x :- Nat, k :- Nat]
@@ -2264,7 +2331,7 @@
   (simp only [t-take ht hs refuse]) (exact h)
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse]) (exact h)
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hg hv accept]) (exact (well-formed-take-park w r x k h))
   (simp only [t-take ht hs hg hv accept]) (exact (well-formed-take-now w r x h)))
 
@@ -2277,7 +2344,7 @@
   (simp only [t-take ht hs refuse])
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse])
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (all_goals (simp [t-take ht hs hg hv accept] at ha)))
 
 (a/theorem t-take-l4 [w :- World, st :- Nat, x :- Nat, k :- Nat, fresh :- Nat]
@@ -2680,7 +2747,8 @@
 (a/defn comp-no-handles [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
-              (:adopt-basis c) (:adopt-baselines c) 0 (:tomb c) (:restart c)))
+              (:adopt-basis c) (:adopt-baselines c) 0 (:tomb c) (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn task-no-handles [t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) (:result t) 0 (:inputs t) (:local t)))
 (a/defn source-no-handles [s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) 0 (:queue s) (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))

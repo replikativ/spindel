@@ -15,6 +15,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
@@ -47,6 +48,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
@@ -79,6 +81,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -95,7 +98,7 @@
      :version 0,
      :body 8,
      :owner 2,
-     :validity nil}},
+     :validity []}},
    :released false,
    :forks {},
    :res {},
@@ -127,6 +130,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -143,7 +147,7 @@
      :version 0,
      :body 8,
      :owner 2,
-     :validity nil},
+     :validity []},
     6
     {:epoch 1,
      :done-epoch nil,
@@ -159,7 +163,7 @@
      :version 0,
      :body 10,
      :owner 2,
-     :validity nil}},
+     :validity []}},
    :released false,
    :forks {},
    :res {},
@@ -191,6 +195,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -207,7 +212,7 @@
      :version 0,
      :body 8,
      :owner 2,
-     :validity nil},
+     :validity []},
     6
     {:epoch 1,
      :done-epoch nil,
@@ -267,6 +272,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -283,7 +289,7 @@
      :version 0,
      :body 8,
      :owner 2,
-     :validity nil},
+     :validity []},
     6
     {:epoch 1,
      :done-epoch nil,
@@ -305,7 +311,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -314,7 +321,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -354,6 +362,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -370,7 +379,7 @@
      :version 0,
      :body 8,
      :owner 2,
-     :validity nil},
+     :validity []},
     6
     {:epoch 1,
      :done-epoch nil,
@@ -392,7 +401,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -401,7 +411,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -441,6 +452,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -479,7 +491,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -488,7 +501,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts
    {10
     {:run 8,
@@ -546,6 +560,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -584,7 +599,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -593,9 +609,11 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6},
+     :of 6,
+     :finalizer nil},
     12
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 1,
      :stamp 12,
      :mode :normal,
@@ -604,7 +622,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 5}},
+     :of 5,
+     :finalizer nil}},
    :acts
    {10
     {:run 8,
@@ -662,6 +681,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -700,7 +720,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -709,9 +730,11 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6},
+     :of 6,
+     :finalizer nil},
     12
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 1,
      :stamp 12,
      :mode :normal,
@@ -720,7 +743,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 5}},
+     :of 5,
+     :finalizer nil}},
    :acts
    {10
     {:run 8,
@@ -778,6 +802,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -816,7 +841,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -825,9 +851,11 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6},
+     :of 6,
+     :finalizer nil},
     12
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 12,
      :mode :normal,
@@ -836,7 +864,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 5}},
+     :of 5,
+     :finalizer nil}},
    :acts
    {10
     {:run 8,
@@ -913,6 +942,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -951,7 +981,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -960,7 +991,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -1030,6 +1062,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -1068,7 +1101,8 @@
    :res {},
    :runs
    {8
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 1,
      :stamp 8,
      :mode :normal,
@@ -1077,7 +1111,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -1121,7 +1156,7 @@
      :at 0,
      :debtor 4}},
    :cleanup {}}}
- {:item [:complete 8 1 15],
+ {:item [:complete 8 1 16],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -1145,6 +1180,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 1,
@@ -1172,7 +1208,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1225,7 +1261,7 @@
      :at 0,
      :debtor 4}},
    :cleanup {}}}
- {:item [:write 3 16],
+ {:item [:write 3 17],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -1236,7 +1272,7 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
@@ -1249,6 +1285,7 @@
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 2,
@@ -1276,7 +1313,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1329,7 +1366,7 @@
      :at 0,
      :debtor 4}},
    :cleanup {}}}
- {:item [:write 4 17],
+ {:item [:write 4 18],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -1340,19 +1377,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1380,7 +1418,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1446,19 +1484,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1486,7 +1525,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1497,7 +1536,8 @@
    :res {},
    :runs
    {17
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 3,
      :stamp 17,
      :mode :normal,
@@ -1506,7 +1546,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 5}},
+     :of 5,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -1553,19 +1594,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1593,7 +1635,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1604,7 +1646,8 @@
    :res {},
    :runs
    {17
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 3,
      :stamp 17,
      :mode :normal,
@@ -1613,7 +1656,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 5}},
+     :of 5,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -1647,7 +1691,7 @@
      :at 0,
      :debtor 3}},
    :cleanup {}}}
- {:item [:complete 17 1 18],
+ {:item [:complete 17 1 19],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -1658,19 +1702,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1682,7 +1727,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -1698,7 +1743,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1729,17 +1774,7 @@
      :seen 1,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
  {:item [:dispatch 6 19],
   :accepted true,
@@ -1754,19 +1789,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1778,7 +1814,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -1794,7 +1830,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1805,7 +1841,8 @@
    :res {},
    :runs
    {19
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 2,
      :stamp 19,
      :mode :normal,
@@ -1814,7 +1851,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -1836,17 +1874,7 @@
      :seen 2,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
  {:item [:schedule 19],
   :accepted true,
@@ -1861,19 +1889,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1885,7 +1914,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -1901,7 +1930,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 15],
+     :result [:ok 16],
      :handles 1,
      :version 1,
      :body 10,
@@ -1912,7 +1941,8 @@
    :res {},
    :runs
    {19
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 2,
      :stamp 19,
      :mode :normal,
@@ -1921,7 +1951,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 6}},
+     :of 6,
+     :finalizer nil}},
    :acts {},
    :edges
    {7
@@ -1943,19 +1974,9 @@
      :seen 2,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
- {:item [:complete 19 1 19],
+ {:item [:complete 19 1 20],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -1966,19 +1987,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -1990,7 +2012,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -2006,7 +2028,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 19],
+     :result [:ok 20],
      :handles 1,
      :version 2,
      :body 10,
@@ -2037,17 +2059,7 @@
      :seen 2,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
  {:item [:host-await 6 21],
   :accepted true,
@@ -2060,19 +2072,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 17,
+     :state 18,
      :version 1,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -2084,7 +2097,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -2100,7 +2113,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 19],
+     :result [:ok 20],
      :handles 1,
      :version 2,
      :body 10,
@@ -2131,19 +2144,9 @@
      :seen 2,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
- {:item [:write 4 20],
+ {:item [:write 4 21],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -2154,19 +2157,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 20,
+     :state 21,
      :version 2,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -2178,7 +2182,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -2194,7 +2198,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 19],
+     :result [:ok 20],
      :handles 1,
      :version 2,
      :body 10,
@@ -2225,17 +2229,7 @@
      :seen 2,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
  {:item [:host-await 6 22],
   :accepted true,
@@ -2248,19 +2242,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 20,
+     :state 21,
      :version 2,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -2272,7 +2267,7 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
@@ -2288,7 +2283,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 19],
+     :result [:ok 20],
      :handles 1,
      :version 2,
      :body 10,
@@ -2319,17 +2314,7 @@
      :seen 2,
      :kind :dep,
      :at 0,
-     :debtor 5},
-    15
-    {:baseline [3 0],
-     :marked false,
-     :cont :restart,
-     :phase :armed,
-     :creditor 5,
-     :seen 0,
-     :kind :dep,
-     :at 0,
-     :debtor 3}},
+     :debtor 5}},
    :cleanup {}}}
  {:item [:unobserve 7],
   :accepted true,
@@ -2342,19 +2327,20 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 16,
+     :state 17,
      :version 1,
      :open true,
      :handles 1},
     4
     {:owner 2,
      :kind :signal,
-     :state 20,
+     :state 21,
      :version 2,
      :open true,
      :handles 1}},
    :pending-act nil,
    :tasks {},
+   :close-failures [],
    :comps
    {5
     {:epoch 3,
@@ -2366,12 +2352,12 @@
      :basis [],
      :adoption nil,
      :inputs [5 6 7],
-     :result [:ok 18],
+     :result [:ok 19],
      :handles 1,
      :version 2,
      :body 8,
      :owner 2,
-     :validity [[3 0]]},
+     :validity []},
     6
     {:epoch 2,
      :done-epoch 2,
@@ -2382,7 +2368,7 @@
      :basis [],
      :adoption nil,
      :inputs [9],
-     :result [:ok 19],
+     :result [:ok 20],
      :handles 1,
      :version 2,
      :body 10,

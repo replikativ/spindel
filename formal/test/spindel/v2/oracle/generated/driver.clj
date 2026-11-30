@@ -29,6 +29,22 @@
 (defn- keyed-for [s offset]
   (spin (inc/for-keyed [k (track s) :key identity] (+ offset k))))
 
+(defn- chain-reader [owners tasks ready tick]
+  ;; A cut can demote an owner and cancel its task while an earlier
+  ;; await-any still has that task wired as a losing member.
+  (spin
+   (let [cancelled (loop [i (dec (count owners)) lost 0]
+                     (if (neg? i)
+                       lost
+                       (let [failed (try (await-any [(nth tasks i) ready]) 0
+                                         (catch Throwable t (if (v2/cancelled? t) 1 (throw t))))]
+                         (when (< i (dec (count owners)))
+                           (await-any [ready (nth owners (inc i))]))
+                         (recur (dec i) (+ lost failed)))))
+         value (iv/get-new (track tick))]
+     (when (zero? value) (await-any [ready (first owners)]))
+     [cancelled value])))
+
 (defn- scheduler [{:keys [choices]} deadline]
   (let [queue (ArrayList.)
         metadata (ArrayDeque.)
@@ -119,7 +135,8 @@
                    (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
     {:fork-depth (apply max (vals depths))
      :depth (max (max-arg #{:cleanup-task :close-task} (constantly 1)) (max-arg #{:scoped-task} first))
-     :width width :effects (+ width 2)}))
+     :width (max width (max-arg #{:chain-reader} (constantly 2)))
+     :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
 
 (defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
                  {:keys [id world op args]}]
@@ -145,6 +162,12 @@
                    outer (spin (await inner))]
                (vreset! target outer)
                (out outer))
+      :task-owner (let [gate (handle a)
+                        child (volatile! nil)]
+                    (put child)
+                    (out (spin (vreset! child (task (await gate))) :owner)))
+      :chain-reader (out (chain-reader (mapv handle a) (mapv #(deref (get-result %)) a)
+                                      (handle b) (handle c)))
       :task (let [d (handle a)] (out (task (await d))))
       :cleanup-task
       (let [ack (volatile! nil)

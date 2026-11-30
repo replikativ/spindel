@@ -264,7 +264,8 @@
     (let [w (nth ws 17)]
       (is (= s/ph-armed (:phase (edge w 15))) "E = 15 re-armed for the restart")
       (is (nil? (edge w 16)) "the sibling at E's site is cut (Z#59)"))
-    (is (= [:write 4 20] (:item (nth log13 23))))
+    (is (nil? (edge (nth ws 19) 15)) "T12 releases the skipped entry edge")
+    (is (= [:write 4 21] (:item (nth log13 23))))
     (let [w (nth ws 24)]
       (is (empty? (filter :marked (:edges w))) "the write marks nothing")
       (is (= [0 true] ((juxt :pending #(= (:epoch %) (:done-epoch %))) (comp w 6))) "6 stays live"))))
@@ -1012,15 +1013,17 @@
     (let [l (log "73-w")
           [y h] (keep #(when (= :create-comp-top (first (:item %))) (nth (:item %) 2)) l)
           [uy uh] (map :proj (filter #(= :unobserve (first (:item %))) l))
-          starts (keep #(when (= [:start h] (vec (take 2 (:item %)))) (nth (:item %) 2)) l)]
+          starts (for [{[op c r] :item} l :when (and (= c h) (#{:start :dispatch} op))] [op r])]
       (is (nil? (get-in uy [:comps y :run])) "73: demoted with its run in cleanup, y keeps no run")
       (is (and (get-in uh [:comps h :idle]) (nil? (get-in uh [:comps h :run]))) "73: h idle, no run")
-      (is (some? (get-in uh [:runs (first starts)])) "73: h's old run is in cleanup")
-      (is (= 2 (count starts)) "73: re-observed while that cleanup is pending, h starts a fresh run"))
+      (is (some? (get-in uh [:runs (second (first starts))])) "73: h's old run is in cleanup")
+      (is (= [:start :dispatch] (map first starts)) "73: h dispatches again while its predecessor is in cleanup"))
     (let [l (log "74-w")
           y (some #(when (= :create-comp-top (first (:item %))) (nth (:item %) 2)) l)
-          [r1 r2] (keep #(when (= [:start y] (vec (take 2 (:item %)))) (nth (:item %) 2)) l)
+          starts (for [{[op c r] :item} l :when (and (= c y) (#{:start :dispatch} op))] [op r])
+          [r1 r2] (map second starts)
           [a b] (map :proj (filter #(= :resource-ack (first (:item %))) l))]   ; run 2's offload acks first
+      (is (= [:start :dispatch] (map first starts)) "74: two distinct runs of y")
       (is (and (get-in a [:runs r1]) (nil? (get-in a [:runs r2]))) "74: run 2 retires first")
       (is (some? (get-in a [:comps y])) "74: y stays while run 1 is in cleanup")
       (is (nil? (get-in b [:runs r1])))
@@ -1334,6 +1337,111 @@
     (is (seq (replay (update-in xs [q :owner-events]
                                 (fn [events] (mapv #(if (= :instance (first %)) (assoc % 3 9999) %) events))))))))
 
+(deftest prefix-release-at-completion
+  (doseq [scenario ["vanished-key" "reshaped-reads"]]
+    (let [entries (o/read-log (str dir "prefix-" scenario ".edn"))
+          replay (o/replay entries :strict? true)
+          [_ c r] (:item (first (filter #(= :dispatch (first (:item %))) entries)))
+          completes (filter #(and (= :complete (first (:item %))) (= r (second (:item %)))) entries)
+          post (:proj (first completes))]
+      (is (= (count entries) (:checked replay)) scenario)
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)) scenario)
+      (is (= 1 (count completes)))
+      (case scenario
+        "vanished-key"
+        (let [[old new :as creations] (vec (created entries))]
+          (is (= 2 (count creations)))
+          (is (not= old new))
+          (is (= [new] (mapv first (get-in post [:comps c :basis])))))
+        "reshaped-reads"
+        (let [[left right trigger] (map #(last (:item %)) (filter #(= :create-source-top (first (:item %))) entries))
+              tracks (map :item (filter #(= :track (first (:item %))) entries))]
+          (is (= [left trigger right trigger] (mapv #(nth % 2) tracks)))
+          (is (zero? (last (last tracks))) "the later trigger edge kept its baseline")
+          (is (= #{right trigger}
+                 (into #{} (keep #(when (= c (:creditor %)) (:debtor %))) (vals (:edges post))))))))))
+
+(deftest replacement-and-delivery-samples
+  (doseq [scenario ["interrupted" "effect-order" "rewired-loser"]]
+    (let [entries (o/read-log (str dir "prefix-" scenario ".edn"))
+          replay (o/replay entries :strict? true)
+          tagged (fn [tag] (filter #(= tag (first (:item %))) entries))
+          dispatches (vec (tagged :dispatch))
+          cid (second (:item (first dispatches)))
+          deps (fn [commit] (into {} (filter #(and (= cid (:creditor (val %)))
+                                                   (= :dep (:kind (val %)))))
+                                   (get-in commit [:proj :edges])))]
+      (is (= (count entries) (:checked replay)) scenario)
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)) scenario)
+      (case scenario
+        "interrupted"
+        (let [tasks (mapv #(nth (:item %) 3) (tagged :spawn))
+              site-reads (filterv #(pos? (last (:item %))) (tagged :track))
+              tick (last (:item (second site-reads)))
+              sites (mapv #(last (:item %)) (concat (take 1 site-reads) (drop 2 site-reads)))]
+          (is (= 4 (count (distinct tasks))))
+          (is (= 4 (count (distinct sites))) "return to a skipped debtor allocates a new edge")
+          (is (= 3 (count dispatches)))
+          (doseq [[i d] (map-indexed vector dispatches)]
+            (is (= #{tick (sites i)} (set (keys (deps d)))) "only the previous body’s reads survive dispatch")
+            (is (= [(tasks i)] (mapv first (get-in d [:proj :comps cid :basis]))))
+            (when (pos? i)
+              (let [skipped (tasks (dec i))
+                    before (nth entries (dec (.indexOf entries d)))
+                    live-task? #(and (= skipped (:of %)) (#{:active :parked} (:act %)))]
+                (is (some #{skipped} (map first (get-in before [:proj :comps cid :basis]))))
+                (is (contains? (deps before) (sites (dec i))))
+                (is (some live-task? (vals (get-in before [:proj :runs]))))
+                (is (= [1 nil [:err 1]]
+                       ((juxt :handles :run :result) (get-in d [:proj :tasks skipped])))
+                    "the retained task row records cancellation at this dispatch")
+                (is (not-any? live-task? (vals (get-in d [:proj :runs]))))))))
+        "effect-order"
+        (let [[a b tick] (map #(last (:item %)) (tagged :create-source-top))
+              reads (mapv :item (tagged :track))
+              b-edge (last (reads 2)) tick-edge (last (reads 1))
+              [_ second-tick b-write] dispatches]
+          (is (= [a tick b tick tick] (mapv #(nth % 2) reads)))
+          (is (zero? (last (reads 3))) "the first restart reused its trigger edge")
+          (is (< tick-edge b-edge))
+          (is (= 3 (count dispatches)))
+          (is (= {b-edge [0 b] tick-edge [1 tick]}
+                 (into {} (map (fn [[id e]] [id [(:at e) (:debtor e)]])) (deps second-tick))))
+          (is (= #{b-edge} (set (keys (deps b-write)))))
+          (is (= (last (:item b-write)) (second (last reads))) "only the B re-entry reread the trigger"))
+        "rewired-loser"
+        (let [[a b] (map #(last (:item %)) (tagged :create-source-top))
+              [before after] (tagged :complete)
+              at-debtor (fn [d e] (first (filter #(= d (:debtor (val %))) (deps e))))]
+          (is (= [[a b] [b a]] (map #(nth (:item %) 2) (tagged :await))))
+          (is (= 1 (count dispatches)))
+          (is (= (key (at-debtor a before)) (key (at-debtor a after))))
+          (is (= 0 (:seen (val (at-debtor a before)))))
+          (is (nil? (:seen (val (at-debtor a after)))))
+          (is (= 0 (:seen (val (at-debtor b after))))))))))
+
+(deftest expiry-fires-the-entry-before-the-cut
+  (let [entries (o/read-log (str dir "prefix-expiry-fires-entry.edn"))
+        replay (o/replay entries :strict? true :logged-only? true)
+        dispatches (filter #(= :dispatch (first (:item %))) entries)
+        last-dispatch (last dispatches)
+        [_ cid rid] (:item last-dispatch)
+        task-id (nth (:item (first (filter #(= :spawn (first (:item %))) entries))) 3)
+        before (:proj (nth entries (dec (.indexOf entries last-dispatch))))
+        after (:proj last-dispatch)
+        edges (fn [p] (filter #(and (= cid (:creditor %)) (= :dep (:kind %))) (vals (:edges p))))
+        done (first (filter #(= [:complete rid] (take 2 (:item %))) entries))]
+    (is (= (count entries) (:checked replay)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)))
+    (is (= 2 (count dispatches)))
+    (is (some #(and (= task-id (:debtor %)) (= 0 (:at %)) (= :armed (:phase %))) (edges before)))
+    (is (= [1] (map :at (filter #(= :fired (:phase %)) (edges before)))))
+    (is (= [:err 1] (get-in after [:tasks task-id :result])))
+    (is (= (inc (get-in before [:comps cid :epoch])) (get-in after [:runs rid :epoch]) (get-in after [:comps cid :epoch])))
+    (is (not-any? #(= :fired (:phase %)) (edges after)))
+    (is (= 2 (nth (:item done) 2)))
+    (is (= (get-in after [:runs rid :epoch]) (get-in done [:proj :comps cid :done-epoch])))))
+
 (deftest only-close-declarations-can-use-the-unborn-designation
   (let [xs (log "z66-instance")
         q (first (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) xs))
@@ -1381,3 +1489,43 @@
     (doseq [invalid [(assoc-in sample [i :item 8] true) false-prefix
                      (assoc-in false-prefix [i :item 8] true)]]
       (is (some #(some (fn [d] (= :request-cut (:field d))) (:diffs %)) (replay invalid))))))
+
+(deftest a-stale-settled-await-parks-before-redispatch
+  (doseq [[scenario commits]
+          [["chain" [52 55]] ["adoption" [36]]]]
+    (let [entries (o/read-log (str dir "stale-await-" scenario ".edn"))
+          replay (o/replay entries :strict? true :logged-only? true)]
+      (is (= [(count entries) {} 0 []]
+             ((juxt :checked :skipped :resyncs :divergences) replay)) scenario)
+      (doseq [i commits]
+        (let [{[op rid _ _ _ aid] :item p :proj} (nth entries i)
+              act (get-in p [:acts aid])
+              run (get-in p [:runs rid])
+              c (:of run)]
+          (is (= :await op))
+          (is (= :parked (:act run)))
+          (is (> (get-in p [:comps c :epoch]) (:epoch run)))
+          (is (and (seq (:members act)) (every? nil? (:slots act))))
+          (is (= [:dispatch c] (take 2 (:item (nth entries (inc i)))))))))))
+
+(deftest a-replacement-with-adoption-cannot-use-t5
+  (let [entries (o/read-log (str dir "stale-await-adoption.edn"))
+        at 37
+        [op c _] (:item (nth entries at))
+        predecessor (get-in entries [(dec at) :proj :comps c])]
+    (is (= :dispatch op))
+    (is (seq (get-in predecessor [:adoption :basis])))
+    (is (seq (:divergences
+              (o/replay (assoc-in (subvec entries 0 (inc at)) [at :item 0] :start)
+                        :strict? true :logged-only? true))))))
+
+(deftest demotion-remembers-an-unfinished-first-run
+  (let [entries (o/read-log (str dir "retired-first-run.edn"))
+        replay (o/replay entries :strict? true :logged-only? true)
+        [before after] (first (filter #(= :dispatch (first (:item (second %))))
+                                      (partition 2 1 entries)))
+        c (second (:item after))
+        row (get-in before [:proj :comps c])]
+    (is (= [(count entries) {} 0 []] ((juxt :checked :skipped :resyncs :divergences) replay)))
+    (is (= {:started true :epoch 1 :done-epoch nil :run nil}
+           (select-keys row [:started :epoch :done-epoch :run])))))

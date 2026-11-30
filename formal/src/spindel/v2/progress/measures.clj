@@ -623,7 +623,7 @@
   (simp only [t-take ht hs refuse]) (exact h)
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse]) (exact h)
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hg hv accept])
   (have hn (= (run-normal r) true)) (simp only [Bool.and_eq_true] at hg) (exact (And.left (And.right hg)))
   (exact (l2-measure-take-park mux mf mz mg w r x k (l2-measure-un-alive mux mf mz mg w r (And.left (tok-facts w st r ht)) (normal-not-done r hn) h) h))

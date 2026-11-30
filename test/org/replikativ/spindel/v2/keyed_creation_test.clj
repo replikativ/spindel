@@ -880,9 +880,7 @@
     (is (= {:a 1 :b 1} @runs))
     (u)))
 
-(deftest a-key-missing-from-the-restarted-run-stays-a-prefix-creation
-  ;; the keys come from a host atom the list does not track. Model B11: T12
-  ;; releases only the adoption basis; prefix creations stay in the basis
+(deftest a-key-missing-from-the-restarted-run-leaves-the-basis
   (let [w v2/*world*
         ks (atom [1 2 3])
         sel (v2/signal 1)
@@ -900,7 +898,7 @@
           a (adoption w c)]
       (is (= (dissoc before 2) after) "the remaining keys keep their rows")
       (is (= {1 1 2 1 3 1} @runs))
-      (is (= (set (vals before)) (:basis a)) "the missing key's row stays in the basis, once")
+      (is (= (set (vals after)) (:basis a)) "T12 releases the skipped key")
       (is (empty? (:adopt a))))
     (u)))
 
@@ -1150,7 +1148,7 @@
     (is (= 2 @fins) "both tasks were cancelled")
     (is (empty? @acc) (str "Rule R divergences: " (vec (take 3 @acc))))))
 
-(deftest distinct-vanished-prefix-keys-accumulate-until-demotion
+(deftest distinct-vanished-prefix-keys-release-at-each-completion
   (let [w v2/*world* key-input (atom 0) trigger (v2/signal 0)
         c (spin (v2/with-key (deref key-input) (spin :child))
                 ;; Tracking inside an open region forces a restart from the body.
@@ -1160,6 +1158,293 @@
       (reset! key-input i)
       (v2/write! trigger i)
       (is (= i (now c)))
-      (is (= (inc i) (count (:basis (adoption w c))))))
+      (is (= 1 (count (:basis (adoption w c))))))
     (stop)
     (is (empty? (:basis (adoption w c))))))
+
+(deftest a-restarted-body-releases-a-skipped-read
+  (let [w v2/*world*
+        read? (atom true)
+        trigger (v2/signal 0)
+        c (spin (try (if (deref read?) (iv/get-new (track trigger)) :skipped)
+                     (finally nil)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= 0 (now c)))
+      (reset! read? false)
+      (v2/write! trigger 1)
+      (is (= :skipped (now c)))
+      (let [cid (hid w c)]
+        (is (empty? (filter #(= cid (:creditor %)) (vals (:edges (proj w)))))))
+      (reset! read? true)
+      (v2/write! trigger 2)
+      (is (= :skipped (now c)))
+      (finally (stop)))))
+
+(deftest interrupted-prefix-expires-at-the-next-dispatch
+  (let [counts (atom [])
+        parent (atom nil)
+        w (v2/world {:verify? true :slice-ms nil
+                     :hook (fn [_ [op]]
+                             (when (= :dispatch op)
+                               (let [row (v2/row-of @parent)
+                                     unread (aget ^objects row rw/C-UNREAD)]
+                                 (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
+                                                     (if (number? unread) unread (count unread))]))))})]
+    (try
+      (binding [v2/*world* w]
+        (let [key-input (atom 0) trigger (v2/signal 0) gate (v2/deferred) fins (atom 0)
+              a (v2/signal 1) b (v2/signal 2)
+              c (spin (v2/with-key (deref key-input) (fin-task :child gate fins))
+                      (try (track (if (even? (deref key-input)) a b))
+                           (track trigger) (await gate) (finally nil)))]
+          (reset! parent c)
+          (let [stop (v2/observe! c (fn [_ _]))]
+            (try
+              (doseq [i (range 1 17)]
+                (reset! key-input i)
+                (v2/write! trigger i)
+                (is (= 2 (count (:basis (adoption w c)))) "one inherited and one new creation")
+                (is (= (dec i) @fins) "each replacement cancels the prior skipped task"))
+              (is (= (repeat 16 [1 2]) @counts) "one candidate creation and two prefix reads at each T11")
+              (finally (stop))))))
+      (finally (v2/release-world! w)))))
+
+(deftest continuation-cut-preserves-earlier-reshaped-read
+  (let [a (v2/signal 1) b (v2/signal 20) tick (v2/signal 0) initial? (atom true)
+        c (spin (if (deref initial?)
+                  (try [(iv/get-new (track a)) (iv/get-new (track tick))] (finally nil))
+                  [(iv/get-new (track b)) (iv/get-new (track tick))]))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= [1 0] (now c)))
+      (reset! initial? false)
+      (v2/write! tick 1)
+      (is (= [20 1] (now c)))
+      (v2/write! tick 2)
+      (is (= [20 2] (now c)))
+      (v2/write! b 99)
+      (is (= [99 2] (now c)))
+      (finally (stop)))))
+
+(deftest an-unread-entry-expires-before-its-replacement-body-starts
+  (let [w v2/*world* a (v2/signal 1) tick (v2/signal 0) gate (v2/deferred)
+        parked? (atom false) starts (atom 0)
+        c (spin (swap! starts inc)
+                (if (deref parked?) (await gate)
+                    [(iv/get-new (track a)) (try (iv/get-new (track tick)) (finally nil))]))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= [1 0] (now c)))
+      (reset! parked? true)
+      (v2/write! tick 1)
+      (v2/write! a 2)
+      (let [cid (hid w c)
+            debtors (into #{} (keep #(when (= cid (:creditor %)) (:debtor %))) (vals (:edges (proj w))))]
+        (is (= 3 @starts) "an unread entry has no continuation in the replaced execution")
+        (is (= #{(hid w gate)} debtors)))
+      (v2/deliver! gate :done)
+      (is (= :done (now c)))
+      (finally (stop)))))
+
+(deftest rewired-await-loser-keeps-its-interval-baseline
+  (let [mode (atom :track) a (v2/signal 1) b (v2/signal 10)
+        c (spin (try (if (= :track (deref mode))
+                       (let [iv (track a)] [(:old iv) (:new iv) (:deltas iv)])
+                       (await-any [b a]))
+                     (finally nil)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= [nil 1 nil] (now c)))
+      (reset! mode :await)
+      (v2/swap-deltas! a (fn [_] [2 [:first]]))
+      (is (= 10 (now c)))
+      (reset! mode :track)
+      (v2/swap-deltas! a (fn [_] [3 [:second]]))
+      (is (= [1 3 [:first :second]] (now c)))
+      (finally (stop)))))
+
+(deftest expiry-can-fire-an-earlier-entry
+  (let [w v2/*world* mode (atom :first) child (atom nil)
+        never (v2/deferred) gate (v2/deferred) ready (v2/signal 1)
+        trigger (v2/signal 0) u (v2/signal 0)
+        c (spin (if (= :first (deref mode))
+                  (let [x (task (await never))]
+                    (reset! child x)
+                    (let [r (await-any [x ready])] (await-any [trigger]) r))
+                  (let [r (await-any [(deref child) ready]) n (iv/get-new (track u))]
+                    (await gate)
+                    [r n])))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= 1 (now c)))
+      (reset! mode :second)
+      (v2/write! trigger 1)
+      (v2/write! u 7)
+      (v2/deliver! gate 3)
+      (is (thrown-with-msg? Throwable #"cancelled" (now c)))
+      (let [p (proj w) cid (hid w c) row (get-in p [:comps cid])]
+        (is (= (:epoch row) (:done-epoch row)))
+        (is (not-any? #(and (= cid (:creditor %)) (= :fired (:phase %))) (vals (:edges p)))))
+      (finally (stop)))))
+
+(deftest cut-induced-invalidation-redispatches
+  (doseq [expiry? [false true]]
+    (let [w (v2/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
+      (try
+        (binding [v2/*world* w]
+          (let [never (v2/deferred) xh (atom nil) yh (atom nil)
+                d (spin (let [x (task (await never))] (reset! xh x) 11))
+                ds (v2/observe! d (fn [_ _]))
+                x @xh ready (v2/signal 5) trigger (v2/signal 0) u (v2/signal 0)
+                first? (atom expiry?)
+                c (spin (if (deref first?)
+                          (let [y (task (await never))]
+                            (reset! yh y)
+                            (await-any [trigger]))
+                          (let [v (await-any [x ready])
+                                _ (when expiry? (await-any [(deref yh) ready]))
+                                n (iv/get-new (track u))]
+                            (when (zero? n) (await-any [ready d]))
+                            (await never)
+                            [v n])))
+                cs (v2/observe! c (fn [_ _]))
+                cid (hid w c) xid (hid w x)]
+            (when expiry?
+              (reset! first? false)
+              (v2/write! trigger 1))
+            (ds)
+            (let [start (count (verify/log w))]
+              (v2/write! u 7)
+              (is (thrown-with-msg? Throwable #"cancelled" (now c)))
+              (let [ds (filter #(= [:dispatch cid] (take 2 (:item %))) (drop start (verify/log w)))
+                    [first-run next-run] ds
+                    epoch (fn [event] (get-in event [:proj :comps cid :epoch]))
+                    stamp (fn [event] (get-in event [:proj :runs (last (:item event)) :epoch]))
+                    fired (fn [event] (filter #(and (= cid (:creditor %)) (= :fired (:phase %)))
+                                              (vals (get-in event [:proj :edges]))))]
+                (is (= 2 (count ds)))
+                (is (= [xid] (map :debtor (fired first-run))))
+                (is (> (epoch first-run) (stamp first-run)))
+                ;; With expiry the stale body wires two settled members. Each fires
+                ;; once before replacement, while the original cut-only run has no fill.
+                (is (= (+ (epoch first-run) (if expiry? 2 0)) (epoch next-run) (stamp next-run)))
+                (is (empty? (fired next-run)))
+                (is (= (epoch next-run) (get-in (proj w) [:comps cid :done-epoch])))))
+            (cs)))
+        (finally (v2/release-world! w))))))
+
+(deftest reactivation-orders-validity-in-linear-work
+  (doseq [n [1000 2000 4000]]
+    (let [w (v2/world {:slice-ms nil})]
+      (try
+        (binding [v2/*world* w]
+          (let [signals (vec (repeatedly n #(v2/signal 1)))
+                c (spin (loop [i 0 sum 0]
+                          (if (= i n) sum
+                              (recur (inc i) (+ sum (iv/get-new (track (nth signals i))))))))
+                obs #(v2/observe! c (fn [_ _]))
+                stop (obs)]
+            (is (= n (now c)))
+            (stop)
+            (let [comparisons (atom 0)
+                  cmp @#'v2/compare-dep-sites
+                  stop (with-redefs-fn {#'v2/compare-dep-sites
+                                        (fn [a b] (swap! comparisons inc) (cmp a b))}
+                         obs)]
+              (is (<= (dec n) @comparisons (* 2 n)))
+              (is (= n (now c)))
+              (stop))))
+        (finally (v2/release-world! w))))))
+
+(deftest a-stale-await-cannot-spawn
+  (let [w (v2/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
+    (try
+      (binding [v2/*world* w]
+        (let [never (v2/deferred) gate (v2/deferred) ready (v2/deferred)
+              child (atom nil) spawned (atom 0)
+              owner (spin (reset! child (task (await never))) :owner)
+              stop-owner (v2/observe! owner (fn [_ _]))
+              _ (now owner)
+              x @child
+              _ (v2/deliver! ready :ready)
+              y (task (await gate)) s (v2/signal 1)
+              c (spin (let [result (try (await-any [x ready]) (catch Throwable _ :cancelled))]
+                        (if (= result :cancelled)
+                          (await (task (swap! spawned inc)))
+                          (do (await-any [y s]) (await-any [ready owner]) (await never)))))
+              stop (v2/observe! c (fn [_ _]))]
+          (try
+            (stop-owner)
+            (v2/deliver! gate :go)
+            (is (= 1 (now c)))
+            (is (= 1 @spawned))
+            (let [events (verify/log v2/*world*)
+                  cid (hid v2/*world* c)
+                  stale (first (for [{[_ creditor run :as item] :item p :proj} events
+                                     :when (and (= :dispatch (first item)) (= cid creditor)
+                                                (> (get-in p [:comps cid :epoch]) (get-in p [:runs run :epoch])))]
+                                 run))]
+              (is (some? stale))
+              (is (empty? (keep (fn [{:keys [item]}] (when (= [:spawn stale] (take 2 item)) item)) events))))
+            (finally (stop)))))
+      (finally (v2/release-world! w)))))
+
+(deftest invalid-idle-demand-dispatches-with-no-remaining-deps
+  (let [w v2/*world* s (v2/signal 1) c (spin (iv/get-new (track s)))
+        cid (hid w c)
+        first-stop (v2/observe! c (fn [_ _]))]
+    (is (= 1 (now c)))
+    (first-stop)
+    (v2/write! s 2)
+    (let [second-stop (v2/observe! c (fn [_ _]))]
+      (try
+        (is (= 2 (now c)))
+        (is (= [:start :dispatch]
+               (vec (for [{[op id] :item} (verify/log w)
+                          :when (and (= id cid) (#{:start :dispatch} op))]
+                      op))))
+        (finally (second-stop))))))
+
+(deftest stale-single-reads-park-before-their-continuation
+  (doseq [kind [:one :track :take]]
+    (let [s (v2/signal 0) ready (v2/signal 17) mailbox (v2/mailbox)
+          _ (v2/post! mailbox 17)
+          deliveries (atom [])
+          c (spin (let [n (iv/get-new (track s))]
+                    (when (zero? n) (v2/write! s 1))
+                    (let [x (case kind
+                              :one (await ready)
+                              :track (iv/get-new (track ready))
+                              :take (take! mailbox))]
+                      (swap! deliveries conj [n x])
+                      x)))
+          stop (v2/observe! c (fn [_ _]))]
+      (try
+        (is (= 17 (now c)) (str kind))
+        (is (= [[1 17]] @deliveries) (str kind))
+        (finally (stop))))))
+
+(deftest singleton-source-reentry-delivers-the-read-kind
+  (let [s (v2/signal 4)
+        c (spin (inc (await s)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= 5 (now c)))
+      (v2/write! s 8)
+      (is (= 9 (now c)))
+      (finally (stop)))))
+
+(deftest a-retired-unfinished-first-run-is-still-a-predecessor
+  (let [w v2/*world* gate (v2/deferred) c (spin (await gate))
+        cid (hid w c) stop (v2/observe! c (fn [_ _]))]
+    (stop)
+    (let [stop-again (v2/observe! c (fn [_ _]))]
+      (try
+        (v2/deliver! gate 7)
+        (is (= 7 (now c)))
+        (is (= [:start :dispatch]
+               (for [{[op id] :item} (verify/log w)
+                     :when (and (= cid id) (#{:start :dispatch} op))]
+                 op)))
+        (finally (stop-again))))))

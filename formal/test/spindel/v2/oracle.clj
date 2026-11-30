@@ -98,7 +98,7 @@
     {:scopes (tbl (:scopes w) (fn [x] {:parent (opt0 (:parent x)) :kind (kw-of scope-kinds (:kind x)) :open (:open x)}))
      :comps (tbl (:comps w)
                  (fn [c] {:owner (opt0 (:owner c)) :inputs (let [x (:inputs c)] (if (sequential? x) (vec x) x)) :body (:body c) :run (opt0 (:run c))
-                          :epoch (:epoch c) :done-epoch (opt0 (:done-epoch c)) :pending (:pending c)
+                          :started (boolean (:started c)) :epoch (:epoch c) :done-epoch (opt0 (:done-epoch c)) :pending (:pending c)
                           :rank (:rank c) :version (:version c) :result (result->edn (:result c))
                           :idle (:idle c)
                           :validity (let [vs (:validity c)]
@@ -228,6 +228,9 @@
                            (let [v (:validity c)]
                              (s/map->CompRow
                               {:id id :owner (nil0 (:owner c)) :inputs (inputs-val (:inputs c)) :body (nil0 (:body c))
+                               :started (if (contains? c :started) (:started c)
+                                          (boolean (or (:run c) (:done-epoch c)
+                                                       (some #(and (= id (:id %)) (:started %)) (:comps prev)))))
                                :run (nil0 (:run c)) :epoch (:epoch c) :done-epoch (nil0 (:done-epoch c))
                                :pending (:pending c) :rank (nil0 (:rank c)) :version (:version c)
                                :result (edn->result (:result c)) :idle (boolean (:idle c)) :restart (boolean (:restart c))
@@ -520,7 +523,7 @@
             (let [scope (:scope (s/run-find w rid))
                   mine (vec (distinct (filter #(= scope (:owner (s/task-find w %))) ds)))]
               {:item (item :await rid (vec ds) (item-codes mode) (nil0 (get-in post [:acts aid :cont])) aid mine)}))
-   ;; [:dispatch c r]: T5 for a fresh or invalid idle computation, T11 otherwise
+   ;; [:dispatch c r]: T5 for first demand, T11 for a replacement (including invalid idle demand)
    :dispatch (fn [{:keys [w]} [c rid]]
                (let [row (s/comp-find w c)]
                  {:item (if (and row (en/startable w row)) (item :start c rid) (item :dispatch-comp c rid))}))

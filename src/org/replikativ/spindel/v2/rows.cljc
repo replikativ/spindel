@@ -258,9 +258,11 @@
 (def ^:const C-BIND 31)      ; JVM: the creator's dynamic binding frame, each run's initial frame
 (def ^:const C-RUNS 32)      ; its unretired runs (the §3.2 tombstone count), as W-RUNS per world
 (def ^:const C-ADOPT-K 33)   ; the keyed part of the adoption basis: persistent map creation key -> row, or nil (Z#82)
-(def ^:const C-KEPT-K 34)    ; T11 restart from the body: the keyed creations kept in the basis, creation key -> row, until re-created; or nil
+(def ^:const C-KEPT-K 34)    ; T11 restart from the body: the creations kept in the basis, creation key -> row, until re-created; or nil
 (def ^:const C-REJ 35)       ; Z#83: keyed basis rows the current run rejected, adoption rows until T12 or the next cut removes them from the basis; vector or nil
-(def ^:const C-SIZE 36)
+(def ^:const C-UNREAD 36)    ; unread INS tail length; after reshape, map by [at debtor-id] until INS is reordered
+(def ^:const C-STARTED 37)   ; survives retirement and demotion, including an unfinished first run
+(def ^:const C-SIZE 38)
 
 ;; Task
 (def ^:const K-BODY 12)
@@ -344,8 +346,9 @@
 (def ^:const E-BASE 11)      ; track baseline value
 (def ^:const E-IDX 12)       ; position in the debtor's OUTS
 (def ^:const E-ACT 13)       ; activation while an unfilled member
-(def ^:const E-SLOT 14)
+(def ^:const E-UNDELIVERED-BASE-VERSION 14) ; interval baseline while an await member has no delivered read
 (def ^:const E-ORIGIN 15)    ; host edges: id of the world whose host made them (Z#45)
+(def ^:const E-TRACK 15)     ; dep edges only: re-entry delivers a track interval
 (def ^:const E-SIZE 16)
 
 (def ^:const EK-DEP 0)

@@ -1229,7 +1229,7 @@
       (have ee (= (:epoch c) (:epoch r))) (exact (Eq.symm (Nat.eq_of_beq_eq_true he)))
       (have mc0 (List.Mem c (:comps (run-upd w (:id r) run-complete-row)))) (exact mc)
       (simp only [complete-body ef hc he complete-comp])
-      (exact (i10-current-exempt-settle gxz gkz _ (:id c) _ (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-result gxz gkz (run-upd w (:id r) run-complete-row) c res (:epoch r) h0c mc0 ee)))))))
+      (exact (i10-current-exempt-settle gxz gkz _ (:id c) _ (i10-current-exempt-drop-edges gxz gkz _ (keep-completed-edge c) (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-result gxz gkz (run-upd w (:id r) run-complete-row) c res (:epoch r) h0c mc0 ee))))))))
 
 ;; ---- a row edit of computation x with x exempt: only identity, pending and the epoch bound are needed
 (a/theorem current-members-all-upd-other [P :- (=> CompRow Bool), x :- Nat, f :- (=> CompRow CompRow), cs :- (List CompRow)]
@@ -1339,7 +1339,7 @@
   (apply And.intro) (exact hD)
   (intro y) (rfl))
 (a/theorem current-members-CD-move [xm :- (List Nat), w :- World, w2 :- World]
-  (=> (current-members-fm w w2) (= (:edges w2) (:edges w))
+  (=> (current-members-fm w w2) (forall [e :- EdgeRow] (=> (List.Mem e (:edges w2)) (List.Mem e (:edges w))))
       (forall [y :- Nat] (= (tbl-has comp-id y (:comps w2)) (tbl-has comp-id y (:comps w))))
       (And (forall [y :- Nat] (=> (= (tbl-has comp-id y (:comps w)) true) (= (current-members-free xm w y) true)))
            (forall [e :- EdgeRow] (=> (List.Mem e (:edges w)) (Or (= (Nat.beq (:kind e) ek-dep) true) (Or (= (tbl-has comp-id (:debtor e) (:comps w)) false) (Or (= (reach-mem (:debtor e) xm) true) (= (current-members-free xm w (:id e)) true)))))))
@@ -1349,8 +1349,7 @@
   (apply And.intro)
   (intros y hy) (exact (fm-free xm w w2 y hf ((And.left hcd) y (Eq.trans (Eq.symm (hhas y)) hy))))
   (intros e2 me2)
-  (rw [he] at me2)
-  (have z := ((And.right hcd) e2 me2))
+  (have z := ((And.right hcd) e2 (he e2 me2)))
   (cases z)
   (case [inl z1] (exact (Or.inl z1)))
   (case [inr z1]
@@ -1381,6 +1380,38 @@
   (exact h))
 
 ;; ---- the computation case of complete-body (w is the world after the run is made done)
+(a/theorem current-members-settle-prefix [xm :- (List Nat), W :- World, c :- CompRow, changed :- Bool]
+  (=> (= (comp-facts W) true) (= (i7-idle W) true) (= (awake (:comps W) (:id c)) true) (= (acts-alive W) true)
+      (And (forall [y :- Nat] (=> (= (tbl-has comp-id y (:comps W)) true) (= (current-members-free xm W y) true)))
+           (forall [e :- EdgeRow] (=> (List.Mem e (:edges W)) (Or (= (Nat.beq (:kind e) ek-dep) true) (Or (= (tbl-has comp-id (:debtor e) (:comps W)) false) (Or (= (reach-mem (:debtor e) xm) true) (= (current-members-free xm W (:id e)) true)))))))
+      (current-members-nh W (:id c)) (= (tbl-has comp-id (:id c) (:comps W)) true)
+      (= (current-members (List.cons Nat (:id c) xm) W) true)
+      (= (current-members xm (settle (drop-edges W (keep-completed-edge c)) (:id c) changed)) true))
+  (intros g1 s1 a1 aa1 cd0 nh has0 h1)
+  (have free (forall [e :- EdgeRow] (=> (List.Mem e (:edges W)) (= ((keep-completed-edge c) e) false) (= (current-members-free (List.cons Nat (:id c) xm) W (:id e)) true))))
+  (intros e m hp)
+  (have dep := (dropped-prefix-dep c e hp))
+  (apply (current-members-free-by (List.cons Nat (:id c) xm) W (:id e)))
+  (intros b q mb mq hid hx cur mem nx)
+  (have ob := (current-members-ob-use (List.cons Nat (:id c) xm) W b q (:id e) e (current-members-rest-of (List.cons Nat (:id c) xm) W h1) mb mq hid hx cur mem nx m (rfl)))
+  (have shape := (And.left ob))
+  (simp only [current-members-s Bool.and_eq_true] at shape)
+  (have same := (And.left (And.right shape)))
+  (simp only [(And.left dep) Nat.beq_refl Bool.not_true Bool.false_or Nat.beq_eq] at same)
+  (exact (current-members-nh-use W (:id c) nh b q mb mq hid (Eq.trans (Eq.symm same) (And.right dep)) cur))
+  (have h2 := (current-members-drop-edges (List.cons Nat (:id c) xm) W (keep-completed-edge c) (completed-drop-ok xm W c) free h1))
+  (have fm := (fm-drop-edges W (keep-completed-edge c)))
+  (have has2 (forall [y :- Nat] (= (tbl-has comp-id y (:comps (drop-edges W (keep-completed-edge c)))) (tbl-has comp-id y (:comps W)))))
+  (intro y) (exact (has-resync _ _ y))
+  (have cd2 := (current-members-CD-move xm W (drop-edges W (keep-completed-edge c)) fm
+                (fn [e :- EdgeRow, m :- (List.Mem e (:edges (drop-edges W (keep-completed-edge c))))] (filter-mem EdgeRow (keep-completed-edge c) e (:edges W) m))
+                has2 cd0))
+  (have g2 := (comp-facts-drop-edges W (keep-completed-edge c) g1))
+  (have j2 := (current-members-J-init xm (List.cons Nat (:id c) xm) (drop-edges W (keep-completed-edge c)) g2 aa1 (current-members-rest-of _ _ h2) (And.left cd2) (And.right cd2)))
+  (exact (current-members-settle-x xm (drop-edges W (keep-completed-edge c)) (:id c) changed g2 (i7-idle-drop-edges W (keep-completed-edge c) s1)
+           (Eq.trans (awake-resync _ _ _) a1) j2 (current-members-nh-fm W _ (:id c) fm nh)
+           (Eq.trans (has2 (:id c)) has0) h2)))
+
 (a/theorem current-members-complete-comp-x [xm :- (List Nat), w :- World, r :- RunRow, c :- CompRow, res :- RunResult]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true)
       (= (comp-facts w) true) (= (i7-idle w) true) (= (awake (:comps w) (:of r)) true) (= (acts-alive w) true)
@@ -1406,11 +1437,13 @@
   (have hhas (forall [y :- Nat] (= (tbl-has comp-id y (:comps (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r))) (tbl-has comp-id y (:comps w)))))
   (intro y) (rw [hk-comps-cancel-res]) (exact (tbl-has-upd CompRow comp-id (:id c) y (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r)) (:comps w)))
   (have hee (= (:edges (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r)) (:edges w))) (exact (edges-res-fold (:resources r) (comp-upd w (:id c) (comp-result-row res (:epoch r)))))
+  (have sub (forall [e :- EdgeRow] (=> (List.Mem e (:edges (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r))) (List.Mem e (:edges w)))))
+  (rw [hee]) (intros e m) (exact m)
   (have cd0 := (current-members-CD-move xm w (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r)
                  (fm-trans _ _ _ (fm-comp-upd w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r)) (fn [q :- CompRow] (Nat.le_refl (:epoch q))))
                                  (fm-cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r))
-                 hee hhas hcd))
-  (have J0 := (current-members-J-init xm (List.cons Nat (:id c) xm) (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r) g1 aa1 (current-members-rest-of _ _ h1) (And.left cd0) (And.right cd0)))
+                 sub hhas hcd))
+
   (have fr (= (comp-find (comp-upd w (:id c) (comp-result-row res (:epoch r))) (:id c)) (Option.some CompRow ((comp-result-row res (:epoch r)) c))))
   (exact (tbl-find-upd-same CompRow comp-id (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r)) (:comps w) c hc2))
   (have mc1 := (tbl-find-mem CompRow comp-id (:id c) ((comp-result-row res (:epoch r)) c) (:comps (comp-upd w (:id c) (comp-result-row res (:epoch r)))) fr))
@@ -1420,7 +1453,7 @@
   (have nh (current-members-nh (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r) (:id c))) (exact n1)
   (have has0 (= (tbl-has comp-id (:id c) (:comps (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r))) true)) (rw [(hhas (:id c))]) (exact (tbl-find-has CompRow comp-id (:id c) c (:comps w) hc2))
   (simp only [complete-comp])
-  (exact (current-members-settle-x xm (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r) (:id c) (Bool.not (res-same res (:result c))) g1 s1 a1 J0 nh has0 h1)))
+  (exact (current-members-settle-prefix xm _ c _ g1 s1 a1 aa1 cd0 nh has0 h1)))
 
 ;; ---- the facts of the world after the run is made done (as in marks-waiting-complete-raw-x)
 (a/theorem current-members-pre-facts [w :- World, r :- RunRow]
@@ -1509,7 +1542,7 @@
     (case [true]
       (simp only [complete-body ef hc hep])
       (have aaW := (acts-parked-acts-alive (run-upd w (:id r) run-complete-row) (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hna hga)))
-      (have cdW := (current-members-CD-move xm w (run-upd w (:id r) run-complete-row) (fm-run-upd w (:id r) run-complete-row (fn [q :- RunRow] (Eq.refl (current-members-run-key q)))) (Eq.refl (:edges w))
+      (have cdW := (current-members-CD-move xm w (run-upd w (:id r) run-complete-row) (fm-run-upd w (:id r) run-complete-row (fn [q :- RunRow] (Eq.refl (current-members-run-key q)))) (fn [e :- EdgeRow, m :- (List.Mem e (:edges w))] m)
                      (fn [y :- Nat] (Eq.refl (tbl-has comp-id y (:comps w)))) (current-members-CD-base xm w h)))
       (have hcW (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (Option.some CompRow c))) (exact hc)
       (exact (current-members-complete-comp-x xm (run-upd w (:id r) run-complete-row) r c res (And.left (And.right pf)) (And.left pf) (And.left (And.right (And.right pf)))

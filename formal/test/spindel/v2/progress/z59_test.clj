@@ -1,10 +1,10 @@
 (ns spindel.v2.progress.z59-test
-  "Loading spindel.v2.progress.z59 kernel-checks Z#59's two halves: T11 leaves no fired dep edge of the
-  re-entered computation (`z59-t11-dispatch-no-fired`, on the world the entry is taken from) and a fired edge
-  on a written source starts no marking (`z59-fired-starts-none`). Tripwires on the random drivers
+  "Z#59 at selection, after normalization and on writes. The cut consumes every fired dep edge of C.
+  A subsequent firing stales the installed run (`z59-world-step`). A fired edge on a written
+  source starts no marking (`z59-fired-starts-none`). Tripwires on the random drivers
   of engine-test and every commit of the oracle samples 7-13:
-    - after every accepted T11 dispatch (item 19) through `world-step`, the computation has no fired
-      dep edge (the theorem, through the predecessor's cancel and Rule R);
+    - after every accepted T11 dispatch (item 19) through `world-step`, any surviving fired dep edge
+      implies that normalization made the installed run stale;
     - the auxiliary facts an h-mark proof needs (notes/history/PLAN.md, branch z59): `dle` (done-epoch <=
       epoch) and `cde` (a computation whose current run is alive has done-epoch /= epoch);
     - branch l5b: `dna` (no dep edge has an idle computation as its debtor) and `nms` (no unfilled
@@ -15,12 +15,13 @@
             [spindel.v2.state :as s]
             [spindel.v2.engine :as en]
             [spindel.v2.progress.z59 :as z]
+            [spindel.v2.progress.z59-step]
             [spindel.v2.oracle :as o]
             [spindel.v2.engine-test :as et]
             [spindel.v2.inv-test :as it]))
 
 (def theorems
-  '[z59-earliest-min z59-entry-least z59-cut-p1 z59-cut-edges z59-t11-dispatch-no-fired z59-armed-creditors-mem
+  '[z59-earliest-min z59-entry-least z59-cut-p1 z59-cut-edges z59-t11-dispatch-no-fired z59-selection-clears-fired z59-post-expiry-selection z59-committed-dispatch z59-install-stamp z59-world-step z59-armed-creditors-mem
     z59-fired-starts-none])
 
 (deftest theorems-kernel-checked
@@ -50,7 +51,11 @@
   (is (dna-ok? (:world o)) (str "dna " tag))
   (is (nms-ok? (:world o)) (str "nms " tag))
   (when (and (:accepted o) (= 19 (first item)))
-    (is (no-fired-dep? (:world o) (second item)) (str "T11 left a fired dep edge " tag))))
+    (let [[_ cid rid] item after (:world o)
+          c (first (filter #(= cid (:id %)) (:comps after)))
+          r (run-of after rid)]
+      (is (or (no-fired-dep? after cid) (and c r (> (:epoch c) (:epoch r))))
+          (str "T11 absorbed a firing " tag)))))
 
 (defn drive [seed runs steps d0?]
   (let [rng (java.util.Random. seed)]

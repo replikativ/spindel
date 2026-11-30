@@ -120,8 +120,7 @@
 (a/defn lit-i5-dep-final [w :- World] Bool (tbl-all (dep-final-ok w) (:edges w)))
 
 ;; ---- I7
-(a/defn created-empty [xs :- (List Created)] Bool (match xs nil true (cons h t) false))
-(a/defn bases-empty [xs :- (List AdoptBase)] Bool (match xs nil true (cons h t) false))
+
 (a/defn idle-shape [w :- World, c :- CompRow] Bool
   (Bool.or (Bool.not (:idle c))
    (Bool.and (Nat.beq (:run c) 0)
@@ -629,7 +628,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (sl-run-upd x w _ _ (keeps-run-tick x) h))
-  (cases hg (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) s))))
+  (cases hg (track-deliverable w r s fresh))
   (simp only [t7-track ht hs hk hc hg refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hg accept]) (exact (sl-track-raw x w r s sr k h)))
 
@@ -1156,17 +1155,12 @@
 (a/theorem sl-consume-entry [x :- Nat, w :- World, e :- EdgeRow]
   (= (i10-slice-at x (consume-entry w e)) (i10-slice-at x w))
   (cases hf (deb-final w (:debtor e)))
-  (all_goals (cases hc (Nat.beq (:cont e) cont-restart)))
+  (all_goals (cases hc (body-entry w e)))
   (all_goals (simp only [consume-entry hc hf sl-edge-upd sl-remove-edge])))
 
 (a/theorem sl-cancel-pred [x :- Nat, w :- World, c :- CompRow]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (cancel-pred w c)) true))
-  (intro h)
-  (cases hf (run-find w (:run c))) (case' [some r]) (case' [none])
-  (simp only [cancel-pred hf]) (exact h)
-  (cases ha (run-alive r))
-  (simp only [cancel-pred hf ha]) (exact h)
-  (simp only [cancel-pred hf ha]) (exact (sl-run-cascade x w _ h)))
+  (intro h) (exact (sl-run-cascade x _ _ (Eq.trans (sl-drop-edges x _ _) (sl-run-cascade x w _ h)))))
 
 (a/theorem sl-cut-suffix [x :- Nat, w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (= (i10-slice-at x (cut-suffix w c has cut cid)) (i10-slice-at x w))
@@ -1185,10 +1179,13 @@
   (simp only [t11-dispatch hc hg refuse]) (exact h)
   (simp only [t11-dispatch hc hg accept])
   (have h1 := (sl-cancel-pred x w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he]) (exact (sl-new-run-of x _ c _ (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))
-  (simp only [dispatch-raw he])
-  (exact (sl-new-run-of x _ c _ (Eq.trans (sl-consume-entry x _ e) (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he]) (exact (sl-new-run-of x _ current _ (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (sl-new-run-of x _ current _ (Eq.trans (sl-consume-entry x _ e) (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))))
 
 (a/theorem sl-settle-edge [x :- Nat, changed :- Bool, ver :- Nat, w :- World, y :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (settle-edge changed ver w y)) true))
@@ -1251,7 +1248,7 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp cancel-res])
-      (exact (sl-settle x _ _ _ (sl-fold-frame x res-cancel (sl-res-cancel x) _ _ (Eq.trans (sl-comp-upd x w _ _) h)))))))
+      (exact (sl-settle x _ _ _ (Eq.trans (sl-drop-edges x _ (keep-completed-edge c)) (sl-fold-frame x res-cancel (sl-res-cancel x) _ _ (Eq.trans (sl-comp-upd x w _ _) h))))))))
 
 (a/theorem sl-retire-after [x :- Nat, w :- World, rid :- Nat]
   (= (i10-slice-at x (retire-after w rid)) (i10-slice-at x w))
@@ -1523,7 +1520,7 @@
       (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable sr))))
       (case [false] (simp only [t-take ht hf hg refuse]) (exact h))
       (case [true]
-        (cases ha (take-ready sr))
+        (cases ha (take-ready w r sr))
         (case [false]
           (simp only [t-take ht hf hg ha accept take-park])
           (exact (sl-run-upd x _ _ _ (keeps-run-tick-park x)
@@ -2627,7 +2624,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (s9-run-upd w _ _ keeps9-run-tick h))
-  (cases hg (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) s))))
+  (cases hg (track-deliverable w r s fresh))
   (simp only [t7-track ht hs hk hc hg refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hg accept]) (exact (s9-track-raw w r s sr k h)))
 
@@ -3151,17 +3148,12 @@
 (a/theorem s9-consume-entry [w :- World, e :- EdgeRow]
   (= (inv-i9 (consume-entry w e)) (inv-i9 w))
   (cases hf (deb-final w (:debtor e)))
-  (all_goals (cases hc (Nat.beq (:cont e) cont-restart)))
+  (all_goals (cases hc (body-entry w e)))
   (all_goals (simp only [consume-entry hc hf s9-edge-upd s9-remove-edge])))
 
 (a/theorem s9-cancel-pred [w :- World, c :- CompRow]
   (=> (= (inv-i9 w) true) (= (inv-i9 (cancel-pred w c)) true))
-  (intro h)
-  (cases hf (run-find w (:run c))) (case' [some r]) (case' [none])
-  (simp only [cancel-pred hf]) (exact h)
-  (cases ha (run-alive r))
-  (simp only [cancel-pred hf ha]) (exact h)
-  (simp only [cancel-pred hf ha]) (exact (s9-run-cascade w _ h)))
+  (intro h) (exact (s9-run-cascade _ _ (Eq.trans (s9-drop-edges _ _) (s9-run-cascade w _ h)))))
 
 (a/theorem s9-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (= (inv-i9 (cut-suffix w c has cut cid)) (inv-i9 w))
@@ -3180,10 +3172,13 @@
   (simp only [t11-dispatch hc hg refuse]) (exact h)
   (simp only [t11-dispatch hc hg accept])
   (have h1 := (s9-cancel-pred w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he]) (exact (s9-new-run-of _ c _ (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))
-  (simp only [dispatch-raw he])
-  (exact (s9-new-run-of _ c _ (Eq.trans (s9-consume-entry _ e) (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he]) (exact (s9-new-run-of _ current _ (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (s9-new-run-of _ current _ (Eq.trans (s9-consume-entry _ e) (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))))
 
 (a/theorem s9-settle-edge [changed :- Bool, ver :- Nat, w :- World, y :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (settle-edge changed ver w y)) true))
@@ -3246,7 +3241,7 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp cancel-res])
-      (exact (s9-settle _ _ _ (s9-fold-frame res-cancel s9-res-cancel _ _ (Eq.trans (s9-comp-upd w _ _) h)))))))
+      (exact (s9-settle _ _ _ (Eq.trans (s9-drop-edges _ (keep-completed-edge c)) (s9-fold-frame res-cancel s9-res-cancel _ _ (Eq.trans (s9-comp-upd w _ _) h))))))))
 
 (a/theorem s9-retire-after [w :- World, rid :- Nat]
   (= (inv-i9 (retire-after w rid)) (inv-i9 w))
@@ -3527,7 +3522,7 @@
         (have hg2 := hg)
         (simp only [Bool.and_eq_true] at hg2)
         (have hn := (tok-not-of w st r hs ht (And.left (And.right hg2))))
-        (cases ha (take-ready sr))
+        (cases ha (take-ready w r sr))
         (case [false]
           (simp only [t-take ht hf hg ha accept take-park])
           (have hc (= (tbl-all (run-not-of (:run (take-act w r k))) (:runs w)) true))

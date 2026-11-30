@@ -11,7 +11,9 @@
   (let [evidence (mapv (fn [[_ {:keys [creditor epoch result reads]}]]
                          (let [[tag v] result
                                res (s/->RunResult (case tag :ok s/res-ok :err s/res-err) v)]
-                           (witness/->I15Result creditor epoch res (mapv witness/map->I15Read reads))))
+                           (witness/->I15Result creditor epoch res (mapv (fn [r] (witness/map->I15Read
+                                   (assoc r :immutable (true? (:immutable r))
+                                            :tag (if (= :err (:tag r)) s/res-err s/res-ok)))) reads))))
                        witnesses)]
     (and (i15/i15-after before after evidence)
          (every? (fn [c]

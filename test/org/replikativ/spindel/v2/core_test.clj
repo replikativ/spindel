@@ -158,11 +158,11 @@
          (v2/observe! d (fn [v _] (swap! seen conj v)))
          (v2/call-in! w #(do (v2/write! a 10) (v2/write! b 20)))   ; both fire in one item
          (is (= [:saw :no-await] (v2/value d 1000 ::timeout)))
-         (is (= [[true] []]
+         (is (= [[] []]
                 (v2/call-in! w #(mapv (fn [x] (mapv (fn [e] (boolean (aget ^objects e rw/E-ARMED)))
                                                     (aget ^objects (v2/row-of x) rw/OUTS)))
                                       [a b])))
-             "E (on a) is re-armed by the restart; its fired sibling (on b) was cut")
+             "T11 cuts the fired sibling on b and T12 releases the unread edge on a")
          (v2/write! b 30)
          (is (= [:saw :no-await] (v2/value d 1000 ::timeout)) "the creditor settles after a later write")
          (is (zero? (v2/call-in! w #(aget ^objects (v2/row-of d) rw/C-PENDING))) "nothing is left pending"))))))

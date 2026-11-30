@@ -3,7 +3,7 @@
   (:import [java.util Random]))
 
 (defn- choose [^Random rng xs] (nth xs (.nextInt rng (count xs))))
-(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle :world-close])
+(def fragments [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle :world-close :cut-chain])
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -45,6 +45,20 @@
             rest-ds (mapv (fn [[d v]] (add :deliver [d v] [d after])) (rest order))]
         (when (= :all kind)
           (apply read! join (mapv second deliveries) d0 rest-ds)))
+
+      :cut-chain
+      (let [gate (add :deferred [] [])
+            ready (add :signal [x] [])
+            tick (add :signal [0] [])
+            owners (mapv (fn [_] (add :task-owner [gate] [gate])) (range (inc n)))
+            stops (mapv #(add :observe [%] [%]) owners)
+            reader (add :chain-reader [owners ready tick] (concat owners stops [ready tick]))
+            observe (add :observe [reader] [reader])
+            first-read (read! reader [0 0] observe)
+            released (mapv #(add :unobserve [%] [% first-read]) stops)
+            changed (add :write [tick y] (cons tick released))
+            last-read (read! reader [(count owners) y] changed)]
+        (add :unobserve [observe] [observe last-read]))
 
       :scope
       (let [d (add :deferred [] [])

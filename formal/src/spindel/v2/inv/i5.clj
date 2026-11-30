@@ -576,7 +576,7 @@
   (=> (= (edge-debtor-kept (:id e) (:debtor e) w) true) (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (consume-entry w e)) true))
   (intros hx h)
   (cases hf (deb-final w (:debtor e)))
-  (cases hr (Nat.beq (:cont e) cont-restart))
+  (cases hr (body-entry w e))
   (simp only [consume-entry hr hf])
   (exact (i5-dep-final-edge-upd-q x5d w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))
            (edge-rearm-edge-id _ _) (edge-rearm-kind _ _) (edge-rearm-creditor _ _) (edge-rearm-debtor _ _) (edge-rearm-marked _ _)
@@ -703,7 +703,7 @@
   (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (takeable s))))
   (simp only [t-take ht hs hg refuse]) (exact h)
   (have tk (= (takeable s) true)) (simp only [Bool.and_eq_true] at hg) (exact (And.right (And.right hg)))
-  (cases hv (take-ready s))
+  (cases hv (take-ready w r s))
   (simp only [t-take ht hs hg hv accept]) (exact (i5-dep-final-take-park x5d w r x k h))
   (simp only [t-take ht hs hg hv accept take-now])
   (exact (i5-dep-final-bump x5d _ (i5-dep-final-bump x5d _ (i5-dep-final-run-upd x5d _ (:id r) run-tick run-tick-run-id
@@ -1443,7 +1443,7 @@
   (simp only [debtor-side hc he])
   (exact (i5-dep-final-invalidate-dependents x5d _ (:of r) (i5-dep-final-fire-waits-cancelled x5d w (:of r) h))))
 
-(tree/restate! G5 '[well-formed-settle well-formed-cancel-res well-formed-comp-upd])
+(tree/restate! G5 '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-comp-upd])
 (a/theorem i5-dep-final-complete-body [x5d :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
   (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (:world (complete-body w r res))) true))
   (intro h)
@@ -1459,9 +1459,9 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (simp only [complete-body hc he complete-comp])
-      (exact (i5-dep-final-settle x5d _ (:id c) _ (i5-dep-final-cancel-res x5d _ r
+      (exact (i5-dep-final-settle x5d _ (:id c) _ (i5-dep-final-drop-edges x5d _ (keep-completed-edge c) (i5-dep-final-cancel-res x5d _ r
                (i5-dep-final-comp-upd x5d w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) h)))))))
+                 (comp-result-row-pending res (:epoch r)) h))))))))
 
 (tree/restate! G5 '[well-formed-fire-edge well-formed-nat-fold well-formed-t10-finalize-debtor])
 (a/theorem i5-dep-final-t-deliver [x5d :- (List Nat), w :- World, x :- Nat, v :- Nat]
@@ -2145,13 +2145,16 @@
   (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (dispatch-raw w c)) true))
   (intro h)
   (have h1 := (i5-dep-final-cancel-pred x5d w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he])
-  (exact (i5-dep-final-new-run-of x5d _ c 0 (i5-dep-final-cut-suffix x5d _ (:id c) false 0 0 h1)))
-  (simp only [dispatch-raw he])
-  (have k0 := (edge-debtor-kept-of-mem w e (i5-dep-final-well-formed x5d w h) (entry-mem w (:id c) e he)))
-  (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) _ (:id c) true (:at e) (:id e) (edge-debtor-kept-cancel-pred (:id e) (:debtor e) w c k0)))
-  (exact (i5-dep-final-new-run-of x5d _ c _ (i5-dep-final-consume-entry x5d _ e k1 (i5-dep-final-cut-suffix x5d _ (:id c) true (:at e) (:id e) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (i5-dep-final-new-run-of x5d _ current 0 (i5-dep-final-cut-suffix x5d _ (:id current) false 0 0 h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (have k0 := (edge-debtor-kept-of-mem (cancel-pred w c) e (i5-dep-final-well-formed x5d _ h1) (entry-mem (cancel-pred w c) (:id current) e he)))
+  (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) _ (:id current) true (:at e) (:id e) k0))
+  (exact (i5-dep-final-new-run-of x5d _ current _ (i5-dep-final-consume-entry x5d _ e k1 (i5-dep-final-cut-suffix x5d _ (:id current) true (:at e) (:id e) h1)))))
 
 (tree/restate! G5 '[well-formed-raw well-formed-normalize])
 

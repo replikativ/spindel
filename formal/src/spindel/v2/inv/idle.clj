@@ -698,18 +698,24 @@
 
 (a/theorem comp-result-row-nsl [res :- RunResult, ep :- Nat, c :- CompRow] (= (no-sleep (comp-result-row res ep) c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-result-row hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
+(a/theorem created-empty-filter [p :- (=> Created Bool), xs :- (List Created)]
+  (=> (= (created-empty xs) true) (= (created-empty (tbl-filter p xs)) true))
+  (cases xs)
+  (case [nil] (intro h) (rfl))
+  (case [cons x t] (intro h) (simp [created-empty] at h)))
+
 (a/theorem comp-result-row-kcl [res :- RunResult, ep :- Nat, c :- CompRow] (= (keeps-clean (comp-result-row res ep) c) true)
   (cases hk (clean-one c))
   (case [false] (simp only [keeps-clean hk Bool.not_false Bool.true_or]))
   (case [true]
     (simp only [keeps-clean hk Bool.not_true Bool.false_or])
-    (change (= (Bool.or (Bool.not (:idle c)) (Bool.and (Nat.beq (:run c) 0) (created-empty (:basis c)))) true))
+    (change (= (Bool.or (Bool.not (:idle c)) (Bool.and (Nat.beq (:run c) 0) (created-empty (tbl-filter (creation-revisited c) (:basis c))))) true))
     (cases hi (:idle c))
     (case [false] (simp only [hi Bool.not_false Bool.true_or]))
     (case [true]
       (simp only [clean-one idle-clean hi Bool.not_true Bool.false_or Bool.and_eq_true] at hk)
       (simp only [hi Bool.not_true Bool.false_or (And.left hk)
-                  (And.right (And.right (And.right hk))) Bool.and_self]))))
+                  (created-empty-filter (creation-revisited c) (:basis c) (And.right (And.right (And.right hk)))) Bool.and_self]))))
 
 (a/theorem comp-clear-run-nsl [c :- CompRow] (= (no-sleep comp-clear-run c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-clear-run hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
@@ -1062,7 +1068,7 @@
   (cases hta (task-has w (:of r)))
   (simp only [t7-track ht hs hk hc hta refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hta accept]) (exact (i7-idle-run-upd w (:id r) run-tick run-tick-run-id (fn [q :- RunRow] (Eq.refl (i7-idle-run-key q))) h))
-  (cases hf (Bool.or (Nat.beq fresh (:next-id w)) (opt-some (site-edge (:edges w) (:of r) (:effect-index r) x))))
+  (cases hf (track-deliverable w r x fresh))
   (simp only [t7-track ht hs hk hc hf refuse]) (exact h)
   (simp only [t7-track ht hs hk hc hf accept]) (exact (i7-idle-track-raw w r x s k hc hs haw h)))
 
@@ -1277,7 +1283,7 @@
 (prim! AWO 'well-formed-mark-edge '(comp-awake-owns-run-rest-comps awc awr w (mark-edge w x) (awake-mark-edge w x awc) (runs-mark-edge w x) R))
 (prim! AWO 'well-formed-unmark-edge '(comp-awake-owns-run-rest-comps awc awr w (unmark-edge w x) (awake-unmark-edge w x awc) (runs-unmark-edge w x) R))
 
-(a/theorem comp-cut-row-nsl [has :- Bool, cut :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (no-sleep (comp-cut-row has cut bs) c) true)
+(a/theorem comp-cut-row-nsl [restart :- Bool, reads :- (List PrefixRead), has :- Bool, cut :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (no-sleep (comp-cut-row restart reads has cut bs) c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-cut-row hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
 (a/theorem comp-set-run-nsl [rid :- Nat, c :- CompRow] (= (no-sleep (comp-set-run rid) c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-set-run hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
@@ -1452,10 +1458,10 @@
   (=> (= (awake (:comps w) c) true) (= (i7-idle w) true) (= (i7-idle (cut-suffix w c has cut cid)) true))
   (intros ha h)
   (simp only [cut-suffix])
-  (have a1 (= (awake (:comps (drop-edges w (keep-prefix c has cid))) c) true))
+  (have a1 (= (awake (:comps (drop-edges w (keep-prefix c has cut cid (expired-reads w c)))) c) true))
   (simp only [drop-edges set-comps set-edges awake-resync]) (exact ha)
-  (exact (i7-idle-comp-upd-aw _ c _ (comp-cut-row-id has cut _) (comp-cut-row-pending has cut _) (fn [q :- CompRow] (Eq.refl (:idle q))) a1
-           (i7-idle-drop-edges w (keep-prefix c has cid) h))))
+  (exact (i7-idle-comp-upd-aw _ c _ (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _) (fn [q :- CompRow] (Eq.refl (:idle q))) a1
+           (i7-idle-drop-edges w (keep-prefix c has cut cid (expired-reads w c)) h))))
 
 (a/theorem i7-idle-new-run-of [w :- World, c :- CompRow, ei :- Nat]
   (=> (= (awake (:comps w) (:id c)) true) (= (i7-idle w) true) (= (i7-idle (new-run-of w c ei)) true))
@@ -1472,14 +1478,19 @@
   (intros ha h)
   (have h1 := (i7-idle-cancel-pred w c h))
   (have k1 := (comp-awake-owns-run-cancel-pred (:id c) 0 w c (comp-awake-owns-run-zero (:id c) w (i7-idle-well-formed w h) ha)))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he])
-  (have k2 := (comp-awake-owns-run-cut-suffix (:id c) 0 _ (:id c) false 0 0 k1))
-  (exact (i7-idle-new-run-of _ c 0 (comp-awake-owns-run-awake (:id c) 0 _ k2) (i7-idle-cut-suffix _ (:id c) false 0 0 (comp-awake-owns-run-awake (:id c) 0 _ k1) h1)))
-  (simp only [dispatch-raw he])
-  (have k3 := (comp-awake-owns-run-consume-entry (:id c) 0 _ e (comp-awake-owns-run-cut-suffix (:id c) 0 _ (:id c) true (:at e) (:id e) k1)))
-  (exact (i7-idle-new-run-of _ c _ (comp-awake-owns-run-awake (:id c) 0 _ k3)
-           (i7-idle-consume-entry _ e (i7-idle-cut-suffix _ (:id c) true (:at e) (:id e) (comp-awake-owns-run-awake (:id c) 0 _ k1) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (have cid (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ hfresh))
+  (rw [← cid] at k1)
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (have k2 := (comp-awake-owns-run-cut-suffix (:id current) 0 _ (:id current) false 0 0 k1))
+  (exact (i7-idle-new-run-of _ current 0 (comp-awake-owns-run-awake (:id current) 0 _ k2) (i7-idle-cut-suffix _ (:id current) false 0 0 (comp-awake-owns-run-awake (:id current) 0 _ k1) h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (have k3 := (comp-awake-owns-run-consume-entry (:id current) 0 _ e (comp-awake-owns-run-cut-suffix (:id current) 0 _ (:id current) true (:at e) (:id e) k1)))
+  (exact (i7-idle-new-run-of _ current _ (comp-awake-owns-run-awake (:id current) 0 _ k3)
+           (i7-idle-consume-entry _ e (i7-idle-cut-suffix _ (:id current) true (:at e) (:id e) (comp-awake-owns-run-awake (:id current) 0 _ k1) h1)))))
 
 
 ;; ---- T6 await: the awaiting run's computation is awake, and the parked rows belong to it

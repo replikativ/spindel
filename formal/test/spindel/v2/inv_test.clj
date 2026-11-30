@@ -49,8 +49,8 @@
    'lit-i1-scope (into base [[21 9] [35 9] [18 9 [11] 0 1 14 []] [30 9] [31]])
    ;; I10 (Z#42): run 6 parks in a finally region; unobserve demotes fresh computation 4, whose
    ;; current run 6 (cancelled in the round, kept in cleanup) is made stale by the epoch step;
-   ;; observe + start: run 17 is the only current run
-   'lit-i10-current (into base [[21 6] [35 6] [18 6 [11] 0 1 14 []] [5 5] [4 4 1 16] [17 4 17]])
+   ;; observe + dispatch: run 17 is the only current run
+   'lit-i10-current (into base [[21 6] [35 6] [18 6 [11] 0 1 14 []] [5 5] [4 4 1 16] [19 4 17]])
    ;; I7 (Z#40): the cleanup slice of demoted computation 4's run may not create a source
    'lit-i7-basis (into base [[21 6] [35 6] [18 6 [11] 0 1 14 []] [5 5] [29 6] [0 6 2 0 16]])
    ;; I8 sources (Z#40): run 9's cleanup slice (after release-world) may not create a source

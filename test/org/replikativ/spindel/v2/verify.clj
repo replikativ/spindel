@@ -252,7 +252,7 @@
      :comps (tbl rw/T-COMP
                  (fn [c] {:owner (let [o (f c rw/OWNER)] (if (number? o) o (owner-id w o))) :inputs (mapv #(intern! w %) (f c rw/C-INPUTS))
                           :body (intern! w (f c rw/C-BODY)) :run (id (f c rw/C-RUN))
-                          :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
+                          :started (boolean (f c rw/C-STARTED)) :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)
                           :result (result w c) :idle (f c rw/C-IDLE)
                           :validity (let [v (f c rw/C-VALIDITY)]
@@ -364,12 +364,16 @@
 
 (defn body-read
   "Call with the actual delivered value in the body, including on re-entry."
-  [debtor delivered]
-  (let [r (v2/active-run)
-        version (::version (meta delivered))]
-    (assert (nat-int? version) "untagged I15 input")
-    {:debtor (id (v2/row-of debtor)) :version version :epoch (f r rw/R-EPOCH)
-     :value (intern! (v2/cw) delivered)}))
+  ([debtor delivered] (body-read debtor delivered :ok))
+  ([debtor delivered tag]
+   (let [row (v2/row-of debtor)
+         r (v2/active-run)
+         version (::version (meta delivered))]
+     (assert (nat-int? version) "untagged I15 input")
+     (cond-> {:debtor (id row) :version version :epoch (f r rw/R-EPOCH)
+              :value (intern! (v2/cw) delivered)}
+       (= :err tag) (assoc :tag tag)
+       (#'v2/final? row) (assoc :immutable true)))))
 
 (defn body-result
   "Record the producing run's actual reads before T12 applies the equality cutoff.

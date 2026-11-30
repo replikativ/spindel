@@ -1521,10 +1521,10 @@
   (simp only [same-id-then hi Bool.not_true Bool.false_or] at hx) (exact hx)
   (exact (done-epoch-below-intro _ w hs r)))
 
-(a/theorem hk-dok-cut [hxm :- (List Nat), cs :- (List CompRow), c :- Nat, has :- Bool, cid :- Nat, r :- EdgeRow]
-  (=> (= (tbl-all (hk-sif c) cs) true) (= (hk-dok hxm cs (keep-prefix c has cid) r) true))
+(a/theorem hk-dok-cut [hxm :- (List Nat), cs :- (List CompRow), w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat, r :- EdgeRow]
+  (=> (= (tbl-all (hk-sif c) cs) true) (= (hk-dok hxm cs (keep-prefix c has cut cid (expired-reads w c)) r) true))
   (intro hs)
-  (cases hk0 (keep-prefix c has cid r))
+  (cases hk0 (keep-prefix c has cut cid (expired-reads w c) r))
   (have hk1 := hk0) (simp only [keep-prefix] at hk1)
   (have s1 := (bnot-false _ hk1))
   (simp only [suffix-edge dep-of Bool.and_eq_true] at s1)
@@ -1535,13 +1535,13 @@
 (a/theorem marks-waiting-cut-suffix [hxm :- (List Nat), w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (=> (= (tbl-all (hk-sif c) (:comps w)) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (cut-suffix w c has cut cid)) true))
   (intros hs h)
-  (have p := (all-of-mem EdgeRow (hk-dok hxm (:comps w) (keep-prefix c has cid)) (:edges w)
-               (fn [r :- EdgeRow, m :- (List.Mem r (:edges w))] (hk-dok-cut hxm (:comps w) c has cid r hs))))
-  (have h1 := (marks-waiting-drop-edges hxm w (keep-prefix c has cid) p h))
+  (have p := (all-of-mem EdgeRow (hk-dok hxm (:comps w) (keep-prefix c has cut cid (expired-reads w c))) (:edges w)
+               (fn [r :- EdgeRow, m :- (List.Mem r (:edges w))] (hk-dok-cut hxm (:comps w) w c has cut cid r hs))))
+  (have h1 := (marks-waiting-drop-edges hxm w (keep-prefix c has cut cid (expired-reads w c)) p h))
   (simp only [cut-suffix])
-  (exact (marks-waiting-comp-upd-m hxm (drop-edges w (keep-prefix c has cid)) c
-           (comp-cut-row has cut (bases-of (tbl-filter (suffix-edge c has cid) (:edges w))))
-           (comp-cut-row-id has cut _) (comp-cut-row-pending has cut _)
+  (exact (marks-waiting-comp-upd-m hxm (drop-edges w (keep-prefix c has cut cid (expired-reads w c))) c
+           (comp-cut-row (restart-entry w cid) (cut-reads w c has cut cid) has cut (cut-bases w c has cut cid))
+           (comp-cut-row-id _ _ has cut _) (comp-cut-row-pending _ _ has cut _)
            (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq) h1)))
 (a/theorem hk-edge-debtor-kept-found [kxy :- Nat, kxd :- Nat, w :- World, e2 :- EdgeRow]
   (=> (= (edge-debtor-kept-rest kxy kxd w) true) (= (edge-find w kxy) (Option.some EdgeRow e2)) (= (:debtor e2) kxd))
@@ -1568,7 +1568,7 @@
   (=> (= (edge-debtor-kept-rest (:id e) (:debtor e) w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (consume-entry w e)) true))
   (intros k h)
   (cases hf (deb-final w (:debtor e)))
-  (cases hr (Nat.beq (:cont e) cont-restart))
+  (cases hr (body-entry w e))
   (simp only [consume-entry hr hf])
   (exact (marks-waiting-edge-upd hxm w (:id e) (edge-rearm (deb-value w (:debtor e)) (deb-version w (:debtor e)))
            (edge-rearm-edge-id _ _) (edge-rearm-kind _ _) (edge-rearm-creditor _ _) (edge-rearm-debtor _ _) (edge-rearm-marked _ _) h))
@@ -1576,27 +1576,57 @@
   (exact (marks-waiting-edge-set-phase hxm w (:id e) ph-armed h))
   (simp only [consume-entry hf])
   (exact (marks-waiting-remove-edge hxm w (:id e) (hk-u-edge-debtor-kept hxm w e h k hf) h)))
-(tree/restate! HMK '[well-formed-cancel-pred well-formed-new-run-of])
+(a/theorem dropped-prefix-dep [c :- CompRow, e :- EdgeRow]
+  (=> (= (keep-completed-edge c e) false)
+      (And (= (:kind e) ek-dep) (= (:creditor e) (:id c))))
+  (intro h)
+  (cases hd (dep-of (:id c) e))
+  (case [false] (simp [keep-completed-edge hd] at h))
+  (case [true] (simp only [dep-of Bool.and_eq_true Nat.beq_eq] at hd) (exact hd)))
+
+(a/theorem expired-drop-ok [xm :- (List Nat), w :- World, c :- CompRow]
+  (=> (= (tbl-all (hk-sif (:id c)) (:comps w)) true)
+      (= (tbl-all (hk-dok xm (:comps w) (keep-completed-edge c)) (:edges w)) true))
+  (intro hs) (apply all-of-mem) (intros e m)
+  (cases hp (keep-completed-edge c e))
+  (case [true] (simp only [hk-dok hp Bool.true_or]))
+  (case [false]
+    (have ec := (And.right (dropped-prefix-dep c e hp)))
+    (simp only [hk-dok hp hk-safe ec hs Bool.or_true Bool.false_or])))
+
+(tree/restate! HMK '[well-formed-cancel-predecessor well-formed-new-run-of])
+(a/theorem marks-waiting-cancel-pred [xm :- (List Nat), w :- World, c :- CompRow]
+  (=> (= (done-epoch-below (:id c) w) true)
+      (= (marks-waiting xm w) true) (= (marks-waiting xm (cancel-pred w c)) true))
+  (intros hd h)
+  (have pre := (marks-waiting-cancel-predecessor xm w c h))
+  (have hs := (done-epoch-below-sif _ _ (done-epoch-below-rest-of _ _ (done-epoch-below-cancel-predecessor (:id c) w c hd))))
+  (exact (marks-waiting-run-cascade xm _ _ (marks-waiting-drop-edges xm _ _ (expired-drop-ok xm _ c hs) pre))))
 (a/theorem marks-waiting-dispatch-raw [hxm :- (List Nat), w :- World, c :- CompRow]
   (=> (List.Mem c (:comps w)) (= (Nat.beq (:done-epoch c) (:epoch c)) false) (= (comp-facts w) true) (= (marks-waiting hxm w) true)
       (= (marks-waiting hxm (dispatch-raw w c)) true))
   (intros hm hd hg h)
   (have s0 := (done-epoch-below-start w c hg hm hd))
   (have s1 := (done-epoch-below-sif (:id c) (cancel-pred w c) (done-epoch-below-rest-of _ _ (done-epoch-below-cancel-pred (:id c) w c s0))))
-  (have h1 := (marks-waiting-cancel-pred hxm w c h))
-  (cases he (entry-edge w (:id c)))
-  (simp only [dispatch-raw he])
-  (exact (marks-waiting-new-run-of hxm (cut-suffix (cancel-pred w c) (:id c) false 0 0) c 0
-           (marks-waiting-cut-suffix hxm (cancel-pred w c) (:id c) false 0 0 s1 h1)))
+  (have h1 := (marks-waiting-cancel-pred hxm w c s0 h))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (have cid (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ hfresh))
+  (rw [← cid] at s1)
+  (cases he (entry-edge (cancel-pred w c) (:id current)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (marks-waiting-new-run-of hxm (cut-suffix (cancel-pred w c) (:id current) false 0 0) current 0
+           (marks-waiting-cut-suffix hxm (cancel-pred w c) (:id current) false 0 0 s1 h1)))
   (rename_i e)
-  (have k0 := (edge-debtor-kept-of-mem w e (comp-facts-well-formed w hg) (entry-mem w (:id c) e he)))
-  (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) (cancel-pred w c) (:id c) true (:at e) (:id e)
-                (edge-debtor-kept-cancel-pred (:id e) (:debtor e) w c k0)))
-  (simp only [dispatch-raw he])
-  (exact (marks-waiting-new-run-of hxm (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei e)
-           (marks-waiting-consume-entry hxm (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e
+  (have k0 := (edge-debtor-kept-of-mem (cancel-pred w c) e (well-formed-cancel-pred w c (comp-facts-well-formed w hg)) (entry-mem (cancel-pred w c) (:id current) e he)))
+  (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) (cancel-pred w c) (:id current) true (:at e) (:id e)
+                k0))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (marks-waiting-new-run-of hxm (consume-entry (cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e)) e) current (entry-ei (cancel-pred w c) e)
+           (marks-waiting-consume-entry hxm (cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e)) e
              (edge-debtor-kept-rest-of _ _ _ k1)
-             (marks-waiting-cut-suffix hxm (cancel-pred w c) (:id c) true (:at e) (:id e) s1 h1)))))
+             (marks-waiting-cut-suffix hxm (cancel-pred w c) (:id current) true (:at e) (:id e) s1 h1)))))
 (a/theorem marks-waiting-t11-dispatch [hxm :- (List Nat), w :- World, cid :- Nat, fresh :- Nat]
   (=> (= (comp-facts w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t11-dispatch w cid fresh))) true))
   (intros hg h)
