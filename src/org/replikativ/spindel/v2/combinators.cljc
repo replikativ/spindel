@@ -121,9 +121,14 @@
     (spin source)))
 
 (defn accumulate
-  "A computation tracking `signal` that merges each new interval into the
-   ones not yet delivered, with the associative `merge-fn` (e.g.
-   iv/merge-intervals), so rate control loses no deltas."
+  "A computation tracking `signal` that folds every interval it reads into
+   one accumulator with the associative `merge-fn` (e.g.
+   iv/merge-intervals) and returns the accumulator. The accumulator starts
+   at the computation's first read and is never reset. That read has no
+   baseline, so with iv/merge-intervals the result has the signal's current
+   value as `:new`, no old endpoint and unknown (nil) deltas for the
+   computation's whole life: it does not carry deltas through rate
+   control, and a consumer recomputes from `:new`."
   [signal merge-fn]
   (let [acc (v2/atom nil)]
     (spin (let [cur (v2/track signal)]

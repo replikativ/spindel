@@ -546,42 +546,36 @@
 (defn accumulate
   "Accumulate intervals from a signal during rate-controlled observation.
 
-   Creates a spin that tracks a signal and accumulates intervals between reads
-   using an associative merge function. This preserves delta history when signals
-   change faster than the observer can process.
+   Creates a spin that tracks a signal and folds every interval it reads into
+   one accumulator using an associative merge function.
 
    The merge-fn must be associative (like a CRDT or semigroup operation):
      merge(merge(a, b), c) = merge(a, merge(b, c))
-
-   Use iv/merge-intervals for standard delta accumulation.
 
    How it works:
    1. The atom 'accumulated' persists across spin re-executions (closure capture)
    2. On each signal change, spin re-runs, merging new interval with accumulated
    3. Rate control combinators (throttle/debounce) delay delivery
-   4. Final delivery contains all accumulated deltas
+   4. Each delivery is the accumulator, which is never reset
+
+   Deltas: the accumulator starts at the spin's first read, which has no
+   baseline. With iv/merge-intervals the result therefore has the signal's
+   current value as :new, no old endpoint and unknown (nil) deltas for the
+   spin's whole life. It does not carry deltas through rate control: a
+   consumer recomputes from :new.
 
    Example:
-     ;; Throttle at 10 Hz, preserving all deltas
+     ;; Throttle at 10 Hz
      (spin
        (let [iv (await (throttle (accumulate todos iv/merge-intervals) 10 (fn [_ new] new)))]
-         ;; iv contains ALL deltas since last delivery
-         (process-incrementally iv)))
-
-     ;; Debounce with delta preservation
-     (spin
-       (let [iv (await (debounce (accumulate input-signal iv/merge-intervals) 300))]
-         (save-with-deltas iv)))
+         (render-all (iv/get-new iv))))
 
    Args:
      signal-ref: SignalRef to track
      merge-fn: (fn [accumulated-interval new-interval] -> merged-interval)
-               Use iv/merge-intervals for delta accumulation
+               e.g. iv/merge-intervals
 
-   Returns: Spin that delivers accumulated Interval on each run
-
-   Note: Without accumulate, rate control may lose intermediate deltas.
-   Use accumulate when you need complete delta history for incremental processing."
+   Returns: Spin that delivers the accumulated Interval on each run"
   [signal-ref merge-fn]
   ;; Atom persists across spin re-executions (captured in closure)
   (let [accumulated (atom nil)]

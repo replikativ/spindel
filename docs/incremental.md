@@ -147,7 +147,7 @@ Intervals support named lookup and map destructuring:
 ;; => Interval with :old :a, :new :c and both operations
 ```
 
-This is **associative**: `merge(merge(a,b),c) = merge(a,merge(b,c))`. Used by `accumulate` to preserve deltas under rate control.
+This is **associative**: `merge(merge(a,b),c) = merge(a,merge(b,c))`. If either interval has unknown deltas, or the second does not start where the first ends, the merged deltas are unknown.
 
 ## Typed Delta Algebra
 
