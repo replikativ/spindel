@@ -120,8 +120,7 @@
 (a/defn lit-i5-dep-final [w :- World] Bool (tbl-all (dep-final-ok w) (:edges w)))
 
 ;; ---- I7
-(a/defn created-empty [xs :- (List Created)] Bool (match xs nil true (cons h t) false))
-(a/defn bases-empty [xs :- (List AdoptBase)] Bool (match xs nil true (cons h t) false))
+
 (a/defn idle-shape [w :- World, c :- CompRow] Bool
   (Bool.or (Bool.not (:idle c))
    (Bool.and (Nat.beq (:run c) 0)

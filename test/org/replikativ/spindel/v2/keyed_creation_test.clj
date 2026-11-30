@@ -1388,6 +1388,22 @@
             (finally (stop)))))
       (finally (v2/release-world! w)))))
 
+(deftest invalid-idle-demand-dispatches-with-no-remaining-deps
+  (let [w v2/*world* s (v2/signal 1) c (spin (iv/get-new (track s)))
+        cid (hid w c)
+        first-stop (v2/observe! c (fn [_ _]))]
+    (is (= 1 (now c)))
+    (first-stop)
+    (v2/write! s 2)
+    (let [second-stop (v2/observe! c (fn [_ _]))]
+      (try
+        (is (= 2 (now c)))
+        (is (= [:start :dispatch]
+               (vec (for [{[op id] :item} (verify/log w)
+                          :when (and (= id cid) (#{:start :dispatch} op))]
+                      op))))
+        (finally (second-stop))))))
+
 (deftest stale-single-reads-park-before-their-continuation
   (doseq [kind [:one :track :take]]
     (let [s (v2/signal 0) ready (v2/signal 17) mailbox (v2/mailbox)

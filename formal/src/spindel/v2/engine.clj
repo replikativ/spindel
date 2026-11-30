@@ -74,7 +74,7 @@
   Readings (numbered; the rule.clj list continues to apply):
     B1. Demand (T6, T8, T22): only the reactive revalidation of a valid idle computation
         happens inside the transition (it allocates its edges after the item's own rows).
-        Starting a fresh or invalid computation (T5) and re-running a needs-run one (T11) are
+        Starting a fresh computation (T5) and re-running a needs-run one (T11) are
         separate items the engine issues next (\"the demanded debtor's first slice is the next
         step\"); the T5/T11 fresh-id order of the contract is then per item.
     B2. T5 on an idle computation with a result (invalid) steps its epoch, so it is dirty, not
@@ -179,9 +179,7 @@
         run's current scope (B15).
     B23. Z#33: every demand (T6 in any run, T8, T22) on an idle computation clears `idle` in
         the demanding transition: a valid one is reactivated, a fresh or invalid one keeps no
-        validity, and an invalid one gets the epoch step (B2 moves here), so the following T5
-        starts it (`startable` admits it: not idle, done-epoch /= epoch, no run, no dep
-        edges). Z#34: a fill resumes the run in the filling commit (active, slice-less); every
+        validity, and an invalid one gets the epoch step (B2 moves here), so an invalid predecessor restarts by T11. Z#34: a fill resumes the run in the filling commit (active, slice-less); every
         new run (T4, T5, T11) is slice-less until `schedule` (as before).
     B24. Z#55: a resource effect is one item `arm st kind k fresh` (T17 + its park): resource
         fresh, `one` activation fresh + 1 (cont k), its wait edge fresh + 2 (at = the effect
@@ -570,8 +568,7 @@
 ;; left to the T5/T11 item the engine issues next (reading B1)
 ;; Z#33: demand on any idle computation clears `idle` in the demanding transition; a valid one
 ;; is reactivated (above); a fresh or invalid one leaves idle with its validity cleared, and an
-;; invalid one (it has a result) gets the epoch step of B2 here (dirty, not live), so the T5
-;; item that follows starts it (`startable`)
+;; invalid one (it has a result) gets the epoch step of B2 here (dirty, not live), so its next run is T11
 (a/defn comp-demand-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c)
               (if (Nat.beq (:done-epoch c) 0) (:epoch c) (+ (:epoch c) 1)) (:done-epoch c)
@@ -844,15 +841,13 @@
 (a/theorem comp-start-row-id [rid :- Nat, c :- CompRow] (= (comp-id (comp-start-row rid c)) (comp-id c)) (rfl))
 (a/theorem comp-start-row-pending [rid :- Nat, c :- CompRow] (= (:pending (comp-start-row rid c)) (:pending c)) (rfl))
 
-;; T5 applies to a fresh computation (no run in progress) or an invalid one: still idle
-;; (undemanded), or demanded (Z#33: not idle, epoch stepped at the demand: done-epoch /= epoch,
-;; no run, no dep edges)
 (a/defn startable [w :- World, c :- CompRow] Bool
-  (Bool.or (Bool.and (Nat.beq (:done-epoch c) 0) (Bool.not (run-busy w c)))
-   (Bool.or (Bool.and (:idle c) (Bool.not (valid-idle w c)))
-            (Bool.and (Bool.not (:idle c))
-             (Bool.and (Bool.not (Nat.beq (:done-epoch c) (:epoch c)))
-              (Bool.and (Nat.beq (:run c) 0) (Bool.not (tbl-any (dep-of (:id c)) (:edges w)))))))))
+  (Bool.and (Nat.beq (:run c) 0)
+    (Bool.and (Nat.beq (:done-epoch c) 0)
+      (Bool.and (Nat.beq (:epoch c) 1)
+        (Bool.and (Bool.not (:restart c))
+          (Bool.and (created-empty (:adopt-basis c))
+            (Bool.and (bases-empty (:adopt-baselines c)) (Bool.not (tbl-any (dep-of (:id c)) (:edges w))))))))))
 (a/defn start-raw [w :- World, c :- CompRow] World
   (comp-upd (add-run-scope w (:id c) (start-epoch c) 0 0) (:id c) (comp-start-row (:next-id w))))
 

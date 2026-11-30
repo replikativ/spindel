@@ -520,7 +520,7 @@
             (let [scope (:scope (s/run-find w rid))
                   mine (vec (distinct (filter #(= scope (:owner (s/task-find w %))) ds)))]
               {:item (item :await rid (vec ds) (item-codes mode) (nil0 (get-in post [:acts aid :cont])) aid mine)}))
-   ;; [:dispatch c r]: T5 for a fresh or invalid idle computation, T11 otherwise
+   ;; [:dispatch c r]: T5 for first demand, T11 for a replacement (including invalid idle demand)
    :dispatch (fn [{:keys [w]} [c rid]]
                (let [row (s/comp-find w c)]
                  {:item (if (and row (en/startable w row)) (item :start c rid) (item :dispatch-comp c rid))}))

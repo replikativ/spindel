@@ -34,8 +34,7 @@
 ;;     the awaiting task fails at once with bad's error; slow is delivered afterwards. No refusal.
 ;; 50  one slice holder at a time (D0, engine 47f0609): (a) a task body awaits an idle computation
 ;;     that needs a run (c ran while observed, was unobserved, then its signal was written: idle and
-;;     invalid), so the await starts c's run (`[:start c r]`: the engine's dispatch item, T5 for an
-;;     idle computation) after the task's run parked, then `[:schedule r]`; (b) a task body calls
+;;     invalid), so the await dispatches c again (T11, `[:dispatch c r]`) after the task's run parked, then `[:schedule r]`; (b) a task body calls
 ;;     observe! on one fresh computation and value-async on another of its own world: both are
 ;;     demanded while the task's run holds the slice, so their runs are queued and start
 ;;     (`[:start ..]` + `[:schedule ..]`) only after the task's `[:complete ..]`. No refusal.

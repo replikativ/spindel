@@ -1740,14 +1740,17 @@
         (and (source? d) (<= (gl d rw/X-KIND) rw/SRC-CELL)))))
 
 (defn- dispatch!
-  "T11 (and T5 for a computation without a fired edge): starts the
+  "T11 (and T5 for first demand): starts the
    computation's next run, re-entering at its earliest fired dep edge when
    that site is re-entrant (X#2)."
   [w c]
   (s! c rw/C-QUEUED false)
   (when (needs-run? w c)
     (let [old (rv w (g c rw/C-RUN))
-          initial? (zero? (acount (g c rw/C-INS)))
+          initial? (and (nil? old) (nil? (g c rw/C-DONE-EPOCH))
+                        (== 1 (gl c rw/C-EPOCH)) (nil? (g c rw/C-ADOPT))
+                        (nil? (g c rw/C-ADOPT-BASE))
+                        (zero? (acount (g c rw/C-INS))))
           _ (when old (cancel! w old ::cancelled))
           rej (take-rejected! w c)
           _ (when (or (g c rw/C-UNREAD) (g c rw/C-KEPT-K))

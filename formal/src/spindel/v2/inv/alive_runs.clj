@@ -664,38 +664,11 @@
       (have eo (= (:id c) (:of q))) (exact (Eq.symm (Nat.eq_of_beq_eq_true ho)))
       (have e1 := (alive-run-latest-use w q c h mq ha mc eo))
       (exfalso)
-      (simp only [startable Bool.or_eq_true Bool.and_eq_true] at hst)
-      (cases hst)
-      (case [inl A]
-        (have nb := (And.right A))
-        (cases hf (run-find w (:run c)))
-        (case [none]
-          (have z := (tbl-find-none-has RunRow run-id (:run c) (:runs w) hf))
-          (have z2 := (mem-ids-has RunRow run-id q (:runs w) mq)) (rw [nat-mem-ids] at z2)
-          (have z3 (= (tbl-has run-id (:run c) (:runs w)) true)) (rw [e1]) (exact z2)
-          (rw [z] at z3) (cases z3))
-        (case [some r]
-          (simp only [run-busy hf] at nb)
-          (have dr := (bnot-true _ nb))
-          (have p := (find-run-mem w (:run c) r hf))
-          (have d := (alive-run-latest-dead-id w r q hs (And.left p) dr mq (Eq.trans (Eq.symm e1) (Eq.symm (And.right p)))))
-          (rw [ha] at d) (cases d)))
-      (case [inr B]
-        (cases B)
-        (case [inl B1]
-          (have hi := (And.left B1))
-          (have p := (i7-idle-keys-ok-parts _ _ _ (i7-idle-rest-of w hg)))
-          (have a1 := (tbl-all-mem RunRow _ q (:runs w) (And.left p) mq))
-          (simp only [a7-one ha Bool.not_true Bool.false_or awake] at a1)
-          (have a2 := (tbl-all-mem CompRow _ c (:comps w) a1 mc))
-          (have i2 (= (Nat.beq (:id c) (:of q)) true)) (rw [eo]) (exact (Nat.beq_refl _))
-          (simp only [not-idle-if-id i2 hi Bool.not_true Bool.false_or] at a2)
-          (cases a2))
-        (case [inr C]
-          (have z := (Nat.eq_of_beq_eq_true (And.left (And.right (And.right C)))))
-          (have zq := (run-id-pos w q hs mq))
-          (have e2 (= (:id q) 0)) (exact (Eq.trans (Eq.symm e1) z))
-          (rw [e2] at zq) (cases zq))))))
+      (simp only [startable Bool.and_eq_true] at hst)
+      (have z := (Nat.eq_of_beq_eq_true (And.left hst)))
+      (have pos := (run-id-pos w q hs mq))
+      (have zero (= (:id q) 0)) (exact (Eq.trans (Eq.symm e1) z))
+      (rw [zero] at pos) (cases pos))))
 (a/theorem alive-run-latest-start-raw [w :- World, c :- CompRow]
   (=> (= (i7-idle w) true) (List.Mem c (:comps w)) (= (startable w c) true) (= (alive-run-latest w) true) (= (alive-run-latest (start-raw w c)) true))
   (intros hg mc hst h) (exact (alive-run-latest-start-raw-x w c mc (alive-run-latest-startable-none w c hg h mc hst) h)))

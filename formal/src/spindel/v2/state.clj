@@ -648,3 +648,6 @@
   (simp only [nat-mem-app Bool.or_eq_false_iff] at hm)
   (rw [(And.left hm)])
   (exact (ih (And.right hn))))
+
+(a/defn created-empty [xs :- (List Created)] Bool (match xs nil true (cons h t) false))
+(a/defn bases-empty [xs :- (List AdoptBase)] Bool (match xs nil true (cons h t) false))

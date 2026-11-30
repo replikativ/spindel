@@ -784,10 +784,9 @@
   (case [false]
     (have se (= (start-epoch c) (:epoch c))) (simp only [start-epoch hi Bool.false_and])
     (rw [se])
-    (simp only [startable hi Bool.not_false Bool.false_and Bool.true_and Bool.false_or Bool.or_eq_true Bool.and_eq_true] at hs)
-    (cases hs)
-    (case [inl a1] (have z := (Nat.eq_of_beq_eq_true (And.left a1))) (rw [z]) (exact (comp-facts-beq-lt2 _ _ d2)))
-    (case [inr a1] (exact (bnot-true _ (And.left a1))))))
+    (simp only [startable Bool.and_eq_true] at hs)
+    (have z := (Nat.eq_of_beq_eq_true (And.left (And.right hs))))
+    (rw [z]) (exact (comp-facts-beq-lt2 _ _ d2))))
 (a/theorem comp-facts-runs-below [w :- World] (=> (= (well-formed w) true) (= (tbl-all (fn [r :- RunRow] (Nat.blt (:id r) (:next-id w))) (:runs w)) true))
   (intro hs)
   (have b := (runs-below w hs))
