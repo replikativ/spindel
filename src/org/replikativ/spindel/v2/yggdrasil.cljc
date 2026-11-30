@@ -360,6 +360,11 @@
   [w]
   (some? (fork-of w)))
 
+(defn fork-handle?
+  "Whether `x` is a Yggdrasil fork handle, in any settlement state."
+  [x]
+  (instance? Fork x))
+
 (defn managed-ancestor
   "The nearest world, `w` included, the layer made or registered in, or nil
    (F10)."
