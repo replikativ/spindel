@@ -203,13 +203,27 @@
 
 (declare setting)
 
+(def ^:private profile-label (atom "run"))
+
 (defn- verify-rows?
   "Cleanup verification pass: v2 worlds keep a row registry (diagnostics
    census). Slower, so never combined with timing."
   []
   (= "1" (setting "spindel.compare.verify-rows" "SPINDEL_COMPARE_VERIFY_ROWS" "0")))
 
-(defn- v2-world [] (v2/world (if (verify-rows?) {:verify-rows? true} {})))
+(defn- slice-option
+  "SPINDEL_COMPARE_SLICE_MS=none disables the H2 time slice (default 5 ms on
+   JS). A profiled Node run can pause longer than one slice; the rest of the
+   turn then continues in a later macrotask, after this synchronous harness
+   has checked the deliveries. Allocation passes use none; timing runs keep
+   the default."
+  []
+  (case (setting "spindel.compare.slice-ms" "SPINDEL_COMPARE_SLICE_MS" "default")
+    "default" {}
+    "none" {:slice-ms nil}))
+
+(defn- v2-world []
+  (v2/world (merge (slice-option) (when (verify-rows?) {:verify-rows? true}))))
 
 (defn- settle-census
   "Census after forcing weak-handle drops (JVM) and letting the world
@@ -229,7 +243,15 @@
   [w]
   (let [left (v2/release-world! w)]
     (when (verify-rows?)
-      #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20))))
+      #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20)))
+         ;; JS: release work that the world hands off to a later macrotask
+         ;; is re-read after two timer turns
+         :cljs (let [label @profile-label]
+                 (js/setTimeout
+                  (fn [] (js/setTimeout
+                          (fn [] (prn {:label label :platform :node :rows-left-after-turns (left)}))
+                          50))
+                  50)))
       {:rows-left (left)})))
 
 (defn- run-v2 [kind n warmup]
@@ -262,8 +284,6 @@
 (defn- missionary-child-graph [kind source]
   (case kind
     :child [(m/signal (m/cp (let [n (m/?< source)] (m/?< (m/signal (m/cp (* 2 n)))))))]))
-
-(def ^:private profile-label (atom "run"))
 
 (defn- measure-updates
   "Times n updates after warmup completed ones. `settle!` (optional) runs
