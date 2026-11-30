@@ -420,14 +420,12 @@
   (cases hc (comp-find w cid))
   (case [none] (simp only [t11-dispatch hc refuse]) (exact h))
   (case [some c]
-    (cases hg3 (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c))))
-    (case [false] (simp only [t11-dispatch hc hg3 Bool.and_false refuse]) (exact h))
+    (cases guard (dispatchable w c fresh))
+    (case [false] (simp only [t11-dispatch hc guard refuse]) (exact h))
     (case [true]
-      (cases hf (Nat.beq fresh (:next-id w)))
-      (case [false] (simp only [t11-dispatch hc hf Bool.false_and refuse]) (exact h))
-      (case [true]
-        (simp only [t11-dispatch hc hf hg3 Bool.and_self accept])
-        (exact (current-members-dispatch-raw xm w c hp (tbl-find-mem CompRow comp-id cid c (:comps w) hc) hg3 h)))))
+      (simp only [t11-dispatch hc guard accept])
+      (exact (current-members-dispatch-raw xm w c hp (tbl-find-mem CompRow comp-id cid c (:comps w) hc)
+                (dispatchable-ready w c fresh guard) h))))
   (exact (t11-dispatch-refuse w cid fresh)))
 
 (a/theorem current-members-host-guarded-transition-dispatch-outcome [xm :- (List Nat), w :- World, cid :- Nat, fresh :- Nat]

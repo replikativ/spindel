@@ -283,7 +283,7 @@
 ;; two successful computation lookups identifying the installed run.
 (a/theorem z59-world-step [w :- World, c :- CompRow, fresh :- Nat, selected :- CompRow, out :- CompRow, e :- EdgeRow]
   (=> (= (chain-to-comp-facts w) true) (= (comp-find w (:id c)) (Option.some CompRow c))
-      (= (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))) true)
+      (= (dispatchable w c fresh) true)
       (= (comp-find (cancel-pred w c) (:id c)) (Option.some CompRow selected))
       (List.Mem out (:comps (:world (world-step w (Item.dispatch-comp (:id c) fresh))))) (= (:id out) (:id c))
       (List.Mem e (:edges (:world (world-step w (Item.dispatch-comp (:id c) fresh))))) (= (fired-dep-of (:id c) e) true)
@@ -295,7 +295,7 @@
   (simp only [raw host-guarded-transition host-item-refused host-item Bool.false_and Bool.and_false transition t11-dispatch hc guard then-cancel-losers accept])
   (rw [raw-eq] at rs)
   (have dirty (= (Nat.beq (:done-epoch c) (:epoch c)) false))
-  (simp only [needs-run Bool.and_eq_true] at guard)
-  (exact (bnot-true _ (And.left (And.left (And.right (And.right guard))))))
+  (simp only [dispatchable needs-run Bool.and_eq_true] at guard)
+  (exact (bnot-true _ (And.left (And.left (And.right (And.right (And.right guard)))))))
   (apply (z59-committed-dispatch w c selected (:world (world-step w (Item.dispatch-comp (:id c) fresh))) out e (And.right p) (tbl-find-mem CompRow comp-id _ _ _ hc) dirty hf rs _ mo io me fired))
   (simp only [world-step raw-eq then-rule-r accept]))

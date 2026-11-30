@@ -900,8 +900,8 @@
                                well-formed-complete-raw [(retire-r1-mem w r r1 rid hf1)]}                    ; run-find found it
           well-formed-t12-complete             {well-formed-complete-raw [(And.left (tok-facts w st r ht))]}                  ; the token's run
           well-formed-t11-dispatch             {well-formed-dispatch-raw [(tbl-find-mem CompRow comp-id cid c (:comps w) hc)  ; comp-find found it;
-                                                 (t11-dispatch-g-idle fresh (:next-id w) w c hg)              ;   T11's guard
-                                                 (t11-dispatch-g-nr fresh (:next-id w) w c hg)]}})
+                                                 (t11-dispatch-g-idle w c fresh hg)              ;   T11's guard
+                                                 (t11-dispatch-g-nr w c fresh hg)]}})
 
 ;; ===========================================================================
 ;; Part C. Transport: pair predicates over (id, of, epoch) of runs and (id, epoch, idle) of
@@ -2379,12 +2379,12 @@
     (exact (i10-current-exempt-new-run-of gxz gkz _ current (entry-ei (cancel-pred w c) e)
              (i10-current-exempt-consume-entry gxz gkz _ e (i10-current-exempt-cut-suffix gxz gkz _ (:id current) true (:at e) (:id e) h1)) k2 (comp-exists-rest-of (:id current) _ c2)))))
 
-(a/theorem t11-dispatch-g-idle [fresh :- Nat, n :- Nat, w :- World, c :- CompRow]
-  (=> (= (Bool.and (Nat.beq fresh n) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))) true) (= (:idle c) false))
-  (intro h) (simp only [Bool.and_eq_true] at h) (exact (bnot-true _ (And.left (And.right h)))))
-(a/theorem t11-dispatch-g-nr [fresh :- Nat, n :- Nat, w :- World, c :- CompRow]
-  (=> (= (Bool.and (Nat.beq fresh n) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))) true) (= (needs-run w c) true))
-  (intro h) (simp only [Bool.and_eq_true] at h) (exact (And.left (And.right (And.right h)))))
+(a/theorem t11-dispatch-g-idle [w :- World, c :- CompRow, fresh :- Nat]
+  (=> (= (dispatchable w c fresh) true) (= (:idle c) false))
+  (intro h) (simp only [dispatchable Bool.and_eq_true] at h) (exact (bnot-true _ (And.left (And.right (And.right h))))))
+(a/theorem t11-dispatch-g-nr [w :- World, c :- CompRow, fresh :- Nat]
+  (=> (= (dispatchable w c fresh) true) (= (needs-run w c) true))
+  (intro h) (simp only [dispatchable Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right h))))))
 (tree/restate! G10 '[well-formed-t11-dispatch])
 
 ;; ---- T4: a new task n with its run n + 1 (no computation has id n)
