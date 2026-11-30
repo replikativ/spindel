@@ -3059,11 +3059,16 @@
                (i5-seen-raise-for _ (:of r) d (i5-seen-insert-edge-checked _ _ hn h)))))
     (case [some e]
       (simp only [await-step hd hs])
+      (have q (= (tbl-all (same-id-then edge-id (:id e)
+                            (fn [b :- EdgeRow] (seen-ok (:world acc) (edge-reawait (await-cont r mode k) b))))
+                          (:edges (:world acc))) true))
+      (apply (all-of-mem EdgeRow _ _)) (intros b mb)
+      (simp only [same-id-then seen-ok edge-reawait Bool.not_false Bool.true_or Bool.or_true])
       (exact (i5-seen-comp-upd _ (:of r) (comp-consume-adopt (:effect-index r) d)
                (comp-consume-adopt-comp-id _ _) (comp-consume-adopt-pending _ _) (fn [c :- CompRow] (Nat.le_refl (:version c)))
-               (i5-seen-edge-upd _ (:id e) (edge-reawait (await-cont r mode k)) (edge-reawait-edge-id _)
+               (i5-seen-edge-upd-q _ (:id e) (edge-reawait (await-cont r mode k)) (edge-reawait-edge-id _)
                  (edge-reawait-kind _) (edge-reawait-creditor _) (edge-reawait-debtor _) (edge-reawait-marked _)
-                 (fn [q :- EdgeRow] (Eq.refl (esk7 q))) h))))))
+                 q h))))))
 
 (tree/restate! SVB '[well-formed-raw])
 (tree/restate! SVB '[well-formed-normalize])

@@ -1390,6 +1390,9 @@
                 (is (some #{skipped} (map first (get-in before [:proj :comps cid :basis]))))
                 (is (contains? (deps before) (sites (dec i))))
                 (is (some live-task? (vals (get-in before [:proj :runs]))))
+                (is (= [1 nil [:err 1]]
+                       ((juxt :handles :run :result) (get-in d [:proj :tasks skipped])))
+                    "the retained task row records cancellation at this dispatch")
                 (is (not-any? live-task? (vals (get-in d [:proj :runs]))))))))
         "effect-order"
         (let [[a b tick] (map #(last (:item %)) (tagged :create-source-top))
