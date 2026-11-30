@@ -3,6 +3,11 @@
    Ported from laufzeit."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            #?(:clj [clojure.test.check.clojure-test :refer [defspec]]
+               :cljs [clojure.test.check.clojure-test :refer-macros [defspec]])
+            [clojure.test.check.generators :as gen]
+            #?(:clj [clojure.test.check.properties :as prop]
+               :cljs [clojure.test.check.properties :as prop :include-macros true])
             [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -1039,3 +1044,121 @@
     (is (sorted? (d/unwrap-deltaable (d/deltaable-set (sorted-set 3 1 2)))))
     (is (sorted? (d/unwrap-deltaable (empty (d/deltaable-map (sorted-map :a 1))))))
     (is (sorted? (d/unwrap-deltaable (empty (d/deltaable-set (sorted-set 1))))))))
+
+;; =============================================================================
+;; Recorded operations reproduce the new value (ops apply to exactly this old
+;; and yield this new)
+;; =============================================================================
+
+(defn- replays?
+  "Applying the operations recorded by updating `old` with `f` gives the
+   stored new value."
+  [old f]
+  (let [[new ops] (d/record-update old f [])]
+    (and (some? ops) (= new (reduce d/apply-delta old ops)))))
+
+(deftest filter-vec-removals-replay
+  (doseq [[v pred] [[[1 2 3 4 5] even?]
+                    [[1 2 3 4 5] odd?]
+                    [[1 3 5 7] even?]
+                    [[2 4 6] even?]
+                    [[1 1 2 2 1 1] odd?]
+                    [[:a :b :c :d :e :f] #{:b :e}]
+                    [[] even?]]]
+    (is (replays? v #(d/filter-vec pred %)) (pr-str v))
+    (is (replays? v #(d/insert-at (d/filter-vec pred (conj % 9)) 0 0)) (pr-str v))))
+
+(deftest positional-vector-edits-replay
+  (is (replays? [:a :b :c] #(d/insert-at % 1 :x)))
+  (is (replays? [:a :b :c] #(-> % (d/insert-at 0 :x) (d/insert-at 4 :y) (d/insert-at 2 :z))))
+  (is (replays? [:a :b :c :d] #(-> % (d/remove-at 1) (d/remove-at 1) (d/remove-at 0))))
+  (is (replays? [:a :b :c :d] #(-> % (d/move-to 0 3) (d/remove-at 2) (d/insert-at 1 :x))))
+  (is (replays? [:a :b :c] empty)))
+
+(deftest set-and-map-edits-replay
+  (is (replays? #{1 2} #(-> % (conj 3) (disj 1))))
+  (is (replays? (sorted-set 1 2) #(-> % (conj 0) (disj 2))))
+  (is (replays? #{1 2} empty))
+  (is (replays? {:a 1} #(-> % (assoc :b 2) (assoc :a 3) (dissoc :b))))
+  (is (replays? (sorted-map 1 :a) #(-> % (assoc 0 :z) (dissoc 1))))
+  (is (replays? {:a 1 :b 2} empty)))
+
+(def ^:private gen-small (gen/choose -4 9))
+
+(def ^:private gen-vector-op
+  (gen/one-of [(gen/tuple (gen/return :conj) gen-small)
+               (gen/return [:pop])
+               (gen/tuple (gen/return :assoc) gen/nat gen-small)
+               (gen/tuple (gen/return :append) gen-small)
+               (gen/tuple (gen/return :update) gen/nat gen-small)
+               (gen/tuple (gen/return :remove-at) gen/nat)
+               (gen/tuple (gen/return :insert-at) gen/nat gen-small)
+               (gen/tuple (gen/return :move-to) gen/nat gen/nat)
+               (gen/tuple (gen/return :filter) gen/boolean)
+               (gen/return [:empty])
+               (gen/tuple (gen/return :into) (gen/vector gen-small 0 3))]))
+
+(defn- vector-op [v [op a b]]
+  (let [n (count v)]
+    (case op
+      :conj (conj v a)
+      :pop (if (pos? n) (pop v) v)
+      :assoc (if (pos? n) (assoc v (mod a n) b) v)
+      :append (assoc v n a)
+      :update (if (pos? n) (update v (mod a n) + b) v)
+      :remove-at (if (pos? n) (d/remove-at v (mod a n)) v)
+      :insert-at (d/insert-at v (mod a (inc n)) b)
+      :move-to (if (pos? n) (d/move-to v (mod a n) (mod b n)) v)
+      :filter (d/filter-vec (if a even? odd?) v)
+      :empty (empty v)
+      :into (into v a))))
+
+(def ^:private gen-map-op
+  (gen/one-of [(gen/tuple (gen/return :assoc) gen-small gen-small)
+               (gen/tuple (gen/return :dissoc) gen-small)
+               (gen/tuple (gen/return :update) gen-small gen-small)
+               (gen/return [:empty])
+               (gen/tuple (gen/return :merge) (gen/map gen-small gen-small {:max-elements 3}))]))
+
+(defn- map-op [m [op a b]]
+  (case op
+    :assoc (assoc m a b)
+    :dissoc (dissoc m a)
+    :update (update m a (fnil + 0) b)
+    :empty (empty m)
+    :merge (merge m a)))
+
+(def ^:private gen-set-op
+  (gen/one-of [(gen/tuple (gen/return :conj) gen-small)
+               (gen/tuple (gen/return :disj) gen-small)
+               (gen/return [:empty])
+               (gen/tuple (gen/return :into) (gen/vector gen-small 0 3))]))
+
+(defn- set-op [s [op a]]
+  (case op
+    :conj (conj s a)
+    :disj (disj s a)
+    :empty (empty s)
+    :into (into s a)))
+
+(def ^:private gen-recorded-update
+  (gen/one-of
+   [(gen/let [v (gen/vector gen-small 0 12)
+              cut (gen/choose 0 2)
+              ops (gen/vector gen-vector-op 0 12)]
+      [(subvec v 0 (- (count v) (min cut (count v)))) vector-op ops])
+    (gen/let [m (gen/map gen-small gen-small {:max-elements 12})
+              sorted? gen/boolean
+              ops (gen/vector gen-map-op 0 12)]
+      [(if sorted? (into (sorted-map) m) m) map-op ops])
+    (gen/let [s (gen/set gen-small {:max-elements 12})
+              sorted? gen/boolean
+              ops (gen/vector gen-set-op 0 12)]
+      [(if sorted? (into (sorted-set) s) s) set-op ops])]))
+
+(defspec recorded-operations-replay 300
+  (prop/for-all [[old step ops] gen-recorded-update]
+    (let [[new recorded] (d/record-update old #(reduce step % ops) [])]
+      (and (some? recorded)
+           (= (sorted? old) (sorted? new))
+           (= new (reduce d/apply-delta old recorded))))))

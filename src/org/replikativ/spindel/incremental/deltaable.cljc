@@ -500,12 +500,21 @@
          (if (= 1 (count path))
           ;; Single level
            (let [k (first path)]
-             (if (vector? coll)
-              ;; Vector: always add at end (conj), ignore path index
-              ;; (path is just metadata from source, not target position)
-               (conj coll value)
-              ;; Map/Set: use key from path
-               (assoc coll k value)))
+             (cond
+               (vector? coll)
+               ;; Vector: insert at the index, as insert-at records it and
+               ;; the DOM discharge reads it. An index at or past the end
+               ;; appends, so a stream transduced from another vector (e.g.
+               ;; through filter-delta) still appends.
+               (if (and (integer? k) (<= 0 k) (< k (count coll)))
+                 (if (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) coll)
+                   (dvec/insert-at coll k value)
+                   (into (conj (subvec coll 0 k) value) (subvec coll k)))
+                 (conj coll value))
+               ;; Set: the path is the element
+               (set? coll) (conj coll value)
+               ;; Map: use key from path
+               :else (assoc coll k value)))
           ;; Multi-level: use assoc-in
            (assoc-in coll path value)))
 

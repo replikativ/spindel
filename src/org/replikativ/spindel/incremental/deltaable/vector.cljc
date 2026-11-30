@@ -374,8 +374,10 @@
         v (.-v dv)
         deltas (.-deltas dv)
         meta-val (.-_meta dv)
-        ;; Collect indices to remove (in reverse order to maintain correct indices)
-        remove-indices (keep-indexed #(when (not (pred %2)) %1) v)
+        ;; Indices to remove, highest first: each :remove applies to the
+        ;; vector the previous ones left, and removing from the end first
+        ;; leaves the lower indices in place
+        remove-indices (reverse (keep-indexed #(when (not (pred %2)) %1) v))
         ;; Build remove deltas
         remove-deltas (mapv (fn [idx]
                               {:delta :remove

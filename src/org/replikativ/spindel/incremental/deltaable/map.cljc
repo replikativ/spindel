@@ -20,10 +20,14 @@
 
      clojure.lang.IPersistentCollection
      (cons [this o]
-       "Add key-value pair to map"
-       (if (map-entry? o)
-         (.assoc this (key o) (val o))
-         (throw (IllegalArgumentException. "cons on map expects MapEntry"))))
+       "Add a map entry, a [k v] vector or every entry of a map, as a
+        persistent map does (merge conjoins maps)"
+       (cond
+         (map-entry? o) (.assoc this (key o) (val o))
+         (vector? o) (if (== 2 (count o))
+                       (.assoc this (nth o 0) (nth o 1))
+                       (throw (IllegalArgumentException. "Vector arg to map conj must be a pair")))
+         :else (reduce (fn [acc e] (.assoc ^DeltaableMap acc (key e) (val e))) this (seq o))))
 
      (empty [this]
        "Return empty deltaable map"
@@ -145,9 +149,14 @@
 
      ICollection
      (-conj [this entry]
-       (if (map-entry? entry)
-         (-assoc this (key entry) (val entry))
-         (throw (js/Error. "conj on map expects MapEntry"))))
+       ;; a map entry, a [k v] vector or every entry of a map, as a
+       ;; persistent map does (merge conjoins maps)
+       (cond
+         (map-entry? entry) (-assoc this (key entry) (val entry))
+         (vector? entry) (if (== 2 (count entry))
+                           (-assoc this (nth entry 0) (nth entry 1))
+                           (throw (js/Error. "Vector arg to map conj must be a pair")))
+         :else (reduce (fn [acc e] (-assoc acc (key e) (val e))) this (seq entry))))
 
      IEmptyableCollection
      (-empty [this]
