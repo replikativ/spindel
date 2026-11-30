@@ -400,18 +400,24 @@
       (v/release-world! w)
       (host/fence! t))))
 
-#?(:clj
-   (deftest idle-owner-acknowledges-without-dispatch
-     (doseq [reason [:done :collected]]
-       (let [owner (v/world {:slice-ms 0}) child (v/fork! owner)
-             ingress #'v/dispatch-after! dispatch @ingress calls (atom 0)]
-         (with-redefs-fn {ingress (fn [w f] (when (identical? w owner) (swap! calls inc)) (dispatch w f))}
-           #(case reason
-              :done (v/release-world! child)
-              :collected (#'v/kid-collected! (rw/g child rw/W-KID-TOKEN))))
-         (is (zero? @calls) (name reason))
-         (is (zero? (host/kids-count (rw/g owner rw/W-KIDS))))
-         (v/release-world! owner)))))
+(deftest idle-owner-acknowledges-without-dispatch
+  (doseq [reason [:done :collected]]
+    (let [owner (v/world {:slice-ms 0}) lock (rw/g owner rw/W-LOCK)
+          collector (atom nil) register host/on-collect! try-lock host/try-lock!
+          child (with-redefs [host/on-collect! (fn [x f]
+                                                 (when (v/world? x) (reset! collector f))
+                                                 (register x f))]
+                  (v/fork! owner))
+          turns (atom 0)]
+      (with-redefs [host/try-lock! (fn [lk]
+                                     (when (identical? lk lock) (swap! turns inc))
+                                     (try-lock lk))]
+        (case reason
+          :done (v/release-world! child)
+          :collected (@collector)))
+      (is (zero? @turns) (name reason))
+      (is (zero? (host/kids-count (rw/g owner rw/W-KIDS))))
+      (v/release-world! owner))))
 
 (deftest close-administration-is-lazy
   (let [w (v/world) child (v/fork! w)]
