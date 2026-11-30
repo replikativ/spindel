@@ -59,7 +59,7 @@
         winner {:debtor 3 :version 0 :epoch 1 :value 31}
         body {5 {:creditor 5 :epoch 1 :result [:ok 31] :reads [winner]}}]
     (is (every? coherent? states))
-    (is (= [winner] (mapv #(into {} %) (:reads (first (:results (:ghost (last states))))))))
+    (is (= [(assoc winner :immutable false :tag s/res-ok)] (mapv #(into {} %) (:reads (first (:results (:ghost (last states))))))))
     (is (st/comp-live (s/comp-find world 5)))
     (is (= #{[3 true] [4 false]} (set (map (juxt :debtor :has-seen) deps))))
     (is (replay/coherent? before world body))
@@ -129,4 +129,63 @@
     (is (every? coherent? (butlast states)))
     (is (= [3] (mapv :debtor (:reads (first (:results ghost))))))
     (is (empty? (filter #(= s/ek-dep (:kind %)) (:edges world))))
-    (is (false? (coherent? post)))))
+    (is (coherent? post))))
+
+(def collected-final-program
+  (into (pop final-debtor-program) [(t/handle-drop 3) (peek final-debtor-program)]))
+
+(deftest collection-preserves-the-final-delivery
+  (let [states (reductions step init collected-final-program)
+        {:keys [world ghost]} (last states)]
+    (is (every? coherent? states))
+    (is (nil? (s/source-find world 3)))
+    (is (= [[3 1 1 s/res-ok 42 true]]
+           (mapv (juxt :debtor :version :epoch :tag :value :immutable)
+                 (:reads (first (:results ghost))))))))
+
+(def parked-final-program
+  [(t/create-source-top t/root s/sk-deferred 0 3)
+   (t/create-comp-top t/root 4 1 1) (t/observe 4 1 5) (t/start 4 6)
+   (t/schedule 6) (t/await* 6 [3] s/am-one 1 8 []) (t/deliver 3 42)
+   (t/handle-drop 3) (t/schedule 6) (t/complete 6 s/res-ok 42)])
+
+(deftest parked-final-delivery-keeps-its-payload
+  (let [states (reductions step init parked-final-program)
+        {:keys [world ghost]} (last states)]
+    (is (every? coherent? states))
+    (is (nil? (s/source-find world 3)))
+    (is (= [[3 1 s/res-ok 42 true]] (mapv (juxt :debtor :version :tag :value :immutable)
+                                            (:reads (first (:results ghost))))))))
+
+;; C parks on D. D's T12 settle delivers its version 1 to C and removes
+;; the activation. Both that delivery and C's later publication need evidence.
+(def parked-settle-program
+  [(t/create-comp-top t/root 3 1 1) (t/create-comp-top t/root 4 2 2)
+   (t/observe 4 1 5) (t/start 4 6) (t/schedule 6)
+   (t/await* 6 [3] s/am-one 9 8 []) (t/start 3 10) (t/schedule 10)
+   (t/complete 10 s/res-ok 7) (t/schedule 6) (t/complete 6 s/res-ok 8)])
+
+(deftest nested-settle-delivery-is-part-of-the-run-tape
+  (let [states (reductions step init parked-settle-program)
+        {:keys [world ghost] :as post} (last states)]
+    (is (every? coherent? (butlast states)))
+    (is (= [true 1] ((juxt :has-seen :seen) (s/edge-find world 9))))
+    (is (= [[3 1 7 false]] (mapv (juxt :debtor :version :value :immutable)
+                                 (:reads (first (:results ghost))))))
+    (is (coherent? post))))
+
+(deftest parked-task-error-retains-the-tag-after-collection
+  (let [items [(t/spawn-top t/root 1 3) (t/create-comp-top t/root 6 2 2)
+               (t/observe 6 1 7) (t/start 6 8) (t/schedule 8)
+               (t/await* 8 [3] s/am-one 1 10 []) (t/schedule 4)
+               (t/complete 4 s/res-err 29) (t/handle-drop 3) (t/schedule 8)
+               (t/complete 8 s/res-err 29)]
+        states (reductions step init items)
+        {:keys [world ghost]} (last states)]
+    (is (every? coherent? states))
+    (is (nil? (s/task-find world 3)))
+    (is (= [[3 1 s/res-err 29 true]] (mapv (juxt :debtor :version :tag :value :immutable)
+                                             (:reads (first (:results ghost))))))))
+
+
+(def track-completion-program (conj read-program (t/complete 6 s/res-ok 5)))

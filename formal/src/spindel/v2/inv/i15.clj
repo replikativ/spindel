@@ -6,7 +6,7 @@
             [spindel.v2.edits :refer [tbl-filter]]
             [spindel.v2.inv.i15-witness :refer :all]
             [spindel.v2.step :refer :all]
-            [spindel.v2.retain :refer [dep-of]]
+            [spindel.v2.retain :refer [dep-of tbl-scan]]
             [spindel.v2.rule :refer :all]
             [spindel.v2.engine :refer :all]))
 
@@ -18,12 +18,20 @@
 
 (a/defn i15-current-read [w :- World, r :- I15Read] Bool
   (Bool.and (Nat.beq (:version r) (deb-version w (:debtor r)))
-            (Nat.beq (:value r) (deb-value w (:debtor r)))))
+            (Bool.and (Nat.beq (:value r) (:val (deb-result w (:debtor r))))
+                      (Nat.beq (:tag r) (:tag (deb-result w (:debtor r)))))))
 
 (a/defn i15-idle-cache [c :- CompRow] Bool
   (Bool.and (:idle c)
             (Bool.and (Bool.not (Nat.beq (:tag (:result c)) res-none))
                       (tbl-all (fn [v :- Valid] (Bool.not (Nat.beq (:debtor v) 0))) (:validity c)))))
+
+(a/defn i15-read-coherence [w :- World, c :- CompRow, tape :- (List I15Read)] Bool
+  (let [rs (tbl-filter i15-mutable tape)]
+    (if (:idle c) (i15-exact (:validity c) rs)
+      (Bool.and (tbl-all (i15-current-edge w) (tbl-filter (dep-of (:id c)) (:edges w)))
+                (Bool.and (tbl-all (i15-current-read w) rs)
+                          (i15-exact (valid-list w (tbl-filter (i15-delivered-dep (:id c)) (:edges w))) rs))))))
 
 ;; RunResult values are opaque representatives of completion equality (§3.4).
 ;; The witness is from the producer even when T12 retains an older equal object.
@@ -34,11 +42,7 @@
       (some p)
       (Bool.and (i15-result-epoch c p)
           (Bool.and (res-same (:result p) (:result c))
-            (if (:idle c) (i15-exact (:validity c) (:reads p))
-              (Bool.and (tbl-all (i15-current-edge w) (tbl-filter (dep-of (:id c)) (:edges w)))
-                        (Bool.and (tbl-all (i15-current-read w) (:reads p))
-                                  (i15-exact (valid-list w (tbl-filter (i15-delivered-dep (:id c)) (:edges w)))
-                                             (:reads p))))))))
+            (i15-read-coherence w c (:reads p)))))
     true))
 
 (a/defn i15 [w :- World, ps :- (List I15Result)] Bool
@@ -82,13 +86,11 @@
          (some r) (match (source-find w x) none g
                          (some s) (i15-record (i15-capture g r (track-edge-id w r x)) r (i15-track-read r s)))))
 
-(a/defn i15-complete-event [g :- I15Ghost, w :- World, st :- Nat, res :- RunResult] I15Ghost
-  (match (tok-run w st) none g
-         (some r) (match (comp-find w (:of r)) none g
-                         (some c) (i15-publish g r c res))))
-
 (a/defn i15-delivered-read [w :- World, r :- RunRow, d :- Nat] I15Read
-  (I15Read.mk d (deb-version w d) (:epoch r) (:val (deb-result w d))))
+  (let [res (deb-result w d)
+        ;; Task rows encode the single version step in their terminal result.
+        ver (if (task-has w d) (if (deb-final w d) 1 0) (deb-version w d))]
+    (I15Read.mk d ver (:epoch r) (:val res) (:tag res) (deb-final w d))))
 
 (a/defn i15-dispatch-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
   (match (entry-edge w cid) none g
@@ -115,6 +117,50 @@
           g))
       g)))
 
+(a/defn i15-ordered-deliveries [step :- (=> World Nat World), g :- I15Ghost, w :- World, ids :- (List Nat)] I15Ghost
+  (match ids nil g
+    (cons e t) (i15-ordered-deliveries step (i15-fire-event g w e) (step w e) t)))
+
+(a/defn i15-settle-one [g :- I15Ghost, w :- World, d :- Nat, changed :- Bool] I15Ghost
+  (i15-ordered-deliveries (settle-edge changed (deb-version w d)) g w
+                          (tbl-scan edge-id (out-dep d) (:edges w))))
+
+;; Each settle can wake another creditor. Advance the real transition before
+;; observing the next one; it can remove a whole await-any activation.
+(a/defn i15-settle-loop [fuel :- (List Nat), g :- I15Ghost, w :- World, q :- (List Nat)] I15Ghost
+  (match fuel nil g
+    (cons h f) (match q nil g
+      (cons d t) (let [next (settle-one w d false)]
+                   (i15-settle-loop f (i15-settle-one g w d false) next
+                                    (List.append Nat t (settle-next w next d)))))))
+
+(a/defn i15-settle-event [g :- I15Ghost, w :- World, d :- Nat, changed :- Bool] I15Ghost
+  (if (ready-id w d)
+    (let [next (settle-one w d changed)]
+      (i15-settle-loop (settle-fuel w) (i15-settle-one g w d changed) next (settle-next w next d)))
+    g))
+
+(a/defn i15-complete-event [g :- I15Ghost, w :- World, st :- Nat, res :- RunResult] I15Ghost
+  (match (tok-run w st) none g
+    (some r) (match (comp-find w (:of r))
+      (some c) (if (Nat.beq (:epoch r) (:epoch c))
+                 (i15-settle-event (i15-publish g r c res)
+                   (drop-edges (cancel-res (comp-upd (run-upd w (:id r) run-complete-row)
+                                                    (:id c) (comp-result-row res (:epoch r))) r)
+                               (keep-completed-edge c))
+                   (:id c) (Bool.not (res-same res (:result c))))
+                 (i15-publish g r c res))
+      none (match (task-find w (:of r)) none g
+             (some k) (i15-ordered-deliveries (fire-edge res) g
+                        (cancel-res (task-upd (run-upd w (:id r) run-complete-row) (:id k) (task-result-row res)) r)
+                        (tbl-scan edge-id (on-task (:id k)) (:edges w)))))))
+
+;; T-deliver writes the final version before firing its creditors. Follow
+;; the same ordered deliveries so an await-any loser cannot become a read.
+(a/defn i15-deliver-event [g :- I15Ghost, w :- World, x :- Nat, v :- Nat] I15Ghost
+  (i15-ordered-deliveries (fire-edge (RunResult.mk res-ok v)) g (source-upd w x (source-write v))
+                          (edges-onto x (:edges w))))
+
 ;; Use the same sequence of fast fills as await-post. A group's winner may
 ;; remove its activation before the next ready member is visited.
 (a/defn i15-fast-reads [g :- I15Ghost, w :- World, ps :- (List DE), ds :- (List Nat)] I15Ghost
@@ -140,6 +186,7 @@
   (if (:accepted out)
     (match it
       (fire e tag val) (i15-fire-event g w e)
+      (deliver x v) (i15-deliver-event g w x v)
       (await st ds m k fresh mine) (i15-await-event g w st ds m k mine)
       (track st x k fresh) (i15-track-event g w st x)
       (dispatch-comp c fresh) (i15-dispatch-event g w (:world out) c fresh)
@@ -217,8 +264,21 @@
   (cases hp (tbl-find i15-result-id (:id c) ps))
   (case [none] (simp only [i15-row hl Bool.true_or hp] at row) (cases row))
   (case [some p]
-    (simp only [i15-row hl Bool.true_or hp ha Bool.and_eq_true] at row)
+    (simp only [i15-row hl Bool.true_or hp ha i15-read-coherence Bool.and_eq_true] at row)
     (have all := (And.left (And.right (And.right row))))
     (have edge := (tbl-all-mem EdgeRow (i15-current-edge w) e _ all he))
     (simp only [i15-current-edge hs Bool.not_true Bool.false_or Nat.beq_eq] at edge)
     (exact edge)))
+
+
+;; A final delivery requires no subscription and no post-collection lookup.
+;; Recording it preserves correspondence for every world and prior tape.
+(a/theorem i15-final-delivery-preserves-mutable-reads [rd :- I15Read, rs :- (List I15Read)]
+  (=> (= (:immutable rd) true)
+      (= (tbl-filter i15-mutable (List.cons I15Read rd rs)) (tbl-filter i15-mutable rs)))
+  (intro h) (simp only [tbl-filter i15-mutable h Bool.not_true]))
+
+(a/theorem i15-final-delivery-coherence [w :- World, c :- CompRow, rd :- I15Read, rs :- (List I15Read)]
+  (=> (= (:immutable rd) true)
+      (= (i15-read-coherence w c (List.cons I15Read rd rs)) (i15-read-coherence w c rs)))
+  (intro h) (simp only [i15-read-coherence (i15-final-delivery-preserves-mutable-reads rd rs h)]))

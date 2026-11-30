@@ -20,8 +20,8 @@
     :else v))
 
 (defn- item-term [[tag & args]]
-  (cons ({1 'Item.create-source-top 2 'Item.write 4 'Item.observe 14 'Item.create-comp-top
-          17 'Item.start 18 'Item.await 19 'Item.dispatch-comp 20 'Item.complete 21 'Item.schedule 25 'Item.deliver}
+  (cons ({1 'Item.create-source-top 2 'Item.write 3 'Item.track 4 'Item.observe 14 'Item.create-comp-top
+          17 'Item.start 18 'Item.await 19 'Item.dispatch-comp 20 'Item.complete 21 'Item.schedule 25 'Item.deliver 10 'Item.handle-drop}
          tag)
         (map literal args)))
 
@@ -95,6 +95,20 @@
 
 (defmacro certify-completions []
   `(do ~(completion-certificate "i15-rewired-loser" trace/rewired-loser-program true)
-       ~(completion-certificate "i15-final-read" trace/final-debtor-program false)))
+       ~(completion-certificate "i15-final-read" trace/final-debtor-program true)
+       ~(completion-certificate "i15-collected-final" trace/collected-final-program true)
+       ~(completion-certificate "i15-parked-final" trace/parked-final-program true)
+       ~(completion-certificate "i15-parked-settle" trace/parked-settle-program true)
+       ~(completion-certificate "i15-single-track" trace/track-completion-program true)))
 
 (certify-completions)
+
+;; The bare I15 hypothesis constrains published results only. At this
+;; reachable pre-T12 world it cannot distinguish the genuine run tape from
+;; an empty tape. Applying the very same accepted T12 distinguishes them.
+(a/theorem i15-t12-empty-tape-pre [] (= (i15 i15-single-track-world-6 (:results i15-init)) true) (rfl))
+(a/theorem i15-t12-empty-tape-post []
+  (= (i15 i15-single-track-world-7
+          (:results (i15-track-step i15-init i15-single-track-world-6 (Item.complete 6 res-ok 5)
+                                    (world-step i15-single-track-world-6 (Item.complete 6 res-ok 5))))) false)
+  (rfl))
