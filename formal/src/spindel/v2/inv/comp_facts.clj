@@ -1033,11 +1033,15 @@
 (prim! HKW 'well-formed-comp-del-unref '(hkwr-comp-del hkc hke w x R))
 (prim! HKW 'well-formed-filter-world '(hkwr-filter-world hkc hke w K R))
 ;; dispatch-epoch-kept on the generic tree: a computation edit keeps dispatch-epoch-kept by comp-facts's key lemmas (as comp-facts's sites)
+(defn dispatch-epoch-edit-proof [cid epoch f]
+  (let [head (gd-fhead f)
+        monotone? (contains? gd-cm head)]
+    (list (if monotone? 'dispatch-epoch-kept-comp-upd-m 'dispatch-epoch-kept-comp-upd)
+          cid epoch 'w 'x f 'hid 'hp
+          (if monotone? (gd-lapp f (symbol (str head "-gcm"))) '(fn [c :- CompRow] (Eq.refl (gdkey c)))))))
 (tree/part! HKW
   :sites (tree/row-sites 'well-formed-comp-upd (constantly true)
-                         (fn [F] (if (contains? gd-cm (gd-fhead F))
-                                   (list 'dispatch-epoch-kept-comp-upd-m 'hkc 'hke 'w 'x F 'hid 'hp (gd-lapp F (symbol (str (gd-fhead F) "-gcm"))) 'h0)
-                                   (list 'dispatch-epoch-kept-comp-upd 'hkc 'hke 'w 'x F 'hid 'hp '(fn [c :- CompRow] (Eq.refl (gdkey c))) 'h0)))))
+                         (fn [f] (concat (dispatch-epoch-edit-proof 'hkc 'hke f) '[h0]))))
 (tree/restate! HKW '[well-formed-cancel-pred well-formed-cut-suffix well-formed-consume-entry])
 
 (a/theorem dispatch-epoch-kept-ok-new [kc :- Nat, ke :- Nat, k :- GDK] (=> (= (dispatch-epoch-kept-one kc ke k) true) (= (comp-facts-ok-new kc ke k) true))

@@ -265,7 +265,7 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 
 `progress.*`: `casc` (P4 cascade completion, P2 normalization), `react` (P8 reactivation, P6
 validation walk), `measures` (L2 join measure, L5 safety under the three state facts), `l5` (L5 on step
-worlds, P7 settle), `z59` (Z#59: T11 consumes the earliest fired dep edge).
+worlds, P7 settle), `z59`, `z59-step` (Z#59: T11 selects after expiry. A fired dep after normalization implies the installed run is stale).
 
 `completion.*`: `quiet` (released stays released; bundles `stays-released`, `host-roots-revoked`), `quiet-world` (a quiet world
 stays quiet; `quiet-world-inv`, I3's `i3`), `stable` (completion is stable, Z#70), `open-scopes` (every open

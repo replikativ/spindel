@@ -3,12 +3,10 @@
 
   Z#59 settles the former h-mark counterexample (l5_test `h-mark-fired-sibling-resolved`):
     (b) T11's entry E is the earliest fired dep edge of C in effect order (ties broken by id)
-        and every later dep edge of C is cut, the
-        siblings at E's own site included; E is consumed (re-armed, or removed on a final debtor).
+        and every later dep edge of C is cut, including later-id siblings at E's site; E is consumed (re-armed, or removed on a final debtor).
         `z59-t11-dispatch-no-fired`: after the cut and the consumption of E, C has NO fired dep edge left:
         every other fired one is later in effect order (E is the least) and is cut, E itself is armed or gone.
-        So no fired edge outlives a re-entry, and a later write can no longer reach C through a
-        leftover fired edge.
+        Rule R may subsequently fire a surviving edge, which advances the computation beyond the installed run's epoch.
     (a) a write marks only from the computations whose dep edge on the written source fires, i.e.
         was armed (`armed-creditors`): a fired edge starts no marking (`z59-fired-starts-none`).
   The full step invariants h-mark / h-mem2 built on these facts are proved in spindel.v2.inv.marks-step
@@ -141,7 +139,7 @@
     (case [false] (simp only [tbl-filter hq]) (exact (ih (And.right hp))))
     (case [true] (simp only [tbl-filter hq tbl-all (h hd (And.left hp) hq) (ih (And.right hp)) Bool.and_self]))))
 
-;; every fired dep edge of c has an id >= E's
+;; No fired dep edge precedes E in (effect index, edge id) order.
 (a/theorem z59-entry-least [w :- World, c :- Nat, e :- EdgeRow]
   (=> (= (entry-edge w c) (Option.some EdgeRow e))
       (= (tbl-all (z59-or-not (fired-dep-of c) (z59-ge e)) (:edges w)) true))
@@ -237,6 +235,35 @@
                (hin (edge-rearm (deb-value (cut-suffix w c true (:at e) (:id e)) (:debtor e)) (deb-version (cut-suffix w c true (:at e) (:id e)) (:debtor e)))
                     (fn [r :- EdgeRow] (Eq.refl ph-armed)))
                hout _ h1)))))
+
+;; ===========================================================================
+(a/theorem z59-full-cut [c :- Nat, unread :- (List PrefixRead), es :- (List EdgeRow)]
+  (= (tbl-all (z59-nf c) (tbl-filter (keep-prefix c false 0 0 unread) es)) true)
+  (induction es)
+  (case [nil] (rfl))
+  (case [cons q qs ih]
+    (cases hd (dep-of c q))
+    (case [false] (simp [tbl-filter keep-prefix suffix-edge hd tbl-all z59-nf fired-dep-of ih]))
+    (case [true] (simp [tbl-filter keep-prefix suffix-edge hd ih]))))
+
+(a/theorem z59-selection-clears-fired [w :- World, c :- CompRow]
+  (= (tbl-all (z59-nf (:id c)) (:edges (dispatch-selected w c))) true)
+  (cases he (entry-edge w (:id c)))
+  (case [some e]
+    (simp only [dispatch-selected he])
+    (exact (z59-t11-dispatch-no-fired w (:id c) e he)))
+  (case [none]
+    (simp only [dispatch-selected he])
+    (exact (z59-full-cut (:id c) (expired-reads w (:id c)) (:edges w)))))
+
+(a/theorem z59-post-expiry-selection [w :- World, c :- CompRow, current :- CompRow]
+  (=> (= (comp-find (cancel-pred w c) (:id c)) (Option.some CompRow current))
+      (= (tbl-all (z59-nf (:id c)) (:edges (dispatch-raw w c))) true))
+  (intro h)
+  (have same (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ h))
+  (simp only [dispatch-raw h])
+  (rw [← same])
+  (exact (z59-selection-clears-fired _ current)))
 
 ;; ===========================================================================
 ;; Part B. T2 (Z#59 a): a fired edge on the written source starts no marking
