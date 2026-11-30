@@ -208,6 +208,12 @@
 (deftest interpreted-release-before-bind
   (followups/check-pending-release run-followup))
 
+(deftest interpreted-publication-routing
+  (followups/check-publication-routing run-followup))
+
+(deftest interpreted-consume-initializer-reentry
+  (followups/check-consume-initializers run-followup))
+
 (deftest sci-finalizer-requests-and-joins-its-owned-world
   (checked
    (doseq [implicit? [false true]]

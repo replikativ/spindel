@@ -1469,7 +1469,10 @@ The child `W′` gets:
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
   with `:spindel/invalid :lineage`. A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
-  records.
+  records. Publication operations in a slice
+  check the savepoint resource's lineage. A descendant that inherited the
+  resource has no authority to resume, abandon, consume or dispose of the
+  ancestor's publication and receives `::forked`.
 - **no** world-lifecycle rows: `forks`, `pubs`, `pending-activation` and
   `ingress` start empty. Close state, child acknowledgements and host close subscriptions are fresh. An inherited lexical waiter takes its sealed fork-error continuation;
 - in `W`: a fork marker `M = {child, owner: current scope}`, retained by its
@@ -1688,7 +1691,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - its marker is created at activation (S4), owned by the root scope of
     its *owner*: the publication's world by default, or another world of the
     same family named at `instantiate(P, owner)`, e.g. a session's root, so
-    that instances outlive the world that published them (S8); the handler
+    that instances outlive the world that published them (S8). S3 reads the
+    frozen anchor and leaves the original savepoint edge alone. The handler
     runs as host code (Z#58);
   - until activation `W′` is **unborn** (Z#58): host items commit, but its
     inherited work and dormant resources wait for S4;
@@ -1731,6 +1735,9 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - **Requires:** `E_sp` armed, `R` holds no resource other than its
     savepoint (the S6 portable restriction), and `R` is not fork-local
     (Z#77). Otherwise refused, and `P` stays pending.
+  - The optional initializer factory and the state transformations it
+    returns are pure. They use the supplied index or snapshot state and
+    cannot re-enter the engine.
   - In one commit of `W`: `k` instances of `P` are created (S3, owned by
     `owner`), and `E_sp` becomes *consumed*: `R` stays parked on it, can no
     longer be resumed (S2) or abandoned (S7), and its finalizers never run

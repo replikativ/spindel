@@ -1,7 +1,7 @@
 (ns org.replikativ.spindel.v2.engine-followups-test
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
-            [org.replikativ.spindel.v2.core :as v :refer [task]]
+            [org.replikativ.spindel.v2.core :as v :refer [task task-with]]
             [org.replikativ.spindel.v2.host :as hs]
             [org.replikativ.spindel.v2.lexical-cleanup-test :refer [with-turns]]
             [org.replikativ.spindel.v2.rows :as rw]))
@@ -9,6 +9,15 @@
 (defn- handles [w id]
   (let [r (hs/mget (rw/g w rw/W-REG) id)]
     (some->> r (#'v/peek-row w) (#(rw/gl % rw/HANDLES)))))
+
+(defn- result [h]
+  (let [out (atom nil)]
+    (v/value-async h #(reset! out [%1 %2]))
+    out))
+
+(defn- failure [f]
+  (try (f) nil
+       (catch #?(:clj Throwable :cljs :default) e (ex-data e))))
 
 (defn- published [w]
   (let [pub (atom nil)
@@ -88,3 +97,123 @@
 #?(:clj
    (deftest pending-release
      (check-pending-release (fn [w f] (binding [v/*world* w] (task (f)))))))
+
+(defn check-publication-routing [run]
+  (doseq [op [:resume :abandon :dispose :consume :instantiate]
+          relation [:inherited :post-cut :unrelated]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v/world {:slice-ms 0})
+              caller (case relation :post-cut (v/fork! w) :unrelated (v/world {:slice-ms 0}) nil)
+              [pub target] (published w)
+              _ (flush! pub some?)
+              caller (or caller (v/fork! w))
+              answer (result target)
+              p @pub
+              basis (:basis p)
+              instance (atom nil)
+              call #(failure (case op
+                               :resume (fn [] (v/resume! p :wrong))
+                               :abandon (fn [] (v/abandon! p))
+                               :dispose (fn [] (v/dispose! p))
+                               :consume (fn [] (v/consume p 1))
+                               :instantiate (fn [] (reset! instance (v/instantiate p)))))]
+          (try
+            (let [out (result (run caller call))]
+              (flush! out some?)
+              (is (= [(cond
+                        (not= relation :inherited) {:spindel/invalid :lineage}
+                        (= op :instantiate) nil
+                        :else {:spindel/forked true}) false] (update @out 0 #(when % (select-keys % [:spindel/invalid :spindel/forked])))) [op relation]))
+            (when (and (= :instantiate op) (= :inherited relation))
+              (is (identical? w (some-> @instance (rw/g rw/W-PUB-WORLD)))))
+            (is (identical? basis (:basis p)) [op relation])
+            (is (= :pending @(:state p)) [op relation])
+            (v/resume! p :host)
+            (flush! answer some?)
+            (is (= [:host false] @answer) [op relation])
+            (finally
+              (when @instance (v/discard! @instance))
+              (v/release-world! caller)
+              (v/release-world! w)
+              (flush! w))))))))
+
+(deftest publication-routing
+  (check-publication-routing (fn [w f] (binding [v/*world* w] (task (f))))))
+
+(defn check-consume-initializers [run]
+  (doseq [op [:cancel :dispose :close] stage [:factory :initializer]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v/world {:slice-ms 0})
+              [pub target] (published w)
+              _ (flush! pub some?)
+              p @pub basis (:basis p)
+              answer (result target)
+              reenter (case op :cancel #(v/cancel-task! target)
+                            :dispose #(v/dispose! p)
+                            :close #(v/release-world! w))
+              init-of (if (= stage :factory) (fn [_] (reenter) identity)
+                          (fn [_] (fn [initial] (reenter) initial)))]
+          (try
+            (let [out (result (run w #(failure (fn [] (v/consume p 1 nil init-of)))))]
+              (flush! out some?)
+              (is (= :init-state (-> @out first :spindel/invalid)) [op stage]))
+            (is (= :pending @(:state p)) [op stage])
+            (is (identical? basis (:basis p)) [op stage])
+            (v/resume! p :resumed)
+            (flush! answer some?)
+            (is (= [:resumed false] @answer) [op stage])
+            (finally (v/release-world! w) (flush! w))))))))
+
+(deftest consume-initializers-cannot-enter-the-engine
+  (check-consume-initializers (fn [w f] (binding [v/*world* w] (task (f)))))
+  (check-consume-initializers (fn [w f] (let [value (f)] (binding [v/*world* w] (task value))))))
+
+(deftest spawn-refuses-before-preserving-the-owner
+  (let [w (v/world {:slice-ms 0})
+        out (atom nil)
+        try-spawn (fn []
+                    (let [owner (rw/g (v/active-run) rw/R-OF)
+                          stamp (rw/stamp owner)
+                          bad (failure #(v/spawn! nil (object-array 0) nil {:unknown true}))]
+                      (reset! out [(:spindel/invalid bad) (identical? stamp (rw/stamp owner))])))]
+    (with-turns
+      (fn [flush!]
+        (binding [v/*world* w]
+          (task (let [[side _] (v/fork)]
+                  (when (= side :parent) (try-spawn)))))
+        (flush! out some?)
+        (is (= [:task-with true] @out))
+        (v/release-world! w)
+        (flush! w)))))
+
+(deftest consume-refusal-preserves-the-run-stamp
+  (doseq [local? [false true]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v/world {:slice-ms 0})
+              pub (atom nil)
+              run (atom nil)
+              capture #(reset! run (v/active-run))
+              target (binding [v/*world* w]
+                       (v/install-handlers! w {:p #(reset! pub %)})
+                       (task-with {:fork-local local?} (capture) (v/savepoint :p nil)))]
+          (flush! pub some?)
+          (let [p @pub]
+            (when-not local?
+              ;; Give the parked run an independent outstanding descriptor.
+              (v/host-call! w #(let [r (v/resolve-row w @run)]
+                                 (#'v/new-resource! w r :external 0)))
+              ;; Creating another frozen anchor advances the epoch without
+              ;; running or discarding the extra resource.
+              (published w))
+            (let [stamp (rw/stamp @run)]
+              (is (= (if local? :fork-local :consume)
+                     (:spindel/invalid (failure #(v/consume p 1)))))
+              (is (identical? stamp (rw/stamp @run)))
+              (is (= :pending @(:state p))))
+            (v/dispose! p))
+          (v/release-world! w)
+          (flush! w)
+          (hs/fence! target))))))

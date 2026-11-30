@@ -107,6 +107,12 @@
                   (st v))
                 nil m)))
 
+(def ^:private ^:dynamic *initializing-instance* false)
+
+(defn- prohibit-initializer-reentry! []
+  (when *initializing-instance*
+    (throw (ex-info "instance initializers must be pure" {:spindel/invalid :init-state}))))
+
 (declare require-body! admit-host-domain!)
 
 (defn push-bindings!
@@ -206,6 +212,7 @@
   ([] (world {}))
   ([{:keys [verify? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
+   (prohibit-initializer-reentry!)
    (let [w (rw/new-row nil nil rw/W-SIZE)
          next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
                  :cljs (doto (long-array 1) (aset 0 1)))]
@@ -1929,6 +1936,7 @@
     (ex-info "effect outside the lexical finalizer domain" {:spindel/invalid :finalizer})))
 
 (defn ^:no-doc require-body! []
+  (prohibit-initializer-reentry!)
   (when-let [refusal (finalizer-refusal)] (throw refusal)))
 
 (defn guard-catch!
@@ -2518,6 +2526,7 @@
            {:spindel/invalid op :expected expected :actual actual}))
 
 (defn- require-world [op w]
+  (prohibit-initializer-reentry!)
   (when-not (world? w) (throw (wrong-kind op :world (input-kind w))))
   w)
 
@@ -2685,17 +2694,18 @@
     (attach-watch-token! (.-w ^Handle h) cell row))
   (s! row rw/HREF (href (.-w ^Handle h) h)))
 
-(defn- inherited?
-  "Whether row `x` is in world `w`: created by `w`, or by an ancestor before
-   the fork that leads to `w` (§8.1). The walk stops at the first fork point
-   older than the row, so it is as long as the row is young."
-  [w x]
-  (let [c (rw/creator x) id (long (g x rw/ID))]
-    (or (= c (g w rw/ID))
-        (loop [l (g w rw/W-LINEAGE)]
-          (when-let [[a cut] (first l)]
-            (when (< id (long cut))
-              (or (= c a) (recur (rest l)))))))))
+(defn- inherited-id?
+  "Whether an entity was created here or in an ancestor before the fork cut.
+   The walk stops at the first cut older than the entity."
+  [w creator id]
+  (or (= creator (g w rw/ID))
+      (loop [l (g w rw/W-LINEAGE)]
+        (when-let [[ancestor cut] (first l)]
+          (when (< (long id) (long cut))
+            (or (= creator ancestor) (recur (rest l))))))))
+
+(defn- inherited? [w x]
+  (inherited-id? w (rw/creator x) (id-of x)))
 
 (defn- lineage-ex [x]
   (ex-info "the row belongs to a world outside this world's lineage"
@@ -3020,10 +3030,11 @@
      (when (valid-run)
        (body-released!)
        (let [w (cw)
-             x (rv w (g r rw/R-OF))
              local (fork-local-opt opts)
-             _ (when (and local (comp? x))
+             owner (g r rw/R-OF)
+             _ (when (and local (comp? owner))
                  (throw (invalid-op :fork-local "a computation's tasks are never fork-local (Z#77)")))
+             x (rv w owner)
              key (creation-key! r site)]   ; §5.2: first, a rejected creation changes nothing
          (if (comp? x)
            (let [old (adopt! w r x key #(and (task? %) (same-inputs? inputs (g % rw/K-INPUTS))
@@ -6575,7 +6586,7 @@
   [^objects cell ww]
   (or (aget cell 0) (hs/deref-weak ww)))
 
-(deftype Publication [^objects cell ww act site payload state local]
+(deftype Publication [^objects cell ww family-id origin act site payload state local]
   ;; cell: [world (strong while pending) basis (nil once disposed)]
   #?@(:clj [clojure.lang.ILookup
             (valAt [this k] (.valAt this k nil))
@@ -6585,6 +6596,24 @@
              (-lookup [this k] (-lookup this k nil))
              (-lookup [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
                                      :basis (aget cell 1) :state state :fork-local local nf))]))
+
+(defn- publication-world
+  "Choose the slice's world for a publication operation (Z#46). A fork
+   inherits the row but no publication authority. S3 alone reads the frozen
+   host anchor without acting on the original savepoint edge."
+  [^Publication pub use-basis?]
+  (prohibit-initializer-reentry!)
+  (if (active-run)
+    (let [w (cw)
+          origin (.-origin pub)]
+      (when-not (and (identical? (.-family-id pub) (g w rw/W-NEXT))
+                     (inherited-id? w origin (.-act pub)))
+        (throw (ex-info "the publication is outside this world's lineage"
+                        {:spindel/invalid :lineage :row (.-act pub)})))
+      (when (and (not use-basis?) (not= origin (id-of w)))
+        (throw (forked-ex)))
+      (if use-basis? (:world pub) w))
+    (:world pub)))
 
 (defn- let-go-world!
   "S9: a publication whose savepoint is no longer armed keeps only its basis."
@@ -6602,7 +6631,7 @@
         ;; weakly: the world may reach the publication (a handler storing it),
         ;; and a strong reference here would keep that cycle alive forever
         ww (hs/weak w)
-        p (Publication. (object-array [w basis]) ww aid site payload state local)]
+        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (id-of w) aid site payload state local)]
     (hs/on-collect! p (fn []
                         (when (= :pending @state)
                           (when-let [w (hs/deref-weak ww)]
@@ -6681,12 +6710,13 @@
   (compare-and-set! state expected claimed))
 
 (defn resume!
-  "S2: continues the publication's own world with `v`, at most once."
+  "S2: continues the publication's savepoint with `v`, at most once."
   [pub v]
   (require-body!)
-  (let [state (:state pub)]
+  (let [state (:state pub)
+        w (publication-world pub false)]
     (when (= :pending @state)
-      (when-let [w (:world pub)]
+      (when w
         (gated w
                (when (= :pending @state)
                  (let [zid (:act pub)]
@@ -6702,7 +6732,7 @@
    at once."
   [w zid state on-accept]
   (when (= :pending @state)
-    ;; S7 is release-like even from a foreign finalizer.
+    ;; S7 is release-like, including when called from a local finalizer.
     (admit-world! w)
     (dispatch-after! w
                      #(when (= :pending @state)
@@ -6718,7 +6748,7 @@
 (defn abandon!
   "S7: cancels the run suspended at the publication with err ::abandoned."
   [pub]
-  (when-let [w (:world pub)]
+  (when-let [w (publication-world pub false)]
     (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub)))
   nil)
 
@@ -6730,24 +6760,24 @@
   (publish-world! child)
   (when (logging? child)
     (lt/locked #(swap! (:owner-events (g child rw/W-FAMILY)) conj
-                       [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act (id-of owner)])))
+                                                     [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act (id-of owner)])))
   child)
 
 (defn instantiate
   "S3: a frozen fork of the publication's basis, not yet activated: the
    run's copy is parked on its savepoint, which is the fork's pending
-   activation. Any number of instances are independent. `owner` (default:
-   the publication's world) is the world whose root scope owns the instance
-   once it is activated; it must be of the same family. `init-state`
-   (state -> state) sets the instance's world state before anyone can reach
-   it."
+   activation. Any number of instances are independent. The root scope of
+   `owner` (default: the publication's world) owns the instance once it is
+   activated. The owner must be of the same family. The pure `init-state`
+   (state -> state) runs before anyone can reach the instance."
   ([pub] (instantiate pub nil nil))
   ([pub owner] (instantiate pub owner nil))
   ([pub owner init-state]
    (require-body!)
    (let [b (or (:basis pub)
                (throw (ex-info "instantiate: the publication is disposed" {:spindel/invalid :disposed})))
-         owner (or owner (:world pub)
+         selected (publication-world pub true)
+         owner (or owner selected
                    (throw (ex-info "instantiate: the publication's world is gone; name an owner"
                                    {:spindel/invalid :owner})))]
      (require-world :instantiate owner)
@@ -6757,7 +6787,8 @@
      ;; nobody else can reach the instance yet: its initial state is set
      ;; directly, without a host item (so also from another world's slice),
      ;; and computed before anything is allocated
-     (let [st (if init-state (init-state (g b rw/W-STATE)) (g b rw/W-STATE))
+     (let [initial (g b rw/W-STATE)
+           st (if init-state (binding [*initializing-instance* true] (init-state initial)) initial)
            act (:act pub)]
        (publish-instance! (instance-world* b act owner st) b act owner)))))
 
@@ -6767,14 +6798,15 @@
    its own world: its savepoint is consumed, so it can no longer be resumed
    or abandoned, and its finalizers never run there. Refused (throws, the
    publication stays pending) unless the savepoint is armed and the run
-   holds no other resource (S6). `init-of` (index -> init-state, see
-   `instantiate`) sets each instance's initial state. Returns the
+   holds no other resource (S6). `init-of` and the `init-state` functions
+   it returns must be pure. They set each instance's initial state under
+   the committing gate and cannot re-enter the engine. Returns the
    instances, unborn."
   ([pub k] (consume pub k nil nil))
   ([pub k owner] (consume pub k owner nil))
   ([pub k owner init-of]
    (require-body!)
-   (let [w (or (:world pub) (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
+   (let [w (or (publication-world pub false) (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
          owner (require-world :consume (or owner w))
          act (:act pub)
          state (:state pub)]
@@ -6782,7 +6814,7 @@
       w
       (fn []
         (let [z (sp-res w act)
-              r (when z (rv w (g z rw/OWNER)))
+              run (when z (g z rw/OWNER))
               basis (:basis pub)]
           (cond
             (or (nil? z) (nil? basis) (not= :pending @state))
@@ -6791,7 +6823,7 @@
             (:fork-local pub)
             (do (refuse! w [:consume act])
                 (throw (invalid-op :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
-            (> (acount (g r rw/R-RES)) 1)
+            (> (acount (g (peek-row w run) rw/R-RES)) 1)
             (do (refuse! w [:consume act])
                 (throw (ex-info "consume: the run holds resources besides its savepoint (S6)"
                                 {:spindel/invalid :consume})))
@@ -6800,12 +6832,13 @@
               (require-instance-family! basis owner)
               ;; Evaluate all initializers before allocating the first instance.
               (let [initial (g basis rw/W-STATE)
-                    states (mapv (fn [i]
-                                   (if-let [init (when init-of (init-of i))] (init initial) initial))
-                                 (range k))
+                    states (binding [*initializing-instance* true]
+                             (mapv (fn [i]
+                                     (if-let [init (when init-of (init-of i))] (init initial) initial))
+                                   (range k)))
                     instances (mapv #(instance-world* basis act owner %) states)]
                 (reset! state :consumed)
-                (s! r rw/R-FINS nil)    ; the continuation lives on in the instances only
+                (s! (rv w run) rw/R-FINS nil)    ; the continuation lives on in the instances only
                 (commit! w [:consume act k])
                 (let-go-world! pub)
                 (doseq [child instances] (publish-instance! child basis act owner))
@@ -6816,7 +6849,9 @@
    first (S7); then it drops its basis and its world. Instantiating it
    afterwards is refused."
   [pub]
-  (when (= :pending @(:state pub)) (abandon! pub))
+  (let [w (publication-world pub false)]
+    (when (and w (= :pending @(:state pub)))
+      (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub))))
   (let [^objects cell (.-cell ^Publication pub)]
     (aset cell 0 nil)
     (aset cell 1 nil))
