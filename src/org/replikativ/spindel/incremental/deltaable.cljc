@@ -178,38 +178,38 @@
        ;; Plain vectors: wrap shallowly (NO nested wrapping)
        clojure.lang.IPersistentVector
        (wrap-deltaable [x]
-                       (DeltaableVector. x [] nil))
+                       (DeltaableVector. x [] nil nil))
 
        ;; Plain maps: wrap shallowly (NO nested wrapping)
        ;; Note: Records don't match this due to IRecord extension above
        clojure.lang.IPersistentMap
        (wrap-deltaable [x]
-                       (DeltaableMap. x [] nil))
+                       (DeltaableMap. x [] nil nil))
 
        ;; Plain sets: wrap shallowly (NO nested wrapping)
        clojure.lang.IPersistentSet
        (wrap-deltaable [x]
-                       (DeltaableSet. x [] nil))]
+                       (DeltaableSet. x [] nil nil))]
 
       :cljs
       [;; Plain vectors: wrap shallowly (NO nested wrapping)
        cljs.core/PersistentVector
        (wrap-deltaable [x]
-                       (dvec/DeltaableVector. x [] nil))
+                       (dvec/DeltaableVector. x [] nil nil))
 
        ;; Plain maps: wrap shallowly (NO nested wrapping)
        cljs.core/PersistentArrayMap
        (wrap-deltaable [x]
-                       (dmap/DeltaableMap. x [] nil))
+                       (dmap/DeltaableMap. x [] nil nil))
 
        cljs.core/PersistentHashMap
        (wrap-deltaable [x]
-                       (dmap/DeltaableMap. x [] nil))
+                       (dmap/DeltaableMap. x [] nil nil))
 
        ;; Plain sets: wrap shallowly (NO nested wrapping)
        cljs.core/PersistentHashSet
        (wrap-deltaable [x]
-                       (dset/DeltaableSet. x [] nil))])
+                       (dset/DeltaableSet. x [] nil nil))])
 
   ;; Default: return unchanged (scalars, records, etc.)
   #?(:clj Object :cljs default)
@@ -238,16 +238,16 @@
   [deltaable]
   (cond
     (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) deltaable)
-    #?(:clj  (DeltaableVector. (.-v ^DeltaableVector deltaable) [] (.-_meta ^DeltaableVector deltaable))
-       :cljs (dvec/DeltaableVector. (.-v deltaable) [] (.-_meta deltaable)))
+    #?(:clj  (DeltaableVector. (.-v ^DeltaableVector deltaable) [] (.-_meta ^DeltaableVector deltaable) nil)
+       :cljs (dvec/DeltaableVector. (.-v deltaable) [] (.-_meta deltaable) nil))
 
     (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) deltaable)
-    #?(:clj  (DeltaableMap. (.-m ^DeltaableMap deltaable) [] (.-_meta ^DeltaableMap deltaable))
-       :cljs (dmap/DeltaableMap. (.-m deltaable) [] (.-_meta deltaable)))
+    #?(:clj  (DeltaableMap. (.-m ^DeltaableMap deltaable) [] (.-_meta ^DeltaableMap deltaable) nil)
+       :cljs (dmap/DeltaableMap. (.-m deltaable) [] (.-_meta deltaable) nil))
 
     (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) deltaable)
-    #?(:clj  (DeltaableSet. (.-s ^DeltaableSet deltaable) [] (.-_meta ^DeltaableSet deltaable))
-       :cljs (dset/DeltaableSet. (.-s deltaable) [] (.-_meta deltaable)))
+    #?(:clj  (DeltaableSet. (.-s ^DeltaableSet deltaable) [] (.-_meta ^DeltaableSet deltaable) nil)
+       :cljs (dset/DeltaableSet. (.-s deltaable) [] (.-_meta deltaable) nil))
 
     :else
     deltaable))
@@ -677,3 +677,33 @@
   "Unwrap deltaable to plain collection. See PUnwrapDeltaable."
   [x]
   (proto/unwrap-deltaable x))
+
+(defn- recording-id [x]
+  (cond
+    (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) x)
+    (.-recording ^DeltaableVector x)
+    (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) x)
+    (.-recording ^DeltaableMap x)
+    (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) x)
+    (.-recording ^DeltaableSet x)))
+
+(defn ^:no-doc record-update
+  "Call the updater with a clean wrapper and return [new-value operations]."
+  [old f args]
+  (let [wrapped (wrap-deltaable old)
+        origin #?(:clj (Object.) :cljs (js-obj))
+        input (cond
+                (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) wrapped)
+                (#?(:clj DeltaableVector. :cljs dvec/DeltaableVector.)
+                 @wrapped [] (meta wrapped) origin)
+                (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) wrapped)
+                (#?(:clj DeltaableMap. :cljs dmap/DeltaableMap.)
+                 @wrapped [] (meta wrapped) origin)
+                (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) wrapped)
+                (#?(:clj DeltaableSet. :cljs dset/DeltaableSet.)
+                 @wrapped [] (meta wrapped) origin)
+                :else wrapped)
+        result (apply f input args)]
+    (if (identical? origin (recording-id result))
+      [@result (get-deltas result)]
+      [(unwrap-deltaable result) nil])))

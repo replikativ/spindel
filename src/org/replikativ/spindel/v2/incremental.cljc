@@ -30,15 +30,11 @@
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.incremental])))
 
 (defn swap!
-  "Apply f and args to a shallow delta-tracking view of the signal or cell.
-   Store and return the plain result. A replacement without a delta log
-   records unknown deltas for this write."
+  "Apply f and args to a clean shallow delta-tracking view of the source.
+   Record only edits descended from that view. Store and return the plain
+   result."
   [h f & args]
-  (v2/swap-deltas! h (fn [old]
-                       (let [n (apply f (d/wrap-deltaable old) args)]
-                         (if (d/deltaable? n)
-                           [(d/unwrap-deltaable n) (d/get-deltas n)]
-                           [n nil])))))
+  (v2/swap-deltas! h #(d/record-update % f args)))
 
 (defn- transform [algebra f input]
   (let [i (iv/as-interval input)]

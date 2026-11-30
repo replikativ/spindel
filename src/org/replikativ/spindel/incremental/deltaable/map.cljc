@@ -6,7 +6,7 @@
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]))
 
 #?(:clj
-   (deftype DeltaableMap [m deltas _meta]
+   (deftype DeltaableMap [m deltas _meta recording]
      ;; NO path field - always top-level
      ;; NO nested wrapping - inner values are plain
 
@@ -25,9 +25,11 @@
          (.assoc this (key o) (val o))
          (throw (IllegalArgumentException. "cons on map expects MapEntry"))))
 
-     (empty [_]
+     (empty [this]
        "Return empty deltaable map"
-       (DeltaableMap. {} [] _meta))
+       (if recording
+         (reduce dissoc this (keys m))
+         (DeltaableMap. {} [] _meta nil)))
 
      (equiv [this other]
        "DeltaableMap only equals other DeltaableMap with same value + deltas"
@@ -50,7 +52,7 @@
                          {:delta :add
                           :path [k]
                           :value v})]
-         (DeltaableMap. (assoc m k v) (conj deltas new-delta) _meta)))
+         (DeltaableMap. (assoc m k v) (conj deltas new-delta) _meta recording)))
 
      (without [this k]
        "Remove key from map (records top-level delta only)"
@@ -59,7 +61,7 @@
                new-delta {:delta :remove
                           :path [k]
                           :old-value old-value}]
-           (DeltaableMap. (dissoc m k) (conj deltas new-delta) _meta))
+           (DeltaableMap. (dissoc m k) (conj deltas new-delta) _meta recording))
          this))
 
      ;; ILookup
@@ -89,7 +91,7 @@
      clojure.lang.IObj
      (meta [_] _meta)
      (withMeta [this new-meta]
-       (DeltaableMap. m deltas new-meta))
+       (DeltaableMap. m deltas new-meta recording))
 
      ;; IDeref - convenience for unwrapping
      clojure.lang.IDeref
@@ -131,7 +133,7 @@
                 (= deltas (.-deltas other))))))
 
    :cljs
-   (deftype DeltaableMap [m deltas _meta]
+   (deftype DeltaableMap [m deltas _meta recording]
      ;; NO nested wrapping - inner values are plain
 
      proto/PDeltaable
@@ -148,8 +150,10 @@
          (throw (js/Error. "conj on map expects MapEntry"))))
 
      IEmptyableCollection
-     (-empty [_]
-       (DeltaableMap. {} [] _meta))
+     (-empty [this]
+       (if recording
+         (reduce dissoc this (keys m))
+         (DeltaableMap. {} [] _meta nil)))
 
      IEquiv
      (-equiv [this other]
@@ -174,7 +178,7 @@
                          {:delta :add
                           :path [k]
                           :value v})]
-         (DeltaableMap. (assoc m k v) (conj deltas new-delta) _meta)))
+         (DeltaableMap. (assoc m k v) (conj deltas new-delta) _meta recording)))
      (-contains-key? [this k]
        (contains? m k))
 
@@ -186,7 +190,7 @@
                new-delta {:delta :remove
                           :path [k]
                           :old-value old-value}]
-           (DeltaableMap. (dissoc m k) (conj deltas new-delta) _meta))
+           (DeltaableMap. (dissoc m k) (conj deltas new-delta) _meta recording))
          this))
 
      ILookup
@@ -206,7 +210,7 @@
 
      IWithMeta
      (-with-meta [this new-meta]
-       (DeltaableMap. m deltas new-meta))
+       (DeltaableMap. m deltas new-meta recording))
 
      IDeref
      (-deref [_] m)
@@ -231,7 +235,7 @@
      (deltaable-map {:a 1 :b 2})
      (deltaable-map {:users [{:name \"Alice\"}]})  ; Nested vectors/maps NOT wrapped"
   [coll]
-  (DeltaableMap. (into {} coll) [] nil))
+  (DeltaableMap. (into {} coll) [] nil nil))
 
 (defn deltaable-map-with-deltas
   "Create a DeltaableMap with pre-computed deltas.
@@ -246,4 +250,4 @@
    Example:
      (deltaable-map-with-deltas {:a 1} [{:delta :update :path [:a] :value 1 :old-value 0}])"
   [m deltas]
-  (DeltaableMap. (into {} m) (or deltas []) nil))
+  (DeltaableMap. (into {} m) (or deltas []) nil nil))

@@ -6,7 +6,7 @@
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]))
 
 #?(:clj
-   (deftype DeltaableSet [s deltas _meta]
+   (deftype DeltaableSet [s deltas _meta recording]
      ;; NO nested wrapping - inner values are plain
 
      proto/PDeltaable
@@ -25,11 +25,13 @@
          (let [new-delta {:delta :add
                           :path [x]
                           :value x}]
-           (DeltaableSet. (conj s x) (conj deltas new-delta) _meta))))
+           (DeltaableSet. (conj s x) (conj deltas new-delta) _meta recording))))
 
-     (empty [_]
+     (empty [this]
        "Return empty deltaable set"
-       (DeltaableSet. #{} [] _meta))
+       (if recording
+         (reduce disj this s)
+         (DeltaableSet. #{} [] _meta nil)))
 
      (equiv [this other]
        "DeltaableSet only equals other DeltaableSet with same value + deltas"
@@ -46,7 +48,7 @@
          (let [new-delta {:delta :remove
                           :path [x]
                           :old-value x}]
-           (DeltaableSet. (disj s x) (conj deltas new-delta) _meta))
+           (DeltaableSet. (disj s x) (conj deltas new-delta) _meta recording))
          this))
 
      (contains [this x]
@@ -67,7 +69,7 @@
      clojure.lang.IObj
      (meta [_] _meta)
      (withMeta [this new-meta]
-       (DeltaableSet. s deltas new-meta))
+       (DeltaableSet. s deltas new-meta recording))
 
      ;; IDeref - convenience for unwrapping
      clojure.lang.IDeref
@@ -95,7 +97,7 @@
                 (= deltas (.-deltas other))))))
 
    :cljs
-   (deftype DeltaableSet [s deltas _meta]
+   (deftype DeltaableSet [s deltas _meta recording]
      ;; NO nested wrapping - inner values are plain
 
      proto/PDeltaable
@@ -113,11 +115,13 @@
          (let [new-delta {:delta :add
                           :path [x]
                           :value x}]
-           (DeltaableSet. (conj s x) (conj deltas new-delta) _meta))))
+           (DeltaableSet. (conj s x) (conj deltas new-delta) _meta recording))))
 
      IEmptyableCollection
-     (-empty [_]
-       (DeltaableSet. #{} [] _meta))
+     (-empty [this]
+       (if recording
+         (reduce disj this s)
+         (DeltaableSet. #{} [] _meta nil)))
 
      IEquiv
      (-equiv [this other]
@@ -136,7 +140,7 @@
          (let [new-delta {:delta :remove
                           :path [x]
                           :old-value x}]
-           (DeltaableSet. (disj s x) (conj deltas new-delta) _meta))
+           (DeltaableSet. (disj s x) (conj deltas new-delta) _meta recording))
          this))
 
      ILookup
@@ -156,7 +160,7 @@
 
      IWithMeta
      (-with-meta [this new-meta]
-       (DeltaableSet. s deltas new-meta))
+       (DeltaableSet. s deltas new-meta recording))
 
      IDeref
      (-deref [_] s)
@@ -179,4 +183,4 @@
      (deltaable-set #{1 2 3})
      (deltaable-set #{{:name \"Alice\"} {:name \"Bob\"}})  ; Nested maps NOT wrapped"
   [coll]
-  (DeltaableSet. (into #{} coll) [] nil))
+  (DeltaableSet. (into #{} coll) [] nil nil))

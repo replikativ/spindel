@@ -6,7 +6,7 @@
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]))
 
 #?(:clj
-   (deftype DeltaableVector [v deltas _meta]
+   (deftype DeltaableVector [v deltas _meta recording]
      ;; NO path field - always top-level
      ;; NO nested wrapping - inner values are plain
 
@@ -28,11 +28,13 @@
                         :path [(count v)]
                         :value x}
              new-deltas (conj deltas new-delta)]
-         (DeltaableVector. (conj v x) new-deltas _meta)))
+         (DeltaableVector. (conj v x) new-deltas _meta recording)))
 
-     (empty [_]
+     (empty [this]
        "Return empty deltaable vector"
-       (DeltaableVector. [] [] _meta))
+       (if recording
+         (reduce (fn [v _] (pop v)) this v)
+         (DeltaableVector. [] [] _meta nil)))
 
      (equiv [this other]
        "DeltaableVector only equals other DeltaableVector with same value + deltas"
@@ -55,7 +57,7 @@
                          {:delta :add
                           :path [i]
                           :value x})]
-         (DeltaableVector. (assoc v i x) (conj deltas new-delta) _meta)))
+         (DeltaableVector. (assoc v i x) (conj deltas new-delta) _meta recording)))
 
      (length [_] (count v))
 
@@ -73,7 +75,7 @@
                new-delta {:delta :remove
                           :path [idx]
                           :old-value old-value}]
-           (DeltaableVector. (pop v) (conj deltas new-delta) _meta))))
+           (DeltaableVector. (pop v) (conj deltas new-delta) _meta recording))))
 
      ;; Indexed
      clojure.lang.Indexed
@@ -112,7 +114,7 @@
      clojure.lang.IObj
      (meta [_] _meta)
      (withMeta [this new-meta]
-       (DeltaableVector. v deltas new-meta))
+       (DeltaableVector. v deltas new-meta recording))
 
      ;; IDeref - convenience for unwrapping
      clojure.lang.IDeref
@@ -133,7 +135,7 @@
                 (= deltas (.-deltas other))))))
 
    :cljs
-   (deftype DeltaableVector [v deltas _meta]
+   (deftype DeltaableVector [v deltas _meta recording]
      ;; NO path field - always top-level
      ;; NO nested wrapping - inner values are plain
 
@@ -152,12 +154,14 @@
                         :path [(count v)]
                         :value x}
              new-deltas (conj deltas new-delta)]
-         (DeltaableVector. (conj v x) new-deltas _meta)))
+         (DeltaableVector. (conj v x) new-deltas _meta recording)))
 
      IEmptyableCollection
-     (-empty [_]
+     (-empty [this]
        "Return empty deltaable vector"
-       (DeltaableVector. [] [] _meta))
+       (if recording
+         (reduce (fn [v _] (pop v)) this v)
+         (DeltaableVector. [] [] _meta nil)))
 
      IVector
      (-assoc-n [this i x]
@@ -172,7 +176,7 @@
                          {:delta :add
                           :path [i]
                           :value x})]
-         (DeltaableVector. (assoc v i x) (conj deltas new-delta) _meta)))
+         (DeltaableVector. (assoc v i x) (conj deltas new-delta) _meta recording)))
 
      IStack
      (-peek [_]
@@ -187,7 +191,7 @@
                new-delta {:delta :remove
                           :path [idx]
                           :old-value old-value}]
-           (DeltaableVector. (pop v) (conj deltas new-delta) _meta))))
+           (DeltaableVector. (pop v) (conj deltas new-delta) _meta recording))))
 
      IIndexed
      (-nth [_ i]
@@ -220,7 +224,7 @@
 
      IWithMeta
      (-with-meta [this new-meta]
-       (DeltaableVector. v deltas new-meta))
+       (DeltaableVector. v deltas new-meta recording))
 
      IDeref
      (-deref [_]
@@ -252,7 +256,7 @@
      (deltaable-vector [1 2 3])
      (deltaable-vector [{:a 1} {:b 2}])  ; Maps inside are NOT wrapped"
   [coll]
-  (DeltaableVector. (vec coll) [] nil))
+  (DeltaableVector. (vec coll) [] nil nil))
 
 (defn remove-at
   "Remove element at index from a DeltaableVector, recording a :remove delta.
@@ -273,7 +277,7 @@
             new-delta {:delta :remove
                        :path [idx]
                        :old-value old-value}]
-        (DeltaableVector. new-v (conj deltas new-delta) meta-val))
+        (DeltaableVector. new-v (conj deltas new-delta) meta-val (.-recording dv)))
       (throw (#?(:clj IllegalArgumentException. :cljs js/Error.)
               (str "Index out of bounds: " idx))))))
 
@@ -308,7 +312,7 @@
             new-delta {:delta :add
                        :path [idx]
                        :value value}]
-        (DeltaableVector. new-v (conj deltas new-delta) meta-val))
+        (DeltaableVector. new-v (conj deltas new-delta) meta-val (.-recording dv)))
       (throw (#?(:clj IllegalArgumentException. :cljs js/Error.)
               (str "Index out of bounds: " idx " (count=" n ")"))))))
 
@@ -353,7 +357,7 @@
                        :from-path [from-idx]
                        :to-path [to-idx]
                        :value element}]
-        (DeltaableVector. new-v (conj deltas new-delta) meta-val))
+        (DeltaableVector. new-v (conj deltas new-delta) meta-val (.-recording dv)))
       (throw (#?(:clj IllegalArgumentException. :cljs js/Error.)
               (str "Index out of bounds: from=" from-idx " to=" to-idx " count=" n))))))
 
@@ -380,7 +384,7 @@
                             remove-indices)
         ;; Filter the vector
         new-v (vec (filter pred v))]
-    (DeltaableVector. new-v (into deltas remove-deltas) meta-val)))
+    (DeltaableVector. new-v (into deltas remove-deltas) meta-val (.-recording dv))))
 
 (defn find-index
   "Find index of first item matching predicate in a collection.
