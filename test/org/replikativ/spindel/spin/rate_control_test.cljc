@@ -245,7 +245,7 @@
 
 (deftest test-merge-intervals-nil-accumulator
   (testing "merge-intervals with nil accumulator returns new interval"
-    (let [iv1 (iv/->Interval :a :b [{:delta :add :path [0] :value 1}])
+    (let [iv1 (iv/interval :a :b [{:delta :add :path [0] :value 1}])
           result (iv/merge-intervals nil iv1)]
       (is (= :a (:old result)) "Old should come from new interval")
       (is (= :b (:new result)) "New should come from new interval")
@@ -253,29 +253,27 @@
 
 (deftest test-merge-intervals-combines-values
   (testing "merge-intervals combines old from acc, new from new interval"
-    (let [iv1 (iv/->Interval :a :b [{:delta :add :path [0] :value 1}])
-          iv2 (iv/->Interval :b :c [{:delta :add :path [1] :value 2}])
+    (let [iv1 (iv/interval :a :b [{:delta :add :path [0] :value 1}])
+          iv2 (iv/interval :b :c [{:delta :add :path [1] :value 2}])
           result (iv/merge-intervals iv1 iv2)]
       (is (= :a (:old result)) "Old should come from first interval")
       (is (= :c (:new result)) "New should come from second interval")
       (is (= 2 (count (:deltas result))) "Deltas should be merged"))))
 
-(deftest test-merge-intervals-compacts-redundant-deltas
-  (testing "merge-intervals compacts redundant delta operations"
-    (let [;; Add then remove same item should cancel out
-          iv1 (iv/->Interval nil [1] [{:delta :add :path [0] :value 1}])
-          iv2 (iv/->Interval [1] [] [{:delta :remove :path [0] :old-value 1}])
+(deftest test-merge-intervals-preserves-operation-order
+  (testing "merge-intervals preserves shallow operation order"
+    (let [iv1 (iv/interval nil [1] [{:delta :add :path [0] :value 1}])
+          iv2 (iv/interval [1] [] [{:delta :remove :path [0] :old-value 1}])
           result (iv/merge-intervals iv1 iv2)]
       (is (= nil (:old result)) "Old should be preserved from first")
       (is (= [] (:new result)) "New should come from second")
-      ;; Compaction removes add+remove on same path
-      (is (empty? (:deltas result)) "Redundant deltas should be compacted"))))
+      (is (= [:add :remove] (mapv :delta (:deltas result)))))))
 
 (deftest test-merge-intervals-associativity
   (testing "merge-intervals is associative: merge(merge(a,b),c) = merge(a,merge(b,c))"
-    (let [iv1 (iv/->Interval nil :a [{:delta :add :path [0] :value 1}])
-          iv2 (iv/->Interval :a :b [{:delta :add :path [1] :value 2}])
-          iv3 (iv/->Interval :b :c [{:delta :add :path [2] :value 3}])
+    (let [iv1 (iv/interval nil :a [{:delta :add :path [0] :value 1}])
+          iv2 (iv/interval :a :b [{:delta :add :path [1] :value 2}])
+          iv3 (iv/interval :b :c [{:delta :add :path [2] :value 3}])
           left-assoc (iv/merge-intervals (iv/merge-intervals iv1 iv2) iv3)
           right-assoc (iv/merge-intervals iv1 (iv/merge-intervals iv2 iv3))]
       (is (= (:old left-assoc) (:old right-assoc)) "Old values should match")

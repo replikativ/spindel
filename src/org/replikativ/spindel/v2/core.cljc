@@ -1865,14 +1865,16 @@
                    (s! r rw/R-EIDX (inc at))
                    (s! e rw/E-ARMED true)
                    (let [track? (g e rw/E-TRACK)
-                         ds (when track? (when-let [ver (baseline-version e)] (deltas-since d ver)))]
-                     (s! e rw/E-SEEN (g d rw/VERSION))
+                         seen (when track? (baseline-version e))
+                         version (g d rw/VERSION)
+                         ds (when (some? seen) (deltas-since d seen))]
+                     (s! e rw/E-SEEN version)
                      (when (final? d) (remove-dep! w e))
                      (if track?
                        (let [old (g e rw/E-BASE) v (g d rw/X-VALUE)
                              ek (g e rw/E-ERRK)]
                          (s! e rw/E-BASE v)
-                         #(resume-k k ek (iv/->Interval old v ds)))
+                         #(resume-k k ek (iv/source-interval old v ds seen version)))
                        (let [[v err?] (debtor-result d)
                              ek (g e rw/E-ERRK)]
                          (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE v))
@@ -2198,7 +2200,7 @@
             ;; Inside a task: a snapshot read with no edge (Q1, Z#19).
             (do (next-at! r)
                 (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] 0])
-                (k (iv/->Interval nil (g x rw/X-VALUE) nil)))
+                (k (iv/interval (g x rw/X-VALUE))))
             ;; A stale T7 cannot deliver an interval. Wire its read as T6 one;
             ;; T9 invalidates and the replacement gets its own delivery.
             (not (current? c r)) (await-group! [x] :one k ek true)
@@ -2208,16 +2210,17 @@
                   v (g x rw/X-VALUE)
                   b (when-not reused? (adoption-baseline! w c at x))
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
-                  ds (when-let [seen (cond reused? (baseline-version e) b (baseline-version b))]
-                       (deltas-since x seen))]
+                  seen (cond reused? (baseline-version e) b (baseline-version b))
+                  version (g x rw/VERSION)
+                  ds (when (some? seen) (deltas-since x seen))]
               (s! e rw/E-TRACK true)
               (s! e rw/E-BASE v)
-              (s! e rw/E-SEEN (g x rw/VERSION))
+              (s! e rw/E-SEEN version)
               (s! e rw/E-ARMED true)
           ;; Z#48: a closed (final) source delivers once; its edge is consumed
               (when (final? x) (remove-dep! w e))
               (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] (if reused? 0 (g e rw/ID))])
-              (k (iv/->Interval old v ds)))))
+              (k (iv/source-interval old v ds seen version)))))
         (unwind! ek)))))
 
 (defn- new-activation! [w aid r mode k ek ^objects members ^objects slots remaining]

@@ -22,23 +22,17 @@
       (is (= 42 (iv/get-new iv)))
       (is (nil? (iv/get-old iv)))))
 
-  (testing "Interval destructuring via nth"
-    (let [iv (iv/interval 41 42)]
-      (is (= 42 (nth iv 0)) "Index 0 returns new value")
-      (is (= 41 (nth iv 1)) "Index 1 returns old-value")
-      (is (nil? (nth iv 2)) "Index 2 returns deltas (nil for non-deltaable)")))
-
-  (testing "Interval destructuring with let"
+  (testing "Interval map destructuring"
     (let [iv (iv/interval 41 42)
-          [new old deltas] iv]
+          {:keys [new old deltas]} iv]
       (is (= 42 new))
       (is (= 41 old))
       (is (nil? deltas))))
 
-  (testing "Interval out of bounds"
-    (let [iv (iv/interval 41 42)]
-      (is (thrown? #?(:clj IndexOutOfBoundsException :cljs js/Error) (nth iv 3)))
-      (is (= :not-found (nth iv 3 :not-found))))))
+  (testing "No positional or singular access"
+    (let [iv (iv/interval 41 42 [:op])]
+      (is (thrown? #?(:clj UnsupportedOperationException :cljs js/Error) (nth iv 0)))
+      (is (nil? (:delta iv))))))
 
 ;; =============================================================================
 ;; DeltaableValue Tests
@@ -113,7 +107,7 @@
     (let [dv-new (d/deltaable-value 42)
           dv-old (d/deltaable-value 41)
           iv (iv/interval dv-old dv-new)
-          [new old deltas] iv]
+          {:keys [new old deltas]} iv]
       (is (= dv-new new))
       (is (= dv-old old))
       (is (nil? deltas) "DeltaableValue has no structural deltas"))))

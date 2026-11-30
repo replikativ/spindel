@@ -49,20 +49,20 @@
 (deftest test-merge-intervals
   ;; engine-independent algebra, unchanged
   (testing "nil accumulator"
-    (let [r (iv/merge-intervals nil (iv/->Interval :a :b [{:delta :add :path [0] :value 1}]))]
+    (let [r (iv/merge-intervals nil (iv/interval :a :b [{:delta :add :path [0] :value 1}]))]
       (is (= [:a :b 1] [(:old r) (:new r) (count (:deltas r))]))))
   (testing "combines old from acc, new from new"
-    (let [r (iv/merge-intervals (iv/->Interval :a :b [{:delta :add :path [0] :value 1}])
-                                (iv/->Interval :b :c [{:delta :add :path [1] :value 2}]))]
+    (let [r (iv/merge-intervals (iv/interval :a :b [{:delta :add :path [0] :value 1}])
+                                (iv/interval :b :c [{:delta :add :path [1] :value 2}]))]
       (is (= [:a :c 2] [(:old r) (:new r) (count (:deltas r))]))))
-  (testing "compacts redundant deltas"
-    (let [r (iv/merge-intervals (iv/->Interval nil [1] [{:delta :add :path [0] :value 1}])
-                                (iv/->Interval [1] [] [{:delta :remove :path [0] :old-value 1}]))]
-      (is (= [nil [] true] [(:old r) (:new r) (empty? (:deltas r))]))))
+  (testing "preserves shallow operation order"
+    (let [r (iv/merge-intervals (iv/interval nil [1] [{:delta :add :path [0] :value 1}])
+                                (iv/interval [1] [] [{:delta :remove :path [0] :old-value 1}]))]
+      (is (= [nil [] [:add :remove]] [(:old r) (:new r) (mapv :delta (:deltas r))]))))
   (testing "associative"
-    (let [a (iv/->Interval nil :a [{:delta :add :path [0] :value 1}])
-          b (iv/->Interval :a :b [{:delta :add :path [1] :value 2}])
-          c (iv/->Interval :b :c [{:delta :add :path [2] :value 3}])
+    (let [a (iv/interval nil :a [{:delta :add :path [0] :value 1}])
+          b (iv/interval :a :b [{:delta :add :path [1] :value 2}])
+          c (iv/interval :b :c [{:delta :add :path [2] :value 3}])
           l (iv/merge-intervals (iv/merge-intervals a b) c)
           r (iv/merge-intervals a (iv/merge-intervals b c))]
       (is (= [(:old l) (:new l) (count (:deltas l))] [(:old r) (:new r) (count (:deltas r))])))))
