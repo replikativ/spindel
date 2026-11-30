@@ -346,7 +346,7 @@
 (def ^:const E-BASE 11)      ; track baseline value
 (def ^:const E-IDX 12)       ; position in the debtor's OUTS
 (def ^:const E-ACT 13)       ; activation while an unfilled member
-(def ^:const E-UNDELIVERED-BASE-VERSION 14) ; interval baseline while an await member has no delivered read
+(def ^:const E-UNDELIVERED-BASE-VERSION 14) ; interval baseline version a re-awaited site saw, until its member is delivered
 (def ^:const E-ORIGIN 15)    ; host edges: id of the world whose host made them (Z#45)
 (def ^:const E-TRACK 15)     ; dep edges only: re-entry delivers a track interval
 (def ^:const E-SIZE 16)

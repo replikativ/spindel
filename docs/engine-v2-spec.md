@@ -982,6 +982,14 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   consumes its entry; otherwise it is a first track. The map is discarded
   together with the adoption basis. It is bounded by the number of suffix
   edges.
+- **Interval baseline:** a delivered interval has an old endpoint exactly
+  when its site has received an earlier state of the source. A `dep` member
+  that was wired but never delivered (a read in a stale run, which T7 wires
+  as T6; a losing member of `any`) records the source's state as its edge
+  baseline, but its site has not received it: a T11 resume at that edge, or
+  a read that consumes its adoption entry, delivers no old endpoint and
+  unknown deltas, as a first track. A re-awaited site keeps the state it
+  last received.
 - **Deltas:** `deltas` concatenates the recorded shallow operations in source
   version order, from the last observed version through this read. A first
   read, a gap due to truncation, or a replacement without recorded operations

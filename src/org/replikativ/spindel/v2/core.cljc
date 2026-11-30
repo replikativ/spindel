@@ -2441,13 +2441,19 @@
                 prev (aset members i prev)
                 in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
                            (when (or track? reused?) (s! e rw/E-TRACK track?))
+                           ;; §4.4: an interval has a baseline exactly when
+                           ;; its site saw an earlier version. A re-awaited
+                           ;; site keeps the version it saw. A new edge records
+                           ;; the source's state as the model's baseline, but
+                           ;; no interval baseline version: its site has not
+                           ;; received that state (a stale T7, an `any` loser),
+                           ;; so a later T11 resume or adoption is a first read.
                            (if reused?
                              (do (s! e rw/E-ARMED true)
                                  (when-let [ver (g e rw/E-SEEN)]
                                    (s! e rw/E-UNDELIVERED-BASE-VERSION ver)
                                    (s! e rw/E-SEEN nil)))
                              (when (and (source? d) (not (deferred? d)))
-                               (s! e rw/E-UNDELIVERED-BASE-VERSION (g d rw/VERSION))
                                (s! e rw/E-BASE (g d rw/X-VALUE))))
                            ;; §4.4: the re-await's own edge now retains the suffix debtor.
                            (when-not reused? (adoption-baseline! w x at d))
