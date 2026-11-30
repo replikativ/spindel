@@ -1,8 +1,9 @@
 ;; Run from the repository root with src and test on the classpath.
 (ns samples-prefix
+  (:refer-clojure :exclude [await])
   (:require [clojure.pprint :as pp]
             [clojure.string :as str]
-            [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
+            [org.replikativ.spindel.v2.core :as v2 :refer [spin task await await-any track]]
             [org.replikativ.spindel.v2.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -107,4 +108,29 @@
                (assert (= 41 (v2/value c 2000 ::timeout)))
                (finally (stop))))))
 
+;; The independent review’s trace1, including its two host reads.
+(record! "expiry-fires-entry"
+  (fn []
+    (let [mode (atom :r0) xh (atom nil) never (v2/deferred) gate (v2/deferred)
+          s1 (v2/signal 1) s2 (v2/signal 0) u (v2/signal 0)
+          c (spin
+              (if (= :r0 (deref mode))
+                (let [x (task (await never))]
+                  (reset! xh x)
+                  (let [r (await-any [x s1])]
+                    (await-any [s2])
+                    r))
+                (let [r (await-any [(deref xh) s1])
+                      uv (iv/get-new (track u))]
+                  (await gate)
+                  [r uv])))
+          stop (v2/observe! c (fn [_ _]))]
+      (try
+        (assert (= 1 (v2/value c 2000 ::timeout)))
+        (reset! mode :r1)
+        (v2/write! s2 1)
+        (v2/write! u 7)
+        (v2/deliver! gate 3)
+        (assert (= "cancelled" (try (v2/value c 2000 ::timeout) (catch Throwable t (ex-message t)))))
+        (finally (stop))))))
 (shutdown-agents)

@@ -36,3 +36,16 @@
           corrupted (update-in log [(.indexOf log released) :witnesses cid :reads 0] dissoc :immutable)]
       (is (seq (filter :i15 (:divergences (oracle/replay corrupted :strict? true))))
           "a missing debtor alone cannot establish that the read was final"))))
+
+(deftest skipped-read-restored-at-the-second-completion-is-stale
+  (let [log (oracle/read-log "test/spindel/v2/oracle/i15-restart-skips-read.edn")
+        [first-done second-done] (keep-indexed #(when (= :complete (first (:item %2))) %1) log)
+        old-edge (get-in log [first-done :proj :edges 10])
+        corrupted (assoc-in log [second-done :proj :edges 10] old-edge)
+        reports (:divergences (oracle/replay corrupted :strict? true))]
+    (is (= 0 (:seen old-edge)))
+    (is (nil? (get-in log [second-done :proj :edges 10])))
+    (is (empty? (:divergences (oracle/replay log :strict? true))))
+    (is (some #(and (= second-done (:commit %))
+                    (some (fn [issue] (= :current-version (:reason issue))) (:i15 %)))
+              reports))))
