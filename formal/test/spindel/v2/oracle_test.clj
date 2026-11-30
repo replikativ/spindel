@@ -1348,9 +1348,12 @@
 (deftest close-debt-checked-at-every-transition
   (let [events (log "z66b-events")
         at (first (keep-indexed #(when (= :ack (first %2)) %1) events))
-        item (events at)]
-    (is (nil? (o/check-close-events events)))
-    (is (some? (o/check-close-events (assoc-in events [at 2] 90000))))
-    (is (some? (o/check-close-events (update-in events [at 4] inc))))
-    (is (some? (o/check-close-events (into (subvec events 0 at) (subvec events (inc at))))))
-    (is (some? (o/check-close-events (into (conj (subvec events 0 at) item) (subvec events at)))))))
+        item (events at)
+        replay #(o/check-close-events % #{1 3 4 11})]
+    (is (nil? (replay events)))
+    (doseq [reason [:transfer :rollback :collected]]
+      (is (some? (replay (assoc-in events [at 3] reason))) (name reason)))
+    (is (some? (replay (assoc-in events [at 2] 90000))))
+    (is (some? (replay (update-in events [at 4] inc))))
+    (is (some? (replay (into (subvec events 0 at) (subvec events (inc at))))))
+    (is (some? (replay (into (conj (subvec events 0 at) item) (subvec events at)))))))

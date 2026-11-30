@@ -79,7 +79,7 @@
        (assoc run :failure (try
                              (let [allocation (allocator-trace family trace)]
                                (or (:failure allocation)
-                                   (oracle/check-close-events close-events)
+                                   (oracle/check-close-events close-events (set (map :engine-id (vals family))))
                                    (replay-failure (:family allocation) observations checked-step)
                                    (first failures)))
                              (catch Exception e (reported-exception :replay-exception e)))

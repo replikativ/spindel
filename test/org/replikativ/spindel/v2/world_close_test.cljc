@@ -331,3 +331,26 @@
            (is (= true (deref callback 3000 false))))
          (finally (deliver release-turn true) (deliver release-notification true)
                   (deref worker 5000 ::timeout) (v/release-world! w))))))
+
+(deftest throwing-close-subscribers-leave-the-outcome-observable
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms 0}) target (v/fork! w) child (v/fork! target)
+            ack (atom nil) seen (atom []) late (atom nil)
+            adapter (v/cleanup-operation target child (fn [ok _] (reset! ack ok) nil))
+            held (binding [v/*world* target] (task (try nil (finally (v/await-finalization adapter)))))]
+        (flush! ack some?)
+        (let [op (v/close-world! w target)]
+          (doseq [id [:a :b]]
+            (v/observe-close! op (fn [report]
+                                   (swap! seen conj [id report])
+                                   (throw (ex-info "observer failed" {:observer id})))))
+          (@ack nil)
+          (flush! seen #(= 2 (count %)))
+          (v/observe-close! op #(reset! late %))
+          (is (= #{:a :b} (set (map first @seen))))
+          (is (= [] @late))
+          (is (every? #(identical? @late (second %)) @seen)))
+        (v/release-world! w)
+        (flush! w)
+        (host/fence! held)))))

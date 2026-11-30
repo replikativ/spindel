@@ -1338,11 +1338,11 @@
   "Replay the family reservation/acknowledgement journal in ingress order.
    A reservation's index identifies its token independently of child ids
    (the same child can participate in multiple transfer reservations)."
-  [events]
+  [events live-worlds]
   (let [empty-ledger (close/->CloseLedger false [] 0)]
     (:failure
      (reduce-kv
-      (fn [{:keys [ledgers terminal children] :as state} index [kind world a b c d :as event]]
+      (fn [{:keys [ledgers terminal children reservations] :as state} index [kind world a b c d :as event]]
         (let [ledger (get ledgers world empty-ledger)
               next (case kind
                      :request (close/close-request ledger)
@@ -1355,13 +1355,20 @@
                        :ack (and (= c (:debt next) (dec (:debt ledger)))
                                  (case b
                                    :done (contains? terminal (children a))
-                                   (:transfer :rollback :collected) true
+                                   :collected (not (or (contains? live-worlds (children a))
+                                                       (contains? terminal (children a))))
+                                   ;; A move reserves the second owner before releasing
+                                   ;; either the old token or the rejected reservation.
+                                   :transfer (some #(not= world %) (vals (reservations (children a))))
+                                   :rollback (some (fn [[token owner]] (and (< token a) (not= world owner)))
+                                                   (reservations (children a)))
                                    false))
                        :terminal (and c (= d (:debt ledger)) (close/terminal-close ledger (or b (zero? a)))))]
           (if (and valid? (not (contains? terminal world)))
             (cond-> (assoc-in state [:ledgers world] next)
               (= kind :reserve) (assoc-in [:children index] a)
+              (= kind :reserve) (assoc-in [:reservations a index] world)
               (= kind :terminal) (update :terminal conj world))
             (reduced {:failure {:kind :model-replay :event :world-close :index index
                                 :item event :ledger ledger}}))))
-      {:ledgers {} :terminal #{} :children {}} events))))
+      {:ledgers {} :terminal #{} :children {} :reservations {}} events))))
