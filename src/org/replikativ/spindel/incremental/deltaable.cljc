@@ -192,10 +192,24 @@
                        (DeltaableSet. x [] nil nil))]
 
       :cljs
-      [;; Plain vectors: wrap shallowly (NO nested wrapping)
+      [;; Plain vectors: wrap shallowly (NO nested wrapping). The concrete
+       ;; types mirror the JVM's IPersistentVector/Map/Set extensions, so a
+       ;; subvec (e.g. from remove-at) or a sorted collection records too.
        cljs.core/PersistentVector
        (wrap-deltaable [x]
                        (dvec/DeltaableVector. x [] nil nil))
+
+       cljs.core/Subvec
+       (wrap-deltaable [x]
+                       (dvec/DeltaableVector. x [] nil nil))
+
+       cljs.core/PersistentTreeMap
+       (wrap-deltaable [x]
+                       (dmap/DeltaableMap. x [] nil nil))
+
+       cljs.core/PersistentTreeSet
+       (wrap-deltaable [x]
+                       (dset/DeltaableSet. x [] nil nil))
 
        ;; Plain maps: wrap shallowly (NO nested wrapping)
        cljs.core/PersistentArrayMap

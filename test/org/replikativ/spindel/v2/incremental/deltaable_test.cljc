@@ -1010,3 +1010,15 @@
         ;; Two top-level key deltas: [:users] and [:config]
         (is (some #(= [:users] (:path %)) deltas))
         (is (some #(= [:config] (:path %)) deltas))))))
+
+(deftest recording-covers-subvecs-and-sorted-collections
+  ;; the same collection kinds record on the JVM and in ClojureScript
+  (let [[v ops] (d/record-update (subvec [:a :b :c] 1) conj [:d])]
+    (is (= [:b :c :d] v))
+    (is (= [{:delta :add :path [2] :value :d}] ops)))
+  (let [[m ops] (d/record-update (sorted-map :b 2) assoc [:a 1])]
+    (is (= [[:a 1] [:b 2]] (seq m)))
+    (is (= [{:delta :add :path [:a] :value 1}] ops)))
+  (let [[s ops] (d/record-update (sorted-set 2) conj [1])]
+    (is (= [1 2] (seq s)))
+    (is (= [{:delta :add :path [1] :value 1}] ops))))
