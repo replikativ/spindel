@@ -1182,18 +1182,32 @@
       (finally (stop)))))
 
 (deftest interrupted-prefix-expires-at-the-next-dispatch
-  (let [w v2/*world* key-input (atom 0) trigger (v2/signal 0) gate (v2/deferred)
-        fins (atom 0)
-        c (spin (v2/with-key (deref key-input) (fin-task :child gate fins))
-                (try (track trigger) (await gate) (finally nil)))
-        stop (v2/observe! c (fn [_ _]))]
+  (let [counts (atom [])
+        parent (atom nil)
+        w (v2/world {:verify? true :slice-ms nil
+                     :hook (fn [_ [op]]
+                             (when (= :dispatch op)
+                               (let [row (v2/row-of @parent)]
+                                 (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
+                                                     (count (aget ^objects row rw/C-UNREAD))]))))})]
     (try
-      (doseq [i (range 1 17)]
-        (reset! key-input i)
-        (v2/write! trigger i)
-        (is (= 2 (count (:basis (adoption w c)))) "one inherited and one new creation")
-        (is (= (dec i) @fins) "each replacement cancels the prior skipped task"))
-      (finally (stop)))))
+      (binding [v2/*world* w]
+        (let [key-input (atom 0) trigger (v2/signal 0) gate (v2/deferred) fins (atom 0)
+              a (v2/signal 1) b (v2/signal 2)
+              c (spin (v2/with-key (deref key-input) (fin-task :child gate fins))
+                      (try (track (if (even? (deref key-input)) a b))
+                           (track trigger) (await gate) (finally nil)))]
+          (reset! parent c)
+          (let [stop (v2/observe! c (fn [_ _]))]
+            (try
+              (doseq [i (range 1 17)]
+                (reset! key-input i)
+                (v2/write! trigger i)
+                (is (= 2 (count (:basis (adoption w c)))) "one inherited and one new creation")
+                (is (= (dec i) @fins) "each replacement cancels the prior skipped task"))
+              (is (= (repeat 16 [1 2]) @counts) "one candidate creation and two prefix reads at each T11")
+              (finally (stop))))))
+      (finally (v2/release-world! w)))))
 
 (deftest continuation-cut-preserves-earlier-reshaped-read
   (let [a (v2/signal 1) b (v2/signal 20) tick (v2/signal 0) initial? (atom true)
@@ -1210,4 +1224,24 @@
       (is (= [20 2] (now c)))
       (v2/write! b 99)
       (is (= [99 2] (now c)))
+      (finally (stop)))))
+
+(deftest an-unread-entry-expires-before-its-replacement-body-starts
+  (let [w v2/*world* a (v2/signal 1) tick (v2/signal 0) gate (v2/deferred)
+        parked? (atom false) starts (atom 0)
+        c (spin (swap! starts inc)
+                (if (deref parked?) (await gate)
+                    [(iv/get-new (track a)) (try (iv/get-new (track tick)) (finally nil))]))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= [1 0] (now c)))
+      (reset! parked? true)
+      (v2/write! tick 1)
+      (v2/write! a 2)
+      (let [cid (hid w c)
+            debtors (into #{} (keep #(when (= cid (:creditor %)) (:debtor %))) (vals (:edges (proj w))))]
+        (is (= 3 @starts) "an unread entry has no continuation in the replaced execution")
+        (is (= #{(hid w gate)} debtors)))
+      (v2/deliver! gate :done)
+      (is (= :done (now c)))
       (finally (stop)))))
