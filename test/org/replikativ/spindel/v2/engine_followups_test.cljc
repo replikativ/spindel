@@ -281,6 +281,28 @@
   (check-consume-initializers (fn [w f] (binding [v/*world* w] (task (f)))))
   (check-consume-initializers (fn [w f] (let [value (f)] (binding [v/*world* w] (task value))))))
 
+(deftest throwing-instance-initializers-clear-the-guard
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms 0})
+            [pub target] (published w)
+            _ (flush! pub some?)
+            p @pub
+            answer (result target)
+            reenter (fn [_] (v/host-call! w (constantly :unreachable)))]
+        (try
+          (is (= :init-state (:spindel/invalid (failure #(v/instantiate p nil reenter)))))
+          (is (= :pending @(:state p)))
+          (let [inst (v/instantiate p nil identity)]
+            (v/discard! inst)
+            (flush! inst))
+          (v/resume! p :resumed)
+          (flush! answer some?)
+          (is (= [:resumed false] @answer))
+          (finally
+            (v/release-world! w)
+            (flush! w)))))))
+
 (deftest spawn-refuses-before-preserving-the-owner
   (let [w (v/world {:slice-ms 0})
         out (atom nil)

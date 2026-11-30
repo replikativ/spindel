@@ -109,9 +109,21 @@
 
 (def ^:private ^:dynamic *initializing-instance* false)
 
+#?(:clj (def ^:private ^java.util.concurrent.atomic.AtomicInteger instance-initializers
+          (java.util.concurrent.atomic.AtomicInteger.)))
+
 (defn- prohibit-initializer-reentry! []
-  (when *initializing-instance*
+  ;; A JVM Var keeps checking the binding frame after its first binding.
+  ;; Skip that lookup when there is no initializer in progress.
+  (when #?(:clj (and (pos? (.get instance-initializers)) *initializing-instance*)
+           :cljs *initializing-instance*)
     (throw (ex-info "instance initializers must be pure" {:spindel/invalid :init-state}))))
+
+(defn- with-instance-initializer [f x]
+  #?(:clj (do (.incrementAndGet instance-initializers)
+              (try (binding [*initializing-instance* true] (f x))
+                   (finally (.decrementAndGet instance-initializers))))
+     :cljs (binding [*initializing-instance* true] (f x))))
 
 (declare require-body! admit-host-domain!)
 
@@ -6810,7 +6822,7 @@
      ;; Compute the initial state before allocating the instance, then set
      ;; it directly while the instance is still private.
      (let [initial (g b rw/W-STATE)
-           st (if init-state (binding [*initializing-instance* true] (init-state initial)) initial)
+           st (if init-state (with-instance-initializer init-state initial) initial)
            act (:act pub)]
        (publish-instance! (instance-world* b act owner st) b act owner)))))
 
@@ -6854,10 +6866,13 @@
               (require-instance-family! basis owner)
               ;; Evaluate all initializers before allocating the first instance.
               (let [initial (g basis rw/W-STATE)
-                    states (binding [*initializing-instance* true]
-                             (mapv (fn [i]
-                                     (if-let [init (when init-of (init-of i))] (init initial) initial))
-                                   (range k)))
+                    indices (range k)
+                    states (if init-of
+                             (with-instance-initializer
+                               (fn [indices]
+                                 (mapv (fn [i] (if-let [init (init-of i)] (init initial) initial)) indices))
+                               indices)
+                             (mapv (constantly initial) indices))
                     instances (mapv #(instance-world* basis act owner %) states)]
                 (reset! state :consumed)
                 (s! (rv w run) rw/R-FINS nil)    ; the continuation lives on in the instances only
