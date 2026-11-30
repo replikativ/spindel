@@ -244,14 +244,20 @@
   (let [left (v2/release-world! w)]
     (when (verify-rows?)
       #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20)))
-         ;; JS: release work that the world hands off to a later macrotask
-         ;; is re-read after two timer turns
-         :cljs (let [label @profile-label]
-                 (js/setTimeout
-                  (fn [] (js/setTimeout
-                          (fn [] (prn {:label label :platform :node :rows-left-after-turns (left)}))
-                          50))
-                  50)))
+         ;; JS: release work continues in later macrotasks (H2 budget and
+         ;; slice); poll, bounded at 10 s, until no row is left
+         :cljs (let [label @profile-label
+                     t0 (js/performance.now)
+                     turns (volatile! 0)]
+                 (letfn [(poll []
+                           (vswap! turns inc)
+                           (let [n (left) ms (- (js/performance.now) t0)]
+                             (if (or (zero? n) (> ms 10000))
+                               (prn {:label label :platform :node :rows-left-after-drain n
+                                     :drain-ms ms :macrotasks @turns})
+                               (do (when-let [gc (aget js/globalThis "gc")] (when (zero? (mod @turns 100)) (gc)))
+                                   (js/setImmediate poll)))))]
+                   (js/setImmediate poll))))
       {:rows-left (left)})))
 
 (defn- run-v2 [kind n warmup]
