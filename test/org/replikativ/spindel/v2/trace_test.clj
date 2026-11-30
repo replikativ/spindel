@@ -51,7 +51,10 @@
     (is (= 2 (:trace/pending-value t)))
     (is (sp/pending? (:trace/pending t)))
     (trace/release! t)
-    (is (not (sp/pending? (:trace/pending t))))
+    ;; Abandonment is a host item when the publisher still owns the gate.
+    (let [pending (promise)]
+      (v2/host! w #(deliver pending (sp/pending? (:trace/pending t))))
+      (is (false? (deref pending 3000 ::timeout))))
     ((sp/close! s) identity identity)))
 
 (deftest constrained-policy-fixes-addresses

@@ -34,7 +34,7 @@
         (is (= [inner outer] (:spindel/cleanup-failures (ex-data failure))))))
     (v2/release-world! w)))
 
-(defn- with-turns [f]
+(defn with-turns [f]
   (let [turns #?(:clj (java.util.concurrent.LinkedBlockingQueue.) :cljs (array))
         enqueue (fn [turn] #?(:clj (.add turns turn) :cljs (.push turns turn)))
         poll! (fn [] #?(:clj (.poll turns) :cljs (.shift turns)))
@@ -569,10 +569,11 @@
           (let [candidate (case kind
                             :instance (v2/instantiate @pub target)
                             :consume (first (v2/consume @pub 1 target))
-                            :fork (with-redefs [v2/host! (fn [owner f]
-                                                           (if (identical? owner target) (reset! accept f)
-                                                               (host! owner f)))]
-                                    (v2/fork! root {:owner target})))]
+                            :fork (let [enqueue host/mpsc-add!]
+                                    (with-redefs [host/mpsc-add! (fn [q f]
+                                                                   (if (identical? q (rows/g target rows/W-INGRESS))
+                                                                     (reset! accept f) (enqueue q f)))]
+                                      (v2/fork! root {:owner target}))))]
             (is (v2/transfer! target root))
             (let [moved? (v2/transfer! w candidate)]
               (is (false? moved?) (name kind))
@@ -900,13 +901,14 @@
               _ (flush! pub some?)
               cell (rows/g parent rows/W-KID-TOKEN)
               read-token host/kid-token accept host/kid-accept!
-              reads (atom 0) accepts (atom 0)]
+              gate (v2/deferred parent) reads (atom 0) accepts (atom 0)]
           (with-redefs [host/kid-token (fn [c] (when (identical? c cell) (swap! reads inc)) (read-token c))
                         host/kid-accept! (fn [c t] (swap! accepts inc) (accept c t))]
             (case path
               :default (v2/fork! parent)
               :other-owner (v2/fork! root {:owner parent})
-              :effect (binding [v2/*world* parent] (task (v2/fork)))
+              :effect (binding [v2/*world* parent]
+                        (task (let [[side _] (v2/fork)] (when (= side :parent) (v2/await gate)))))
               :instantiate (v2/activate! (v2/instantiate @pub parent) nil)
               :consume (v2/activate! (first (v2/consume @pub 1 parent)) nil))
             (flush!)

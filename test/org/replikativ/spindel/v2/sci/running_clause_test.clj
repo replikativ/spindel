@@ -197,3 +197,40 @@
            :instance "(task (savepoint :p nil) (drop-it))"
            :finalizer "(task (try (await d) (finally (drop-it))))"
            "(task (await d) (drop-it))")))))
+
+(deftest sci-finalizer-requests-and-joins-its-owned-world
+  (checked
+   (doseq [implicit? [false true]]
+     (let [w (s/vworld) target (v2/fork! w)
+           report (promise)
+           p (s/interpreter {:bindings {'child target 'close-child v2/close-world!
+                                        'observed #(deliver report %)}})]
+       (try
+         (when implicit? (v2/discard! target) (is (true? (v2/await-complete target 3000 false))))
+         (is (= :protected
+                (s/outcome (ev w p "(task (try :protected (finally (observed (await-finalization (close-child child))))))"))))
+         (is (= [] (deref report 2000 ::timeout)))
+         (finally (v2/release-world! w)))))))
+
+(deftest sci-report-cut-and-forked-close-operation
+  (checked
+   (let [owner (s/vworld) target (v2/fork! owner) copy (v2/fork! owner)
+         gate (v2/deferred target) seen (atom []) report (promise)
+         entered {:early (promise) :late (promise)}
+         p (s/interpreter {:bindings {'gate gate 'enter #(deliver (entered %) true)
+                                      'fail (fn [tag] (throw (ex-info "release" {:site tag})))}})]
+     (try
+       (let [early (ev target p "(task (try (enter :early) (await gate) (finally (fail :early))))")
+             late (ev target p "(task (try (enter :late) (await gate) (finally (fail :late))))")]
+         (is (every? #(true? (deref % 3000 false)) (vals entered)))
+         (with-redefs [v2/log-cleanup-failure! #(swap! seen conj %)]
+           (v2/cancel-task! early)
+           (is (true? (v2/await-joined early 3000 false))))
+         (let [op (v2/close-world! owner target)
+               fork (s/interpreter {:bindings {'op op}})]
+           (v2/observe-close! op #(deliver report %))
+           (is (= [:early] (mapv (comp :site ex-data :error) @seen)))
+           (is (= [:late] (mapv (comp :site ex-data :error) (deref report 3000 []))))
+           (is (:spindel/forked (second (s/outcome (ev copy fork "(task (try nil (finally (await-finalization op))))")))))
+           (java.lang.ref.Reference/reachabilityFence late)))
+       (finally (v2/release-world! owner))))))

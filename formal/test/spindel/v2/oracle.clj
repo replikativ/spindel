@@ -29,6 +29,7 @@
             [spindel.v2.oracle.i15-model :as coherence-model]
             [spindel.v2.state :as s]
             [spindel.v2.cleanup :as cleanup]
+            [spindel.v2.world-close :as close]
             [spindel.v2.edits :as ed]
             [spindel.v2.reach :as reach]
             [spindel.v2.retain :as rt]
@@ -776,7 +777,7 @@
 
 (defn stage-b-log? [log] (boolean (some #(#{:owned-done :normalize} (first (:item %))) log)))
 
-(defn- lexical-step [w world-id native-resources [tag & args]]
+(defn- lexical-step [w world-id native-resources request-events [tag & args]]
   (let [path (:owners (last args))
         owners (into {} (map vec (partition 2 1 path)))
         cells (fn [id] (sys/map->Cell {:world w :owner (get owners id 0) :unborn false :rpend false}))
@@ -808,8 +809,11 @@
                                           (:boundary (first (:finalizers (s/run-find w run))))
                                           world-id token failed?)))))
       :finalizer-exit (let [[run region tag value] args]
-                        (let [step (apply-item :exit run region (= tag 2) value)
-                              control (:control (en/t26-finish w run region (= tag 2) value))]
+                        (let [requested (if (some? request-events)
+                                          (boolean (some #{[:request world-id]} request-events))
+                                          (:released w))
+                              step (apply-item :exit run region (= tag 2) value requested)
+                              control (:control (en/t26-finish w run region (= tag 2) value requested))]
                           (cond-> step control
                             (assoc :exit-route [(nth [:returned :unwind :cancelled] (first control)) (last control)
                                                 (if (= 2 (first control)) true
@@ -832,7 +836,12 @@
         [declaration observation] owner-cuts
         valid-path? (fn [cut path]
                       (let [events (take cut edges)
-                            graph (into {} (filter #(= 2 (count %))) events)
+                            graph (reduce (fn [g [c p _ _ designated :as edge]]
+                                            (cond
+                                              (= 2 (count edge)) (assoc g c p)
+                                              (and (= :instance c) (:close-operation? (last (:item entry))) designated)
+                                              (assoc g p designated)
+                                              :else g)) {} events)
                             born (into births (keep (fn [[tag instance source arm]]
                                                      (when (and (= :instance tag) (arms [source arm])) instance)))
                                        events)]
@@ -919,7 +928,7 @@
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
-                 i15? refusal-state? native-resources family-births family-arms world-id fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+                 i15? refusal-state? native-resources family-births family-arms world-id close-events fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -999,8 +1008,12 @@
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
           (or (:rerun a) (:lexical a))
           (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
+                cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
+                prefix (if (and close-events (nat-int? cut))
+                         (subvec close-events 0 (min cut (count close-events)))
+                         (:request-events entry))
                 raw (if (:lexical a)
-                      (lexical-step w0 world-id native-resources item)
+                      (lexical-step w0 world-id native-resources prefix item)
                       (rerun/t27-rerun w0 (:rerun a)))
                 outcome (en/then-rule-r raw)
                 w1 (:world outcome)
@@ -1008,6 +1021,11 @@
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
                      issue (conj {:table :runs :field :cleanup-operation :issue issue})
+                     (and (= :finalizer-exit (first item)) (or (:request-events entry) (> (count item) 9))
+                          (not (and (vector? prefix) (= prefix (:request-events entry))
+                                    (= cut (count prefix))
+                                    (= (nth item 8) (boolean (some #{[:request world-id]} prefix))))))
+                     (conj {:table :runs :field :request-cut})
                      (and (= :await-finalization (first item)) accepted
                           (not (ownership-evidence? (into (conj (or family-births #{}) world-id)
                                                           (fork-births (take i log)))
@@ -1023,9 +1041,9 @@
                      (conj {:table :runs :id (nth item 2) :field :sealed-resume
                             :engine (nth item 7 nil) :model (:sealed-resume raw)})
                      (and (= :finalizer-exit (first item)) accepted
-                          (not= (vec (drop 5 item)) (:exit-route raw)))
+                          (not= (subvec (vec item) 5 8) (:exit-route raw)))
                      (conj {:table :runs :id (second item) :field :exit-route
-                            :engine (vec (drop 5 item)) :model (:exit-route raw)}))]
+                            :engine (subvec (vec item) 5 8) :model (:exit-route raw)}))]
             (recur (inc i) w1 (or proj prev)
                    (cond-> (keep (assoc (update acc :checked inc) :operations operations) w1)
                      (or (not= accepted (:accepted outcome)) (seq ds) (seq failed))
@@ -1138,7 +1156,7 @@
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
   await snapshots in its log. Returns {world {:res :init}}."
-  [spec & {:keys [strict? fail-fast? logged-only? checked-step] :or {checked-step step-checked}}]
+  [spec & {:keys [strict? fail-fast? logged-only? checked-step close-events] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
                                          (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
@@ -1163,7 +1181,7 @@
             res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state?
-                        :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step
+                        :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step :close-events close-events
                         :owned? (boolean (some (comp stage-b-log? :log) (vals spec))))]
         (let [out (assoc out k {:res res :init init})]
           (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
@@ -1331,3 +1349,42 @@
               (when (and (contains? e :normalize) (not= (set (:normalize e)) mn))
                 [{:step step :world k :field :normalize :engine (:normalize e) :model mn}]))]
        d))))
+
+(defn check-close-events
+  "Replay the family reservation/acknowledgement journal in ingress order.
+   A reservation's index identifies its token independently of child ids
+   (the same child can participate in multiple transfer reservations)."
+  [events live-worlds]
+  (let [empty-ledger (close/->CloseLedger false [] 0)]
+    (:failure
+     (reduce-kv
+      (fn [{:keys [ledgers terminal children reservations] :as state} index [kind world a b c d :as event]]
+        (let [ledger (get ledgers world empty-ledger)
+              next (case kind
+                     :request (close/close-request ledger)
+                     :reserve (close/close-reserve ledger index (and (not d) (or c (not (:requested ledger)))))
+                     :ack (close/close-ack ledger a)
+                     :terminal ledger)
+              valid? (case kind
+                       :request (not (:requested ledger))
+                       :reserve (= b (:debt next) (inc (:debt ledger)))
+                       :ack (and (= c (:debt next) (dec (:debt ledger)))
+                                 (case b
+                                   :done (contains? terminal (children a))
+                                   :collected (not (or (contains? live-worlds (children a))
+                                                       (contains? terminal (children a))))
+                                   ;; A move reserves the second owner before releasing
+                                   ;; either the old token or the rejected reservation.
+                                   :transfer (some #(not= world %) (vals (reservations (children a))))
+                                   :rollback (some (fn [[token owner]] (and (< token a) (not= world owner)))
+                                                   (reservations (children a)))
+                                   false))
+                       :terminal (and c (= d (:debt ledger)) (close/terminal-close ledger (or b (zero? a)))))]
+          (if (and valid? (not (contains? terminal world)))
+            (cond-> (assoc-in state [:ledgers world] next)
+              (= kind :reserve) (assoc-in [:children index] a)
+              (= kind :reserve) (assoc-in [:reservations a index] world)
+              (= kind :terminal) (update :terminal conj world))
+            (reduced {:failure {:kind :model-replay :event :world-close :index index
+                                :item event :ledger ledger}}))))
+      {:ledgers {} :terminal #{} :children {} :reservations {}} events))))

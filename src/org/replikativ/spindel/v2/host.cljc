@@ -77,18 +77,13 @@
      :cljs (if (= (aget f 0) old) (do (aset f 0 new) true) false)))
 (defn flag? [f] #?(:clj (.get ^java.util.concurrent.atomic.AtomicBoolean f) :cljs (aget f 0)))
 (defn flag-set! [f v] #?(:clj (.set ^java.util.concurrent.atomic.AtomicBoolean f (boolean v)) :cljs (aset f 0 v)) nil)
-;; A world's child-completion obligations (C1 R2): a count changed from any
-;; thread, and a released flag, both sequentially consistent, so a child's
-;; decrement to zero and its owner's release never both miss each other.
-(defn kids [] #?(:clj (object-array [(java.util.concurrent.atomic.AtomicLong. 0) (flag false)])
-                 :cljs (object-array [(array 0) (flag false)])))
+;; Shared counter for reservations that precede an ingress item.
+(defn kids [] #?(:clj (java.util.concurrent.atomic.AtomicLong.) :cljs (array 0)))
 (defn kids-add! [k d]
-  #?(:clj (.addAndGet ^java.util.concurrent.atomic.AtomicLong (aget ^objects k 0) (long d))
-     :cljs (let [c (aget k 0)] (aset c 0 (+ (aget c 0) d)))))
+  #?(:clj (.addAndGet ^java.util.concurrent.atomic.AtomicLong k (long d))
+     :cljs (aset k 0 (+ (aget k 0) d))))
 (defn kids-count [k]
-  #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects k 0)) :cljs (aget (aget k 0) 0)))
-(defn kids-released! [k] (flag-set! (aget ^objects k 1) true))
-(defn kids-released? [k] (flag? (aget ^objects k 1)))
+  (if k #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)) 0))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.

@@ -65,6 +65,7 @@
   (:require [ansatz.core :as a]
             [spindel.v2.state :refer :all]
             [spindel.v2.cleanup :refer :all]
+            [spindel.v2.world-close :refer :all]
             [spindel.v2.step :refer :all]
             [spindel.v2.engine :refer :all]
             [spindel.v2.inv.marks-step :refer [chain-to-marks-waiting]]
@@ -3159,7 +3160,7 @@
   (wait [stamp Nat] [waiter CleanupWait] [fuel (List Nat)] [op CleanupDeclaration]
         [adapter AdapterState] [terminal Bool] [arms (List ResRow)])
   (deliver [token CleanupToken] [failed Bool])
-  (exit [stamp Nat] [region Nat] [failed Bool] [value Nat]))
+  (exit [stamp Nat] [region Nat] [failed Bool] [value Nat] [requested Bool]))
 
 (a/defn family-lexical-raw [cells :- (=> Nat Cell), k :- Nat, it :- LexicalItem] Outcome
   (let [c (cells k) w (:world c)]
@@ -3169,7 +3170,7 @@
         (enter st b) (t23-enter w st b)
         (wait st q fuel op adapter terminal ids) (family-cleanup-await cells k st q fuel op adapter terminal ids)
         (deliver token failed) (family-cleanup-complete cells k token failed)
-        (exit st region failed value) (:step (t26-finish w st region failed value))))))
+        (exit st region failed value requested) (:step (t26-finish w st region failed value requested))))))
 
 (a/defn sys-lexical-step [cells :- (=> Nat Cell), k :- Nat, it :- LexicalItem] (=> Nat Cell)
   (fupd cells k (merge-cell (cells k) (:world (then-rule-r (family-lexical-raw cells k it))))))
@@ -3181,3 +3182,36 @@
 (a/theorem fork-inherits-lexical-descriptors [c :- Cell, k :- Nat, owner :- Nat, mergeable :- Bool, rid :- Nat]
   (= (run-find (:world (fork-cell c k owner mergeable)) rid) (run-find (:world c) rid))
   (rfl))
+
+;; At a drained family checkpoint use the C1 readiness predicate for local
+;; retirement, resource normalization and completed/collected children. The
+;; owner cannot publish the close until even its queued acknowledgements ran.
+(a/defn family-close-ready [cells :- (=> Nat Cell), k :- Nat, ledger :- CloseLedger] Bool
+  (terminal-close ledger (complete-ready cells k)))
+
+(a/theorem family-close-ready-sound [cells :- (=> Nat Cell), k :- Nat, ledger :- CloseLedger]
+  (=> (debt-balanced ledger) (= (family-close-ready cells k ledger) true)
+      (And (= (complete-ready cells k) true) (= (:tokens ledger) (List.nil Nat))))
+  (intros h hr) (exact (terminal-close-sound ledger (complete-ready cells k) h hr)))
+
+(a/defn family-child-ack [cells :- (=> Nat Cell), child-of :- (=> Nat Nat), ledger :- CloseLedger, token :- Nat] CloseLedger
+  (if (kid-done cells (child-of token)) (close-ack ledger token) ledger))
+
+(a/theorem family-child-ack-balanced [cells :- (=> Nat Cell), child-of :- (=> Nat Nat), ledger :- CloseLedger, token :- Nat]
+  (=> (debt-balanced ledger) (debt-balanced (family-child-ack cells child-of ledger token)))
+  (intro h) (cases hd (kid-done cells (child-of token)))
+  (case [false] (simp only [family-child-ack hd]) (exact h))
+  (case [true] (simp only [family-child-ack hd]) (exact (ack-balanced ledger token h))))
+
+(a/defn family-publish-close [cells :- (=> Nat Cell), k :- Nat, ledger :- CloseLedger] (=> Nat Cell)
+  (if (family-close-ready cells k ledger)
+    (fupd cells k (complete-cell (cells k))) cells))
+
+(a/theorem published-close-sound [cells :- (=> Nat Cell), k :- Nat, ledger :- CloseLedger]
+  (=> (debt-balanced ledger) (= (:complete (cells k)) false)
+      (= (:complete (family-publish-close cells k ledger k)) true)
+      (And (= (complete-ready cells k) true) (= (:tokens ledger) (List.nil Nat))))
+  (intros debt before after)
+  (cases ready (family-close-ready cells k ledger))
+  (case [false] (simp [family-publish-close ready before] at after))
+  (case [true] (exact (family-close-ready-sound cells k ledger debt ready))))

@@ -1333,3 +1333,51 @@
     (is (empty? (replay xs)))
     (is (seq (replay (update-in xs [q :owner-events]
                                 (fn [events] (mapv #(if (= :instance (first %)) (assoc % 3 9999) %) events))))))))
+
+(deftest only-close-declarations-can-use-the-unborn-designation
+  (let [xs (log "z66-instance")
+        q (first (keep-indexed #(when (= :await-finalization (first (:item %2))) %1) xs))
+        birth (conj (first (get-in xs [q :owner-events])) 1)
+        pending (-> xs (assoc-in [q :owner-events] [birth]) (assoc-in [q :item 8 :owner-cuts] [1 1]))
+        close (assoc-in pending [q :item 8 :close-operation?] true)
+        replay #(get-in (o/replay-family {:root {:log % :kind :root}} :strict? true) [:root :res :divergences])]
+    (is (empty? (replay close)))
+    (is (seq (replay pending)))
+    (is (seq (replay (assoc-in close [q :owner-events 0 4] 99))))))
+
+(deftest world-close-join-cancelled-while-fork-inherits-wait
+  (let [root (log "z66b-root") target (log "z66b-target")
+        forks (fn [xs] (keep-indexed #(when (= :fork-host (first (:item %2))) %1) xs))
+        [target-at copy-at] (forks root)
+        family {:root {:kind :root :log root}
+                :target {:kind :fork-host :from :root :at target-at :log target}
+                :native {:kind :fork-host :from :target :at (first (forks target)) :log (log "z66b-native")}
+                :copy {:kind :fork-host :from :root :at copy-at :log (log "z66b-copy")}}]
+    (doseq [[k {:keys [res]}] (o/replay-family family :strict? true)]
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (name k)))))
+
+(deftest close-debt-checked-at-every-transition
+  (let [events (log "z66b-events")
+        at (first (keep-indexed #(when (= :ack (first %2)) %1) events))
+        item (events at)
+        replay #(o/check-close-events % #{1 3 4 11})]
+    (is (nil? (replay events)))
+    (doseq [reason [:transfer :rollback :collected]]
+      (is (some? (replay (assoc-in events [at 3] reason))) (name reason)))
+    (is (some? (replay (assoc-in events [at 2] 90000))))
+    (is (some? (replay (update-in events [at 4] inc))))
+    (is (some? (replay (into (subvec events 0 at) (subvec events (inc at))))))
+    (is (some? (replay (into (conj (subvec events 0 at) item) (subvec events at)))))))
+
+(deftest finalizer-exit-replays-the-family-request-prefix
+  (let [sample (log "z66b-root") events (log "z66b-events")
+        i (first (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) sample))
+        cut (get-in sample [i :item 9])
+        replay #(get-in (o/replay-family {:root {:kind :root :log %}} :strict? true :close-events events)
+                        [:root :res :divergences])
+        false-prefix (assoc-in sample [i :request-events 0] [:request 1])]
+    (is (= (subvec events 0 cut) (get-in sample [i :request-events])))
+    (is (empty? (replay sample)))
+    (doseq [invalid [(assoc-in sample [i :item 8] true) false-prefix
+                     (assoc-in false-prefix [i :item 8] true)]]
+      (is (some #(some (fn [d] (= :request-cut (:field d))) (:diffs %)) (replay invalid))))))

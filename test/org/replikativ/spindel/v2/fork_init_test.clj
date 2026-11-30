@@ -176,7 +176,7 @@
      (let [n (next-id w)
            f (future (try (v2/fork! w {:init-state (fn [s _] (assoc s :k 1))}) (catch Throwable t t)))]
        (is (wait-until #(= 1 (queued))) "the fork is admitted and queued")
-       (#'v2/release-world* w)               ; T21 first
+       (v2/release-world! w)               ; T21 first
        (hs/unlock! lk)
        (#'v2/process! w)
        (let [r (deref f 2000 ::timeout)]
@@ -230,6 +230,9 @@
      (is (not (member? w (v2/world-id c))) "no family membership")
      (is (true? (v2/await-complete c 2000 ::timeout))
          "the child is released and completes, although the observer throws at its T21")
+     (let [report (promise)]
+       (v2/observe-close! (v2/close-world! w c) #(deliver report %))
+       (is (= [] (deref report 2000 ::timeout))))
      (binding [*err* (java.io.StringWriter.)] (v2/release-world! w))
      (is (true? (v2/await-complete w 2000 ::timeout)) "the owner's obligation ended"))))
 
@@ -472,6 +475,9 @@
      (let [p (first @pubs)
            b (:basis p)
            bid (v2/world-id b)]
+       (let [child (v2/fork! w {:owner b})]
+         (is (true? (v2/await-complete child 2000 false)) "a frozen basis cannot accept a child")
+         (is (zero? (hs/kids-count (aget ^objects b rw/W-KIDS)))))
        (is (frozen? #(v2/activate! b :go)) "activate! is refused")
        (is (frozen? #(v2/swap-world! b assoc :k 1)) "a world-state change is refused")
        (is (frozen? #(v2/send-world! b (fn [] nil))) "a sent item is refused")
@@ -514,6 +520,9 @@
      (is (= :refused (v2/value t 2000 ::timeout)) "no host work is admitted to the child")
      (is (not (member? w (v2/world-id child))) "unpublished")
      (is (true? (v2/await-complete child 2000 ::timeout)) "its queued release completes it")
+     (let [report (promise)]
+       (v2/observe-close! (v2/close-world! w child) #(deliver report %))
+       (is (= [] (deref report 2000 ::timeout))))
      (is (false? @ran))
      (is (re-find #"fork publication failed" (str err)))
      (v2/release-world! w)

@@ -126,10 +126,51 @@
            #(nil? (hs/deref-weak ref))
            next)))
 
+(defn- withdrawn-payload [op]
+  (let [payload (js-obj)
+        withdraw (v2/observe-close! op (fn [_] (aset payload "called" true)))]
+    (withdraw)
+    [(hs/weak payload) withdraw]))
+
+(defn- pending-withdrawal [next]
+  (let [owner (v2/world {:slice-ms 0}) child (v2/fork! owner) native (v2/fork! child)
+        ack (atom nil)
+        operation (v2/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
+        held (binding [v2/*world* child] (task (try nil (finally (v2/await-finalization operation)))))
+        op (v2/close-world! owner child)
+        [payload withdraw] (withdrawn-payload op)]
+    (until "withdrawn callback is collected while physical close is pending"
+           #(nil? (hs/deref-weak payload))
+           #(do (assert (not (v2/complete? child)))
+                (withdraw)
+                (v2/observe-close! op (fn [report]
+                                        (assert (= [] report))
+                                        (hs/fence! held)
+                                        (v2/release-world! owner)
+                                        (next)))
+                (@ack nil)))))
+
+(defn- terminal-observation [parent]
+  (let [target (v2/fork! parent)
+        op (v2/close-world! parent target)
+        payload (js-obj)
+        withdraw (v2/observe-close! op (fn [_] (aset payload "called" true)))]
+    {:target (hs/weak target) :payload (hs/weak payload) :op op :withdraw withdraw}))
+
+(defn- detached-close [next]
+  (let [parent (v2/world)
+        {:keys [target payload op withdraw]} (terminal-observation parent)]
+    (until "terminal operation and withdrawal release target and callback"
+           #(and (nil? (hs/deref-weak target)) (nil? (hs/deref-weak payload)))
+           #(do (withdraw)
+                (v2/observe-close! op (fn [report] (assert (= [] report))))
+                (v2/release-world! parent)
+                (next)))))
+
 (defn -main []
   (when-not (exists? js/gc) (throw (js/Error. "Run node with --expose-gc")))
   (let [done (fn [] (println "LIFETIME GC OK"))
-        constant (fn [] (constant-placement done))
+        constant (fn [] (constant-placement (fn [] (detached-close (fn [] (pending-withdrawal done))))))
         neutral (fn [] (neutral-reference constant))
         isolated (fn [] (parent-isolation neutral))
         alias (fn [] (surviving-alias isolated))

@@ -22,6 +22,7 @@
             [spindel.v2.pres.frames :as frames]
             [clojure.string :as str]
             [spindel.v2.state :refer :all]
+            [spindel.v2.world-close :refer :all]
             [spindel.v2.edits :refer :all]
             [spindel.v2.reach :refer :all]
             [spindel.v2.retain :refer :all]
@@ -821,3 +822,45 @@
            (fn [r :- RunRow] (Eq.refl (i10-current-run-key r))) hc))
   (exact safe)
   (exact (rule-r-i3-step _ (live-converged-all _) (live-converged-all _))))
+
+;; World-close administrative state is separate from Rule R's row graph.
+;; Its additional strong references are a target during a pending request
+;; and children held until owner acknowledgement. The family step frames w.
+(a/defn close-i11a [w :- World, c :- CloseLedger, held :- (=> Nat Bool), retains-target :- Bool] Prop
+  (And (= (inv-i11a w) true)
+       (And (=> (= retains-target true) (= (:requested c) true)) (holds-reachable c held))))
+
+(a/theorem request-preserves-close-i11a [w :- World, c :- CloseLedger, held :- (=> Nat Bool)]
+  (=> (= (inv-i11a w) true) (holds-reachable c held)
+      (close-i11a w (close-request c) held true))
+  (intros hw hh) (constructor) (exact hw) (constructor) (intro h) (rfl) (exact hh))
+
+(a/theorem ack-preserves-close-i11a
+  [w :- World, c :- CloseLedger, held :- (=> Nat Bool), retains-target :- Bool, token :- Nat]
+  (=> (close-i11a w c held retains-target)
+      (close-i11a w (close-ack c token) (drop-close-holder held token) retains-target))
+  (intro h) (constructor) (exact (And.left h)) (constructor)
+  (intro ht) (have target := (And.left (And.right h))) (have q := (target ht))
+  (cases hb (nat-mem token (:tokens c)))
+  (case [false] (simp only [close-ack hb]) (exact q))
+  (case [true] (simp only [close-ack hb]) (exact q))
+  (exact (ack-holders-reachable c held token (And.right (And.right h)))))
+
+(a/theorem reserve-preserves-close-i11a
+  [w :- World, c :- CloseLedger, held :- (=> Nat Bool), retains-target :- Bool, token :- Nat, admitted :- Bool]
+  (=> (close-i11a w c held retains-target)
+      (close-i11a w (close-reserve c token admitted) held retains-target))
+  (intro h) (constructor) (exact (And.left h)) (constructor)
+  (intro ht) (have target := (And.left (And.right h))) (have q := (target ht))
+  (cases hb (Bool.or (Bool.not admitted) (nat-mem token (:tokens c))))
+  (case [false] (simp only [close-reserve hb]) (exact q))
+  (case [true] (simp only [close-reserve hb]) (exact q))
+  (exact (reserve-holders-reachable c held token admitted (And.right (And.right h)))))
+
+(a/theorem holder-release-preserves-close-i11a
+  [w :- World, c :- CloseLedger, held :- (=> Nat Bool), retains-target :- Bool, token :- Nat]
+  (=> (close-i11a w c held retains-target)
+      (close-i11a w c (hold-for-close c held token) retains-target))
+  (intro h)
+  (exact (And.intro (And.left h) (And.intro (And.left (And.right h))
+           (hold-reachable c held token (And.right (And.right h)))))))

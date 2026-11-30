@@ -46,7 +46,7 @@
 (defn- log-coverage [family]
   (frequencies (map (comp first :item) (mapcat :log (vals family)))))
 
-(defn- replay-failure [family observations checked-step]
+(defn- replay-failure [family observations checked-step close-events]
   (or
    (some (fn [[k {:keys [log from at]}]]
            (or (when (and from (not (nat-int? at)))
@@ -56,7 +56,7 @@
                          {:kind :tooling :event :projection :world k :commit i :item item :projection proj}))
                      (map-indexed vector log))))
          family)
-   (let [model (oracle/replay-family family :fail-fast? true :logged-only? true :checked-step checked-step)]
+   (let [model (oracle/replay-family family :fail-fast? true :logged-only? true :checked-step checked-step :close-events close-events)]
      (or
       (some (fn [[k {:keys [res]}]]
               (or (when-let [d (first (:divergences res))]
@@ -75,11 +75,12 @@
   ([p s deadline] (run-case p s deadline oracle/step-checked))
   ([p s deadline checked-step]
    (try
-     (let [{:keys [family observations failures trace] :as run} (driver/run-program p s deadline)]
+     (let [{:keys [family observations failures trace close-events] :as run} (driver/run-program p s deadline)]
        (assoc run :failure (try
                              (let [allocation (allocator-trace family trace)]
                                (or (:failure allocation)
-                                   (replay-failure (:family allocation) observations checked-step)
+                                   (oracle/check-close-events close-events (set (map :engine-id (vals family))))
+                                   (replay-failure (:family allocation) observations checked-step close-events)
                                    (first failures)))
                              (catch Exception e (reported-exception :replay-exception e)))
               :commits (log-coverage family)))

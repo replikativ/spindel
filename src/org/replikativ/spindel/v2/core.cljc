@@ -14,6 +14,7 @@
              #?@(:clj [:refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]])]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.host :as hs]
+            [replikativ.logging :as log]
             [org.replikativ.spindel.v2.lifetime :as lt]
             [is.simm.partial-cps.runtime :as pr]
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
@@ -233,7 +234,7 @@
      (s! w rw/W-AFTER (alist))
      (s! w rw/W-STATE {})
      (s! w rw/W-ATOMS {})
-     (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []))))
+     (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []) :close-events (clojure.core/atom []))))
      (s! w rw/W-WATCHES (lt/index))
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
@@ -1266,7 +1267,7 @@
 
 (declare close-source!)
 
-(declare release-world*)
+(declare release-world* request-close! owner-world)
 
 ;; Fork ownership (F2; lifecycle design v2 E1-E3, Z#58). A holder is
 ;; [strong-child weak-child released-flag]. A fork made by the (fork) effect is
@@ -1278,13 +1279,6 @@
 ;; are collected (nothing in them can run again).
 (defn- holder-child [^objects h] (or (aget h 0) (hs/deref-weak (aget h 1))))
 (defn- holder-dead? [^objects h] (or (hs/flag? (aget h 2)) (nil? (holder-child h))))
-
-(defn- release-child!
-  "Releases `child` (T21 in it) through its ingress; scheduled after this
-   world's gate is released (E3)."
-  [w child]
-  (hs/mpsc-add! (g child rw/W-INGRESS) #(release-world* child))
-  (aadd! (g w rw/W-AFTER) child))
 
 (declare install-owner-edge! accept-child! kid-collected! kid-collector hold-child!)
 
@@ -1302,12 +1296,21 @@
     (accept-child! w child sid))      ; C1 R2: an obligation until it completes
   (hold-child! w scope child strong?))
 
+(defn- close-owned-child! [owner child]
+  ;; The holder can now go. Keep this particular reservation live until
+  ;; its acknowledgement runs in owner ingress (also on a transfer).
+  (when (lt/locked #(g owner rw/W-CLOSE))
+    (let [token (hs/kid-token (g child rw/W-KID-TOKEN))]
+      (when (and token (not (keyword? token)) (identical? owner (hs/deref-weak (aget ^objects token 0))))
+        (s! owner rw/W-CLOSING-KIDS (assoc (g owner rw/W-CLOSING-KIDS) token child)))))
+  (request-close! child nil))
+
 (defn- hold-child!
   "F2: `scope` of `w` holds `child` (strongly or weakly) until it closes,
    which releases the child; a closed owner releases it at once."
   [w scope child strong?]
   (if (or (g w rw/W-RELEASED) (not (g scope rw/S-OPEN)))
-    (do (release-child! w child) child)
+    (do (close-owned-child! w child) child)
     (let [sid (id-of scope)
           h (doto (object-array 3)
               (aset 0 (when strong? child)) (aset 1 (hs/weak child)) (aset 2 (hs/flag false)))
@@ -1333,14 +1336,14 @@
   [w sid]
   (when-let [m (g w rw/W-OWNED)]
     (when-let [^objects e (hs/mget m sid)]
-      (hs/mdel! m sid)
       (let [l (aget e 0)]
         (dotimes [i (acount l)]
-          (let [^objects h (anth l i)
-                c (holder-child h)]
-            (aset h 0 nil)
-            (when (and c (hs/flag-cas! (aget h 2) false true))
-              (release-child! w c))))))))
+          (let [^objects h (anth l i)]
+            (when-let [c (holder-child h)]
+              (when (hs/flag-cas! (aget h 2) false true)
+                (close-owned-child! w c)))
+            (aset h 0 nil))))
+      (hs/mdel! m sid))))
 
 (defn- close-scope!
   "T16: cancels the work owned by the subtree, closes its scopes and the
@@ -1975,8 +1978,8 @@
   "The finally clause entered by `exit-finally!` ended (also by a throw).
    Without a running clause it is refused, as in the model (a refused log
    entry), and throws: the body broke the region protocol."
-  ([] (leave-finalizer! nil nil) nil)
-  ([outcome delivered]
+  ([] (leave-finalizer! nil nil nil) nil)
+  ([outcome delivered request-cut]
    (when-let [r (active-run)]
      (let [boundary (:pending (g r rw/R-FINS))
            n (long (or (g r rw/R-INFIN) 0))]
@@ -1993,7 +1996,7 @@
                                                        :else :returned)]
                                        [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
                                         [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
-                                        (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered))])
+                                        (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
                                      [:finally-leave (id-of r)]))))))))
 
 (defn begin-finalizer!
@@ -2007,16 +2010,28 @@
 
 (declare continue!)
 
+(defn ^:no-doc log-cleanup-failure! [event]
+  (log/error :world/cancellation-cleanup-failure event))
+
 (defn finish-finalizer!
   "T26. Clear the boundary before resuming its saved outer continuation."
   [[failure failed?]]
   (let [r (active-run)
         [region [body body-failed?] k ek] (:pending (g r rw/R-FINS))
-        w (cw)]
-    (when (and failed? (g w rw/W-RELEASED))
-      (let [report (or (g w rw/W-CLOSE-FAILURES) (sorted-map))]
-        (s! w rw/W-CLOSE-FAILURES
-            (update report (id-of r) (fnil conj []) [region (gl r rw/R-EIDX) failure]))))
+        w (cw)
+        cancellation-failure? (and failed? (== 1 (gl r rw/R-MODE)))
+        request-cut (when (or cancellation-failure? (logging? w))
+                      (lt/locked #(vector (some? (g w rw/W-CLOSE))
+                                          (when (logging? w)
+                                            (count @(:close-events (g w rw/W-FAMILY)))))))]
+    (when cancellation-failure?
+      (let [run (id-of r) release (gl r rw/R-EIDX)]
+        (if (first request-cut)
+          (lt/locked #(s! w rw/W-CLOSE-FAILURES
+                          (update (or (g w rw/W-CLOSE-FAILURES) (sorted-map)) run
+                                  (fnil conj []) [region release failure])))
+          (let [event {:world (id-of w) :run run :region region :release release :error failure}]
+            (aadd! (g w rw/W-AFTER) #(log-cleanup-failure! event))))))
     (let [outcome
           (cond
             (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
@@ -2030,7 +2045,7 @@
                         (if prior (ex-cause body) body)) true])
             failed? [failure true]
             :else [body body-failed?])]
-      (let [index (leave-finalizer! [failure failed?] outcome)]
+      (let [index (leave-finalizer! [failure failed?] outcome request-cut)]
       ;; Leave the clause's catch frame before the outer continuation runs.
         (if-let [log (g w rw/W-LOG)]
           (let [i index
@@ -5189,33 +5204,49 @@
 ;; child world it owns is complete or was collected. Cancellation settles at
 ;; once (T14); completion is when the work has physically stopped.
 
-(declare owned-done!)
+(declare owned-done! dispatch-after! world-close-failures close-owner)
+
+(defn- close-event! [w event]
+  (let [[previous _] (swap-vals! (:close-events (g w rw/W-FAMILY)) conj event)]
+    (count previous)))
+
+(defn- acknowledge-child! [o token reason]
+  (if (logging? o)
+    (lt/locked #(close-event! o [:ack (id-of o) (aget ^objects token 4) reason
+                                 (hs/kids-add! (g o rw/W-KIDS) -1)]))
+    (hs/kids-add! (g o rw/W-KIDS) -1)))
 
 (defn- kid-done!
   "Child token `t` ends once (the child completed, or was collected): its
    owner's obligation ends. Runs outside every gate (an after-gate action or
    a Cleaner). A counted child (C1c stage B) also ends its count: the owner
    runs [:owned-done s child], before which it cannot complete."
-  [^objects t]
+  [^objects t reason]
   (when (hs/flag-cas! (aget t 1) false true)
     (when-let [o (hs/deref-weak (aget t 0))]
-      (when-let [sid (aget t 2)]
-        (let [cid (aget t 3)] (internal! o #(owned-done! o sid cid))))
-      (let [k (g o rw/W-KIDS)]
-        (when (and (zero? (hs/kids-add! k -1)) (hs/kids-released? k))
-          (internal! o #(maybe-complete! o)))))))
+      ;; Request and direct acknowledgement linearize under the same lock.
+      ;; Only a counted scope or pending close needs an owner turn.
+      (let [pending? (lt/locked #(if (g o rw/W-CLOSE)
+                                   true
+                                   (do (acknowledge-child! o t reason) false)))
+            sid (aget t 2)]
+        (when (or pending? sid)
+          (let [item (fn []
+                       (when pending?
+                         (when-let [pending (g o rw/W-CLOSING-KIDS)]
+                           (s! o rw/W-CLOSING-KIDS (not-empty (dissoc pending t))))
+                         (acknowledge-child! o t reason))
+                       (when sid (owned-done! o sid (aget t 3)))
+                       (maybe-complete! o))]
+            ;; An inline owner must never run its turn on the Cleaner.
+            (if (= reason :collected)
+              (do (hs/mpsc-add! (ingress o) item)
+                  (hs/execute-surely! (hs/executor) #(handoff! o)))
+              (dispatch-after! o item))))))))
 
-(defn- complete-world!
-  "Marks `w` complete: its subscribers run and its owner is acknowledged,
-   both after the gate."
-  [w]
+(defn- complete-host-joins! [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
-    (when (g w rw/W-PUB-WORLD) (lt/locked #(s! w rw/W-PUB-WORLD nil)))
-    ;; the owner first: a subscriber may wait for the owner's completion
-    (when-let [kc (g w rw/W-KID-TOKEN)]
-      (when-let [t (hs/kid-finish! kc :done)]
-        (aadd! (g w rw/W-AFTER) #(kid-done! t))))
     (when-let [subs (g w rw/W-COMPLETE-SUBS)]
       (s! w rw/W-COMPLETE-SUBS nil)
       (dotimes [i (acount subs)]
@@ -5227,16 +5258,44 @@
       (s! w rw/W-JOIN-SUBS nil)
       (doseq [subs (vals m)] (deliver-subs! w subs)))))
 
+(defn- publish-close-outcome! [state report owner-token]
+  (let [[pending _] (reset-vals! state {:outcome report})]
+    ;; An owner subscriber can now observe this outcome. A child subscriber
+    ;; may in turn wait for that owner, so acknowledge before invoking it.
+    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done)))
+    (doseq [[live notify] (:subscribers pending)]
+      (when (hs/flag-cas! live true false)
+        (isolated! "close observer" #(notify report))))))
+
 (defn- maybe-complete!
-  "W1: complete once released, with no unretired run and no owned child
-   left; C1c stage B: no counted fork and nothing inherited to normalize."
+  "Publish physical closure once local cleanup and every accepted child have
+   retired. An unborn world's host joins may have been abandoned already."
   [w]
-  (when (and (g w rw/W-RELEASED) (not (g w rw/W-COMPLETE))
-             (zero? (gl w rw/W-RUNS))
-             (let [k (g w rw/W-KIDS)] (or (nil? k) (zero? (hs/kids-count k))))
+  (assert (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE)) "released world without a close request")
+  (when (and (g w rw/W-RELEASED)
+             (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS)))
+             (zero? (hs/kids-count (g w rw/W-KIDS)))
              (nil? (g w rw/W-OWNED-N))
-             (nil? (g w rw/W-NORMALIZE)))
-    (complete-world! w)))
+             (or (g w rw/W-UNBORN) (nil? (g w rw/W-NORMALIZE)))
+             (nil? (:outcome (g w rw/W-CLOSE))))
+    (when (logging? w)
+      (close-event! w [:terminal (id-of w) (gl w rw/W-RUNS) (boolean (g w rw/W-UNBORN))
+                       (boolean (g w rw/W-RELEASED)) (hs/kids-count (g w rw/W-KIDS))]))
+    (let [report (world-close-failures w)
+          state (lt/locked (fn []
+                             (let [request (g w rw/W-CLOSE)]
+                               (s! w rw/W-CLOSE
+                                   (assoc request :outcome report
+                                          :path (mapv id-of (take-while some? (iterate close-owner w)))
+                                          :cut (when (logging? w) (count @(:owner-events (g w rw/W-FAMILY))))))
+                               (s! w rw/W-PUB-WORLD nil)
+                               (:result request))))]
+      ;; Record terminal authority before removing the owner edge. Publish
+      ;; to host observers only after this gate (and any enclosing gate).
+      (s! w rw/W-CLOSE-FAILURES nil)
+      (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))]
+        (aadd! (g w rw/W-AFTER) #(publish-close-outcome! state report owner-token))))
+    (complete-host-joins! w)))
 
 (defn- owned-done!
   "C1c stage B: the counted child `cid` of scope `sid` completed or was
@@ -5265,7 +5324,7 @@
    action): if its owner accepted it and it never completed, the obligation
    ends (abandoned, F2). Runs outside every gate."
   [kc]
-  (when-let [t (hs/kid-finish! kc :collected)] (kid-done! t)))
+  (when-let [t (hs/kid-finish! kc :collected)] (kid-done! t :collected)))
 
 (defn- kid-collector
   "The collection action's owner acknowledgement for a world's kid cell,
@@ -5275,18 +5334,39 @@
   [kc]
   (fn [] (kid-collected! kc)))
 
-(defn- accept-child!
-  "R2: owner `w` takes an obligation for `child` until its completion or its
-   collection. A complete owner takes none. A child that is already done
-   (completed or collected) acknowledges at once. `sid`: the scope it is
-   counted on (C1c stage B), or nil."
-  [w child sid]
-  (when-not (g w rw/W-COMPLETE)
-    (let [t (object-array [(hs/weak w) (hs/flag false) sid (g child rw/ID)])
-          k (or (g w rw/W-KIDS)
-                (let [k (hs/kids)] (when (g w rw/W-RELEASED) (hs/kids-released! k)) (s! w rw/W-KIDS k) k))]
-      (hs/kids-add! k 1)
-      (when-not (install-owner-edge! child w nil t) (kid-done! t)))))
+(defn- reserve-child! [w child sid]
+  (lt/locked
+   (fn []
+     (let [counter (or (g w rw/W-KIDS)
+                       (let [k (hs/kids)] (s! w rw/W-KIDS k) k))
+           debt (hs/kids-add! counter 1)
+           token [(hs/weak w) (hs/flag false) sid (id-of child)]]
+       (object-array
+        (cond-> token
+          (logging? w) (conj (close-event! w [:reserve (id-of w) (id-of child) debt
+                                              (identical? w (cw)) (boolean (g w rw/W-RELEASED))]))))))))
+
+(defn- accept-child! [w child sid]
+  (let [t (reserve-child! w child sid)]
+    (when-not (install-owner-edge! child w nil t) (kid-done! t (hs/kid-token (g child rw/W-KID-TOKEN))))))
+
+(defn- publish-owned-child!
+  "Reserve the owner's debt before publishing its holder through ingress.
+   T21 can run between these steps. The reservation survives that cut."
+  [owner child publish]
+  (let [token (lt/locked #(when-not (or (g owner rw/W-CLOSE) (g owner rw/W-SHUT))
+                            (reserve-child! owner child nil)))]
+    (when (and token (not (install-owner-edge! child owner nil token)))
+      (kid-done! token (hs/kid-token (g child rw/W-KID-TOKEN))))
+    (when publish
+      (try (publish)
+           (catch #?(:clj Throwable :cljs :default) e
+             (s! child rw/W-SHUT :released)
+             (request-close! child nil)
+             (throw e))))
+    (if token
+      (dispatch-after! owner #(hold-child! owner (rv owner (g owner rw/W-ROOT)) child false))
+      (request-close! child nil))))
 
 (defn- dispatch-after!
   "Dispatch an already admitted or internal item without taking two gates: from inside
@@ -5335,10 +5415,12 @@
    Each entry identifies the run, region, release index and failure."
   [w]
   (require-world :world-close-failures w)
-  (into [] (mapcat (fn [[run entries]]
-                     (map (fn [[region release error]]
-                            {:run run :region region :release release :error error}) entries)))
-        (g w rw/W-CLOSE-FAILURES)))
+  (let [[outcome entries] (lt/locked #(vector (:outcome (g w rw/W-CLOSE)) (g w rw/W-CLOSE-FAILURES)))]
+    (or outcome
+        (into [] (mapcat (fn [[run failures]]
+                           (map (fn [[region release error]]
+                                  {:run run :region region :release release :error error}) failures)))
+              entries))))
 
 (defn complete?
   "Whether world `w` is complete (W1): a snapshot."
@@ -5415,8 +5497,7 @@
   (require-world :release-world w)
   ;; idempotent: releasing a released world does nothing (old discard). Not
   ;; an admission: a release racing another one finds it done under the gate
-  (when-not (g w rw/W-RELEASED)
-    (internal! w (fn [] (release-world* w))))
+  (request-close! w nil)
   ;; the root scope is the administrative allowance (I11a): not a row left
   (fn [] (when-let [reg (g w rw/W-REG)] (dec (hs/msize reg)))))
 
@@ -5424,6 +5505,10 @@
   "F4: releases a fork (T21 in it); its owner's marker goes (F2)."
   [w]
   (release-world! w))
+
+(defn- mark-released! [w]
+  (when-not (g w rw/W-CLOSE) (throw (ex-info "T21 requires a close request" {})))
+  (s! w rw/W-RELEASED true))
 
 (defn- release-world*
   "T21 inside `w`'s gate. Also the owner-close release of a fork (F2)."
@@ -5437,14 +5522,16 @@
       ;; in it runs, its copied finalizers included
       (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
           ;; the observer runs once the transition is complete (released)
-        (s! w rw/W-RELEASED true)
+        (mark-released! w)
         (s! w rw/W-WAITING-FINALIZERS nil)
         (s! w rw/W-INHERITED-WAITS false)
         (observe-commit! w item)
         (finish-metadata! w) (maybe-finish-token! w)
-          ;; nothing in it ever ran: complete at once (C1 W1, E4 abandonment)
-        (some-> (g w rw/W-KIDS) hs/kids-released!)
-        (complete-world! w))
+        ;; E4 abandons host joins immediately. Existing child reservations
+        ;; still acknowledge through ingress before publishing physical close.
+        (complete-host-joins! w)
+        (release-owned! w (id-of (g w rw/W-ROOT)))
+        (maybe-complete! w))
       (let [ex (released-ex)
             roots (g w rw/W-ROOTS)]
         (doseq [e (map #(rv w %) (hs/mvals roots))]
@@ -5468,8 +5555,7 @@
                 (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))))))
         (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
           ;; the observer runs once the transition is complete (released)
-          (s! w rw/W-RELEASED true)
-          (some-> (g w rw/W-KIDS) hs/kids-released!)
+          (mark-released! w)
           (observe-commit! w item))
         (maybe-complete! w)))))
 
@@ -5597,6 +5683,11 @@
                        (gl c rw/W-SWEEP-GEN) request-atom-sweep!
                        (kid-collector (g c rw/W-KID-TOKEN)) failed!)))
 
+(defn- copy-live-world [source]
+  (let [copy (aclone ^objects source)]
+    (when (g copy rw/W-RELEASED) (throw (released-ex)))
+    copy))
+
 (defn- fork-world*
   "D3: the copy-on-write fork of `w` at the current commit (MVCC, §2.7). O(1)
    in the world's rows: `w` keeps owning them and advances its ordinal, so it
@@ -5612,9 +5703,9 @@
    id unused."
   ([w] (fork-world* w nil))
   ([w init]
-   (let [id (alloc-id! w)
+   (let [c (copy-live-world w)
+         id (alloc-id! w)
          st (when init (init id))
-         c (aclone ^objects w)
          armed (g w rw/W-ARMED)
          o (rw/epoch-ordinal (g w rw/W-EPOCH))
          _ (share-token! w)
@@ -5677,6 +5768,8 @@
        ;; W-OUTSTANDING already includes the parent's pending discharges.
        (s! c rw/W-DISCHARGE (when o (seq (remove #(and armed (some? (hs/oset-get armed (id-of %))))
                                                  (hs/oset-vals o))))))
+     (s! c rw/W-CLOSING-KIDS nil)
+     (s! c rw/W-CLOSE nil)
      (s! c rw/W-KIDS nil)
      (s! c rw/W-KID-TOKEN (hs/kid-cell))
      (s! c rw/W-COMPLETE false)
@@ -5707,9 +5800,9 @@
    its birth fields (E4: unborn, its pending activation `act`, its owner, its
    initial world state), not yet published to its family (`publish-world!`)."
   [b act owner state]
-  (share-token! b)
-  (let [c (aclone ^objects b)
+  (let [c (copy-live-world b)
         id (alloc-id! b)]
+    (share-token! b)
     (s! c rw/ID id)
     (s! c rw/W-EPOCH (rw/epoch id 0))
     (s! c rw/W-FWD {})
@@ -5744,6 +5837,8 @@
     (s! c rw/W-DORMANT (g b rw/W-DORMANT))
     (s! c rw/W-OUTSTANDING (some-> (g b rw/W-OUTSTANDING) hs/oset-copy))
     (s! c rw/W-DISCHARGE (g b rw/W-DISCHARGE))
+    (s! c rw/W-CLOSING-KIDS nil)
+    (s! c rw/W-CLOSE nil)
     (s! c rw/W-KIDS nil)
     (s! c rw/W-KID-TOKEN (hs/kid-cell))
     (install-owner-edge! c owner nil nil)
@@ -5808,7 +5903,6 @@
    Returns the child."
   [w init-state mergeable?]
   (when (g w rw/W-UNBORN) (throw (ex-info "fork! of an unactivated instance" {})))
-  (when (g w rw/W-RELEASED) (throw (released-ex)))
   (let [c (fork-world* w (when init-state
                            (fn [id] (init-state (g w rw/W-STATE) {:world-id id}))))]
     (when mergeable?
@@ -5820,7 +5914,7 @@
          (catch #?(:clj Throwable :cljs :default) t
            ;; no host work is admitted to it after this decision
            (s! c rw/W-SHUT :released)
-           (release-child! w c)
+           (request-close! c nil)
            (throw (ex-info "fork!: the accepted child could not be published to its family; it is released"
                            {:spindel/unpublished true :child c} t))))
     ;; the child's inherited work is scheduled after this gate, also when
@@ -5873,15 +5967,12 @@
                   (when (g w rw/W-UNBORN) (throw (ex-info "fork! of an unactivated instance" {})))
                   (let [c (fork-world* w)]
                     (install-owner-edge! c owner nil nil)
-                    (publish-world! c)
                     (when (:mergeable? opts)
                       (s! c rw/W-MPARENT (g w rw/ID))
                       (s! c rw/W-MBASE {}))
                     ;; as activate!: the owner's gate is only tried, never waited
                     ;; for (E3); a released owner releases the child
-                    (try (host! owner #(own-child! owner (rv owner (g owner rw/W-ROOT)) c false))
-                         (catch #?(:clj Exception :cljs :default) _
-                           (release-child! w c)))
+                    (publish-owned-child! owner c #(publish-world! c))
                     (commit! w [:fork-host (g c rw/ID)])
                     ;; the child's inherited work is scheduled after this gate,
                     ;; also when the caller stopped waiting for the reply (D)
@@ -5976,7 +6067,7 @@
                           (let [x (rv parent basis)
                                 ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
                             (write-row! parent x ref v)))
-                        (release-child! parent child)
+                        (request-close! child nil)
                         true)))))))))))
 
 (defn seal!
@@ -6020,6 +6111,9 @@
     (let [t (hs/kid-token kc)]
       (when-not (or (nil? t) (keyword? t)) (hs/deref-weak (aget ^objects t 0))))))
 
+(defn- close-owner [w]
+  (or (owner-world w) (when (g w rw/W-UNBORN) (g w rw/W-PUB-WORLD))))
+
 (defn- transfer-cycle?
   "At the ownership CAS, follow incoming ownership and explicit cleanup edges
    from the proposed owner. Adding owner -> child closes a cycle iff this
@@ -6057,14 +6151,78 @@
              (when-not old (s! child rw/W-PUB-WORLD nil))
              installed?)))))))
 
-(deftype CleanupOperation [origin origin-id target child terminal state declaration-path declaration-cut])
+(deftype CleanupOperation [origin origin-id target child terminal state declaration-path declaration-cut close-result])
+
+(defn- close-withdrawal [state live]
+  ;; A retained withdrawal must not share its callback's JS closure context.
+  (fn []
+    (when (hs/flag-cas! live true false)
+      (swap! state #(if (:outcome %) % (update % :subscribers dissoc live))))
+    nil))
+
+(defn- subscribe-close! [state cb]
+  (let [live (hs/flag true)
+        [prior _] (swap-vals! state #(if (:outcome %) % (assoc-in % [:subscribers live] cb)))]
+    (when-let [report (:outcome prior)]
+      (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))]
+        (if (holding-gate?) (aadd! (g (cw) rw/W-AFTER) notify) (notify))))
+    (close-withdrawal state live)))
+
+(defn observe-close!
+  "Call cb with the ordered report when the target completes. Returns a withdrawal."
+  [op cb]
+  (require-body!)
+  (when-not (and (instance? CleanupOperation op) (.-close-result ^CleanupOperation op))
+    (throw (invalid-op :observe-close "expected a world close operation")))
+  (subscribe-close! (.-close-result ^CleanupOperation op) cb))
+
+(defn- request-close! [target origin]
+  ;; Ownership moves and the request share the family lifetime lock. The
+  ;; declaration cut contains only ids, so repeated requests need no live edge.
+  (let [[request first?]
+        (lt/locked
+         (fn []
+           (let [prior (g target rw/W-CLOSE)
+                 snapshot? (and origin (nil? (:outcome prior)))
+                 path (if snapshot?
+                        (mapv id-of (take-while some? (iterate close-owner target)))
+                        (:path prior))
+                 cut (if (and snapshot? (logging? target))
+                       (count @(:owner-events (g target rw/W-FAMILY))) (:cut prior))]
+             (when (and origin
+                        (not (and (identical? (g origin rw/W-FAMILY) (g target rw/W-FAMILY))
+                                  (some #{(id-of origin)} (next path)))))
+               (throw (invalid-op :close-world "close target must be an owned descendant")))
+             (if prior
+               [(assoc prior :path path :cut cut) false]
+               (let [request {:path path :cut cut :result (clojure.core/atom {:target target})}]
+                 (when (logging? target) (close-event! target [:request (id-of target)]))
+                 (s! target rw/W-CLOSE request)
+                 [request true])))))]
+    (when first? (dispatch-after! target #(release-world* target)))
+    request))
+
+(defn close-world!
+  "Request the physical close of an owned descendant. The observation origin
+   is explicit on the host, or selected by *world*. A slice acts in its world."
+  ([target] (close-world! (if (active-run) (cw) *world*) target))
+  ([origin target]
+   (require-world :close-world origin)
+   (require-world :close-world target)
+   (when (and (active-run) (not (identical? origin (cw))))
+     (throw (invalid-op :close-world "a slice must use its own observation origin")))
+   (let [{:keys [result path cut]} (request-close! target origin)]
+     (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) (id-of target)
+                        (hs/weak target) (g target rw/W-KID-TOKEN)
+                        (clojure.core/atom {:register (fn [ok _] (subscribe-close! result ok))})
+                        path cut result))))
 
 (defn- cleanup-admission! [w rid ^CleanupOperation op]
   (lt/locked
    (fn []
      (let [owner (hs/deref-weak (.-child op))
            cached (:outcome @(.-state op))
-           path (when owner (take-while some? (iterate owner-world owner)))
+           path (when owner (take-while some? (iterate (if (.-close-result op) close-owner owner-world) owner)))
            owned (some #(identical? % w) path)
            ;; Read after walking the chain: completion can remove the owner
            ;; token during the walk, before publishing the adapter cache.
@@ -6078,6 +6236,7 @@
         (when (logging? w)
           {:declared [(.-origin-id op) (.-target op) (.-declaration-path op)]
            :owner-cuts [(.-declaration-cut op) (count @(:owner-events (g w rw/W-FAMILY)))]
+           :close-operation? (boolean (.-close-result op))
            :owners (mapv id-of path)
            :terminal terminal
            :cached cached})]))))
@@ -6093,7 +6252,7 @@
                           (clojure.core/atom {:register register})
                           (when (logging? origin)
                             (mapv id-of path))
-                          (when (logging? origin) (count @(:owner-events (g origin rw/W-FAMILY)))))))))
+                          (when (logging? origin) (count @(:owner-events (g origin rw/W-FAMILY)))) nil)))))
 
 (defn cleanup-operation
   "Declare a one-shot observation of physical cleanup. The three-argument
@@ -6262,14 +6421,11 @@
     (if (or (nil? old) (identical? old new-owner) (some? (aget ^objects t1 2)))
       false
       (let [t2 (try
-                 (transfer-call! new-owner #(when % (kid-done! %))
+                 (transfer-call! new-owner #(when % (kid-done! % :rollback))
                                  (fn []
                                    (when-not (or (g new-owner rw/W-RELEASED) (g new-owner rw/W-COMPLETE)
                                                  (lt/locked #(transfer-cycle? child new-owner)))
-                                     (let [k (or (g new-owner rw/W-KIDS)
-                                                 (let [k (hs/kids)] (s! new-owner rw/W-KIDS k) k))]
-                                       (hs/kids-add! k 1)
-                                       (object-array [(hs/weak new-owner) (hs/flag false) nil (g child rw/ID)])))))
+                                     (reserve-child! new-owner child nil))))
                  ;; a released new owner refuses the host item: no reservation
                  (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
                    (if (:spindel/released (ex-data e)) nil (throw e))))]
@@ -6277,7 +6433,7 @@
           false
           (let [moved (try
                         (transfer-call!
-                         old #(when-not % (kid-done! t2))
+                         old #(when-not % (kid-done! t2 :rollback))
                          (fn []
                            (let [lk (g child rw/W-LOCK)]
                              (when-not (or (active-run) (hs/held? lk))
@@ -6292,7 +6448,7 @@
                                      ;; releases the child, and its obligation ends
                                      (aset h 0 nil)
                                      (hs/flag-set! (aget h 2) true)
-                                     (kid-done! t1)
+                                     (kid-done! t1 :transfer)
                                      ;; queued before the child can complete (its ack is
                                      ;; queued after, FIFO); scheduled after this gate (E3)
                                      (hs/mpsc-add! (g new-owner rw/W-INGRESS)
@@ -6303,7 +6459,7 @@
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e
                           (if (:spindel/released (ex-data e)) false (throw e))))]
-            (when-not moved (kid-done! t2))
+            (when-not moved (kid-done! t2 :rollback))
             (boolean moved)))))))
 
 (defn world-id
@@ -6384,7 +6540,7 @@
             ;; scheduled after the parent's gate is released (E3)
                       (aadd! (g w rw/W-AFTER) child)
                       (do (s! child rw/W-SHUT :released)
-                          (release-child! w child)))
+                          (request-close! child nil)))
                     (k [:parent child])))))
             (unwind! ek))))
 
@@ -6550,11 +6706,11 @@
   (when-not (identical? (g owner rw/W-FAMILY) (g basis rw/W-FAMILY))
     (throw (ex-info "instantiate: the owner belongs to an unrelated world" {:spindel/invalid :lineage}))))
 
-(defn- publish-instance! [child basis act]
+(defn- publish-instance! [child basis act owner]
   (publish-world! child)
   (when (logging? child)
     (lt/locked #(swap! (:owner-events (g child rw/W-FAMILY)) conj
-                       [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act])))
+                       [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act (id-of owner)])))
   child)
 
 (defn instantiate
@@ -6583,7 +6739,7 @@
      ;; and computed before anything is allocated
      (let [st (if init-state (init-state (g b rw/W-STATE)) (g b rw/W-STATE))
            act (:act pub)]
-       (publish-instance! (instance-world* b act owner st) b act)))))
+       (publish-instance! (instance-world* b act owner st) b act owner)))))
 
 (defn consume
   "S8: continues the run suspended at the publication only in `k` new
@@ -6632,7 +6788,7 @@
                 (s! r rw/R-FINS nil)    ; the continuation lives on in the instances only
                 (commit! w [:consume act k])
                 (let-go-world! pub)
-                (doseq [child instances] (publish-instance! child basis act))
+                (doseq [child instances] (publish-instance! child basis act owner))
                 instances)))))))))
 
 (defn dispose!
@@ -6659,9 +6815,7 @@
                (do
                  ;; F2: a released owner releases the still-unborn instance.
                  (when-let [pw (g w rw/W-PUB-WORLD)]
-                   (try (host! pw #(own-child! pw (rv pw (g pw rw/W-ROOT)) w false))
-                        (catch #?(:clj Exception :cljs :default) _
-                          (release-world* w))))
+                   (publish-owned-child! pw w nil))
                  (when-not (g w rw/W-RELEASED)
                    (s! w rw/W-UNBORN false)
                    (s! w rw/W-PENDING-ACT nil)
