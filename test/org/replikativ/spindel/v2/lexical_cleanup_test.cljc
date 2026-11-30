@@ -901,13 +901,14 @@
               _ (flush! pub some?)
               cell (rows/g parent rows/W-KID-TOKEN)
               read-token host/kid-token accept host/kid-accept!
-              reads (atom 0) accepts (atom 0)]
+              gate (v2/deferred parent) reads (atom 0) accepts (atom 0)]
           (with-redefs [host/kid-token (fn [c] (when (identical? c cell) (swap! reads inc)) (read-token c))
                         host/kid-accept! (fn [c t] (swap! accepts inc) (accept c t))]
             (case path
               :default (v2/fork! parent)
               :other-owner (v2/fork! root {:owner parent})
-              :effect (binding [v2/*world* parent] (task (v2/fork)))
+              :effect (binding [v2/*world* parent]
+                        (task (let [[side _] (v2/fork)] (when (= side :parent) (v2/await gate)))))
               :instantiate (v2/activate! (v2/instantiate @pub parent) nil)
               :consume (v2/activate! (first (v2/consume @pub 1 parent)) nil))
             (flush!)

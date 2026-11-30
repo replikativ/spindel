@@ -83,7 +83,7 @@
   #?(:clj (.addAndGet ^java.util.concurrent.atomic.AtomicLong k (long d))
      :cljs (aset k 0 (+ (aget k 0) d))))
 (defn kids-count [k]
-  #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)))
+  (if k #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)) 0))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.

@@ -200,15 +200,17 @@
 
 (deftest sci-finalizer-requests-and-joins-its-owned-world
   (checked
-   (let [w (s/vworld) target (v2/fork! w)
-         report (promise)
-         p (s/interpreter {:bindings {'child target 'close-child v2/close-world!
-                                      'observed #(deliver report %)}})]
-     (try
-       (is (= :protected
-              (s/outcome (ev w p "(task (try :protected (finally (observed (await-finalization (close-child child))))))"))))
-       (is (= [] (deref report 2000 ::timeout)))
-       (finally (v2/release-world! w))))))
+   (doseq [implicit? [false true]]
+     (let [w (s/vworld) target (v2/fork! w)
+           report (promise)
+           p (s/interpreter {:bindings {'child target 'close-child v2/close-world!
+                                        'observed #(deliver report %)}})]
+       (try
+         (when implicit? (v2/discard! target) (is (true? (v2/await-complete target 3000 false))))
+         (is (= :protected
+                (s/outcome (ev w p "(task (try :protected (finally (observed (await-finalization (close-child child))))))"))))
+         (is (= [] (deref report 2000 ::timeout)))
+         (finally (v2/release-world! w)))))))
 
 (deftest sci-report-cut-and-forked-close-operation
   (checked

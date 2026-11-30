@@ -78,8 +78,9 @@
         events (atom [])
         t (binding [v/*world* w]
             (let [d (v/deferred)] (task (try (v/await d) (finally (throw failure))))))]
-    (with-redefs [v/log-cleanup-failure! #(swap! events conj %)]
+    (with-redefs [v/log-cleanup-failure! #(swap! events conj (assoc % :under-gate (host/held? (rw/g w rw/W-LOCK))))]
       (v/cancel-task! t))
+    (is (= [false] (mapv :under-gate @events)))
     (is (= [failure] (mapv :error @events)))
     (is (= [(v/world-id w)] (mapv :world @events)))
     (v/release-world! w)
@@ -166,11 +167,12 @@
     (fn [flush!]
       (doseq [throw? [false true]]
         (let [w (v/world {:slice-ms 0}) owner (v/fork! w)
-              admitted (atom nil) report (atom nil)
+              admitted (atom nil) report (atom nil) published-child (atom nil)
               worlds (:worlds (rw/g w rw/W-FAMILY))
               insert host/mput!
               publish (fn [table id value]
                         (when (identical? worlds table)
+                          (reset! published-child (host/deref-weak value))
                           (reset! admitted (host/kids-count (rw/g owner rw/W-KIDS)))
                           (v/observe-close! (v/close-world! w owner) #(reset! report %))
                           (when throw? (throw (ex-info "publication failed" {}))))
@@ -181,6 +183,9 @@
             (is (= 1 @admitted)))
           (flush! report some?)
           (is (= [] @report))
+          (let [late (atom nil)]
+            (v/observe-close! (v/close-world! owner @published-child) #(reset! late %))
+            (is (= [] @late)))
           (is (zero? (host/kids-count (rw/g owner rw/W-KIDS))))
           (is (nil? (rw/g owner rw/W-CLOSING-KIDS)))
           (v/release-world! w)
@@ -227,6 +232,9 @@
           (v/discard! target)
           (v/release-world! w)
           (flush! w)
+          (is (= [] (let [seen (atom nil)]
+                      (v/observe-close! (v/close-world! w target) #(reset! seen %))
+                      @seen)) (name path))
           (let [events @(:close-events (rw/g w rw/W-FAMILY))]
             (is (= [:request :terminal] (mapv first (filter #(= id (second %)) events))) (name path)))
           (is (zero? (host/kids-count (rw/g w rw/W-KIDS))) (name path))
@@ -282,14 +290,20 @@
             instance (v/instantiate @publication)
             child (v/fork! w {:owner instance})
             native (v/fork! child)
-            ack (atom nil) abandoned (atom nil)
+            ack (atom nil) abandoned (atom nil) physical (atom nil) joined (atom nil)
             op (v/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
             held (binding [v/*world* child] (task (try nil (finally (v/await-finalization op)))))
             journal (:close-events (rw/g instance rw/W-FAMILY))
             physical? #(some (fn [[kind id]] (and (= :terminal kind) (= (v/world-id instance) id))) %)]
         (flush! ack some?)
         (v/on-complete instance #(reset! abandoned true))
-        (v/discard! instance)
+        (let [cap (v/close-world! w instance)]
+          (v/observe-close! cap #(reset! physical %))
+          (binding [v/*world* w]
+            (task (try nil (finally (reset! joined (v/await-finalization cap)))))))
+        (flush!)
+        (is (nil? @physical))
+        (is (nil? @joined))
         (flush! abandoned true?)
         (is (true? @abandoned))
         (is (v/complete? instance))
@@ -297,6 +311,8 @@
         (is (not (physical? @journal)))
         (@ack nil)
         (flush! journal physical?)
+        (flush! joined some?)
+        (is (= [] @physical @joined))
         (is (physical? @journal))
         (is (zero? (host/kids-count (rw/g instance rw/W-KIDS))))
         (v/dispose! @publication)
@@ -317,7 +333,7 @@
        (try
          (is (= true (deref entered 3000 false)))
          (let [cap (v/close-world! w target)
-               result (:result @(rw/g target rw/W-CLOSE))
+               result (:result (rw/g target rw/W-CLOSE))
                lock (rw/g target rw/W-LOCK)]
            (add-watch result ::published
                       (fn [_ _ prior next]
@@ -353,3 +369,131 @@
         (v/release-world! w)
         (flush! w)
         (host/fence! held)))))
+
+(deftest terminal-scope-child-remains-observable-from-an-ancestor
+  (with-turns
+    (fn [flush!]
+      (let [root (v/world {:slice-ms 0}) owner (v/fork! root) kid (atom nil)
+            parent (binding [v/*world* owner]
+                     (task (let [[side c] (v/fork)]
+                             (when (= side :parent) (reset! kid c)))))]
+        (flush! kid some?)
+        (flush! @kid)
+        (doseq [origin [root owner]]
+          (let [seen (atom nil)]
+            (v/observe-close! (v/close-world! origin @kid) #(reset! seen %))
+            (is (= [] @seen))))
+        (v/release-world! root)
+        (flush! root)
+        (host/fence! parent)))))
+
+(deftest released-source-refuses-each-host-fork-at-execution
+  (doseq [foreign? [false true] cleanup? [false true]]
+    (let [w (v/world {:slice-ms 0}) source (v/fork! w) owner (v/fork! w)
+          t (when cleanup? (binding [v/*world* source]
+                             (let [d (v/deferred)] (task (try (v/await d) (finally nil))))))]
+      (is (= true (v/host-call! source
+                                (fn [] (v/release-world! source)
+                                  (try (v/fork! source (when foreign? {:owner owner})) false
+                                       (catch #?(:clj Exception :cljs :default) e
+                                         (:spindel/released (ex-data e))))))))
+      (v/release-world! w)
+      (host/fence! t))))
+
+#?(:clj
+   (deftest idle-owner-acknowledges-without-dispatch
+     (doseq [reason [:done :collected]]
+       (let [owner (v/world {:slice-ms 0}) child (v/fork! owner)
+             ingress #'v/dispatch-after! dispatch @ingress calls (atom 0)]
+         (with-redefs-fn {ingress (fn [w f] (when (identical? w owner) (swap! calls inc)) (dispatch w f))}
+           #(case reason
+              :done (v/release-world! child)
+              :collected (#'v/kid-collected! (rw/g child rw/W-KID-TOKEN))))
+         (is (zero? @calls) (name reason))
+         (is (zero? (host/kids-count (rw/g owner rw/W-KIDS))))
+         (v/release-world! owner)))))
+
+(deftest close-administration-is-lazy
+  (let [w (v/world) child (v/fork! w)]
+    (is (nil? (rw/g child rw/W-KIDS)))
+    (is (nil? (rw/g child rw/W-CLOSE)))
+    (v/release-world! w)))
+
+#?(:clj
+   (deftest completion-checks-the-release-request-invariant
+     (let [w (v/world)]
+       (try
+         (rw/s! w rw/W-RELEASED true)
+         (is (thrown? AssertionError (#'v/maybe-complete! w)))
+         (finally (rw/s! w rw/W-RELEASED false) (v/release-world! w))))))
+
+(deftest released-savepoint-basis-cannot-create-an-instance
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms 0}) pub (atom nil)
+            _ (v/install-handlers! w {:p #(reset! pub %)})
+            publisher (binding [v/*world* w] (task (v/savepoint :p nil)))]
+        (flush! pub some?)
+        (v/release-world! (:basis @pub))
+        (flush! (:basis @pub))
+        (doseq [create [#(v/instantiate @pub) #(v/consume @pub 1)]]
+          (is (try (create) false (catch #?(:clj Exception :cljs :default) e (:spindel/released (ex-data e))))))
+        (v/dispose! @pub)
+        (v/release-world! w)
+        (flush! w)
+        (host/fence! publisher)))))
+
+#?(:clj
+   (deftest collection-needing-an-owner-turn-leaves-the-collection-thread
+     (let [owner (v/world {:slice-ms 0}) child (v/fork! owner)
+           resource (v/fork! child) finish (promise) dispatched (promise)
+           op (v/cleanup-operation child resource (fn [ok _] (deliver finish ok) nil))
+           held (binding [v/*world* child] (task (try nil (finally (v/await-finalization op)))))
+           check-var #'v/maybe-complete! check @check-var caller (Thread/currentThread)]
+       (try
+         (is (fn? (deref finish 3000 nil)))
+         (v/release-world! owner)
+         (with-redefs-fn {check-var (fn [w]
+                                      (when (identical? owner w) (deliver dispatched (Thread/currentThread)))
+                                      (check w))}
+           #(do (#'v/kid-collected! (rw/g child rw/W-KID-TOKEN))
+                (let [worker (deref dispatched 3000 nil)]
+                  (is (instance? Thread worker))
+                  (is (not (identical? caller worker))))))
+         (finally (when-let [f (deref finish 3000 nil)] (f nil))
+                  (host/fence! held))))))
+
+(deftest unpublished-host-and-effect-forks-remain-observable
+  (with-turns
+    (fn [flush!]
+      (doseq [path [:host :effect]]
+        (let [w (v/world {:slice-ms 0}) worlds (:worlds (rw/g w rw/W-FAMILY))
+              insert host/mput! child (atom nil) report (atom nil)]
+          (with-redefs [host/mput! (fn [m id value]
+                                     (if (identical? worlds m)
+                                       (do (reset! child (host/deref-weak value))
+                                           (throw (ex-info "registry insertion failed" {})))
+                                       (insert m id value)))]
+            (case path
+              :host (is (try (v/fork! w) false
+                             (catch #?(:clj Exception :cljs :default) e (:spindel/unpublished (ex-data e)))))
+              :effect (binding [v/*world* w] (task (v/fork))))
+            (flush! child some?))
+          (flush! @child)
+          (v/observe-close! (v/close-world! w @child) #(reset! report %))
+          (is (= [] @report) (name path))
+          (v/release-world! w)
+          (flush! w))))))
+
+(deftest refused-owner-reservation-grants-no-terminal-observation
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms 0}) owner (v/fork! w)]
+        (v/release-world! owner)
+        (flush! owner)
+        (let [child (v/fork! w {:owner owner})]
+          (flush! child)
+          (is (try (v/close-world! owner child) false
+                   (catch #?(:clj Exception :cljs :default) e (= :close-world (:spindel/invalid (ex-data e)))))))
+        (v/release-world! w)
+        (flush! w)))))

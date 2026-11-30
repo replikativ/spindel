@@ -230,6 +230,9 @@
      (is (not (member? w (v2/world-id c))) "no family membership")
      (is (true? (v2/await-complete c 2000 ::timeout))
          "the child is released and completes, although the observer throws at its T21")
+     (let [report (promise)]
+       (v2/observe-close! (v2/close-world! w c) #(deliver report %))
+       (is (= [] (deref report 2000 ::timeout))))
      (binding [*err* (java.io.StringWriter.)] (v2/release-world! w))
      (is (true? (v2/await-complete w 2000 ::timeout)) "the owner's obligation ended"))))
 
@@ -517,6 +520,9 @@
      (is (= :refused (v2/value t 2000 ::timeout)) "no host work is admitted to the child")
      (is (not (member? w (v2/world-id child))) "unpublished")
      (is (true? (v2/await-complete child 2000 ::timeout)) "its queued release completes it")
+     (let [report (promise)]
+       (v2/observe-close! (v2/close-world! w child) #(deliver report %))
+       (is (= [] (deref report 2000 ::timeout))))
      (is (false? @ran))
      (is (re-find #"fork publication failed" (str err)))
      (v2/release-world! w)
