@@ -702,7 +702,9 @@
     (.-recording ^DeltaableSet x)))
 
 (defn ^:no-doc record-update
-  "Call the updater with a clean wrapper and return [new-value operations]."
+  "Call the updater with a clean wrapper carrying a fresh recording identity
+   and return [plain-new-value operations]. Operations are nil unless the
+   result descends from that wrapper."
   [old f args]
   (let [wrapped (wrap-deltaable old)
         origin #?(:clj (Object.) :cljs (js-obj))
@@ -718,6 +720,5 @@
                  @wrapped [] (meta wrapped) origin)
                 :else wrapped)
         result (apply f input args)]
-    (if (identical? origin (recording-id result))
-      [@result (get-deltas result)]
-      [(unwrap-deltaable result) nil])))
+    [(unwrap-deltaable result)
+     (when (identical? origin (recording-id result)) (get-deltas result))]))
