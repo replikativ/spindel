@@ -469,9 +469,15 @@ first-class.
 - Lineage is held as ids.
 
 **G4 – performance.**
-- Hard gate: median ≤ 10× missionary `m/cp` on JVM and Node.
+- Hard gate: median ≤ 10× missionary `m/cp` on JVM and Node, measured at
+  steady state (on the JVM after at least 100,000 warmup updates per arm,
+  so that the optimizing compiler has run). Timings after a short warmup
+  (10,000 updates) are reported as cold-start figures and do not gate.
 - Goal: ≤ 1×. The hot-path spike measured 0.03–0.44× (§10).
 - Allocation per update ≤ 20× missionary.
+- Fork/savepoint resume is reported, not gated, against missionary, whose
+  arm models no isolation, cleanup or ownership. Its gate is set against a
+  baseline that keeps explicit immutable state and cleanup per branch.
 
 **G5 – verification.**
 - Safety (I1–I13, L1, L4 and the safety half of L5) is a proof gate in
