@@ -252,7 +252,7 @@
      :comps (tbl rw/T-COMP
                  (fn [c] {:owner (let [o (f c rw/OWNER)] (if (number? o) o (owner-id w o))) :inputs (mapv #(intern! w %) (f c rw/C-INPUTS))
                           :body (intern! w (f c rw/C-BODY)) :run (id (f c rw/C-RUN))
-                          :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
+                          :started (boolean (f c rw/C-STARTED)) :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)
                           :result (result w c) :idle (f c rw/C-IDLE)
                           :validity (let [v (f c rw/C-VALIDITY)]

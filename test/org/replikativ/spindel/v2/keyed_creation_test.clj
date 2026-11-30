@@ -1326,7 +1326,9 @@
                 (is (= 2 (count ds)))
                 (is (= [xid] (map :debtor (fired first-run))))
                 (is (> (epoch first-run) (stamp first-run)))
-                (is (= (epoch first-run) (epoch next-run) (stamp next-run)))
+                ;; With expiry the stale body wires two settled members. Each fires
+                ;; once before replacement, while the original cut-only run has no fill.
+                (is (= (+ (epoch first-run) (if expiry? 2 0)) (epoch next-run) (stamp next-run)))
                 (is (empty? (fired next-run)))
                 (is (= (epoch next-run) (get-in (proj w) [:comps cid :done-epoch])))))
             (cs)))
@@ -1432,3 +1434,17 @@
       (v2/write! s 8)
       (is (= 9 (now c)))
       (finally (stop)))))
+
+(deftest a-retired-unfinished-first-run-is-still-a-predecessor
+  (let [w v2/*world* gate (v2/deferred) c (spin (await gate))
+        cid (hid w c) stop (v2/observe! c (fn [_ _]))]
+    (stop)
+    (let [stop-again (v2/observe! c (fn [_ _]))]
+      (try
+        (v2/deliver! gate 7)
+        (is (= 7 (now c)))
+        (is (= [:start :dispatch]
+               (for [{[op id] :item} (verify/log w)
+                     :when (and (= cid id) (#{:start :dispatch} op))]
+                 op)))
+        (finally (stop-again))))))

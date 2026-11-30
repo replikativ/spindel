@@ -457,7 +457,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) n (:version c) (:result c) (:idle c) (:validity c) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-set-rank-id [n :- Nat, c :- CompRow] (= (comp-id (comp-set-rank n c)) (comp-id c)) (rfl))
 (a/theorem comp-set-rank-pending [n :- Nat, c :- CompRow] (= (:pending (comp-set-rank n c)) (:pending c)) (rfl))
 (a/structure RJ [] (node Nat) (need Nat))
@@ -526,7 +526,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn valid-edge [w :- World, c :- Nat, v :- Valid] EdgeRow
   (EdgeRow.mk 0 ek-dep c (:debtor v) cont-restart 0 ph-armed false true (:version v)
               true (deb-value w (:debtor v)) (:version v)))
@@ -574,7 +574,7 @@
               (if (Nat.beq (:done-epoch c) 0) (:epoch c) (+ (:epoch c) 1)) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-demand-row-id [c :- CompRow] (= (comp-id (comp-demand-row c)) (comp-id c)) (rfl))
 (a/theorem comp-demand-row-pending [c :- CompRow] (= (:pending (comp-demand-row c)) (:pending c)) (rfl))
 (a/defn demand-reactive [w :- World, d :- Nat] World
@@ -690,7 +690,7 @@
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
               (List.cons Created b (tbl-filter (created-other (:id b)) (:basis c)))
               (tbl-filter (created-other (:id b)) (:adopt-basis c)) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
-              (nat-del (:id b) (:prefix-creations c)) (:prefix-reads c)))
+              (nat-del (:id b) (:prefix-creations c)) (:prefix-reads c) (:started c)))
 (a/theorem comp-rebasis-id [b :- Created, c :- CompRow] (= (comp-id (comp-rebasis b c)) (comp-id c)) (rfl))
 (a/theorem comp-rebasis-pending [b :- Created, c :- CompRow] (= (:pending (comp-rebasis b c)) (:pending c)) (rfl))
 (a/defn respawn-raw [w :- World, r :- RunRow, x :- Nat] World
@@ -708,7 +708,7 @@
               (if (:idle c) (:basis c) (tbl-filter (created-other x) (:basis c)))
               (if (:idle c) (:adopt-basis c) (List.append Created (tbl-filter (created-is x) (:basis c)) (:adopt-basis c)))
               (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
-              (nat-del x (:prefix-creations c)) (:prefix-reads c)))
+              (nat-del x (:prefix-creations c)) (:prefix-reads c) (:started c)))
 (a/theorem comp-reject-row-id [x :- Nat, c :- CompRow] (= (comp-id (comp-reject-row x c)) (comp-id c)) (rfl))
 (a/theorem comp-reject-row-pending [x :- Nat, c :- CompRow] (= (:pending (comp-reject-row x c)) (:pending c)) (rfl))
 (a/defn t-reject [w :- World, st :- Nat, x :- Nat] Outcome
@@ -837,7 +837,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) rid (start-epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) false false
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) true))
 (a/theorem comp-start-row-id [rid :- Nat, c :- CompRow] (= (comp-id (comp-start-row rid c)) (comp-id c)) (rfl))
 (a/theorem comp-start-row-pending [rid :- Nat, c :- CompRow] (= (:pending (comp-start-row rid c)) (:pending c)) (rfl))
 
@@ -845,7 +845,7 @@
   (Bool.and (Nat.beq (:run c) 0)
     (Bool.and (Nat.beq (:done-epoch c) 0)
       (Bool.and (Nat.beq (:epoch c) 1)
-        (Bool.and (Bool.not (:restart c))
+        (Bool.and (Bool.not (Bool.or (:started c) (:restart c)))
           (Bool.and (created-empty (:adopt-basis c))
             (Bool.and (bases-empty (:adopt-baselines c)) (Bool.not (tbl-any (dep-of (:id c)) (:edges w))))))))))
 (a/defn start-raw [w :- World, c :- CompRow] World
@@ -896,13 +896,13 @@
 (a/defn new-comp-row [w :- World, id :- Nat, owner :- Nat, inputs :- (List Nat), body :- Nat] CompRow
   (CompRow.mk id owner inputs body 0 1 0 (marked-in id (:edges w)) 0 0 none-result false
               (List.nil Valid) (List.nil Created) (List.nil Created) (List.nil AdoptBase) 1 false false
-              (List.nil Nat) (List.nil PrefixRead)))
+              (List.nil Nat) (List.nil PrefixRead) false))
 (a/defn comp-adopt-row [c :- CompRow] CompRow c)
 (a/defn comp-replace-row [inputs :- (List Nat), body :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) inputs body (:run c) (+ (:epoch c) 1) (if (:idle c) 0 (:done-epoch c))
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) false (Bool.not (:idle c))
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-adopt-row-id [c :- CompRow] (= (comp-id (comp-adopt-row c)) (comp-id c)) (rfl))
 (a/theorem comp-adopt-row-pending [c :- CompRow] (= (:pending (comp-adopt-row c)) (:pending c)) (rfl))
 (a/theorem comp-replace-row-id [i :- (List Nat), b :- Nat, c :- CompRow] (= (comp-id (comp-replace-row i b c)) (comp-id c)) (rfl))
@@ -1104,12 +1104,12 @@
                 kept (tbl-filter (created-after has cut) current)
                 bs (:handles c) (:tomb c) (:restart c)
                 (if restart (created-ids kept) (List.nil Nat))
-                (if restart reads (List.nil PrefixRead)))))
+                (if restart reads (List.nil PrefixRead)) (:started c))))
 (a/defn comp-set-run [rid :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) rid (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) false false
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) true))
 (a/theorem comp-cut-row-id [restart :- Bool, reads :- (List PrefixRead), h :- Bool, k :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (comp-id (comp-cut-row restart reads h k bs c)) (comp-id c)) (rfl))
 (a/theorem comp-cut-row-pending [restart :- Bool, reads :- (List PrefixRead), h :- Bool, k :- Nat, bs :- (List AdoptBase), c :- CompRow] (= (:pending (comp-cut-row restart reads h k bs c)) (:pending c)) (rfl))
 (a/theorem comp-set-run-id [rid :- Nat, c :- CompRow] (= (comp-id (comp-set-run rid c)) (comp-id c)) (rfl))
@@ -1404,7 +1404,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) ep
               (:pending c) (:rank c) (if (res-same res (:result c)) (:version c) (+ (:version c) 1)) res (:idle c)
               (:validity c) (tbl-filter (creation-revisited c) (:basis c)) (List.nil Created) (List.nil AdoptBase) (:handles c) (:tomb c) (:restart c)
-              (List.nil Nat) (List.nil PrefixRead)))
+              (List.nil Nat) (List.nil PrefixRead) (:started c)))
 (a/theorem comp-result-row-id [res :- RunResult, ep :- Nat, c :- CompRow] (= (comp-id (comp-result-row res ep c)) (comp-id c)) (rfl))
 (a/theorem comp-result-row-pending [res :- RunResult, ep :- Nat, c :- CompRow] (= (:pending (comp-result-row res ep c)) (:pending c)) (rfl))
 (a/defn task-result-row [res :- RunResult, t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) res (:handles t) (:inputs t) (:local t)))
@@ -1980,7 +1980,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) 1 (:tomb c) (:restart c)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn task-first-handle [t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) (:result t) 1 (:inputs t) (:local t)))
 (a/defn source-first-handle [s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) 1 (:queue s) (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))
@@ -2748,7 +2748,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) 0 (:tomb c) (:restart c)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn task-no-handles [t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) (:result t) 0 (:inputs t) (:local t)))
 (a/defn source-no-handles [s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) 0 (:queue s) (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))

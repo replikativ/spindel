@@ -262,7 +262,8 @@
 (def ^:const C-KEPT-K 34)    ; T11 restart from the body: the creations kept in the basis, creation key -> row, until re-created; or nil
 (def ^:const C-REJ 35)       ; Z#83: keyed basis rows the current run rejected, adoption rows until T12 or the next cut removes them from the basis; vector or nil
 (def ^:const C-UNREAD 36)    ; unread INS tail length; after reshape, map by [at debtor-id] until INS is reordered
-(def ^:const C-SIZE 37)
+(def ^:const C-STARTED 37)   ; survives retirement and demotion, including an unfinished first run
+(def ^:const C-SIZE 38)
 
 ;; Task
 (def ^:const K-BODY 12)

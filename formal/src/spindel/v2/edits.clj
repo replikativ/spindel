@@ -51,7 +51,7 @@
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               n (:rank c) (:version c) (:result c) (:idle c) (:validity c) (:basis c)
               (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 
 (a/defn comp-inc-pending [c :- CompRow] CompRow (comp-set-pending (+ (:pending c) 1) c))
 (a/defn comp-dec-pending [c :- CompRow] CompRow (comp-set-pending (- (:pending c) 1) c))

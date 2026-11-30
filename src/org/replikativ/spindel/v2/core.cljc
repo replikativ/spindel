@@ -1191,7 +1191,8 @@
     (s! r rw/R-PATH (g x (if (comp? x) rw/C-PATH rw/K-PATH)))   ; §8.2 P3: fixed at creation
     (when (comp? x) (s! r rw/R-BIND (g x rw/C-BIND)))           ; a task's: start-task!
     (if (comp? x)
-      (do (s! x rw/C-RUN r)
+      (do (s! x rw/C-STARTED true)
+          (s! x rw/C-RUN r)
           (s! x rw/C-RUNS (inc (gl x rw/C-RUNS))))   ; §3.2: until its retirement
       (s! x rw/K-RUN r))
     (s! w rw/W-RUNS (inc (gl w rw/W-RUNS)))     ; C1 W1: until its retirement
@@ -1747,7 +1748,7 @@
   (s! c rw/C-QUEUED false)
   (when (needs-run? w c)
     (let [old (rv w (g c rw/C-RUN))
-          initial? (and (nil? old) (nil? (g c rw/C-DONE-EPOCH))
+          initial? (and (not (g c rw/C-STARTED))
                         (== 1 (gl c rw/C-EPOCH)) (nil? (g c rw/C-ADOPT))
                         (nil? (g c rw/C-ADOPT-BASE))
                         (zero? (acount (g c rw/C-INS))))

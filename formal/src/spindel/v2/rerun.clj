@@ -15,7 +15,7 @@
               (if (:idle c) (List.cons Valid (Valid.mk 0 0 0 0) (List.nil Valid)) (:validity c))
               (:basis c) (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c)
               (if (:idle c) (:restart c) true)
-              (:prefix-creations c) (:prefix-reads c)))
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem rerun-row-id [c :- CompRow] (= (comp-id (rerun-row c)) (comp-id c)) (rfl))
 (a/theorem rerun-row-pending [c :- CompRow] (= (:pending (rerun-row c)) (:pending c)) (rfl))
 

@@ -98,7 +98,7 @@
     {:scopes (tbl (:scopes w) (fn [x] {:parent (opt0 (:parent x)) :kind (kw-of scope-kinds (:kind x)) :open (:open x)}))
      :comps (tbl (:comps w)
                  (fn [c] {:owner (opt0 (:owner c)) :inputs (let [x (:inputs c)] (if (sequential? x) (vec x) x)) :body (:body c) :run (opt0 (:run c))
-                          :epoch (:epoch c) :done-epoch (opt0 (:done-epoch c)) :pending (:pending c)
+                          :started (boolean (:started c)) :epoch (:epoch c) :done-epoch (opt0 (:done-epoch c)) :pending (:pending c)
                           :rank (:rank c) :version (:version c) :result (result->edn (:result c))
                           :idle (:idle c)
                           :validity (let [vs (:validity c)]
@@ -228,6 +228,9 @@
                            (let [v (:validity c)]
                              (s/map->CompRow
                               {:id id :owner (nil0 (:owner c)) :inputs (inputs-val (:inputs c)) :body (nil0 (:body c))
+                               :started (if (contains? c :started) (:started c)
+                                          (boolean (or (:run c) (:done-epoch c)
+                                                       (some #(and (= id (:id %)) (:started %)) (:comps prev)))))
                                :run (nil0 (:run c)) :epoch (:epoch c) :done-epoch (nil0 (:done-epoch c))
                                :pending (:pending c) :rank (nil0 (:rank c)) :version (:version c)
                                :result (edn->result (:result c)) :idle (boolean (:idle c)) :restart (boolean (:restart c))

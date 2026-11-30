@@ -129,7 +129,9 @@
   ;; T3/T27: the next dispatch starts from the body even with fired dependencies.
   (restart Bool)
   ;; Candidates identify existing basis entries and dep edges. Rule R already retains both.
-  (prefix-creations (List Nat)) (prefix-reads (List PrefixRead)))
+  (prefix-creations (List Nat)) (prefix-reads (List PrefixRead))
+  ;; T5 is first demand even when an unfinished predecessor retired at epoch 1.
+  (started Bool))
 ;; Z#77: `local` = fork-local (created with the option or owned by a fork-local scope; fixed at creation)
 (a/structure TaskRow [] (id Nat) (owner Nat) (run Nat) (result RunResult) (handles Nat) (inputs (List Nat)) (local Bool))
 (a/structure RunRow []
