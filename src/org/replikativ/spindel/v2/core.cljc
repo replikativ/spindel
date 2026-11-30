@@ -1743,20 +1743,21 @@
   [w c]
   (s! c rw/C-QUEUED false)
   (when (needs-run? w c)
-    (let [ins (gm c rw/C-INS)
+    (let [old (rv w (g c rw/C-RUN))
+          initial? (zero? (acount (g c rw/C-INS)))
+          _ (when old (cancel! w old ::cancelled))
+          rej (take-rejected! w c)
+          _ (when (or (g c rw/C-UNREAD) (g c rw/C-KEPT-K))
+              (release-prefix! w c)
+              (doseq [x (take-rejected! w c)] (release-adopted! w (rv w x))))
+          ins (gm c rw/C-INS)
           restart? (g c rw/C-RESTART)
           ei (when-not restart? (earliest-fired w c))
           e (when ei (rv w (anth ins ei)))
-          old-unread (g c rw/C-UNREAD)
-          expired? (and e old-unread
-                        (if (number? old-unread)
-                          (>= (long ei) (- (acount ins) (long old-unread)))
-                          (contains? old-unread (edge-site e))))
-          k (when (and e (not expired?))
-              (g e rw/E-CONT))
+          epoch (gl c rw/C-EPOCH) ; expiry firings are visible; cut-induced firings must stale this run
+          k (when e (g e rw/E-CONT))
           body? (nil? k)
           at (if e (gl e rw/E-AT) -1)]
-      (when-let [old (rv w (g c rw/C-RUN))] (cancel! w old ::cancelled))
       (s! c rw/C-RESTART false)
       ;; The cut (`comp-cut-row`): the latest suffix replaces the adoption
       ;; basis and baselines, also when it is empty. The previous ones are
@@ -1764,30 +1765,15 @@
       ;; task nothing else retains (§3.3 step 1.2).
       (let [old-ab (g c rw/C-ADOPT)
             old-abk (g c rw/C-ADOPT-K)
-            old-bs (g c rw/C-ADOPT-BASE)
-            rej (take-rejected! w c)]
+            old-bs (g c rw/C-ADOPT-BASE)]
         (s! c rw/C-ADOPT nil)
         (s! c rw/C-ADOPT-K nil)
         (s! c rw/C-ADOPT-BASE nil)
-        ;; Expired candidates have no baseline or adoption in the replacement.
-        (when (or old-unread (g c rw/C-KEPT-K))
-          (release-prefix! w c)
-          (doseq [x (take-rejected! w c)] (release-adopted! w (rv w x))))
         ;; Suffix: dep edges after E are removed; those with a baseline keep
         ;; their debtors through the adoption baselines (§4.4, Z#21; the
         ;; model's `bases-of`). The baselines take their references before
         ;; any suffix edge is unlinked.
-        (let [keep (cond
-                     restart? 0
-                     (and e old-unread)
-                     (loop [n (acount ins)]
-                       (if (zero? n) 0
-                           (let [last-edge (rv w (anth ins (dec n)))
-                                 site (gl last-edge rw/E-AT)]
-                             (if (or (> site at) (and (== site at) (> (gl last-edge rw/ID) (gl e rw/ID))))
-                               (recur (dec n)) n))))
-                     ei (inc (long ei))
-                     :else (acount ins))]
+        (let [keep (if ei (inc (long ei)) 0)]
           (when (> (acount ins) keep)
             (let [bs (alist)
                   gone (alist)]
@@ -1836,8 +1822,8 @@
           (doseq [x rej] (ref-dec! w (rv w x)))))
       ;; A forced restart cut all the old edges above. An empty INS
       ;; after that cut is not evidence of a fresh T5 demand.
-      (let [t5? (and (not restart?) (nil? e) (zero? (acount ins)))
-            r (new-run! w c (g c rw/C-EPOCH))
+      (let [t5? (and initial? (not restart?) (nil? e))
+            r (new-run! w c epoch)
             ;; E is consumed in this commit (T11): re-armed with its delivery
             go (if (and e k)
                  (let [d (rv w (g e rw/E-DEBTOR))]
@@ -1859,7 +1845,7 @@
                  ;; Restart from the body. E (if any) is re-armed (removed if its
                  ;; debtor is final); its baseline advances when the new run reads
                  ;; it (Z#22).
-                 (do (when (and e (not expired?))
+                 (do (when e
                        (if (final? (rv w (g e rw/E-DEBTOR))) (remove-dep! w e) (s! e rw/E-ARMED true)))
                      #((g c rw/C-BODY) ok-k err-k)))]
         (commit! w [(if t5? :start :dispatch) (g c rw/ID) (g r rw/ID)])

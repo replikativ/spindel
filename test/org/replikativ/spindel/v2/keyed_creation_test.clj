@@ -1263,3 +1263,71 @@
       (v2/swap-deltas! a (fn [_] [3 [:second]]))
       (is (= [1 3 [:first :second]] (now c)))
       (finally (stop)))))
+
+(deftest expiry-can-fire-an-earlier-entry
+  (let [w v2/*world* mode (atom :first) child (atom nil)
+        never (v2/deferred) gate (v2/deferred) ready (v2/signal 1)
+        trigger (v2/signal 0) u (v2/signal 0)
+        c (spin (if (= :first (deref mode))
+                  (let [x (task (await never))]
+                    (reset! child x)
+                    (let [r (await-any [x ready])] (await-any [trigger]) r))
+                  (let [r (await-any [(deref child) ready]) n (iv/get-new (track u))]
+                    (await gate)
+                    [r n])))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= 1 (now c)))
+      (reset! mode :second)
+      (v2/write! trigger 1)
+      (v2/write! u 7)
+      (v2/deliver! gate 3)
+      (is (thrown-with-msg? Throwable #"cancelled" (now c)))
+      (let [p (proj w) cid (hid w c) row (get-in p [:comps cid])]
+        (is (= (:epoch row) (:done-epoch row)))
+        (is (not-any? #(and (= cid (:creditor %)) (= :fired (:phase %))) (vals (:edges p)))))
+      (finally (stop)))))
+
+(deftest cut-induced-invalidation-redispatches
+  (doseq [expiry? [false true]]
+    (let [w (v2/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
+      (try
+        (binding [v2/*world* w]
+          (let [never (v2/deferred) xh (atom nil) yh (atom nil)
+                d (spin (let [x (task (await never))] (reset! xh x) 11))
+                ds (v2/observe! d (fn [_ _]))
+                x @xh ready (v2/signal 5) trigger (v2/signal 0) u (v2/signal 0)
+                first? (atom expiry?)
+                c (spin (if (deref first?)
+                          (let [y (task (await never))]
+                            (reset! yh y)
+                            (await-any [trigger]))
+                          (let [v (await-any [x ready])
+                                _ (when expiry? (await-any [(deref yh) ready]))
+                                n (iv/get-new (track u))]
+                            (when (zero? n) (await-any [ready d]))
+                            (await never)
+                            [v n])))
+                cs (v2/observe! c (fn [_ _]))
+                cid (hid w c) xid (hid w x)]
+            (when expiry?
+              (reset! first? false)
+              (v2/write! trigger 1))
+            (ds)
+            (let [start (count (verify/log w))]
+              (v2/write! u 7)
+              (is (thrown-with-msg? Throwable #"cancelled" (now c)))
+              (let [ds (filter #(= [:dispatch cid] (take 2 (:item %))) (drop start (verify/log w)))
+                    [first-run next-run] ds
+                    epoch (fn [event] (get-in event [:proj :comps cid :epoch]))
+                    stamp (fn [event] (get-in event [:proj :runs (last (:item event)) :epoch]))
+                    fired (fn [event] (filter #(and (= cid (:creditor %)) (= :fired (:phase %)))
+                                              (vals (get-in event [:proj :edges]))))]
+                (is (= 2 (count ds)))
+                (is (= [xid] (map :debtor (fired first-run))))
+                (is (> (epoch first-run) (stamp first-run)))
+                (is (= (epoch first-run) (epoch next-run) (stamp next-run)))
+                (is (empty? (fired next-run)))
+                (is (= (epoch next-run) (get-in (proj w) [:comps cid :done-epoch])))))
+            (cs)))
+        (finally (v2/release-world! w))))))
