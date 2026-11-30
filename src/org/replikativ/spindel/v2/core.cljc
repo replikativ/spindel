@@ -4469,11 +4469,11 @@
 
 (defn handle? [x] (instance? Handle x))
 
-(deftype Ref [^objects cell family])
+(deftype Ref [^objects cell family receipt])
 
 (defn world-ref
-  "A world-neutral row reference. Capsule ownership belongs to Handle
-   objects and must never be copied into a Ref."
+  "A world-neutral row reference carrying the handle's release receipt.
+   Capsule ownership belongs to the handle objects."
   [h]
   (require-handle :world-ref h)
   (try
@@ -4490,7 +4490,7 @@
                         (aset ^objects ref-cell 0 row)
                         (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
                                                       (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs)))))))))
-      (Ref. ref-cell (g (.-w ^Handle h) rw/W-FAMILY)))
+      (Ref. ref-cell (g (.-w ^Handle h) rw/W-FAMILY) (.-receipt ^Handle h)))
     (finally (hs/fence! h))))
 
 (defn ref? [x] (instance? Ref x))
@@ -4516,7 +4516,7 @@
    (let [x (aget ^objects (.-cell ^Ref r) 0)]
      ;; a ref to a row whose creation is still queued binds later (world-ref)
      (when (and x (not (inherited? w x))) (throw (lineage-ex x)))
-     (new-handle w x))))
+     (new-handle w x (.-receipt ^Ref r)))))
 
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f

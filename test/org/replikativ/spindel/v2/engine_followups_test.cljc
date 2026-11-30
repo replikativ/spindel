@@ -70,6 +70,36 @@
 (deftest receipt-cuts
   (check-receipt-cuts (fn [w f] (binding [v/*world* w] (task (f))))))
 
+(deftest ref-aliases-share-the-handle-drop
+  (doseq [drop-alias [:release :collect]]
+    (with-turns
+      (fn [flush!]
+        (let [w (v/world {:verify? true :slice-ms 0})
+              cleaners (atom [])
+              register (fn [_ f] (swap! cleaners conj f))
+              old (with-redefs [hs/on-collect! register] (v/deferred w))
+              row (v/row-of old)
+              id (rw/g row rw/ID)
+              href (rw/g row rw/HREF)
+              deref-weak hs/deref-weak
+              h (v/host-call! w #(with-redefs [hs/deref-weak (fn [ref] (when-not (identical? ref href) (deref-weak ref)))]
+                                   (#'v/handle! w row)))
+              alias (with-redefs [hs/on-collect! register] (v/resolve-ref w (v/world-ref h)))
+              drops #(filter (fn [entry] (= [:handle-drop id] (:item entry))) (rw/g w rw/W-LOG))]
+          (try
+            (is (= 2 (handles w id)))
+            (v/release! h)
+            (flush!)
+            (is (= 1 (handles w id)))
+            (case drop-alias :release (v/release! alias) :collect ((second @cleaners)))
+            (flush!)
+            (is (= 1 (handles w id)) (name drop-alias))
+            ((first @cleaners))
+            (flush!)
+            (is (nil? (handles w id)))
+            (is (= [true true] (mapv :accepted (drops))) (name drop-alias))
+            (finally (v/release-world! w) (flush! w) (hs/fence! [old h alias]))))))))
+
 #?(:clj
    (defn check-pending-release [run]
      (doseq [[kind create] [[:source v/deferred]
