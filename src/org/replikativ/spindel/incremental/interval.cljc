@@ -65,9 +65,7 @@
                          (= new-value (.-new-value ^Interval other))
                          (= deltas (.-deltas ^Interval other))))
             (hashCode [_] (hash [old-value new-value deltas]))
-            (toString [this]
-                      (str "#Interval{" (when (baseline? this) (str ":old " (pr-str old-value) " "))
-                           ":new " (pr-str new-value) " :deltas " (pr-str deltas) "}"))]
+            (toString [this] (pr-str this))]
       :cljs [IEquiv
              (-equiv [_ other]
                      (and (instance? Interval other)
@@ -81,7 +79,9 @@
   (and (some? deltas)
        (try
          (= new (a/apply-deltas algebra old deltas))
-         (catch #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core.ExceptionInfo) _
+         ;; any failure to apply (also a platform exception on an
+         ;; unusable endpoint) means the deltas are not valid here
+         (catch #?(:clj Throwable :cljs :default) _
            false))))
 
 (deftype TypedInterval [algebra old-value new-value deltas]
@@ -119,9 +119,7 @@
                          (= new-value (.-new-value ^TypedInterval other))
                          (= deltas (.-deltas ^TypedInterval other))))
             (hashCode [_] (hash [algebra old-value new-value deltas]))
-            (toString [this]
-                      (str "#TypedInterval{" (when (baseline? this) (str ":old " (pr-str old-value) " "))
-                           ":new " (pr-str new-value) " :deltas " (pr-str deltas) "}"))]
+            (toString [this] (pr-str this))]
       :cljs [IEquiv
              (-equiv [_ other]
                      (and (instance? TypedInterval other)
@@ -131,6 +129,38 @@
                           (= deltas (.-deltas other))))
              IHash
              (-hash [_] (hash [algebra old-value new-value deltas]))]))
+
+;; Printing: a tag and the fields as a map, `:old` only with a baseline and
+;; the versions only when known. No reader is registered for the tags.
+(defn- print-fields [i]
+  (cond-> (array-map)
+    (instance? TypedInterval i) (assoc :algebra (.-algebra ^TypedInterval i))
+    (baseline? i) (assoc :old (get-old i))
+    true (assoc :new (get-new i) :deltas (get-deltas i))
+    (some? (:old-version i)) (assoc :old-version (:old-version i))
+    (some? (:version i)) (assoc :version (:version i))))
+
+(defn- print-tag [i]
+  (if (instance? TypedInterval i) "#spindel/typed-interval " "#spindel/interval "))
+
+#?(:clj
+   (do
+     (defmethod print-method Interval [i ^java.io.Writer w]
+       (.write w ^String (print-tag i))
+       (print-method (print-fields i) w))
+     (defmethod print-method TypedInterval [i ^java.io.Writer w]
+       (.write w ^String (print-tag i))
+       (print-method (print-fields i) w)))
+   :cljs
+   (extend-protocol IPrintWithWriter
+     Interval
+     (-pr-writer [i writer opts]
+       (-write writer (print-tag i))
+       (pr-writer (print-fields i) writer opts))
+     TypedInterval
+     (-pr-writer [i writer opts]
+       (-write writer (print-tag i))
+       (pr-writer (print-fields i) writer opts))))
 
 (defn interval
   "Create a shallow interval. The one-argument form has no old endpoint."

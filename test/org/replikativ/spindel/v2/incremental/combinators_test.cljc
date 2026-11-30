@@ -271,3 +271,29 @@
                        (= (a/apply-deltas sa/sequence-algebra (a/apply-deltas sa/sequence-algebra a d1) d2)
                           (a/apply-deltas sa/sequence-algebra a (iv/get-deltas m)))
                        (sound? sa/sequence-algebra m)))))
+
+(deftest intervals-print-as-tagged-fields
+  (is (= "#spindel/interval {:old 1, :new 2, :deltas [:op]}" (pr-str (iv/interval 1 2 [:op]))))
+  (is (= "#spindel/interval {:new 2, :deltas nil}" (pr-str (iv/interval 2)))
+      "no old endpoint without a baseline")
+  (is (= "#spindel/interval {:old nil, :new 2, :deltas nil}" (pr-str (iv/interval nil 2)))
+      "a present nil baseline prints")
+  (is (= "#spindel/interval {:old 1, :new 2, :deltas nil, :old-version 3, :version 4}"
+         (pr-str (iv/source-interval 1 2 nil 3 4))))
+  (is (= "#spindel/interval {:new 2, :deltas nil, :version 4}"
+         (pr-str (iv/source-interval nil 2 nil nil 4))))
+  (is (= (str "#spindel/typed-interval {:algebra " (pr-str a/scalar-algebra) ", :old 1, :new 2, :deltas 2}")
+         (pr-str (iv/typed-interval a/scalar-algebra 1 2 2))))
+  (is (= (str "#spindel/typed-interval {:algebra " (pr-str sa/sequence-algebra) ", :new [1], :deltas nil}")
+         (pr-str (iv/typed-interval sa/sequence-algebra [1]))))
+  (is (= (pr-str [(iv/interval 1)]) "[#spindel/interval {:new 1, :deltas nil}]") "nested"))
+
+(deftest typed-validity-checks-answer-false-on-unusable-endpoints
+  ;; a non-seqable endpoint makes applying a sequence diff throw a
+  ;; platform exception, not an ExceptionInfo; the checks still answer
+  (let [alg sa/sequence-algebra
+        ds (a/state-diff alg [1 2] [1 2 3])]
+    (is (false? (iv/has-deltas? (iv/typed-interval alg 5 [1 2 3] ds))))
+    (is (false? (iv/no-change? (iv/typed-interval alg 5 5 (a/empty-deltas alg {:value [1]})))))
+    (is (nil? (:deltas (iv/merge-intervals (iv/typed-interval alg 5 [1] ds)
+                                           (iv/typed-interval alg [1] [1 2] ds)))))))
