@@ -1946,8 +1946,8 @@ immutable map of counts read under the receiver's world gate:
 
 | Key | Count |
 |---|---|
-| `:worlds` | entries in the world family's weak registry (the world and its live forks) |
-| `:runs` | the receiver's unretired runs (C1) |
+| `:worlds` | entries in the world family's weak registry (every live world of the family, parent and siblings included) |
+| `:runs` | the receiver's unretired runs (C1); a fork not yet entered still counts the inherited runs its first entry retires (T28) |
 | `:pins` | distinct rows the receiver pins |
 | `:watches` | entries in the receiver's weak watch index |
 | `:handles` | logical handle allowances of registered computations, tasks and sources, inherited ones included; nil without a row registry |

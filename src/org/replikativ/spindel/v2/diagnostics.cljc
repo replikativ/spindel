@@ -6,9 +6,11 @@
 (defn census
   "Counts for world `w`, read under its gate, as an immutable map:
 
-   :worlds        entries in the family's weak world registry (`w` and its
-                  live forks; may include worlds awaiting finalizer removal)
-   :runs          unretired runs of `w`
+   :worlds        entries in the family's weak world registry (every live
+                  world of `w`'s family, parent and siblings included; may
+                  include worlds awaiting finalizer removal)
+   :runs          unretired runs of `w`; a fork not yet entered still counts
+                  the inherited runs its first entry retires (T28)
    :pins          distinct rows `w` pins
    :watches       entries in `w`'s weak watch index (tokens without
                   callbacks included; may include entries awaiting removal)
