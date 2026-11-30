@@ -348,12 +348,17 @@
 
 (defn- control-ex
   "An engine control signal (cancelled, closed, released, forked, unborn):
-   an ExceptionInfo without a stack trace on the JVM. It is a signal, not a
-   fault, and the engine makes one per affected entity: a trace each cost
-   ~1.5 KB per retained row (foerster: ~150 MB)."
+   an ExceptionInfo without a stack trace. It is a signal, not a fault, and
+   the engine makes one per affected entity: a trace each cost ~1.5 KB per
+   retained row (foerster: ~150 MB). On JS, ExceptionInfo copies `.stack`
+   from a new Error, which makes V8 capture and format the frames; the limit
+   is 0 only while this signal is made (its `.stack` is the header line)."
   [msg data]
   #?(:clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
-     :cljs (ex-info msg data)))
+     :cljs (let [limit (.-stackTraceLimit js/Error)]
+             (set! (.-stackTraceLimit js/Error) 0)
+             (try (ex-info msg data)
+                  (finally (set! (.-stackTraceLimit js/Error) limit))))))
 
 (defn cancelled-ex
   "The error a cancelled entity's creditors and cleanup slices receive."
