@@ -6620,10 +6620,10 @@
                                      :basis (aget cell 1) :state state :fork-local local nf))]))
 
 (defn- publication-world
-  "Choose the slice's world for a publication operation (Z#46). A fork
-   inherits the row but no publication authority. S3 alone reads the frozen
-   host anchor without acting on the original savepoint edge."
-  [^Publication pub use-basis?]
+  "Choose the slice's world for a publication operation (Z#46), or the
+   origin for a host call. S3 allows a descendant to use the frozen basis
+   while leaving the original savepoint edge alone."
+  [^Publication pub allow-descendant?]
   (prohibit-initializer-reentry!)
   (if (active-run)
     (let [w (cw)
@@ -6632,9 +6632,9 @@
                      (inherited-id? w origin (.-act pub)))
         (throw (ex-info "the publication is outside this world's lineage"
                         {:spindel/invalid :lineage :row (.-act pub)})))
-      (when (and (not use-basis?) (not= origin (id-of w)))
+      (when (and (not allow-descendant?) (not= origin (id-of w)))
         (throw (forked-ex)))
-      (if use-basis? (:world pub) w))
+      w)
     (:world pub)))
 
 (defn- let-go-world!
@@ -6789,8 +6789,9 @@
   "S3: a frozen fork of the publication's basis, not yet activated: the
    run's copy is parked on its savepoint, which is the fork's pending
    activation. Any number of instances are independent. The root scope of
-   `owner` (default: the publication's world) owns the instance once it is
-   activated. The owner must be of the same family. The pure `init-state`
+   `owner` owns the instance once it is activated. This defaults to the
+   slice's world in a slice, or the publication's world on the host. The
+   owner must be of the same family. The pure `init-state`
    (state -> state) runs before anyone can reach the instance."
   ([pub] (instantiate pub nil nil))
   ([pub owner] (instantiate pub owner nil))
@@ -6806,9 +6807,8 @@
      (require-instance-family! b owner)
      (when (:fork-local pub)
        (throw (invalid-op :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
-     ;; nobody else can reach the instance yet: its initial state is set
-     ;; directly, without a host item (so also from another world's slice),
-     ;; and computed before anything is allocated
+     ;; Compute the initial state before allocating the instance, then set
+     ;; it directly while the instance is still private.
      (let [initial (g b rw/W-STATE)
            st (if init-state (binding [*initializing-instance* true] (init-state initial)) initial)
            act (:act pub)]

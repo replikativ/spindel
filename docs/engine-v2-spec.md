@@ -1689,11 +1689,13 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
 - **S3 – instantiate.** `instantiate(P)` creates a frozen fork `W′` of
   `basis` *without activating it*:
   - its marker is created at activation (S4), owned by the root scope of
-    its *owner*: the publication's world by default, or another world of the
-    same family named at `instantiate(P, owner)`, e.g. a session's root, so
-    that instances outlive the world that published them (S8). S3 reads the
-    frozen anchor and leaves the original savepoint edge alone. The handler
-    runs as host code (Z#58);
+    its *owner*. In a slice this defaults to the slice's own world (Z#46),
+    which must contain the publication in its lineage. On the host this
+    defaults to the publication's world. `instantiate(P, owner)` can name
+    an owner of the same family, e.g. a session's root, so that instances
+    outlive the world that published them (S8). S3 reads the frozen anchor
+    and leaves the original savepoint edge alone. The handler runs as host
+    code (Z#58);
   - until activation `W′` is **unborn** (Z#58): host items commit, but its
     inherited work and dormant resources wait for S4;
   - refused (`::fork-local`, Z#77) when `R` is a run of a fork-local task:
