@@ -1335,7 +1335,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 | L5 | **Admission (A#8).** *Safety half (proved):* if no slice is runnable and some demanded computation is dirty, then at least one of these holds:
 - its dirty cone contains an entity blocked on a non-computation debtor (§4.5.6);
 - an eligible `needs-run` computation exists;
-- the cone contains a parked task that is not blocked. This alternative can coexist with eligible work, for example when the task awaits a fresh computation. Deriving a cyclic wait when the first two alternatives are excluded remains open. *Liveness half:* under weak fairness of T11 selection, continuous eligibility leads to an accepted dispatch. |
+- the cone contains a parked task that is not blocked. This alternative can coexist with eligible work, for example when the task awaits a fresh computation. Deriving a cyclic wait when the first two alternatives are excluded remains open. *Liveness half:* under weak fairness of T11 selection, continuous eligibility leads to an accepted dispatch. Progress beyond repeated dispatch additionally assumes that after external changes cease, only finitely many successive cuts invalidate their installed run. This assumption concerns convergence, independently of admission fairness. |
 
 ---
 
