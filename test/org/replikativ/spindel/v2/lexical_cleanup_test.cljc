@@ -34,7 +34,7 @@
         (is (= [inner outer] (:spindel/cleanup-failures (ex-data failure))))))
     (v2/release-world! w)))
 
-(defn- with-turns [f]
+(defn with-turns [f]
   (let [turns #?(:clj (java.util.concurrent.LinkedBlockingQueue.) :cljs (array))
         enqueue (fn [turn] #?(:clj (.add turns turn) :cljs (.push turns turn)))
         poll! (fn [] #?(:clj (.poll turns) :cljs (.shift turns)))
@@ -569,10 +569,11 @@
           (let [candidate (case kind
                             :instance (v2/instantiate @pub target)
                             :consume (first (v2/consume @pub 1 target))
-                            :fork (with-redefs [v2/host! (fn [owner f]
-                                                           (if (identical? owner target) (reset! accept f)
-                                                               (host! owner f)))]
-                                    (v2/fork! root {:owner target})))]
+                            :fork (let [enqueue host/mpsc-add!]
+                                    (with-redefs [host/mpsc-add! (fn [q f]
+                                                                   (if (identical? q (rows/g target rows/W-INGRESS))
+                                                                     (reset! accept f) (enqueue q f)))]
+                                      (v2/fork! root {:owner target}))))]
             (is (v2/transfer! target root))
             (let [moved? (v2/transfer! w candidate)]
               (is (false? moved?) (name kind))

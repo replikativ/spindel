@@ -176,7 +176,7 @@
      (let [n (next-id w)
            f (future (try (v2/fork! w {:init-state (fn [s _] (assoc s :k 1))}) (catch Throwable t t)))]
        (is (wait-until #(= 1 (queued))) "the fork is admitted and queued")
-       (#'v2/release-world* w)               ; T21 first
+       (v2/release-world! w)               ; T21 first
        (hs/unlock! lk)
        (#'v2/process! w)
        (let [r (deref f 2000 ::timeout)]
@@ -472,6 +472,9 @@
      (let [p (first @pubs)
            b (:basis p)
            bid (v2/world-id b)]
+       (let [child (v2/fork! w {:owner b})]
+         (is (true? (v2/await-complete child 2000 false)) "a frozen basis cannot accept a child")
+         (is (zero? (hs/kids-count (aget ^objects b rw/W-KIDS)))))
        (is (frozen? #(v2/activate! b :go)) "activate! is refused")
        (is (frozen? #(v2/swap-world! b assoc :k 1)) "a world-state change is refused")
        (is (frozen? #(v2/send-world! b (fn [] nil))) "a sent item is refused")

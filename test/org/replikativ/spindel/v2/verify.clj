@@ -424,6 +424,8 @@
            (.set log i (assoc (.get log i) :witnesses witnesses)))))
       {::ledger ledger})))
 
+(defn close-events [^objects w] @(:close-events (aget w rw/W-FAMILY)))
+
 (defn log
   "The commit log (opaque payloads are interned Nats already)."
   [w]

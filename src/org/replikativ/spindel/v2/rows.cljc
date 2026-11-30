@@ -183,7 +183,7 @@
 (def ^:const W-TOKENS 45)     ; MVCC: the cells of this world's forks' tokens, by ascending ordinal
 ;; C1 world completion (c1-cancellation-joins-design.md W1-W2, R1-R2)
 (def ^:const W-RUNS 46)       ; unretired runs (every task and computation run, cleanup included)
-(def ^:const W-KIDS 47)       ; child-world obligations: host/kids [count released-flag], never inherited
+(def ^:const W-KIDS 47)       ; child-world obligations: host/kids counter, never inherited
 (def ^:const W-KID-TOKEN 48)  ; host/kid-cell: the owner's token [owner-weak done-flag] and a completed flag
 (def ^:const W-COMPLETE 49)   ; released, no run left, every owned child complete or collected
 (def ^:const W-COMPLETE-SUBS 50) ; host terminal subscriptions [live-flag cb], never inherited
@@ -205,7 +205,9 @@
 (def ^:const W-INHERITED-WAITS 65)    ; inherited index needs first-activation failure
 (def ^:const W-CLOSE-FAILURES 66) ; current close report, ordered by run and lexical unwind
 (def ^:const W-HANDLE-DROPS 67) ; weak keys for T19 receipts in this world
-(def ^:const W-SIZE 68)
+(def ^:const W-CLOSE 68) ; request cut and shared terminal report, fresh in each world
+(def ^:const W-CLOSING-KIDS 69) ; strong until the owner processes this token's acknowledgement
+(def ^:const W-SIZE 70)
 
 ;; Scope
 (def ^:const S-PARENT 2)
