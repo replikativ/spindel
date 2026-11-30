@@ -298,7 +298,9 @@
 
             (let [result-2 @outer-spin]
               (is (= [:a] (:new result-2)) "After first conj")
-              (is (some? (:deltas result-2)) "Has deltas"))
+              ;; the accumulation starts at the first track, whose deltas
+              ;; are unknown, so the merged deltas stay unknown
+              (is (nil? (:deltas result-2)) "Unknown deltas"))
 
             ;; Second update
             (swap! items-sig conj :b)
