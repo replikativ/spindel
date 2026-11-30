@@ -1815,6 +1815,7 @@ the existing in-place resume, and `consume`/`dispose` (S8, S9).
   the observation-origin world, by an explicit origin argument or selected-world
   binding; the target is never an implicit origin. Host subscription/withdrawal
   requires no engine slice and grants no authority to await in another world.
+  Origin selection also does not bypass the target ownership/join restrictions.
   An unborn instance admits close by its designated owner. It follows E4 discard
   semantics, including abandonment of its copied work.
   Terminal close needs all local root-subtree obligations/resources and owned
