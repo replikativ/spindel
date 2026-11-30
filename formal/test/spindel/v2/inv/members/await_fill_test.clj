@@ -478,7 +478,7 @@
         out (checkpoint f [reused-source second-source reused-source deferred] s/am-all 2005 [deferred] [])
         wired (:world (:acc out)), e (row wired :edges reused-edge), a (row (:filled out) :acts (:next-id w))]
     (is (= reused-edge (get (:pairs out) reused-source)))
-    (is (= (dissoc before :phase :cont) (dissoc e :phase :cont)))
+    (is (= (assoc (dissoc before :phase :cont) :has-seen false :seen 0) (dissoc e :phase :cont)))
     (is (= 2 (count records)))
     (is (= 1 (count (:adopt-baselines (row wired :comps owner)))))
     (is (= (s/->RunResult s/res-ok 33) (nth (:slots a) 0) (nth (:slots a) 2)))

@@ -396,7 +396,7 @@
             (is (true? (edits/edge-ok-in W (engine/await-edge W r (:next-id w) mode k d))))
             (is (= (if old (:next-id W) (inc (:next-id W))) (:next-id (:world out))))
             (when old
-              (is (= (dissoc old :phase :cont) (dissoc (row (:world out) :edges eid) :phase :cont))))
+              (is (= (assoc (dissoc old :phase :cont) :has-seen false :seen 0) (dissoc (row (:world out) :edges eid) :phase :cont))))
             (recur (inc i) out (assoc expected d eid)))
           (do (is (= acc (engine/await-acc w r ds mode k mine)))
               (is (true? (:ok acc)))
@@ -451,7 +451,7 @@
             e (row after :edges reused-edge)]
         (is (= {leaf reused-edge} pairs))
         (is (= k (:cont e)))
-        (is (= (dissoc original :phase :cont) (dissoc e :phase :cont)))
+        (is (= (assoc (dissoc original :phase :cont) :has-seen false :seen 0) (dissoc e :phase :cont)))
         (is (= (inc (:next-id w)) (:next-id after)))
         (is (= records (vec (:adopt-baselines (row after :comps owner)))))))
     (testing "fresh siblings consume matching adoption and repeated slots alias intentionally"
