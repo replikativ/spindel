@@ -103,11 +103,12 @@
     (is (replay/coherent? before world evidence))
     (is (false? (replay/coherent? before world (assoc-in evidence [4 :reads 0 :version] 1))))))
 
+(def rewired-loser-program
+  (into (pop skipped-read-program)
+        [(t/await* 12 [4 3] s/am-any 1 14 []) (t/complete 12 s/res-ok 41)]))
+
 (deftest revisited-await-member-that-loses-is-undelivered
-  (let [program (into (pop skipped-read-program)
-                      [(t/await* 12 [4 3] s/am-any 1 14 [])
-                       (t/complete 12 s/res-ok 41)])
-        states (reductions step init program)
+  (let [states (reductions step init rewired-loser-program)
         {:keys [world ghost] :as post} (last states)
         loser (s/edge-find world 10)]
     (is (every? coherent? (butlast states)))

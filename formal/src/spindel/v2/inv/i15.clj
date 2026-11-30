@@ -198,6 +198,10 @@
   (intro h)
   (simp only [i15-current-edge h Bool.not_false Bool.true_or]))
 
+(a/theorem i15-reawait-undelivered [w :- World, k :- Nat, e :- EdgeRow]
+  (= (i15-current-edge w (edge-reawait k e)) true)
+  (exact (i15-unread-edge w (edge-reawait k e) (rfl))))
+
 (a/theorem i15-stale-delivered-edge [w :- World, e :- EdgeRow]
   (=> (= (:has-seen e) true) (= (Nat.beq (:seen e) (deb-version w (:debtor e))) false)
       (= (i15-current-edge w e) false))

@@ -75,26 +75,26 @@
               i15-restart-completion-regression]]
     (is (some? (.lookup ^ansatz.kernel.Env @a/ansatz-env (ansatz.kernel.Name/fromString (str n)))))))
 
-;; Check the final-debtor trace starting with the actual empty ghost. Its
-;; surviving live result includes a final delivery for which T6 consumed the
-;; edge. This is a limitation of the exact-surviving-edge I15 predicate.
-(defmacro certify-final-debtor []
-  (let [items trace/final-debtor-program
-        worlds (vec (reductions #(-> (engine/world-step %1 %2) :world) s/empty-world items))
-        w #(if (zero? %) 'empty-world (symbol (str "final-read-world-" %)))
-        g #(if (zero? %) 'i15-init (symbol (str "final-read-ghost-" %)))
+(defn- completion-certificate [label items coherent?]
+  (let [worlds (vec (reductions #(-> (engine/world-step %1 %2) :world) s/empty-world items))
+        nm (fn [suffix] (symbol (str label "-" suffix)))
+        w #(if (zero? %) 'empty-world (nm (str "world-" %)))
+        g #(if (zero? %) 'i15-init (nm (str "ghost-" %)))
         n (count items)]
     `(do
        ~@(mapcat (fn [i]
                    (let [it (item-term (items i)) out (list 'Outcome.mk (w (inc i)) true)]
                      [`(a/defn ~(w (inc i)) [] ~'World ~(literal (worlds (inc i))))
-                      `(a/theorem ~(symbol (str "final-read-step-" i)) []
-                         (~'= (~'world-step ~(w i) ~it) ~out) (~'rfl))
+                      `(a/theorem ~(nm (str "step-" i)) [] (~'= (~'world-step ~(w i) ~it) ~out) (~'rfl))
                       `(a/defn ~(g (inc i)) [] ~'I15Ghost (~'i15-track-step ~(g i) ~(w i) ~it ~out))]))
                  (range n))
-       (a/theorem ~'i15-final-read-before-t12 []
+       (a/theorem ~(nm "before-t12") []
          (~'= (~'i15 ~(w (dec n)) (:results ~(g (dec n)))) true) (~'rfl))
-       (a/theorem ~'i15-final-read-after-t12 []
-         (~'= (~'i15 ~(w n) (:results ~(g n))) false) (~'rfl)))))
+       (a/theorem ~(nm "after-t12") []
+         (~'= (~'i15 ~(w n) (:results ~(g n))) ~coherent?) (~'rfl)))))
 
-(certify-final-debtor)
+(defmacro certify-completions []
+  `(do ~(completion-certificate "i15-rewired-loser" trace/rewired-loser-program true)
+       ~(completion-certificate "i15-final-read" trace/final-debtor-program false)))
+
+(certify-completions)
