@@ -4,8 +4,7 @@
    clojure -M:bench -m cljs.main -t node -O advanced -d target/p11/out -o target/p11/census.js -c org.replikativ.spindel.v2.render-census
    node --expose-gc target/p11/census.js   (requires jsdom from npm ci)"
   (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
-            [org.replikativ.spindel.v2.rows :as rw]
-            [org.replikativ.spindel.v2.host :as host]
+            [org.replikativ.spindel.v2.diagnostics :as diag]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.v2.dom.elements :as el]
             [org.replikativ.spindel.v2.dom.render :as render]
@@ -42,13 +41,10 @@
       #?(:clj (reset! (:log discharge) [])))))
 
 (defn- observation [w i]
-  (v2/call-in! w
-               (fn []
-                 {:cycles i
-                  :rows (frequencies (map #(aget ^objects % rw/TYPE)
-                                          (host/mvals (aget ^objects w rw/W-REG))))
-                  :heap #?(:clj (.getUsed (.getHeapMemoryUsage (java.lang.management.ManagementFactory/getMemoryMXBean)))
-                           :cljs (aget (.memoryUsage js/process) "heapUsed"))})))
+  {:cycles i
+   :rows (:rows-by-kind (diag/census w))
+   :heap #?(:clj (.getUsed (.getHeapMemoryUsage (java.lang.management.ManagementFactory/getMemoryMXBean)))
+            :cljs (aget (.memoryUsage js/process) "heapUsed"))})
 
 (defn- check! [w i baseline]
   (let [sample (observation w i)
@@ -85,10 +81,7 @@
                    (.close (.-defaultView (.-ownerDocument container))))))))
 
 (defn -main [& _]
-  (let [w (v2/world {:verify? true :slice-ms nil})
-        ;; Verification's full replay log intentionally holds the workload history.
-        ;; Keep its row registry for the census, with recording switched off.
-        _ (aset ^objects w rw/W-LOG nil)
+  (let [w (v2/world {:verify-rows? true :slice-ms nil})
         source (v2/signal w 0)
         [container discharge] (fixture)
         run! (fn [from to] (doseq [i (range (inc from) (inc to))]
