@@ -24,3 +24,15 @@
                         oracle/read-log oracle/replay :divergences (filter :i15)))]
     (is (empty? (findings "await-any")))
     (is (empty? (findings "restart-skips-read")))))
+
+(deftest final-read-survives-collection
+  (let [log (oracle/read-log "test/spindel/v2/oracle/i15-final-read.edn")
+        released (first (filter #(= :handle-drop (first (:item %))) log))
+        read (first (:reads (first (vals (:witnesses released)))))]
+    (is (true? (:immutable read)))
+    (is (nil? (get-in released [:proj :sources (:debtor read)])))
+    (is (empty? (:divergences (oracle/replay log :strict? true))))
+    (let [[cid _] (first (:witnesses released))
+          corrupted (update-in log [(.indexOf log released) :witnesses cid :reads 0] dissoc :immutable)]
+      (is (seq (filter :i15 (:divergences (oracle/replay corrupted :strict? true))))
+          "a missing debtor alone cannot establish that the read was final"))))

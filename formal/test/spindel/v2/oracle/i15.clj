@@ -40,7 +40,8 @@
          :let [w (get witnesses id)
                es (filter #(and (= :dep (:kind %)) (= id (:creditor %)) (some? (:seen %))) (vals (:edges p)))
                pairs (if (:idle c) (:validity c) (map (juxt :debtor :seen) es))
-               observed (map (juxt :debtor :version) (:reads w))
+               mutable (remove :immutable (:reads w))
+               observed (map (juxt :debtor :version) mutable)
                old (get-in prev [:comps id])]
          issue (concat
                 (when-not (and w (sequential? (:reads w))) [{:reason :missing-witness}])
@@ -53,11 +54,15 @@
                   [{:reason :reads :saved (vec pairs) :body (vec observed)}])
                 (for [{:keys [debtor version value epoch] :as read} (:reads w)
                       :when (not (and (nat-int? debtor) (nat-int? version) (nat-int? value)
-                                      (pos-int? epoch) (<= epoch (:epoch w))))]
+                                      (pos-int? epoch) (<= epoch (:epoch w))
+                                      (boolean? (get read :immutable false))
+                                      (#{:ok :err} (get read :tag :ok))))]
                   {:reason :read-witness :read read})
-                (for [{:keys [debtor value] read-version :version} (:reads w)
+                (for [{:keys [debtor value tag] read-version :version} mutable
                       :when (and (or (live? c) (= read-version (version p debtor)))
-                                 (not= value (debtor-value p debtor)))]
+                                 (or (not= value (debtor-value p debtor))
+                                     (not= (or tag :ok)
+                                           (or (first (get-in p [:comps debtor :result])) :ok))))]
                   {:reason :read-value :debtor debtor :body value :current (debtor-value p debtor)})
                 (when (live? c)
                   (for [{:keys [debtor seen]} es :when (not= seen (version p debtor))]

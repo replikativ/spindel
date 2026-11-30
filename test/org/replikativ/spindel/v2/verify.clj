@@ -364,12 +364,16 @@
 
 (defn body-read
   "Call with the actual delivered value in the body, including on re-entry."
-  [debtor delivered]
-  (let [r (v2/active-run)
-        version (::version (meta delivered))]
-    (assert (nat-int? version) "untagged I15 input")
-    {:debtor (id (v2/row-of debtor)) :version version :epoch (f r rw/R-EPOCH)
-     :value (intern! (v2/cw) delivered)}))
+  ([debtor delivered] (body-read debtor delivered :ok))
+  ([debtor delivered tag]
+   (let [row (v2/row-of debtor)
+         r (v2/active-run)
+         version (::version (meta delivered))]
+     (assert (nat-int? version) "untagged I15 input")
+     (cond-> {:debtor (id row) :version version :epoch (f r rw/R-EPOCH)
+              :value (intern! (v2/cw) delivered)}
+       (= :err tag) (assoc :tag tag)
+       (#'v2/final? row) (assoc :immutable true)))))
 
 (defn body-result
   "Record the producing run's actual reads before T12 applies the equality cutoff.
