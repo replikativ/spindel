@@ -1313,7 +1313,7 @@
         waiter (cl/->CleanupWait token 19 19 0 true 201 202)
         parked (:world (en/t24-await active run 1 true waiter))
         resumed (:world (en/t25-complete parked 1 token false))
-        exit (en/t26-finish resumed run region true 56)
+        exit (en/t26-finish resumed run region true 56 false)
         [branch result continuation] (:control exit)]
     (is (false? (:accepted (en/t23-enter open run (assoc body :region 8)))))
     (is (false? (:accepted (en/t24-await active run 4 true waiter))))

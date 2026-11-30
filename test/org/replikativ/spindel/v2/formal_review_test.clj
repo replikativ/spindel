@@ -57,7 +57,7 @@
            drop (future (v2/release! s))]
        (is (nil? (deref drop 1000 ::timeout)))
        (is (= 3 (queued)))
-       (#'v2/release-world* w)                  ; T21 first
+       (v2/release-world! w)                  ; T21 first
        (hs/unlock! lk)
        (is (nil? (try (#'v2/process! w) nil (catch Throwable t t))))
        (run! #(deref % 1000 ::timeout) [op1 op2])
@@ -163,7 +163,7 @@
            _ (is (wait-until #(= 1 (queued))))
            b (future (binding [v2/*world* w] (v2/aseq [k 0] (when (< k 1) [k (inc k)]))))
            _ (is (wait-until #(= 2 (queued))))]
-       (#'v2/release-world* w)
+       (v2/release-world! w)
        (hs/unlock! lk)
        (is (nil? (try (#'v2/process! w) nil (catch Throwable t t))))
        (deref a 1000 nil) (deref b 1000 nil)

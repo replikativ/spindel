@@ -319,7 +319,7 @@
                               :observe (v2/observe! s (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))
                               :pin (v2/pin! s)))]
          (is (wait-until #(not (hs/mpsc-empty? (aget ^objects w rw/W-INGRESS)))) "admitted and queued behind the gate")
-         (#'v2/release-world* w)                  ; T21 first, under the held gate
+         (v2/release-world! w)                  ; T21 first, under the held gate
          (hs/unlock! lk)
          (deref queued 2000 ::timeout)
          (is (nil? (try (#'v2/process! w) nil (catch Throwable t t))) (str op ": the drainer gets no refusal"))

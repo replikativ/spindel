@@ -102,6 +102,7 @@
                                :else (do (System/gc) (Thread/sleep 25) (recur (inc n)))))
              "the stuck fork is collected")
          (is (true? (deref joined 2000 ::timeout)) "its collection ends the count")
+         (is (zero? (hs/kids-count (aget ^objects w rw/W-KIDS))) "owner ingress consumes the world debt")
          (is (= {:owned {} :normalize #{}} (counts w))))))))
 
 (deftest a-host-fork-inherits-and-drains-counts
@@ -137,7 +138,7 @@
          (is (true? (v2/await-complete w 2000 ::timeout))))))))
 
 (deftest completion-waits-for-owned-done
-  ;; Q16: the owner is released and its child completes (W-KIDS reaches 0)
+  ;; Q16: the owner is released and its child completes (acknowledgement queued)
   ;; while the owner's last run holds the gate; the run retires and the release
   ;; runs before [:owned-done], which alone may complete the world
   (checked
@@ -160,7 +161,7 @@
          (v2/release-world! w)
          (v2/release-world! child)
          (is (true? (v2/await-complete child 2000 ::timeout)))
-         (is (eventually #(zero? (hs/kids-count (aget ^objects w rw/W-KIDS)))) "W-KIDS is 0 before the retirement")
+         (is (= 1 (hs/kids-count (aget ^objects w rw/W-KIDS))) "debt remains until owner ingress runs")
          (deliver go true)
          (is (true? (v2/await-complete w 2000 ::timeout)))
          (is (= {:owned {} :normalize #{}} (deref done 2000 ::timeout)) "complete only with no count")
