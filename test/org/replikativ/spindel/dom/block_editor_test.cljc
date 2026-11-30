@@ -20,7 +20,7 @@
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.dom.elements :as el]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.foreach :as foreach]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.dom.render :as render]
@@ -609,7 +609,7 @@
        ;; to propagate deltas through the tree traversal.
        (reset-id-counter!)
        (with-ctx [ctx]
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                b1 {:id 1 :content "Block 1"}
                b2 {:id 2 :content "Block 2"}
                ;; Use flat list - pass deltaable directly to ifor-each
@@ -841,7 +841,7 @@
        (reset-id-counter!)
        (with-ctx [ctx]
          ;; Setup for CORRECT approach (pass interval)
-         (let [{:keys [discharge log]} (disch/make-mock-discharge)
+         (let [{:keys [discharge log]} (make-mock-discharge)
                items-sig-correct (sig/signal (d/deltaable-vector
                                               [{:id 1 :text "Item A"}
                                                {:id 2 :text "Item B"}]))
@@ -864,7 +864,7 @@
            @spin-correct
 
            ;; Setup for WRONG approach (pass :new)
-           (let [{:keys [discharge log]} (disch/make-mock-discharge)
+           (let [{:keys [discharge log]} (make-mock-discharge)
                  items-sig-wrong (sig/signal (d/deltaable-vector
                                               [{:id 1 :text "Item A"}
                                                {:id 2 :text "Item B"}]))
@@ -894,7 +894,7 @@
 
          ;; ============ TEST 1: MOVE (reorder) ============
            ;; Setup with interval approach
-            (let [{:keys [discharge log]} (disch/make-mock-discharge)
+            (let [{:keys [discharge log]} (make-mock-discharge)
                  ;; Simple flat list for move testing
                   items-sig (sig/signal (d/deltaable-vector
                                          [{:id 1 :text "First"}
@@ -919,7 +919,7 @@
               @render-spin)
 
            ;; Same with :new approach (loses deltas)
-            (let [{:keys [discharge log]} (disch/make-mock-discharge)
+            (let [{:keys [discharge log]} (make-mock-discharge)
                   items-sig (sig/signal (d/deltaable-vector
                                          [{:id 1 :text "First"}
                                           {:id 2 :text "Second"}
@@ -943,7 +943,7 @@
 
            ;; Indent uses update-by-key which produces :update delta
            ;; This shows that only the updated block is re-rendered
-            (let [{:keys [discharge log]} (disch/make-mock-discharge)
+            (let [{:keys [discharge log]} (make-mock-discharge)
                  ;; Create blocks: A, B, C - simple flat list
                  ;; Each block has a depth that affects its style
                   blocks-sig (sig/signal (d/deltaable-vector
@@ -972,7 +972,7 @@
               @render-spin)
 
            ;; Same with :new
-            (let [{:keys [discharge log]} (disch/make-mock-discharge)
+            (let [{:keys [discharge log]} (make-mock-discharge)
                   blocks-sig (sig/signal (d/deltaable-vector
                                           [{:id 1 :text "Block A" :depth 0}
                                            {:id 2 :text "Block B" :depth 0}

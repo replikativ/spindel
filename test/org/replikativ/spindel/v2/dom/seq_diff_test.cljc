@@ -12,28 +12,32 @@
    match the algebra's `apply-deltas` on the equivalent token vector."
   (:require #?(:clj  [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
-            [org.replikativ.spindel.dom.core :as dom]
             [org.replikativ.spindel.dom.discharge :as disch]
             [org.replikativ.spindel.incremental.algebra :as a]
-            [org.replikativ.spindel.incremental.sequence-algebra :as sa]))
+            [org.replikativ.spindel.incremental.sequence-algebra :as sa]
+            [org.replikativ.spindel.v2.dom.mock :as mock]))
 
 ;; =============================================================================
 ;; Test infrastructure
 ;; =============================================================================
+
+(defn- element
+  "A plain element vnode."
+  ([tag attrs] (element tag attrs []))
+  ([tag attrs children] {:tag tag :attrs attrs :children (vec children)}))
 
 (defn mk-vnode
   "Build a vnode whose :addr is namespaced by `token` so each test child
    has a unique stable address. The vnode is plain (no refs); we don't
    exercise lifecycle here — see seq-diff-ref-test for that."
   [token]
-  (-> (dom/make-vnode :div {:class (str "child-" (pr-str token))})
-      (assoc :addr [::test token])))
+  (assoc (element :div {:class (str "child-" (pr-str token))}) :addr [::test token]))
 
 (defn render-initial-children!
   "Render a parent with `tokens` as children. Returns a vector of
    element IDs (in order) and the vector of vnodes."
   [discharge tokens]
-  (let [parent-vnode (dom/make-vnode :div {} (mapv mk-vnode tokens))
+  (let [parent-vnode (element :div {} (mapv mk-vnode tokens))
         _parent-el (disch/render-initial! discharge parent-vnode)
         vnodes (:children parent-vnode)
         eids (mapv #(disch/get-element discharge (:addr %)) vnodes)]
@@ -132,7 +136,7 @@
    verify the resulting DOM token sequence equals what
    `SequenceAlgebra` predicts."
   [prev-tokens diff]
-  (let [{:keys [discharge log]} (disch/make-mock-discharge)
+  (let [{:keys [discharge log]} (mock/make-mock)
         {:keys [parent-el vnodes eids]}
         (render-initial-children! discharge prev-tokens)
         ;; Snapshot initial children.
@@ -277,7 +281,7 @@
 
 (deftest test-no-replace-when-no-change
   (testing "Permutation-only diff should not emit any :replace-child"
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
+    (let [{:keys [discharge log]} (mock/make-mock)
           {:keys [parent-el vnodes]}
           (render-initial-children! discharge [:a :b :c :d])
           log-before (count @log)]
@@ -297,12 +301,12 @@
 (deftest test-reconcile-in-place-for-compatible-change
   (testing "Change of a vnode that is reconcilable to the previous reuses the element"
     ;; Build prev with explicit addr, then change with same tag/key/addr.
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
-          old-vnode (-> (dom/make-vnode :div {:class "old"})
+    (let [{:keys [discharge log]} (mock/make-mock)
+          old-vnode (-> (element :div {:class "old"})
                         (assoc :key "k1" :addr ::stable-addr))
-          parent-vnode (dom/make-vnode :div {} [old-vnode])
+          parent-vnode (element :div {} [old-vnode])
           parent-el (disch/render-initial! discharge parent-vnode)
-          new-vnode (-> (dom/make-vnode :div {:class "new"})
+          new-vnode (-> (element :div {:class "new"})
                         (assoc :key "k1" :addr ::stable-addr))
           log-before (count @log)]
       (disch/apply-seq-diff! discharge parent-el
@@ -320,12 +324,12 @@
 
 (deftest test-replace-for-incompatible-change
   (testing "Change to a vnode with different :addr destroys and recreates"
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
-          old-vnode (-> (dom/make-vnode :div {:class "old"})
+    (let [{:keys [discharge log]} (mock/make-mock)
+          old-vnode (-> (element :div {:class "old"})
                         (assoc :addr ::addr-a))
-          parent-vnode (dom/make-vnode :div {} [old-vnode])
+          parent-vnode (element :div {} [old-vnode])
           parent-el (disch/render-initial! discharge parent-vnode)
-          new-vnode (-> (dom/make-vnode :span {:class "new"})
+          new-vnode (-> (element :span {:class "new"})
                         (assoc :addr ::addr-b))
           log-before (count @log)]
       (disch/apply-seq-diff! discharge parent-el
@@ -339,7 +343,7 @@
 
 (deftest test-doomed-prev-elements-removed-tail-to-head
   (testing "Doomed prev positions (π(i) ≥ size-after) are removed in reverse order"
-    (let [{:keys [discharge log]} (disch/make-mock-discharge)
+    (let [{:keys [discharge log]} (mock/make-mock)
           {:keys [parent-el vnodes]}
           (render-initial-children! discharge [:a :b :c :d :e])
           log-before (count @log)]
@@ -437,10 +441,9 @@
 ;; fragment's offset from the first prev-vnode's DOM element via
 ;; `child-index-of`, and adds it to every index op.
 ;;
-;; The MockDischarge can't know about DOM positions, but it CAN be
-;; wired to return a stubbed `child-index-of` for testing. The
-;; wrapper here intercepts that one protocol method and answers
-;; with the configured offset; everything else delegates.
+;; The wrapper here intercepts `child-index-of` and answers with the
+;; configured offset, as if siblings preceded the fragment; everything
+;; else delegates to the mock.
 ;; =============================================================================
 
 (defrecord OffsetMockDischarge [inner offset-val]
@@ -465,7 +468,7 @@
     (disch/default-insert-children! this p cs s)))
 
 (defn- make-offset-discharge [offset-val]
-  (let [{:keys [discharge log elements]} (disch/make-mock-discharge)]
+  (let [{:keys [discharge log elements]} (mock/make-mock)]
     {:discharge (->OffsetMockDischarge discharge offset-val)
      :log       log
      :elements  elements}))

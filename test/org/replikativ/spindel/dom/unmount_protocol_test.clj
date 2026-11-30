@@ -21,7 +21,7 @@
   See docs/engine-formalism.md §3.9."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.dom.render :as render]
@@ -37,7 +37,7 @@
 (deftest test-ifor-each-keyed-cache-is-evicted-on-unmount
   (testing "unmounting a subtree containing an ifor-each drops its keyed cache"
     (with-ctx [rt]
-      (let [{:keys [discharge]} (disch/make-mock-discharge)
+      (let [{:keys [discharge]} (make-mock-discharge)
             show? (sig/signal true)
             items [{:id 1 :t "a"} {:id 2 :t "b"} {:id 3 :t "c"}]
             the-spin (spin (el/div {:class "shell"}
@@ -61,7 +61,7 @@
 (deftest test-ifor-each-cache-survives-when-subtree-stays-mounted
   (testing "the eviction cascade must not drop a LIVE ifor-each's cache"
     (with-ctx [rt]
-      (let [{:keys [discharge]} (disch/make-mock-discharge)
+      (let [{:keys [discharge]} (make-mock-discharge)
             flag (sig/signal true)
             items [{:id 1 :t "a"} {:id 2 :t "b"}]
             the-spin (spin (el/div {:class "shell"}
@@ -79,7 +79,7 @@
 (deftest test-root-swap-calls-refs-on-unmount-and-evicts
   (testing "a changed root re-mounts with full teardown: refs nil-called, caches evicted"
     (with-ctx [rt]
-      (let [{:keys [discharge]} (disch/make-mock-discharge)
+      (let [{:keys [discharge]} (make-mock-discharge)
             loading? (sig/signal true)
             unmounts (atom 0)
             mounts (atom 0)
@@ -106,7 +106,7 @@
 (deftest test-root-swap-back-and-forth-is-bounded
   (testing "A->B->A re-claims addresses; caches stay bounded across N flips"
     (with-ctx [rt]
-      (let [{:keys [discharge]} (disch/make-mock-discharge)
+      (let [{:keys [discharge]} (make-mock-discharge)
             loading? (sig/signal true)
             the-spin (spin (if @(track loading?)
                              (el/div {:class "loading"} (el/p "LOADING"))

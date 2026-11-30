@@ -33,16 +33,18 @@
   **Attribute deltas** still come from `DeltaableMap` on attrs:
   `:add`, `:update`, `:remove`.
 
-  Implementations:
-  - DOMDischarge (browser.cljs)  — real browser DOM
-  - StringDischarge (string.cljc) — HTML string for SSR
-  - MockDischarge (this file)    — operation log for tests"
+  Implementations: the browser adapter (`v2.dom.browser`), the
+  headless test adapter (`v2.dom.mock`) and, until the old engine is
+  removed, its `dom.browser` DOMDischarge; SSR renders vnodes directly
+  (`dom.ssr`).
+
+  Lifecycle calls of a commit belong to its caller, through
+  `*mount-hooks*`; unbound, refs fire inline (the standalone contract)."
   (:require [org.replikativ.spindel.dom.core :as core]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.permutation :as perm]
-            [replikativ.logging :as log])
-  #?(:clj (:import [java.util Collections IdentityHashMap])))
+            [replikativ.logging :as log]))
 
 ;; =============================================================================
 ;; Discharge Protocol
@@ -129,7 +131,7 @@
 (declare render-initial!)
 (declare call-ref!)
 (declare call-refs-on-unmount!)
-(declare subtree-attached!)
+(declare attached!)
 
 ;; Track addresses claimed during the current render pass. If two different
 ;; vnodes try to claim the same :addr we have an addressing collision —
@@ -232,21 +234,6 @@
                         :new (vnode-fingerprint vnode)
                         :hint "Two vnodes claim the same :addr in one render pass. Use ifor-each for cardinality-variable lists, or split the call site so each sibling has a distinct source-loc. (Logged once per process — see logged-collisions atom.)"})))
         (swap! *rendered-addrs* assoc addr vnode)))))
-
-;; =============================================================================
-;; Attribute Delta Application
-;; =============================================================================
-
-(defn apply-attr-delta!
-  "Apply a single attribute delta to an element."
-  [discharge el delta]
-  (let [{:keys [delta path value]} delta
-        attr-name (first path)]
-    (case delta
-      :add (set-attribute! discharge el attr-name value)
-      :update (set-attribute! discharge el attr-name value)
-      :remove (remove-attribute! discharge el attr-name)
-      nil)))
 
 ;; =============================================================================
 ;; Key-aware reconciliation
@@ -489,7 +476,7 @@
              (let [new-el (render-initial! discharge new-vnode)]
                (when new-el
                  (insert-child! discharge parent-el new-el (+ offset k))
-                 (subtree-attached!)
+                 (attached!)
                  (shift-positions-on-insert! tracker k))))
 
           ;; Prev source, survives.
@@ -511,7 +498,7 @@
                    (call-refs-on-unmount! old-vnode)
                    (when-let [new-el (render-initial! discharge new-vnode)]
                      (replace-child! discharge parent-el new-el (+ offset k))
-                     (subtree-attached!))))))
+                     (attached!))))))
 
           ;; Source is doomed — this position must be a grown slot or
           ;; the diff is malformed. Skip silently; producer error
@@ -549,7 +536,7 @@
           child-el (render-initial! discharge value)]
       (when child-el
         (insert-child! discharge el child-el index)
-        (subtree-attached!)))
+        (attached!)))
 
     ;; Simple remove
     :remove
@@ -581,7 +568,7 @@
           (let [child-el (render-initial! discharge value)]
             (when child-el
               (replace-child! discharge el child-el index)
-              (subtree-attached!))))))
+              (attached!))))))
 
     ;; Fragment becoming visible: render and insert all items
     :add-fragment
@@ -594,7 +581,7 @@
         (let [child-el (render-initial! discharge item)]
           (when child-el
             (insert-child! discharge el child-el (+ start-idx offset))
-            (subtree-attached!)))))
+            (attached!)))))
 
     ;; Fragment becoming nil: remove all items
     :remove-fragment
@@ -627,7 +614,7 @@
         (let [child-el (render-initial! discharge item)]
           (when child-el
             (insert-child! discharge el child-el (+ index offset))
-            (subtree-attached!)))))
+            (attached!)))))
 
     ;; Fragment → Single: remove all items, insert single
     :replace-fragment-with-single
@@ -647,7 +634,7 @@
       (let [child-el (render-initial! discharge value)]
         (when child-el
           (insert-child! discharge el child-el index)
-          (subtree-attached!))))
+          (attached!))))
 
     ;; Fragment internal update: apply adjusted deltas
     :fragment-update
@@ -674,7 +661,7 @@
         (let [child-el (render-initial! discharge item)]
           (when child-el
             (insert-child! discharge el child-el (+ start-idx offset))
-            (subtree-attached!)))))
+            (attached!)))))
 
     ;; Move child within collection (reordering)
     :move
@@ -716,92 +703,34 @@
                                          :el el
                                          :error e})))))
 
-;; Mount refs are a COMMIT-TIME effect (engine-formalism §3.9 R5). Inside a
-;; commit, `render-initial!` creates a subtree DETACHED — its parent's
-;; `append-child!` / `insert-child!` / `replace-child!` runs only after it
-;; returns — so a ref fired from inside it saw a node with no parent: no
-;; `.closest`, no `.isConnected`, no layout. Every consumer had to defer with
-;; requestAnimationFrame. Instead, while a commit is in progress mount refs are
-;; QUEUED here, and `with-mount-effects` fires them once every DOM write of the
-;; commit has landed (and the caches have advanced).
-;;
-;; Order: each created subtree contributes its refs in POST-ORDER (descendants
-;; before their ancestor, siblings left to right — the order `render-initial!`
-;; finishes elements in); subtrees contribute in the order the commit created
-;; them. Unmount refs (nil) are NOT queued: they fire during the walk, while
-;; the departing element is still attached, which is what a cleanup wants.
-;;
-;; Attachment is tracked, so a commit that throws partway still fires the refs
-;; of the subtrees it DID attach (their elements are in the tree, and a ref is
-;; often what pairs with a later `(ref nil)`), and none of the subtree that was
-;; built but never attached. A commit attaches subtrees one at a time — build
-;; one with `render-initial!`, attach it, build the next — so the queue is two
-;; vectors: `:pending` (the subtree under construction, not yet in the tree)
-;; and `:attached`. Every commit-time attach of a `render-initial!` result
-;; calls `subtree-attached!`, which moves `:pending` over.
-(def ^:dynamic *mount-effects*
-  "A volatile of `{:attached [[vnode el] ...] :pending [[vnode el] ...]}` —
-   the mount refs pending for the current commit — or nil outside a commit
-   (then `render-initial!` fires refs inline — the standalone contract, where
-   the caller owns attachment)."
-  nil)
-
+;; Lifecycle calls during a commit are the caller's: it binds `*mount-hooks*`
+;; around the commit and hears every element `render-initial!` creates, every
+;; subtree a removal detaches and every created subtree attached to the tree.
+;; Unbound — `render-initial!` or a delta applied outside a commit — a ref
+;; fires inline: on the created element (post-order, while the subtree is
+;; still detached; the caller owns attachment) and with nil on removal.
 (def ^:dynamic ^:no-doc *mount-hooks*
-  "The commit hooks of an engine-v2 mount (`v2.dom.render`), or nil. When
-   bound to `{:created (fn [vnode el]) :removed (fn [vnode])}`, the mount
-   owns every lifecycle call: `render-initial!` reports each element it
-   creates to `:created` (post-order, whether or not it has a `:ref`) and
-   calls no ref, and a removal reports the departing subtree to `:removed`
-   (before it is detached) instead of calling refs with nil. Unbound, refs
-   behave as described at `*mount-effects*`."
+  "The commit hooks of a mount (`v2.dom.render`), or nil. When bound to
+   `{:created (fn [vnode el]) :removed (fn [vnode]) :attached (fn [])}`,
+   the mount owns every lifecycle call: `render-initial!` reports each
+   element it creates to `:created` (post-order, whether or not it has a
+   `:ref`) and calls no ref, a removal reports the departing subtree to
+   `:removed` (before it is detached) instead of calling refs with nil, and
+   each attach of a `render-initial!` result to the parent calls the
+   optional `:attached`."
   nil)
 
 (defn- mount-ref!
   [vnode el]
   (if-let [h *mount-hooks*]
     ((:created h) vnode el)
-    (when (:ref vnode)
-      (if-let [q *mount-effects*]
-        (vswap! q update :pending conj [vnode el])
-        (call-ref! vnode el)))))
+    (call-ref! vnode el)))
 
-(defn subtree-attached!
-  "Record that the subtree(s) `render-initial!` just built have been attached
-   to the committed tree (or the render container). Their queued mount refs
-   now fire even if the rest of the commit throws. Call it right after the
-   `insert-child!` / `replace-child!` / `appendChild` that attaches a
-   `render-initial!` result; a no-op outside `with-mount-effects`."
+(defn- attached!
+  "The subtree(s) `render-initial!` just built were attached to the parent."
   []
-  (when-let [q *mount-effects*]
-    (vswap! q (fn [{:keys [attached pending]}]
-                {:attached (into attached pending) :pending []}))))
-
-(defn with-mount-effects
-  "Run `(f)` as one commit step: every mount ref `render-initial!` produces
-   inside it is deferred until `f` returns, then fired in queue order (see
-   `*mount-effects*`). Returns `f`'s value.
-
-   If `f` throws, the refs of the subtrees it had already attached
-   (`subtree-attached!`) fire, in queue order, and the exception is rethrown;
-   refs of a subtree built but never attached are dropped.
-
-   Nested calls get their own queue — a commit triggered synchronously from
-   inside another commit's ref flushes on its own completion."
-  [f]
-  (let [q (volatile! {:attached [] :pending []})
-        result (try
-                 (binding [*mount-effects* q] (f))
-                 (catch #?(:clj Throwable :cljs :default) e
-                   (doseq [[vnode el] (:attached @q)]
-                     (call-ref! vnode el))
-                   (throw e)))
-        {:keys [attached pending]} @q]
-    ;; on completion everything queued is in the tree: a `render-initial!`
-    ;; result the commit attaches without calling `subtree-attached!` is
-    ;; still `:pending` here, and it fires in creation order all the same
-    (doseq [[vnode el] (into attached pending)]
-      (call-ref! vnode el))
-    result))
+  (when-let [f (:attached *mount-hooks*)]
+    (f)))
 
 (defn ^:no-doc call-refs-on-unmount!
   "Recursively call ref callbacks with nil for a vnode and its descendants.
@@ -839,10 +768,10 @@
   "Render entire vdom tree to target for initial mount.
 
   Creates all elements and stores references. Returns the subtree's root
-  element DETACHED — attaching it is the caller's job. Inside
-  `with-mount-effects` (every commit point does this) `:ref` callbacks are
-  queued and fire after the commit's DOM writes; outside one they fire
-  inline, post-order, on the still-detached subtree."
+  element DETACHED — attaching it is the caller's job. Under
+  `*mount-hooks*` each created element is reported to `:created`;
+  unbound, `:ref` callbacks fire inline, post-order, on the still-detached
+  subtree."
   [discharge vnode]
   (cond
     (nil? vnode)
@@ -896,87 +825,10 @@
         (when deferred-value
           (set-attribute! discharge el :value deferred-value)))
 
-      ;; Ref callback for the fully rendered element — queued until the
-      ;; commit's DOM writes have landed when inside `with-mount-effects`
+      ;; the fully rendered element: to the mount's hook, or its ref inline
       (mount-ref! vnode el)
 
       el)
 
     :else
     nil))
-
-;; =============================================================================
-;; Mock Discharge (for testing)
-;; =============================================================================
-
-(defrecord MockDischarge [log elements]
-  PDischarge
-
-  (create-element! [_ vnode]
-    (let [id (gensym "el-")]
-      (swap! log conj {:op :create-element :tag (:tag vnode) :id id})
-      id))
-
-  (create-text! [_ text]
-    (let [id (gensym "text-")]
-      (swap! log conj {:op :create-text :text text :id id})
-      id))
-
-  (set-attribute! [_ el attr-name attr-value]
-    (swap! log conj {:op :set-attr :el el :attr attr-name :value attr-value}))
-
-  (remove-attribute! [_ el attr-name]
-    (swap! log conj {:op :remove-attr :el el :attr attr-name}))
-
-  (append-child! [_ parent child]
-    (swap! log conj {:op :append-child :parent parent :child child}))
-
-  (insert-child! [_ parent child index]
-    (swap! log conj {:op :insert-child :parent parent :child child :index index}))
-
-  (remove-child! [_ parent index]
-    (swap! log conj {:op :remove-child :parent parent :index index}))
-
-  (replace-child! [_ parent new-child index]
-    (swap! log conj {:op :replace-child :parent parent :child new-child :index index}))
-
-  (move-child! [_ parent from-idx to-idx]
-    (swap! log conj {:op :move-child :parent parent :from from-idx :to to-idx}))
-
-  (child-index-of [_ _parent _child]
-    ;; The mock discharge has no DOM, so it can't answer this. Callers
-    ;; that pass MockDischarge through `apply-seq-diff!` must invoke
-    ;; it with an explicit offset (see apply-seq-diff!'s `:offset`
-    ;; param) — returning nil here makes the offset default to 0,
-    ;; matching the legacy assumption that the fragment occupies the
-    ;; whole parent.
-    nil)
-
-  (set-text-content! [_ el text]
-    (swap! log conj {:op :set-text :el el :text text}))
-
-  (get-element [_ addr]
-    (get @elements addr))
-
-  (set-element! [_ addr el]
-    (swap! elements assoc addr el))
-
-  (remove-element! [_ addr]
-    (swap! elements dissoc addr))
-
-  (remove-children-range! [this parent start-idx n]
-    (default-remove-children-range! this parent start-idx n))
-
-  (insert-children! [this parent children start-idx]
-    (default-insert-children! this parent children start-idx)))
-
-(defn make-mock-discharge
-  "Create a mock discharge for testing.
-
-  Returns {:discharge MockDischarge :log atom :elements atom}"
-  []
-  (let [log (atom [])
-        elements (atom {})]
-    {:discharge (->MockDischarge log elements)
-     :log log
-     :elements elements}))

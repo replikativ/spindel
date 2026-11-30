@@ -21,7 +21,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.dom.elements :as el]
-            [org.replikativ.spindel.dom.discharge :as disch]
+            [org.replikativ.spindel.dom.mock-discharge :refer [make-mock-discharge]]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.signal :as sig]
             [org.replikativ.spindel.effects.track :refer [track]]
@@ -77,7 +77,7 @@
                                      cols-spin (tracks tick)}."
     (with-ctx [ctx]
       (let [tick (sig/signal 0)
-            {:keys [discharge log]} (disch/make-mock-discharge)
+            {:keys [discharge log]} (make-mock-discharge)
             app-spin (make-app-spin* tick)]
         (render/render-spin! nil app-spin discharge)
         @app-spin

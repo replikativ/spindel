@@ -2,7 +2,6 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
-            [org.replikativ.spindel.dom.core :as dom]
             [org.replikativ.spindel.dom.discharge :as disch]
             [org.replikativ.spindel.dom.fragment :as frag]
             [org.replikativ.spindel.incremental.deltaable :as d]
@@ -99,35 +98,13 @@
 
 (deftest addressed-keyed-fragments-keep-the-shared-value-contract
   (let [items [(el/li {:key :one} "One") (el/li {:key :two} "Two")]
-        deltas [{:delta :add :path [1] :value (second items)}]
         fragment (frag/keyed-fragment items)
         d (:discharge (mock/make-mock))]
     (is (frag/keyed-fragment? fragment))
     (is (= items @fragment (frag/fragment-items fragment)))
-    (is (nil? (frag/fragment-deltas fragment)))
-    (is (= deltas (frag/fragment-deltas (frag/keyed-fragment items deltas))))
     (doseq [node (disch/render-initial! d fragment)]
       (disch/append-child! d :container node))
     (is (= [[:li {} "One"] [:li {} "Two"]] (mock/dom d :container)))))
-
-(deftest low-level-discharge-partial-attachment-delivers-only-attached-refs
-  (let [events (atom [])
-        {:keys [discharge log]} (disch/make-mock-discharge)
-        rec (fn [label] (fn [node] (when node (swap! events conj label))))
-        first-item (dom/make-vnode :li {:ref (rec :first)}
-                                   [(dom/make-vnode :i {:ref (rec :first-leaf)})])
-        second-item (dom/make-vnode :li {:ref (rec :second)}
-                                    [(dom/make-vnode :i {:ref (rec :second-leaf)})
-                                     (dom/make-vnode :b {:data-boom "x"})])]
-    (set-validator! log (fn [entries] (not= :data-boom (:attr (peek entries)))))
-    (is (thrown? #?(:clj Exception :cljs :default)
-                 (disch/with-mount-effects
-                   (fn []
-                     (disch/apply-child-delta! discharge :list
-                                               {:delta :add-fragment :path [0]
-                                                :value [first-item second-item]})))))
-    (is (= [:first-leaf :first] @events))
-    (is (= 1 (count (filter #(= :insert-child (:op %)) @log))))))
 
 (deftest compatible-ref-updates-keep-the-first-setup-until-unmount
   (fx/each-world
