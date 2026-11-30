@@ -1,10 +1,12 @@
 (ns org.replikativ.spindel.v2.incremental.track-baseline-test
   "§4.4 baselines of source track intervals: an interval has an old
    endpoint exactly when its site saw an earlier version, through every
-   path that delivers one (T7, a T11 resume, an adopted suffix baseline)."
+   path that delivers one (T7, a T11 resume, an adopted suffix baseline,
+   a fork), and `:old-version`/`:version` name the versions it spans."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
+            [org.replikativ.spindel.v2.incremental :as ic]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (defn- summary [i]
@@ -102,3 +104,37 @@
             (is (= [{:baseline? false :old nil :new 10 :deltas nil :old-version nil :version 0}]
                    @seen))
             (finally (stop))))))))
+
+(deftest source-versions-on-a-forks-first-track-and-after-evicted-history
+  (with-world
+    (fn [w]
+      (let [x (v2/signal [])
+            c (spin (track x))
+            stop (v2/observe! c (fn [_ _]))]
+        (try
+          (ic/swap! x conj 1)
+          (ic/swap! x conj 2)
+          (let [child (v2/fork! w)
+                xc (v2/in-world child x)
+                fresh (binding [v2/*world* child] (spin (track xc)))
+                seen (atom [])
+                u (v2/observe! fresh (fn [i _] (swap! seen conj (summary i))))]
+            (try
+              (is (= {:baseline? false :old nil :new [1 2] :deltas nil :old-version nil :version 2}
+                     (peek @seen))
+                  "a fork's first track has no baseline and the inherited version")
+              (ic/swap! xc conj 3)
+              (is (= {:baseline? true :old [1 2] :new [1 2 3] :deltas [{:delta :add :path [2] :value 3}]
+                      :old-version 2 :version 3}
+                     (peek @seen)))
+              (v2/host-call! child #(dotimes [i (inc v2/delta-bound)] (ic/swap! xc conj i)))
+              (let [i (peek @seen) n (+ 3 (inc v2/delta-bound))]
+                (is (= [true [1 2 3] nil 3 n]
+                       ((juxt :baseline? :old :deltas :old-version :version) i))
+                    "evicted history: the baseline and versions stay, the deltas are unknown")
+                (ic/swap! xc conj :next)
+                (is (= [n (inc n) [{:delta :add :path [n] :value :next}]]
+                       ((juxt :old-version :version :deltas) (peek @seen)))
+                    "the next delivery chains from the evicted one's version"))
+              (finally (u) (v2/release-world! child))))
+          (finally (stop)))))))
