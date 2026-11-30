@@ -64,7 +64,10 @@
 ;; may still read it (`[k m image]`: the state seen by forks with ordinal k..m).
 (deftype Epoch [world ^long ordinal])
 (defn epoch [world ordinal] (Epoch. world ordinal))
-(defn epoch-world [^Epoch e] (.-world e))
+(defn epoch-world
+  #?(:clj {:inline (fn [e] (let [t (with-meta (gensym "e") {:tag 'org.replikativ.spindel.v2.rows.Epoch})]
+                             `(let [~t ~e] (.-world ~t))))})
+  [^Epoch e] (.-world e))
 (defn epoch-ordinal ^long [^Epoch e] (.-ordinal e))
 
 ;; A fork's claim on its owner's versions at ordinal `ordinal`: held strongly
@@ -108,11 +111,19 @@
 
 (defn stamp
   "The owner epoch of row `a`."
+  #?(:clj {:inline (fn [a] (let [x (with-meta (gensym "a") {:tag 'objects})]
+                             `(let [~x ~a] (aget ~x (dec (alength ~x))))))})
   [^objects a]
   (aget a (dec (alength a))))
 
-(defn versions [^objects a] (aget a (- (alength a) 2)))
-(defn set-versions! [^objects a v] (aset a (- (alength a) 2) v))
+(defn versions
+  #?(:clj {:inline (fn [a] (let [x (with-meta (gensym "a") {:tag 'objects})]
+                             `(let [~x ~a] (aget ~x (- (alength ~x) 2)))))})
+  [^objects a] (aget a (- (alength a) 2)))
+(defn set-versions!
+  #?(:clj {:inline (fn [a v] (let [x (with-meta (gensym "a") {:tag 'objects})]
+                               `(let [~x ~a v# ~v] (aset ~x (- (alength ~x) 2) v#))))})
+  [^objects a v] (aset a (- (alength a) 2) v))
 
 (def ^:no-doc processed-epoch
   "Set by core: the owner epoch of the world this thread processes, or nil."

@@ -37,25 +37,45 @@
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
    :cljs (def ctx-cell (doto (object-array 4) (aset 2 0))))
 
+;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
+;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
+;; does not inline across Vars). Expansions bind each argument once, in
+;; argument order, and those of public fns name public vars only. A fn that
+;; tests replace with `with-redefs` (fault injection) must not be inlined.
+#?(:clj (defn ^:no-doc ctx-init!
+          "The thread's execution context, made on its first use."
+          ^objects []
+          (let [c (object-array 4)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+
+#?(:clj (defn- ctx-form []
+          (let [c (gensym "c")]
+            `(let [~c (.get ctx-tl)] (if (nil? ~c) (ctx-init!) ~(with-meta c {:tag 'objects}))))))
+
 ;; slot 3 (JVM): true while the thread runs no inline turns (D, H2)
-(defn- ctx ^objects []
+(defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
+  ^objects []
   #?(:clj (let [c (.get ctx-tl)]
-            (if (nil? c) (let [c (object-array 4)] (aset c 2 (num 0)) (.set ctx-tl c) c) c))
+            (if (nil? c) (ctx-init!) c))
      :cljs ctx-cell))
 
-(defn active-run [] (aget (ctx) 1))
-(defn- set-active! [r] (aset (ctx) 1 r))
+(defn active-run #?(:clj {:inline (fn [] `(aget ~(ctx-form) 1))})
+  [] (aget (ctx) 1))
+(defn- set-active! #?(:clj {:inline (fn [r] `(let [r# ~r] (aset (ctx) 1 r#)))})
+  [r] (aset (ctx) 1 r))
 
 (defn cw
   "The world this thread is processing."
+  #?(:clj {:inline (fn [] `(aget ~(ctx-form) 0))})
   [] (aget (ctx) 0))
 
 (defn- enter-world!
   "Makes `w` the processed world; returns the previous one for `leave-world!`."
+  #?(:clj {:inline (fn [w] `(let [w# ~w c# (ctx) prev# (aget c# 0)] (aset c# 0 w#) prev#))})
   [w]
   (let [c (ctx) prev (aget c 0)] (aset c 0 w) prev))
 
-(defn- leave-world! [prev] (aset (ctx) 0 prev))
+(defn- leave-world! #?(:clj {:inline (fn [prev] `(let [p# ~prev] (aset (ctx) 0 p#)))})
+  [prev] (aset (ctx) 0 prev))
 
 ;; test builds (rows/check-writes?): s! checks rows against this epoch
 (vreset! rw/processed-epoch (fn [] (when-let [w (cw)] (aget ^objects w rw/W-EPOCH))))
@@ -112,7 +132,10 @@
 #?(:clj (def ^:private ^java.util.concurrent.atomic.AtomicInteger instance-initializers
           (java.util.concurrent.atomic.AtomicInteger.)))
 
-(defn- prohibit-initializer-reentry! []
+(defn- prohibit-initializer-reentry!
+  #?(:clj {:inline (fn [] `(when (and (pos? (.get instance-initializers)) *initializing-instance*)
+                             (throw (ex-info "instance initializers must be pure" {:spindel/invalid :init-state}))))})
+  []
   ;; A JVM Var keeps checking the binding frame after its first binding.
   ;; Skip that lookup when there is no initializer in progress.
   (when #?(:clj (and (pos? (.get instance-initializers)) *initializing-instance*)
@@ -673,7 +696,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Commit log (verify mode only, §11.4)
 
-(defn logging? [w] (some? (g w rw/W-LOG)))
+(defn logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
 (defn- by-identity? [x]
   (not (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)
@@ -783,11 +806,11 @@
 ;; ---------------------------------------------------------------------------
 ;; Status (§2)
 
-(defn- comp? [row] (== rw/T-COMP (gl row rw/TYPE)))
-(defn- task? [row] (== rw/T-TASK (gl row rw/TYPE)))
-(defn- source? [row] (== rw/T-SOURCE (gl row rw/TYPE)))
-(defn- act? [row] (== rw/T-ACT (gl row rw/TYPE)))
-(defn- res? [row] (== rw/T-RES (gl row rw/TYPE)))
+(defn- comp? #?(:clj {:inline (fn [row] `(== rw/T-COMP (gl ~row rw/TYPE)))}) [row] (== rw/T-COMP (gl row rw/TYPE)))
+(defn- task? #?(:clj {:inline (fn [row] `(== rw/T-TASK (gl ~row rw/TYPE)))}) [row] (== rw/T-TASK (gl row rw/TYPE)))
+(defn- source? #?(:clj {:inline (fn [row] `(== rw/T-SOURCE (gl ~row rw/TYPE)))}) [row] (== rw/T-SOURCE (gl row rw/TYPE)))
+(defn- act? #?(:clj {:inline (fn [row] `(== rw/T-ACT (gl ~row rw/TYPE)))}) [row] (== rw/T-ACT (gl row rw/TYPE)))
+(defn- res? #?(:clj {:inline (fn [row] `(== rw/T-RES (gl ~row rw/TYPE)))}) [row] (== rw/T-RES (gl row rw/TYPE)))
 
 (defn- live? [c]
   (and (not (g c rw/C-IDLE))
@@ -2043,7 +2066,9 @@
   [r k]
   (when (and (no-finalizers? r) (nil? (g r rw/R-RES))) k))
 
-(defn- running-finalizer? []
+(defn- running-finalizer?
+  #?(:clj {:inline (fn [] `(when-let [r# (active-run)] (pos? (long (or (g r# rw/R-INFIN) 0)))))})
+  []
   (when-let [r (active-run)] (pos? (long (or (g r rw/R-INFIN) 0)))))
 
 (defn- finalizer-refusal []
@@ -2696,7 +2721,9 @@
 
 (declare host! handle-drop! href)
 
-(defn- watchable-source? [row]
+(defn- watchable-source?
+  #?(:clj {:inline (fn [row] `(let [r# ~row] (and r# (== rw/T-SOURCE (gl r# rw/TYPE)) (<= (gl r# rw/X-KIND) rw/SRC-CELL))))})
+  [row]
   (and row (== rw/T-SOURCE (gl row rw/TYPE)) (<= (gl row rw/X-KIND) rw/SRC-CELL)))
 
 (defn- source-token-drop!
@@ -3507,13 +3534,14 @@
             (do (when (< i k) (hs/put-first! cbs batch i))
                 i)))))))
 
-(defn- ingress [w] (g w rw/W-INGRESS))
+(defn- ingress #?(:clj {:inline (fn [w] `(g ~w rw/W-INGRESS))}) [w] (g w rw/W-INGRESS))
 
 (declare activate-dormant! normalize! retire-local!)
 
 (defn- first-entry!
   "Z#77: before anything else at a fork's first gate entry, the fork-local
    runs it inherited are retired (T28, F6)."
+  #?(:clj {:inline (fn [w] `(let [w# ~w] (when (g w# rw/W-RETIRE) (retire-local! w#))))})
   [w]
   (when (g w rw/W-RETIRE) (retire-local! w)))
 

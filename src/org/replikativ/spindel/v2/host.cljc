@@ -65,8 +65,17 @@
 
 (defn mpsc [] #?(:clj (java.util.concurrent.ConcurrentLinkedQueue.) :cljs (array)))
 (defn mpsc-add! [q x] #?(:clj (.add ^java.util.concurrent.ConcurrentLinkedQueue q x) :cljs (.push q x)) nil)
-(defn mpsc-poll! [q] #?(:clj (.poll ^java.util.concurrent.ConcurrentLinkedQueue q) :cljs (.shift q)))
-(defn mpsc-empty? [q] #?(:clj (.isEmpty ^java.util.concurrent.ConcurrentLinkedQueue q) :cljs (zero? (.-length q))))
+;; JVM: `:inline` leaf helpers (call sites compile to the body, no Var call).
+;; Never inline a fn that tests replace with `with-redefs` (fault injection:
+;; `mpsc-add!`, `kids-add!`, `try-lock!`, `execute-*!`, `kid-*`, `mput!`, ...).
+(defn mpsc-poll!
+  #?(:clj {:inline (fn [q] (let [t (with-meta (gensym "q") {:tag 'java.util.concurrent.ConcurrentLinkedQueue})]
+                             `(let [~t ~q] (.poll ~t))))})
+  [q] #?(:clj (.poll ^java.util.concurrent.ConcurrentLinkedQueue q) :cljs (.shift q)))
+(defn mpsc-empty?
+  #?(:clj {:inline (fn [q] (let [t (with-meta (gensym "q") {:tag 'java.util.concurrent.ConcurrentLinkedQueue})]
+                             `(let [~t ~q] (.isEmpty ~t))))})
+  [q] #?(:clj (.isEmpty ^java.util.concurrent.ConcurrentLinkedQueue q) :cljs (zero? (.-length q))))
 
 ;; ---------------------------------------------------------------------------
 ;; Flags, the gate lock (H2), scheduling
@@ -111,7 +120,10 @@
       (if (kid-move! c old terminal) old (recur c terminal)))))
 
 (defn lock [] #?(:clj (java.util.concurrent.locks.ReentrantLock.) :cljs (array false)))
-(defn held? [lk] #?(:clj (.isHeldByCurrentThread ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aget lk 0)))
+(defn held?
+  #?(:clj {:inline (fn [lk] (let [t (with-meta (gensym "lk") {:tag 'java.util.concurrent.locks.ReentrantLock})]
+                              `(let [~t ~lk] (.isHeldByCurrentThread ~t))))})
+  [lk] #?(:clj (.isHeldByCurrentThread ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aget lk 0)))
 (defn try-lock! [lk]
   #?(:clj (.tryLock ^java.util.concurrent.locks.ReentrantLock lk)
      :cljs (if (aget lk 0) false (do (aset lk 0 true) true))))
@@ -122,7 +134,10 @@
   #?(:clj (.lock ^java.util.concurrent.locks.ReentrantLock lk)
      :cljs (if (aget lk 0) (throw (js/Error. "lock! on a held gate")) (aset lk 0 true)))
   nil)
-(defn unlock! [lk] #?(:clj (.unlock ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aset lk 0 false)) nil)
+(defn unlock!
+  #?(:clj {:inline (fn [lk] (let [t (with-meta (gensym "lk") {:tag 'java.util.concurrent.locks.ReentrantLock})]
+                              `(let [~t ~lk] (.unlock ~t) nil)))})
+  [lk] #?(:clj (.unlock ^java.util.concurrent.locks.ReentrantLock lk) :cljs (aset lk 0 false)) nil)
 
 #?(:clj (def default-executor
           (delay (java.util.concurrent.Executors/newVirtualThreadPerTaskExecutor))))
