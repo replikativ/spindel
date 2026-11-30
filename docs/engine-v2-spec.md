@@ -495,7 +495,7 @@ These belong to yggdrasil and dvergr, which build on §9.
 
 | Gate | Check |
 |---|---|
-| census | I11 is checked at every quiescent point, and row counts stay constant over 10⁵ iterations on JVM and Node for each workload: a dvergr-style task loop creating fresh computations, deferreds and timers; render/unmount churn; fork churn; savepoint publish/abandon churn; signal churn. The constant `k` of the row bound is measured here, not proved. |
+| census | Check I11 at each quiescent point and compare counts by kind with the warmed baseline over 10⁵ iterations on JVM and Node. Use the verification registry without journals and bound the wait for weak-finalizer cleanup before comparing counts. Workloads cover a dvergr-style task loop creating fresh computations, deferreds and timers, render/unmount churn, fork churn, savepoint publish/abandon churn, and signal churn. The gate measures the constant `k` of the row bound. |
 | perf | The paired driver (≥ 5 interleaved trials) covers: fanout 100, chain 50, diamond, fanin 50, switch, switch-reactive, child per run, task lifecycle, task await, fork plus savepoint resume. |
 | proofs | As in G5. |
 | oracle | 10k generated programs with no divergence at any commit. |
@@ -1935,6 +1935,41 @@ cases.
     affected row; on the JVM they carry no stack trace (a trace per retained
     row cost foerster's benchmark ~1 GB of a 1 GB heap).
 
+### Diagnostics
+
+Tooling, not semantics: nothing here is an item, a transition or an
+obligation, and an engine whose diagnostics are never called does no
+diagnostic work.
+
+`v2.diagnostics/census` (after the rename `diagnostics/census`) returns an
+immutable map of counts read under the receiver's world gate:
+
+| Key | Count |
+|---|---|
+| `:worlds` | entries in the world family's weak registry (the world and its live forks) |
+| `:runs` | the receiver's unretired runs (C1) |
+| `:pins` | distinct rows the receiver pins |
+| `:watches` | entries in the receiver's weak watch index |
+| `:handles` | logical handle allowances of registered computations, tasks and sources, inherited ones included; nil without a row registry |
+| `:rows-by-kind` | registered rows by `:scope`, `:computation`, `:task`, `:run`, `:source`, `:edge`, `:activation`, `:resource`, the administrative root scope included and absent kinds omitted; nil without a row registry |
+| `:complete?` | W1, as `complete?` |
+
+The map holds only keywords, numbers, booleans and nil: no row, handle or
+world. The read neither enters ingress nor drains work, so it may sample a
+released world with pending cleanup or a complete one. Weak entries may await
+finalizer removal. A call from the receiver's own gate reads in place; a call
+while processing another world is refused (B7). Census measures current
+retention and does not itself check I11.
+
+`(world {:verify-rows? true})` keeps the verification row registry and its
+reclamation bookkeeping without the commit log (§11, item 4), the ownership and
+close journals, the payload interner or the commit observer. Forks and
+savepoint instances inherit the mode. `:verify? true` keeps the full
+verifier and implies the registry.
+
+The Yggdrasil layer's `fork-handle?` recognizes a fork handle in any
+settlement state; `fork?` asks whether a world is a fork.
+
 ---
 
 ## 11. Verification plan (non-normative)
@@ -2104,7 +2139,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
 5. **The body contract:** B1–B8 property tests in partial-cps and spindel.
 
-6. **Census, soak and perf:** the gates of §0.
+6. **Census, soak and perf:** the gates of §0. Census and soak read counts
+   through `diagnostics/census` (§10, Diagnostics) on worlds made with
+   `:verify-rows? true`, so a long run keeps no journal; ordinary and
+   verified runs share the run, pin, watch and world counts.
 
 ---
 
