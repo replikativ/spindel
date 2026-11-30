@@ -265,7 +265,7 @@
        (s! w rw/W-LOG (alist))
        (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)   ; reserved: 1 ::cancelled, 2 ::closed
                                       [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (java.util.WeakHashMap.) n])
-                            :cljs nil))
+                            :cljs [(volatile! {::cancelled 1 ::closed 2}) (js/WeakMap.) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
      (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0))
@@ -675,32 +675,38 @@
   (not (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)
            (and (coll? x) (not (record? x))))))
 
+(declare intern-opaque!)
+
+(defn- structural-key [w x]
+  ;; Keep only shape and interned members, including when a collection's
+  ;; metadata retains an identity object. Lists and vectors compare equally.
+  (cond
+    (map? x) [:map (into {} (map (fn [[k v]] [(intern-opaque! w k) (intern-opaque! w v)])) x)]
+    (set? x) [:set (into #{} (map #(intern-opaque! w %) x))]
+    (coll? x) [:seq (mapv #(intern-opaque! w %) x)]
+    :else x))
+
 (defn intern-opaque!
   "Verify mode: the Nat for an opaque value. Collections intern structurally
-   by their members' Nats, never by retaining the members themselves. Identity
-   objects (fns, arrays, handles) are held weakly (census)."
+   by their members' Nats. Identity objects are held weakly."
   [w x]
-  #?(:clj (if (nil? x)
-            0
-            (let [[^java.util.Map strong ^java.util.Map weak ^longs n] (g w rw/W-INTERN)
-                  x (cond (cancelled? x) ::cancelled          ; reserved: 1 (see world)
-                          (:spindel/closed (ex-data x)) ::closed   ; reserved: 2
-                          :else x)
-                  identity? (by-identity? x)
-                  ;; A collection may contain handles, closures or metadata
-                  ;; holding either. Keep only its shape and interned members.
-                  ;; Lists and vectors compare equally; maps and sets do not.
-                  k (if identity?
-                      x
-                      (cond
-                        (map? x) [:map (into {} (map (fn [[k v]] [(intern-opaque! w k) (intern-opaque! w v)])) x)]
-                        (set? x) [:set (into #{} (map #(intern-opaque! w %)) x)]
-                        (coll? x) [:seq (mapv #(intern-opaque! w %) x)]
-                        :else x))
-                  ^java.util.Map m (if identity? weak strong)]
-              (or (.get m k)
-                  (let [v (aset n 0 (inc (aget n 0)))] (.put m k v) v))))
-     :cljs 0))
+  (if (nil? x)
+    0
+    (let [x (cond (cancelled? x) ::cancelled
+                  (:spindel/closed (ex-data x)) ::closed
+                  :else x)
+          identity? (by-identity? x)
+          k (if identity? x (structural-key w x))]
+      #?(:clj (let [[^java.util.Map strong ^java.util.Map weak ^longs n] (g w rw/W-INTERN)
+                    ^java.util.Map m (if identity? weak strong)]
+                (or (.get m k)
+                    (let [v (aset n 0 (inc (aget n 0)))] (.put m k v) v)))
+         :cljs (let [[strong weak n] (g w rw/W-INTERN)]
+                 (if identity?
+                   (or (.get weak k)
+                       (let [v (vswap! n inc)] (.set weak k v) v))
+                   (or (get @strong k)
+                       (let [v (vswap! n inc)] (vswap! strong assoc k v) v))))))))
 
 (defn- opaque-item [w x]
   (cond (and (vector? x) (= :opaque (first x)) (== 2 (count x))) (intern-opaque! w (second x))
