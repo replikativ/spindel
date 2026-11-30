@@ -5821,7 +5821,9 @@
         (complete-host-joins! w)
         (release-owned! w (id-of (g w rw/W-ROOT)))
         (maybe-complete! w))
-      (let [ex (released-ex)
+      ;; one ::released error per release, made only when a root callback
+      ;; receives it (most released forks have none; the error is costly on JS)
+      (let [ex (volatile! nil)
             roots (g w rw/W-ROOTS)]
         (doseq [e (map #(rv w %) (hs/mvals roots))]
           (when (linked? w e)
@@ -5829,7 +5831,7 @@
               (unlink! w e)
               ;; Z#45: an inherited root's callback is the parent's host's
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
-                (aadd! (g w rw/W-CALLBACKS) [cb [ex true]])))))
+                (aadd! (g w rw/W-CALLBACKS) [cb [(or @ex (vreset! ex (released-ex))) true]])))))
         (let [pins (g w rw/W-PINS)]
           (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
           (hs/mclear! pins))
