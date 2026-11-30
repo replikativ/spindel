@@ -1025,7 +1025,7 @@
             ;; INS already lost e. Was its old position in the unread tail?
             (when (>= i (- (inc (acount ins)) (long unread)))
               (s! c rw/C-UNREAD (fewer-unread unread)))
-            (s! c rw/C-UNREAD (not-empty (dissoc unread (edge-site e)))))))
+            (s! c rw/C-UNREAD (dissoc unread (edge-site e))))))
       (unlink! w e))))
 
 ;; ---------------------------------------------------------------------------
@@ -1551,6 +1551,15 @@
           (dotimes [_ (- n j)] (apop! basis))))
       rej)))
 
+(defn- compare-dep-sites [a b]
+  (compare (gl a rw/E-AT) (gl b rw/E-AT)))
+
+(defn- order-deps! [ins]
+  ;; Stable sort preserves allocation order within a site. The rows' sites
+  ;; are immutable across overlays. Validate allocates in validity order.
+  #?(:clj (.sort ^java.util.ArrayList ins compare-dep-sites)
+     :cljs (.sort ins compare-dep-sites)))
+
 (defn- release-prefix! [w c]
   (when-let [kept (g c rw/C-KEPT-K)]
     ;; The same compaction releases rejected and skipped creations once.
@@ -1570,7 +1579,8 @@
               (if (contains? unread (edge-site e))
                 (do (unlink! w e) (recur (inc i) j))
                 (do (aput! ins j e) (recur (inc i) (inc j)))))
-            (dotimes [_ (- n j)] (apop! ins))))))))
+            (do (dotimes [_ (- n j)] (apop! ins))
+                (order-deps! ins))))))))
 
 (defn- release-adoption! [w c]
   (s! c rw/C-KEPT-K nil)
@@ -1930,19 +1940,6 @@
 (defn cycle-ex [c d]
   (ex-info "dependency cycle" {:spindel/cycle [(g c rw/ID) (g d rw/ID)]}))
 
-(defn- insert-dep! [w ins e]
-  ;; Usually append. A reshaped read can precede retained later sites.
-  ;; Fresh ids follow all existing siblings at the same site.
-  (let [n (acount ins) at (gl e rw/E-AT)]
-    (aadd! ins e)
-    (loop [i n]
-      (when (pos? i)
-        (let [prev (rv w (anth ins (dec i)))]
-          (when (> (gl prev rw/E-AT) at)
-            (aput! ins i prev)
-            (aput! ins (dec i) e)
-            (recur (dec i))))))))
-
 (defn- revisit-dep! [w c d at unread]
   ;; Before any reshape the unread candidates are exactly the tail of INS.
   ;; This path needs no per-edge index and does not allocate a lookup key.
@@ -1959,9 +1956,11 @@
                           m))]
             (s! c rw/C-UNREAD sites)
             (recur sites))))
+      ;; Keep the map, even when empty: new edges append until the single
+      ;; ordering pass at completion, replacement or demotion.
       (let [site [at (g d rw/ID)]]
         (when-let [e (get pending site)]
-          (s! c rw/C-UNREAD (not-empty (dissoc pending site)))
+          (s! c rw/C-UNREAD (dissoc pending site))
           (rv w e))))))
 
 (defn- site-edge!
@@ -1978,8 +1977,7 @@
             (throw (ex-info "admitted dependency violates I12" {})))
           (let [e (link! w rw/EK-DEP c d at)]
             (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
-            (let [ins (gm c rw/C-INS)]
-              (if unread (insert-dep! w ins e) (aadd! ins e)))
+            (aadd! (gm c rw/C-INS) e)
             (s! r rw/R-CURSOR (inc (gl r rw/R-CURSOR)))
             [e false])))))
 
@@ -3161,7 +3159,8 @@
               (let [e (link! w rw/EK-DEP c d at)]
                 (s! e rw/E-SEEN ver)
                 (s! e rw/E-BASE base)
-                (insert-dep! w ins e)))))
+                (aadd! ins e)))))
+        (order-deps! ins)
         (s! c rw/C-DONE-EPOCH (g c rw/C-EPOCH)))
       ;; B2: an invalid idle computation with a result steps its epoch so it
       ;; stays dirty while it runs; a fresh one needs no step.
@@ -3215,6 +3214,7 @@
     (when (and (current? c r) (identical? r (rv w (g c rw/C-RUN))))
       (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
   (let [ins (gm c rw/C-INS)
+        _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
         validity (loop [acc []]
                    (if (pos? (acount ins))
                      (let [e (rv w (apop! ins))

@@ -1331,3 +1331,26 @@
                 (is (= (epoch next-run) (get-in (proj w) [:comps cid :done-epoch])))))
             (cs)))
         (finally (v2/release-world! w))))))
+
+(deftest reactivation-orders-validity-in-linear-work
+  (doseq [n [1000 2000 4000]]
+    (let [w (v2/world {:slice-ms nil})]
+      (try
+        (binding [v2/*world* w]
+          (let [signals (vec (repeatedly n #(v2/signal 1)))
+                c (spin (loop [i 0 sum 0]
+                          (if (= i n) sum
+                              (recur (inc i) (+ sum (iv/get-new (track (nth signals i))))))))
+                obs #(v2/observe! c (fn [_ _]))
+                stop (obs)]
+            (is (= n (now c)))
+            (stop)
+            (let [comparisons (atom 0)
+                  cmp @#'v2/compare-dep-sites
+                  stop (with-redefs-fn {#'v2/compare-dep-sites
+                                        (fn [a b] (swap! comparisons inc) (cmp a b))}
+                         obs)]
+              (is (<= (dec n) @comparisons (* 2 n)))
+              (is (= n (now c)))
+              (stop))))
+        (finally (v2/release-world! w))))))
