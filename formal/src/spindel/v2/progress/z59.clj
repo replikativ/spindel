@@ -100,18 +100,17 @@
     (cases best)
     (case [none]
       (simp only [z59-ble-opt] at r1)
-      (simp only [tbl-all r1 r2 Bool.and_self z59-ble-opt])
-      (exact (And.intro (rfl) (rfl))))
+      (constructor) (rfl) (simp only [tbl-all r1 r2 Bool.and_self]))
     (case [some b]
       (cases hb (site-before (:at hd) (:id hd) (:at b) (:id b)))
       (case [true]
         (simp only [hb z59-ble-opt] at r1)
         (have eb := (z59-le-trans _ _ _ _ _ _ r1 (z59-before-le _ _ _ _ hb)))
-        (simp only [tbl-all r1 r2 Bool.and_self z59-ble-opt]) (exact (And.intro eb (rfl))))
+        (constructor) (exact eb) (simp only [tbl-all r1 r2 Bool.and_self]))
       (case [false]
         (simp only [hb z59-ble-opt] at r1)
         (have eh (= (z59-ge e hd) true)) (exact (z59-le-trans _ _ _ _ _ _ r1 (z59-not-before _ _ _ _ hb)))
-        (simp only [tbl-all eh r2 Bool.and_self z59-ble-opt]) (exact (And.intro r1 (rfl)))))))
+        (constructor) (exact r1) (simp only [tbl-all eh r2 Bool.and_self])))))
 
 (a/defn z59-or-not [q :- (=> EdgeRow Bool), P :- (=> EdgeRow Bool), r :- EdgeRow] Bool
   (Bool.or (Bool.not (q r)) (P r)))
