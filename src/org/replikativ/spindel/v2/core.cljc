@@ -1712,13 +1712,16 @@
   [k ek v]
   (try (k v) (catch #?(:clj Throwable :cljs :default) t (ek t))))
 
+(defn- baseline-version [e]
+  (or (g e rw/E-SEEN) (g e rw/E-UNDELIVERED-BASE-VERSION)))
+
 (defn- has-base?
   "The model's `has-base` of a dep edge (§4.4): it consumed a version (a
    track, a delivered await re-armed with its result, a reactivation edge),
    or its debtor is a signal or cell (an await's baseline). A pending await
    of a computation, task, deferred or link has none."
   [w e]
-  (or (some? (g e rw/E-SEEN))
+  (or (some? (baseline-version e))
       (let [d (rv w (g e rw/E-DEBTOR))]
         (and (source? d) (<= (gl d rw/X-KIND) rw/SRC-CELL)))))
 
@@ -1832,7 +1835,7 @@
                    (s! r rw/R-CURSOR (acount ins))
                    (s! r rw/R-EIDX (inc at))
                    (s! e rw/E-ARMED true)
-                   (let [ds (when (and (source? d) (some? (g e rw/E-SEEN))) (deltas-since d (gl e rw/E-SEEN)))]
+                   (let [ds (when (source? d) (when-let [ver (baseline-version e)] (deltas-since d ver)))]
                      (s! e rw/E-SEEN (g d rw/VERSION))
                      (if (source? d)
                        (let [old (g e rw/E-BASE) v (g d rw/X-VALUE)
@@ -2146,7 +2149,7 @@
                   v (g x rw/X-VALUE)
                   b (when-not reused? (adoption-baseline! w c at x))
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
-                  ds (when-let [seen (cond reused? (g e rw/E-SEEN) b (g b rw/E-SEEN))]
+                  ds (when-let [seen (cond reused? (baseline-version e) b (baseline-version b))]
                        (deltas-since x seen))]
               (s! e rw/E-BASE v)
               (s! e rw/E-SEEN (g x rw/VERSION))
@@ -2370,8 +2373,13 @@
               (cond
                 prev (aset members i prev)
                 in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
-                           (when reused? (s! e rw/E-SEEN nil))
-                           (when (and (not reused?) (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE)))
+                           (if reused?
+                             (when-let [ver (g e rw/E-SEEN)]
+                               (s! e rw/E-UNDELIVERED-BASE-VERSION ver)
+                               (s! e rw/E-SEEN nil))
+                             (when (and (source? d) (not (deferred? d)))
+                               (s! e rw/E-UNDELIVERED-BASE-VERSION (g d rw/VERSION))
+                               (s! e rw/E-BASE (g d rw/X-VALUE))))
                            ;; §4.4: the re-await's own edge now retains the suffix debtor.
                            (when-not reused? (adoption-baseline! w x at d))
                            (aset members i e))

@@ -1245,3 +1245,20 @@
       (v2/deliver! gate :done)
       (is (= :done (now c)))
       (finally (stop)))))
+
+(deftest rewired-await-loser-keeps-its-interval-baseline
+  (let [mode (atom :track) a (v2/signal 1) b (v2/signal 10)
+        c (spin (try (if (= :track (deref mode))
+                       (let [iv (track a)] [(:old iv) (:new iv) (:deltas iv)])
+                       (await-any [b a]))
+                     (finally nil)))
+        stop (v2/observe! c (fn [_ _]))]
+    (try
+      (is (= [nil 1 nil] (now c)))
+      (reset! mode :await)
+      (v2/swap-deltas! a (fn [_] [2 [:first]]))
+      (is (= 10 (now c)))
+      (reset! mode :track)
+      (v2/swap-deltas! a (fn [_] [3 [:second]]))
+      (is (= [1 3 [:first :second]] (now c)))
+      (finally (stop)))))
