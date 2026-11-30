@@ -22,7 +22,17 @@
          (if (cljs? &env)
            `(let [~s ~row] (aset ~s ~i ~v))
            `(let [~s ~row] ~chk (clojure.lang.RT/aset ~s (int ~i) (clojure.lang.RT/box ~v))))))
-     (defmacro gl [row i] `(long (g ~row ~i)))
+     ;; JVM: a Long field is unboxed inline (checkcast + longValue) instead
+     ;; of a call to RT.longCast, which tiered C1 code does not inline; any
+     ;; other value takes the `long` cast as before (same value or throw).
+     (defmacro gl [row i]
+       (if (cljs? &env)
+         `(long (g ~row ~i))
+         (let [x (gensym "x")]
+           `(let [~x (g ~row ~i)]
+              (if (instance? Long ~x)
+                (.longValue ~(with-meta x {:tag 'java.lang.Long}))
+                (long ~x))))))
      (defmacro gm
        "A row's container (list, map, deque, array) fetched to be mutated: in
         test builds (check-writes) the processed world must own the row."
