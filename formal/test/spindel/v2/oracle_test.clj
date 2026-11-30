@@ -1384,9 +1384,13 @@
             (is (= #{tick (sites i)} (set (keys (deps d)))) "only the previous body’s reads survive dispatch")
             (is (= [(tasks i)] (mapv first (get-in d [:proj :comps cid :basis]))))
             (when (pos? i)
-              (let [skipped (tasks (dec i))]
-                (is (not-any? #(and (= skipped (:of %)) (#{:active :parked} (:act %)))
-                              (vals (get-in d [:proj :runs]))))))))
+              (let [skipped (tasks (dec i))
+                    before (nth entries (dec (.indexOf entries d)))
+                    live-task? #(and (= skipped (:of %)) (#{:active :parked} (:act %)))]
+                (is (some #{skipped} (map first (get-in before [:proj :comps cid :basis]))))
+                (is (contains? (deps before) (sites (dec i))))
+                (is (some live-task? (vals (get-in before [:proj :runs]))))
+                (is (not-any? live-task? (vals (get-in d [:proj :runs]))))))))
         "effect-order"
         (let [[a b tick] (map #(last (:item %)) (tagged :create-source-top))
               reads (mapv :item (tagged :track))
