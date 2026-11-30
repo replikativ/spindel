@@ -315,6 +315,17 @@
                          :kids (when-let [kids (aget w row/W-KIDS)] (host/kids-count kids))}]))
               worlds)})
 
+(defn- handle-ids
+  "Instruction id -> engine id of the row its handle names, for coverage."
+  [handles]
+  (into (sorted-map)
+        (keep (fn [[id [_ h]]]
+                (when (instance? #?(:clj org.replikativ.spindel.v2.core.Handle :cljs v2/Handle) h)
+                  (when-let [^objects x (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.v2.core.Handle h
+                                                                  :cljs ^v2/Handle h)) 0)]
+                    [id (aget x row/ID)]))))
+        handles))
+
 (defn run-program [{:keys [instructions]} schedule deadline]
   (let [scheduler (scheduler schedule deadline)
         limits (limits instructions)
@@ -389,6 +400,7 @@
                                        :data (ex-data e)}))))
         (drain! scheduler)
         (let [settled (checkpoint @worlds :settled)
+              ids (handle-ids @(:handles state))
               _ (doseq [[_ w] (sort-by (comp - v2/world-id val) @worlds)]
                   (v2/release-world! w))
               _ (drain! scheduler)
@@ -408,4 +420,4 @@
                                     [k (assoc (get @(:boundaries state) k)
                                               :log log :engine-id (v2/world-id w) :refusal-state? true)]))) @worlds)]
           {:family family :close-events events :observations [settled obs] :failures @failures
-           :trace @trace :decisions @(:decisions scheduler) :limits limits})))))
+           :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids})))))

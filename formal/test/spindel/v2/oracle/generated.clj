@@ -193,55 +193,127 @@
                     :reduced reduced})))
     (str path)))
 
-(defn- path-coverage [{:keys [family close-events]}]
-  (frequencies
-   (concat
-    (keep (fn [[tag _ _ debt route]]
-            (when (and (= :reserve tag) (= :foreign route))
-              (if debt :foreign-reserved :foreign-refused)))
-          close-events)
-    (mapcat (fn [{:keys [log]}]
-              (keep (fn [[prev {:keys [item accepted proj witnesses]}]]
-                      (when accepted
-                        (let [[tag r] item
-                              pre (:proj prev)
-                              stale? (fn [p rid]
-                                       (when-let [{:keys [of epoch]} (get-in p [:runs rid])]
-                                         (when-let [current (get-in p [:comps of :epoch])]
-                                           (< epoch current))))]
-                          (cond
-                            (= :rerun tag) (if (get-in pre [:comps r :idle]) :rerun-idle :rerun-live)
-                            (and (= :dispatch tag) (stale? proj (peek item))) :stale-dispatch
-                            (and (= :await tag) (= :parked (get-in proj [:runs r :act]))
-                                 (stale? proj r)) :stale-await
-                            (and (= :complete tag) (stale? pre r)) :stale-complete
-                            (and (= :await-finalization tag) (:close-operation? (peek item))) :close-join
-                            (and (= :cleanup-complete tag) (= :forked (nth item 5))) :forked-cleanup
-                            (and (= :track tag) (= 0 (peek item))) :track-without-allocation
-                            (and (= :complete tag)
-                                 (let [{:keys [of epoch]} (get-in pre [:runs r])]
-                                   (and of (= epoch (get-in witnesses [of :epoch]))))) :producer-witness))))
-                    (partition 2 1 (cons nil log))))
-            (vals family)))))
+(defn- engine-paths
+  "{engine-id {path count}}: the paths each comp, task or world actually took
+   in one run, read from its accepted commits and close events."
+  [{:keys [family close-events]}]
+  (let [add (fn [m id path] (if id (update-in m [id path] (fnil inc 0)) m))
+        stale? (fn [p rid]
+                 (when-let [{:keys [of epoch]} (get-in p [:runs rid])]
+                   (when-let [current (get-in p [:comps of :epoch])]
+                     (< epoch current))))
+        cancelled [:err 1]
+        world-paths (fn [paths {:keys [log]}]
+                      (:paths
+                       (reduce
+                        (fn [{:keys [paths first-read done] :as st} [prev {:keys [item accepted proj witnesses]}]]
+                          (if-not accepted
+                            st
+                            (let [[tag x] item
+                                  pre (:proj prev)
+                                  of (fn [r] (or (get-in pre [:runs r :of]) (get-in proj [:runs r :of])))
+                                  basis (fn [p c] (set (map first (get-in p [:comps c :basis]))))]
+                              (case tag
+                                :start (update st :paths add x :start)
+                                :dispatch
+                                (let [c x]
+                                  (assoc st :paths
+                                         (cond-> (add paths c :dispatch)
+                                           (some #(and (= cancelled (get-in proj [:tasks % :result]))
+                                                       (not= cancelled (get-in pre [:tasks % :result])))
+                                                 (basis pre c))
+                                           (add c :interrupted-task)
+                                           (seq (get-in pre [:comps c :adoption :basis])) (add c :adoption-dispatch)
+                                           (some #(and (= c (:of %)) (= :parked (:act %))) (vals (:runs pre)))
+                                           (add c :parked-redispatch))))
+                                :rerun (update st :paths add x (if (get-in pre [:comps x :idle]) :rerun-idle :rerun-live))
+                                :track (update-in st [:first-read x] #(or % (nth item 2)))
+                                :await (cond-> st
+                                         (and (= :parked (get-in proj [:runs x :act])) (stale? proj x))
+                                         (update :paths add (of x) :stale-await))
+                                :complete
+                                (let [c (of x)]
+                                  (if (stale? pre x)
+                                    (update st :paths add c :stale-complete)
+                                    (let [now {:basis (basis proj c) :read (get first-read x)}
+                                          before (get done c)]
+                                      (assoc st
+                                             :done (assoc done c now)
+                                             :paths (cond-> paths
+                                                      (and (seq (:basis before)) (seq (:basis now))
+                                                           (not-any? (:basis before) (:basis now)))
+                                                      (add c :vanished-key)
+                                                      (and (:read before) (:read now) (not= (:read before) (:read now)))
+                                                      (add c :reshaped-reads)
+                                                      (let [{:keys [of epoch]} (get-in pre [:runs x])]
+                                                        (and of (= epoch (get-in witnesses [of :epoch]))))
+                                                      (add c :producer-witness))))))
+                                :await-finalization (cond-> st
+                                                      (:close-operation? (peek item)) (update :paths add (of x) :close-join))
+                                :cleanup-complete (update st :paths add (of (nth item 2))
+                                                          ({:forked :forked-cleanup :error :failed-cleanup
+                                                            :value :cleanup-value} (nth item 5)))
+                                st))))
+                        {:paths paths :first-read {} :done {}}
+                        (partition 2 1 (cons nil log)))))]
+    (reduce (fn [paths [tag owner _ debt route]]
+              (if (and (= :reserve tag) (= :foreign route))
+                (add paths owner (if debt :foreign-reserved :foreign-refused))
+                paths))
+            (reduce world-paths {} (vals family))
+            close-events)))
+
+(def ^:private executed?
+  "The evidence that a requested fragment ran its intended path."
+  {:rerun #(and (:rerun-live %) (:rerun-idle %))
+   :vanished-key :vanished-key
+   :reshaped-reads :reshaped-reads
+   :interrupted :interrupted-task
+   :redispatch-chain #(<= 2 (get % :dispatch 0))
+   :stale-adoption :stale-await
+   :stale-result :stale-complete
+   :world-close :close-join
+   :cleanup #(or (:forked-cleanup %) (:cleanup-value %))
+   :close-reservation #(or (:foreign-reserved %) (:foreign-refused %))})
+
+(defn- fragment-coverage
+  "Per requested fragment: its paths (each counted once per schedule) and
+   whether it executed, attributed through the engine ids of its handles and
+   worlds."
+  [{:keys [spans]} {:keys [family ids] :as run}]
+  (let [paths (engine-paths run)
+        eid (merge ids (into {} (keep (fn [[k {:keys [engine-id]}]] (when (number? k) [k engine-id]))) family))]
+    (reduce (fn [acc [kind start end]]
+              (let [seen (apply merge-with + (keep #(some-> (eid %) paths) (range start end)))
+                    ok? (when-let [f (executed? kind)] (boolean (f (or seen {}))))]
+                (cond-> (update-in acc [:fragment-paths kind] #(merge-with + % (zipmap (keys seen) (repeat 1))))
+                  (some? ok?) (update-in [:requested kind] (fnil inc 0))
+                  ok? (update-in [:executed kind] (fnil inc 0)))))
+            {:paths (frequencies (mapcat keys (vals paths)))}
+            spans)))
 
 (defn- coverage [stats p run]
-  (-> stats
-      (update :schedules inc)
-      (update :commit-tags #(merge-with + % (:commits run)))
-      (update :paths #(merge-with + % (path-coverage run)))
-      (update :max-fork-depth max (get-in run [:limits :fork-depth]))
-      (update :max-scope-depth max (get-in run [:limits :depth]))
-      (update :max-dependency-depth max
-              (reduce max 0
-                      (vals (reduce (fn [depth {:keys [id op args]}]
-                                      (case op
-                                        :track (assoc depth id 1)
-                                        :derive (assoc depth id (inc (depth (first args))))
-                                        depth))
-                                    {} (:instructions p)))))
-      (update :max-join-width max (get-in run [:limits :width]))
-      (update :executor-turns + (count (:decisions run)))
-      (update :executor-contended-turns + (count (filter #(< 1 (first %)) (:decisions run))))))
+  (let [{:keys [paths fragment-paths requested executed]} (fragment-coverage p run)]
+    (-> stats
+        (update :schedules inc)
+        (update :commit-tags #(merge-with + % (:commits run)))
+        (update :paths #(merge-with + % paths))
+        (update :fragment-paths #(merge-with (partial merge-with +) % fragment-paths))
+        (update :requested-schedules #(merge-with + % requested))
+        (update :executed-schedules #(merge-with + % executed))
+        (update :max-fork-depth max (get-in run [:limits :fork-depth]))
+        (update :max-scope-depth max (get-in run [:limits :depth]))
+        (update :max-dependency-depth max
+                (reduce max 0
+                        (vals (reduce (fn [depth {:keys [id op args]}]
+                                        (case op
+                                          :track (assoc depth id 1)
+                                          :derive (assoc depth id (inc (depth (first args))))
+                                          depth))
+                                      {} (:instructions p)))))
+        (update :max-join-width max (get-in run [:limits :width]))
+        (update :executor-turns + (count (:decisions run)))
+        (update :executor-contended-turns + (count (filter #(< 1 (first %)) (:decisions run)))))))
 
 (defn gate [options]
   (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count} (merge defaults options)
@@ -255,7 +327,8 @@
     (when-not (and (integer? seed) (nat-int? offset) (every? pos-int? [n size seconds progress reducer-seconds]))
       (throw (ex-info "expected integer seed, nonnegative offset and positive count, size and budgets" options)))
     (loop [done 0
-           stats {:fragments {} :commit-tags {} :paths {} :schedules 0 :executor-turns 0 :executor-contended-turns 0
+           stats {:fragments {} :commit-tags {} :paths {} :fragment-paths {} :requested-schedules {}
+                  :executed-schedules {} :schedules 0 :executor-turns 0 :executor-contended-turns 0
                   :max-fork-depth 0 :max-scope-depth 0 :max-join-width 0 :max-dependency-depth 0}]
       (cond
         (= n done) (summary done stats :pass)

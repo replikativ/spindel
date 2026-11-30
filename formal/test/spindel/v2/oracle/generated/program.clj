@@ -232,9 +232,14 @@
 (defn generate [seed index size]
   (let [rng (Random. (mixed-seed seed index))
         instructions (volatile! [])
-        kinds (vec (repeatedly (inc (.nextInt rng size)) #(choose rng fragments)))]
-    (doseq [kind kinds] (fragment! instructions rng size kind))
-    {:fragments kinds :instructions @instructions}))
+        kinds (vec (repeatedly (inc (.nextInt rng size)) #(choose rng fragments)))
+        ;; [kind first-id end-id] per fragment, for execution coverage
+        spans (mapv (fn [kind]
+                      (let [start (count @instructions)]
+                        (fragment! instructions rng size kind)
+                        [kind start (count @instructions)]))
+                    kinds)]
+    {:fragments kinds :instructions @instructions :spans spans}))
 
 (defn schedules [seed index size]
   (let [rng (Random. (mixed-seed (bit-xor seed 3266489917) index))]
