@@ -177,7 +177,7 @@
 (def ^:const W-SWEEP-GEN 41)  ; last completed family atom sweep
 (def ^:const W-SWEEP-PENDING 42) ; independent coalesced maintenance flag
 (def ^:const W-META-CLOSED 43) ; terminal metadata cleanup completed
-(def ^:const W-LINEAGE 44)    ; ([ancestor-id cut ordinal token map] ...) nearest first: rows of an ancestor
+(def ^:const W-LINEAGE 44)    ; ([ancestor-id cut ordinal token map world-key] ...) nearest first: rows of an ancestor
                               ; below cut are inherited; that ancestor's rows are read at its `ordinal`
                               ; (`token` keeps those versions); `map` is its copy map at the fork
 (def ^:const W-TOKENS 45)     ; MVCC: the cells of this world's forks' tokens, by ascending ordinal
@@ -204,10 +204,9 @@
 (def ^:const W-WAITING-FINALIZERS 64) ; run id -> run, persistent fork-time descriptor index
 (def ^:const W-INHERITED-WAITS 65)    ; inherited index needs first-activation failure
 (def ^:const W-CLOSE-FAILURES 66) ; current close report, ordered by run and lexical unwind
-(def ^:const W-HANDLE-DROPS 67) ; weak keys for T19 receipts in this world
-(def ^:const W-CLOSE 68) ; request cut and shared terminal report, fresh in each world
-(def ^:const W-CLOSING-KIDS 69) ; strong until the owner processes this token's acknowledgement
-(def ^:const W-SIZE 70)
+(def ^:const W-CLOSE 67) ; request cut and shared terminal report, fresh in each world
+(def ^:const W-CLOSING-KIDS 68) ; strong until the owner processes this token's acknowledgement
+(def ^:const W-SIZE 69)
 
 ;; Scope
 (def ^:const S-PARENT 2)

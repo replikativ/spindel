@@ -2459,11 +2459,11 @@
                (and (same-capture? (aget a i) (aget b i)) (recur (inc i))))))))
 
 ;; A host handle (§1): weak, never a liveness reason. `cell` holds the row
-;; (set when the creating item commits). The home receipt is shared with the Cleaner.
-;; Foreign worlds use its identity as a weak key for their own receipts.
+;; (set when the creating item commits). The handle and its Cleaner share a
+;; detached receipt key, which carries no reference to either world or row.
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [w ^objects cell home-dropped]
+(deftype Handle [w ^objects cell receipt]
   ;; @h is the host read (B7 outside bodies). On a signal or cell, reset! and
   ;; swap! write it; invoking a deferred delivers it (true when this call won),
   ;; invoking a mailbox posts to it (M6 R8).
@@ -2583,39 +2583,57 @@
       ;; drop follows the canonical token, not whichever alias dies first.
       (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell on-death))))
 
-(defn- claim-foreign-drop!
-  "The running slice holds the receiving world's gate."
-  [w key]
-  (let [drops (or (g w rw/W-HANDLE-DROPS)
-                  (let [m (hs/weak-key-map)] (s! w rw/W-HANDLE-DROPS m) m))]
-    (when-not (hs/mget drops key)
-      (hs/mput! drops key true)
-      true)))
+(defn- drop-ordinal [^objects receipt world-id world-key]
+  (if (= (aget receipt 0) world-id)
+    (aget receipt 1)
+    (when-let [foreign (aget receipt 2)] (hs/mget foreign world-key))))
+
+(defn- dropped-at-cut? [w receipt]
+  (rw/locking-row receipt
+                  (or (some? (drop-ordinal receipt (id-of w) (g w rw/W-LOCK)))
+                      (some (fn [[ancestor _ cut _ _ world-key]]
+                              (when-some [spent (drop-ordinal receipt ancestor world-key)]
+                                (<= (long spent) (long cut))))
+                            (g w rw/W-LINEAGE)))))
+
+(defn- record-drop! [w ^objects receipt]
+  (let [ordinal (rw/epoch-ordinal (g w rw/W-EPOCH))]
+    (rw/locking-row receipt
+                    (if (= (aget receipt 0) (id-of w))
+                      (aset receipt 1 #?(:clj (num ordinal) :cljs ordinal))
+                      (let [foreign (or (aget receipt 2)
+                                        (let [m (hs/weak-key-map)] (aset receipt 2 m) m))]
+                        (hs/mput! foreign (g w rw/W-LOCK) ordinal))))))
+
+(defn- clean-handle [ww ^objects id-cell receipt]
+  (let [notified (hs/flag false)]
+    (fn []
+      (when-let [id (aget id-cell 0)]
+        (when (hs/flag-cas! notified false true)
+          (when-let [w (hs/deref-weak ww)]
+            (when-not (dropped-at-cut? w receipt)
+              (host! w #(if-let [x (hs/mget (g w rw/W-REG) id)]
+                          (handle-drop! w x receipt)
+                          (when-not (dropped-at-cut? w receipt)
+                            (refuse! w [:handle-drop id])))))))))))
 
 (defn- new-handle
   "A fresh handle object for `w`; T19 is enqueued when it is collected. The
-   cleaning action holds only the home receipt, a row ID cell and a weak world."
-  [w row]
-  (let [cell (object-array 3)
-        home-dropped (hs/flag false)
-        h (Handle. w cell home-dropped)]
-    (aset cell 0 row)
-    (attach-watch-token! w cell row)
-    ;; T19 on collection matters only where the engine keeps rows that have no
-    ;; engine reason: the verify registry. In production such rows are held by
-    ;; their handles alone, so the host GC frees them with the handle, and no
-    ;; Cleaner traffic competes for the gate (§1, G1).
-    (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
-      (let [ww (hs/weak w) id-cell (object-array [(when row (g row rw/ID))])]
-        (when-not row (aset cell 2 {:drop-id id-cell}))
-        (hs/on-collect! h (fn []
-                            (when-let [id (aget id-cell 0)]
-                              (when (hs/flag-cas! home-dropped false true)
-                                (when-let [w (hs/deref-weak ww)]
-                                  (host! w #(if-let [x (hs/mget (g w rw/W-REG) id)]
-                                              (handle-drop! w (rv w x))
-                                              (refuse! w [:handle-drop id]))))))))))
-    h))
+   cleaning action holds only the receipt key, a row ID cell and a weak world."
+  ([w row] (new-handle w row (object-array [(id-of w) nil nil])))
+  ([w row receipt]
+   (let [cell (object-array 3)
+         h (Handle. w cell receipt)]
+     (aset cell 0 row)
+     (attach-watch-token! w cell row)
+     ;; T19 on collection matters only where the engine keeps rows that have no
+     ;; engine reason: the verify registry. In production such rows are held by
+     ;; their handles alone, so the host GC frees them with the handle (§1, G1).
+     (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
+       (let [id-cell (object-array [(when row (g row rw/ID))])]
+         (when-not row (aset cell 2 {:drop-id id-cell}))
+         (hs/on-collect! h (clean-handle (hs/weak w) id-cell receipt))))
+     h)))
 
 (defn- handle!
   "The row's live handle, or a new one (+1 handle, Z#29). A row has at most
@@ -4325,26 +4343,29 @@
                  (commit! w [:unpin (g x rw/ID)])))))
   h)
 
-(defn- handle-drop! [w x]
-  (if (zero? (gl x rw/HANDLES))
-    (refuse! w [:handle-drop (g x rw/ID)])
-    (do (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+(defn- handle-drop! [w x receipt]
+  (when-not (dropped-at-cut? w receipt)
+    (if (zero? (gl (peek-row w x) rw/HANDLES))
+      (refuse! w [:handle-drop (id-of x)])
+      (let [x (rv w x)]
+        (record-drop! w receipt)
+        (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
         (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
-        (commit! w [:handle-drop (g x rw/ID)]))))
+        (commit! w [:handle-drop (id-of x)])))))
 
 (defn release!
   "T19 by hand. A running slice drops its world's allowance for the handle."
   [h]
   (require-handle :release-handle h)
   (let [w (world-of h)
-        key (.-home-dropped ^Handle h)
-        home? (identical? w (.-w ^Handle h))]
-    (host! w #(when-let [x (row-view-of w h)]
-                (when-not (if home? (hs/flag? key) (some-> (g w rw/W-HANDLE-DROPS) (hs/mget key)))
-                  (if (zero? (gl x rw/HANDLES))
-                    (refuse! w [:handle-drop (id-of x)])
-                    (when (if home? (hs/flag-cas! key false true) (claim-foreign-drop! w key))
-                      (handle-drop! w (row-of h))))))))
+        receipt (.-receipt ^Handle h)]
+    (host! w #(if-let [x (handle-row w h)]
+                (handle-drop! w x receipt)
+                ;; An in-slice item can pass a host creation already in ingress.
+                ;; Queue behind it so T19 follows the creation commit in the log.
+                (hs/mpsc-add! (ingress w)
+                              (fn [] (when-let [x (handle-row w h)]
+                                       (handle-drop! w x receipt)))))))
   nil)
 
 (defn cancel-task!
@@ -5665,7 +5686,7 @@
     (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
     (when-not (inherited? w x) (throw (lineage-ex x)))
-    (new-handle w x)))
+    (new-handle w x (.-receipt ^Handle h))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry
@@ -5715,8 +5736,9 @@
      (s! c rw/ID id)
      (s! c rw/W-EPOCH (rw/epoch id 0))
     ;; lineage: w's rows below the child's id are its basis (§8.1), read at
-    ;; ordinal o (the token keeps those versions); w's copy map as it is now
-     (s! c rw/W-LINEAGE (cons [(g w rw/ID) id o tok (g w rw/W-FWD)] (g w rw/W-LINEAGE)))
+    ;; ordinal o (the token keeps those versions); w's copy map as it is now.
+    ;; The detached gate identity is also the weak key for T19 receipts.
+     (s! c rw/W-LINEAGE (cons [(g w rw/ID) id o tok (g w rw/W-FWD) (g w rw/W-LOCK)] (g w rw/W-LINEAGE)))
      (s! c rw/W-FWD {})
      (s! c rw/W-TOKENS nil)
      (s! c rw/W-LOCK (hs/lock))
@@ -5740,7 +5762,6 @@
      (s! c rw/W-SHUT nil)
      (s! c rw/W-PUB-WORLD nil)
      (s! c rw/W-WATCHES (lt/index))
-     (s! c rw/W-HANDLE-DROPS nil)
      (s! c rw/W-SWEEP-PENDING (hs/flag false))
      (s! c rw/W-META-CLOSED false)
     ;; Z#77: the fork-local runs are retired at the child's first gate entry
@@ -5826,7 +5847,6 @@
     (s! c rw/W-PUB-WORLD nil)
     (s! c rw/W-STATE state)
     (s! c rw/W-WATCHES (lt/index))
-    (s! c rw/W-HANDLE-DROPS nil)
     (s! c rw/W-SWEEP-PENDING (hs/flag false))
     (s! c rw/W-META-CLOSED false)
     (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ]]

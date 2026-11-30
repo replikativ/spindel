@@ -63,7 +63,7 @@
        (run! #(deref % 1000 ::timeout) [op1 op2])
        (is (true? (v2/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
-       (is (false? (hs/flag? (.-home-dropped ^org.replikativ.spindel.v2.core.Handle s)))
+       (is (not (#'v2/dropped-at-cut? w (.-receipt ^org.replikativ.spindel.v2.core.Handle s)))
            "the refused handle drop did not claim its receipt")
        (is (= [[:release-world true] [:write false] [:spawn-top false] [:handle-drop false]]
               (mapv (juxt (comp first :item) :accepted)

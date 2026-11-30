@@ -1463,7 +1463,13 @@ The child `W′` gets:
 - copy-on-write views of `W`'s layer-1 tables: `W′` sees every row as it was
   at the fork (MVCC representation below);
 - `lineage = {parent: id(W), mode}`;
-- **Handle lineage:** a handle of another world reaches a row only if the world inherited it: the row was created by the world, or by an ancestor below the cut of the fork that leads to it (each row records its creator; each world its `[ancestor, cut]` chain). Otherwise the operation fails with `:spindel/invalid :lineage`.
+- **Handle lineage:** a handle of another world reaches a row only if the
+  world inherited it: the row was created by the world, or by an ancestor
+  below the cut of the fork that leads to it (each row records its creator;
+  each world its `[ancestor, cut]` chain). Otherwise the operation fails
+  with `:spindel/invalid :lineage`. A T19 receipt is local to its world and
+  inherited only if its drop precedes the fork cut, like the decrement it
+  records.
 - **no** world-lifecycle rows: `forks`, `pubs`, `pending-activation` and
   `ingress` start empty. Close state, child acknowledgements and host close subscriptions are fresh. An inherited lexical waiter takes its sealed fork-error continuation;
 - in `W`: a fork marker `M = {child, owner: current scope}`, retained by its

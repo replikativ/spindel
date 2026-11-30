@@ -2,6 +2,7 @@
   "B3/B8: a running lexical finalizer can suspend only on a declared cleanup operation."
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.engine-followups-test :as followups]
             [org.replikativ.spindel.v2.lexical-cleanup-test :as lexical]
             [org.replikativ.spindel.v2.running-clause-test :refer [balanced-finally?]]
             [org.replikativ.spindel.v2.sci.support :as s :refer [checked ev]]
@@ -197,6 +198,15 @@
            :instance "(task (savepoint :p nil) (drop-it))"
            :finalizer "(task (try (await d) (finally (drop-it))))"
            "(task (await d) (drop-it))")))))
+
+(defn- run-followup [w call]
+  (ev w (s/interpreter {:bindings {'call call}}) "(task (call))"))
+
+(deftest interpreted-release-receipts
+  (followups/check-receipt-cuts run-followup))
+
+(deftest interpreted-release-before-bind
+  (followups/check-pending-release run-followup))
 
 (deftest sci-finalizer-requests-and-joins-its-owned-world
   (checked
