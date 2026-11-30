@@ -2616,7 +2616,7 @@
   (let [ordinal (rw/epoch-ordinal (g w rw/W-EPOCH))]
     (rw/locking-row receipt
                     (if (= (aget receipt 0) (id-of w))
-                      (aset receipt 1 #?(:clj (num ordinal) :cljs ordinal))
+                      (aset receipt 1 #?(:clj (Long/valueOf (long ordinal)) :cljs ordinal))
                       (let [foreign (or (aget receipt 2)
                                         (let [m (hs/weak-key-map)] (aset receipt 2 m) m))]
                         (hs/mput! foreign (g w rw/W-LOCK) ordinal))))))
