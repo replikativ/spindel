@@ -5507,7 +5507,7 @@
   (release-world! w))
 
 (defn- mark-released! [w]
-  (assert (g w rw/W-CLOSE) "T21 requires a close request")
+  (when-not (g w rw/W-CLOSE) (throw (ex-info "T21 requires a close request" {})))
   (s! w rw/W-RELEASED true))
 
 (defn- release-world*
