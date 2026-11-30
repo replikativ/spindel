@@ -819,7 +819,10 @@
           (cond
             (= op :settled) (is (= [:body false] @result))
             (#{:abandon :dispose} op)
-            (do (is (= [:body false] @result)) (is (= :abandoned @(:state pub))))
+            (if local?
+              (do (is (= [:body false] @result)) (is (= :abandoned @(:state pub))))
+              (do (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
+                  (is (= :pending @(:state pub)))))
             (= op :release)
             (let [handles (atom nil)]
               (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
@@ -834,7 +837,9 @@
                 (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon instance)))))
           (v2/resume! pub :retry)
           (flush! answer some?)
-          (if (#{:abandon :dispose} op) (is (true? (second @answer))) (is (= [:retry false] @answer) (name op)))
+          (if (and local? (#{:abandon :dispose} op))
+            (is (true? (second @answer)))
+            (is (= [:retry false] @answer) (name op)))
           (v2/release-world! owner)
           (flush! owner)
           (v2/release-world! caller)
