@@ -4521,6 +4521,49 @@
   []
   (when-let [c (cw)] (hs/held? (g c rw/W-LOCK))))
 
+(def ^:private census-row-kinds
+  {rw/T-SCOPE :scope
+   rw/T-COMP :computation
+   rw/T-TASK :task
+   rw/T-RUN :run
+   rw/T-SOURCE :source
+   rw/T-EDGE :edge
+   rw/T-ACT :activation
+   rw/T-RES :resource})
+
+(defn- census-under-gate [w]
+  (let [[counts handles]
+        (when-let [reg (g w rw/W-REG)]
+          (reduce (fn [[counts handles] row]
+                    (let [kind (census-row-kinds (gl row rw/TYPE))]
+                      [(update counts kind (fnil inc 0))
+                       (if (#{:computation :task :source} kind)
+                         (+ handles (gl row rw/HANDLES))
+                         handles)]))
+                  [{} 0] (hs/mvals reg)))
+        {:keys [worlds watch-index]} (lt/census (g w rw/W-FAMILY) (g w rw/W-WATCHES) nil)]
+    {:worlds worlds
+     :runs (gl w rw/W-RUNS)
+     :pins (hs/msize (g w rw/W-PINS))
+     :watches watch-index
+     :handles handles
+     :rows-by-kind counts
+     :complete? (boolean (g w rw/W-COMPLETE))}))
+
+(defn ^:no-doc census*
+  "Gate access for diagnostics/census, including during and after release."
+  [w]
+  (require-world :census w)
+  (let [lk (g w rw/W-LOCK)]
+    (cond
+      (and (identical? w (cw)) (hs/held? lk)) (census-under-gate w)
+      (holding-gate?) (throw (invalid-op :census "census while processing another world (B7)"))
+      :else (do (hs/lock! lk)
+                (try (census-under-gate w)
+                     (finally
+                       (hs/unlock! lk)
+                       (handoff! w)))))))
+
 (defn- admit-host-domain! [w deferred?]
   (when (or deferred? (not (identical? w (cw)))) (require-body!)))
 
