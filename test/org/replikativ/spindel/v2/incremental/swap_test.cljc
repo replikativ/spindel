@@ -75,6 +75,10 @@
             (is (= (:version i) (:old-version j)) "consecutive deliveries chain by version")
             (is (iv/no-change? j))
             (is (false? (iv/has-deltas? j))))
+          (let [n (count @seen)]
+            (ic/swap! s identity)
+            (is (= n (count @seen))
+                "an equal interval at later versions is cut off as before"))
           (finally (stop) (v2/release-world! w)))))))
 
 (deftest a-refused-update-leaves-value-and-log-intact

@@ -32,6 +32,9 @@
 
 (declare baseline?)
 
+;; Equality compares baseline presence, endpoints and deltas. Source versions
+;; are provenance, like metadata: a computation returning an interval keeps
+;; the engine's equality cutoff it had before versions were exposed.
 (deftype Interval [old-value new-value deltas old-version version]
   PInterval
   (get-old [_] (old-endpoint old-value))
@@ -60,10 +63,8 @@
                     (and (instance? Interval other)
                          (= old-value (.-old-value ^Interval other))
                          (= new-value (.-new-value ^Interval other))
-                         (= deltas (.-deltas ^Interval other))
-                         (= old-version (.-old-version ^Interval other))
-                         (= version (.-version ^Interval other))))
-            (hashCode [_] (hash [old-value new-value deltas old-version version]))
+                         (= deltas (.-deltas ^Interval other))))
+            (hashCode [_] (hash [old-value new-value deltas]))
             (toString [this]
                       (str "#Interval{" (when (baseline? this) (str ":old " (pr-str old-value) " "))
                            ":new " (pr-str new-value) " :deltas " (pr-str deltas) "}"))]
@@ -72,11 +73,9 @@
                      (and (instance? Interval other)
                           (= old-value (.-old-value other))
                           (= new-value (.-new-value other))
-                          (= deltas (.-deltas other))
-                          (= old-version (.-old-version other))
-                          (= version (.-version other))))
+                          (= deltas (.-deltas other))))
              IHash
-             (-hash [_] (hash [old-value new-value deltas old-version version]))]))
+             (-hash [_] (hash [old-value new-value deltas]))]))
 
 (defn- valid-typed-deltas? [algebra old new deltas]
   (and (some? deltas)
