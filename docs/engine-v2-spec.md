@@ -1829,8 +1829,10 @@ the existing in-place resume, and `consume`/`dispose` (S8, S9).
   binding; the target is never an implicit origin. Host subscription/withdrawal
   requires no engine slice and grants no authority to await in another world.
   Origin selection also does not bypass the target ownership/join restrictions.
-  An unborn instance admits close by its designated owner. It follows E4 discard
-  semantics, including abandonment of its copied work.
+  An unborn instance admits close by its designated owner. This authority
+  survives automatic E4 discard when activation finds the designated owner
+  already released, and exists even without an accepted child reservation.
+  E4 discard abandons the instance's copied work.
   Terminal close needs all local root-subtree obligations/resources and owned
   child acknowledgements. Record a pending child before dropping its live
   ownership marker; admission before close with publication afterward still

@@ -2,6 +2,7 @@
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
             [org.replikativ.spindel.v2.core :as v :refer [task task-with]]
+            #?(:clj [org.replikativ.spindel.v2.lifetime :as lt])
             [org.replikativ.spindel.v2.host :as hs]
             [org.replikativ.spindel.v2.lexical-cleanup-test :refer [with-turns]]
             [org.replikativ.spindel.v2.rows :as rw]))
@@ -217,3 +218,91 @@
           (v/release-world! w)
           (flush! w)
           (hs/fence! target))))))
+
+#?(:clj
+   (deftest child-debt-does-not-use-the-process-wide-monitor
+     (with-turns
+       (fn [flush!]
+         (doseq [path [:fork :fork-effect :other-owner :instantiate :consume :collect :transfer :rollback]]
+           (let [w (v/world {:slice-ms 0})
+                 owner (v/fork! w)
+                 [p _] (published w)
+                 _ (flush! p some?)
+                 deltas (atom [])
+                 kids-add hs/kids-add!
+                 monitor (var-get #'lt/monitor)]
+             (with-redefs [hs/kids-add! (fn [counter delta]
+                                          (let [debt (kids-add counter delta)]
+                                            (when (identical? counter (rw/g owner rw/W-KIDS))
+                                              (swap! deltas conj [delta (Thread/holdsLock monitor)]))
+                                            debt))]
+               (case path
+                 :collect
+                 (let [collect (atom nil)
+                       register hs/on-collect!
+                       child (with-redefs [hs/on-collect! (fn [x f]
+                                                            (if (v/world? x) (reset! collect f) (register x f)))]
+                               (v/fork! owner))]
+                   (is (some? @collect))
+                   (@collect)
+                   (@collect)
+                   (hs/fence! child))
+
+                 :rollback
+                 (let [child (v/fork! w)
+                       move hs/kid-move!]
+                   (with-redefs [hs/kid-move! (fn [cell old token]
+                                                (if (identical? cell (rw/g child rw/W-KID-TOKEN))
+                                                  false (move cell old token)))]
+                     (is (false? (v/transfer! child owner))))
+                   (v/release-world! child)
+                   (flush! child))
+
+                 (let [pending (v/deferred owner)
+                       spawned (atom nil)
+                       child (case path
+                               :fork (v/fork! owner)
+                               :fork-effect (do
+                                              (binding [v/*world* owner]
+                                                (task (let [[side child] (v/fork)]
+                                                        (when (= :parent side) (reset! spawned child))
+                                                        (v/await pending))))
+                                              (flush! spawned some?)
+                                              @spawned)
+                               :other-owner (v/fork! w {:owner owner})
+                               :instantiate (v/activate! (v/instantiate @p owner) :instance)
+                               :consume (v/activate! (first (v/consume @p 1 owner)) :instance)
+                               :transfer (let [c (v/fork! owner)]
+                                           (is (v/transfer! c w))
+                                           c))]
+                   (v/release-world! child)
+                   (flush! child)))
+               (is (= [[1 false] [-1 false]] @deltas) (name path))
+               (is (zero? (hs/kids-count (rw/g owner rw/W-KIDS)))))
+             (v/dispose! @p)
+             (v/release-world! w)
+             (flush! w)))))))
+
+(deftest refused-instance-reservation-keeps-designated-close-authority
+  (with-turns
+    (fn [flush!]
+      (let [root (v/world {:slice-ms 0})
+            owner (v/fork! root)
+            [pub target] (published root)
+            _ (flush! pub some?)
+            inst (v/instantiate @pub owner)
+            done (atom nil)]
+        (v/release-world! owner)
+        (flush! owner)
+        (v/activate! inst :cannot-activate)
+        (flush! inst)
+        (is (nil? (rw/g owner rw/W-KIDS)))
+        (is (true? (rw/g inst rw/W-UNBORN)))
+        (is (= :close-world (:spindel/invalid (failure #(v/close-world! root inst)))))
+        (v/observe-close! (v/close-world! owner inst) #(reset! done %))
+        (flush! done some?)
+        (is (= [] @done))
+        (v/dispose! @pub)
+        (v/release-world! root)
+        (flush! root)
+        (hs/fence! target)))))
