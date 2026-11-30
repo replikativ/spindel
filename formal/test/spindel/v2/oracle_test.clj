@@ -1487,3 +1487,43 @@
     (doseq [invalid [(assoc-in sample [i :item 8] true) false-prefix
                      (assoc-in false-prefix [i :item 8] true)]]
       (is (some #(some (fn [d] (= :request-cut (:field d))) (:diffs %)) (replay invalid))))))
+
+(deftest a-stale-settled-await-parks-before-redispatch
+  (doseq [[scenario commits]
+          [["chain" [52 55]] ["adoption" [36]]]]
+    (let [entries (o/read-log (str dir "stale-await-" scenario ".edn"))
+          replay (o/replay entries :strict? true :logged-only? true)]
+      (is (= [(count entries) {} 0 []]
+             ((juxt :checked :skipped :resyncs :divergences) replay)) scenario)
+      (doseq [i commits]
+        (let [{[op rid _ _ _ aid] :item p :proj} (nth entries i)
+              act (get-in p [:acts aid])
+              run (get-in p [:runs rid])
+              c (:of run)]
+          (is (= :await op))
+          (is (= :parked (:act run)))
+          (is (> (get-in p [:comps c :epoch]) (:epoch run)))
+          (is (and (seq (:members act)) (every? nil? (:slots act))))
+          (is (= [:dispatch c] (take 2 (:item (nth entries (inc i)))))))))))
+
+(deftest a-replacement-with-adoption-cannot-use-t5
+  (let [entries (o/read-log (str dir "stale-await-adoption.edn"))
+        at 37
+        [op c _] (:item (nth entries at))
+        predecessor (get-in entries [(dec at) :proj :comps c])]
+    (is (= :dispatch op))
+    (is (seq (get-in predecessor [:adoption :basis])))
+    (is (seq (:divergences
+              (o/replay (assoc-in (subvec entries 0 (inc at)) [at :item 0] :start)
+                        :strict? true :logged-only? true))))))
+
+(deftest demotion-remembers-an-unfinished-first-run
+  (let [entries (o/read-log (str dir "retired-first-run.edn"))
+        replay (o/replay entries :strict? true :logged-only? true)
+        [before after] (first (filter #(= :dispatch (first (:item (second %))))
+                                      (partition 2 1 entries)))
+        c (second (:item after))
+        row (get-in before [:proj :comps c])]
+    (is (= [(count entries) {} 0 []] ((juxt :checked :skipped :resyncs :divergences) replay)))
+    (is (= {:started true :epoch 1 :done-epoch nil :run nil}
+           (select-keys row [:started :epoch :done-epoch :run])))))
