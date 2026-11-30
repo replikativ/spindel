@@ -155,11 +155,11 @@ Combinators output a **TypedInterval** carrying the value, its old endpoint,
 the deltas, and the algebra under which those deltas compose and apply:
 
 ```clojure
-{:algebra <delta-algebra>
- :old     <previous value>
- :new     <current value>
- :deltas  <algebra-specific delta record, or nil, or the algebra's identity>}
+(iv/typed-interval algebra old new deltas) ; :algebra :old :new :deltas
+(iv/typed-interval algebra new)            ; no baseline, deltas nil
 ```
+
+`deltas` is an algebra-specific delta, nil, or the algebra's identity.
 
 The same accessors (`iv/get-new`, `iv/get-old`, `iv/get-deltas`, `:new`,
 `:old`, `:deltas`) work uniformly on both the `Interval` deftype returned
@@ -169,14 +169,15 @@ direct interval operations return the value as `new`, nil for `old`
 and `deltas`, false for `has-deltas?`, and the original value on commit.
 
 In v2 a source track interval describes changes since the site's last
-delivery. A first read, expired history, or a replacement without an operation
-log has unknown deltas. Transform intervals describe the supplied endpoints.
+delivery. Source intervals expose `:old-version` and `:version` when
+available. A first read, expired history, or a replacement without an
+operation log has unknown deltas. Transform intervals describe the supplied endpoints.
 A present nil old endpoint is transformed just like any other value. An absent
 baseline skips old-side evaluation.
 
-`swap-recording-deltas!` applies an ordinary updater to a clean shallow
-wrapper. Only a log descended from the wrapper supplied to that invocation
-is recorded. Plain or unrelated wrapper replacements record unknown deltas.
+`org.replikativ.spindel.v2.incremental/swap!` applies an ordinary updater
+to a clean shallow wrapper. Only a log descended from the wrapper supplied
+to that invocation is recorded. Plain or unrelated wrapper replacements record unknown deltas.
 
 ### The 3-state `:deltas` contract
 
