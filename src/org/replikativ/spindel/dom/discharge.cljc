@@ -33,8 +33,9 @@
   **Attribute deltas** still come from `DeltaableMap` on attrs:
   `:add`, `:update`, `:remove`.
 
-  Implementations: the browser adapter (`v2.dom.browser`) and the
-  headless test adapter (`v2.dom.mock`); SSR renders vnodes directly
+  Implementations: the browser adapter (`v2.dom.browser`), the
+  headless test adapter (`v2.dom.mock`) and, until the old engine is
+  removed, its `dom.browser` DOMDischarge; SSR renders vnodes directly
   (`dom.ssr`).
 
   Lifecycle calls of a commit belong to its caller, through

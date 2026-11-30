@@ -110,12 +110,11 @@
     (-> (reduce (fn [p step] (.then p (fn [_] (in-w step) (settle! w))))
                 (settle! w)
                 steps)
-        (.then (fn [_]
-                 (let [html (.-innerHTML body)]
-                   (v2/release-world! w)
-                   (h/release-containers!)
-                   (restore-logs!)
-                   html))))))
+        (.then (fn [_] (.-innerHTML body)))
+        (.finally (fn []
+                    (v2/release-world! w)
+                    (h/release-containers!)
+                    (restore-logs!))))))
 
 (defn- html-test [make-root steps expected note done]
   (-> (scenario make-root steps)

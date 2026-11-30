@@ -183,6 +183,7 @@
           others (vec (concat (subvec nodes 0 from) (subvec nodes (inc from))))]
       (disch/move-child! discharge parent from to)
       (let [after (children)]
+        (is (= 5 (count after)) (str "move " from " -> " to " keeps five children"))
         (is (identical? moved (nth after to))
             (str (if (< from to) "right" "left") " move " from " -> " to " lands the same node at " to))
         (is (every? true? (map identical? others (concat (subvec after 0 to) (subvec after (inc to)))))
