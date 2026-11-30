@@ -1158,7 +1158,7 @@
 
 (defspec recorded-operations-replay 300
   (prop/for-all [[old step ops] gen-recorded-update]
-    (let [[new recorded] (d/record-update old #(reduce step % ops) [])]
-      (and (some? recorded)
-           (= (sorted? old) (sorted? new))
-           (= new (reduce d/apply-delta old recorded))))))
+                (let [[new recorded] (d/record-update old #(reduce step % ops) [])]
+                  (and (some? recorded)
+                       (= (sorted? old) (sorted? new))
+                       (= new (reduce d/apply-delta old recorded))))))
