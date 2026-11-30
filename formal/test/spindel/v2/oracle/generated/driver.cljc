@@ -151,7 +151,7 @@
                         [(check :dep-edges (get deps c 0) (* 2 effects))
                          (check :basis-adoption (+ (count basis) (count (:basis adoption))) (* 2 effects))
                          (check :adoption-baselines (count (:baselines adoption)) effects)]) (:comps proj))
-              (for [^objects x (vals (aget w row/W-REG))
+              (for [^objects x (host/mvals (aget w row/W-REG))
                     :when (= row/T-SOURCE (aget x row/TYPE))]
                 (check :delta-log (count (second (aget x row/X-DLOG))) 0)))))))
 
