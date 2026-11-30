@@ -217,12 +217,15 @@
 
 (defn world
   "A new world. `:verify? true` keeps an id->row registry and a commit log
-   (test only); `:hook` runs after every commit in verify mode. A turn ends
-   after `:budget` units (items and slices) or, checked between units, once
-   `:slice-ms` milliseconds have passed (H2; nil: no time slice; default
-   5 on JS, none on the JVM)."
+   (test only); `:hook` runs after every commit in verify mode.
+   `:verify-rows? true` alone keeps the registry for diagnostics (row counts
+   in `diagnostics/census`) without a log, journals or a hook. Forks and
+   savepoint instances inherit these modes. A turn ends after `:budget`
+   units (items and slices) or, checked between units, once `:slice-ms`
+   milliseconds have passed (H2; nil: no time slice; default 5 on JS, none
+   on the JVM)."
   ([] (world {}))
-  ([{:keys [verify? hook inline? budget slice-ms executor]
+  ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
    (prohibit-initializer-reentry!)
    (let [w (rw/new-row nil nil rw/W-SIZE)
@@ -260,8 +263,9 @@
      (s! w rw/W-META-CLOSED false)
      (s! w rw/W-RUNS 0)                       ; C1 W1; kids, subscriptions and the
      (s! w rw/W-COMPLETE false)               ; outstanding set are made on first use
+     (when (or verify? verify-rows?)
+       (s! w rw/W-REG (hs/lmap)))
      (when verify?
-       (s! w rw/W-REG (hs/lmap))
        (s! w rw/W-LOG (alist))
        (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)   ; reserved: 1 ::cancelled, 2 ::closed
                                       [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (java.util.WeakHashMap.) n])
@@ -4548,6 +4552,49 @@
   []
   (when-let [c (cw)] (hs/held? (g c rw/W-LOCK))))
 
+(def ^:private census-row-kinds
+  {rw/T-SCOPE :scope
+   rw/T-COMP :computation
+   rw/T-TASK :task
+   rw/T-RUN :run
+   rw/T-SOURCE :source
+   rw/T-EDGE :edge
+   rw/T-ACT :activation
+   rw/T-RES :resource})
+
+(defn- census-under-gate [w]
+  (let [[counts handles]
+        (when-let [reg (g w rw/W-REG)]
+          (reduce (fn [[counts handles] row]
+                    (let [kind (census-row-kinds (gl row rw/TYPE))]
+                      [(update counts kind (fnil inc 0))
+                       (if (#{:computation :task :source} kind)
+                         (+ handles (gl row rw/HANDLES))
+                         handles)]))
+                  [{} 0] (hs/mvals reg)))
+        {:keys [worlds watch-index]} (lt/census (g w rw/W-FAMILY) (g w rw/W-WATCHES) nil)]
+    {:worlds worlds
+     :runs (gl w rw/W-RUNS)
+     :pins (hs/msize (g w rw/W-PINS))
+     :watches watch-index
+     :handles handles
+     :rows-by-kind counts
+     :complete? (boolean (g w rw/W-COMPLETE))}))
+
+(defn ^:no-doc census*
+  "Gate access for diagnostics/census, including during and after release."
+  [w]
+  (require-world :census w)
+  (let [lk (g w rw/W-LOCK)]
+    (cond
+      (and (identical? w (cw)) (hs/held? lk)) (census-under-gate w)
+      (holding-gate?) (throw (invalid-op :census "census while processing another world (B7)"))
+      :else (do (hs/lock! lk)
+                (try (census-under-gate w)
+                     (finally
+                       (hs/unlock! lk)
+                       (handoff! w)))))))
+
 (defn- admit-host-domain! [w deferred?]
   (when (or deferred? (not (identical? w (cw)))) (require-body!)))
 
@@ -5981,7 +6028,8 @@
                                   (.put ^java.util.Map m (.getKey e) (image (.getValue e))))
                            :cljs (doseq [[k v] (vec (es6-iterator-seq (.entries m)))]
                                    (.set m k (image v))))
-                        m))
+                        m)))
+     (when (logging? w)
        (s! c rw/W-LOG (alist)))
      c)))
 
@@ -6043,7 +6091,8 @@
     (s! c rw/W-ADMITTING (hs/kids))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
-      (s! c rw/W-REG (hs/mcopy reg))
+      (s! c rw/W-REG (hs/mcopy reg)))
+    (when (logging? b)
       (s! c rw/W-LOG (alist)))
     c))
 

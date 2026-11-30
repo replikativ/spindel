@@ -5,19 +5,19 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await take!]]
-            [org.replikativ.spindel.v2.rows :as rw]
             [org.replikativ.spindel.v2.combinators :as comb]
+            [org.replikativ.spindel.v2.diagnostics :as diag]
             [org.replikativ.spindel.v2.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (defn- census [w]
   (verify/gc-settle! w)
-  (v2/call-in! w #(frequencies (map (fn [r] (aget ^objects r rw/TYPE)) (vals (aget ^objects w rw/W-REG))))))
+  (:rows-by-kind (diag/census w)))
 
 (defn- total [c] (reduce + (vals c)))
 
 (deftest long-lived-task-awaiting-fresh-children
-  (let [w (v2/world {:verify? true})]
+  (let [w (v2/world {:verify-rows? true})]
     (binding [v2/*world* w]
       (let [mb (v2/mailbox)
             n 300
@@ -37,7 +37,7 @@
         (is (= (* 2 (+ (reduce + (range 10)) (reduce + (range n)))) (v2/value done 5000 ::timeout)))))))
 
 (deftest observed-computation-with-child-per-run
-  (let [w (v2/world {:verify? true})]
+  (let [w (v2/world {:verify-rows? true})]
     (binding [v2/*world* w]
       (let [x (v2/signal 0)
             parent (spin (let [v (iv/get-new (track x))]
@@ -49,11 +49,11 @@
           (is (<= (total (census w)) before)))
         (u)
         (let [c (census w)]
-          (is (zero? (get c rw/T-EDGE 0)))
-          (is (zero? (get c rw/T-RUN 0))))))))
+          (is (zero? (get c :edge 0)))
+          (is (zero? (get c :run 0))))))))
 
 (deftest unobserved-graph-is-reclaimed
-  (let [w (v2/world {:verify? true})]
+  (let [w (v2/world {:verify-rows? true})]
     (binding [v2/*world* w]
       (let [x (v2/signal 0)]
         (dotimes [_ 50]
@@ -63,8 +63,8 @@
             (v2/write! x 1)
             (u)))
         (let [c (census w)]
-          (is (<= (get c rw/T-COMP 0) 2) (str "census " c))
-          (is (zero? (get c rw/T-EDGE 0)) (str "census " c)))))))
+          (is (<= (get c :computation 0) 2) (str "census " c))
+          (is (zero? (get c :edge 0)) (str "census " c)))))))
 
 (deftest release-world-reclaims-everything
   (let [w (v2/world {:verify? true})
@@ -85,7 +85,7 @@
 (deftest task-loop-with-deferreds-and-timers
   ;; §0 census: a dvergr-style loop creating a fresh computation, a deferred
   ;; and a timer per iteration stays at a constant row count.
-  (let [w (v2/world {:verify? true})]
+  (let [w (v2/world {:verify-rows? true})]
     (binding [v2/*world* w]
       (let [mb (v2/mailbox)
             loop-task (task (loop [acc 0]
@@ -126,19 +126,19 @@
                               [(java.lang.ref.WeakReference. h)])))]
     (verify/gc-settle! w)
     (is (every? #(nil? (.get ^java.lang.ref.WeakReference %)) refs))
-    (is (= {rw/T-SCOPE 1} (census w)))))
+    (is (= {:scope 1} (census w)))))
 
 (deftest combinator-captures-are-reclaimed
   (doseq [kind [:parallel :race :timeout]]
     (testing (name kind)
-      (let [w (v2/world {:verify? true})]
+      (let [w (v2/world {:verify-rows? true})]
         (binding [v2/*world* w]
           (dotimes [i 30]
             (case kind
               :parallel (v2/value (comb/parallel (spin i) (spin :b)) 1000 ::timeout)
               :race (v2/value (comb/race (spin i) (spin :b)) 1000 ::timeout)
               :timeout (v2/value (comb/timeout (comb/never) 0 :fallback) 1000 ::timeout))))
-        (is (= {rw/T-SCOPE 1} (census w)))))))
+        (is (= {:scope 1} (census w)))))))
 
 (deftest refused-payloads-are-interned-and-reclaimed
   (let [w (v2/world {:verify? true})
