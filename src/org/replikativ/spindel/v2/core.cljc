@@ -4679,7 +4679,11 @@
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f
    returns exactly [new-value operations], operations nil or a vector, for
-   the source's bounded delta log; any other result throws before the write."
+   the source's bounded delta log; any other result throws before the write.
+   f runs inline in the world, so it can itself write the source. Its
+   operations then describe a value the write does not replace: the write
+   records unknown deltas (§4.4) and, as a plain swap! does, replaces the
+   nested write's value."
   ([h f] (handle-swap! h f (fn [_ n] n) false))
   ([h f ret deltas?] (handle-swap! :swap h f ret deltas?))
   ([op h f ret deltas?]
@@ -4687,6 +4691,7 @@
    (host-call! (world-of h)
                #(let [x (require-row-kind op (row-of h))
                       old (g x rw/X-VALUE)
+                      ver (gl x rw/VERSION)
                       result (f old)]
                   (when (and deltas?
                              (not (and (vector? result)
@@ -4696,7 +4701,7 @@
                     (throw (ex-info (str (name op) " expects the updater to return [new ops], ops nil or a vector")
                                     {:spindel/invalid op :expected '[new ops-or-nil]})))
                   (let [n (if deltas? (nth result 0) result)]
-                    (write-d! h n (when deltas? (nth result 1)))
+                    (write-d! h n (when (and deltas? (== ver (gl x rw/VERSION))) (nth result 1)))
                     (ret old n))))))
 
 (defn swap-deltas!

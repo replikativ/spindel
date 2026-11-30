@@ -1,6 +1,6 @@
 (ns org.replikativ.spindel.v2.incremental.swap-test
-  (:require #?(:clj [clojure.test :refer [deftest is]]
-               :cljs [cljs.test :refer-macros [deftest is]])
+  (:require #?(:clj [clojure.test :refer [deftest is testing]]
+               :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
             [org.replikativ.spindel.v2.incremental :as ic]
             [org.replikativ.spindel.incremental.deltaable :as d]
@@ -119,4 +119,42 @@
           (is (nil? (ops)) "a plain replacement records unknown")
           (ic/swap! s (fn [v] (-> v (conj :d) (with-meta {:m 1}) pop)))
           (is (= [:add :remove] (mapv :delta (ops))) "metadata keeps the recording identity")
+          (finally (stop) (v2/release-world! w)))))))
+
+(defn- deltas-describe-endpoints?
+  "Unknown deltas, or operations that turn the delivered old into new."
+  [i]
+  (or (nil? (:deltas i))
+      (= (:new i) (reduce d/apply-delta (:old i) (:deltas i)))))
+
+(deftest a-write-inside-the-updater-leaves-the-outer-deltas-unknown
+  ;; The updater runs inline in the world, so it can write the source it
+  ;; updates. Its operations then describe its stale input, not the value
+  ;; the write replaces: the outer write records unknown deltas, as a plain
+  ;; swap! (whose nested update is lost the same way) always does.
+  (let [w (v2/world {:slice-ms nil})]
+    (binding [v2/*world* w]
+      (let [s (v2/signal [])
+            seen (atom [])
+            stop (v2/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))]
+        (try
+          (doseq [[label outer]
+                  [[:swap #(swap! s (fn [v] (ic/swap! s conj :x) (conj v :y)))]
+                   [:incremental-swap #(ic/swap! s (fn [v] (ic/swap! s conj :x) (conj v :y)))]
+                   [:swap-deltas #(v2/swap-deltas! s (fn [v]
+                                                       (ic/swap! s conj :x)
+                                                       [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]
+                   [:nested-swap-deltas #(v2/swap-deltas! s (fn [v]
+                                                              (v2/swap-deltas! s (fn [u] [(conj u :x) [{:delta :add :path [(count u)] :value :x}]]))
+                                                              [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]]]
+            (v2/write! s [])
+            (outer)
+            (let [i (peek @seen)]
+              (is (= [[] [:y]] [(:old i) (:new i)]) (str label))
+              (is (deltas-describe-endpoints? i) (str label))
+              (is (nil? (:deltas i)) (str label))))
+          (testing "an updater that writes another source still records"
+            (let [other (v2/signal 0)]
+              (ic/swap! s (fn [v] (v2/write! other 1) (conj v :z)))
+              (is (= [{:delta :add :path [1] :value :z}] (:deltas (peek @seen))))))
           (finally (stop) (v2/release-world! w)))))))
