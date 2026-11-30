@@ -63,4 +63,48 @@
   (spit "formal/test/spindel/v2/oracle/log-sample-13.edn"
         (with-out-str (pp/pprint (verify/log w)))))
 
+(record! "interrupted"
+         (fn []
+           (let [key-input (atom 0) tick (v2/signal 0) gate (v2/deferred)
+                 a (v2/signal 1) b (v2/signal 2)
+                 c (spin (v2/with-key (deref key-input) (v2/task (v2/await gate)))
+                         (try (track (if (even? (deref key-input)) a b))
+                              (track tick) (v2/await gate) (finally nil)))
+                 stop (v2/observe! c (fn [_ _]))]
+             (try
+               (doseq [i [1 2 3]]
+                 (reset! key-input i)
+                 (v2/write! tick i))
+               (finally (stop))))))
+
+(record! "effect-order"
+         (fn []
+           (let [a (v2/signal 1) b (v2/signal 20) tick (v2/signal 0) initial? (atom true)
+                 c (spin (if (deref initial?)
+                           (try [(iv/get-new (track a)) (iv/get-new (track tick))] (finally nil))
+                           [(iv/get-new (track b)) (iv/get-new (track tick))]))
+                 stop (v2/observe! c (fn [_ _]))]
+             (try
+               (assert (= [1 0] (v2/value c 2000 ::timeout)))
+               (reset! initial? false)
+               (v2/write! tick 1)
+               (assert (= [20 1] (v2/value c 2000 ::timeout)))
+               (v2/write! tick 2)
+               (assert (= [20 2] (v2/value c 2000 ::timeout)))
+               (v2/write! b 99)
+               (assert (= [99 2] (v2/value c 2000 ::timeout)))
+               (finally (stop))))))
+
+(record! "rewired-loser"
+         (fn []
+           (let [a (v2/signal 31) b (v2/signal 41) reversed? (atom false)
+                 c (spin (v2/await-any (if (deref reversed?) [b a] [a b])))
+                 stop (v2/observe! c (fn [_ _]))]
+             (try
+               (assert (= 31 (v2/value c 2000 ::timeout)))
+               (reset! reversed? true)
+               (v2/write! a 32)
+               (assert (= 41 (v2/value c 2000 ::timeout)))
+               (finally (stop))))))
+
 (shutdown-agents)

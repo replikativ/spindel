@@ -1358,3 +1358,55 @@
           (is (zero? (last (last tracks))) "the later trigger edge kept its baseline")
           (is (= #{right trigger}
                  (into #{} (keep #(when (= c (:creditor %)) (:debtor %))) (vals (:edges post))))))))))
+
+(deftest replacement-and-delivery-samples
+  (doseq [scenario ["interrupted" "effect-order" "rewired-loser"]]
+    (let [entries (o/read-log (str dir "prefix-" scenario ".edn"))
+          replay (o/replay entries :strict? true)
+          tagged (fn [tag] (filter #(= tag (first (:item %))) entries))
+          dispatches (vec (tagged :dispatch))
+          cid (second (:item (first dispatches)))
+          deps (fn [commit] (into {} (filter #(and (= cid (:creditor (val %)))
+                                                   (= :dep (:kind (val %)))))
+                                   (get-in commit [:proj :edges])))]
+      (is (= (count entries) (:checked replay)) scenario)
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)) scenario)
+      (case scenario
+        "interrupted"
+        (let [tasks (mapv #(nth (:item %) 3) (tagged :spawn))
+              site-reads (filterv #(pos? (last (:item %))) (tagged :track))
+              tick (last (:item (second site-reads)))
+              sites (mapv #(last (:item %)) (concat (take 1 site-reads) (drop 2 site-reads)))]
+          (is (= 4 (count (distinct tasks))))
+          (is (= 4 (count (distinct sites))) "return to a skipped debtor allocates a new edge")
+          (is (= 3 (count dispatches)))
+          (doseq [[i d] (map-indexed vector dispatches)]
+            (is (= #{tick (sites i)} (set (keys (deps d)))) "only the previous body’s reads survive dispatch")
+            (is (= [(tasks i)] (mapv first (get-in d [:proj :comps cid :basis]))))
+            (when (pos? i)
+              (let [skipped (tasks (dec i))]
+                (is (not-any? #(and (= skipped (:of %)) (#{:active :parked} (:act %)))
+                              (vals (get-in d [:proj :runs]))))))))
+        "effect-order"
+        (let [[a b tick] (map #(last (:item %)) (tagged :create-source-top))
+              reads (mapv :item (tagged :track))
+              b-edge (last (reads 2)) tick-edge (last (reads 1))
+              [_ second-tick b-write] dispatches]
+          (is (= [a tick b tick tick] (mapv #(nth % 2) reads)))
+          (is (zero? (last (reads 3))) "the first restart reused its trigger edge")
+          (is (< tick-edge b-edge))
+          (is (= 3 (count dispatches)))
+          (is (= {b-edge [0 b] tick-edge [1 tick]}
+                 (into {} (map (fn [[id e]] [id [(:at e) (:debtor e)]])) (deps second-tick))))
+          (is (= #{b-edge} (set (keys (deps b-write)))))
+          (is (= (last (:item b-write)) (second (last reads))) "only the B re-entry reread the trigger"))
+        "rewired-loser"
+        (let [[a b] (map #(last (:item %)) (tagged :create-source-top))
+              [before after] (tagged :complete)
+              at-debtor (fn [d e] (first (filter #(= d (:debtor (val %))) (deps e))))]
+          (is (= [[a b] [b a]] (map #(nth (:item %) 2) (tagged :await))))
+          (is (= 1 (count dispatches)))
+          (is (= (key (at-debtor a before)) (key (at-debtor a after))))
+          (is (= 0 (:seen (val (at-debtor a before)))))
+          (is (nil? (:seen (val (at-debtor a after)))))
+          (is (= 0 (:seen (val (at-debtor b after))))))))))
