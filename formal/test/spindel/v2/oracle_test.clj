@@ -698,6 +698,12 @@
     (is (zero? (:n-divergences (replay (instrument before) true))))
     (is (= #{:next-id :effect-index :cursor}
            (into #{} (map :field) (refusal-issues (replay missing true)))))
+    (doseq [field [:next-id :effect-index :cursor]]
+      (let [leaked (update before field inc)
+            drift (assoc-in entries [refusal :refusal-state] {:before leaked :after leaked})]
+        (is (= [{:field field :reason :model-before
+                 :before (field leaked) :model (field before)}]
+               (refusal-issues (replay drift true))) (name field))))
     (let [drift (instrument {:next-id 13 :effect-index 1 :cursor 1})
           result (replay drift false)
           fail-fast (replay drift false :fail-fast? true)]
@@ -1453,29 +1459,88 @@
     (is (seq (replay pending)))
     (is (seq (replay (assoc-in close [q :owner-events 0 4] 99))))))
 
-(deftest world-close-join-cancelled-while-fork-inherits-wait
+(defn- close-family []
   (let [root (log "z66b-root") target (log "z66b-target")
         forks (fn [xs] (keep-indexed #(when (= :fork-host (first (:item %2))) %1) xs))
         [target-at copy-at] (forks root)
-        family {:root {:kind :root :log root}
-                :target {:kind :fork-host :from :root :at target-at :log target}
-                :native {:kind :fork-host :from :target :at (first (forks target)) :log (log "z66b-native")}
-                :copy {:kind :fork-host :from :root :at copy-at :log (log "z66b-copy")}}]
-    (doseq [[k {:keys [res]}] (o/replay-family family :strict? true)]
-      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (name k)))))
+        fork (fn [from parent at entries]
+               {:kind :fork-host :from from :at at :log entries :engine-id (peek (:item (parent at)))})]
+    {:root {:kind :root :engine-id 1 :log root}
+     :target (fork :root root target-at target)
+     :native (fork :target target (first (forks target)) (log "z66b-native"))
+     :copy (fork :root root copy-at (log "z66b-copy"))}))
+
+(deftest world-close-join-cancelled-while-fork-inherits-wait
+  (let [family (close-family)
+        events (log "z66b-events")
+        model (o/replay-family family :strict? true :close-events events)]
+    (doseq [[k {:keys [res]}] model]
+      (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (name k)))
+    (is (nil? (o/check-close-events events family model)))))
 
 (deftest close-debt-checked-at-every-transition
-  (let [events (log "z66b-events")
+  (let [family (close-family)
+        events (log "z66b-events")
+        model (o/replay-family family :strict? true :close-events events)
         at (first (keep-indexed #(when (= :ack (first %2)) %1) events))
         item (events at)
-        replay #(o/check-close-events % #{1 3 4 11})]
+        replay #(o/check-close-events % family model)]
     (is (nil? (replay events)))
     (doseq [reason [:transfer :rollback :collected]]
-      (is (some? (replay (assoc-in events [at 3] reason))) (name reason)))
-    (is (some? (replay (assoc-in events [at 2] 90000))))
-    (is (some? (replay (update-in events [at 4] inc))))
+      (is (= at (:index (replay (assoc-in events [at 3] reason)))) (name reason)))
+    (is (= at (:index (replay (assoc-in events [at 2] 90000)))))
+    (is (= at (:index (replay (update-in events [at 4] inc)))))
     (is (some? (replay (into (subvec events 0 at) (subvec events (inc at))))))
-    (is (some? (replay (into (conj (subvec events 0 at) item) (subvec events at)))))))
+    (is (= (inc at) (:index (replay (into (conj (subvec events 0 at) item) (subvec events at))))))))
+
+(deftest close-reservation-must-follow-the-request-and-release-cuts
+  (let [open s/empty-world
+        released (assoc open :released true)
+        spec {:root {:kind :root :engine-id 1 :log [{:item [:release-world] :accepted true}]}}
+        model {:root {:init open :res {:worlds [released]}}}
+        check #(o/check-close-events % spec model)]
+    (is (nil? (check [[:request 1] [:reserve 1 10 nil :foreign nil]])))
+    (is (= 1 (:index (check [[:request 1] [:reserve 1 10 1 :foreign nil]]))))
+    (is (= 0 (:index (check [[:reserve 1 10 nil :foreign nil]]))))
+    (is (nil? (check [[:request 1] [:reserve 1 10 1 :local 0]])))
+    (is (= 1 (:index (check [[:request 1] [:reserve 1 10 1 :local 1]]))))))
+
+(deftest close-terminal-requires-local-retirement-normalize-and-owned-done
+  (let [family (close-family)
+        events (log "z66b-events")
+        model (o/replay-family family :strict? true :close-events events)
+        wid (get-in family [:target :engine-id])
+        start (inc (first (keep-indexed #(when (= [:release-world] (:item %2)) %1)
+                                       (get-in family [:target :log]))))
+        at (first (keep-indexed #(when (= [:terminal wid] (subvec %2 0 2)) %1) events))]
+    (is (= at (:index (o/check-close-events (assoc-in events [at 2] start) family model)))))
+  (let [base s/empty-world
+        fork (s/->ForkRow 3 3 2)
+        marked (assoc base :forks [fork])
+        ready (assoc base :released true)
+        released-with-marker (assoc marked :released true)
+        spec {:root {:kind :root :engine-id 1
+                     :log [{:item [:release-world] :accepted true} {:item [:normalize] :accepted true}]}}
+        check (fn [init worlds n]
+                (o/check-close-events [[:request 1] [:terminal 1 n 0]]
+                                      spec {:root {:init init :res {:worlds worlds}}}))]
+    (is (= 1 (:index (check base [released-with-marker] 1))) "own count pins the scope")
+    (is (= 1 (:index (check marked [ready ready] 1))) "normalize is pending even at zero runs")
+    (is (nil? (check marked [ready ready] 2)))))
+
+(deftest a-retiring-item-places-its-terminal-after-its-commit
+  (let [run (s/->RunRow 6 5 6 0 7 2 1 false 1 [] [])
+        live (assoc s/empty-world :released true :runs [run])
+        ready (assoc s/empty-world :released true)
+        spec {:root {:kind :root :engine-id 1
+                     :log [{:item [:release-world] :accepted true} {:item [:slice-exit 6] :accepted true}]}}
+        check (fn [terminal]
+                (o/check-close-events [[:request 1] terminal]
+                                      spec {:root {:init s/empty-world :res {:worlds [live ready]}}}))]
+    (is (nil? (check [:terminal 1 1 0 6])))
+    (is (= 1 (:index (check [:terminal 1 1 0]))) "between items the cut still holds the run")
+    (is (= 1 (:index (check [:terminal 1 1 0 9]))) "the next item must retire the named run")
+    (is (= 1 (:index (check [:terminal 1 2 0 6]))) "a retired run cannot place a later terminal")))
 
 (deftest finalizer-exit-replays-the-family-request-prefix
   (let [sample (log "z66b-root") events (log "z66b-events")
@@ -1483,11 +1548,16 @@
         cut (get-in sample [i :item 9])
         replay #(get-in (o/replay-family {:root {:kind :root :log %}} :strict? true :close-events events)
                         [:root :res :divergences])
-        false-prefix (assoc-in sample [i :request-events 0] [:request 1])]
+        false-prefix (assoc-in sample [i :request-events 0] [:request 1])
+        moved-to-request (inc (first (keep-indexed #(when (= [:request 1] %2) %1) events)))
+        forged-cut (-> sample
+                       (assoc-in [i :item 8] true)
+                       (assoc-in [i :item 9] moved-to-request)
+                       (assoc-in [i :request-events] (subvec events 0 moved-to-request)))]
     (is (= (subvec events 0 cut) (get-in sample [i :request-events])))
     (is (empty? (replay sample)))
     (doseq [invalid [(assoc-in sample [i :item 8] true) false-prefix
-                     (assoc-in false-prefix [i :item 8] true)]]
+                     (assoc-in false-prefix [i :item 8] true) forged-cut]]
       (is (some #(some (fn [d] (= :request-cut (:field d))) (:diffs %)) (replay invalid))))))
 
 (deftest a-stale-settled-await-parks-before-redispatch
@@ -1529,3 +1599,13 @@
     (is (= [(count entries) {} 0 []] ((juxt :checked :skipped :resyncs :divergences) replay)))
     (is (= {:started true :epoch 1 :done-epoch nil :run nil}
            (select-keys row [:started :epoch :done-epoch :run])))))
+
+(deftest a-first-demand-cannot-use-t11
+  (let [entries (o/read-log (str dir "retired-first-run.edn"))
+        at (first (keep-indexed #(when (= :start (first (:item %2))) %1) entries))
+        prefix (subvec entries 0 (inc at))
+        wrong-label (assoc-in prefix [at :item 0] :dispatch-comp)]
+    (is (empty? (:divergences (o/replay prefix :strict? true :logged-only? true))))
+    (is (= {:engine true :model false}
+           (-> (o/replay wrong-label :strict? true :logged-only? true)
+               :divergences last :accepted)))))

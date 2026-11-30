@@ -1633,10 +1633,10 @@
   (cases hc (comp-find w cid))
   (simp only [t11-dispatch hc refuse]) (exact h)
   (rename_i c)
-  (cases hgg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (Bool.not (:idle c)) (Bool.and (needs-run w c) (eligible w c)))))
+  (cases hgg (dispatchable w c fresh))
   (simp only [t11-dispatch hc hgg refuse]) (exact h)
-  (have hg2 := hgg) (simp only [Bool.and_eq_true needs-run] at hg2)
-  (have hd := (bnot-true _ (And.left (And.left (And.right (And.right hg2))))))
+  (have hg2 := hgg) (simp only [dispatchable Bool.and_eq_true needs-run] at hg2)
+  (have hd := (bnot-true _ (And.left (And.left (And.right (And.right (And.right hg2)))))))
   (simp only [t11-dispatch hc hgg accept])
   (exact (marks-waiting-dispatch-raw hxm w c (tbl-find-mem CompRow comp-id cid c (:comps w) hc) hd hg h)))
 
