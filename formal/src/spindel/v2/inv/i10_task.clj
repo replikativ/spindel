@@ -82,14 +82,19 @@
            (intros hc h)
            (have h1 := (well-formed-cancel-pred w c h))
            (have k1 := (comp-exists-cancel-pred (:id c) w c (comp-exists-intro (:id c) w (base-of w h) hc)))
-           (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-           (simp only [dispatch-raw he])
-           (exact (well-formed-new-run-of _ c 0 (comp-exists-rest-of (:id c) _ (comp-exists-cut-suffix (:id c) _ (:id c) false 0 0 k1))
-                    (well-formed-cut-suffix _ (:id c) false 0 0 h1)))
-           (simp only [dispatch-raw he])
-           (exact (well-formed-new-run-of _ c _
-                    (comp-exists-rest-of (:id c) _ (comp-exists-consume-entry (:id c) _ e (comp-exists-cut-suffix (:id c) _ (:id c) true (:at e) (:id e) k1)))
-                    (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id c) true (:at e) (:id e) h1)))))})
+           (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+           (case' [some current]) (case' [none])
+           (simp only [dispatch-raw hfresh]) (exact h1)
+           (have cid (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ hfresh))
+           (rw [← cid] at k1)
+           (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+           (simp only [dispatch-raw hfresh dispatch-selected he])
+           (exact (well-formed-new-run-of _ current 0 (comp-exists-rest-of (:id current) _ (comp-exists-cut-suffix (:id current) _ (:id current) false 0 0 k1))
+                    (well-formed-cut-suffix _ (:id current) false 0 0 h1)))
+           (simp only [dispatch-raw hfresh dispatch-selected he])
+           (exact (well-formed-new-run-of _ current _
+                    (comp-exists-rest-of (:id current) _ (comp-exists-consume-entry (:id current) _ e (comp-exists-cut-suffix (:id current) _ (:id current) true (:at e) (:id e) k1)))
+                    (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id current) true (:at e) (:id e) h1)))))})
 
 ;; ---- T14's local part (cancel): the run is done, its task gets err ::cancelled
 

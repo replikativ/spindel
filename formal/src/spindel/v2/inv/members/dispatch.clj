@@ -86,8 +86,8 @@
 
 ;; ---- cancel-pred: the predecessor's cancel cascade
 
-(a/theorem current-members-cancel-pred [xm :- (List Nat), w :- World, c :- CompRow]
-  (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (cancel-pred w c)) true))
+(a/theorem current-members-cancel-predecessor [xm :- (List Nat), w :- World, c :- CompRow]
+  (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (cancel-predecessor w c)) true))
   (intros hp h)
   (have g := (chain-to-edge-kinds-i10-current w hp)) (simp only [i10-current] at g)
   (exact (current-members-run-cascade-g xm (List.nil Nat) (List.nil Nat) (List.nil Nat) w _ g (chain-to-edge-kinds-marks-waiting w hp) (chain-to-edge-kinds-edge-kinds w hp) h)))
@@ -176,6 +176,31 @@
   (simp only [k2 Bool.not_true Bool.false_or] at s2)
   (have q := (Nat.eq_of_beq_eq_true s2))
   (exact (hn b r mb mr hid (Eq.trans (Eq.symm q) hc))))
+
+(a/theorem current-members-cancel-pred [xm :- (List Nat), w :- World, c :- CompRow]
+  (=> (= (chain-to-edge-kinds w) true) (List.Mem c (:comps w)) (= (needs-run w c) true)
+      (= (done-epoch-below (:id c) w) true)
+      (= (current-members xm w) true) (= (current-members xm (cancel-pred w c)) true))
+  (intros hp mc hn hd h)
+  (have cp := (current-members-cancel-predecessor xm w c hp h))
+  (have g := (chain-to-edge-kinds-i10-current w hp)) (simp only [i10-current] at g)
+  (have g1 := (i10-current-exempt-cancel-predecessor _ _ w c mc hn g))
+  (have mk := (marks-waiting-cancel-predecessor (List.nil Nat) w c (chain-to-edge-kinds-marks-waiting w hp)))
+  (have ek := (edge-kinds-cancel-predecessor w c (chain-to-edge-kinds-edge-kinds w hp)))
+  (have hs := (done-epoch-below-sif _ _ (done-epoch-below-rest-of _ _ (done-epoch-below-cancel-predecessor (:id c) w c hd))))
+  (have nh := (current-members-acts-alive-no-holder (cancel-predecessor w c) (:id c)
+                (act-runs-alive-acts-alive _ (act-runs-alive-cancel-predecessor w c (chain-to-edge-kinds-act-runs-alive w hp)))
+                (alive-run-latest-cancel-predecessor-none w c (act-runs-alive-acts-alive w (chain-to-edge-kinds-act-runs-alive w hp)) (chain-to-edge-kinds-alive-run-latest w hp) mc)))
+  (have free (forall [e :- EdgeRow] (=> (List.Mem e (:edges (cancel-predecessor w c))) (= (keep-completed-edge c e) false)
+                                        (= (current-members-free xm (cancel-predecessor w c) (:id e)) true))))
+  (intros e m gone)
+  (have ed := (dropped-prefix-dep c e gone))
+  (exact (current-members-free-dep-no-holder xm (cancel-predecessor w c) (:id c) e cp nh m (And.left ed) (And.right ed)))
+  (exact (current-members-run-cascade-g xm (List.nil Nat) (List.nil Nat) (List.nil Nat) _ _
+           (i10-current-exempt-drop-edges _ _ (cancel-predecessor w c) _ g1)
+           (marks-waiting-drop-edges _ (cancel-predecessor w c) _ (expired-drop-ok _ (cancel-predecessor w c) c hs) mk)
+           (edge-kinds-drop-edges (cancel-predecessor w c) _ ek)
+           (current-members-drop-edges xm (cancel-predecessor w c) _ (expired-drop-ok xm (cancel-predecessor w c) c hs) free cp))))
 
 ;; ---- the cut: every dropped edge is a dep edge of C, so free and droppable; C's row keeps epoch, pending and waiting
 
@@ -313,13 +338,13 @@
 
 (a/theorem current-members-entry-after-cut-keys [w :- World, c :- CompRow, e :- EdgeRow, e2 :- EdgeRow]
   (=> (= (well-formed w) true) (= (entry-edge w (:id c)) (Option.some EdgeRow e))
-      (List.Mem e2 (:edges (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)))) (= (:id e2) (:id e))
+      (List.Mem e2 (:edges (cut-suffix w (:id c) true (:at e) (:id e)))) (= (:id e2) (:id e))
       (And (= (:kind e2) ek-dep) (= (:creditor e2) (:id c))))
   (intros hi he m2 hid)
   (have f := (current-members-entry-edge-facts w (:id c) e he))
   (have k0 := (edge-kind-kept-of-mem w e hi (And.left f)))
-  (have k1 := (edge-kind-kept-rest-of _ _ _ _ (edge-kind-kept-cut-suffix (:id e) (:kind e) (:creditor e) (cancel-pred w c) (:id c) true (:at e) (:id e)
-                                    (edge-kind-kept-cancel-pred (:id e) (:kind e) (:creditor e) w c k0))))
+  (have k1 := (edge-kind-kept-rest-of _ _ _ _ (edge-kind-kept-cut-suffix (:id e) (:kind e) (:creditor e) w (:id c) true (:at e) (:id e)
+                                    k0)))
   (simp only [edge-kind-kept-rest Bool.and_eq_true] at k1)
   (have z := (tbl-all-mem EdgeRow (edge-kind-kept-at (:id e) (:kind e) (:creditor e)) e2 _ (And.right k1) m2))
   (have i2 (= (Nat.beq (:id e2) (:id e)) true)) (simp only [Nat.beq_eq]) (exact hid)
@@ -330,22 +355,20 @@
 ;; ---- the entry edge's id is free after cancel-pred and the cut: the edge is gone, or it is still a dep edge of C
 
 (a/theorem current-members-entry-free-after-cut [xm :- (List Nat), w :- World, c :- CompRow, e :- EdgeRow]
-  (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true) (List.Mem c (:comps w)) (= (Nat.beq (:done-epoch c) (:epoch c)) false)
+  (=> (= (well-formed w) true) (= (current-members xm w) true) (= (tbl-all (hk-sif (:id c)) (:comps w)) true)
+      (forall [a :- ActRow, r :- RunRow] (=> (List.Mem a (:acts w)) (List.Mem r (:runs w)) (= (:id r) (:run a)) (Not (= (:of r) (:id c)))))
       (= (entry-edge w (:id c)) (Option.some EdgeRow e))
-      (= (current-members-free xm (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) (:id e)) true))
-  (intros hp h mc hd he)
-  (have hg := (chain-to-edge-kinds-comp-facts w hp))
-  (have s1 := (done-epoch-below-sif (:id c) (cancel-pred w c) (done-epoch-below-rest-of _ _ (done-epoch-below-cancel-pred (:id c) w c (done-epoch-below-start w c hg mc hd)))))
-  (have cs := (current-members-cut-suffix xm (cancel-pred w c) (:id c) true (:at e) (:id e)
-                (current-members-cancel-pred xm w c hp h) s1 (current-members-cancel-pred-no-holder w c hp mc)))
-  (cases hf (tbl-find edge-id (:id e) (:edges (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)))))
+      (= (current-members-free xm (cut-suffix w (:id c) true (:at e) (:id e)) (:id e)) true))
+  (intros hi h hs hn he)
+  (have cs := (current-members-cut-suffix xm w (:id c) true (:at e) (:id e) h hs hn))
+  (cases hf (tbl-find edge-id (:id e) (:edges (cut-suffix w (:id c) true (:at e) (:id e)))))
   (case [none]
     (exact (current-members-free-noedge xm _ (:id e) (current-members-rest-of xm _ (And.left cs)) (tbl-find-none-has EdgeRow edge-id (:id e) _ hf))))
   (case [some e2]
     (have m2 := (tbl-find-mem EdgeRow edge-id (:id e) e2 _ hf))
     (have i2 := (tbl-find-id EdgeRow edge-id (:id e) e2 _ hf))
     (have i3 (= (:id e2) (:id e))) (exact i2)
-    (have ks := (current-members-entry-after-cut-keys w c e e2 (comp-facts-well-formed w hg) he m2 i3))
+    (have ks := (current-members-entry-after-cut-keys w c e e2 hi he m2 i3))
     (have fr := (current-members-free-dep-no-holder xm _ (:id c) e2 (And.left cs) (And.right cs) m2 (And.left ks) (And.right ks)))
     (rw [i3] at fr)
     (exact fr)))
@@ -363,23 +386,30 @@
   (have hd := (bnot-true _ (And.left (And.left (And.right hg2)))))
   (have hg := (chain-to-edge-kinds-comp-facts w hp))
   (have s1 := (done-epoch-below-sif (:id c) (cancel-pred w c) (done-epoch-below-rest-of _ _ (done-epoch-below-cancel-pred (:id c) w c (done-epoch-below-start w c hg mc hd)))))
-  (have cp := (current-members-cancel-pred xm w c hp h))
+  (have guard := hgd) (simp only [Bool.and_eq_true] at guard)
+  (have ds := (done-epoch-below-start w c hg mc hd))
+  (have cp := (current-members-cancel-pred xm w c hp mc (And.left (And.right guard)) ds h))
   (have nh := (current-members-cancel-pred-no-holder w c hp mc))
-  (cases he (entry-edge w (:id c)))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact cp)
+  (have cid (= (:id current) (:id c))) (exact (tbl-find-id CompRow comp-id (:id c) current _ hfresh))
+  (rw [← cid] at s1 nh)
+  (cases he (entry-edge (cancel-pred w c) (:id current)))
   (case [none]
-    (simp only [dispatch-raw he])
-    (exact (current-members-new-run-of xm _ c 0 (And.left (current-members-cut-suffix xm (cancel-pred w c) (:id c) false 0 0 cp s1 nh)))))
+    (simp only [dispatch-raw hfresh dispatch-selected he])
+    (exact (current-members-new-run-of xm _ current 0 (And.left (current-members-cut-suffix xm (cancel-pred w c) (:id current) false 0 0 cp s1 nh)))))
   (case [some e]
-    (have k0 := (edge-debtor-kept-of-mem w e (comp-facts-well-formed w hg) (entry-mem w (:id c) e he)))
-    (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) (cancel-pred w c) (:id c) true (:at e) (:id e)
-                  (edge-debtor-kept-cancel-pred (:id e) (:debtor e) w c k0)))
-    (have hk1 := (marks-waiting-cut-suffix (List.nil Nat) (cancel-pred w c) (:id c) true (:at e) (:id e) s1
-                   (marks-waiting-cancel-pred (List.nil Nat) w c (chain-to-edge-kinds-marks-waiting w hp))))
-    (simp only [dispatch-raw he])
-    (exact (current-members-new-run-of xm _ c (entry-ei w e)
-             (current-members-consume-entry xm (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e hk1 (edge-debtor-kept-rest-of _ _ _ k1)
-               (current-members-entry-free-after-cut xm w c e hp h mc hd he)
-               (And.left (current-members-cut-suffix xm (cancel-pred w c) (:id c) true (:at e) (:id e) cp s1 nh)))))))
+    (have k0 := (edge-debtor-kept-of-mem (cancel-pred w c) e (well-formed-cancel-pred w c (comp-facts-well-formed w hg)) (entry-mem (cancel-pred w c) (:id current) e he)))
+    (have k1 := (edge-debtor-kept-cut-suffix (:id e) (:debtor e) (cancel-pred w c) (:id current) true (:at e) (:id e)
+                  k0))
+    (have hk1 := (marks-waiting-cut-suffix (List.nil Nat) (cancel-pred w c) (:id current) true (:at e) (:id e) s1
+                   (marks-waiting-cancel-pred (List.nil Nat) w c ds (chain-to-edge-kinds-marks-waiting w hp))))
+    (simp only [dispatch-raw hfresh dispatch-selected he])
+    (exact (current-members-new-run-of xm _ current (entry-ei (cancel-pred w c) e)
+             (current-members-consume-entry xm (cut-suffix (cancel-pred w c) (:id current) true (:at e) (:id e)) e hk1 (edge-debtor-kept-rest-of _ _ _ k1)
+               (current-members-entry-free-after-cut xm _ current e (well-formed-cancel-pred w c (comp-facts-well-formed w hg)) cp s1 nh he)
+               (And.left (current-members-cut-suffix xm (cancel-pred w c) (:id current) true (:at e) (:id e) cp s1 nh)))))))
 
 (a/theorem current-members-t11-dispatch-outcome [xm :- (List Nat), w :- World, cid :- Nat, fresh :- Nat]
   (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true)

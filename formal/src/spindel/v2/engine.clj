@@ -1152,13 +1152,21 @@
   (tbl-filter (released-run w (List.nil Nat)) (:prefix-creations c)))
 (a/defn expired-jobs [w :- World, c :- CompRow] (List Job)
   (cancel-jobs (task-runs w (expired-task-ids w c))))
-(a/defn cancel-pred [w :- World, c :- CompRow] World
+(a/defn keep-completed-edge [c :- CompRow, e :- EdgeRow] Bool
+  (Bool.or (Bool.not (dep-of (:id c) e))
+           (tbl-all (prefix-read-other (:at e) (:debtor e)) (:prefix-reads c))))
+
+(a/defn cancel-predecessor [w :- World, c :- CompRow] World
   (run-cascade w
     (match (run-find w (:run c))
-      none (expired-jobs w c)
-      (some r) (if (run-alive r)
-                   (List.cons Job (Job.jcancel (:id r) true) (expired-jobs w c))
-                   (expired-jobs w c)))))
+      none (List.nil Job)
+      (some r) (if (run-alive r) (List.cons Job (Job.jcancel (:id r) true) (List.nil Job)) (List.nil Job)))))
+
+;; Remove unread subscriptions before cancelling the skipped tasks: their
+;; final results may invalidate other, revisited sites of this computation.
+(a/defn cancel-pred [w :- World, c :- CompRow] World
+  (let [cut (drop-edges (cancel-predecessor w c) (keep-completed-edge c))]
+    (run-cascade cut (expired-jobs cut c))))
 
 (a/defn restart-entry [w :- World, cid :- Nat] Bool
   (match (edge-find w cid) none false (some e) (body-entry w e)))
@@ -1179,10 +1187,16 @@
 (a/defn new-run-of [w :- World, c :- CompRow, ei :- Nat] World
   (comp-upd (add-run-scope w (:id c) (:epoch c) 0 ei) (:id c) (comp-set-run (:next-id w))))
 
-(a/defn dispatch-raw [w :- World, c :- CompRow] World
+(a/defn dispatch-selected [w :- World, c :- CompRow] World
   (match (entry-edge w (:id c))
-    none (new-run-of (cut-suffix (cancel-pred w c) (:id c) false 0 0) c 0)
-    (some e) (new-run-of (consume-entry (cut-suffix (cancel-pred w c) (:id c) true (:at e) (:id e)) e) c (entry-ei w e))))
+    none (new-run-of (cut-suffix w (:id c) false 0 0) c 0)
+    (some e) (new-run-of (consume-entry (cut-suffix w (:id c) true (:at e) (:id e)) e) c (entry-ei w e))))
+
+(a/defn dispatch-raw [w :- World, c :- CompRow] World
+  (let [prepared (cancel-pred w c)]
+    (match (comp-find prepared (:id c))
+      none prepared
+      (some current) (dispatch-selected prepared current))))
 
 (a/defn t11-dispatch [w :- World, cid :- Nat, fresh :- Nat] Outcome
   (match (comp-find w cid)
@@ -1192,9 +1206,13 @@
                  (accept (dispatch-raw w c))
                  (refuse w))))
 
+(a/theorem well-formed-cancel-predecessor [w :- World, c :- CompRow]
+  (=> (= (well-formed w) true) (= (well-formed (cancel-predecessor w c)) true))
+  (intro h) (exact (well-formed-run-cascade w _ h)))
+
 (a/theorem well-formed-cancel-pred [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (well-formed (cancel-pred w c)) true))
-  (intro h) (exact (well-formed-run-cascade w _ h)))
+  (intro h) (exact (well-formed-run-cascade _ _ (well-formed-drop-edges _ _ (well-formed-cancel-predecessor w c h)))))
 
 (a/theorem well-formed-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (cut-suffix w c has cut cid)) true))
@@ -1222,15 +1240,22 @@
   (exact (well-formed-comp-upd _ (:id c) (comp-set-run (:next-id w)) (comp-set-run-id (:next-id w))
            (comp-set-run-pending (:next-id w)) (well-formed-add-run-scope w (:id c) (:epoch c) 0 ei h))))
 
+(a/theorem well-formed-dispatch-selected [w :- World, c :- CompRow]
+  (=> (= (well-formed w) true) (= (well-formed (dispatch-selected w c)) true))
+  (intro h)
+  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
+  (simp only [dispatch-selected he])
+  (exact (well-formed-new-run-of _ c 0 (well-formed-cut-suffix _ (:id c) false 0 0 h)))
+  (simp only [dispatch-selected he])
+  (exact (well-formed-new-run-of _ c _ (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id c) true (:at e) (:id e) h)))))
+
 (a/theorem well-formed-dispatch-raw [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (well-formed (dispatch-raw w c)) true))
   (intro h)
-  (have h1 := (well-formed-cancel-pred w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he])
-  (exact (well-formed-new-run-of _ c 0 (well-formed-cut-suffix _ (:id c) false 0 0 h1)))
-  (simp only [dispatch-raw he])
-  (exact (well-formed-new-run-of _ c _ (well-formed-consume-entry _ e (well-formed-cut-suffix _ (:id c) true (:at e) (:id e) h1)))))
+  (have hp := (well-formed-cancel-pred w c h))
+  (cases hr (comp-find (cancel-pred w c) (:id c)))
+  (case [none] (simp only [dispatch-raw hr]) (exact hp))
+  (case [some current] (simp only [dispatch-raw hr]) (exact (well-formed-dispatch-selected _ current hp))))
 
 (a/theorem well-formed-t11-dispatch [w :- World, cid :- Nat, fresh :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t11-dispatch w cid fresh))) true))
@@ -1380,9 +1405,6 @@
 (a/defn res-same [a :- RunResult, b :- RunResult] Bool (Bool.and (Nat.beq (:tag a) (:tag b)) (Nat.beq (:val a) (:val b))))
 ;; current run: result, version (+1 when it differs, `=` on the opaque value), done-epoch; the
 ;; adoption ends with the run (Z#21: baselines discarded)
-(a/defn keep-completed-edge [c :- CompRow, e :- EdgeRow] Bool
-  (Bool.or (Bool.not (dep-of (:id c) e))
-           (tbl-all (prefix-read-other (:at e) (:debtor e)) (:prefix-reads c))))
 (a/defn comp-result-row [res :- RunResult, ep :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) ep
               (:pending c) (:rank c) (if (res-same res (:result c)) (:version c) (+ (:version c) 1)) res (:idle c)

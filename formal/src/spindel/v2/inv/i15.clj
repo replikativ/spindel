@@ -92,13 +92,17 @@
         ver (if (task-has w d) (if (deb-final w d) 1 0) (deb-version w d))]
     (I15Read.mk d ver (:epoch r) (:val res) (:tag res) (deb-final w d))))
 
-(a/defn i15-dispatch-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
+(a/defn i15-selected-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
   (match (entry-edge w cid) none g
     (some e) (if (body-entry w e) g
                (match (tbl-find i15-capture-id (:id e) (:captures g))
                  none g
                  (some p) (match (run-find after fresh) none g
                             (some r) (i15-resume g r (i15-delivered-read w r (:debtor e)) p))))))
+
+(a/defn i15-dispatch-event [g :- I15Ghost, w :- World, after :- World, cid :- Nat, fresh :- Nat] I15Ghost
+  (match (comp-find w cid) none g
+    (some c) (i15-selected-event g (cancel-pred w c) after cid fresh)))
 
 ;; Record the payload of deliver-dep. A dep fire with no waiting member
 ;; invalidates the computation and supplies no value to its body.

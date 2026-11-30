@@ -1296,14 +1296,6 @@
   (=> (= (not-idle-if-id d c) true) (= (not-idle-if-id d (comp-result-row res ep c)) true))
   (intro h) (exact h))
 
-(a/theorem dropped-prefix-dep [c :- CompRow, e :- EdgeRow]
-  (=> (= (keep-completed-edge c e) false)
-      (And (= (:kind e) ek-dep) (= (:creditor e) (:id c))))
-  (intro h)
-  (cases hd (dep-of (:id c) e))
-  (case [false] (simp [keep-completed-edge hd] at h))
-  (case [true] (simp only [dep-of Bool.and_eq_true Nat.beq_eq] at hd) (exact hd)))
-
 (a/theorem completed-drop-ok [xm :- (List Nat), w :- World, c :- CompRow]
   (= (tbl-all (hk-dok (List.cons Nat (:id c) xm) (:comps w) (keep-completed-edge c)) (:edges w)) true)
   (apply all-of-mem)

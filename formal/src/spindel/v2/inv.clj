@@ -1161,7 +1161,7 @@
 
 (a/theorem sl-cancel-pred [x :- Nat, w :- World, c :- CompRow]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (cancel-pred w c)) true))
-  (intro h) (exact (sl-run-cascade x w _ h)))
+  (intro h) (exact (sl-run-cascade x _ _ (Eq.trans (sl-drop-edges x _ _) (sl-run-cascade x w _ h)))))
 
 (a/theorem sl-cut-suffix [x :- Nat, w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (= (i10-slice-at x (cut-suffix w c has cut cid)) (i10-slice-at x w))
@@ -1180,10 +1180,13 @@
   (simp only [t11-dispatch hc hg refuse]) (exact h)
   (simp only [t11-dispatch hc hg accept])
   (have h1 := (sl-cancel-pred x w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he]) (exact (sl-new-run-of x _ c _ (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))
-  (simp only [dispatch-raw he])
-  (exact (sl-new-run-of x _ c _ (Eq.trans (sl-consume-entry x _ e) (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he]) (exact (sl-new-run-of x _ current _ (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (sl-new-run-of x _ current _ (Eq.trans (sl-consume-entry x _ e) (Eq.trans (sl-cut-suffix x _ _ _ _ _) h1)))))
 
 (a/theorem sl-settle-edge [x :- Nat, changed :- Bool, ver :- Nat, w :- World, y :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (settle-edge changed ver w y)) true))
@@ -3151,7 +3154,7 @@
 
 (a/theorem s9-cancel-pred [w :- World, c :- CompRow]
   (=> (= (inv-i9 w) true) (= (inv-i9 (cancel-pred w c)) true))
-  (intro h) (exact (s9-run-cascade w _ h)))
+  (intro h) (exact (s9-run-cascade _ _ (Eq.trans (s9-drop-edges _ _) (s9-run-cascade w _ h)))))
 
 (a/theorem s9-cut-suffix [w :- World, c :- Nat, has :- Bool, cut :- Nat, cid :- Nat]
   (= (inv-i9 (cut-suffix w c has cut cid)) (inv-i9 w))
@@ -3170,10 +3173,13 @@
   (simp only [t11-dispatch hc hg refuse]) (exact h)
   (simp only [t11-dispatch hc hg accept])
   (have h1 := (s9-cancel-pred w c h))
-  (cases he (entry-edge w (:id c))) (case' [some e]) (case' [none])
-  (simp only [dispatch-raw he]) (exact (s9-new-run-of _ c _ (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))
-  (simp only [dispatch-raw he])
-  (exact (s9-new-run-of _ c _ (Eq.trans (s9-consume-entry _ e) (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))))
+  (cases hfresh (comp-find (cancel-pred w c) (:id c)))
+  (case' [some current]) (case' [none])
+  (simp only [dispatch-raw hfresh]) (exact h1)
+  (cases he (entry-edge (cancel-pred w c) (:id current))) (case' [some e]) (case' [none])
+  (simp only [dispatch-raw hfresh dispatch-selected he]) (exact (s9-new-run-of _ current _ (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))
+  (simp only [dispatch-raw hfresh dispatch-selected he])
+  (exact (s9-new-run-of _ current _ (Eq.trans (s9-consume-entry _ e) (Eq.trans (s9-cut-suffix _ _ _ _ _) h1)))))
 
 (a/theorem s9-settle-edge [changed :- Bool, ver :- Nat, w :- World, y :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (settle-edge changed ver w y)) true))
