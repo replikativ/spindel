@@ -714,19 +714,20 @@
            (== c 34) (== c 39) (== c 59) (== c 96) (== c 126) (== c 64) (== c 94))))
 
 (defn- string-end
-  "The index after the string literal that starts with the `\"` at `i`, or
-   -1 when it is not closed (a backslash escapes any character but a line
-   terminator, which ends the literal unclosed)."
+  "The index after the string literal that starts with the `\"` at `i`, or,
+   when it is not closed, `(- -1 p)` for the index `p` its scan stopped at:
+   the end, or a line terminator after a backslash (a backslash escapes any
+   character but a line terminator, which ends the literal unclosed)."
   ^long [^String s ^long i]
   (let [n (.length s)]
     (loop [j (inc i)]
       (if (>= j n)
-        -1
+        (- -1 n)
         (let [c (long (int (.charAt s j)))]
           (cond (== c 34) (inc j)
                 (== c 92) (if (and (< (inc j) n) (not (line-terminator? (long (int (.charAt s (inc j)))))))
                             (recur (+ j 2))
-                            -1)
+                            (- -1 (inc j)))
                 :else (recur (inc j))))))))
 
 (defn- scan-symbols!
@@ -735,34 +736,40 @@
    literals (with escapes), `;` comments and character literals
    (`\\newline`, `\\space`, `\\tab` or one character). A plain character
    scanner: no regex, no recursion, so the size of a literal does not
-   matter. An unclosed string skips only its quote."
+   matter. An unclosed string skips only its quote. Its scan saw every
+   quote before the index it stopped at escaped, so each of those opens an
+   unclosed string too and is not scanned again: the scan stays linear."
   [^String s f]
   (let [n (.length s)]
-    (loop [i 0]
+    (loop [i 0 unclosed-to 0]
       (when (< i n)
         (let [c (long (int (.charAt s i)))]
           (cond
             (== c 34)                       ; a string literal, if closed
-            (let [e (string-end s i)]
-              (recur (if (neg? e) (inc i) e)))
+            (if (< i unclosed-to)
+              (recur (inc i) unclosed-to)
+              (let [e (string-end s i)]
+                (if (neg? e) (recur (inc i) (- -1 e)) (recur e unclosed-to))))
 
             (== c 59)                       ; a comment, to the end of the line
             (recur (long (loop [j (inc i)]
-                           (if (and (< j n) (not (== 10 (long (int (.charAt s j)))))) (recur (inc j)) j))))
+                           (if (and (< j n) (not (== 10 (long (int (.charAt s j)))))) (recur (inc j)) j)))
+                   unclosed-to)
 
             (and (== c 92) (< (inc i) n) (not (line-terminator? (long (int (.charAt s (inc i)))))))
             (recur (long (or (some (fn [^String w]
                                      (when (.startsWith s w (inc i)) (+ i 1 (.length w))))
                                    ["newline" "space" "tab"])
-                             (+ i 2))))
+                             (+ i 2)))
+                   unclosed-to)
 
             (token-char? c)                 ; a candidate symbol (a lone backslash too)
             (let [e (long (loop [j (inc i)]
                             (if (and (< j n) (token-char? (long (int (.charAt s j))))) (recur (inc j)) j)))]
               (when-not (== c 92) (f (subs s i e)))
-              (recur e))
+              (recur e unclosed-to))
 
-            :else (recur (inc i))))))))
+            :else (recur (inc i) unclosed-to)))))))
 
 (defn check-retired!
   "Rejects `source` (a string of forms) when it names a retired spelling: a

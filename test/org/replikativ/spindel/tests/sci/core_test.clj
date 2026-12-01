@@ -288,6 +288,23 @@
        (is (= 65536 (ssci/eval-string w (s/interpreter) (str "(count \"" big "\")"))))
        (core/release-world! w)))))
 
+(defn- scan-ms
+  "The fastest of three `check-retired!` runs on `src`, in ms."
+  [src]
+  (apply min (repeatedly 3 #(let [t0 (System/nanoTime)]
+                              (ssci/check-retired! src)
+                              (/ (- (System/nanoTime) t0) 1e6)))))
+
+(deftest the-pre-scan-is-linear-on-adversarial-input
+  ;; each quote of `x\"` once opened an unclosed string that was rescanned to
+  ;; the end: quadratic, seconds at this size (6,000 characters took 63 s
+  ;; with a reflective cast). Also a quote followed only by escaped ones and
+  ;; many closed strings.
+  (doseq [src [(apply str (repeat 50000 "x\\\""))
+               (apply str "\"" (repeat 50000 "\\\""))
+               (apply str (repeat 50000 "a\"\\"))]]
+    (is (< (scan-ms src) 500) (subs src 0 6))))
+
 (deftest the-sci-namespace-loads-without-reflection
   ;; a reflective char cast in the scanner cost ~100x on every character
   (let [src (slurp (io/resource "org/replikativ/spindel/sci.clj"))
