@@ -1066,21 +1066,23 @@
    may stop holding its parent (a materialized run scope closes only at
    retirement); an unmaterialized run scope stands for the task's owner."
   [w r]
-  (if-let [s (rv w (g r rw/R-SROW))]
-    (do (purple! w s) (purple! w (rv w (g s rw/S-PARENT))))
-    (let [x (rv w (g r rw/R-OF))]
+  ;; references only, read without copying: the pass resolves them
+  (if-let [s (g r rw/R-SROW)]
+    (do (purple! w s) (purple! w (g (peek-row w s) rw/S-PARENT)))
+    (let [x (some->> (g r rw/R-OF) (peek-row w))]
       (when (task? x)
-        (let [o (rv w (g x rw/OWNER))]
+        (let [o (g x rw/OWNER)]
           (when (and o (not (fn? o)) (== rw/T-SCOPE (gl o rw/TYPE))) (purple! w o)))))))
 
 (defn- inherited-savepoints!
   "§10.10 T6: a fork's `pubs` start empty (§8.1), so the runs parked on the
    parent's armed savepoints are not held by root 6 in child `c`."
   [w c zs]
+  ;; the parent's rows read without copying or versioning them
   (doseq [z zs]
-    (let [z (rv w z)]
+    (let [z (peek-row w z)]
       (when (= :savepoint (g z rw/Z-KIND))
-        (when-let [r (rv w (g z rw/OWNER))] (aadd! (g c rw/W-PURPLE) (g r rw/R-OF)))))))
+        (when-let [r (g z rw/OWNER)] (aadd! (g c rw/W-PURPLE) (g (peek-row w r) rw/R-OF)))))))
 
 (declare hot-inc! hot-dec!)
 
@@ -5595,7 +5597,7 @@
     (let [[v err?] res]
       ;; §10.10 T4: a savepoint that fires ends roots 5 and 6 for its run's entity
       (when (= :savepoint (g z rw/Z-KIND))
-        (when-let [r (rv w (g z rw/OWNER))] (purple! w (rv w (g r rw/R-OF)))))
+        (when-let [r (g z rw/OWNER)] (purple! w (g (peek-row w r) rw/R-OF))))
       (s! z rw/Z-PHASE rw/Z-FIRED)
       (hs/oset-del! (armed-set w) (id-of z))
       (s! z rw/Z-RESULT v)

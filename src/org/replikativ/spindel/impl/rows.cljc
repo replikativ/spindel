@@ -287,7 +287,7 @@
 (def ^:const C-UNREAD 36)    ; unread INS tail length; after reshape, map by [at debtor-id] until INS is reordered
 (def ^:const C-STARTED 37)   ; survives retirement and demotion, including an unfinished first run
 (def ^:const C-CREATOR 38)  ; the computation whose basis or adoption lists hold this row, while they do (reverse pointer, §10.10)
-(def ^:const C-BASES 39)    ; holders of adoption baselines on this row: persistent map holder ID -> [holder count], or nil
+(def ^:const C-BASES 39)    ; holders of adoption baselines on this row: nil, the holder row (one baseline), or a persistent map holder ID -> [holder count]
 (def ^:const C-DOOMED 40)   ; demoted by Rule R's search with REFS > 0 and nothing to keep: removed when REFS reaches 0
 (def ^:const C-SIZE 41)
 
