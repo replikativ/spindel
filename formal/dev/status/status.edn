@@ -1,0 +1,102 @@
+{:preamble
+ "One row per invariant and temporal law of spec §6, per progress obligation P1–P12 (README,
+\"Progress obligations\"), D0 and the gate G5 (spec §0). **proved**: a kernel-checked theorem for
+every world reachable from the empty world by `Item` steps (`WorldReach`, `reach-inv`), or for every
+reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
+**oracle only**: an executable predicate checked on replayed engine states, no theorem; **open**:
+neither; **out of scope**: not modelled, by design.
+
+Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) and the host rerun write
+T27 (`t27-rerun`) are not `Item`s, so `reach-inv` and `sys-reach-inv` say nothing about worlds after
+them; they have separate lemmas only. `SysReach`'s constructor premises are assumptions about the
+engine, checked by the oracle."
+
+ :generated [step-i12-ranks]
+
+ :rows
+ [{:id "I1" :title "ownership" :status :proved
+   :theorems [step-lit-i1-total step-lit-i1-scope-total step-lit-i1-owners-total]
+   :gap "Proved under the model readings Z#23, Z#25 and Z#26 (detached rows)."}
+  {:id "I2" :title "referential integrity" :status :partial
+   :theorems [step-well-formed-total i2-live-basis-target step-chain]
+   :gap "Edges reference existing rows and current computation runs' members exist; basis validity across raw edits and provisional demotions, and members of task and stale computation runs, are open."}
+  {:id "I3" :title "liveness" :status :proved
+   :theorems [step-i3-inv]
+   :gap "Rests on the roots as modelled: no layer-1 transition creates a publication or a pending activation, so roots 5 and 6 never hold a row (open-questions 3)."}
+  {:id "I4" :title "work is reachable" :status :partial
+   :theorems [step-i4-p3 step-chain-to-i1-runs]
+   :gap "The cleanup-entry half (`r3-ok`) is in `inv`; the first half (a run with act ≠ done is live) is a step lemma for accepted steps only, with no `reach-*` corollary (cheap to add)."}
+  {:id "I5" :title "consumption" :status :proved
+   :theorems [step-i5-wait step-lit-i5-dep-final-total step-i5-seen-total]
+   :gap "None for Item steps."}
+  {:id "I6" :title "continuation placement" :status :partial
+   :theorems [sealed-continuation-placement]
+   :gap "Proved at the opaque cleanup boundary only; continuations are opaque ids, so placement inside host code is outside the model."}
+  {:id "I7" :title "idle shape" :status :partial
+   :theorems [step-lit-i7-total step-lit-i7-basis-total i7-idle-not-creditor]
+   :gap "No incoming wait or observe edge on an idle computation is open (incoming dep edges follow from I14)."}
+  {:id "I8" :title "closed scopes" :status :partial
+   :theorems [step-lit-i8-total]
+   :gap "Rests on the model-only guard `cur-closed` (a spawn or creation in a closed current scope is refused); that it never fires (P10) is open."}
+  {:id "I9" :title "unwinding" :status :proved
+   :theorems [step-i9 step-lit-i9-res-total]
+   :gap "Item steps; the lexical steps T23–T26 have separate lemmas (`t23-preserves-i9` …) outside the induction."}
+  {:id "I10" :title "runs" :status :proved
+   :theorems [step-lit-i10-current-total alive-run-latest-i10-comp step-lit-i10-task-total step-i10-slice]
+   :gap "None for Item steps."}
+  {:id "I11a" :title "retention from obligations" :status :proved
+   :theorems [step-i11a-total]
+   :gap "Item steps; the lexical boundary update and exit lemmas are conditional and outside the induction. Roots 5 and 6 are vacuous in layer 1 (see I3)."}
+  {:id "I11b" :title "bounded fan-out" :status :out-of-scope
+   :theorems []
+   :gap "A census gate by design (spec §12): the row bound is measured, not proved."}
+  {:id "I12" :title "rank" :status :partial
+   :theorems [step-ranks await-cycle-sound raise-fuel-length]
+   :gap "Rank order and the exact cycle precheck are proved; that the raise budget always suffices and that the model's refusal is the engine's `::cycle` are open (oracle: samples 44, 64)."}
+  {:id "I13" :title "coherence as guards" :status :proved
+   :theorems [i13-fire-dep-live t9-computation-wait-live i13-complete-stale]
+   :gap "Stated as guard lemmas of the transitions, not as a world invariant, which is the spec's form."}
+  {:id "I14" :title "validity is acyclic" :status :proved
+   :theorems [step-i14-total]
+   :gap "None for Item steps."}
+  {:id "I15" :title "coherence of results" :status :partial
+   :theorems [i15-live-dep-seen]
+   :gap "Not part of `inv`; the bare statement is not inductive; certified traces and the oracle only. Universal preservation over a reachable tape is open (out of scope here)."}
+  {:id "I16" :title "fork-local closure (Z#77)" :status :partial
+   :theorems [loc1-runs sys-reach-rinv own-local-refused loc1-fresh-task-under-local loc2-t-own]
+   :gap "LOC1's run half and LOC3 are proved; LOC1's task half and LOC2 have spawn, detach, own and filter lemmas, the other raw and normalization frames are open."}
+  {:id "L1" :title "prompt reclamation" :status :proved
+   :theorems [step-l1-total step-l1-comp-total step-l1-run-total]
+   :gap "For accepted steps; a refused step changes nothing."}
+  {:id "L2" :title "join" :status :partial
+   :theorems [l2-eventually-retires-under-selection l2-world-quiet-under-census]
+   :gap "Per-run retirement under fair selection; whole-world release takes census coverage and marker removal as premises; the Z#66 measure (suspended finalizers, child acknowledgements) is open."}
+  {:id "L3" :title "serial execution" :status :proved
+   :theorems [reach-d0 step-d0-total]
+   :gap "The one-slice bound; host ingress never waiting for the gate (H1, H2) is outside the model."}
+  {:id "L4" :title "no resurrection" :status :proved
+   :theorems [step-l4]
+   :gap "None."}
+  {:id "L5" :title "admission" :status :proved
+   :theorems [l5-safety-total l5-eventually-dispatches]
+   :gap "Safety as the spec states it, including its third disjunct (a parked unblocked task); deriving a cyclic wait is open, as the spec says. Liveness under weak fairness of T11."}
+  {:id "P1" :title "live worklist fuel" :status :proved :theorems [live-converged-all] :gap "None."}
+  {:id "P2" :title "normalization terminates" :status :proved :theorems [normalized-ok rule-r-normalized-ok] :gap "None."}
+  {:id "P3" :title "Rule R's filter is safe" :status :proved :theorems [filter-safe-of-refs step-rule-r-safe] :gap "None."}
+  {:id "P4" :title "cascade completion" :status :proved :theorems [cascade-done-ok] :gap "None."}
+  {:id "P5" :title "I12 ranks kept" :status :proved :theorems [step-i12-ranks step-ranks] :gap "None."}
+  {:id "P6" :title "validation walk within fuel" :status :proved :theorems [valid-done-ok] :gap "None."}
+  {:id "P7" :title "settle worklist within fuel" :status :proved :theorems [settle-done-ok] :gap "None."}
+  {:id "P8" :title "reactivation worklist within fuel" :status :proved :theorems [react-done-ok] :gap "None."}
+  {:id "P9" :title "no orphans after Rule R" :status :proved :theorems [rule-r-no-orphans] :gap "None."}
+  {:id "P10" :title "`cur-closed` never fires" :status :open
+   :theorems [cur-open-of-rso empty-subtree-keeps-run-scope]
+   :gap "Preserving `rso` (an alive normal task run has an open scope) across close, detach and the cascade is open."}
+  {:id "P11" :title "h-mark and h-mem2 are step invariants" :status :proved :theorems [step-h-mark-total step-h-mem2-total] :gap "None."}
+  {:id "P12" :title "I14 acyclic" :status :proved :theorems [step-i14-total] :gap "None."}
+  {:id "D0" :title "one slice holder" :status :proved
+   :theorems [reach-d0]
+   :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
+  {:id "G5" :title "verification gate (spec §0)" :status :partial
+   :theorems [inv-step reach-inv sys-reach-inv mv-refinement]
+   :gap "I2, I6, I7, I8 and I12 are partial (rows above), the lexical steps and T27 are outside the inductions; the gate's wording claims more than is proved."}]}
