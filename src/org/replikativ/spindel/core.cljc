@@ -3657,7 +3657,18 @@
   [w ^long n ^long slice ^long t0]
   (let [cbs (g w rw/W-CALLBACKS)
         k (min n (acount cbs))]
-    (when (pos? k)
+    (cond
+      (== k 1)
+      ;; one unit: the oldest callback, without copying a batch
+      (let [[cb result observe-id] (hs/remove-first! cbs)
+            [v err?] (if observe-id
+                       (let [pending (g w rw/W-OBS-DELIVERIES)]
+                         (s! w rw/W-OBS-DELIVERIES (dissoc pending observe-id))
+                         (get pending observe-id))
+                       result)]
+        (isolated! "host callback" #(cb v err?))
+        1)
+      (pos? k)
       (let [batch (hs/take-first! cbs k)]
         (loop [i 0]
           (if (and (< i k)
@@ -3672,7 +3683,8 @@
               (isolated! "host callback" #(cb v err?))
               (recur (inc i)))
             (do (when (< i k) (hs/put-first! cbs batch i))
-                i)))))))
+                i))))
+      :else nil)))
 
 (defn- ingress #?(:clj {:inline (fn [w] `(g ~w rw/W-INGRESS))}) [w] (g w rw/W-INGRESS))
 
@@ -3685,23 +3697,26 @@
   [w]
   (when (g w rw/W-RETIRE) (retire-local! w)))
 
-(defn- run-turn!
+(defn- run-turn-from!
   "H2: processes ingress items and internal work up to the budget, or until
    the time slice has passed (checked between units, after the first).
-   Returns true when work remains."
-  [w]
+   Returns true when work remains. A turn that continues after units its
+   caller already paid (`turn-after-item!`) starts with `n0` units left,
+   `delivered0` (a callback ran) and the turn's start `t00`; nil for a fresh
+   turn."
+  [w n0 delivered0 t00]
   (s! w rw/W-DRAINING true)
   (first-entry! w)
   (let [unborn? (g w rw/W-UNBORN)
         budget (gl w rw/W-BUDGET)
         slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))
-        t0 (if (pos? slice) (hs/now) 0)]
+        t0 (cond t00 t00 (pos? slice) (hs/now) :else 0)]
     ;; E4: an unborn instance commits host items only: its inherited work and
     ;; dormant resources wait for activate!
     (when (and (not unborn?) (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
     (when (and (not unborn?) (g w rw/W-NORMALIZE)) (normalize! w))
     (try
-      (loop [n budget unborn? unborn? delivered? false]
+      (loop [n (if n0 (long n0) budget) unborn? unborn? delivered? delivered0]
         (if (or (zero? n)
                 (and (pos? slice) (< n budget) (>= (- (hs/now) t0) slice)))
           (do (s! w rw/W-CALLBACK-DUE
@@ -3722,6 +3737,94 @@
                             (recur (- n (long k)) unborn? true)
                             false))))))
       (finally (finish-metadata! w) (maybe-finish-token! w) (s! w rw/W-DRAINING false)))))
+
+(defn- run-turn! [w] (run-turn-from! w nil false nil))
+
+(defn- quiet-after-item?
+  "H2, at an item boundary: the next unit of a turn could only be a host
+   callback. No ingress is queued, no internal work (cleanup, start, resume,
+   dispatch, inherited wait) is pending, no first-turn activation (T28,
+   dormant resources, normalization) is due, and no callback delivery is owed
+   by a turn that was cut short (W-CALLBACK-DUE)."
+  [w]
+  (and (not (g w rw/W-CALLBACK-DUE))
+       (zero? (acount (g w rw/W-START)))
+       (zero? (acount (g w rw/W-RESUME)))
+       (zero? (acount (g w rw/W-READY)))
+       (zero? (acount (g w rw/W-CLEANUP)))
+       (nil? (g w rw/W-INHERITED-WAITS))
+       (nil? (g w rw/W-DORMANT))
+       (nil? (g w rw/W-DISCHARGE))
+       (nil? (g w rw/W-NORMALIZE))
+       (nil? (g w rw/W-RETIRE))
+       (hs/mpsc-empty? (ingress w))))
+
+(defn- start-next?
+  "H2 at an item boundary: the next unit of a turn is the first slice of the
+   run at the head of W-START (drain-step!'s order: no inherited wait or
+   cleanup slice precedes it, no ingress is queued, no first-turn activation
+   or owed callback delivery comes first)."
+  [w]
+  (and (pos? (acount (g w rw/W-START)))
+       (not (g w rw/W-CALLBACK-DUE))
+       (zero? (acount (g w rw/W-CLEANUP)))
+       (nil? (g w rw/W-INHERITED-WAITS))
+       (not (g w rw/W-UNBORN))
+       (nil? (g w rw/W-DORMANT))
+       (nil? (g w rw/W-DISCHARGE))
+       (nil? (g w rw/W-NORMALIZE))
+       (nil? (g w rw/W-RETIRE))
+       (hs/mpsc-empty? (ingress w))))
+
+(declare turn-after-item!)
+
+(defn- end-turn!
+  "run-turn!'s exits outside its loop: the turn ends (its finally), with a
+   callback delivery owed when the time slice cut it short (`due?`)."
+  [w due?]
+  (when due? (s! w rw/W-CALLBACK-DUE (pos? (acount (g w rw/W-CALLBACKS)))))
+  (finish-metadata! w)
+  (maybe-finish-token! w)
+  (boolean due?))
+
+(defn- turn-after-item!
+  "H2 after an item this thread processed inline (the ingress fast path): the
+   turn run-turn! would run, without its unit loop for the common small
+   turns. While the next unit is the start of the run at the head of W-START
+   (T1, `start-next?`), it runs as drain-step! would run it. When nothing but
+   callbacks is left, the next unit is the delivery of the queued callbacks
+   (one batch under the gate, as run-turn!'s iteration delivers it), and the
+   turn ends unless they queued more work. Anything else continues in the
+   ordinary loop with the units left. `n` units are left, `delivered?` once a
+   callback ran, `t0` the turn's start when it has a time slice."
+  ([w]
+   (let [slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))]
+     (turn-after-item! w (gl w rw/W-BUDGET) false (if (pos? slice) (hs/now) 0))))
+  ([w n delivered? t0]
+   (let [n (long n)
+         budget (gl w rw/W-BUDGET)
+         slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))]
+     (cond
+       ;; the last unit is reserved for delivery, and the clock ends a turn
+       ;; between units: both are run-turn!'s
+       (<= n 1) (run-turn-from! w n delivered? t0)
+       (and (pos? slice) (< n budget) (>= (- (hs/now) (long t0)) slice)) (end-turn! w (not delivered?))
+       (start-next? w)
+       (do (s! w rw/W-DRAINING true)
+           (try (start! w (pop-first! w (g w rw/W-START)))
+                (rule-r! w)
+                (finally (s! w rw/W-DRAINING false)))
+           (recur w (dec n) delivered? t0))
+       (quiet-after-item? w)
+       (if (zero? (acount (g w rw/W-CALLBACKS)))
+         (end-turn! w false)
+         (let [_ (s! w rw/W-DRAINING true)
+               ran (try (run-callbacks! w n slice t0)
+                        (finally (s! w rw/W-DRAINING false)))]
+           (if (and (zero? (acount (g w rw/W-CALLBACKS))) (quiet-after-item? w))
+             (end-turn! w false)
+             (run-turn-from! w (- n (long ran)) true t0))))
+       :else (run-turn-from! w n delivered? t0)))))
 
 (declare handoff! activate-dormant!)
 
@@ -3950,7 +4053,7 @@
             (let [~prev (enter-world! ~w')
                   ~v (try (s! ~w' rw/W-DRAINING true)
                           (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                            (run-turn! ~w')
+                            (turn-after-item! ~w')
                             ~v)
                           (finally
                             (let [~l (g ~w' rw/W-AFTER)]
