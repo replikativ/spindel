@@ -1,0 +1,406 @@
+# Engine memory: storage and ownership representation
+
+Status: describes the implemented storage and ownership representation of
+the world runtime in
+[`core`](../src/org/replikativ/spindel/core.cljc),
+[`impl.rows`](../src/org/replikativ/spindel/impl/rows.cljc),
+[`impl.lifetime`](../src/org/replikativ/spindel/impl/lifetime.cljc),
+[`impl.host`](../src/org/replikativ/spindel/impl/host.cljc) and
+[`diagnostics`](../src/org/replikativ/spindel/diagnostics.cljc).
+[engine-spec.md](engine-spec.md) is normative: §2 (state), §3 (retention),
+§5.1 (transitions), §8.1 (forks, including the MVCC representation) and §10
+(implementation design). This file is non-normative. Where it and the spec
+disagree, the spec decides and the difference is a defect in one of them.
+
+This file replaces `engine-memory-v2.md`, an earlier design candidate that
+used the transition and law numbering of `engine-formalism.md` Part 4. Its
+material was audited against the code. Sections of the old file and what
+happened to them:
+
+- *Goal and unit of publication*: rewritten as §1. The private ancestry
+  owner frames of the native backend were dropped (superseded: that backend
+  no longer exists).
+- *Engine flow and visibility*: dropped (superseded). The `StoreHead`/CAS
+  flow, bodies running outside the gate, and parked-bundle sharing for
+  following forks do not describe the implementation; §1 gives the current
+  flow.
+- *Physical layout*: dropped (superseded: `WorldHandle`/`StoreHead`/
+  `WorldVersion` and hash-map tables were not built). §2 describes the
+  implemented row layout.
+- *Builder, freeze and publication*: dropped (superseded: there is no
+  immutable store head and no CAS publication).
+- *Exclusive mutable execution path*: in-place editing under a gate and
+  owner tokens retained, rewritten as §1 and §3. Dropped: one store gate
+  covering all worlds (superseded: one gate per world), node reference counts
+  and the `persistent-sorted-set` comparison (not implemented).
+- *Forks and reads*: copy-on-first-write and fork-time pinning retained,
+  rewritten as §3 and §4. Dropped: transient-map tables, the cell journal,
+  `owned-store/pin-world` and the diagnostic `snapshot` (superseded), and
+  following-fork read-through (not implemented: `fork!` creates frozen
+  forks only).
+- *Observable transitions*: dropped (moved to the spec; the old table uses
+  the Part 4 numbering, which differs from engine-spec.md §5.1).
+- *Refinement and performance gates*: dropped (the L/TL laws belong to the
+  old numbering; the REPL probe figures are historical; verification and
+  evidence are in engine-spec.md §10–§11).
+- *Implementation sequence*: dropped (a completed migration plan).
+- *Public state boundary*: dropped (superseded: `PState`, `PRuntimeCells`,
+  RuntimeAtom, transforms outside the gate with revalidation, following-
+  lineage cell shadowing, reaping receipts and the family dirty-ID queue).
+  §6 describes world state and atoms as implemented. The Node `--expose-gc`
+  DOM regression note: unverified, dropped.
+- *Planned restricted cleanup operations (Z#66)*: moved to the spec (§2
+  finalizer state, §3.2 storage, §5.1 T23–T26, §7 B8, §8.1 inherited cleanup
+  waits) and implemented. §8 records only its storage representation.
+- *Existing native protected-finalization profile*: dropped (superseded:
+  cleanup tickets, `:cps-exit?`, protected thunks and the native Deferred,
+  Mailbox and timer adapters belonged to the removed owned runtime).
+- *Explicit native world release*: dropped (superseded:
+  `context/release-context!`). Release is T21; §7 describes the metadata
+  close that follows it.
+- *Native execution owners*: dropped (superseded: `engine.lifetime/open-scope!`
+  and `PExecutionScopes`).
+- *Native world custody and composed release*: dropped (superseded:
+  `PWorldCustody` affine capabilities). Ownership transfer of forks exists as
+  `core/transfer!`; it was not audited here.
+- *Replacement acceptance*: dropped (the replacement is the only runtime;
+  acceptance gates are in engine-spec.md §0 and §11).
+- Unverified, dropped: dropping unprocessed notifications given committed
+  staleness evidence; direct execution of statically non-parking bodies.
+
+---
+
+## 1. The gate and the unit of commit
+
+Each world is one row (§2) with its own gate in `W-LOCK`: a
+`ReentrantLock` on the JVM, a one-element flag array on CLJS. There is no
+gate shared by several worlds.
+
+**Entry (H1, H2).** A host operation enters through `host!` (or `internal!`
+for resource completions, which are accepted after release). A thread that
+already holds the world's gate runs the operation at once. Otherwise, when
+the world allows inline turns, its ingress queue is empty and `try-lock!`
+succeeds, the caller runs the item and then a bounded turn on its own
+thread. In every other case the item is added to the world's MPSC ingress
+queue (`W-INGRESS`: a `ConcurrentLinkedQueue`, a JS array) and the world's
+drainer is scheduled on `W-EXEC` (by default a virtual-thread-per-task
+executor on the JVM). A turn (`run-turn!`) ends after `W-BUDGET` units
+(default 4096) or once the time slice `W-SLICE` has passed (none by default
+on the JVM, 5 ms on CLJS). After releasing the gate, `handoff!` schedules the
+drainer again if work remains, so queued work is never stranded.
+
+**What runs under the gate.** Row edits are made in place. Body slices, host
+items, host callbacks (`W-CALLBACKS`, delivered between items as units of
+the turn, H3) and source/atom watch callbacks all run on the thread that
+holds the gate. Only actions queued in `W-AFTER` run after it is released:
+handoffs of child worlds, completion and close observers, owner
+acknowledgements and cleanup-adapter registration (§8). When the releasing
+thread is still inside another world's gate, these actions move to that
+world's `W-AFTER`, so no thread processes two worlds at once.
+
+**Commit.** A transition ends with `commit!`: Rule R (`rule-r!`), then, in
+verify mode only, an entry in the commit log `W-LOG` and the commit observer.
+`refuse!` changes no row; it only appends a refused entry to the verify log.
+There is no undo journal in `core`. engine-spec.md §5.1 requires a refused
+transition to change nothing, so each refusal has to be decided before its
+transition's first write.
+
+**Cross-world calls (B7).** A thread processing one world never waits for
+another. `host-call!` from inside a different world's gate is refused;
+`send-world!` enqueues the item and hands the target off after the current
+gate is left.
+
+**Metadata work.** Atom sweeps (§6), MVCC pruning (§4) and source-token
+drops run on a dedicated metadata executor (`hs/metadata-later!`: one daemon
+thread named `spindel-metadata` on the JVM, `setTimeout` on CLJS). They take
+the gate only with `try-lock!`, reschedule themselves when it is busy, never
+drain engine work, and hand off after releasing the gate.
+
+## 2. Row representation
+
+Rows are object arrays with named field indices, defined in `impl.rows`.
+Every row starts with `TYPE` and `ID`. Row types are `T-WORLD`, `T-SCOPE`,
+`T-COMP`, `T-TASK`, `T-RUN`, `T-SOURCE`, `T-EDGE`, `T-ACT` and `T-RES`.
+Field prefixes: `W-` world, `S-` scope, `C-` computation, `K-` task, `X-`
+source, `Z-` resource, `R-` run, `E-` edge, `A-` activation. Debtor rows
+(computations, tasks, sources and resources) share fields 2–11 (`WORLD`
+through `HREF`), so edge code does not depend on the debtor's kind.
+
+`new-row` appends three slots after the fields:
+
+1. the ID of the world that created the row (`creator`; copies keep it),
+   used for handle lineage (§5);
+2. the row's saved MVCC versions (`versions`, §3);
+3. the owner epoch (`stamp`, always the last slot).
+
+The world row is made with neither creator nor epoch; `core/world?`
+recognizes it by its length (`W-SIZE` + 3) and type.
+
+Mutable containers inside rows are host collections from `impl.host`:
+`ArrayList`/JS arrays for lists, insertion-ordered `LinkedHashMap`/JS `Map`
+for ordered sets, `ArrayDeque`/JS arrays for mailbox queues. Accessors are
+macros: `g`, `gl` (long field), `s!` (write) and `gm` (fetch a container
+for mutation).
+
+**No global row table.** In production a row is reachable only through
+other rows, world queues, `W-PINS`, `W-ROOTS` and handles. The ID-to-row
+registry `W-REG` exists only in worlds created with `:verify?` or
+`:verify-rows?`. IDs come from the family counter `W-NEXT` (an `AtomicLong`
+on the JVM), which a world shares with all its forks.
+
+**Retention fields.** `REFS` counts retention reasons (out-edges, basis
+memberships, pins); `HOT` counts demand; `HANDLES` counts logical handle
+allowances. A row whose `REFS` drops to 0 is pushed onto `W-RQ`, and
+`rule-r!` processes that queue at the end of every transition and drain
+step. Pins are kept in `W-PINS` as row ID to `[row count]`; observe edges
+and host waits are kept in `W-ROOTS`.
+
+**Physical controllers.** A resource's host controller (offload wrapper,
+`ScheduledFuture`) is stored on its row in `Z-CTL`, with the ID of the world
+that set it in `Z-ORIGIN`. A copy of the row in any other world drops
+`Z-CTL` (F1).
+
+**Write checks.** With `-Dspindel.check-writes=true` (test builds, JVM),
+`s!` and `gm` expand to a check that the world being processed owns the
+row's epoch. A violation throws `ex-info` with `:spindel/unowned-write`.
+World rows are not checked. The flag is read at macro expansion, so
+production code contains no check.
+
+## 3. Ownership epochs and copy-on-write forks
+
+An `Epoch` names a world and an ordinal. Each world holds its current epoch
+in `W-EPOCH`; every row it creates or copies is stamped with that epoch
+object. The `rv` macro resolves a row reference for the processing world:
+if the row's stamp is identical to the world's current epoch, the row is
+the world's own and is edited in place. Otherwise `resolve-row` runs. When
+`rv` reads a reference from a field of an owned row, or from an element of
+a list, it writes the resolved row back, so later reads take the fast path.
+
+**Fork (D3, `fork-world*`).** A fork does not walk the parent's rows. The
+parent:
+
+- clones its world row and allocates the child's ID;
+- registers a token for its current ordinal `o` (§4) and marks its own
+  token shared;
+- replaces its epoch with a new `Epoch` at ordinal `o + 1`. From then on
+  none of its existing rows matches its epoch by identity, so its first
+  write to each such row goes through `resolve-row`.
+
+The child gets the lineage entry
+`[parent-id cut ordinal token copy-map gate]`, consed onto the parent's
+lineage (nearest first). `cut` is the child's ID: parent rows with smaller
+IDs are inherited. `copy-map` is the parent's `W-FWD` at the fork (a
+persistent map, so this is a constant-time snapshot). `gate` is the parent's
+lock object, used as a weak key for handle-drop receipts (§5). The child
+gets fresh administration: its own lock, ingress, callback list, watch
+index, lifecycle and close fields, and an empty `W-FWD`. It gets copies of
+the queues `W-READY`, `W-RESUME`, `W-START`, `W-CLEANUP` and `W-RQ`, of
+`W-PINS` and `W-ROOTS`, and of the outstanding-resource set. The fork's cost
+is therefore independent of the number of rows, but proportional to the
+sizes of those queues and maps. In verify mode the child's registry is a
+copy with an image of every row, which is proportional to the row count.
+
+**Owner side (`preserve!`).** When the owner resolves one of its own rows
+stamped with an older epoch, it looks for the newest live fork token whose
+ordinal lies between the row's stamp ordinal and its current ordinal minus
+one. If one exists, the row's current state is saved as a version
+`[k m image]` (the state seen by forks with ordinals `k..m`) and the row is
+listed on that token's cell. Versions no live token covers are pruned at the
+same time. The row is then restamped and edited in place. If no live fork
+can read the row, nothing is saved.
+
+**Fork side.** The child resolves an inherited reference as follows:
+
+1. its own copy, from `W-FWD`, if it has one;
+2. otherwise `view`: walk the lineage nearest first. If the ancestor's copy
+   map at the fork has a copy of the row, use that copy's state at the fork
+   ordinal. If the row is owned by that ancestor, use the row's state at the
+   fork ordinal. If no entry applies, the reference fails lineage
+   (`:spindel/invalid :lineage`);
+3. `version-of` returns a clone of the live row if its stamp ordinal is not
+   newer than the fork ordinal, else the saved version covering that
+   ordinal. It never returns the live row (F1). A missing version throws
+   (`MVCC: no version for a live fork`).
+
+`own-copy!` then stamps the copy with the child's epoch, gives it its own
+mutable containers (`copy-containers!`), clears the handle slot `HREF`,
+drops a foreign `Z-CTL`, records the copy in `W-FWD` and, for a mergeable
+fork, records the source's fork-time basis in `W-MBASE`. `peek-row` gives a
+read-only view of the same resolution without making a copy.
+
+The owner and a reading fork synchronize per row: `locking-row` (a JVM
+monitor on the row, a no-op on CLJS) covers saving a version and cloning a
+row. The cost of a fork's first access to an inherited row is the lineage
+walk plus one clone. A fork's copy map is bounded by the inherited rows it
+has touched.
+
+**Instances (S3, `instance-world*`).** A savepoint basis is never run, so
+instantiating it changes neither the basis's ordinal nor its tokens. The
+instance reads through the basis's lineage, and the basis's token is marked
+shared.
+
+## 4. Token lifetime and version pruning
+
+A `Token` holds an ordinal and a cell `[ordinal state rows owner]`. `state`
+is `:live`, `:shared` or `:dead`; `rows` lists the owner's rows whose saved
+versions this fork reads; `owner` is the owner world, held weakly. The
+owner lists the cells of its forks in `W-TOKENS`, in ascending ordinal
+order. The token itself is held strongly by the child's lineage, and so by
+the lineages of the child's descendants.
+
+A token ends in one of two ways:
+
+- **Collection.** The token's collection action holds its cell weakly;
+  when the token is collected it marks the cell `:dead`.
+- **Finish.** `maybe-finish-token!` ends the token when the forked world is
+  released, its metadata is closed (§7), no finalizer waits, no work is
+  pending and no resource is armed, unless the token was shared.
+  `share-token!` (deriving a fork or an instance from the world) is sticky.
+
+When a cell dies, its owner prunes the versions of the rows listed on it
+(`prune-cell!`) as a metadata job under the owner's gate (`prune-later!`).
+Versions another live fork still reads are relisted on the newest live cell
+that covers them; dead cells leave `W-TOKENS`. `preserve!` also prunes a
+row's versions whenever it saves a new one.
+
+## 5. Handles and handle lineage
+
+A `Handle` holds its world, a three-slot cell (the row, the canonical
+source capsule (§7), handle metadata) and a drop receipt. A row has at most
+one live handle object, referenced from `HREF`:
+
+- strongly, in production worlds, for computations, tasks, deferreds,
+  mailboxes and other non-watchable sources: nothing depends on observing
+  the handle's collection, and the host GC frees the row together with its
+  handle;
+- weakly, for signals and cells, and for every row in a world with the
+  verification registry.
+
+T19 on collection is wired only where the engine keeps rows that have no
+engine reason, that is, in a world with the verification registry. For a
+non-watchable row the handle registers a cleaning action that enqueues T19
+through `host!`. Signal and cell aliases share one logical allowance through
+their canonical source capsule; its collection action drops the allowance
+(`source-token-drop!`) only in such a world.
+
+Handles are per world. A copied row has no handle object (`HREF` is
+cleared); the fork's first handle for it takes over the inherited handle
+count instead of adding one.
+
+**Lineage check.** A world may reach a row only if it created the row, or
+if an ancestor created it below the cut of the fork that leads to the world
+(`inherited-id?`, using the row's creator slot and `W-LINEAGE`). A drop
+receipt records, per world, the ordinal at which its handle was dropped
+(keyed by world ID for the creating world and by the gate object, weakly,
+for others). A fork inherits the drop only if it precedes the fork's cut
+(`dropped-at-cut?`).
+
+## 6. World state and atoms
+
+**World state (`W-STATE`).** One persistent map per world.
+`swap-world!`, `reset-world!`, `assoc-in-world!` and `update-in-world!` run
+the update function inside the world's gate (via `host-call!`) and commit.
+A fork shares the map by value: the cloned world row points to the same
+immutable map, and a host fork may replace it through `:init-state`
+(F7). A `Handle` stored in world state is refused (`:spindel/invalid
+:world-state`); store a `world-ref` instead.
+
+**Atoms (`W-ATOMS`).** A persistent map from atom ID to
+`[weak-wrapper value]`. The `RAtom` wrapper names an ID and a family, not a
+world: each operation acts on the current world of the same family, inside
+its gate, and fails with `:spindel/missing-state` if that world has no
+entry. The update function runs under the gate. When the value changes,
+watches are called synchronously under the gate, with no run active (they
+have no body or finalizer capability). Forks share the map by value.
+
+**Sweeps.** Each wrapper registers a collection action that increments the
+family's generation and requests an atom sweep in every registered world of
+the family (`atom-collected!`). `atom-maintenance!` removes entries whose
+weak wrapper is gone and records the generation in `W-SWEEP-GEN`. A newly
+registered world compares its copied generation after it is published and
+requests a sweep if the generation is stale.
+
+## 7. Detached lifetime metadata (`impl.lifetime`)
+
+This namespace holds weak lifetime metadata. None of its operations enters
+a world or calls user code. Two locks are used, neither of them a world
+gate: a global monitor for the weak registries and capsule memberships, and
+each family's ownership lock for ownership paths and cleanup joins.
+
+- **Family.** `worlds` (world ID to weak world), `generation` (atom sweeps),
+  `joins` (cleanup joins, indexed by target and by waiting world and run),
+  `ownership-lock`. A world and all its forks share one family
+  (`W-FAMILY`).
+- **Registration.** `register-world!` installs the world's single
+  collection action, then inserts the weak entry (which publishes the world
+  to family maintenance), then compares the sweep generation. A throw before
+  the insertion propagates and the world stays unpublished. The collection
+  action clears the world's watch index, removes its registry entry and its
+  joins, and, for a fork or instance, acknowledges its owner (the kid
+  collector). It holds only IDs
+  and weak references, never the world.
+- **Capsules.** A world's watch index (`W-WATCHES`) maps a source or atom ID
+  to a weak capsule holding watch callbacks. Handle aliases of one source
+  share its canonical capsule (`source-token!`), attached to the handle cell
+  before the weak entry is published. An `Owner` (an atom wrapper, or a
+  handle acting on a foreign world) holds capsules strongly per world;
+  capsule membership is weak. A collected capsule removes its index entry.
+  The watch index is never inherited: a fork starts with an empty one.
+- **Metadata close.** When a released world's root scope has no tasks and
+  no children left, `finish-metadata!` sets `W-META-CLOSED`, empties
+  `W-ATOMS`, clears the watch index (detaching its capsules from every
+  surviving owner and dropping their callbacks) and removes the world from
+  the family registry. Token finish (§4) can follow.
+
+**Census.** `diagnostics/census` reads, under the receiver's gate, the
+family registry size, the receiver's unretired runs, pins and watch-index
+entries, and, in worlds with the verification registry, handle allowances
+and row counts by kind. It returns an immutable map of keywords, numbers,
+booleans and nil. It is refused while the calling thread processes another
+world (B7).
+
+## 8. Fork ownership and cleanup storage
+
+**Fork markers (F2).** A child world is held by an owner scope through a
+holder `[strong-child weak-child released-flag]` in the owner's `W-OWNED`
+table (scope ID to holder list; dead holders are pruned when the list
+doubles). A child of the `(fork)` effect is held strongly and counted per
+scope in `W-OWNED-N`; host forks and activated instances are held weakly.
+Owner obligations are counted in `W-KIDS`; each child carries its
+acknowledgement token in `W-KID-TOKEN`, which the child's completion or
+collection finishes exactly once. Closing the owner scope releases its
+children through their own ingress, after the owner's gate (`W-AFTER`). The
+close monitor is the intrinsic monitor of the world's gate object; when a
+cut also needs the ownership graph, the family ownership lock is taken
+first.
+
+**Lexical cleanup (Z#66).** The normative rules are engine-spec.md §2, §3.2,
+§5.1 (T13, T14, T23–T26), §7 (B8) and §8.1. They are stored as follows:
+
+- `R-FINS` holds one immutable map per run: the region `:generation`
+  counter, the open `:regions`, the active boundary `:pending`
+  (`[region outcome k ek]`) and at most one `:wait`
+  (`[origin region sequence target k ek operation joining?]`). `R-INFIN`
+  counts executing finally clauses.
+- `W-WAITING-FINALIZERS` maps run ID to run for every run with a waiter.
+  It is a persistent map, so a fork captures it by reference:
+  `W-INHERITED-WAITS` is set to its `seq`, and the child's drain resumes
+  each inherited waiter once through its error continuation with
+  `::forked` (`drain-inherited-wait!`, taken before any other internal work
+  in `drain-step!`). An unborn instance released before
+  activation clears both fields and runs no finalizer.
+- A `CleanupOperation` records its origin as the origin world's gate object.
+  `await-finalization` in any other world, a fork included, fails with
+  `::forked` before adapter registration. The waiter is installed under the
+  gate; the adapter is registered from `W-AFTER`; completion is enqueued as
+  an ingress item and validated against origin, region and sequence. The
+  first terminal claim wins (`register-cleanup!`). Once settled, the
+  operation's state holds only `{:outcome result}`.
+- World close state is `W-CLOSE` (`{:path :cut :result}`; the `:result`
+  atom holds the target and current subscribers until it is replaced by
+  `{:outcome report}`). Cancellation cleanup failures after the close
+  request are collected in `W-CLOSE-FAILURES`, a sorted map from run ID to
+  `[region release error]` entries in the order the finalizers exited;
+  earlier ones are logged after the gate as `:world/cancellation-cleanup-failure`.
+  Pending child acknowledgements during a close are kept strongly in
+  `W-CLOSING-KIDS`. Cleanup joins are indexed in the family's `joins`.
