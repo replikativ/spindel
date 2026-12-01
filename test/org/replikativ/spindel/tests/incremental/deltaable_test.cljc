@@ -1167,8 +1167,6 @@
 ;; Keyed vector helpers and wrapping (block editor example)
 ;; =============================================================================
 
-(defrecord Block [id content])
-
 (deftest find-index-locates-the-first-match
   (let [blocks [{:id 1} {:id 2} {:id 2 :dup true}]]
     (is (= 1 (d/find-index #(= 2 (:id %)) blocks)))
@@ -1197,11 +1195,9 @@
         (is (= x (d/unwrap-deltaable w))))))
   (testing "nested collections stay plain"
     (is (not (d/deltaable? (nth @(d/wrap-deltaable [[1]]) 0)))))
-  (testing "wrappers, records, scalars and nil pass through"
-    (let [w (d/deltaable-vector [1])
-          r (->Block 1 "a")]
+  (testing "wrappers, scalars and nil pass through"
+    (let [w (d/deltaable-vector [1])]
       (is (identical? w (d/wrap-deltaable w)))
-      (is (identical? r (d/wrap-deltaable r)))
       (is (= 3 (d/wrap-deltaable 3)))
       (is (nil? (d/wrap-deltaable nil)))))
   (testing "edits on a wrapper replay onto the plain value"

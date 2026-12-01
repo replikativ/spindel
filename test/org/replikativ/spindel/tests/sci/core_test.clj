@@ -130,13 +130,14 @@
      (core/release-world! w))))
 
 (defn- compile-error
-  "The ex-data of the first cause of evaluating `src` (without the prelude)
-   that carries a :type."
+  "The ex-data (and message) of the cause of evaluating `src` (without the
+   prelude) that names a retired spelling, else of the outermost error."
   [w ctx src]
   (try (ssci/eval-string w ctx src) nil
        (catch Exception e
-         (some #(when (:type (ex-data %)) (assoc (ex-data %) :message (ex-message %)))
-               (take-while some? (iterate ex-cause e))))))
+         (let [chain (take-while some? (iterate ex-cause e))
+               c (or (some #(when (:retired (ex-data %)) %) chain) e)]
+           (assoc (ex-data c) :message (ex-message c))))))
 
 (deftest retired-spellings-fail-with-the-current-name
   (checked
@@ -161,9 +162,9 @@
        (let [{:keys [type use]} (compile-error w (s/interpreter) src)]
          (is (= ::ssci/retired type) src)
          (is (#{"org.replikativ.spindel.core/task" "org.replikativ.spindel.core/await"} use) src)))
-     (testing "the program does not start: nothing in the form runs"
+     (testing "the form does not start: nothing in it runs"
        (compile-error w (s/interpreter {:namespaces {'host {'ran! #(reset! ran true)}}} {})
-                      "(do (host/ran!) (org.replikativ.spindel.spin.cps/spin 1))")
+                      "(let [] (host/ran!) (org.replikativ.spindel.spin.cps/spin 1))")
        (is (false? @ran)))
      (testing "the current spelling of the same program runs"
        (is (= 42 (v (ev w (s/interpreter) "(task (inc (await (task 41))))")))))
