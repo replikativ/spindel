@@ -124,9 +124,18 @@ is alive (`run-contrib`). So both roots reach exactly the entity the engine hold
 run owns an armed `:savepoint` resource in `W-ARMED` or named by `W-PENDING-ACT`), the same set verify's
 `savepoint-roots` computes. The host's handle on a publication is not tracked (the engine does not track it
 either; a dropped handle abandons the run as a later item, S7), so own publications have handles 0, are no
-§3.4 admission and are outside `all-ids` (publications are host data, §8.2). T21 clears them with the other
-host roots.
-Assessment: **sound**, matches the engine and verify.
+§3.4 admission and are outside `all-ids` (publications are host data, §8.2). T21 abandons the pending activation
+(root 5) with the host's roots, but keeps the own publications: the spec's T21 row revokes observe callbacks, pins
+and `pending-activation` only, and the engine's `release-world*` keeps `W-ARMED`. So a pending publication stays a
+root after T21 until it is resumed or abandoned (decided 2026-12-01; the model cleared them before, which the
+fidelity replay against the engine of spindel#396 showed). GK (`host-roots-revoked-pending-rest`) states, once
+released, no pending activation, no pin and no host-creditor edge, and nothing about publications.
+A derived world (fork, fork effect, instance) starts with `Item.inherit z` (`t-inherit`): its own publications
+start empty (§8.1; the parent's savepoints are dormant there, root 6 stays with the parent) and its pending
+activation is z (the instance's savepoint resource, 0 for a fork); Rule R follows at once, as after every item.
+The engine runs that pass at the child's first gate entry, before its first item (decided 2026-12-01; until that
+engine change lands, a child whose first item re-roots what only the parent's publication held diverges).
+Assessment: **sound**, matches the engine (with the first-gate-entry cleanup) and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world** (`arm-allowed`,
 `formal/src/spindel/engine.clj`). The spec states no such refusal. In the engine it cannot happen:
@@ -135,9 +144,12 @@ computation bodies; T21 (`release-world*`) closes the root scope, whose cascade 
 subtree to `ACT-DONE` (a body releasing its own world included); creations throw `::released` afterwards
 (`body-released!`); a task outside the root subtree is an orphan, whose run is not alive. So after T21 no
 alive normal task run exists and no savepoint can be armed. The model allows tasks with owner 0 (reading
-I1-2), so its invariants do not exclude the case; the guard keeps the own publications empty once released
-(GK). The oracle's refusal comparison pins it.
-Assessment: **sound** (faithful guard; approved 2026-12-01).
+I1-2), so its invariants do not exclude the case. The oracle's refusal comparison pins it.
+Open (2026-12-01): the argument misses tasks owned by a computation's run scope (parent nil), which T21's
+cascade does not reach; such a task can keep an alive run after T21. Whether the engine can arm there is being
+checked; the justification becomes "the engine refuses (spec clarification)" or "the engine cannot reach it"
+accordingly. GK no longer depends on the guard (it states nothing about publications).
+Assessment: **sound** (faithful guard; approved 2026-12-01), justification pending as above.
 
 ### §3.2 Retention edges
 

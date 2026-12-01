@@ -227,6 +227,9 @@
   (intro h)
   (exact (host-roots-revoked-pending-rest-mono w (filter-world K w) (rfl) (rfl) (rfl)
            (fn [q :- (= (tbl-all not-host (:edges w)) true)] (tbl-all-keep-same EdgeRow K edge-id not-host (:edges w) q)) h)))
+(a/theorem host-roots-revoked-pending-rest-pub-upd [w :- World, x :- Nat, f :- (=> PubRow PubRow)] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (pub-upd w x f)) true))
+  (intro h)
+  (exact (host-roots-revoked-pending-rest-mono w (pub-upd w x f) (rfl) (rfl) (rfl) (fn [q :- (= (tbl-all not-host (:edges w)) true)] q) h)))
 ;; a new edge that is not a host root, or the world is not released
 (a/theorem host-free-rel [w :- World, e :- EdgeRow] (=> (= (host-free w e) true) (= (:released w) true) (= (not-host e) true))
   (intros hf hr) (simp only [host-free hr Bool.not_true Bool.false_or] at hf) (exact hf))
