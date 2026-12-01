@@ -641,6 +641,7 @@
           well-formed-create-comp-raw     marks-waiting-create-comp-raw
           well-formed-t3-create                  marks-waiting-t3-create
           well-formed-t3-create-top              marks-waiting-t3-create-top
+          well-formed-t27-rerun                  marks-waiting-t27-rerun
           well-formed-t2-write                  marks-waiting-t2-write
           well-formed-t12-complete                 marks-waiting-t12-complete
           well-formed-write-raw           marks-waiting-write-raw-x
@@ -661,6 +662,7 @@
          well-formed-t2-write             [(= (comp-facts w) true) (= (i7-idle w) true) (= (acts-parked w) true)]
          well-formed-t3-create             [(= (comp-facts w) true) (= (i7-idle w) true)]
          well-formed-t3-create-top         [(= (comp-facts w) true) (= (i7-idle w) true)]
+         well-formed-t27-rerun             [(= (comp-facts w) true) (= (i7-idle w) true)]
          well-formed-t11-dispatch            [(= (comp-facts w) true)]
          well-formed-t12-complete            [(= (i10-current w) true) (= (comp-facts w) true) (= (i7-idle w) true)]
          well-formed-t28-retire-local [(= (comp-facts w) true) (= (i7-idle w) true)]}
@@ -2194,6 +2196,142 @@
   (simp only [t3-create-top hg2 refuse]) (exact h)
   (simp only [t3-create-top hg2 accept])
   (exact (marks-waiting-create-comp-raw hxm w c scope inputs body hg h7 h)))
+
+;; ---- T27 (host rerun write): an idle computation is invalidated (validity only: a site), a live one is due again
+;; (epoch + 1, restart) and marks from it. The restart is T3's replace path with the row kept: the computation stays
+;; awake and is strong (done-epoch <= epoch < epoch + 1), so the cone's marks are discharged as in `marks-waiting-mfr`.
+(a/theorem hk-all-and [A :- Type, P :- (=> A Bool), Q :- (=> A Bool), xs :- (List A)]
+  (=> (= (tbl-all P xs) true) (= (tbl-all Q xs) true) (= (tbl-all (fn [x :- A] (Bool.and (P x) (Q x))) xs) true))
+  (induction xs)
+  (case [nil] (intros a b) (simp only [tbl-all]))
+  (case [cons h t ih]
+    (intros a b) (simp only [tbl-all Bool.and_eq_true] at a) (simp only [tbl-all Bool.and_eq_true] at b)
+    (simp only [tbl-all (And.left a) (And.left b) (ih (And.right a) (And.right b)) Bool.and_self])))
+(a/theorem hk-rc-restart [w :- World, c :- Nat, row :- CompRow]
+  (=> (= (well-formed w) true) (= (comp-facts w) true) (= (comp-find w c) (Option.some CompRow row)) (= (:idle row) false)
+      (= (tbl-all (hk-rc c) (:comps (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart))) true))
+  (intros hs h hf hi)
+  (have p := (gdk-parts _ _ _ (comp-facts-rest-of w h)))
+  (have q := (And.right p)) (rw [all-gdkeys] at q)
+  (have hq (= (Bool.not (:idle row)) true)) (simp only [hi Bool.not_false])
+  (have u := (uniq-all CompRow comp-id (fn [r :- CompRow] (Bool.not (:idle r))) row (:comps w) (comps-nodup w hs) (tbl-find-mem CompRow comp-id c row (:comps w) hf) hq))
+  (have e := (tbl-find-id CompRow comp-id c row (:comps w) hf))
+  (rw [e] at u)
+  (have qu := (hk-all-and CompRow _ _ (:comps w) q u))
+  (have s1 (= (tbl-all (hk-rc c) (tbl-upd comp-id c comp-inc-epoch (:comps w))) true))
+  (apply (tbl-all-upd CompRow comp-id c comp-inc-epoch _ (hk-rc c) _ _ (:comps w) qu))
+  (intros r hr hx)
+  (simp only [Bool.and_eq_true] at hr)
+  (have dl := (And.left (comp-facts-c-parts _ _ _ (And.left hr)))) (simp only [comp-facts-dle gdkey Bool.and_eq_true] at dl)
+  (have l1 := (comp-facts-le-of _ _ (And.left dl)))
+  (have ni := (And.right hr)) (simp only [same-id-then hx Bool.not_true Bool.false_or] at ni)
+  (have z (= (Nat.blt (:done-epoch r) (+ (:epoch r) 1)) true)) (apply comp-facts-blt-of) (omega)
+  (simp only [hk-rc comp-inc-epoch ni z Bool.not_false Bool.and_self Bool.or_true])
+  (intros r hr hx) (have hx2 (= (Nat.beq (:id r) c) false)) (exact hx) (simp only [hk-rc hx2 Bool.not_false Bool.true_or])
+  (simp only [comp-upd set-comps])
+  (exact (tbl-all-upd CompRow comp-id c comp-set-restart (hk-rc c) (hk-rc c)
+           (fn [r :- CompRow, h1 :- (= (hk-rc c r) true), h2 :- (= (Nat.beq (comp-id r) c) true)] h1)
+           (fn [r :- CompRow, h1 :- (= (hk-rc c r) true), h2 :- (= (Nat.beq (comp-id r) c) false)] h1) _ s1)))
+(a/theorem hk-awake-restart [w :- World, c :- Nat, d :- Nat]
+  (=> (= (awake (:comps w) d) true) (= (awake (:comps (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)) d) true))
+  (intro h)
+  (simp only [awake comp-upd set-comps]) (simp only [awake] at h)
+  (apply (tbl-all-upd CompRow comp-id c comp-set-restart (not-idle-if-id d) (not-idle-if-id d) _ _ _
+           (tbl-all-upd CompRow comp-id c comp-inc-epoch (not-idle-if-id d) (not-idle-if-id d)
+             (fn [r :- CompRow, h1 :- (= (not-idle-if-id d r) true), h2 :- (= (Nat.beq (comp-id r) c) true)] h1)
+             (fn [r :- CompRow, h1 :- (= (not-idle-if-id d r) true), h2 :- (= (Nat.beq (comp-id r) c) false)] h1) (:comps w) h)))
+  (intros r hr hx) (exact hr)
+  (intros r hr hx) (exact hr))
+(a/theorem hk-S-has-restart [w :- World, c :- Nat, row :- CompRow, d :- Nat]
+  (=> (= (well-formed w) true) (= (comp-find w c) (Option.some CompRow row))
+      (= (reach-mem d (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c))) true)
+      (= (tbl-has comp-id d (:comps (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart))) true))
+  (intros hs hf hd)
+  (have hs1 := (well-formed-comp-upd _ c comp-set-restart comp-set-restart-comp-id comp-set-restart-pending
+                 (well-formed-comp-upd w c comp-inc-epoch comp-inc-epoch-comp-id comp-inc-epoch-pending hs)))
+  (cases hdc (Nat.beq d c))
+  (simp only [reach-mem hdc] at hd)
+  (have q := (hk-cone-edge (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c d hd))
+  (apply (any-elim Nat (hk-dcm (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)) d) _ _ q))
+  (intros m mm hm)
+  (simp only [hk-dcm] at hm)
+  (apply (any-elim EdgeRow (hk-dcr d m) _ _ hm))
+  (intros r mr hr)
+  (simp only [hk-dcr Bool.and_eq_true] at hr)
+  (have z := (hk-dep-cred-has (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) r hs1 mr (And.left hr)))
+  (have ec := (Nat.eq_of_beq_eq_true (And.left (And.right hr))))
+  (rw [ec] at z) (exact z)
+  (have e := (Nat.eq_of_beq_eq_true hdc))
+  (rw [e])
+  (simp only [comp-upd set-comps (tbl-has-upd CompRow comp-id c c comp-set-restart comp-set-restart-comp-id _)
+              (tbl-has-upd CompRow comp-id c c comp-inc-epoch comp-inc-epoch-comp-id (:comps w))])
+  (exact (tbl-find-has CompRow comp-id c row (:comps w) hf)))
+(a/theorem hk-cone-wif-restart [w :- World, c :- Nat, d :- Nat]
+  (=> (= (well-formed w) true) (= (i7-idle-rest w) true) (= (reach-mem d (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) true)
+      (= (tbl-all (hk-wif d) (:comps (nat-fold mark-edge (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)
+                                         (mark-targets (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)))))) true))
+  (intros hs h7 hd)
+  (have hs1 := (well-formed-comp-upd _ c comp-set-restart comp-set-restart-comp-id comp-set-restart-pending
+                 (well-formed-comp-upd w c comp-inc-epoch comp-inc-epoch-comp-id comp-inc-epoch-pending hs)))
+  (have q := (hk-cone-edge (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c d hd))
+  (apply (any-elim Nat (hk-dcm (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)) d) _ _ q))
+  (intros m mm hm)
+  (simp only [hk-dcm] at hm)
+  (apply (any-elim EdgeRow (hk-dcr d m) _ _ hm))
+  (intros r mr hr)
+  (simp only [hk-dcr Bool.and_eq_true] at hr)
+  (have ec := (Nat.eq_of_beq_eq_true (And.left (And.right hr))))
+  (have em := (Nat.eq_of_beq_eq_true (And.right (And.right hr))))
+  (have dm (= (reach-mem (:debtor r) (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c))) true))
+  (rw [em]) (exact (Iff.mpr (reach-mem-iff m _) mm))
+  (have tm := (hk-tgt-mem (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)) r mr (And.left hr) dm))
+  (have ck (= (hk-ck d (mark-targets (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart))) r) true))
+  (simp only [hk-ck (And.left (And.right hr)) tm Bool.and_self])
+  (have k1 := (any-elim-of EdgeRow _ r (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)) mr ck))
+  (have aw0 := (cred-awake-mem w r hs h7 mr))
+  (simp only [cred-awake] at aw0) (rw [ec] at aw0)
+  (exact (hk-fold-wif (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) _ d hs1 (hk-awake-restart w c d aw0) k1)))
+(a/theorem marks-waiting-t27-restart [hxm :- (List Nat), w :- World, c :- Nat, row :- CompRow]
+  (=> (= (comp-find w c) (Option.some CompRow row)) (= (:idle row) false) (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true)
+      (= (marks-waiting hxm (t27-restart w c)) true))
+  (intros hf hi hg h7 h)
+  (have hs := (marks-waiting-well-formed hxm w h))
+  (have h1 := (marks-waiting-comp-upd-m hxm _ c comp-set-restart comp-set-restart-comp-id comp-set-restart-pending
+                (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq)
+                (marks-waiting-comp-upd-m hxm w c comp-inc-epoch comp-inc-epoch-comp-id comp-inc-epoch-pending comp-inc-epoch-hkm h)))
+  (have hs1 := (marks-waiting-well-formed hxm _ h1))
+  (have hx1 := (marks-waiting-intro (List.append Nat (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) hxm) (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) hs1
+                 (marks-waiting-rest-xm hxm _ (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart)
+                   (fn [d :- Nat, hd :- (= (reach-mem d hxm) true)] (rm-app-r d (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) hxm hd))
+                   (marks-waiting-rest-of hxm _ h1))))
+  (have tg1 := (hk-tg-start hxm (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) hs1
+                 (fn [d :- Nat, hd :- (= (reach-mem d (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c))) true)] (hk-S-has-restart w c row d hs hf hd))))
+  (have h2 := (marks-waiting-fold-mark-x _ _ (mark-targets (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart))) (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) (hk-all-self _) tg1 hx1))
+  (have rc := (hk-fold-mark-q (fn [q :- World] (tbl-all (hk-rc c) (:comps q)))
+                (fn [w2 :- World, y :- Nat, a1 :- (= (well-formed w2) true), a2 :- (= (tbl-all (hk-rc c) (:comps w2)) true)]
+                  (hk-cs-mark (hk-rc c) (fn [q :- CompRow, hq :- (= (hk-rc c q) true)] hq) w2 y a2))
+                (mark-targets (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) (:edges (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart))) (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) hs1 (hk-rc-restart w c row hs hg hf hi)))
+  (simp only [t27-restart mark-from])
+  (apply (marks-waiting-discharge hxm (List.cons Nat c (cone-set (comp-upd (comp-upd w c comp-inc-epoch) c comp-set-restart) c)) _ h2))
+  (intros d hd hh)
+  (cases hdc (Nat.beq d c))
+  (simp only [reach-mem hdc] at hd)
+  (exact (hk-cone-wif-restart w c d hs (i7-idle-rest-of w h7) hd))
+  (have e := (Nat.eq_of_beq_eq_true hdc))
+  (rw [e])
+  (exact (hk-wif-rc c _ rc)))
+(a/theorem marks-waiting-t27-rerun [hxm :- (List Nat), w :- World, c :- Nat]
+  (=> (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t27-rerun w c))) true))
+  (intros hg h7 h)
+  (cases hf (comp-find w c))
+  (case [none] (simp only [t27-rerun hf refuse]) (exact h))
+  (case [some row]
+    (cases hi (:idle row))
+    (case [true] (simp only [t27-rerun hf accept t27-rerun-raw hi t27-invalidate])
+      (exact (marks-waiting-comp-upd-m hxm w c (comp-invalidate-row (:next-id w)) (comp-invalidate-row-comp-id (:next-id w)) (comp-invalidate-row-pending (:next-id w))
+               (fn [q :- CompRow, hq :- (= (waiting-strongly q) true)] hq) h)))
+    (case [false] (simp only [t27-rerun hf accept t27-rerun-raw hi])
+      (exact (marks-waiting-t27-restart hxm w c row hf hi hg h7 h)))))
 
 ;; ===========================================================================
 ;; Part H. The restatements: every transition of transition except T2 (write) and T12 (complete), whose

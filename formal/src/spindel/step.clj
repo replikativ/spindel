@@ -109,6 +109,11 @@
                                                             predecessor x in the basis (a body
                                                             restart's kept prefix, T11): x joins
                                                             the adoption basis -
+    50  rerun c                                T27 (§4.1, engine `rerun!`): the host writes
+                                                            computation c's implicit rerun source;
+                                                            an idle c is invalidated, a live one is
+                                                            due again (`restart`) and marks from c
+                                                            (spindel.engine `t27-rerun`) -
   A stream is created by T1 (`create-source(-top)` with kind `sk-stream`, spindel.engine), which
   also allocates its first tail link (id = the stream's + 1).
   Indices 0-24 are unchanged; later items get the next indices.
@@ -256,7 +261,8 @@
   (owned-done [s Nat] [c Nat])                                     ; C1c B: [:owned-done s c]
   (drain [ids (List Nat)])                                         ; C1c B: [:normalize] (W-NORMALIZE)
   (retire-local [v Nat])                                           ; Z#77 T28: [:retire-local] (internal)
-  (reject [st Nat] [x Nat]))                                       ; §5.2: a rejected basis predecessor joins the adoption basis
+  (reject [st Nat] [x Nat])                                        ; §5.2: a rejected basis predecessor joins the adoption basis
+  (rerun [c Nat]))                                                 ; T27: the host writes computation c's rerun source
 
 ;; ---- validity tokens (§2, V#5): one check per token kind
 
@@ -331,6 +337,21 @@
 (a/defn comp-inc-epoch [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (+ (:epoch c) 1) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
+              (:basis c) (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
+;; T27 (§4.1, the host write to a computation's rerun source): a live computation must re-run
+;; (`restart`); an idle one loses its validity entries, replaced by the sentinel whose debtor 0 names no
+;; computation (so it never validates). The sentinel's model-only I14 witness is (stamp n, crank 0) with
+;; n the allocator, above every recorded entry (spindel.inv.i14).
+(a/defn comp-set-restart [c :- CompRow] CompRow
+  (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
+              (:pending c) (:rank c) (:version c) (:result c) (:idle c) (:validity c)
+              (:basis c) (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) true
+              (:prefix-creations c) (:prefix-reads c) (:started c)))
+(a/defn comp-invalidate-row [n :- Nat, c :- CompRow] CompRow
+  (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
+              (:pending c) (:rank c) (:version c) (:result c) (:idle c)
+              (List.cons Valid (Valid.mk 0 0 n 0) (List.nil Valid))
               (:basis c) (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
               (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn comp-dec-handles [c :- CompRow] CompRow
@@ -408,6 +429,8 @@
   [comp-consume-adopt [site :- Nat, x :- Nat] CompRow comp-id :pending]
   [comp-inc-epoch [] CompRow comp-id :pending]
   [comp-dec-handles [] CompRow comp-id :pending]
+  [comp-set-restart [] CompRow comp-id :pending]
+  [comp-invalidate-row [n :- Nat] CompRow comp-id :pending]
   [source-write [v :- Nat] SourceRow source-id]
   [source-dec-handles [] SourceRow source-id]
   [task-dec-handles [] TaskRow task-id]
@@ -1441,4 +1464,5 @@
     (owned-done s c) true
     (drain ids) true
     (retire-local v) true
-    (reject st x) (run-tok-ok w st)))
+    (reject st x) (run-tok-ok w st)
+    (rerun c) true))

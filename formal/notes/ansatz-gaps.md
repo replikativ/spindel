@@ -666,3 +666,26 @@ Workarounds are in the proofs; each is a divergence from Lean 4.33.1 to fix in a
   the namespace is created by its `ns` form first and every top-level form after the failure is evaluated in order;
   `ns` marks the lib loaded at once, so a loader must unmark it until the last form evaluated (the scripts are in
   `.internal/fork-local-model/bin/init.clj`).
+
+## kind2-proofs (2026-12-01, ansatz 0.2.686): #29, `a/defn` of a large literal exceeds the JVM method size
+
+`a/defn` compiles its body to Clojure, which emits the whole literal into one JVM method. A constant whose body
+is a large data term (a `World` literal from an oracle trace, or simply a long `List Nat`) fails at codegen with
+`java.lang.IndexOutOfBoundsException: Method code too large!`, although the kernel accepts the definition. Repro
+(standalone, only ansatz 0.2.686 on the classpath; the block below is the whole repro):
+
+```clojure
+(ns ^:ansatz/lean gap29.repro (:require [ansatz.core :as a]))
+(a/load-init!)
+(defn lit [n] (reduce (fn [t x] (list 'List.cons 'Nat x t)) '(List.nil Nat) (range n)))
+(doseq [n [500 1000 2000 4000]]
+  (try (eval `(a/defn ~(symbol (str "big" n)) [] (~'List ~'Nat) ~(lit n))) (println n "ok")
+       (catch Throwable e (println n "FAIL" (ex-message (or (.getCause e) e))))))
+;; 500 ok, 1000 ok, 2000 FAIL Method code too large!, 4000 FAIL Method code too large!
+```
+
+Lean has no codegen limit of this kind (a closed term compiles to an initializer, large ones are split or
+interpreted). Wanted upstream: compile a closed constant's value as data (or in chunks) rather than as one method,
+or skip codegen for a 0-ary constant whose compiled form would be too large. Status: open. Effect on the model:
+`test/spindel/kernel_replay_test.clj` keeps worlds below 6k printed characters (the limit is near 15k; the time
+bound is the tighter one, gap 28).

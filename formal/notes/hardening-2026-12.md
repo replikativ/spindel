@@ -92,6 +92,16 @@ not started, per instructions.
 
 ## Item 8: T27 (host rerun write) as an `Item`
 
+**Done 2026-12-01** (branch `formal/kind2-proofs`), following the design below with two changes. T27 is the 51st
+`Item` constructor `rerun c`, and `t27-rerun` lives in `engine.clj` as `t27-invalidate` (idle: `comp-invalidate-row n`,
+sentinel `Valid 0 0 n 0`) or `t27-restart` (`comp-inc-epoch`, `comp-set-restart`, `mark-from`). marks-waiting's own
+proof is at `well-formed-t27-rerun` (`marks-waiting-t27-rerun`, with T3's companions), with copies of the `hk-*`
+helpers for the restart world rather than a generalization. I14's site proof is `i14-validity-raw-t27-invalidate`,
+an `:over` at `well-formed-t27-invalidate` with the fact `zs9 = false` passed as `:own` from `raw`
+(`i14-validity-raw-raw` takes it; its three callers pass `rfl`). Every other part took its lemmas from the tree
+unchanged; current-members needed only the two rows in its whitelist. The oracle replays `[:rerun c]` through
+`world-step`. The design as written follows.
+
 Open-questions item 2 (`~/Development/spindel-work/formal-map/open-questions.md`). Paths are under
 `formal/` unless they start with `docs/` or `src/org/`. Line numbers are at commit `d05d0c8e`; another
 session was editing `test/spindel/oracle.clj` while this was written, so its numbers are approximate.
@@ -558,6 +568,12 @@ lands shortens the "outside" and "under an assumption" clauses of the new wordin
 steps) and (b)4 (I2) as separate milestones, with their own design review.
 
 ## F1: allocator skips in the oracle's family replay
+
+**Closed 2026-12-01** (branch `formal/kind2-proofs`): `inv-bump` (`top.clj`) from the per-part lemmas of
+`spindel.skip` (moved from `spindel.layer2.skip`); `WorldReach.skip` and `SysReach.skip` (`sys-skip`, no
+premise: a pending fork-local retirement's `rworld` moves with the skip, so `rinv` holds). Every part not
+in `chain-to-marks-waiting` had a generated `bump` cell already, so no new part lemma was needed. The design
+below is kept as written.
 
 The engine draws a family's ids from one allocator; the oracle raises a world's `next-id` between items
 (`skip-to`, iterated `bump`, `test/spindel/oracle.clj`), which neither `WorldReach` nor `SysReach`
