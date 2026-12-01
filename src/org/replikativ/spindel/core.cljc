@@ -4504,12 +4504,13 @@
    `mark-dirty!`). Its next run starts from the body. A live computation is
    invalidated at once (an epoch step, marking its creditors) and runs again
    if demanded; an idle one becomes invalid and runs when next demanded.
-   Throws for a handle that is not a computation. A host source change
-   (T27), refused as `write!` is: before its item, ::sealed in a sealed
-   world (C2) and ::released in a released one (T21), also when the caller
-   holds the world's gate (an item or callback of it), except a run's own
-   slice (Z#40); in the item, without a state change (a refused log entry),
-   when the seal or release landed while it was queued."
+   Throws for a bound handle that is not a computation. A host source
+   change (T27), refused as `write!` is: before its item, ::sealed in a
+   sealed world (C2) and ::released in a released one (T21), also when the
+   caller holds the world's gate (an item or callback of it), except a
+   run's own slice (Z#40); in the item, without a state change (a refused
+   log entry), when the seal or release landed while it was queued or an
+   unbound handle turns out not to be a computation."
   [h]
   (admit-kind! h :rerun)
   (let [w (world-of h)]
@@ -4517,10 +4518,8 @@
     (admit-world! w)
     (host-call! w
                 #(let [c (row-of h) w (processing-world*)]
-                   (when-not (comp? c)
-                     (throw (invalid-op :rerun "rerun! is for computations")))
-                   (if (host-shut? w)
-                     (refuse! w [:rerun (g c rw/ID)])
+                   (if (or (nil? c) (not (kind-ok? c :rerun)) (host-shut? w))
+                     (refuse! w [:rerun (some-> c (g rw/ID))])
                      (do (if (g c rw/C-IDLE)
                            (s! c rw/C-VALIDITY :invalid)
                            (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))

@@ -2,8 +2,8 @@
   "T27: `rerun!` is a host write to a computation's rerun source, refused as
    `write!` is: in a sealed world (C2) and in a released one (Z#56/Z#68), at
    the call (also from inside the world's gate), or in its item when the
-   seal or release landed while it was queued. A refused rerun commits
-   nothing."
+   seal or release landed while it was queued, or when an unbound handle
+   turns out not to be a computation. A refused rerun commits nothing."
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
             [org.replikativ.spindel.core :as core :refer [spin]]
@@ -112,3 +112,26 @@
          (is (= (if (= shut :seal) [:sealed :sealed] [:released :released]) (deref res 2000 ::timeout)) (name shut))
          (is (empty? (reruns w id)) "refused before any item")
          (when (= shut :seal) (core/release-world! w))))))
+
+#?(:clj
+   (deftest an-unbound-handle-that-is-not-a-computation-is-refused-in-the-item
+     ;; as write!: a bound handle of the wrong kind throws at the call; an
+     ;; unbound one (its creating item still queued) is checked in the item,
+     ;; a refused log entry, nothing thrown inside the gate
+     (let [w (core/world {:verify? true})
+           lk (rw/g w rw/W-LOCK)
+           queued #(count (seq (rw/g w rw/W-INGRESS)))]
+       (hs/lock! lk)
+       (let [sig @(future (core/signal w 3))
+             _ (is (wait-until #(= 1 (queued))))
+             rerun (future (try (core/rerun! sig) :returned
+                                (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+         (is (wait-until #(= 2 (queued))))
+         (hs/unlock! lk)
+         (#'core/process! w)
+         (is (= :returned (deref rerun 2000 ::timeout)))
+         (is (= [false] (reruns w (id-of sig))))
+         (is (= :rerun (:spindel/invalid (try (core/rerun! sig) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))))
+             "bound: refused at the call")
+         (is (= [false] (reruns w (id-of sig))) "no item for the bound call"))
+       (core/release-world! w))))
