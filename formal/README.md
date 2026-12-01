@@ -3,8 +3,12 @@
 A machine-checked model of the engine in `src/org/replikativ/spindel/` and of its specification
 `docs/engine-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
 kernel and tactics in Clojure syntax). Every namespace is checked by the ansatz kernel when it loads;
-there is no `sorry`, `admit` or axiom, and only Lean's `Init` is used (no Mathlib). The model is not
-part of the spindel jar (`build.clj` packages `src/` only). The ansatz version is pinned in `deps.edn`.
+there is no `sorry`, `admit` or axiom of its own, and only Lean's `Init` is used (no Mathlib).
+`spindel.trust-test` walks the kernel dependency closure of the headline theorems: it holds no `sorryAx`
+and only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`; `sys-reach-rinv` needs
+`propext` only), and the test pins each headline's statement and the meaning of the definitions it
+mentions. The model is not part of the spindel jar (`build.clj` packages `src/` only). The ansatz
+version is pinned in `deps.edn`.
 
 ## What is proved, in plain words
 
