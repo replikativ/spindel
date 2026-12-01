@@ -5801,16 +5801,15 @@
   (boolean (g w rw/W-COMPLETE)))
 
 (defn released?
-  "Whether world `w`, or the world of handle `w`, is released: its release
-   (T21) has committed. A snapshot, like `complete?`. A requested release
-   whose item has not run yet (`release-world!` returned while the gate was
-   busy) is not released yet; a released world may still clean up (its runs
-   unwind; see `complete?`). From then on host operations on it fail with
-   ::released, except those of a run's own cleanup in it (Z#40)."
+  "Whether world `w` is released: its release (T21) has committed. A
+   snapshot, like `complete?`. A requested release whose item has not run
+   yet (`release-world!` returned while the gate was busy) is not released
+   yet; a released world may still clean up (its runs unwind; see
+   `complete?`). From then on host operations on it fail with ::released,
+   except those of a run's own cleanup in it (Z#40)."
   [w]
-  (let [w (if (instance? Handle w) (.-w ^Handle w) w)]
-    (require-world :released? w)
-    (boolean (g w rw/W-RELEASED))))
+  (require-world :released? w)
+  (boolean (g w rw/W-RELEASED)))
 
 #?(:clj
    (defn await-complete

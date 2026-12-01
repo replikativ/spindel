@@ -512,13 +512,14 @@
 (deftest released?-is-true-once-the-release-committed
   (let [w (v/world)
         h (binding [v/*world* w] (v/signal 0))
-        f (v/fork! w)]
+        f (v/fork! w)
+        invalid? #(try (v/released? %) false
+                       (catch #?(:clj Exception :cljs :default) e (= :released? (:spindel/invalid (ex-data e)))))]
     (is (not (v/released? w)))
-    (is (not (v/released? h)) "a handle answers for its world")
     (v/release-world! f)
     (is (v/released? f))
     (is (not (v/released? w)) "a fork's release leaves its parent")
     (v/release-world! w)
     (is (v/released? w))
-    (is (v/released? h))
-    (is (thrown? #?(:clj Exception :cljs :default) (v/released? 42)) "neither a world nor a handle")))
+    (is (invalid? h) "a world's, not a handle's (release! releases a handle)")
+    (is (invalid? 42))))
