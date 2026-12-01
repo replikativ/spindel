@@ -1038,18 +1038,28 @@
   (ref-dec! w x))
 
 (defn- base-add!
-  "`c` holds an adoption baseline on `x` (a multiset: one holder may hold
-   several). A persistent value, replaced: forks share it safely."
+  "`c` holds an adoption baseline on `x`, a multiset (one holder may hold
+   several): nil, the holder's row (one baseline), or a persistent map
+   holder ID -> [holder count]. Replaced, never mutated: forks share it."
   [x c]
   (when (or (comp? x) (task? x))
-    (let [f (bases-field x) m (g x f) id (g c rw/ID)]
-      (s! x f (assoc m id [c (inc (long (or (second (get m id)) 0)))])))))
+    (let [f (bases-field x) v (g x f) id (g c rw/ID)]
+      (s! x f (cond (nil? v) c
+                    (map? v) (assoc v id [(or (first (get v id)) c) (inc (long (or (second (get v id)) 0)))])
+                    (= id (g v rw/ID)) {id [v 2]}
+                    :else {(g v rw/ID) [v 1] id [c 1]})))))
 
 (defn- base-del! [x c]
   (when (or (comp? x) (task? x))
-    (let [f (bases-field x) m (g x f) id (g c rw/ID)]
-      (when-let [[h n] (get m id)]
-        (s! x f (not-empty (if (> (long n) 1) (assoc m id [h (dec (long n))]) (dissoc m id))))))))
+    (let [f (bases-field x) v (g x f) id (g c rw/ID)]
+      (cond (nil? v) nil
+            (map? v) (when-let [[h n] (get v id)]
+                       (let [m (if (> (long n) 1) (assoc v id [h (dec (long n))]) (dissoc v id))]
+                         (s! x f (cond (empty? m) nil
+                                       (and (== 1 (count m)) (== 1 (long (second (val (first m))))))
+                                       (first (val (first m)))
+                                       :else m))))
+            (= id (g v rw/ID)) (s! x f nil)))))
 
 (defn- run-ended!
   "§10.10 T3: a done run no longer holds its run scope (§3.2), which in turn
@@ -3655,72 +3665,92 @@
                   true
                   (recur (inc i)))))))))))
 
-(defn- list-rows [w l] (when l (map #(pk w %) (seq l))))
+(defn- add-edge-retainers!
+  "An edge's own retainers, added to `out`: the search steps over edges."
+  [w e out]
+  (cond
+    (root-edge? e) (aadd! out root)
+    (== rw/EK-DEP (gl e rw/E-KIND))
+    (do (let [c (pk w (g e rw/E-CRED))] (when (and c (not (g c rw/C-IDLE))) (aadd! out c)))
+        (when-let [a (pk w (g e rw/E-ACT))] (aadd! out a)))
+    :else (when-let [a (pk w (g e rw/E-CRED))] (aadd! out a))))
 
-(defn ^:no-doc retainers
-  "The §3.2 retainers of row `x` (rows, or ::root for a §3.1 root): the
-   reverse of the retention edges, read through reverse pointers. Lemma R
-   of §10.10: exactly the rows that have `x` as a successor; verify mode
-   checks it against `verify/retention-graph`. Cheap retainers first; a
-   scope's scan of its tasks last, lazily."
-  [w x]
+(defn- add-retainers!
+  "Adds the §3.2 retainers of row `x` to `out` (rows, or ::root for a §3.1
+   root), cheap ones first, through reverse pointers; with `inline?` an
+   edge is replaced by its own retainers. A scope's scan of its tasks is
+   `add-scan!`, done last and only when needed."
+  [w x out inline?]
   (let [t (gl x rw/TYPE)]
     (cond
       (or (== t rw/T-COMP) (== t rw/T-TASK))
       (let [comp (== t rw/T-COMP)
             cr (pk w (g x (if comp rw/C-CREATOR rw/K-CREATOR)))
-            r (pk w (g x (if comp rw/C-RUN rw/K-RUN)))]
-        (concat
-         (when (or (pinned? w x) (and (not comp) (savepoint-held? w x))) [root])
-         (when cr [cr])
-         (list-rows w (g x rw/OUTS))
-         (map #(pk w (first %)) (vals (g x (if comp rw/C-BASES rw/K-BASES))))
-         (when (run-alive? r) [r])))
+            bs (g x (if comp rw/C-BASES rw/K-BASES))
+            r (pk w (g x (if comp rw/C-RUN rw/K-RUN)))
+            outs (g x rw/OUTS)]
+        (when (or (pinned? w x) (and (not comp) (savepoint-held? w x))) (aadd! out root))
+        (when cr (aadd! out cr))
+        (dotimes [i (acount outs)]
+          (let [e (pk w (anth outs i))] (if inline? (add-edge-retainers! w e out) (aadd! out e))))
+        (cond (nil? bs) nil
+              (map? bs) (doseq [[h] (vals bs)] (aadd! out (pk w h)))
+              :else (aadd! out (pk w bs)))
+        (when (run-alive? r) (aadd! out r)))
 
       (== t rw/T-RUN)
       (let [e (pk w (g x rw/R-OF)) id (g x rw/ID)]
-        (concat
-         (when (and (task? e) (= id (some-> (pk w (g e rw/K-RUN)) (g rw/ID)))) [e])
-         (when (and (comp? e) (not (g e rw/C-IDLE)) (= id (some-> (pk w (g e rw/C-RUN)) (g rw/ID)))
-                    (or (run-alive? x) (== (gl x rw/R-EPOCH) (gl e rw/C-EPOCH))))
-           [e])
-         (when (task? e)
-           (let [o (pk w (g e rw/OWNER))]
-             (when (and o (== rw/T-SCOPE (gl o rw/TYPE)) (some? (hs/oset-get (g o rw/S-TASKS) (g e rw/ID))))
-               [o])))))
+        (when (and (task? e) (= id (some-> (pk w (g e rw/K-RUN)) (g rw/ID)))) (aadd! out e))
+        (when (and (comp? e) (not (g e rw/C-IDLE)) (= id (some-> (pk w (g e rw/C-RUN)) (g rw/ID)))
+                   (or (run-alive? x) (== (gl x rw/R-EPOCH) (gl e rw/C-EPOCH))))
+          (aadd! out e))
+        (when (task? e)
+          (let [o (pk w (g e rw/OWNER))]
+            (when (and o (== rw/T-SCOPE (gl o rw/TYPE)) (some? (hs/oset-get (g o rw/S-TASKS) (g e rw/ID))))
+              (aadd! out o)))))
 
       (== t rw/T-SCOPE)
-      (concat
-       (when (or (= (g x rw/ID) (g (g w rw/W-ROOT) rw/ID))
-                 (and (= :explicit (g x rw/S-KIND)) (g x rw/S-OPEN)))
-         [root])
-       (list-rows w (g x rw/S-CHILDREN))
-       (let [r (pk w (g x rw/S-RUN))] (when (run-alive? r) [r]))
-       ;; a task run whose scope was never materialized holds this scope
-       ;; through it (the parent rule, Z#26)
-       (lazy-seq
-        (keep (fn [k] (let [k (pk w k) r (pk w (g k rw/K-RUN))]
-                        (when (and (run-alive? r) (nil? (g r rw/R-SROW))) r)))
-              (hs/oset-vals (g x rw/S-TASKS)))))
+      (let [cs (g x rw/S-CHILDREN)
+            r (pk w (g x rw/S-RUN))]
+        (when (or (= (g x rw/ID) (g (g w rw/W-ROOT) rw/ID))
+                  (and (= :explicit (g x rw/S-KIND)) (g x rw/S-OPEN)))
+          (aadd! out root))
+        (dotimes [i (acount cs)] (aadd! out (pk w (anth cs i))))
+        (when (run-alive? r) (aadd! out r)))
 
       (== t rw/T-ACT)
       (let [r (pk w (g x rw/A-RUN))]
-        (when (and (run-alive? r) (= (g x rw/ID) (some-> (pk w (g r rw/R-ACTV)) (g rw/ID)))) [r]))
+        (when (and (run-alive? r) (= (g x rw/ID) (some-> (pk w (g r rw/R-ACTV)) (g rw/ID)))) (aadd! out r)))
 
-      (== t rw/T-EDGE)
-      (cond
-        (root-edge? x) [root]
-        (== rw/EK-DEP (gl x rw/E-KIND))
-        (concat (let [c (pk w (g x rw/E-CRED))] (when (and c (not (g c rw/C-IDLE))) [c]))
-                (some-> (pk w (g x rw/E-ACT)) vector))
-        :else (some-> (pk w (g x rw/E-CRED)) vector))
+      (== t rw/T-EDGE) (add-edge-retainers! w x out)
 
       :else nil)))
+
+(defn- add-scan!
+  "A scope's last retainers: the alive task runs whose run scope was never
+   materialized hold it through that scope (the parent rule, Z#26)."
+  [w x out]
+  (when (== rw/T-SCOPE (gl x rw/TYPE))
+    (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
+      (let [k (pk w k) r (pk w (g k rw/K-RUN))]
+        (when (and (run-alive? r) (nil? (g r rw/R-SROW))) (aadd! out r))))))
+
+(defn ^:no-doc retainers
+  "The §3.2 retainers of row `x` (rows, or ::root for a §3.1 root): the
+   reverse of the retention edges, read through reverse pointers. Lemma R
+   of §10.10: exactly the rows that have `x` as a successor; verify mode
+   checks it against `verify/retention-graph`."
+  [w x]
+  (let [out (alist)]
+    (add-retainers! w x out false)
+    (add-scan! w x out)
+    (vec out)))
 
 (defn- search!
   "Backward search from `x`: true once a root path is found (its rows are
    live); false when the explored rows, all in `visited`, have none (they
-   are dead). Iterative: chains are deep. `memo`: ID -> ::live | ::dead |
+   are dead). Iterative (chains are deep), stepping over edges; a frame is
+   [row retainers next-index scanned?]. `memo`: ID -> ::live | ::dead |
    ::busy for this pass."
   [w memo x visited]
   (let [stack (alist)
@@ -3729,25 +3759,32 @@
                 (dotimes [i (acount stack)]
                   (let [^objects fr (anth stack i)] (hs/mput! memo (g (aget fr 0) rw/ID) ::live))))
         enter! (fn [y]
-                 (hs/mput! memo (g y rw/ID) ::busy)
-                 (aadd! visited y)
-                 (aadd! stack (object-array [y (seq (remove nil? (retainers w y)))])))]
+                 (let [out (alist)]
+                   (add-retainers! w y out true)
+                   (hs/mput! memo (g y rw/ID) ::busy)
+                   (aadd! visited y)
+                   (aadd! stack (object-array [y out 0 false]))))]
     (enter! x)
     (loop []
       (if (zero? (acount stack))
         false
         (let [^objects fr (anth stack (dec (acount stack)))
-              rs (aget fr 1)]
-          (if-let [r (first rs)]
-            (do (aset fr 1 (next rs))
-                (if (identical? r root)
-                  (do (live! stack) true)
-                  (let [m (hs/mget memo (g r rw/ID))]
-                    (cond
-                      (= m ::live) (do (live! stack) true)
-                      (some? m) (recur)
-                      :else (do (enter! r) (recur))))))
-            (do (apop! stack) (recur))))))))
+              out (aget fr 1)
+              i (long (aget fr 2))]
+          (cond
+            (< i (acount out))
+            (let [r (anth out i)]
+              (aset fr 2 (unchecked-inc i))
+              (if (identical? r root)
+                (do (live! stack) true)
+                (let [m (hs/mget memo (g r rw/ID))]
+                  (cond
+                    (= m ::live) (do (live! stack) true)
+                    (some? m) (recur)
+                    :else (do (enter! r) (recur))))))
+            (not (aget fr 3))
+            (do (aset fr 3 true) (add-scan! w (aget fr 0) out) (recur))
+            :else (do (apop! stack) (recur))))))))
 
 (defn- cycle-pass!
   "§3.3 for retention cycles (§10.10): searches every candidate of
