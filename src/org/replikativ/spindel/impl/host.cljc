@@ -1,7 +1,8 @@
 (ns org.replikativ.spindel.impl.host
-  "Platform layer for engine v2: the few host structures the core needs, with
-   one JVM and one JS implementation each. JS is single-threaded, so the gate
-   is a flag and the drainer is a macrotask.")
+  "Internal platform layer: the host structures the runtime needs (maps,
+   queues, locks, flags, timers, executors), with one JVM and one JS
+   implementation each. JS is single-threaded, so the gate is a flag and the
+   drainer is a macrotask. Embedders use `org.replikativ.spindel.host`.")
 
 ;; ---------------------------------------------------------------------------
 ;; Maps: identity maps (rows as keys) and value maps (ints, values)
