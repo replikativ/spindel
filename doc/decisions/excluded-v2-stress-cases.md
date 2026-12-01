@@ -2,7 +2,7 @@
 
 The three port tests keep their workload guarantees using the existing v2
 API. They run on the JVM and Node in
-[`stress_test.cljc`](../../test/org/replikativ/spindel/v2/port/stress_test.cljc).
+[`stress_test.cljc`](../../test/org/replikativ/spindel/tests/port/stress_test.cljc).
 
 | Workload | v2 test |
 | --- | --- |

@@ -143,7 +143,7 @@ sees a fresh trampoline:
         (reject error)))))
 ```
 
-See [`engine.bindings`](../src/org/replikativ/spindel/engine/bindings.cljc)
+See [`engine.bindings`](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/src/org/replikativ/spindel/engine/bindings.cljc) (legacy runtime, kept on branch `archive/legacy-runtime`)
 for how dynamic bindings are captured and restored across the suspension.
 
 ### Sync vs async return values
@@ -204,9 +204,9 @@ A few things to keep in mind:
 ## See also
 
 - [Effects](effects.md) — using `await`, `track`, `yield`.
-- [`engine.effects`](../src/org/replikativ/spindel/engine/effects.cljc) — implementation reference.
+- [`engine.effects`](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/src/org/replikativ/spindel/engine/effects.cljc) — implementation reference (legacy runtime, branch `archive/legacy-runtime`).
 - The built-in effects in
-  [`effects/await.cljc`](../src/org/replikativ/spindel/effects/await.cljc),
-  [`effects/track.cljc`](../src/org/replikativ/spindel/effects/track.cljc),
-  and [`effects/yield.cljc`](../src/org/replikativ/spindel/effects/yield.cljc)
+  [`effects/await.cljc`](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/src/org/replikativ/spindel/effects/await.cljc),
+  [`effects/track.cljc`](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/src/org/replikativ/spindel/effects/track.cljc),
+  and [`effects/yield.cljc`](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/src/org/replikativ/spindel/effects/yield.cljc)
   serve as worked examples.

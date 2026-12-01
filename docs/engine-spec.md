@@ -1,4 +1,4 @@
-# Spindel engine v2: specification
+# Spindel engine: specification
 
 Status: **v1.5.1, signed off 2026-11-04, with numbered spec patches.**
 Q4 and Q6–Q9 proceed with their proposals (§12). **Z#66 covers lexical cleanup operations, fork isolation and world close/join.** §11.3 records the kernel-checked scope and
@@ -247,7 +247,7 @@ the remaining obligations for formal acceptance.
     saw a non-quiescent child, and a busy parent gate made `merge!` return
     false while the merge still ran later.
   - Z#72 (C1c stage B, `c1c-task-joins-design.md` v4 L2, model
-    `spindel.v2.owned`): **owned-fork counts.** A fork made by the `(fork)`
+    `spindel.owned`): **owned-fork counts.** A fork made by the `(fork)`
     effect while its world is live and the forking run's current scope `s`
     is open is counted on `s` (W-OWNED-N) until it completes or is collected;
     the owner then runs the internal item `[:owned-done s child]` (accepted
@@ -345,7 +345,7 @@ the remaining obligations for formal acceptance.
     transition changes (another legal commit order); the model needs no
     change.
   - Z#80 (B3; user decision 2026-11-21, dvergr step 6b): **hard abort of an
-    SCI activation past an elapsed-time budget** (`v2.sci`,
+    SCI activation past an elapsed-time budget** (`sci`,
     `:slice-budget-ms`), checked at polls, so it can also abort finite
     code. An explicit B3 exception, see B3. No transition changes: the run
     completes through T12 with an ordinary error, after its open regions
@@ -398,8 +398,8 @@ the remaining obligations for formal acceptance.
       never-entered fork before its first turn. That stays true for dormant
       activation and normalization; T28 precedes it.
 
-Once approved, this document is the normative contract for the v2 engine. It
-supersedes `engine-formalism.md` Part 4 and `engine-memory-v2.md`. Parts 1–3
+Once approved, this document is the normative contract for the engine. It
+supersedes `engine-formalism.md` Part 4 and `engine-memory-v2.md` (its audited remainder is `engine-memory.md`). Parts 1–3
 of `engine-formalism.md` carry over unless this document says otherwise.
 
 ## Structure
@@ -1405,7 +1405,7 @@ interpreter of the same trees:
   none, neither an open region nor a running finally clause (§2, Z#81). A
   `finally-leave` without a running clause is refused.
   - **Exception: hard abort past an elapsed-time budget (Z#80).** The SCI
-    adapter (`v2.sci`, `:slice-budget-ms`) can hard-abort an adapter
+    adapter (`sci`, `:slice-budget-ms`) can hard-abort an adapter
     activation with SCI's uncatchable interrupt. The budget is an
     elapsed-time limit checked at polls (interpreted fn and loop entries):
     the first poll after it expires aborts the activation, whether or not
@@ -1981,7 +1981,7 @@ Tooling, not semantics: nothing here is an item, a transition or an
 obligation, and an engine whose diagnostics are never called does no
 diagnostic work.
 
-`v2.diagnostics/census` (after the rename `diagnostics/census`) returns an
+`diagnostics/census` returns an
 immutable map of counts read under the receiver's world gate:
 
 | Key | Count |
@@ -2049,7 +2049,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
 2. **Safety.** The model's top invariant is
    `inv w := chain w ∧ i5-seen w ∧ inv-i9 w ∧ inv-i10-slice w ∧ i3 w`
-   (`spindel.v2.top`). Proved: `inv-empty`; `inv-step` (every item, accepted
+   (`spindel.top`). Proved: `inv-empty`; `inv-step` (every item, accepted
    or refused, keeps `inv`); and `reach-inv` (every world reachable from the
    empty world by steps satisfies `inv`).
    - Covered by `inv`: I1, I3, I4, I5, I8, I9 (synchronous finalizers), I10,
@@ -2082,8 +2082,8 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      I10 supplies the result clause of `retire-quiet` once local runs
      are removed. The oracle checks the full T28 postcondition.
 
-   **Layer 2** (`spindel.v2.layer2.top`): `SysReach` (the systems reachable from
-   an initial one by the operations of `spindel.v2.layer2.sys`, each with the
+   **Layer 2** (`spindel.layer2.top`): `SysReach` (the systems reachable from
+   an initial one by the operations of `spindel.layer2.sys`, each with the
    premises its theorems take, e.g. a fresh id for fork, fork effect and
    instance) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
    - every live world and every live publication's basis satisfies `inv`;
@@ -2092,7 +2092,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - every live world is quiet-compatible;
    - host joins are well formed.
 
-   **Physical:** `mv-refinement` (`spindel.v2.layer2.mvcc`). In every MVCC family
+   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC family
    state reachable from the initial one, every active world reads each id as
    the value-copy model of layer 2 has it.
 
@@ -2237,9 +2237,9 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
 ---
 
-## 13. Mapping to the current API
+## 13. Mapping from the legacy API
 
-| Current | v2 |
+| Legacy runtime | Engine |
 |---|---|
 | `spin` | computation |
 | `spawn!`, work `task` / `submit-work!` | task (structured; `detach` for fire-and-forget) |
