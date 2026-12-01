@@ -260,7 +260,7 @@
 ;; =============================================================================
 ;; SequenceAlgebra-native delta application
 ;;
-;; Producers may emit a single typed `:seq-diff` delta carrying the
+;; The commit walk applies a keyed list's change as one diff of the
 ;; algebra's five-field record:
 ;;
 ;;     {:degree :grow :shrink :permutation :change :freeze}

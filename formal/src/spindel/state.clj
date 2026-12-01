@@ -1,5 +1,5 @@
 (ns ^:ansatz/lean spindel.state
-  "Engine v2 layer-1 state (spec §2) as kernel-checked ansatz structures, plus generic
+  "Engine layer-1 state (spec §2) as kernel-checked ansatz structures, plus generic
   table operations.
 
   Encodings (see notes/history/PLAN.md for the global conventions):

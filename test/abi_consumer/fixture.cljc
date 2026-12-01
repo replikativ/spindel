@@ -1,8 +1,10 @@
 (ns abi-consumer.fixture
   "An external consumer of every public spindel macro, compiled from a
    namespace outside the library (design rev 3 §2, internal ABI): body forms,
-   regions, keys, conveyance, custom effects, keyed comprehension and the DOM
-   element, list, component, foreign-node and batch macros. The ABI test
+   regions, keys, conveyance, custom effects, keyed comprehension, the
+   control forms inside bodies (try/catch/finally, binding, fork, savepoint,
+   external, await-finalization, no-inline) and the DOM element, list,
+   component, foreign-node, router link and batch macros. The ABI test
    macroexpands it (JVM), AOT-compiles and runs it; the CLJS build compiles
    it with advanced optimization and runs `run-all` on Node."
   (:refer-clojure :exclude [await])
@@ -14,6 +16,7 @@
             [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.dom.foreign :refer [foreign-node]]
             [org.replikativ.spindel.dom.render :as render]
+            [org.replikativ.spindel.dom.router :as router]
             [org.replikativ.spindel.dom.ssr :as ssr]
             [org.replikativ.spindel.incremental :as ic :refer [for-keyed]]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -50,18 +53,46 @@
        [custom [:echo 5]] [conveyed :conveyed] [timer :timer]
        [effects [:m :any :slept :off :op]]])))
 
+(defn control-bodies
+  "Handles built with control forms inside bodies in world `w`: try/catch/
+   finally, binding, a fork, a savepoint with no handler, an external
+   completion; their expected values."
+  [w]
+  (binding [core/*world* w]
+    (let [caught (task (try (throw (ex-info "boom" {}))
+                            (catch #?(:clj Exception :cljs :default) _ :caught)
+                            (finally nil)))
+          bound (task (binding [*label* :inner] (await (task 1)) *label*))
+          forked (task (let [[side _] (core/fork)] side))
+          saved (task (inc (core/savepoint :site 41)))
+          external (task (inc (core/external (fn [complete!] (complete! 41) nil))))
+          inline #?(:clj (core/no-inline (task 7)) :cljs (task 7))
+          ;; a binding with an effect inside a region (an effect inside a
+          ;; finally clause is await-finalization only: finalization-body)
+          scoped (task (with-scope (binding [*label* :scoped] (await (task 1)) *label*)))]
+      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [external 42] [inline 7]
+       [scoped :scoped]])))
+
+(defn finalization-body
+  "A task that waits in its finally region for cleanup operation `op`
+   (compiled for its expansion; the ABI test does not run it)."
+  [op]
+  (task (try :body (finally (core/await-finalization op)))))
+
 (defn view
   "A root using the DOM macros, rendered in world `w` through the headless
    adapter; returns `[mock signal ctl]`."
   [w]
   (binding [core/*world* w]
     (let [rows (core/signal w [{:id 1 :t "a"} {:id 2 :t "b"}])
+          r (router/router [["/" :home] ["/about" :about]] {:world w})
           root (spin (el/div {:class "app"}
                              (el/element :h1 "title")
                              (el/ul (ifor-each :id (track rows) (fn [r] (el/li (:t r)))))
                              (el/component (el/span "c"))
                              (el/in-context (el/p "in"))
-                             (foreign-node {:tag :pre :on-mount (fn [_] nil) :on-unmount (fn [_] nil)})))
+                             (foreign-node {:tag :pre :on-mount (fn [_] nil) :on-unmount (fn [_] nil)})
+                             (router/link r :about {} "About")))
           mock (tdom/make-mock)
           ctl (render/render! :container root (:discharge mock) {:world w})]
       [mock rows ctl])))

@@ -14,4 +14,4 @@ The number retained can grow without bound for a long-lived observed computation
 | Release unvisited prefix keys at current completion | Define a per-run set of unvisited prefix creations. Remove readopted identities from it and release its remainder at T12. Specify interrupted runs and fork copies, then change the model and add oracle samples covering release, readoption and task cleanup. |
 | Apply the completion rule to positional creations too | The same accounting can cover all kept prefix creations. State explicitly that a skipped positional identity can also cease to exist. |
 
-The measurement is in `distinct-vanished-prefix-keys-release-at-each-completion` in `test/org/replikativ/spindel/v2/keyed_creation_test.clj`.
+The measurement is in `distinct-vanished-prefix-keys-release-at-each-completion` in `test/org/replikativ/spindel/tests/keyed_creation_test.clj`.

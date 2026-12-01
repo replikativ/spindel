@@ -3,7 +3,12 @@
    external fixture `abi-consumer.fixture` uses every public macro. Its
    expansions may name only public vars; those that are not documented API
    are `^:no-doc` expansion targets, listed in
-   `abi_consumer/expansion_targets.edn`. The fixture AOT-compiles and runs."
+   `abi_consumer/expansion_targets.edn`. The fixture AOT-compiles and runs.
+
+   This runs in the suite's JVM against the source tree, not in a fresh JVM
+   against a staged jar: the artifact check of design §2 (staged jar, clean
+   process) belongs to the step-10 artifact certification. The CLJS side is
+   bin/run-abi-cljs."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -35,7 +40,7 @@
 
 (deftest expansions-name-only-public-vars
   (let [syms (expansion-symbols)
-        targets (edn/read-string (slurp (io/resource "abi_consumer/expansion_targets.edn")))]
+        targets (:clj (edn/read-string (slurp (io/resource "abi_consumer/expansion_targets.edn"))))]
     (is (seq syms))
     (doseq [s syms]
       (let [v (resolve s)]
@@ -60,11 +65,12 @@
   (is (true? (compile-fixture!)))
   (require 'abi-consumer.fixture)
   (let [bodies (resolve 'abi-consumer.fixture/bodies)
+        control-bodies (resolve 'abi-consumer.fixture/control-bodies)
         view (resolve 'abi-consumer.fixture/view)
         batched! (resolve 'abi-consumer.fixture/batched!)
         w (core/world)]
     (try
-      (doseq [[h expected] (bodies w)]
+      (doseq [[h expected] (concat (bodies w) (control-bodies w))]
         (is (= expected (core/value h 5000 ::timeout))))
       (let [[mock rows {:keys [unmount!]}] (view w)
             d (:discharge mock)

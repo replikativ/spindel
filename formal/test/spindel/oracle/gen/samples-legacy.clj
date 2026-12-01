@@ -10,18 +10,18 @@
 ;; 7: Z#48 track on a closed source; Z#49 slice-exit of a cancelled run unwinding its finally
 ;; (retired within the item, Z#51)
 (let [acc (atom [])
-      w (v2/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})]
-  (binding [v2/*world* w]
+      w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})]
+  (binding [core/*world* w]
     (let [out (atom nil)
-          t (task (reset! out (v2/signal 1)) :made)
-          _ (v2/value t 1000 :timeout)
+          t (task (reset! out (core/signal 1)) :made)
+          _ (core/value t 1000 :timeout)
           s @out
           c (spin (* 2 (iv/get-new (track s))))
-          u (v2/observe! c (fn [_ _]))
-          d (v2/deferred)
+          u (core/observe! c (fn [_ _]))
+          d (core/deferred)
           k (task (try (await d) (finally nil)))]
-      (v2/cancel-task! k)
-      (v2/value (v2/signal 0) 100 nil)
+      (core/cancel-task! k)
+      (core/value (core/signal 0) 100 nil)
       (u)))
   (prn (dump! (str dir "log-sample-7.edn") (verify/log w)))
   (prn :divergences @acc))

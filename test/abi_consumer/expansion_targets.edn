@@ -1,34 +1,48 @@
-;; ^:no-doc vars the expansions of abi-consumer.fixture name (JVM), checked by
-;; tests.abi-test: client-callable compiler targets, not documented API.
-#{org.replikativ.spindel.core/await-all-effect!
-  org.replikativ.spindel.core/await-any-effect!
-  org.replikativ.spindel.core/await-effect!
-  org.replikativ.spindel.core/await-op-effect!
-  org.replikativ.spindel.core/close-scope-fx!
-  org.replikativ.spindel.core/consume-effect!
-  org.replikativ.spindel.core/create-comp!
-  org.replikativ.spindel.core/custom-effect!
-  org.replikativ.spindel.core/empty-inputs
-  org.replikativ.spindel.core/enter-finally!
-  org.replikativ.spindel.core/exit-finally!
-  org.replikativ.spindel.core/leave-finalizer!
-  org.replikativ.spindel.core/new-aseq-at
-  org.replikativ.spindel.core/offload-effect!
-  org.replikativ.spindel.core/open-scope!
-  org.replikativ.spindel.core/pop-path!
-  org.replikativ.spindel.core/push-path!
-  org.replikativ.spindel.core/row-of
-  org.replikativ.spindel.core/sleep-effect!
-  org.replikativ.spindel.core/start-task-at!
-  org.replikativ.spindel.core/track-effect!
-  org.replikativ.spindel.core/with-key*
-  org.replikativ.spindel.dom.elements/build-element
-  org.replikativ.spindel.dom.elements/hoisted-element
-  org.replikativ.spindel.dom.foreign/foreign-ref
-  org.replikativ.spindel.dom.foreign/with-attrs
-  org.replikativ.spindel.impl.dom.addressing/call-with-context
-  org.replikativ.spindel.impl.dom.addressing/check-keys!
-  org.replikativ.spindel.impl.dom.addressing/current
-  org.replikativ.spindel.impl.dom.addressing/element-address
-  org.replikativ.spindel.impl.dom.addressing/keyed-child-address
-  org.replikativ.spindel.impl.dom.fragment/keyed-fragment}
+;; ^:no-doc vars the expansions of abi-consumer.fixture name: client-callable
+;; compiler targets, not documented API. :clj is exactly what the JVM
+;; macroexpansion names (tests.abi-test); :cljs lists the further targets
+;; only the CLJS expansion emits (test/abi_consumer/check_cljs_references.clj
+;; allows :clj and :cljs).
+{:clj #{org.replikativ.spindel.core/await-all-effect!
+        org.replikativ.spindel.core/await-any-effect!
+        org.replikativ.spindel.core/await-effect!
+        org.replikativ.spindel.core/await-finalization-effect!
+        org.replikativ.spindel.core/await-op-effect!
+        org.replikativ.spindel.core/begin-finalizer!
+        org.replikativ.spindel.core/close-scope-fx!
+        org.replikativ.spindel.core/consume-effect!
+        org.replikativ.spindel.core/create-comp!
+        org.replikativ.spindel.core/custom-effect!
+        org.replikativ.spindel.core/empty-inputs
+        org.replikativ.spindel.core/enter-finally!
+        org.replikativ.spindel.core/exit-finally!
+        org.replikativ.spindel.core/external-effect!
+        org.replikativ.spindel.core/finish-finalizer!
+        org.replikativ.spindel.core/fork-effect!
+        org.replikativ.spindel.core/guard-catch!
+        org.replikativ.spindel.core/leave-finalizer!
+        org.replikativ.spindel.core/new-aseq-at
+        org.replikativ.spindel.core/offload-effect!
+        org.replikativ.spindel.core/open-scope!
+        org.replikativ.spindel.core/pop-path!
+        org.replikativ.spindel.core/push-path!
+        org.replikativ.spindel.core/row-of
+        org.replikativ.spindel.core/savepoint-effect!
+        org.replikativ.spindel.core/sleep-effect!
+        org.replikativ.spindel.core/start-task-at!
+        org.replikativ.spindel.core/track-effect!
+        org.replikativ.spindel.core/with-key*
+        org.replikativ.spindel.dom.elements/build-element
+        org.replikativ.spindel.dom.elements/hoisted-element
+        org.replikativ.spindel.dom.foreign/foreign-ref
+        org.replikativ.spindel.dom.foreign/with-attrs
+        org.replikativ.spindel.dom.router/link-click
+        org.replikativ.spindel.impl.dom.addressing/call-with-context
+        org.replikativ.spindel.impl.dom.addressing/check-keys!
+        org.replikativ.spindel.impl.dom.addressing/current
+        org.replikativ.spindel.impl.dom.addressing/element-address
+        org.replikativ.spindel.impl.dom.addressing/keyed-child-address
+        org.replikativ.spindel.impl.dom.fragment/keyed-fragment}
+ :cljs #{org.replikativ.spindel.core/pop-bindings!
+         org.replikativ.spindel.core/push-bindings!
+         org.replikativ.spindel.core/register-conveyed!}}

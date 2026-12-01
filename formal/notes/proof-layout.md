@@ -1,4 +1,4 @@
-# Readable preservation proofs for the v2 model: options and the target layout
+# Readable preservation proofs for the model: options and the target layout
 
 > **Names (2026-11).** The naming pass replaced the kernel names used throughout this note
 > (README.md, "Old kernel names"; the full map is `notes/renames.edn`). The names below were

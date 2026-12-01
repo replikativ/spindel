@@ -9,20 +9,20 @@
 ;; merge adopts s and t as two host writes in the parent, whose observed computation reruns; the
 ;; child is released.
 (let [acc (atom [])
-      w (v2/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})]
-  (binding [v2/*world* w]
-    (let [s (v2/signal 1) t (v2/signal 2) u (v2/signal 3)
+      w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})]
+  (binding [core/*world* w]
+    (let [s (core/signal 1) t (core/signal 2) u (core/signal 3)
           c (spin (+ (iv/get-new (track s)) (iv/get-new (track t))))
-          stop (v2/observe! c (fn [_ _]))
-          child (v2/fork! w {:mergeable? true})]
-      (v2/write! (v2/in-world child s) 10)
-      (v2/write! (v2/in-world child s) 11)
-      (v2/write! (v2/in-world child t) 20)
-      (binding [v2/*world* child] (v2/value (v2/in-world child c) 1000 :timeout))
-      (v2/write! u 30)
+          stop (core/observe! c (fn [_ _]))
+          child (core/fork! w {:mergeable? true})]
+      (core/write! (core/in-world child s) 10)
+      (core/write! (core/in-world child s) 11)
+      (core/write! (core/in-world child t) 20)
+      (binding [core/*world* child] (core/value (core/in-world child c) 1000 :timeout))
+      (core/write! u 30)
       (let [cl (verify/log child)]
-        (prn :merged (v2/merge! w child))
-        (v2/value c 1000 :timeout)
+        (prn :merged (core/merge! w child))
+        (core/value c 1000 :timeout)
         (Thread/sleep 100)
         (prn (dump! (str dir "log-sample-17-parent.edn") (verify/log w)))
         (prn (dump! (str dir "log-sample-17-child.edn") cl))
