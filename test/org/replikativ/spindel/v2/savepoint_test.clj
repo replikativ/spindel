@@ -149,3 +149,23 @@
           (is (= [:ok :retry] (outcome w t)))))
       (v2/release-world! foreign)
       (v2/release-world! w))))
+
+(deftest computation-body-refuses-a-publication
+  (testing "S1: with a handler, a savepoint in a computation body fails"
+    (checked
+     (let [w (vworld)
+           pubs (atom [])]
+       (v2/install-handlers! w {:choose (fn [p] (swap! pubs conj p))})
+       (binding [v2/*world* w]
+         (let [c (spin (v2/savepoint :choose 1))
+               [tag _] (outcome w (task (await c)))]
+           (is (= :err tag))
+           (is (empty? @pubs) "no publication reaches the handler")))
+       (v2/release-world! w))))
+  (testing "S1: without a handler it is the identity, as in any body"
+    (checked
+     (let [w (vworld)]
+       (binding [v2/*world* w]
+         (let [c (spin (inc (v2/savepoint :choose 1)))]
+           (is (= [:ok 2] (outcome w (task (await c)))))))
+       (v2/release-world! w)))))
