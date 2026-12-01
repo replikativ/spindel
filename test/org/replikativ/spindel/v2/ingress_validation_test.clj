@@ -1,8 +1,9 @@
 (ns org.replikativ.spindel.v2.ingress-validation-test
   (:require [clojure.test :refer [deftest is]]
-            [org.replikativ.spindel.engine.context :as legacy]
             [org.replikativ.spindel.v2.core :as v]
             [org.replikativ.spindel.v2.verify :as verify]))
+
+(defrecord ForeignContext [])
 
 (defn- error-data [f]
   (try (f) ::accepted
@@ -11,13 +12,13 @@
 
 (deftest creation-checks-the-world-before-allocating-a-handle
   (let [w (v/world {:verify? true}) h (v/signal w 1)
-        ctx (legacy/create-execution-context)]
+        ctx (->ForeignContext)]
     (try
       (doseq [[bad actual] [[nil :nil] [ctx (type ctx)] [h :handle]]]
         (let [expected {:spindel/invalid :signal :expected :world :actual actual}]
           (is (= expected (error-data #(v/signal bad 0))))
           (is (= expected (error-data #(binding [v/*world* bad] (v/signal 0)))))))
-      (finally (legacy/stop-context! ctx) (v/release-world! w)))
+      (finally (v/release-world! w)))
     (is (:spindel/released (error-data #(v/signal w 0))))))
 
 (deftest cancel-rejects-a-non-task-before-enqueue
