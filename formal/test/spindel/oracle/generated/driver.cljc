@@ -168,7 +168,7 @@
                    (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
     {:fork-depth (apply max (vals depths))
      :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted
-                            :creator-task-cycle :scope-cycle :m2-cycle} (constantly 1))
+                            :creator-task-cycle :scope-cycle :m2-cycle :fg-task :fg-task-acyclic} (constantly 1))
                  (max-arg #{:scoped-task} first))
      :width (max width (max-arg #{:chain-reader :stale-adoption :dup-member} (constantly 2)))
      :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
@@ -243,6 +243,25 @@
                                 v))))]
         (vreset! self h)
         (put cell)
+        (out h))
+      :fg-task
+      (let [s (handle a)
+            g (handle b)
+            self (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          _t1 (task (await @self))
+                          t2 (task (await g))]
+                      (await t2)
+                      v))]
+        (vreset! self h)
+        (out h))
+      :fg-task-acyclic
+      (let [s (handle a)
+            g (handle b)
+            h (spin (let [v (iv/get-new (track s))
+                          t2 (task (await g))]
+                      (await t2)
+                      v))]
         (out h))
       :creation (out @(get-result a))
       :cell (out @(get (get-result a) b))

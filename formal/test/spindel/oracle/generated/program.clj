@@ -24,6 +24,9 @@
 ;;   :m2-cycle            a host-awaited sibling cancelled while its cleanup
 ;;                        waits: its run is done long before it retires
 ;;   :detach-cycle        the host-awaited sibling is detached to the root
+;;   :fg-task             C parks on a task of its own that awaits a deferred
+;;                        (forward garbage when C is let go), beside a task
+;;                        awaiting C; :fg-task-acyclic without that task
 ;;   :savepoint-cycle     held by a pending publication (root 6) or an unborn
 ;;                        instance's pending activation (root 5); a second
 ;;                        pending savepoint that an instance does not hold
@@ -32,7 +35,7 @@
 ;; model gap). Pools: the gate's `:pool` option (:default, :cycle,
 ;; :model-gap) or `:fragments`.
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
-                      :nested-cycle :m2-cycle :detach-cycle])
+                      :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic])
 (def model-gap-fragments [:savepoint-cycle])
 
 ;; The default pool includes the cycle fragments.
@@ -326,6 +329,20 @@
             u (add :unobserve [op] [op r1])
             w2 (add :write [s (inc y)] [s u])]
         (read! p (inc y) w2))
+
+      ;; C tracks s, spawns T2 = (task (await g)) and parks on it (with
+      ;; :fg-task also a task awaiting C); C is let go, so T2's cancel must
+      ;; reach C's parked run before C is demoted (§3.3 step 1.2 before 1.3)
+      (:fg-task :fg-task-acyclic)
+      (let [s (add :signal [x] [])
+            g (add :deferred [] [])
+            c (add kind [s g] [s g])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            u (add :unobserve [oc] [oc parked])
+            settled (add :fence [] [u])
+            d (add :deliver [g y] [g settled])]
+        (read! c x d))
 
       ;; C creates K (K awaits C), K creates K2 (K2 awaits K); all three are
       ;; observed and read, let go in some order, and C is read again

@@ -316,3 +316,43 @@
       (is (= baseline (settled-census w)) "no run, task or row is left")
       (is (= #{1 2} @fin) "both finalizers ran")
       (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Forward garbage: the tasks a demoted computation holds
+
+(defn- validity [w h]
+  (core/host-call! w #(aget ^objects (core/row-of h) rw/C-VALIDITY)))
+
+(deftest a-task-of-a-let-go-computation-is-cancelled-before-it
+  ;; C tracks x, spawns T2 = (task (await g)) and parks on T2; with `cycle?`
+  ;; also a task awaiting C (Rule R's backward search finds C, else its count
+  ;; drops to 0). Let go, T2 is garbage too: §3.3 cancels it first (step
+  ;; 1.2), its cancellation reaches C's parked run and consumes the await,
+  ;; and only then is C demoted (step 1.3), keeping the track edge as its
+  ;; validity instead of invalidating C (the oracle's :fg-task fragments).
+  (doseq [cycle? [false true]]
+    (testing (if cycle? "with a task awaiting C" "acyclic")
+      (let [w (core/world {:verify-rows? true})
+            baseline (settled-census w)]
+        (try
+          (binding [core/*world* w]
+            (let [self (atom nil)
+                  g (core/deferred)
+                  x (core/signal 3)
+                  c (spin (let [v (iv/get-new (track x))]
+                            (when cycle? (task (await @self)))
+                            (await (task (await g)))
+                            v))
+                  _ (reset! self c)
+                  uc (core/observe! c (fn [_ _]))]
+              (settle! w)
+              (uc)
+              (settle! w)
+              (let [v (validity w c)]
+                (is (not= :invalid v) "T2's cancellation reached C's parked run first")
+                (is (= 1 (count v)) "the track edge is C's validity"))
+              (reset! self nil)
+              (core/deliver! g 9)
+              (is (= 3 (core/value c 2000 ::timeout)))))
+          (is (= baseline (settled-census w)) "no run, task or row is left")
+          (finally (core/release-world! w)))))))

@@ -1981,7 +1981,13 @@ cases.
       therefore outside `live` as a whole: its runs are cancelled and then
       its non-idle computations demoted, each newest first (a round of
       §3.3: step 1.2, then 1.3), and each of its scopes queues its parent
-      once. The two queues alternate to a fixpoint inside the transition. The search is iterative, memoized per pass, and reads rows
+      once. Step 1.2 also covers forward garbage: the runs of the tasks in
+      a demoted computation's basis and adoption lists that no root
+      reaches are cancelled with the set's runs, so a task cancelled while
+      its awaiting computation's run is still parked delivers to that run;
+      a demotion by count (`W-RQ`) does the same, before the computation's
+      own run. Tasks a root still holds are cancelled with the basis (step
+      1.3). The two queues alternate to a fixpoint inside the transition. The search is iterative, memoized per pass, and reads rows
       without copying them in a fork;
     - the retainers come from reverse pointers, one per §3.2 in-edge: the
       edges on a debtor (`OUTS`) and their creditors, a creation's creator

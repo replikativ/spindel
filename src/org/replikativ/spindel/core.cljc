@@ -3540,57 +3540,67 @@
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) by retention counts
 
+(declare doomed-task-runs)
+
 (defn- demote!
-  "§3.3 step 1.3: a computation outside `live`."
-  [w c]
-  (when-let [r (rv w (g c rw/C-RUN))]
-    (cancel! w r ::cancelled)
-    ;; a cancelled run that survives in cleanup must not count as current
-    ;; (I10, Z#42); one that retired at the cancel (§3.3 step 1.2, before
-    ;; this demotion) leaves nothing to make stale
-    (when (and (current? c r) (identical? r (rv w (g c rw/C-RUN))))
-      (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
-  (let [ins (gm c rw/C-INS)
-        _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
-        validity (loop [acc []]
-                   (if (pos? (acount ins))
-                     (let [e (rv w (apop! ins))
-                           d (rv w (g e rw/E-DEBTOR))
-                           acc (conj acc [d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)])]
-                       (unlink! w e)
-                       (recur acc))
-                     acc))]
-    (let [rej (take-rejected! w c)]   ; Z#83: adoption rows, released as such
-      (when-let [b (g c rw/C-BASIS)]
-        (s! c rw/C-BASIS nil)
-        (dotimes [i (acount b)]
-          (let [x (rv w (anth b i))]
-            (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
-            (when (stream? x) (close-source! w x))   ; C0: like its tasks, inside this item
-            (basis-release! w x))))
-      (release-adoption! w c)
-      (doseq [x rej] (release-adopted! w (rv w x))))
-    (s! c rw/C-PENDING 0)
-    (if (or (some? (g c rw/C-DONE-EPOCH)) (pos? (gl c rw/HANDLES)))
-      (do (s! c rw/C-IDLE true)
+  "§3.3 step 1.3: a computation outside `live`. `memo` (optional): the
+   backward search's memo of the current pass."
+  ([w c] (demote! w c nil))
+  ([w c memo]
+   (let [r (rv w (g c rw/C-RUN))]
+     ;; step 1.2 first, newest first (the model's round): the runs no root
+     ;; reaches, of the tasks in the basis and adoption lists and C's own. A
+     ;; task cancelled while C's run is still parked on it delivers to that
+     ;; run instead of invalidating C. Tasks a root still holds are
+     ;; cancelled with the basis below (step 1.3).
+     (doseq [x (vals (cond-> (doomed-task-runs w c memo)
+                       (and r (not (== rw/ACT-DONE (gl r rw/R-ACT)))) (assoc (g r rw/ID) r)))]
+       (let [x (rv w x)] (when (and x (not (== rw/ACT-DONE (gl x rw/R-ACT)))) (cancel! w x ::cancelled))))
+     ;; a cancelled run that survives in cleanup must not count as current
+     ;; (I10, Z#42); one that retired at the cancel leaves nothing to make stale
+     (when (and r (current? c r) (identical? r (rv w (g c rw/C-RUN))))
+       (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
+   (let [ins (gm c rw/C-INS)
+         _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
+         validity (loop [acc []]
+                    (if (pos? (acount ins))
+                      (let [e (rv w (apop! ins))
+                            d (rv w (g e rw/E-DEBTOR))
+                            acc (conj acc [d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)])]
+                        (unlink! w e)
+                        (recur acc))
+                      acc))]
+     (let [rej (take-rejected! w c)]   ; Z#83: adoption rows, released as such
+       (when-let [b (g c rw/C-BASIS)]
+         (s! c rw/C-BASIS nil)
+         (dotimes [i (acount b)]
+           (let [x (rv w (anth b i))]
+             (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
+             (when (stream? x) (close-source! w x))   ; C0: like its tasks, inside this item
+             (basis-release! w x))))
+       (release-adoption! w c)
+       (doseq [x rej] (release-adopted! w (rv w x))))
+     (s! c rw/C-PENDING 0)
+     (if (or (some? (g c rw/C-DONE-EPOCH)) (pos? (gl c rw/HANDLES)))
+       (do (s! c rw/C-IDLE true)
           ;; §3.4: an idle computation keeps no run; each of its runs still
           ;; in cleanup keeps it as a tombstone (§3.2, C-RUNS) until it retires
-          (s! c rw/C-RUN nil)
+           (s! c rw/C-RUN nil)
           ;; Z#64: a dirty computation (its result is not for its current
           ;; epoch: invalidated, or re-demoted right after a failed
           ;; validation) is :invalid, never valid by an empty edge list
           ;; A fresh one (no result) takes it from the removed edges too
           ;; (§3.3); an edge that never consumed a version makes it fail (Z#24).
-          (s! c rw/C-VALIDITY (if (and (or (nil? (g c rw/C-DONE-EPOCH))
-                                           (== (gl c rw/C-DONE-EPOCH) (gl c rw/C-EPOCH)))
-                                       (every? (comp some? second) validity))
-                                validity
-                                :invalid)))
+           (s! c rw/C-VALIDITY (if (and (or (nil? (g c rw/C-DONE-EPOCH))
+                                            (== (gl c rw/C-DONE-EPOCH) (gl c rw/C-EPOCH)))
+                                        (every? (comp some? second) validity))
+                                 validity
+                                 :invalid)))
       ;; a run in cleanup keeps it as a tombstone (§3.2); it goes at retirement.
       ;; Demoted by the backward search, other garbage may still count it:
       ;; it goes when the last reference does (§10.10)
-      (when (zero? (gl c rw/C-RUNS))
-        (if (zero? (gl c rw/REFS)) (unregister! w c) (s! c rw/C-DOOMED true))))))
+       (when (zero? (gl c rw/C-RUNS))
+         (if (zero? (gl c rw/REFS)) (unregister! w c) (s! c rw/C-DOOMED true)))))))
 
 (defn- rq-step!
   "Rule R for a row whose retention count reached 0."
@@ -3788,6 +3798,46 @@
             (do (aset fr 3 true) (add-scan! w (aget fr 0) out) (recur))
             :else (do (apop! stack) (recur))))))))
 
+(defn- live-row?
+  "Whether a root reaches `x`, decided with `memo` (shared by a pass); the
+   rows of a search that found no root are dead, added to `dead` (a
+   volatile sorted map, optional)."
+  [w memo dead x]
+  (let [m (hs/mget memo (g x rw/ID))]
+    (cond
+      (= m ::live) true
+      (some? m) false
+      :else
+      (let [visited (alist)]
+        (if (search! w memo x visited)
+          (do ;; rows that failed only on a row of the stack are unknown again
+            (dotimes [j (acount visited)]
+              (let [id (g (anth visited j) rw/ID)]
+                (when (= ::busy (hs/mget memo id)) (hs/mdel! memo id))))
+            true)
+          (do (dotimes [j (acount visited)]
+                (let [y (anth visited j)]
+                  (hs/mput! memo (g y rw/ID) ::dead)
+                  (when dead (vswap! dead assoc (g y rw/ID) y))))
+              false))))))
+
+(defn- doomed-task-runs
+  "The alive runs of the tasks in demoted `c`'s basis and adoption lists
+   that no root reaches (§3.3 step 1.2), by ID. `memo`: the current pass's,
+   else a fresh one with `c` dead (W-RQ: nothing retains `c`)."
+  [w c memo]
+  (let [memo (or memo (let [m (hs/lmap)] (hs/mput! m (g c rw/ID) ::dead) m))
+        add (fn [acc x]
+              (let [x (pk w x)]
+                (if (and x (task? x))
+                  (let [r (pk w (g x rw/K-RUN))]
+                    (if (and (run-alive? r) (not (live-row? w memo nil x))) (assoc acc (g r rw/ID) r) acc))
+                  acc)))]
+    (as-> (sorted-map-by >) acc
+      (reduce add acc (some-> (g c rw/C-BASIS) seq))
+      (reduce add acc (some-> (g c rw/C-ADOPT) seq))
+      (reduce add acc (vals (g c rw/C-ADOPT-K))))))
+
 (defn- cycle-pass!
   "§3.3 for retention cycles (§10.10): searches every candidate of
    W-PURPLE; cancels the alive runs, then demotes the non-idle
@@ -3807,34 +3857,31 @@
                    (cond (comp? x) (and (pos? (gl x rw/REFS)) (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
                          (task? x) (and (pos? (gl x rw/REFS)) (run-alive? (pk w (g x rw/K-RUN))))
                          :else (== rw/T-SCOPE (gl x rw/TYPE))))
-          (let [visited (alist)]
-            (if (search! w memo x visited)
-              ;; rows that failed only on a row of the stack are unknown again
-              (dotimes [j (acount visited)]
-                (let [id (g (anth visited j) rw/ID)]
-                  (when (= ::busy (hs/mget memo id)) (hs/mdel! memo id))))
-              (dotimes [j (acount visited)]
-                (let [y (anth visited j)]
-                  (hs/mput! memo (g y rw/ID) ::dead)
-                  (vswap! dead assoc (g y rw/ID) y))))))))
+          (live-row? w memo dead x))))
     ;; §3.3 step 1.2 before 1.3, each newest first (the model's table order):
-    ;; a task cancelled while its awaiting computation's run is still parked
-    ;; delivers to it (the edge is consumed) instead of invalidating it
-    (let [ys (vals (rseq @dead))]
-      (doseq [y ys]
-        (when (== rw/T-RUN (gl y rw/TYPE))
-          (let [r (rv w y)] (when (run-alive? r) (cancel! w r ::cancelled)))))
-      (doseq [y ys]
-        (when (comp? y)
-          (let [c (rv w y)]
-            (when (and (not (g c rw/C-IDLE)) (not (g c rw/C-DOOMED))) (demote! w c)))))
+    ;; the dead set's runs and the runs of the tasks its computations hold
+    ;; that no root reaches (forward garbage); a task cancelled while its
+    ;; awaiting computation's run is still parked delivers to it (the edge is
+    ;; consumed) instead of invalidating it
+    (let [ys (vals (rseq @dead))
+          comps (filter #(and (comp? %) (not (g % rw/C-IDLE)) (not (g % rw/C-DOOMED))) ys)
+          runs (reduce (fn [acc c] (merge acc (doomed-task-runs w c memo)))
+                       (into (sorted-map-by >)
+                             (keep (fn [y] (when (and (== rw/T-RUN (gl y rw/TYPE)) (run-alive? y)) [(g y rw/ID) y])))
+                             ys)
+                       comps)]
+      (doseq [y (vals runs)]
+        (let [r (rv w y)] (when (run-alive? r) (cancel! w r ::cancelled))))
+      (doseq [y comps]
+        (let [c (rv w y)]
+          (when (and (not (g c rw/C-IDLE)) (not (g c rw/C-DOOMED))) (demote! w c memo))))
       ;; a dead scope no longer holds its parent; it stays dead (nothing live
       ;; reaches it again), so its parent is queued once
       (doseq [y ys]
         (when (and (== rw/T-SCOPE (gl y rw/TYPE)) (not (g y rw/S-DEAD)))
           (let [sc (rv w y)]
             (s! sc rw/S-DEAD true)
-            (purple! w (rv w (g sc rw/S-PARENT)))))))))
+            (purple! w (g sc rw/S-PARENT))))))))
 
 (defn- rule-r!
   "§3.3: rows whose retention count reached 0 (W-RQ), then the rows that may
