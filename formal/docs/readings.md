@@ -512,3 +512,12 @@ model decision; F7–F12 are small.
   dropped (B7).
 - **F11 (low).** Stale documentation (the README's "B1-B10").
 - **F12 (low).** `Valid.stamp`/`crank` are pure ghost state (S2-3): no action needed.
+- **F13 (medium, model).** T27 on an idle computation writes the sentinel `Valid 0 0 0 0`
+  (`rerun-row`, `formal/src/spindel/rerun.clj`), which breaks the I14 witness: an idle computation whose
+  validity entry names the rerun computation needs that computation's entries ordered below the entry
+  (`deb14`/`prec14`, `formal/src/spindel/inv/i14.clj`), and stamp 0 is below none with stamp ≥ 1. Checked on
+  a two-computation world: `i14-idle-entries-ok` is true before `t27-rerun` and false after, so `inv` does
+  not survive T27 there. The semantics is unaffected (an invalid entry names debtor 0, which adds no
+  validity arc); the witness choice is wrong. The oracle does not see it: T27 is applied outside
+  `world-step` and its tripwires. Fix with item 8 (`notes/hardening-2026-12.md`): the sentinel takes a
+  fresh stamp.
