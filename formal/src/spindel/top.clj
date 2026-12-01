@@ -19,7 +19,10 @@
                 is the older well-formed statement of engine.clj)
     inv-bump    inv w -> inv (bump w)                     (an id taken by a sibling world of the family)
     WorldReach      the worlds reachable from the empty world by steps and allocator skips
-    reach-inv   WorldReach w -> inv w"
+    reach-inv   WorldReach w -> inv w
+    reach-d0    WorldReach w -> at most one run holds the slice (L3, D0)
+    reach-i4    WorldReach w -> every run that is not done is live (I4, first half)
+    reach-l1    WorldReach w -> every row outside live is in a cleanup entry, admitted or in storage (L1)"
   (:require [ansatz.core :as a]
             [spindel.state :refer :all]
             [spindel.step :refer :all]
@@ -103,3 +106,72 @@
   (have ha := (And.left (chain-start-parts w h0)))
   (have hs := (And.left (And.right (And.right (And.right p)))))
   (exact (i10-slice-count w (acts-parked-well-formed w ha) hs)))
+
+;; a skip changes only the allocator: live, the cleanup entries, admissions and storage read the rows only
+(a/theorem in-live-bump [w :- World, y :- Nat] (= (in-live (bump w) y) (in-live w y)) (rfl))
+
+;; I4, first half, in every reachable world: a run that is not done is live (`step-i4-p3` is the step
+;; lemma for accepted steps; a refused step changes nothing)
+(a/theorem reach-i4 [w :- World, r :- RunRow]
+  (=> (WorldReach w) (List.Mem r (:runs w)) (= (run-alive r) true) (= (in-live w (:id r)) true))
+  (intro hw)
+  (induction hw)
+  (case [start w1 e]
+    (intros hm hr)
+    (rw [e] at hm)
+    (have e2 (= (:runs empty-world) (List.nil RunRow))) (rfl)
+    (rw [e2] at hm)
+    (cases hm))
+  (case [step w1 it r1 ih]
+    (intros hm hr)
+    (cases ha (:accepted (raw w1 it)))
+    (case [false]
+      (rw [(step-refuse w1 it ha)] at hm)
+      (simp only [refuse] at hm)
+      (rw [(step-refuse w1 it ha)])
+      (simp only [refuse])
+      (exact (ih hm hr)))
+    (case [true]
+      (exact (step-i4-p3 w1 it r ha
+               (chain-to-edge-kinds-implies-chain-start w1 (And.left (chain-parts w1 (inv-chain w1 (reach-inv w1 r1)))))
+               hm hr))))
+  ;; a skip changes only the allocator, which neither the run table nor live reads
+  (case [skip w1 r1 ih]
+    (intros hm hr)
+    (exact (Eq.trans (in-live-bump w1 (:id r)) (ih hm hr)))))
+
+;; L1 in every reachable world, as the post-state property `step-l1-total` states for one accepted step:
+;; a row outside live is in a cleanup entry, admitted (§3.4) or in storage
+(a/theorem reach-l1 [w :- World, y :- Nat]
+  (=> (WorldReach w) (List.Mem y (all-ids w)) (= (in-live w y) false)
+      (= (Bool.or (in-cleanup-rows w y) (Bool.or (admitted w y) (reach-mem y (storage w)))) true))
+  (intro hw)
+  (induction hw)
+  (case [start w1 e]
+    (intros hm hl)
+    (rw [e] at hm)
+    (rw [e] at hl)
+    (have e2 (= (all-ids empty-world) (List.cons Nat 2 (List.nil Nat)))) (rfl)
+    (rw [e2] at hm)
+    (cases hm)
+    (case [head]
+      (have t (= (in-live empty-world 2) true)) (rfl)
+      (rw [t] at hl)
+      (cases hl))
+    (case [tail m2] (cases m2)))
+  (case [step w1 it r1 ih]
+    (intros hm hl)
+    (cases ha (:accepted (raw w1 it)))
+    (case [false]
+      (rw [(step-refuse w1 it ha)] at hm)
+      (simp only [refuse] at hm)
+      (rw [(step-refuse w1 it ha)] at hl)
+      (simp only [refuse] at hl)
+      (rw [(step-refuse w1 it ha)])
+      (simp only [refuse])
+      (exact (ih hm hl)))
+    (case [true] (exact (step-l1-total w1 it y ha hm hl))))
+  (case [skip w1 r1 ih]
+    (intros hm hl)
+    (have hl2 (= (in-live w1 y) false)) (exact (Eq.trans (Eq.symm (in-live-bump w1 y)) hl))
+    (exact (ih hm hl2))))

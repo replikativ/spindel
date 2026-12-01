@@ -247,7 +247,7 @@ closed are refused.**
   (`src/org/replikativ/spindel/core.cljc:4021-4023` for sources, :3325-3327 for spawn).
 
 Assessment: **needs sign-off until P10 is proved**. If the guard ever fired on an engine trace, the
-oracle would report an acceptance divergence (`formal/test/spindel/oracle.clj:1164`), because the
+oracle would report an acceptance divergence (`replay`'s `(not= accepted m-acc)`), because the
 engine accepts. See finding F3 for the tripwire, which does not run where the docstrings say it does.
 
 **R-G2. T6 is refused when the I12 rank raise exhausts its budget.**
@@ -451,7 +451,7 @@ Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md:1369-
 - The engine draws a family's ids from one allocator.
 - Layer 2 keeps one `next-id` per cell.
 - The oracle bridges the two with `skip-to` (iterated `bump`) before every item
-  (`skip-to`, `formal/test/spindel/oracle.clj`).
+  (`skip-to`; applied in `replay` before every item that records `:allocator-before`).
 - `inv-bump` (`formal/src/spindel/top.clj`) proves `inv (bump w)` from `inv w`, from the per-part lemmas
   of `formal/src/spindel/skip.clj`. `WorldReach` has the constructor `skip` (`bump w`) and `SysReach` the
   constructor `skip` (`sys-skip`, `formal/src/spindel/layer2/sys.clj`), which needs no premise: while a
@@ -485,6 +485,16 @@ into the model's lexical step (`native-resources`, `formal/test/spindel/oracle.c
 :840). Assessment: **unclear**. This is engine data used as model input. It is outside `world-step`
 anyway (lexical items are not `Item`s).
 
+**O-5.** `align` picks the allocator before an item of a family log that records no
+`:allocator-before` (logs recorded before the generated oracle's allocator trace): the largest value
+in `[next-id − 8, next-id]` of the committed projection, at or above the model's, from which the model
+accepts the item and ends at the projection's `next-id`. The siblings' allocations are not in such a
+log, so some choice is needed; but it fits the model's allocator to the engine's, so a difference of up
+to 8 allocated ids in one item is absorbed rather than reported. Generated runs record
+`:allocator-before` from the family's actual commit order (`allocator-trace`, `generated.clj`), so
+`align` is not used there. Assessment: **sound** for the legacy samples, and the reason new samples
+should carry the allocator trace.
+
 ---
 
 ## Findings referred to above
@@ -493,10 +503,11 @@ Most severe first. F1–F3 change what the headline theorems can be relied on fo
 model decision; F7–F12 are small.
 
 - **F1 (closed 2026-12-01).** The oracle's family replay raises a world's allocator between items (`skip-to`,
-  iterated `bump`, `formal/test/spindel/oracle.clj`). That skip is now a step of both reachability relations
-  (`WorldReach.skip`, `SysReach.skip`), and `inv-bump` proves `inv` stable under it (L2-1). T27 and the lexical
-  items are still replayed outside `world-step` (items 8 and 10 of `notes/hardening-2026-12.md`). A generated
-  run never re-syncs (strict, fail-fast; asserted by `generated.clj`).
+  iterated `bump`, applied in `replay`). That skip is now a step of both reachability relations
+  (`WorldReach.skip`, `SysReach.skip`), and `inv-bump` proves `inv` stable under it (L2-1); `reach-i4` and
+  `reach-l1` have the skip case too. The lexical items are still replayed outside `world-step` (item 10 of
+  `notes/hardening-2026-12.md`); T27 is an `Item` (F13). A generated run never re-syncs (strict, fail-fast;
+  asserted by `generated.clj`).
 - **F2 (high).** G5 and §11 item 2 claim more than `inv` and the headline theorems state (I2, I4 (a), I6, I7,
   I8 via P10, I11b, I12's budget, lexical and T27 steps). Needs sign-off: narrow G5 or treat as blockers.
 - **F3 (medium).** I8 rests on the model-only guard `cur-closed`; its tripwire `cur-open-ok` ran only in unit
@@ -520,7 +531,8 @@ model decision; F7–F12 are small.
   (`deb14`/`prec14`, `formal/src/spindel/inv/i14.clj`), and stamp 0 is below none with stamp ≥ 1. Checked on
   a two-computation world: `i14-idle-entries-ok` is true before `t27-rerun` and false after, so `inv` does
   not survive T27 there. The semantics is unaffected (an invalid entry names debtor 0, which adds no
-  validity arc); the witness choice is wrong. The oracle does not see it: T27 is applied outside
-  `world-step` and its tripwires. Fixed with item 8 (`notes/hardening-2026-12.md`): T27 is the `Item`
-  `rerun`, its sentinel takes the allocator as stamp (`Valid 0 0 n 0`, crank 0), and
+  validity arc); the witness choice was wrong. The oracle's flags include `:i14` (`i14-ordered`); it did not
+  fire on the recorded samples nor on 400 generated programs with 171 reruns of an idle computation (seed
+  20261202). Fixed with item 8 (`notes/hardening-2026-12.md`): T27 is the `Item` `rerun`, replayed through
+  `world-step`; its sentinel takes the allocator as stamp (`Valid 0 0 n 0`, crank 0), and
   `i14-validity-raw-t27-invalidate` proves I14 through it (outside the strict window, which every step is).

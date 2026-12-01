@@ -40,6 +40,7 @@
             [spindel.progress.casc :as casc]
             [spindel.inv.acts :as acts]
             [spindel.inv.i8 :as i8]
+            [spindel.inv.i14 :as i14]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
             [spindel.owned :as ow]))
@@ -429,10 +430,11 @@
 (def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res :pubs])
 
 (def projected-fields
-  "The fields of a row, per table, in both projections (`world->proj` and the engine's
-  `verify/projection`); a source's fields depend on its kind. `diff` compares exactly these: a
-  field one side has and the other lacks is a difference (`::absent`), so a field cannot drop out
-  of the comparison unnoticed (spindel.oracle-fields-test)."
+  "The fields a row carries, per table, in both projections (`world->proj` and the engine's
+  `verify/projection`); sources are keyed `[:sources kind]` when the kind adds fields
+  (`row-fields-key`). `diff` itself compares every field either row carries, a field only one side
+  has being a difference (`::absent`); spindel.oracle-fields-test checks that both projections carry
+  exactly these fields, so none can drop out of the comparison unnoticed."
   (let [source #{:owner :kind :state :version :open :handles}]
     {:scopes #{:parent :kind :open}
      :comps #{:owner :inputs :body :run :started :epoch :done-epoch :pending :rank :version :result :idle
@@ -454,12 +456,22 @@
   (let [k (when (= t :sources) [t (kw-of source-kinds (:kind row))])]
     (if (contains? projected-fields k) k t)))
 
+(def legacy-absent-by-sample
+  "{sample-file [[table field] ...]}: the fields each recorded sample's engine did not project yet
+  (`:started` before the engine projected it, `:local` before Z#77, task `:inputs` in samples 1-3);
+  test/spindel/oracle/legacy-absent.edn, checked against the samples by spindel.oracle-fields-test."
+  (delay (edn/read-string (slurp "test/spindel/oracle/legacy-absent.edn"))))
+
 (def ^:dynamic *legacy-absent*
-  "Fields an engine projection may lack: recorded samples made by engines before the field was
-  projected (`:started` before the engine projected it, `:local` before Z#77, task `:inputs` in
-  samples 1-3). Absent on the engine side, they are not compared; present, they are. The
-  generated oracle replays the live engine and binds this to #{}."
+  "The fields the engine projection being compared may lack: absent on the engine side they are not
+  compared; present, they are. `replay` and `roundtrip` bind it to the sample's entry in
+  `legacy-absent-by-sample` for a log `read-log` read (its `:sample` metadata). A log derived from a
+  sample in a test (`subvec`, `take`) has lost that name and keeps this default, every field some
+  sample lacks; the generated oracle replays the live engine and binds it to #{}."
   #{[:comps :started] [:tasks :local] [:tasks :inputs]})
+
+(defn- sample-legacy-absent [log]
+  (if-let [f (:sample (meta log))] (set (get @legacy-absent-by-sample f)) *legacy-absent*))
 
 (defn diff
   "Precise differences between two projections (engine first): a vector of
@@ -787,7 +799,10 @@
                              (inv/lit-i5-dep-final w')])
      ;; P10's state tripwire: every alive normal task run's current scope is open, so the model-only
      ;; guard `cur-closed` (I8) cannot refuse a spawn or creation the engine accepts
-     :cur-open-ok (i8/cur-open-ok w')}))
+     :cur-open-ok (i8/cur-open-ok w')
+     ;; I14's part of `inv` (`inv-all` has none): the validity graph is acyclic, witnessed by the
+     ;; ordered (stamp, crank) entries
+     :i14 (i14/i14-ordered w')}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)
@@ -808,12 +823,19 @@
   "Adapter self-check: commits whose projection does not survive proj->world -> world->proj
   (a mapping bug, or information the model does not hold): [{:commit :diffs}]."
   [log]
+  (binding [*legacy-absent* (sample-legacy-absent log)]
   (vec (keep-indexed (fn [i {:keys [proj]}]
                        (when proj
                          (let [d (diff proj (world->proj (proj->world proj)))] (when (seq d) {:commit i :diffs d}))))
-                     log)))
+                     log))))
 
-(defn read-log [path] (edn/read-string (slurp path)))
+(defn read-log
+  "A recorded log; a vector log (and a map log's `:log`) carries its file name as `:sample` metadata,
+  which selects the fields `replay` tolerates missing (`legacy-absent-by-sample`)."
+  [path]
+  (let [x (edn/read-string (slurp path))
+        tag #(if (instance? clojure.lang.IObj %) (vary-meta % assoc :sample (.getName (io/file path))) %)]
+    (cond-> (tag x) (and (map? x) (vector? (:log x))) (update :log tag))))
 
 (defn- cells [ds] (set (map (juxt :table :id :field) ds)))
 
@@ -987,7 +1009,8 @@
   layer-2 `cstep` does). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
                  i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
-  (binding [*deviations* (if strict? {} pending-deviations)]
+  (binding [*deviations* (if strict? {} pending-deviations)
+            *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
                     (let [previous (if (pos? from)
