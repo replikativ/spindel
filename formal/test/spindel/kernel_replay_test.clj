@@ -6,14 +6,19 @@
   the oracle takes while replaying the recorded single-world samples (`test/spindel/oracle/
   log-sample-*.edn`, replayed with no divergence and no re-sync) is restated as a closed kernel
   theorem `world-step W it = Outcome.mk W' accepted`, proved by `rfl`: the kernel evaluates its own
-  definition of `world-step` on the encoded input and must reach exactly the compiled output. Each
-  sample's last world also gets `inv W = true` by `rfl` (the compiled `inv` against the kernel's).
+  definition of `world-step` on the encoded input and must reach exactly the compiled output. The
+  last kept world of each sample (the output of its last certified step) also gets `inv W = true` by
+  `rfl` (the compiled `inv` against the kernel's). `certificate-discriminates` checks that a perturbed
+  output world fails `rfl`.
 
   Worlds whose printed form exceeds `max-chars` are left out: the kernel's time grows faster than
   linearly in the world's size (about 0.15 s for a step below 6k characters, 4 s at 11k, 27 s at
   31k on this host), and an `a/defn` of a world literal beyond about 15k characters exceeds the
-  JVM's method size when ansatz compiles it. Measured 2026-12-01: 1,125 steps of 53 samples, 43
-  distinct items, about 160 s at load 13.
+  JVM's method size when ansatz compiles it. Measured 2026-12-01 (with T27 an `Item`, its replay
+  goes through `checked-step`): 1,126 steps of 53 samples, 44 of the 51 `Item` kinds, including the
+  two `rerun` steps of samples 85 and 86. Never certified, because no single-world sample has a
+  small enough world with them: `never-certified` (C0 `append` and `close`, the cross-world `fire`,
+  the owned-fork `own`, `owned-done` and `drain`, and `retire-local`).
 
   Values are encoded from the kernel signature (`enc`): a structure by its constructor's field
   types, an inductive by the constructor index the compiled code carries."
@@ -21,7 +26,7 @@
             [ansatz.surface.pp :as pp]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [spindel.oracle :as o]
             [spindel.top]))
 
@@ -47,6 +52,13 @@
               :else (recur (rest cs) depth (conj cur c) out))))))
 
 (def ^:private arg-types (memoize (fn [ctor] (vec (butlast (split-arrows (pp/pp (env) (.type (lookup ctor)))))))))
+
+(def ^:private ctor-binders
+  "The binder names of constructor `ctor`'s type, outermost first: a structure's field names, as the
+  kernel has them."
+  (memoize (fn [ctor]
+             (loop [^ansatz.kernel.Expr e (.type (lookup ctor)) out []]
+               (if (= 5 (int (.tag e))) (recur (.o2 e) (conj out (str (.o0 e)))) out)))))
 (def ^:private ind-ctors (memoize (fn [ind] (mapv str (.ctors (lookup ind))))))
 
 (defn enc
@@ -57,11 +69,22 @@
     (cond
       (= t "Nat") (do (assert (integer? v) [t v]) v)
       (= t "Bool") (do (assert (boolean? v) [t v]) (if v 'true 'false))
-      (= head "List") (reduce (fn [tail e] (list 'List.cons '_ (enc arg e) tail)) '(List.nil _) (reverse v))
+      ;; the compiled code represents an empty list as nil as well as ()
+      (= head "List") (do (assert (or (nil? v) (sequential? v)) [t v])
+                          (reduce (fn [tail e] (list 'List.cons '_ (enc arg e) tail)) '(List.nil _) (reverse v)))
       (get @a/structure-registry t)
-      (let [fields (:fields (get @a/structure-registry t))
-            ctor (str t ".mk")]
-        (cons (symbol ctor) (map (fn [ft f] (enc ft (get v (keyword f)))) (arg-types ctor) fields)))
+      (let [fields (mapv str (:fields (get @a/structure-registry t)))
+            ctor (str t ".mk")
+            types (arg-types ctor)
+            names (ctor-binders ctor)]
+        ;; the registry, the constructor's arity and its binder names agree, and every field is present:
+        ;; a missing key is an error, never an empty list
+        (assert (= (count fields) (count types) (count names)) [t fields names])
+        (assert (= fields names) [t fields names])
+        (cons (symbol ctor) (map (fn [ft f] (let [k (keyword f)]
+                                              (assert (contains? v k) [t f v])
+                                              (enc ft (get v k))))
+                                 types names)))
       :else
       (let [[tag & args] (if (vector? v) v [v])
             c ((ind-ctors t) tag)]
@@ -111,20 +134,47 @@
 
 (defonce ^:private summary (atom nil))
 
+(def never-certified
+  "The `Item` kinds no certified step has (see the namespace docstring)."
+  #{"Item.append" "Item.close" "Item.drain" "Item.fire" "Item.own" "Item.owned-done" "Item.retire-local"})
+
 (defmacro certify-samples []
   (let [cs (mapv certificate-forms (samples))]
     (reset! summary {:samples (count (filter #(pos? (:steps %)) cs))
                      :steps (reduce + (map :steps cs))
                      :items (count (reduce into #{} (map :items cs)))
+                     :item-set (reduce into #{} (map :items cs))
+                     :first-step (some (fn [f] (first (filterv (fn [[w _ out]] (and (small? w) (small? (:world out))))
+                                                               (or (steps f) []))))
+                                       (samples))
                      :theorems (vec (for [c cs, f (:forms c) :when (= 'ansatz.core/theorem (first f))] (second f)))})
     `(do ~@(mapcat :forms cs))))
 
 (certify-samples)
 
 (deftest kernel-agrees-with-compiled-model
-  (let [{:keys [samples steps items theorems]} @summary]
+  (let [{:keys [samples steps items item-set theorems]} @summary
+        kinds (ind-ctors "Item")]
     (is (<= 50 samples) "samples replayed in lockstep")
     (is (<= 1000 steps) "steps certified")
     (is (<= 40 items) "distinct item kinds")
+    (is (= never-certified (set (remove (set (map kinds (map #(if (vector? %) (first %) %) item-set))) kinds)))
+        "the item kinds no certificate covers")
     (doseq [t theorems]
       (is (some? (lookup t)) (str t)))))
+
+(deftest certificate-discriminates
+  (testing "a perturbed output world (allocator + 1) fails `rfl`: the certificates are not vacuous"
+    (let [[w it out] (:first-step @summary)
+          bad (update (:world out) :next-id inc)
+          forms [`(a/defn ~'kr-neg-w0 [] ~'World ~(enc "World" w))
+                 `(a/defn ~'kr-neg-w1 [] ~'World ~(enc "World" bad))
+                 `(a/theorem ~'kr-neg-step []
+                    (~'= (~'world-step ~'kr-neg-w0 ~(enc "Item" it)) (~'Outcome.mk ~'kr-neg-w1 ~(if (:accepted out) 'true 'false)))
+                    (~'rfl))]
+          ev (fn [f] (binding [*ns* (the-ns 'spindel.kernel-replay-test)] (eval f)))]
+      (is (some? w))
+      (ev (forms 0))
+      (ev (forms 1))
+      (is (thrown? Throwable (ev (forms 2))))
+      (is (nil? (lookup 'kr-neg-step))))))

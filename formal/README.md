@@ -533,9 +533,11 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
-  (1,124 steps, worlds below 6k printed characters) as a kernel theorem `world-step W it = Outcome.mk W' a`
-  by `rfl`, and `inv` of each sample's last world: on those traces the compiled and the kernel
-  definitions agree. Larger worlds, family logs and generated programs are not certified (ansatz gaps
+  (1,126 steps of 53 samples covering 44 of the 51 `Item` kinds, `rerun` included; worlds below 6k
+  printed characters) as a kernel theorem `world-step W it = Outcome.mk W' a` by `rfl`, and `inv` of
+  each sample's last kept world: on those traces the compiled and the kernel definitions agree. A
+  perturbed output world fails `rfl` (`certificate-discriminates`). Never certified: `append`, `close`,
+  `fire`, `own`, `owned-done`, `drain`, `retire-local`. Larger worlds, family logs and generated programs are not certified (ansatz gaps
   28, 29 in `notes/ansatz-fixes.md`).
 - **Premises of the reachability inductives** (`SysReach`, `layer2.mvcc`'s `MReach`) are the guards the
   engine guarantees. They are assumptions about the engine, checked only through the oracle.

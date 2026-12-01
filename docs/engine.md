@@ -164,7 +164,7 @@ flowchart TB
 | Stage | What it is for |
 |---|---|
 | `host-item-refused` | A released world refuses the host's operations, unless a run holds the slice (then the item is that run's effect). |
-| `transition` | Dispatches on the item to the transitions of spec [§5.1](engine-spec.md#51-transitions): T1–T22 and T28, plus the source operations of §4.3 and scheduling items. Some transitions have no item of their own and run inside others (T10 finalize, T13 retire). A branch with a guard checks it first (`<item>-refused`). T27 (host `rerun`) is not modelled; T3's different-inputs case models the rerun-source write. T23–T26 are planned (Z#66) and not modelled. |
+| `transition` | Dispatches on the item to the transitions of spec [§5.1](engine-spec.md#51-transitions): T1–T22, T27 (host `rerun`, the item `rerun`) and T28, plus the source operations of §4.3 and scheduling items. Some transitions have no item of their own and run inside others (T10 finalize, T13 retire). A branch with a guard checks it first (`<item>-refused`). T3's different-inputs case also models a rerun-source write. T23–T26 are planned (Z#66) and not modelled. |
 | `then-cancel-losers` | After an accepted transition, cancels the losers of an `await` in mode `any`. |
 | `then-rule-r` | Runs Rule R on an accepted outcome; a refusal stays the input world. |
 
@@ -356,8 +356,8 @@ The full account is the model's [trust boundary](../formal/README.md#trust-bound
   out of scope; P10 (the guard `cur-closed` never fires) is open; parts of I16 are oracle only.
 - **Planned behaviour.** Z#66 (asynchronous finalizers, T23–T26, world close and join) is neither
   implemented nor modelled.
-- **Not modelled at all:** host ingress and threads (H1–H4), the host `rerun` (T27), continuations
-  and bodies, deltas.
+- **Not modelled at all:** host ingress and threads (H1–H4), continuations and bodies, deltas. The
+  host `rerun` (T27) is the `Item` `rerun`, in every induction.
 
 Three gaps concern the re-entry rule in particular:
 
