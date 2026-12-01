@@ -1,8 +1,8 @@
 (ns org.replikativ.spindel.missionary-comparison
   "Synchronous JVM/Node reactive graph measurements against Missionary b.46.
    Both graphs use the same source changes and final observed values. Spindel
-   retains forkable runtime state; Missionary's signal graph does not. The L0
-   task comparison is a lower-bound lifecycle reference, not equivalent caching.
+   retains forkable world state; Missionary's signal graph does not. The
+   lifecycle kinds (l0, task-await) pair one-shot tasks with m/sp and m/dfv.
 
    JVM: clojure -M:bench -m org.replikativ.spindel.missionary-comparison
    Node: clojure -M:bench:bench-js && node target/bench/compare.js
@@ -10,56 +10,16 @@
    Node reports wall time; use dev/scripts/profile-reactive.cjs for allocation
    attribution, including collected objects. Profiles include setup and warmup.
 
-   Use -J-Dspindel.compare.kinds=fanout,chain,diamond,fanin to omit L0.
-   With those reactive kinds, compare the experimental bridge and standing
-   observers using -J-Dspindel.compare.engines=kernel-cells,spindel-observed,missionary.
-   Kernel measurements disable model diagnostics.
-   `owned-public` uses the native public Signal/Spin APIs and context defaults;
-   `compact` retains the lower-level experimental entry points for comparison.
+   Engines: v2, missionary-cp (m/cp, every kind) and missionary (m/latest,
+   fixed-input reactive kinds only).
    The local Missionary checkout can be substituted with :local/root."
-  (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]
-            [is.simm.partial-cps.async :as cps]
             [missionary.core :as m]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.effects.track :refer [track]]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.engine.executor :as ex]
-            [org.replikativ.spindel.kernel-runtime :as k #?@(:cljs [:include-macros true])]
-            [org.replikativ.spindel.engine.impl.owned :as c #?@(:cljs [:include-macros true])]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.signal :as sig]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
             [org.replikativ.spindel.v2.core :as v2 #?@(:cljs [:include-macros true])]
             [org.replikativ.spindel.v2.diagnostics :as diag])
   #?(:clj (:import [com.sun.management ThreadMXBean]
                    [java.lang.management ManagementFactory])))
-
-(defn- spindel-graph [kind source]
-  (case kind
-    :switch-reactive (let [left (spin (* 2 (iv/get-new (track source))))
-                           right (spin (* 3 (iv/get-new (track source))))]
-                       [(spin (let [n (iv/get-new (track source))]
-                                (await (if (even? n) left right))))])
-    :switch (let [left (spin 10) right (spin 20)]
-              [(spin (let [n (iv/get-new (track source))]
-                       (+ n (await (if (even? n) left right)))))])
-    :fanout (mapv (fn [_] (spin (iv/get-new (track source)))) (range 100))
-    :chain (let [head (spin (iv/get-new (track source)))]
-             [(reduce (fn [prev _] (spin (inc (await prev)))) head (range 50))])
-    :diamond (let [b (spin (* 2 (iv/get-new (track source))))
-                   c (spin (* 3 (iv/get-new (track source))))
-                   d (spin (+ (await b) (await c)))
-                   e (spin (* 2 (await d)))
-                   f (spin (* 3 (await d)))
-                   g (spin (+ (await e) (await f)))]
-               [d g])
-    :fanin (let [children (mapv (fn [_] (spin (iv/get-new (track source)))) (range 50))]
-             [(spin (loop [children children total 0]
-                      (if-let [child (first children)]
-                        (recur (next children) (+ total (await child)))
-                        total)))])))
 
 (defn- missionary-graph [kind source]
   (let [leaf (fn [] (m/signal (m/latest identity source)))]
@@ -113,61 +73,6 @@
     :diamond [(* 5 n) (* 25 n)]
     :fanin [(* 50 n)]
     :child [(* 2 n)]))
-
-(defn- kernel-graph [rt kind source]
-  (let [leaf (fn [id] (k/kspin rt id (iv/get-new (k/track source))))]
-    (case kind
-      :switch-reactive (let [left (k/kspin rt :left (* 2 (iv/get-new (k/track source))))
-                             right (k/kspin rt :right (* 3 (iv/get-new (k/track source))))]
-                         [(k/kspin rt :root (let [n (iv/get-new (k/track source))]
-                                              (k/await (if (even? n) left right))))])
-      :switch (let [left (k/kspin rt :left 10) right (k/kspin rt :right 20)]
-                [(k/kspin rt :root (let [n (iv/get-new (k/track source))]
-                                     (+ n (k/await (if (even? n) left right)))))])
-      :fanout (mapv #(leaf [:leaf %]) (range 100))
-      :chain [(reduce (fn [prev i] (k/kspin rt [:chain i] (inc (k/await prev))))
-                      (leaf :head) (range 50))]
-      :diamond (let [b (k/kspin rt :b (* 2 (iv/get-new (k/track source))))
-                     c (k/kspin rt :c (* 3 (iv/get-new (k/track source))))
-                     d (k/kspin rt :d (+ (k/await b) (k/await c)))
-                     e (k/kspin rt :e (* 2 (k/await d)))
-                     f (k/kspin rt :f (* 3 (k/await d)))
-                     g (k/kspin rt :g (+ (k/await e) (k/await f)))]
-                 [d g])
-      :fanin (let [children (mapv #(leaf [:leaf %]) (range 50))]
-               [(k/kspin rt :root
-                         (loop [children children total 0]
-                           (if-let [child (first children)]
-                             (recur (next children) (+ total (k/await child)))
-                             total)))]))))
-
-(defn- compact-graph [rt kind source]
-  (let [leaf (fn [id] (c/cspin rt id (iv/get-new (c/track source))))]
-    (case kind
-      :switch-reactive (let [left (c/cspin rt :left (* 2 (iv/get-new (c/track source))))
-                             right (c/cspin rt :right (* 3 (iv/get-new (c/track source))))]
-                         [(c/cspin rt :root (let [n (iv/get-new (c/track source))]
-                                              (c/await (if (even? n) left right))))])
-      :switch (let [left (c/cspin rt :left 10) right (c/cspin rt :right 20)]
-                [(c/cspin rt :root (let [n (iv/get-new (c/track source))]
-                                     (+ n (c/await (if (even? n) left right)))))])
-      :fanout (mapv #(leaf [:leaf %]) (range 100))
-      :chain [(reduce (fn [prev i] (c/cspin rt [:chain i] (inc (c/await prev))))
-                      (leaf :head) (range 50))]
-      :diamond (let [b (c/cspin rt :b (* 2 (iv/get-new (c/track source))))
-                     c (c/cspin rt :c (* 3 (iv/get-new (c/track source))))
-                     d (c/cspin rt :d (+ (c/await b) (c/await c)))
-                     e (c/cspin rt :e (* 2 (c/await d)))
-                     f (c/cspin rt :f (* 3 (c/await d)))
-                     g (c/cspin rt :g (+ (c/await e) (c/await f)))]
-                 [d g])
-      :fanin (let [children (mapv #(leaf [:leaf %]) (range 50))]
-               [(c/cspin rt :root
-                         (loop [children children total 0]
-                           (if-let [child (first children)]
-                             (recur (next children) (+ total (c/await child)))
-                             total)))]))))
-
 
 (declare measure-updates run-missionary-graph)
 
@@ -333,135 +238,6 @@
                           :collected-objects-included (aget sample "collected")
                           :profile-file (aget sample "file"))))))))
 
-(defn- run-spindel [kind n warmup]
-  (let [rt (ctx/create-execution-context :executor (ex/synchronous-executor))]
-    (try
-      (binding [ec/*execution-context* rt cps/*in-trampoline* false]
-        (let [source (sig/signal 0)
-              roots (spindel-graph kind source)]
-          (doseq [s roots] @s)
-          (let [measurement (measure-updates #(swap! source inc) warmup n)
-                observed (mapv deref roots)
-                expected (expected-values kind (+ n warmup))]
-            (when-not (= expected observed)
-              (throw (ex-info "Spindel result mismatch" {:kind kind :expected expected :observed observed})))
-            measurement)))
-      (finally (ctx/close-context! rt)))))
-
-(defn- run-spindel-observed [kind n warmup]
-  (let [rt (ctx/create-execution-context :executor (ex/synchronous-executor))]
-    (try
-      (binding [ec/*execution-context* rt cps/*in-trampoline* false]
-        (let [source (sig/signal 0)
-              roots (spindel-graph kind source)
-              values (mapv (fn [_] (volatile! nil)) roots)
-              counts (mapv (fn [_] (volatile! 0)) roots)
-              failure (volatile! nil)]
-          (doseq [[root value seen] (map vector roots values counts)]
-            (root #(do (vreset! value %) (vswap! seen inc)) #(vreset! failure %)))
-          (let [measurement (measure-updates #(swap! source inc) warmup n)
-                observed (mapv deref values)
-                seen (mapv deref counts)
-                expected (expected-values kind (+ n warmup))]
-            (when-not (and (nil? @failure) (= expected observed)
-                           (= (vec (repeat (count roots) (inc (+ n warmup)))) seen))
-              (throw (ex-info "Observed Spindel result mismatch"
-                              {:kind kind :expected expected :observed observed :seen seen :error @failure})))
-            #?(:clj (java.lang.ref.Reference/reachabilityFence roots))
-            measurement)))
-      (finally (ctx/close-context! rt)))))
-
-(defn- run-owned-public [kind n warmup]
-  (let [rt (ctx/create-execution-context {:engine :owned :audit? false})]
-    (binding [ec/*execution-context* rt cps/*in-trampoline* false]
-      (let [source (sig/signal 0)
-            roots (spindel-graph kind source)
-            values (mapv (fn [_] (volatile! nil)) roots)
-            counts (mapv (fn [_] (volatile! 0)) roots)
-            failure (volatile! nil)]
-        (try
-          (doseq [[root value seen] (map vector roots values counts)]
-            (root #(do (vreset! value %) (vswap! seen inc)) #(vreset! failure %)))
-          (let [measurement (measure-updates #(swap! source inc) warmup n)
-                observed (mapv deref values)
-                seen (mapv deref counts)
-                expected (expected-values kind (+ n warmup))]
-            (when-not (and (nil? @failure) (= expected observed)
-                           (= (vec (repeat (count roots) (inc (+ n warmup)))) seen))
-              (throw (ex-info "Native public Spindel result mismatch"
-                              {:kind kind :expected expected :observed observed :seen seen :error @failure})))
-            #?(:clj (java.lang.ref.Reference/reachabilityFence roots))
-            measurement)
-          ;; Teardown is outside the measured source updates.
-          (finally (ctx/release-context! rt)))))))
-
-(defn- run-kernel
-  ([kind n warmup] (run-kernel kind n warmup {}))
-  ([kind n warmup options]
-   (let [rt (k/runtime (merge {:diagnostics? false} options))
-         source (k/signal rt :source 0)
-         roots (kernel-graph rt kind source)
-         values (mapv (fn [_] (volatile! nil)) roots)
-         counts (mapv (fn [_] (volatile! 0)) roots)
-         cancellations (mapv (fn [root value seen]
-                               (k/observe! rt root
-                                           #(do (vreset! value %) (vswap! seen inc))
-                                           #(throw %))) roots values counts)
-         input (volatile! 0)]
-     (try
-       (let [measurement (measure-updates #(k/set-signal! rt source (vswap! input inc)) warmup n)
-             observed (mapv deref values)
-             seen (mapv deref counts)
-             expected (expected-values kind (+ n warmup))]
-         (when-not (and (= expected observed)
-                        (= (vec (repeat (count roots) (inc (+ n warmup)))) seen))
-           (throw (ex-info "Kernel result mismatch"
-                           {:kind kind :expected expected :observed observed :seen seen})))
-         measurement)
-       (finally (doseq [cancel cancellations] (cancel)))))))
-
-(defn- run-compact
-  ([kind n warmup] (run-compact kind n warmup {}))
-  ([kind n warmup options]
-   (let [rt (c/runtime (merge {:diagnostics? false} options))
-         source (c/signal rt :source 0)
-         roots (compact-graph rt kind source)
-         values (mapv (fn [_] (volatile! nil)) roots)
-         counts (mapv (fn [_] (volatile! 0)) roots)
-         cancellations (mapv (fn [root value seen]
-                               (c/observe! rt root
-                                           #(do (vreset! value %) (vswap! seen inc))
-                                           #(throw %))) roots values counts)
-         input (volatile! 0)]
-     (try
-       (let [measurement (measure-updates #(c/set-signal! rt source (vswap! input inc)) warmup n)
-             observed (mapv deref values)
-             seen (mapv deref counts)
-             expected (expected-values kind (+ n warmup))]
-         (when-not (and (= expected observed)
-                        (= (vec (repeat (count roots) (inc (+ n warmup)))) seen))
-           (throw (ex-info "Kernel result mismatch"
-                           {:kind kind :expected expected :observed observed :seen seen})))
-         measurement)
-       (finally (doseq [cancel cancellations] (cancel)))))))
-
-(defn reclamation-churn
-  "Report retained bookkeeping after n distinct spins have completed and lost
-   their host handles. Generation history is reported separately from live rows."
-  [n]
-  (let [rt (c/runtime)]
-    (dotimes [i n]
-      (let [handle (c/cspin rt [:ephemeral i] 42)]
-        (c/observe! rt handle (fn [_]) #(throw %))
-        (c/notify-unreachable! rt handle)))
-    (let [state (c/snapshot rt)]
-      (assoc (c/storage-stats rt)
-             :entities (count (:entities state))
-             :generation-history (count (get-in state [:global :generation-clock]))))))
-
-(defn- run-kernel-cells [kind n warmup]
-  (run-kernel kind n warmup {:cells? true}))
-
 (defn- observe! [flow]
   (let [last-value (volatile! nil)
         seen (volatile! 0)
@@ -506,45 +282,6 @@
   (run-missionary-graph missionary-graph kind n warmup))
 (defn- run-missionary-cp [kind n warmup]
   (run-missionary-graph missionary-cp-graph kind n warmup))
-
-#?(:clj
-   (defn- run-spindel-l0 [n warmup]
-     (let [rt (ctx/create-execution-context :executor (ex/synchronous-executor))
-           retained (java.util.ArrayList.)
-           next-input (volatile! 0)
-           last-value (volatile! nil)]
-       (try
-         (binding [ec/*execution-context* rt cps/*in-trampoline* false]
-           (let [step! (fn []
-                         (let [i (vswap! next-input inc)
-                               s (spin i)]
-                           (.add retained s)
-                           (vreset! last-value @s)))
-                 measurement (measure-updates step! warmup n)]
-             (when-not (= (+ n warmup) @last-value)
-               (throw (ex-info "Spindel L0 mismatch" {:observed @last-value})))
-             (java.lang.ref.Reference/reachabilityFence retained)
-             measurement))
-         (finally (ctx/close-context! rt))))))
-
-#?(:clj
-   (defn- run-missionary-l0 [n warmup]
-     (let [retained (java.util.ArrayList.)
-           next-input (volatile! 0)
-           last-value (volatile! nil)
-           success (fn [value] (vreset! last-value value))
-           failure (fn [error] (throw error))
-           step! (fn []
-                   (let [i (vswap! next-input inc)
-                         task (m/sp i)]
-                     (.add retained task)
-                     (task success failure)))
-           measurement (measure-updates step! warmup n)]
-       (when-not (= (+ n warmup) @last-value)
-         (throw (ex-info "Missionary L0 mismatch" {:observed @last-value})))
-       (java.lang.ref.Reference/reachabilityFence retained)
-       measurement)))
-
 
 (defn- run-v2-lifecycle [kind n warmup]
   (let [w (v2-world)
@@ -701,24 +438,15 @@
   (cond
     (= kind :particle)
     ((case implementation :v2 run-v2-particle :missionary-cp run-missionary-particle) n warmup)
-    (and (#{:l0 :task-await} kind) (#{:v2 :missionary-cp} implementation))
+    (#{:l0 :task-await} kind)
     ((case implementation :v2 run-v2-lifecycle :missionary-cp run-missionary-lifecycle) kind n warmup)
     (= kind :child)
     ((case implementation
        :v2 run-v2
        :missionary-cp (fn [kind n warmup] (run-missionary-graph missionary-child-graph kind n warmup))) kind n warmup)
-    (= kind :l0)
-    #?(:clj ((case implementation :spindel run-spindel-l0 :missionary run-missionary-l0) n warmup)
-       :cljs (throw (ex-info "L0 blocking comparison is JVM-only" {})))
     :else
     ((case implementation
        :v2 run-v2
-       :spindel #?(:clj run-spindel :cljs (throw (ex-info "Use spindel-observed on JS" {})))
-       :spindel-observed run-spindel-observed
-       :owned-public run-owned-public
-       :kernel run-kernel
-       :kernel-cells run-kernel-cells
-       :compact run-compact
        :missionary-cp run-missionary-cp
        :missionary run-missionary) kind n warmup)))
 
@@ -734,13 +462,13 @@
         ;; one process per trial: the trial index (offset) fixes AB/BA order
         offset (parse (setting "spindel.compare.trial-offset" "SPINDEL_COMPARE_TRIAL_OFFSET" "0"))
         implementations (mapv keyword (str/split (setting "spindel.compare.engines" "SPINDEL_COMPARE_ENGINES"
-                                                          "compact,missionary-cp,missionary") #","))
+                                                          "v2,missionary-cp") #","))
         kinds (mapv keyword (str/split (setting "spindel.compare.kinds" "SPINDEL_COMPARE_KINDS"
                                                 "fanout,chain,diamond,fanin") #","))]
     #?(:clj (let [^ThreadMXBean bean (ManagementFactory/getThreadMXBean)]
               (.setThreadAllocatedMemoryEnabled bean true)))
-    (when (and (some #{:l0 :task-await} kinds) (some #{:kernel :kernel-cells :compact :owned-public :spindel-observed :spindel :missionary} implementations))
-      (throw (ex-info "Experimental engines require explicit reactive benchmark kinds"
+    (when (and (some #{:l0 :task-await} kinds) (some #{:missionary} implementations))
+      (throw (ex-info "Lifecycle kinds pair v2 with missionary-cp"
                       {:kinds kinds :engines implementations})))
     (doseq [kind kinds trial (map #(+ offset %) (range repeats))
             implementation (if (even? trial) implementations (reverse implementations))]
