@@ -111,8 +111,9 @@
 (a/defn pending-joins [js :- (List Join)] Nat (tbl-count jpend js))
 
 ;; Z#77: `rpend` = the world's inherited fork-local runs are not retired yet (`[:retire-local]` pending, the
-;; engine's W-RETIRE); `rworld` is the creation snapshot. For a mergeable fork it also supplies
-;; the inherited values and versions recorded by the engine at first touch.
+;; engine's W-RETIRE); `rworld` is the creation snapshot, except that its allocator moves with every skip
+;; (`skip-cell`) while `rpend` holds, so that `rinv` (world = rworld) survives ids taken by siblings. For a
+;; mergeable fork it also supplies the inherited values and versions recorded by the engine at first touch.
 (a/structure Cell [] (world World) (live Bool) (parent Nat) (owner Nat) (dormant (List Nat))
   (unborn Bool) (pending Nat) (kids (List Nat)) (complete Bool) (joins (List Join)) (norm (List Nat)) (sealed Bool)
   (rpend Bool) (rworld World) (mergeable Bool))

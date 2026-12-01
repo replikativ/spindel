@@ -35,7 +35,7 @@ Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
 - I2, I6, I7 and I13 are partial or are guard lemmas;
 - I11b is a census gate;
 - I8 holds under a model-only guard;
-- the first half of I4 is a step lemma for accepted steps only, not a conjunct of `inv`;
+- I4's first half is not a conjunct of `inv`, but `reach-i4` proves it for every reachable world;
 - `WorldReach` excludes the lexical cleanup items (T27 is an `Item` since 2026-12-01).
 
 Assessment: **needs sign-off**. Either G5 and §11 item 2 are narrowed to what is proved, or the gaps
@@ -315,6 +315,19 @@ a savepoint as an offload-kind resource with a wait edge (`rk-savepoint`,
 (`formal/src/spindel/step.clj:137-141`).
 Assessment: **sound** (documented representation choices).
 
+**R-T27-1. `rerun!` is accepted in a released and in a sealed world.**
+- Model: the `Item` `rerun` is neither a host item nor a seal item (`host-item (rerun c) false`,
+  `formal/src/spindel/engine.clj`; `seal-item (rerun c) false`, `formal/src/spindel/layer2/sys.clj`), and
+  `t27-rerun` has no released or sealed check (its comment: "engine `rerun!`").
+- Spec: T27 is a host write to `C`'s rerun source (`docs/engine-spec.md` §5.1 T27, §4.1). A released world
+  refuses host writes (Z#56, Z#68: only cleanup effects and resource completions are still admitted), and a
+  sealed world refuses host source changes outside a slice (C2, §9, Z#74).
+- Engine: `rerun!` checks neither, so the model copies it to keep the oracle in lockstep.
+
+Assessment: **needs sign-off: engine fix in progress (`fix/rerun-refusals`); the model follows.** When the
+engine refuses `rerun!` in a released and a sealed world, `host-item` and `seal-item` return true for
+`rerun`, and the oracle samples that exercise it are re-recorded.
+
 ---
 
 ## §6 Invariants and temporal laws
@@ -508,8 +521,10 @@ model decision; F7–F12 are small.
   `reach-l1` have the skip case too. The lexical items are still replayed outside `world-step` (item 10 of
   `notes/hardening-2026-12.md`); T27 is an `Item` (F13). A generated run never re-syncs (strict, fail-fast;
   asserted by `generated.clj`).
-- **F2 (high).** G5 and §11 item 2 claim more than `inv` and the headline theorems state (I2, I4 (a), I6, I7,
-  I8 via P10, I11b, I12's budget, lexical and T27 steps). Needs sign-off: narrow G5 or treat as blockers.
+- **F2 (high).** G5 and §11 item 2 claim more than `inv` and the headline theorems state (I2, I6, I7, I8 via
+  P10, I11b, I12's budget, the lexical steps). Needs sign-off: narrow G5 or treat as blockers. Closed since:
+  I4's first half (`reach-i4`) and T27 (an `Item`, F13); the spec wording is aligned on
+  `docs/spec-wording-formal` (#399).
 - **F3 (medium).** I8 rests on the model-only guard `cur-closed`; its tripwire `cur-open-ok` ran only in unit
   tests. It is now an oracle flag.
 - **F4 (medium).** Predicates weaker than the §6 sentences: I1 parent 0 for any scope kind, I1 tasks with

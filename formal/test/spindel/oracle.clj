@@ -235,7 +235,9 @@
                                :run (nil0 (:run c)) :epoch (:epoch c) :done-epoch (nil0 (:done-epoch c))
                                :pending (:pending c) :rank (nil0 (:rank c)) :version (:version c)
                                :result (edn->result (:result c)) :idle (boolean (:idle c)) :restart (boolean (:restart c))
-                               :validity (cond (= v :invalid) [(s/->Valid 0 0 0 0)]
+                               ;; an invalid validity as the model writes it (T27, Rule R): debtor 0,
+                               ;; stamped with the allocator
+                               :validity (cond (= v :invalid) [(s/->Valid 0 0 (:next-id p) 0)]
                                                (sequential? v) (mapv (fn [[d ver]] (s/->Valid d ver 0 0)) v)
                                                :else [])
                                :basis (mapv (fn [[x at]] (s/->Created x at)) (:basis c))
