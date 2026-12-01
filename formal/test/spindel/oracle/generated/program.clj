@@ -9,26 +9,31 @@
    :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
    :redispatch-chain :stale-adoption :stale-result])
 
-;; Fragments of the retention-cycle gap (.internal/cycles/design.md). The
-;; default pool (CI's smoke runs) leaves them out: on the engine as built the
-;; unreachable cycles diverge from the model, which demotes them (spec
-;; §3.2-3.3), while the engine's reference counts keep them. The others are
-;; cycles a root still reaches by a path the counts do not see; they pass
-;; today and guard a cycle mechanism against demoting live rows. Request them
-;; with the gate's `:fragments` option, e.g. '{:fragments [:creator-cycle]}'.
+;; Retention-cycle fragments (spec §3.2-3.3, §10.10). Rule R reclaims a
+;; cycle of references once nothing reaches it, and keeps one a root still
+;; reaches by a path the counts do not see:
 ;;   :creator-cycle       a creation that depends on its creator: direct,
-;;                        through a sibling, or nested; adopted or released
-;;                        by a re-run (unreachable once let go)
+;;                        through a sibling, nested, or with forward garbage
+;;                        behind it; adopted or released by a re-run
 ;;   :creator-task-cycle  one or two tasks awaiting their creator, optionally
-;;                        inside finally regions (unreachable once let go)
+;;                        inside finally regions (their cleanup order)
 ;;   :scope-cycle         a task of C's task awaits C; held by an open explicit
-;;                        scope or a host-awaited sibling task (live), or by
-;;                        nothing (unreachable)
-;;   :dup-member          a task awaits (await-all [K K]) of its creator K;
-;;                        live while K's creator holds K, unreachable after
-;;   :savepoint-cycle     held by a pending publication (root 6), and in an
-;;                        instance by its pending activation (root 5) (live)
-(def gap-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member :savepoint-cycle])
+;;                        scope or a host-awaited sibling task, or by nothing
+;;   :dup-member          a task awaits (await-all [K K]) of its creator K
+;;   :nested-cycle        two cycles sharing a row
+;;   :m2-cycle            a host-awaited sibling cancelled while its cleanup
+;;                        waits: its run is done long before it retires
+;;   :detach-cycle        the host-awaited sibling is detached to the root
+;;   :savepoint-cycle     held by a pending publication (root 6) or an unborn
+;;                        instance's pending activation (root 5); a second
+;;                        pending savepoint that an instance does not hold
+;; :savepoint-cycle stays out of the default pool: the model's layer 1 has no
+;; publications, so it demotes what the spec's root 6 keeps (a documented
+;; model gap). Pools: the gate's `:pool` option (:default, :cycle,
+;; :model-gap) or `:fragments`.
+(def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
+                      :nested-cycle :m2-cycle :detach-cycle])
+(def model-gap-fragments [:savepoint-cycle])
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -256,7 +261,7 @@
       ;; again, and after a second write (a re-run of the demoted C).
       :creator-cycle
       (let [s (add :signal [x] [])
-            shape (choose rng [:direct :sibling :nested])
+            shape (choose rng [:direct :sibling :nested :tail])
             stop (when (.nextBoolean rng) x)
             c (add :creator-cycle [s shape stop] [s])
             oc (add :observe [c] [c])
@@ -319,6 +324,60 @@
             w2 (add :write [s (inc y)] [s u])]
         (read! p (inc y) w2))
 
+      ;; C creates K (K awaits C), K creates K2 (K2 awaits K); all three are
+      ;; observed and read, let go in some order, and C is read again
+      :nested-cycle
+      (let [s (add :signal [x] [])
+            c (add :nested-cycle [s] [s])
+            oc (add :observe [c] [c])
+            r0 (read! c x oc)
+            k (add :cell [c :k] [c r0])
+            ok (add :observe [k] [k])
+            rk (read! k [:k x] ok)
+            k2 (add :cell [c :k2] [c rk])
+            ok2 (add :observe [k2] [k2])
+            rk2 (read! k2 [:k2 [:k x]] ok2)
+            order (let [l (java.util.ArrayList. [oc ok ok2])] (java.util.Collections/shuffle l rng) (vec l))
+            last-u (reduce (fn [prev o] (add :unobserve [o] [o prev])) rk2 order)]
+        (read! c x last-u))
+
+      ;; M2: T1's sibling task T2, host-awaited, with a materialized run scope,
+      ;; is cancelled while a finally region waits on a cleanup operation; C is
+      ;; let go before, and the cleanup finishes after
+      :m2-cycle
+      (let [s (add :signal [x] [])
+            g (add :deferred [] [])
+            target (add :fork [] [])
+            c (add :m2-cycle [s g target] [s g target])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            t2 (add :cell [c :t2] [c parked])
+            hw (add :watch-result [t2] [t2])
+            u (add :unobserve [oc] [oc hw])
+            settled (add :fence [] [u])
+            cancel (add :cancel [t2] [t2 settled])
+            waiting (add :fence [] [cancel])
+            finish (add :m2-finish [c y] [c waiting])]
+        (add :fence [] [finish]))
+
+      ;; D: T1 detaches its host-awaited sibling T2 to the root scope after g1;
+      ;; C is let go before
+      :detach-cycle
+      (let [s (add :signal [x] [])
+            [g1 g2 g3] (repeatedly 3 #(add :deferred [] []))
+            c (add :detach-cycle [s g1 g2 g3] [s g1 g2 g3])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            t2 (add :creation [c] [c parked])
+            hw (add :watch-result [t2] [t2])
+            u (add :unobserve [oc] [oc hw])
+            settled (add :fence [] [u])
+            d1 (add :deliver [g1 x] [g1 settled])
+            moved (add :fence [] [d1])
+            d2 (add :deliver [g2 y] [g2 moved])
+            d3 (add :deliver [g3 y] [g3 d2])]
+        (read! c x d3))
+
       ;; C creates task K and awaits it; K spawns T, which awaits C, and parks at
       ;; a savepoint. C is let go while the publication is pending, which keeps
       ;; the cycle live (root 6). Optionally an instance is made and written
@@ -326,22 +385,40 @@
       ;; released unborn. C is observed again: its run must still be the parked
       ;; one, so resuming the publication completes C. (Resumed or activated
       ;; while nothing else holds the cycle, the run would be garbage, §3.3.)
+      ;; The second shape parks two tasks: K2 (whose task awaits C) first, K1
+      ;; after `g`; the instance of K1's publication holds K1 only (T-c).
       :savepoint-cycle
-      (let [c (add :savepoint-cycle [] [])
-            oc (add :observe [c] [c])
-            parked (add :fence [] [oc])
-            p (add :publication [c] [c parked])
-            u (add :unobserve [oc] [oc p])
-            settled (add :fence [] [u])
-            before (if (.nextBoolean rng)
-                     (let [i (add :instantiate [p] [p settled])
-                           touched (emit! instructions i :signal [0] [])]
-                       (emit! instructions i :release-world [] [touched]))
-                     settled)
-            again (add :observe [c] [c before])
-            r (add :resume [p x] [p again])
-            done (read! c [:k x] r)]
-        (add :unobserve [again] [again done])))))
+      (if (.nextBoolean rng)
+        (let [g (add :deferred [] [])
+              c (add :savepoint-cycle2 [g] [g])
+              oc (add :observe [c] [c])
+              parked (add :fence [] [oc])
+              u (add :unobserve [oc] [oc parked])
+              d (add :deliver [g x] [g u])
+              both (add :fence [] [d])
+              p (add :publication [c] [c both])
+              i (add :instantiate [p] [p])
+              touched (emit! instructions i :signal [0] [])
+              gone (emit! instructions i :release-world [] [touched])
+              again (add :observe [c] [c gone])
+              r (add :resume [p y] [p again])
+              done (read! c [:k1 y] r)]
+          (add :unobserve [again] [again done]))
+        (let [c (add :savepoint-cycle [] [])
+              oc (add :observe [c] [c])
+              parked (add :fence [] [oc])
+              p (add :publication [c] [c parked])
+              u (add :unobserve [oc] [oc p])
+              settled (add :fence [] [u])
+              before (if (.nextBoolean rng)
+                       (let [i (add :instantiate [p] [p settled])
+                             touched (emit! instructions i :signal [0] [])]
+                         (emit! instructions i :release-world [] [touched]))
+                       settled)
+              again (add :observe [c] [c before])
+              r (add :resume [p x] [p again])
+              done (read! c [:k x] r)]
+          (add :unobserve [again] [again done]))))))
 
 (defn- mixed-seed [seed index]
   (unchecked-add (long seed) (unchecked-multiply -7046029254386353131 (long index))))
@@ -389,8 +466,9 @@
 (defn -main
   "Print portable program/schedule pairs for the Node recorder."
   [arg]
-  (let [{:keys [seed offset size samples?] n :count}
-        (merge {:seed 20261129 :offset 0 :size 4 :count 32} (edn/read-string arg))]
+  (let [{:keys [seed offset size samples? pool] n :count}
+        (merge {:seed 20261129 :offset 0 :size 4 :count 32} (edn/read-string arg))
+        pool (case pool nil fragments :cycle cycle-fragments :model-gap model-gap-fragments)]
     (prn (vec (if samples?
                 (for [program (cons (z66b-sample)
                                     (for [kind [:cycle :world-close :close-reservation :vanished-key :reshaped-reads
@@ -401,7 +479,7 @@
                       schedule (schedules seed offset size)]
                   {:program program :schedule schedule})
                 (for [i (range offset (+ offset n)) schedule (schedules seed i size)]
-                  {:program (generate seed i size) :schedule schedule}))))))
+                  {:program (generate seed i size pool) :schedule schedule}))))))
 
 (defn without-instructions
   "Remove the requested commands and the commands that depend on their effects."

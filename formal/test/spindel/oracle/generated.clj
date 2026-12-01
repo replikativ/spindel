@@ -2,10 +2,11 @@
   "Engine/model oracle and D1 repeatability gate. From formal/:
    clojure -M:oracle '{:seed 20261129 :count 10000}'
    clojure -M:oracle '{:determinism? true :count 1000}'
-   clojure -M:oracle '{:fragments [:creator-cycle :creator-task-cycle] :count 32}'
-   `:fragments` replaces the program generator's fragment pool
-   (`program/fragments`); `program/gap-fragments` are the ones expected to
-   diverge until their gap is closed."
+   clojure -M:oracle '{:pool :cycle :count 32}'
+   `:pool` picks the program generator's fragment pool: :default
+   (`program/fragments`), :cycle (`program/cycle-fragments`) or :model-gap
+   (`program/model-gap-fragments`, expected to diverge until the model
+   carries publications); `:fragments` names fragments directly."
   (:require [clojure.data :as data]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -320,8 +321,12 @@
         (update :executor-contended-turns + (count (filter #(< 1 (first %)) (:decisions run)))))))
 
 (defn gate [options]
-  (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count
-         pool :fragments :or {pool program/fragments}} (merge defaults options)
+  (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count} (merge defaults options)
+        pool (or (:fragments options)
+                 (case (:pool options :default)
+                   :default program/fragments
+                   :cycle program/cycle-fragments
+                   :model-gap program/model-gap-fragments))
         start (System/nanoTime)
         deadline (+ start (* seconds 1000000000))
         summary (fn [done stats status]
