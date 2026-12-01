@@ -2,7 +2,9 @@
   "Synchronous JVM/Node reactive graph measurements against Missionary b.46.
    Both graphs use the same source changes and final observed values. Spindel
    retains forkable world state; Missionary's signal graph does not. The
-   lifecycle kinds (l0, task-await) pair one-shot tasks with m/sp and m/dfv.
+   lifecycle kinds (l0, task-await, task-in-task) pair one-shot tasks with
+   m/sp and m/dfv; task-in-task awaits a child task inside a running task
+   (no host entry for the child), against m/? of an m/sp inside an m/sp.
 
    JVM: clojure -M:bench -m org.replikativ.spindel.missionary-comparison
    Node: clojure -M:bench:bench-js && node target/bench/compare.js
@@ -296,7 +298,10 @@
                                          d (core/deferred w)
                                          t (core/task (inc (core/await d)))]
                                      (core/value-async t (fn [v err?] (if err? (fail v) (ok v))))
-                                     (core/deliver! d i))))
+                                     (core/deliver! d i)))
+                :task-in-task (fn [] (let [i (vswap! input inc)]
+                                       (core/value-async (core/task (inc (core/await (core/task i))))
+                                                         (fn [v err?] (if err? (fail v) (ok v)))))))
         census (volatile! nil)
         ;; *world* is bound once, outside the measured loop (missionary has no
         ;; ambient context to bind). The world barrier is inside the timed
@@ -305,7 +310,7 @@
                       (measure-updates step! warmup n
                                        (when (verify-rows?) #(vreset! census (settle-census w)))
                                        #?(:clj #(core/host-call! w (fn [] nil)) :cljs nil)))]
-    (when-not (and (= (cond-> (+ n warmup) (= kind :task-await) inc) @last-value)
+    (when-not (and (= (cond-> (+ n warmup) (#{:task-await :task-in-task} kind) inc) @last-value)
                    (= (+ n warmup) @seen))
       (throw (ex-info "spindel lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
     (merge (cond-> (assoc measurement :checksum (hash @last-value) :deliveries @seen)
@@ -340,9 +345,11 @@
                 :task-await (fn [] (let [i (vswap! input inc)
                                          d (m/dfv)]
                                      ((m/sp (inc (m/? d))) ok fail)
-                                     (d i))))
+                                     (d i)))
+                :task-in-task (fn [] (let [i (vswap! input inc)]
+                                       ((m/sp (inc (m/? (m/sp i)))) ok fail))))
         measurement (measure-updates step! warmup n)]
-    (when-not (and (= (cond-> (+ n warmup) (= kind :task-await) inc) @last-value)
+    (when-not (and (= (cond-> (+ n warmup) (#{:task-await :task-in-task} kind) inc) @last-value)
                    (= (+ n warmup) @seen))
       (throw (ex-info "missionary lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
     (assoc measurement :checksum (hash @last-value) :deliveries @seen)))
@@ -438,7 +445,7 @@
   (cond
     (= kind :particle)
     ((case implementation :spindel run-spindel-particle :missionary-cp run-missionary-particle) n warmup)
-    (#{:l0 :task-await} kind)
+    (#{:l0 :task-await :task-in-task} kind)
     ((case implementation :spindel run-spindel-lifecycle :missionary-cp run-missionary-lifecycle) kind n warmup)
     (= kind :child)
     ((case implementation
@@ -467,7 +474,7 @@
                                                 "fanout,chain,diamond,fanin") #","))]
     #?(:clj (let [^ThreadMXBean bean (ManagementFactory/getThreadMXBean)]
               (.setThreadAllocatedMemoryEnabled bean true)))
-    (when (and (some #{:l0 :task-await} kinds) (some #{:missionary} implementations))
+    (when (and (some #{:l0 :task-await :task-in-task} kinds) (some #{:missionary} implementations))
       (throw (ex-info "Lifecycle kinds pair spindel with missionary-cp"
                       {:kinds kinds :engines implementations})))
     (doseq [kind kinds trial (map #(+ offset %) (range repeats))
