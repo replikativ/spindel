@@ -111,14 +111,16 @@
 ;; D2: the same static tree, the same keywords on every platform
 
 (def ^:private d2-expected
-  ;; generated on the JVM from addressing-fixture/tree; Node must agree
-  [[:div :el-1668504a-c61a-5bd2-8050-b30ec27309db]
-   [:span :el-1ba67d83-54c4-52df-a4b8-32183fb58a6d]
-   [:ul :el-295ef1b2-32ce-5686-ba56-c2ebb39dd0ff]
-   [:li :keyed-2d69bf6e-2cfd-58ea-80d0-31b9b2a179bc]
-   [:li :el-176260a0-29b5-582d-b488-fd28a6f14d38]
-   [:li :el-202cbdc2-828c-5e8d-9f90-8274717f0115]
-   [:span :el-303bd29c-b3cf-510d-abcd-635de2457ec2]])
+  ;; generated on the JVM from addressing-fixture/tree; Node must agree.
+  ;; Regenerated when the fixture moved to tests.dom (the site hash covers
+  ;; the namespace); JVM and Node both produced these before the update.
+  [[:div :el-0142a204-e7ad-58cd-95d7-773349854973]
+   [:span :el-215c920c-ab63-5fac-8e11-ed85d71ec30b]
+   [:ul :el-38ab501f-529f-50ce-9f85-1c4be308ffb6]
+   [:li :keyed-0fe6dc73-8393-553c-9e2d-4511a80318e8]
+   [:li :el-0dfc2427-d66e-52ec-a2be-060f147efa14]
+   [:li :el-1da26b9e-6d2c-5337-a6de-3d6b91471b35]
+   [:span :el-2e6e455b-e35d-592c-85ed-f0bc7c86f17c]])
 
 (deftest d2-same-addresses-on-every-platform
   (is (= d2-expected (addrs (fx/tree)))))
