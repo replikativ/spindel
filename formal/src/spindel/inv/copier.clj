@@ -2,22 +2,25 @@
   "The spec's literal layer-1 invariants (§6) as theorems through the model's step `world-step`,
   kernel-checked (Init only). Predicates: spindel.inv's `lit-*` and `inv-i10-task`.
 
-  Bundles (well-formed plus a rest part; the bundle record, the cells and the copier are
-  spindel.pres.part's: every composite well-formed lemma of `step-well-formed` is re-checked for the
-  bundle by `lcopy!` from primitive lemmas and overrides, or restated from the generic tree):
+  The namespace name is historical: the source-level lemma copier (`lcopy!`) that used to live here is
+  deleted (notes/proof-layout.md §5y). Every bundle now goes through the generic step tree.
+
+  Bundles (well-formed plus a rest part; the bundle record and the cells are spindel.pres.part's: every
+  composite well-formed lemma of `step-well-formed` is restated for the bundle from the generic tree,
+  spindel.pres.tree):
     i10-task   I10, task part: every run's `of` is below the allocator, every run of a task K is K.run,
          a task without result has its run, not done. Stated over key projections of the run and
          task rows (`run-keys`, `task-keys`), so an edit that keeps the keys is a frame. Its lemmas here:
          a run made alive (resume, park: `i10-task-run-upd-up`), the exempt rest `i10-task-exempt` (T14's local part
          and T12: the run is done, its task gets its result), T13 (`retire-rest`), run creation
          (T4 `i10-task-spawn-rows-hand`, T5/T11 `i10-task-comp-run-hand`), the Rule R filter (alive runs are kept:
-         `normalized` of every round, from P2 with acts-alive). Not copied: it goes through the
+         `normalized` of every round, from P2 with acts-alive). It goes through the
          generic tree (spindel.pres.tree), with its table and step in spindel.inv.i10-task.
     comp-exists   T11 keeps C: computation cx exists through the predecessor's cancel and the cut.
     i9-res   I9, resources: every resource's owner is below the allocator and listed in its run's
          `resources`, phases are valid, and `lit-i9-res`. Its lemmas here: a resource row change
          that keeps id and owner (`i9-res-res-upd-q`), T14's cancel-res (`i9-res-cancel-mid`), T17 arm
-         (`i9-res-arm-hand`), T15 ack (`i9-res-ack-raw-hand`). Not copied: it goes through the generic tree, with
+         (`i9-res-arm-hand`), T15 ack (`i9-res-ack-raw-hand`). It goes through the generic tree, with
          its table and step in spindel.inv.i9-res.
 
   Theorems (step-i10-task and step-lit-i10-task, I10's task part, are in spindel.inv.i10-task;
@@ -137,8 +140,8 @@
 (a/theorem i10-task-rest-bump [w :- World] (=> (= (i10-task-rest w) true) (= (i10-task-rest (bump w)) true))
   (intro h) (simp only [bump]) (exact (i10-task-rest-next w (+ (:next-id w) 1) h (Nat.le_succ (:next-id w)))))
 
-;; Part B, the bundle copier and the declaration front end (`mk-bundle`, `prim!`, `defpart`, `lcopy!`),
-;; is spindel.pres.part.
+;; Part B, the declaration front end (`mk-bundle`, `prim!`, `defpart`), is spindel.pres.part; the generic
+;; step tree (`part!`, `restate!`) is spindel.pres.tree.
 
 ;; ---------------------------------------------------------------------------
 ;; The part i10-task: I10, task part (spec §6 I10; formal/notes/proof-layout.md §4.5). Here: its predicate

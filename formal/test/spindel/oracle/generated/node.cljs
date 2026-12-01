@@ -1,6 +1,6 @@
 (ns spindel.oracle.generated.node
   "Run JVM-generated EDN cases on Node. With an output path, export journals
-   for strict replay on the JVM. Without one, run the D1 repeatability gate."
+   for strict replay on the JVM. Without one, run the replay determinism gate."
   (:require [cljs.reader :as edn]
             [spindel.oracle.generated.driver :as driver]
             ["fs" :as fs]))

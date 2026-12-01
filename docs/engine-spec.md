@@ -2048,9 +2048,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      `converged ⇒` the result is sound and closed, hence equals `live`. The
      oracle asserts `converged`. Fuel sufficiency is proved for normalization
      (P1/P2), cascades (P4), reactivation (P6/P8), the obligation reach, the
-     scope subtree and ancestors, and the cycle reach. It is open for the I12
-     raise loop, Derive/blocked, the dirty cone and `cur-scope`. There, fuel
-     is a parameter and convergence is checked by flags.
+     scope subtree and ancestors, the cycle reach and the blocked set
+     (Derive). It is open for the I12 raise loop, the dirty cone and
+     `cur-scope`. There, fuel is a parameter and convergence is checked by
+     flags.
    - `step : World × item → Outcome` is sequential (D0). Items are slice
      effects with opaque continuation ids, completions, scheduling choices and
      ingress items. The step is `world-step w it = then-rule-r (raw w it)`: `raw`
@@ -2066,10 +2067,11 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      links (`chain-start` … `chain`), each adding one campaign's parts.
    - No Mathlib: Init's `List` lemmas suffice.
 
-   Size: about 77k lines in 70 namespaces grouped by topic
+   Size: about 81k lines in 77 namespaces grouped by topic
    (`formal/README.md` has the map, the name legend and the old names); about
-   6,000 theorems are written by hand and about 10,200 are generated from the
-   tree for the parts (kernel-checked like the rest).
+   6,200 theorems are written by hand and about 10,600 are generated from the
+   tree for the parts (kernel-checked like the rest; 16,816 in all,
+   2026-12-01).
 
 2. **Safety.** The model's top invariant is
    `inv w := chain w ∧ i5-seen w ∧ inv-i9 w ∧ inv-i10-slice w ∧ i3 w`
@@ -2162,7 +2164,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    including JVM-hosted SCI: on Node, opaque identities are interned to
    distinct positive ids as on the JVM (`tests.verify-identity-test`), and
    the generated oracle's Node driver exports journals that the JVM replays
-   strictly, or runs the D1 repeatability gate. Other Node tests check
+   strictly, or runs the replay determinism gate (below). Other Node tests check
    observable behavior. Replay checks declaration edges against the installation and
    transfer history and checks target birth in the world or family journal. The adapter
    lemmas cover shared registration, first terminal claim, late withdrawal
@@ -2195,9 +2197,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - After each commit:
      - the projected engine state is compared with the model as id-keyed
        sets;
-     - executable invariant checks (`inv-all`, `lit-all`) run as tripwires.
-       The proved `inv` itself is evaluated on every replayed world of
-       samples 4, 5 and 13 (`top_test`), not on every replayed state;
+     - executable invariant checks (`inv-all`, `lit-all`, P10's
+       `cur-open-ok`, I14's `i14-ordered`) run as tripwires. The proved `inv`
+       itself is evaluated on every replayed world of samples 4, 5 and 13
+       (`top_test`), not on every replayed state;
      - refusals are compared through `Outcome.accepted`. Samples 43–50 drive
        the refusals of T21, the cycle, pins and handles, resources and the
        semaphore maximum.
@@ -2208,6 +2211,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      signature (not necessarily minimal)
      and replays a stored witness with `{:replay path}` (test.check is not
      used).
+   - The **replay determinism gate** (`{:determinism? true}`) runs each
+     generated program twice under the same schedule and requires identical
+     family journals: items, ids, allocator values and refusal snapshots. It
+     checks the engine alone (deterministic addressing), not the model.
 
 5. **The body contract:** B1–B8 property tests in partial-cps and spindel.
 

@@ -3,8 +3,12 @@
 A machine-checked model of the engine in `src/org/replikativ/spindel/` and of its specification
 `docs/engine-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
 kernel and tactics in Clojure syntax). Every namespace is checked by the ansatz kernel when it loads;
-there is no `sorry`, `admit` or axiom, and only Lean's `Init` is used (no Mathlib). The model is not
-part of the spindel jar (`build.clj` packages `src/` only). The ansatz version is pinned in `deps.edn`.
+there is no `sorry`, `admit` or axiom of its own, and only Lean's `Init` is used (no Mathlib).
+`spindel.trust-test` walks the kernel dependency closure of the headline theorems: it holds no `sorryAx`
+and only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`; `sys-reach-rinv` needs
+`propext` only), and the test pins each headline's statement and the meaning of the definitions it
+mentions. The model is not part of the spindel jar (`build.clj` packages `src/` only). The ansatz
+version is pinned in `deps.edn`.
 
 ## What is proved, in plain words
 
@@ -63,7 +67,7 @@ or an `ON DELETE CASCADE` that deletes row by row and is consistent again only w
 The proof has four layers.
 
 1. **A step is a raw transition followed by Rule R.** `world-step w it = then-rule-r (raw w it)`. `raw` applies
-   the item (`transition`, a case split over the 49 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
+   the item (`transition`, a case split over the 50 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
    accepted await). `then-rule-r` runs Rule R (`rule-r`: rounds of `normalize` then `rule-r-filter`, bounded
    by fuel) if the item was accepted, and keeps the input world if it was refused.
 2. **Every transition is glue around primitive edits.** The glue is case splits on a lookup or a guard,
@@ -182,7 +186,7 @@ Kernel names are global; find a name with `grep -rn "(a/theorem NAME \["` (or `a
 
 1. `inv`, `inv-step`, `WorldReach`, `reach-inv` (`top`): the headline and its four-line induction.
 2. `World` (`state`), `Item` (`step`): the state (11 row tables, `pins`, `pending-act`, `released`,
-   `next-id`) and the 49 items.
+   `next-id`) and the 50 items.
 3. `world-step`, `raw`, `then-cancel-losers`, `then-rule-r`, `transition` (`engine`), `rule-r`, `rule-r-round` (`rule`): what a
    step is.
 4. `well-formed`, `well-formed-parts`, `well-formed-intro` (`edits`): the base every part sits on.
@@ -214,12 +218,14 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | Part | Namespaces | What |
 |------|------------|------|
 | Transition system | `state`, `edits`, `reach`, `retain`, `step`, `rule`, `engine` | tables and rows; primitive table edits and the base invariant `well-formed`; least fixpoints and worklists; retention (`live`, storage, Rule R's filter); the `Item` type and raw transitions; Rule R and the cancel family; the transitions that create runs, `raw` and `world-step` |
-| | `ledger`, `owned` | the task/scope completion ledger (derived); owned forks as world operations |
+| | `ledger`, `owned`, `world-close`, `cleanup` | the task/scope completion ledger (derived); owned forks as world operations; world close and the owned-child acknowledgement ledger (Z#66 slice 2); lexical finalizer control (Z#66 slice 1: tokens, waits, boundaries) |
+| | `rerun` | T27, the host write to a computation's rerun source. Not an `Item`: only `well-formed` is proved for it, and the oracle applies it directly |
 | Predicates | `inv`, `local` | one executable Bool predicate per invariant of spec §6 (the tripwires the oracle runs), the spec's literal readings `lit-*`, I13 as guard lemmas, L1, I9 and I10's slice half; Z#77's LOC1/LOC2 |
 | Headline, layer 1 | `top` | `inv`, `inv-step`, `WorldReach`, `reach-inv` |
 | Layer-1 invariant proofs | `inv.*` | the bundle chain `chain-start ⊂ … ⊂ chain` (next section), one namespace per invariant |
 | | `inv.members.*` | h-mem2 (the bundle `current-members`, P11), one namespace per group of transitions |
-| Progress | `progress.*` | fuel sufficiency and termination (P1–P12), L2 measures, L5 safety |
+| Progress | `progress.*` | fuel sufficiency and termination (P1–P12), L2 measures, L5 safety; `progress.z59`, `progress.z59-step`: Z#59 (leaves, not on the headline) |
+| I15 | `inv.i15`, `inv.i15-witness` | I15 coherence of results over a producer tape (not part of `inv`; universal preservation open) |
 | Completion (C1, C1c) | `completion.*` | released and quiet worlds, completion stability, open scopes, draining of inherited markers |
 | Layer 2 | `layer2.sys`, `layer2.skip`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`bump`); `sysinv`, `SysReach`, `sys-reach-inv` |
 | Physical | `layer2.mvcc` | the MVCC row representation (tokens, versions, copy maps), `mv-refinement` |
@@ -503,8 +509,10 @@ reachable slot separation invariant and the correspondence for row edits, releas
 | P12 | I14 acyclic | proved | `step-i14-total` (`inv.i14`) |
 
 Fuel with no sufficiency theorem (fuel is a parameter, convergence a checked flag): the I12 raise loop
-(an exhausted raise refuses T6), Derive/blocked (`blocked-complete` assumes `blocked-converged`), the
-dirty cone and `cur-scope`.
+(an exhausted raise refuses T6), the dirty cone and `cur-scope`. The Derive/blocked worklist always
+converges (`blocked-converged-all`, `progress.measures`); its completeness against `Derive`
+(`blocked-complete`, `engine`) still takes a closure premise (every non-leaf member debtor of a candidate
+is a candidate), which is not proved for reachable worlds and which no headline theorem uses.
 
 ## Trust boundary
 
@@ -512,10 +520,10 @@ dirty cone and `cur-scope`.
   loads. Generated theorems (the tree's) are checked like hand-written ones.
 - **Model against spec.** The model's predicates and transitions are read against
   `docs/engine-spec.md`; the namespaces' docstrings name the spec items they cover and list the
-  readings where the model differs from the spec's wording (engine.clj's B1-B10, rule.clj's readings,
+  readings where the model differs from the spec's wording (engine.clj's B1-B24, rule.clj's readings,
   inv.clj's predicates).
 - **Model against engine: the oracle.** The engine is not verified. `test/spindel/oracle.clj` replays
-  commit logs recorded from the engine (samples 1-65 in `test/spindel/oracle/`, generated by
+  commit logs recorded from the engine (samples 1-86 in `test/spindel/oracle/`, generated by
   `oracle/gen/`) through `world-step` and the layer-2 operations, and compares every committed state
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
@@ -541,6 +549,9 @@ says how to run it).
 
 ## Notes
 
+- `STATUS.md`: one row per §6 item, P1–P12, D0 and G5 with its status, theorems and gap (generated,
+  checked by `spindel.status-test`).
+- `docs/readings.md`: every place the model reads the spec non-literally, with its decision.
 - `notes/LAYER2.md`: the design note for layer 2.
 - `notes/ansatz-fixes.md`: the ansatz gaps found by the model and the obligations tracker;
   `notes/ansatz-gaps.md`: their repros.

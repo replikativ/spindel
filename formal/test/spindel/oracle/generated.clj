@@ -1,5 +1,5 @@
 (ns spindel.oracle.generated
-  "Engine/model oracle and D1 repeatability gate. From formal/:
+  "Engine/model oracle and replay determinism gate (engine-spec §11.4). From formal/:
    clojure -M:oracle '{:seed 20261129 :count 10000}'
    clojure -M:oracle '{:determinism? true :count 1000}'"
   (:require [clojure.data :as data]
@@ -63,14 +63,19 @@
                          {:kind :tooling :event :missing-refusal-cut :world k :commit i :item item}))
                      (map-indexed vector log))))
          family)
-   (let [model (oracle/replay-family family :strict? true :fail-fast? true :logged-only? true :i15? true
-                                     :checked-step checked-step :close-events close-events)]
+   (let [model (binding [oracle/*legacy-absent* #{}]
+                 (oracle/replay-family family :strict? true :fail-fast? true :logged-only? true :i15? true
+                                       :checked-step checked-step :close-events close-events))]
      (or
       (some (fn [[k {:keys [res]}]]
               (or (when-let [d (first (:divergences res))]
                     (assoc d :kind :model-replay :event (first (:item d)) :world k))
                   (when-let [tag (first (keys (:skipped res)))]
-                    {:kind :tooling :event :unmodelled-item :tag tag :world k})))
+                    {:kind :tooling :event :unmodelled-item :tag tag :world k})
+                  ;; a re-synced world is not reachable by steps, so `reach-inv` would not cover it
+                  ;; (a skipped item also re-syncs; it is reported above as what it is)
+                  (when (pos? (:resyncs res 0))
+                    {:kind :tooling :event :resync :world k :resyncs (:resyncs res)})))
             model)
       (oracle/check-close-events close-events family model)
       (when-let [obs (first (oracle/check-observations family model observations))]
@@ -182,7 +187,7 @@
 (defn- elapsed [start] (/ (- (System/nanoTime) start) 1e9))
 
 (defn- persist! [determinism? seed index p schedule result seconds]
-  (let [path (io/file failure-dir (str (when determinism? "d1-") "seed-" seed "-program-" index ".edn"))
+  (let [path (io/file failure-dir (str (when determinism? "determinism-") "seed-" seed "-program-" index ".edn"))
         runner (if determinism? run-determinism-case run-case)
         reduced (shrink runner p schedule result seconds)]
     (io/make-parents path)
