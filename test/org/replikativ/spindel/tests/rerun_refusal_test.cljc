@@ -1,8 +1,9 @@
 (ns org.replikativ.spindel.tests.rerun-refusal-test
   "T27: `rerun!` is a host write to a computation's rerun source, refused as
    `write!` is: in a sealed world (C2) and in a released one (Z#56/Z#68), at
-   the call, or in its item when the seal or release landed while it was
-   queued. A refused rerun commits nothing."
+   the call (also from inside the world's gate), or in its item when the
+   seal or release landed while it was queued. A refused rerun commits
+   nothing."
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
             [org.replikativ.spindel.core :as core :refer [spin]]
@@ -85,3 +86,29 @@
            (is (= [false] (reruns w id)) (name shut))
            (is (= before (state)) "no epoch step, validity or restart change")
            (when (= shut :seal) (core/release-world! w)))))))
+
+#?(:clj
+   (deftest a-rerun-inside-the-gate-after-release-is-refused-as-a-write
+     ;; T21/Z#68: an item of the world, admitted before the release and run
+     ;; after it, holds the gate; its write! and rerun! are both refused at
+     ;; the call, before any item (likewise after a seal, C2)
+     (doseq [shut [:release :seal]]
+       (let [w (core/world {:verify? true})
+             s (core/signal w 0)
+             c (comp-in w)
+             _ (is (= 1 (core/value c)))
+             id (id-of c)
+             res (promise)
+             lk (rw/g w rw/W-LOCK)
+             queued #(count (seq (rw/g w rw/W-INGRESS)))]
+         (hs/lock! lk)
+         (let [sealing (when (= shut :seal) (future (core/seal! w)))]
+           (when sealing (is (wait-until #(= 1 (queued)))))
+           (core/send-world! w #(deliver res [(refusal (fn [] (core/write! s 1))) (refusal (fn [] (core/rerun! c)))]))
+           (when (= shut :release) (core/release-world! w))
+           (hs/unlock! lk)
+           (#'core/process! w)
+           (some-> sealing (deref 2000 ::timeout)))
+         (is (= (if (= shut :seal) [:sealed :sealed] [:released :released]) (deref res 2000 ::timeout)) (name shut))
+         (is (empty? (reruns w id)) "refused before any item")
+         (when (= shut :seal) (core/release-world! w))))))
