@@ -3751,9 +3751,10 @@
 
 (defn- cycle-pass!
   "§3.3 for retention cycles (§10.10): searches every candidate of
-   W-PURPLE; demotes the non-idle computations and cancels the alive runs
-   of every set found dead, in ID order (the model's table order), and
-   queues each dead scope's parent: the scope no longer holds it."
+   W-PURPLE; cancels the alive runs, then demotes the non-idle
+   computations of every set found dead, each in ID order (the model's
+   round: step 1.2, then 1.3, in table order), and queues each dead
+   scope's parent once: the scope no longer holds it."
   [w]
   (let [pq (g w rw/W-PURPLE)
         cands (acopy pq)
@@ -3777,14 +3778,16 @@
                 (let [y (anth visited j)]
                   (hs/mput! memo (g y rw/ID) ::dead)
                   (vswap! dead assoc (g y rw/ID) y))))))))
+    ;; §3.3 step 1.2 before 1.3: a cancelled task is final, so the dep edges
+    ;; on it are gone before a demotion takes its validity from the rest
     (let [ys (vals @dead)]
+      (doseq [y ys]
+        (when (== rw/T-RUN (gl y rw/TYPE))
+          (let [r (rv w y)] (when (run-alive? r) (cancel! w r ::cancelled)))))
       (doseq [y ys]
         (when (comp? y)
           (let [c (rv w y)]
             (when (and (not (g c rw/C-IDLE)) (not (g c rw/C-DOOMED))) (demote! w c)))))
-      (doseq [y ys]
-        (when (== rw/T-RUN (gl y rw/TYPE))
-          (let [r (rv w y)] (when (run-alive? r) (cancel! w r ::cancelled)))))
       ;; a dead scope no longer holds its parent; it stays dead (nothing live
       ;; reaches it again), so its parent is queued once
       (doseq [y ys]
