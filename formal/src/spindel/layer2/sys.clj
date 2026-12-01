@@ -159,7 +159,7 @@
 ;; ---------------------------------------------------------------------------
 ;; L1: a layer-1 item in world k
 
-;; C2 seal (spec §9, Z#74): a sealed world refuses, inside the item, the host items that change a source (T2 write
+;; C2 seal (spec §9, Z#74): a sealed world refuses, inside the item, the host items that change a source (T2 write, T27 rerun
 ;; and swap, deliver, post, semaphore release, append, close: an {:accepted false} entry, as a closed source's), so
 ;; that its diff stays as sealed. The admissions (spawn-top, create-comp-top, observe) are refused at admission (a
 ;; throw, no item), which this layer does not see: an admission taken before the seal is processed as usual, and
@@ -217,7 +217,7 @@
     (drain ids) false
     (retire-local v) false
     (reject st x) false
-    (rerun c) false
+    (rerun c) true
     (inherit z) false))
 (a/defn seal-shut [sealed :- Bool, w :- World, it :- Item] Bool
   (Bool.and sealed (Bool.and (seal-item it) (Bool.not (slice-held w)))))

@@ -939,7 +939,9 @@
 
 ;; T27 (§4.1): the host's write to computation `cid`'s implicit rerun source. An idle computation is
 ;; invalidated (validity := the sentinel, `comp-invalidate-row`); otherwise it is due again (epoch + 1,
-;; `restart`) and §4.5.1 marks from it. No token, no released or sealed check (engine `rerun!`).
+;; `restart`) and §4.5.1 marks from it. No token. A host write (T27): refused like `write` in a released
+;; world outside a slice (`host-item`, Z#56/Z#68) and in a sealed one (layer 2's `seal-item`, C2), the engine
+;; `rerun!`'s refusals; a missing computation is refused here.
 (a/defn t27-invalidate [w :- World, cid :- Nat] World (comp-upd w cid (comp-invalidate-row (:next-id w))))
 (a/defn t27-restart [w :- World, cid :- Nat] World
   (mark-from (comp-upd (comp-upd w cid comp-inc-epoch) cid comp-set-restart) cid))
@@ -3783,7 +3785,7 @@
     (drain ids) false
     (retire-local v) false
     (reject st x) false
-    (rerun c) false
+    (rerun c) true
     (inherit z) false))
 (a/defn slice-held [w :- World] Bool (tbl-any run-slice (:runs w)))
 (a/defn host-item-refused [w :- World, it :- Item] Bool
