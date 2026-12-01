@@ -48,14 +48,15 @@
   the least fixpoint (`blocked-set` = spindel.reach's Derive via `derive-run-l`;
   `blocked-sound`, `blocked-complete`).
 
-  Theorems (per transition: -inv = well-formed preserved, -refuse = a refusal leaves the world
-  unchanged; L4 for the whole step):
-    well-formed-t3-create/-refuse, well-formed-t3-create-top/-refuse, t4-*, t4-top-*, t5-*, t6-*, t11-*, t12-*, t22-*,
-    t22-un-*, t8-full-*, sched-*, t-handle-new-*; t-deliver-*, t-post-*, t-take-* (+ -l4),
-    t-release-*, t-finalize-*, t-cancel-*, t-release-world-*, t-open-scope-* (+ -l4),
-    t-close-scope-*, t-detach-*, t-finally-enter-* / t-finally-exit-* (+ -l4), t-slice-exit-*
-    (-inv, -refuse); well-formed-deliver-fire; C0: t-create-link-*, t-create-link-top-*, t1-stream-*,
-    t1-body-*, t1-top-full-*, t-link-demand-*, t-link-realize-*, t-append-*, t-close-* (-inv, -refuse);
+  Theorems (per transition `<t>`: `well-formed-<t>` = well-formed preserved, `<t>-refuse` = a
+  refusal leaves the world unchanged; L4 for the whole step), for <t> in:
+    t3-create, t3-create-top, t4-spawn, t4-spawn-top, t5-start, t6-await, t11-dispatch, t12-complete,
+    t22-host-await, t22-host-unawait, t8-observe, t8-observe-any-kind, t-schedule, t-handle-new;
+    t-deliver, t-post, t-take (+ -l4), t-release, t-finalize, t14-host-cancel, t21-release-world,
+    t-open-scope (+ -l4), t-close-scope, t-detach, t-finally-enter / t-finally-exit (+ -l4),
+    t-slice-exit; well-formed-deliver-fire; C0: t-create-link, t-create-link-top, t1-create-source,
+    t1-create-source-top, t1-create-stream, t1-create-nonstream, t-link-demand, t-link-realize,
+    t-append, t-close;
     well-formed-raise-loop, well-formed-raise-for, blocked-sound, blocked-complete; well-formed-transition, transition-refuse, transition-l4 (every
     constructor); well-formed-raw, raw-refuse, raw-l4 (with the loser cancel);
     step-refuse, step-l4 (invalid token -> (refuse w)), step-accepted,

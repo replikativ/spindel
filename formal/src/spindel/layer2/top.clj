@@ -1,6 +1,5 @@
 (ns ^:ansatz/lean spindel.layer2.top
-  "Headline statement of layer 2 (correctness stage 1; the namespace's final home is decided by the
-  restructure; layer 1's is spindel.top, which spindel.layer2.sys builds on):
+  "Headline statements of layer 2 (layer 1's are in spindel.top, which spindel.layer2.sys builds on):
 
     sysinv cells pubs := sinv cells && pinv pubs && cinv cells && qsinv cells && qpinv pubs && jinv cells
       sinv / pinv    every live world / live publication basis satisfies the top invariant `inv`
@@ -9,7 +8,9 @@
       jinv           the host joins are well formed
     SysReach        the systems reachable from an initial one by the 29 operations of spindel.layer2.sys,
                     each with the premises (guards) its preservation theorems take
-    sys-reach-inv   SysReach cells pubs -> sysinv cells pubs"
+    sys-reach-inv   SysReach cells pubs -> sysinv cells pubs
+    sys-reach-rinv  SysReach cells pubs -> rinv cells (Z#77 LOC3: a pending fork-local retirement
+                    precedes every item)"
   (:require [ansatz.core :as a]
             [spindel.state :refer :all]
             [spindel.step :refer :all]
