@@ -7,7 +7,7 @@
 ;; obligations, nil before the first) :token (its own kid cell: :none = not yet
 ;; accepted, :installed = accepted by its owner, :done = completed or collected and
 ;; acknowledged; nil for a world nobody can own, such as a fresh root).
-;; From the repository root: clojure -M:bench -i formal/test/spindel/core/oracle/gen/samples-c1.clj
+;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1.clj
 (ns samples-c1
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await spin track]]
@@ -17,7 +17,7 @@
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld
   ([acc] (vworld acc {}))

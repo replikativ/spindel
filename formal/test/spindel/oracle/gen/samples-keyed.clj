@@ -29,7 +29,7 @@
 ;;     adoption basis before the spawn of t2, and the list's completion cancels t1.
 ;;
 ;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/core/oracle/gen/samples-keyed.clj
+;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-keyed.clj
 ;; Generated logs are registered in oracle_test.clj (`keyed-specs`).
 (ns samples-keyed
   (:refer-clojure :exclude [await])
@@ -40,7 +40,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])

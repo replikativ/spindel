@@ -20,7 +20,7 @@
 ;;     the sibling's and the resumed run's copies.
 ;;
 ;; From the worktree root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/core/oracle/gen/samples-fork-init.clj
+;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-fork-init.clj
 (ns samples-fork-init
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task spin await track]]
@@ -28,7 +28,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])

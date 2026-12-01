@@ -13,7 +13,7 @@
     (assert (empty? @errors) @errors)
     (let [log (verify/log w)]
       (assert (= 1 (count (filter #(= :rerun (first (:item %))) log))))
-      (spit (str "formal/test/spindel/core/oracle/log-sample-" n "-w.edn")
+      (spit (str "formal/test/spindel/oracle/log-sample-" n "-w.edn")
             (with-out-str (pp/pprint log))))))
 
 ;; An undemanded fresh computation has no result to reuse on first demand.

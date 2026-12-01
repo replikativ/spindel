@@ -7,13 +7,13 @@
 ;;  3  as 2 with the failed task already complete: the fast path completes the `all` at once
 ;;  4  a computation awaits `all` over a failed computation and two signals: the fast path stops at
 ;;     the failure (the signals' dep edges stay armed, unread)
-;; From the repository root: clojure -M:bench -i formal/test/spindel/core/oracle/gen/probe-z61.clj
+;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/probe-z61.clj
 (ns probe-z61
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await spin track]]
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn settle [] (Thread/sleep 60))

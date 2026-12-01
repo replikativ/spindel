@@ -8,7 +8,7 @@
 ;;     (`[:handle-drop a]`) it is removed in the child. The root keeps its own `a`.
 ;;
 ;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/core/oracle/gen/samples-fork-readopt.clj
+;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-fork-readopt.clj
 ;; Generated logs are registered in oracle_test.clj (`sample-80-fork-readoption`).
 (ns samples-fork-readopt
   (:refer-clojure :exclude [await])
@@ -17,7 +17,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])

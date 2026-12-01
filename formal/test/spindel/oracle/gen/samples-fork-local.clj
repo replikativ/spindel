@@ -26,7 +26,7 @@
 ;;
 ;; From the repository root, with the engine branch's `src` first on the classpath (one -Xmx1g JVM), e.g.
 ;;   clojure -J-Xmx1g -Sdeps '{:paths ["../spindel-v2-aseq/src" "../spindel-v2-aseq/test"]}' -M \
-;;     -i formal/test/spindel/core/oracle/gen/samples-fork-local.clj
+;;     -i formal/test/spindel/oracle/gen/samples-fork-local.clj
 ;; (no :bench alias: its extra path test/ would put this worktree's verify.clj, without the task's :local, ahead of
 ;; the engine's). Generated from e758834.
 ;; Generated logs are registered in oracle_test.clj (`fork-local-specs`).
@@ -38,7 +38,7 @@
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l & [compact?]]
   (spit path (if compact? (str "[" (apply str (map #(str (pr-str %) "\n") l)) "]\n") (with-out-str (clojure.pprint/pprint l))))
   [path (count l) (frequencies (map (comp first :item) l))])

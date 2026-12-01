@@ -1,4 +1,4 @@
-;; From the repo root: clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/core/oracle/gen/samples-i15.clj
+;; From the repo root: clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-i15.clj
 (ns samples-i15
   (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]
@@ -13,7 +13,7 @@
 (defn dump! [name w]
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 ::timeout)))
-  (spit (str "formal/test/spindel/core/oracle/i15-" name ".edn")
+  (spit (str "formal/test/spindel/oracle/i15-" name ".edn")
         (str "[" (str/join "\n " (map pr-str (v/log w))) "]\n")))
 
 (defn output [s x] (v/body-result (first x) [(v/body-read s x)]))

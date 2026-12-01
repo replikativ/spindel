@@ -11,7 +11,7 @@
 ;;
 ;; From the repository root, with the engine's `src` first on the classpath (one -Xmx1g JVM), e.g.
 ;;   clojure -J-Xmx1g -Sdeps '{:paths ["../spindel-v2-aseq/src" "../spindel-v2-aseq/test"]}' -M \
-;;     -i formal/test/spindel/core/oracle/gen/samples-host-throws.clj
+;;     -i formal/test/spindel/oracle/gen/samples-host-throws.clj
 ;; Generated logs are registered in oracle_test.clj (`host-throw-specs`).
 (ns samples-host-throws
   (:require [org.replikativ.spindel.core :as core :refer [task]]
@@ -20,7 +20,7 @@
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])

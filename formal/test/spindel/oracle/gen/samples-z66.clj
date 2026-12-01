@@ -18,7 +18,7 @@
     (finally (core/release-world! target) (core/release-world! root)))
   (assert (true? (core/await-complete root 2000 :timeout)))
   (assert (empty? @errors) @errors)
-  (spit "formal/test/spindel/core/oracle/log-sample-z66-w.edn"
+  (spit "formal/test/spindel/oracle/log-sample-z66-w.edn"
         (with-out-str (pp/pprint (verify/log root)))))
 
 ;; Queue parent success under its gate and fork before that ingress can run.
@@ -42,7 +42,7 @@
   (assert (true? (core/await-complete w 2000 :timeout)))
   (assert (empty? @errors) @errors)
   (doseq [[world suffix] [[w "parent"] [child "child"]]]
-    (spit (str "formal/test/spindel/core/oracle/log-sample-z66-" suffix ".edn")
+    (spit (str "formal/test/spindel/oracle/log-sample-z66-" suffix ".edn")
           (with-out-str (pp/pprint (verify/log world))))))
 
 (let [errors (atom [])
@@ -55,7 +55,7 @@
   (assert (true? (core/await-complete w 2000 :timeout)))
   (assert (= ["inner" "outer"] (mapv (comp ex-message :error) (core/world-close-failures w))))
   (assert (empty? @errors) @errors)
-  (spit "formal/test/spindel/core/oracle/log-sample-z66-close.edn" (with-out-str (pp/pprint (verify/log w))))
+  (spit "formal/test/spindel/oracle/log-sample-z66-close.edn" (with-out-str (pp/pprint (verify/log w))))
   (java.lang.ref.Reference/reachabilityFence t))
 
 (let [w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
@@ -71,7 +71,7 @@
       (assert (= failures (:spindel/cleanup-failures (ex-data e))))))
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 :timeout)))
-  (spit "formal/test/spindel/core/oracle/log-sample-z66-chain.edn" (with-out-str (pp/pprint (verify/log w)))))
+  (spit "formal/test/spindel/oracle/log-sample-z66-chain.edn" (with-out-str (pp/pprint (verify/log w)))))
 
 ;; A native operation's controller witnesses a particular Z row in the child.
 (let [w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
@@ -94,8 +94,8 @@
       (assert (= :body (core/value observer 2000 :timeout))))
     (finally (core/release-world! child) (core/release-world! w)))
   (assert (true? (core/await-complete w 2000 :timeout)))
-  (spit "formal/test/spindel/core/oracle/log-sample-z66-resource.edn" (with-out-str (pp/pprint (verify/log w))))
-  (spit "formal/test/spindel/core/oracle/log-sample-z66-resource-child.edn"
+  (spit "formal/test/spindel/oracle/log-sample-z66-resource.edn" (with-out-str (pp/pprint (verify/log w))))
+  (spit "formal/test/spindel/oracle/log-sample-z66-resource-child.edn"
       (with-out-str (pp/pprint (verify/log child)))))
 
 ;; Two distinct declarations on one terminal target; A is observed twice.
@@ -110,7 +110,7 @@
       (assert (= :body (core/value t 2000 :timeout)))))
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 :timeout)))
-  (spit "formal/test/spindel/core/oracle/log-sample-z66-operations.edn" (with-out-str (pp/pprint (verify/log w)))))
+  (spit "formal/test/spindel/oracle/log-sample-z66-operations.edn" (with-out-str (pp/pprint (verify/log w)))))
 
 ;; Declaration after a transfer, first observation after a second transfer
 ;; and physical completion. Birth, declaration and admission have different cuts.
@@ -126,7 +126,7 @@
   (core/release-world! root)
   (assert (true? (core/await-complete root 2000 :timeout)))
   (doseq [[suffix world] [["root" root] ["observer" w]]]
-    (spit (str "formal/test/spindel/core/oracle/log-sample-z66-transfer-" suffix ".edn")
+    (spit (str "formal/test/spindel/oracle/log-sample-z66-transfer-" suffix ".edn")
           (with-out-str (pp/pprint (verify/log world))))))
 
 ;; Instances have a savepoint birth rather than a :fork-host item.
@@ -144,5 +144,5 @@
     (core/release-world! child)
     (core/release-world! w)
     (assert (true? (core/await-complete w 2000 :timeout)))
-    (spit "formal/test/spindel/core/oracle/log-sample-z66-instance.edn"
+    (spit "formal/test/spindel/oracle/log-sample-z66-instance.edn"
           (with-out-str (pp/pprint (verify/log w))))))

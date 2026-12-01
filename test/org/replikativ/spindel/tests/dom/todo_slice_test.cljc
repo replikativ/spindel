@@ -237,7 +237,7 @@
 #?(:clj
    (deftest a2-the-op-logs-match-the-old-engine
      (let [old-ops (edn/read-string
-                    (slurp (io/resource "org/replikativ/spindel/core/dom/todo_slice_old_ops.edn")))]
+                    (slurp (io/resource "org/replikativ/spindel/tests/dom/todo_slice_old_ops.edn")))]
        (is (= (set (into [:s0] (map first) steps)) (set (keys old-ops))) "the fixture covers s0-s7")
        (fx/each-world
         (fn [env]

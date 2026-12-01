@@ -30,7 +30,7 @@
 ;;     in cleanup too), its last handle goes; run 2's cleanup ends first, then run 1's. y stays until both retired.
 ;;
 ;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/core/oracle/gen/samples-adoption.clj
+;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-adoption.clj
 ;; Generated logs are registered in oracle_test.clj (`adoption-specs`).
 (ns samples-adoption
   (:refer-clojure :exclude [await])
@@ -39,7 +39,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])

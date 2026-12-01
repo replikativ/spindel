@@ -69,7 +69,7 @@
 ;;
 ;; Generated on fix/v2-no-nested-host-slice (47f0609: a host operation inside a slice starts no
 ;; nested slice). From the worktree root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/core/oracle/gen/samples-refusals.clj
+;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-refusals.clj
 (ns samples-refusals
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task spin await await-all track acquire!]]
@@ -80,7 +80,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l & [compact?]]
   (spit path (if compact? (str "[" (apply str (map #(str (pr-str %) "\n") l)) "]\n") (with-out-str (clojure.pprint/pprint l))))
   [path (count l) (frequencies (map (comp first :item) l))])

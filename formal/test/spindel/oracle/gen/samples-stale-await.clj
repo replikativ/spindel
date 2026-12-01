@@ -78,7 +78,7 @@
     (assert (empty? @issues))
     (spit file (str "[" (str/join "\n " (map pr-str (verify/log w))) "]\n"))))
 
-(record! "formal/test/spindel/core/oracle/stale-await-adoption.edn"
+(record! "formal/test/spindel/oracle/stale-await-adoption.edn"
   (fn [w]
     (let [never (core/deferred) gy (core/deferred) dfr1 (core/deferred) rd (core/deferred)
           _ (core/deliver! dfr1 :d1)
@@ -109,9 +109,9 @@
                  (keep (fn [{[op c] :item}] (when (and (#{:start :dispatch} op) (= cid c)) op)) (verify/log w))))
       (cs))))
 
-(chain 3 "formal/test/spindel/core/oracle/stale-await-chain.edn")
+(chain 3 "formal/test/spindel/oracle/stale-await-chain.edn")
 
-(record! "formal/test/spindel/core/oracle/retired-first-run.edn"
+(record! "formal/test/spindel/oracle/retired-first-run.edn"
   (fn [_]
     (let [d (core/deferred) c (spin (await d))
           stop (core/observe! c (fn [_ _]))]

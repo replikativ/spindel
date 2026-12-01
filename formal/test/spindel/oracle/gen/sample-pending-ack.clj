@@ -21,6 +21,6 @@
     (doseq [[label world] [["root" w] ["child" child] ["grandchild" grandchild]]]
       (let [log (verify/log world)]
         (assert (= 1 (count (filter #(= :resource-ack (first (:item %))) log))))
-        (spit (str "formal/test/spindel/core/oracle/log-sample-84-" label ".edn")
+        (spit (str "formal/test/spindel/oracle/log-sample-84-" label ".edn")
               (with-out-str (pp/pprint log)))))
     (finally (doseq [world [grandchild child w]] (core/release-world! world)))))

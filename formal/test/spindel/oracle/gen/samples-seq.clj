@@ -1,12 +1,12 @@
 ;; C0 async-sequence log samples for the oracle (samples 18-21): each world's own log.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/core/oracle/gen/samples-seq.clj
+;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-seq.clj
 (ns samples-seq
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await aseq]]
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/core/oracle/")
+(def dir "formal/test/spindel/oracle/")
 (defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn walk [p] (task (loop [p p acc []] (if-let [[v nx] (await p)] (recur nx (conj acc v)) acc))))
