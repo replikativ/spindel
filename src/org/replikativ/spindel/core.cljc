@@ -6475,7 +6475,8 @@
 (defn seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
    observe) and host source changes (write, swap, deliver, post, release,
-   append, close) until `unseal!`; its bodies and propagation continue.
+   append, close, rerun) until `unseal!`; its bodies and propagation
+   continue.
    Idempotent. A sealed world's `diff` is stable once it is quiescent."
   [w]
   (host-call-for! :seal w #(do (hs/flag-set! (g w rw/W-SEALED) true) nil)))
