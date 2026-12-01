@@ -4,6 +4,9 @@
    bindings that span effects, cancellation, scopes. Ports
    sci/{await_boundary,trampoline}_test."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.clojure-test :refer [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.sci :as ssci]
             [sci.core :as sci]
@@ -264,3 +267,44 @@
      (core/deliver! d 1)
      (is (= :x (v t)))
      (core/release-world! w))))
+
+(deftest the-pre-scan-handles-long-literals-without-recursion
+  ;; the former regex scan recursed once per string character and overflowed
+  ;; the stack on an 8 KB literal
+  (let [big (apply str (repeat 65536 \a))
+        escaped (apply str (repeat 20000 "\\\""))
+        comment (apply str (repeat 70000 \b))]
+    (is (nil? (ssci/check-retired! (str "(str \"" big "\")\n;" comment "\n(+ 1 2)"))))
+    (is (nil? (ssci/check-retired! (str "(str \"" escaped "\")"))))
+    (is (= 'org.replikativ.spindel.v2.core/task
+           (:retired (try (ssci/check-retired! (str "(str \"" big "\") ;" comment "\n(org.replikativ.spindel.v2.core/task 1)"))
+                          nil
+                          (catch Exception e (ex-data e)))))
+        "a retired name after the long literal and comment is still found")
+    (checked
+     (let [w (s/vworld)]
+       (is (= 65536 (ssci/eval-string w (s/interpreter) (str "(count \"" big "\")"))))
+       (core/release-world! w)))))
+
+(def ^:private regex-token
+  "The scan the character scanner replaced (strings, comments and character
+   literals skipped; the rest split at delimiters), for the differential
+   property below: same tokens on inputs small enough for its recursion."
+  #"\"(?:\\.|[^\"\\])*\"|;[^\n]*|\\(?:newline|space|tab|.)|[^\s,()\[\]{}\"';`~@^]+")
+
+(defn- regex-symbols [src]
+  (vec (remove #(#{\" \; \\} (first %)) (re-seq regex-token src))))
+
+(defn- scanner-symbols [src]
+  (let [out (volatile! [])]
+    (#'ssci/scan-symbols! src #(vswap! out conj %))
+    @out))
+
+(defspec the-scanner-splits-like-the-former-regex 2000
+  (prop/for-all [src (gen/fmap #(apply str %)
+                               (gen/vector (gen/elements ["a" "b" "/" "." ":" " " "\n" "\r" "\t" "," "(" ")" "["
+                                                          "]" "{" "}" "\"" "\\" ";" "'" "`" "~" "@" "^" "#"
+                                                          "newline" "space" "tab" "\u0085" "\u2028"
+                                                          "org.replikativ.spindel.v2.core/task"])
+                                           0 40))]
+                (= (regex-symbols src) (scanner-symbols src))))
