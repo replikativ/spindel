@@ -6,9 +6,13 @@
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.testing.dom :as tdom]))
 
+(def ^:private failed (atom false))
+
 (defn- fail! [& xs]
   (apply js/console.error "ABI FAIL" xs)
-  (set! (.-exitCode js/process) 1))
+  (reset! failed true)
+  ;; string key: advanced compilation must not rename the property
+  (aset js/process "exitCode" 1))
 
 (defn -main []
   (let [w (core/world)
@@ -28,7 +32,7 @@
                        (when-not (= "<div id=\"x\"><b>static</b></div>" (fixture/static-html))
                          (fail! "ssr"))
                        (core/release-world! w)
-                       (println "ABI OK" (count cases) "bodies"))
+                       (println (if @failed "ABI FAILED" "ABI OK") (count cases) "bodies"))
                      50))))]
     (doseq [[h expected] cases]
       (core/value-async h (fn [v err?]

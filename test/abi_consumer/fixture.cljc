@@ -66,8 +66,12 @@
           forked (task (let [[side _] (core/fork)] side))
           saved (task (inc (core/savepoint :site 41)))
           external (task (inc (core/external (fn [complete!] (complete! 41) nil))))
-          inline #?(:clj (core/no-inline (task 7)) :cljs (task 7))]
-      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [external 42] [inline 7]])))
+          inline #?(:clj (core/no-inline (task 7)) :cljs (task 7))
+          ;; a binding with an effect inside a region (an effect inside a
+          ;; finally clause is await-finalization only: finalization-body)
+          scoped (task (with-scope (binding [*label* :scoped] (await (task 1)) *label*)))]
+      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [external 42] [inline 7]
+       [scoped :scoped]])))
 
 (defn finalization-body
   "A task that waits in its finally region for cleanup operation `op`
