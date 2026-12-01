@@ -1933,8 +1933,11 @@ Allocation per update on the JVM was 0.25–0.97× missionary for the reactive
 cases.
 
 **Design.**
-1. **Rows are mutable objects** in per-world int-indexed tables with named
-   fields. Retention bookkeeping uses counters and intrusive lists.
+1. **Rows are mutable objects:** object arrays with fixed field offsets
+   (`impl.rows`), linked to each other directly; there is no per-world
+   table of rows outside the verify registry (`W-REG`, kept only in
+   `:verify?` and `:verify-rows?` worlds). Retention bookkeeping uses
+   counters and intrusive lists.
 2. **The gate:** one per world. On the JVM it is a lock that host threads
    only *try* (H2), with a scheduled drainer on the world's executor. On JS
    it is the event loop. Edits are in place, with a journal only where a
@@ -1961,17 +1964,28 @@ cases.
    - keywords and UUIDs only for serialization;
    - no `random-uuid` on hot paths.
 10. **Rule R incrementally:**
-    - reference counts on the edge classes of §3.2;
+    - a reference count (`REFS`) per row over the edge classes of §3.2; a
+      row whose count reaches 0 is queued (`W-RQ`) and processed before the
+      transition commits (demotion, cancellation of an unretained running
+      task, unregistration);
     - ranks make `dep` edges alone acyclic, but `basis` plus a `dep` back-edge
       (a creation that awaits its creator) can close a retention cycle;
-    - a local trial-deletion tracer runs only on such `basis` cycles.
+    - the implementation has no cycle tracer: reclamation is the reference
+      count alone.
 
     The proof obligation is that the removed set equals the complement of
     `live ∪ cleanup ∪ §3.4`.
-11. **Copy-on-write pages** with owner epochs. Inherited resources are
-    activated lazily.
-12. **Weak handles:** one Cleaner or FinalizationRegistry registration per
-    host-visible handle. The callback only enqueues T19 (H1).
+11. **Per-row MVCC versions** with owner epochs (§8.1, Representation):
+    the owner saves a row's state as a version before its first change after
+    a fork that can still read it, and a fork copies what it writes into its
+    own copy map. Inherited resources are activated lazily.
+12. **Handles:** in production a row holds its live handle strongly, so the
+    host GC frees row and handle together and nothing depends on their
+    collection. In verify-registry worlds a row holds its handle weakly and
+    each handle has one Cleaner or FinalizationRegistry registration whose
+    callback only enqueues T19 (H1). Watchable sources hold their handle
+    weakly in every world and track it through a source token in the
+    lifetime metadata (`impl.lifetime`).
 13. **Logging and direct compilation:** trace and debug logging is elided at
     compile time; bodies that cannot park are compiled direct.
 14. **Task captures:** a task runs its body once, so its row drops the body

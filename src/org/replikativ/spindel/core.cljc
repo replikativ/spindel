@@ -4937,8 +4937,8 @@
 ;; ---------------------------------------------------------------------------
 ;; Atoms (M6 R6): clojure.core/atom semantics on a world's private atom
 ;; table, forked by value. The wrapper names an id, not a world: it acts on
-;; the current world. Collected wrappers are dropped from the creating world
-;; (forks keep their copy until they are dropped themselves).
+;; the current world. A collected wrapper is dropped from every live world of
+;; its family: collection requests an atom sweep of each registered world.
 
 (defn- missing-state [id]
   (ex-info "this world has no state for the atom" {:spindel/missing-state id}))
