@@ -12,7 +12,7 @@
 
 (defn -main []
   (let [w (core/world)
-        cases (fixture/bodies w)
+        cases (concat (fixture/bodies w) (fixture/control-bodies w))
         left (atom (count cases))
         deadline (js/setTimeout #(fail! "timeout; pending" @left) 10000)
         done! (fn []
