@@ -1486,7 +1486,7 @@ Independent cross-world joins outside this ownership profile fail explicitly.
 
 ### 8.1 Forks
 
-**D3 – fork.** `fork(W, mode)` is an effect of the active slice. By D0 that
+**D3 – fork.** `fork(W)` is an effect of the active slice. By D0 that
 slice is the only one executing, so the fork boundary is the effect's commit.
 The effect is refused in a computation body, in a nested slice (Z#47) and
 in a run of a fork-local task (Z#77: the child would retire the forking run).
@@ -1494,7 +1494,7 @@ in a run of a fork-local task (Z#77: the child would retire the forking run).
 The child `W′` gets:
 - copy-on-write views of `W`'s layer-1 tables: `W′` sees every row as it was
   at the fork (MVCC representation below);
-- `lineage = {parent: id(W), mode}`;
+- `lineage = {parent: id(W)}`;
 - **Handle lineage:** a handle of another world reaches a row only if the
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
@@ -1544,19 +1544,9 @@ resource. When a token ends, its owner prunes the versions it listed (as a
 completion item under the owner's gate); a version stays while any live token
 covers its range.
 
-**Mode (Q3, decided):**
-- **frozen** is the default: untouched reads see the fork-time basis.
-- **following** applies to **sources only**:
-  - writes of the parent to a source `W′` has not written are pushed to
-    `W′` as T2 ingress items, with their deltas;
-  - the first local write to a source in `W′` shadows it and ends following
-    for that source;
-  - when the parent **closes** a followed source, the close is pushed too.
-    When the parent **removes** it, following ends for that source, and `W′`
-    keeps its last value as a local source (R#19);
-  - the push link belongs to the marker and ends when the marker ends.
-
-  Computations in `W′` are always local.
+**Mode (Q3, decided):** a fork is **frozen**: untouched reads see the
+fork-time basis. Computations in `W′` are always local. Following forks are
+deferred (user decision 2026-11-30, §8.3).
 
 **F6 – fork-local runs (Z#77).** Let `W′` be a child of `W` (a host fork, a
 `(fork)` effect, a savepoint basis or one of its instances, or any other
@@ -1606,7 +1596,7 @@ difference, since every access to `W′`'s rows goes through its gate.
 
 **Fork rules:**
 - **F1:** `W′` holds no reference to `W`'s live context: only ids, its
-  lineage (tokens, copy maps) and the push link; it reads `W`'s rows through
+  lineage (tokens, copy maps); it reads `W`'s rows through
   clones and versions, never the live row.
 - **F2 (R#20, W#10):** marker `M` is removed when `W′` is released. `W′` is
   released when:
@@ -1841,6 +1831,25 @@ name sites from outside:
 the existing in-place resume, and `consume`/`dispose` (S8, S9).
 
 ---
+
+### 8.3 Future extension: following forks
+
+**Not normative: not implemented, not modelled, no consumer.** Deferred by
+user decision 2026-11-30: the normative fork is frozen (§8.1) and mergeable.
+Following will be specified and implemented when a vertical needs it. The
+text below is the earlier decided design, kept unchanged for that work; it
+would make a fork's mode `frozen | following`, with frozen the default, and
+add the push link to the marker and to F1.
+
+- **following** applies to **sources only**:
+  - writes of the parent to a source `W′` has not written are pushed to
+    `W′` as T2 ingress items, with their deltas;
+  - the first local write to a source in `W′` shadows it and ends following
+    for that source;
+  - when the parent **closes** a followed source, the close is pushed too.
+    When the parent **removes** it, following ends for that source, and `W′`
+    keeps its last value as a local source (R#19);
+  - the push link belongs to the marker and ends when the marker ends.
 
 ## 9. Settlement interface
 
@@ -2197,7 +2206,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
 **Resolved 2026-11-03 (user):**
 - Q1, Q2 (lazy invalidation of unobserved computations), Q3 and Q10 are
-  accepted.
+  accepted. Q3's following mode was deferred on 2026-11-30 (§8.3).
 - Q11 (dependents wait for every dirty debtor) and Q12 (implicit release of
   idle forks) are accepted as proposed.
 - Savepoint `instantiate`/`activate` is approved.
@@ -2261,7 +2270,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 | `rerun!`, `trace/update`, `what-if`, `mark-dirty!` | writes to rerun sources (§4.1) |
 | `spindel.blocking` | `offload` |
 | `in-callers-world` | cross-world ingress (H4) |
-| `fork-context` | §8.1 (frozen default; sources may follow) |
+| `fork-context` | §8.1 (frozen; following deferred, §8.3) |
 | `engine.addressing/with-scope` (readable site names) | `with-path` (§8.2 P1–P6) |
 | `engine.addressing/with-key`, `spin/keyed` | `with-key` (§5.2) |
 | savepoint in-place resume | S2 |
@@ -2272,7 +2281,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 **Behavior changes (approved 2026-11-03 through 2026-11-05):**
 - lazy invalidation of unobserved computations;
 - `track` in a task is a snapshot read;
-- frozen is the default fork mode;
+- forks are frozen (following deferred 2026-11-30, §8.3);
 - structured tasks;
 - public `race` and `timeout` are one-shot tasks (Z#65);
 - `await` in a task is one-shot;
