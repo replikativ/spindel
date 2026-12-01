@@ -1,5 +1,5 @@
 (ns spindel.oracle.generated
-  "Engine/model oracle and D1 repeatability gate. From formal/:
+  "Engine/model oracle and replay determinism gate (engine-spec §11.4). From formal/:
    clojure -M:oracle '{:seed 20261129 :count 10000}'
    clojure -M:oracle '{:determinism? true :count 1000}'"
   (:require [clojure.data :as data]
@@ -183,7 +183,7 @@
 (defn- elapsed [start] (/ (- (System/nanoTime) start) 1e9))
 
 (defn- persist! [determinism? seed index p schedule result seconds]
-  (let [path (io/file failure-dir (str (when determinism? "d1-") "seed-" seed "-program-" index ".edn"))
+  (let [path (io/file failure-dir (str (when determinism? "determinism-") "seed-" seed "-program-" index ".edn"))
         runner (if determinism? run-determinism-case run-case)
         reduced (shrink runner p schedule result seconds)]
     (io/make-parents path)

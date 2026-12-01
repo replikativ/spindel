@@ -2048,9 +2048,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      `converged ⇒` the result is sound and closed, hence equals `live`. The
      oracle asserts `converged`. Fuel sufficiency is proved for normalization
      (P1/P2), cascades (P4), reactivation (P6/P8), the obligation reach, the
-     scope subtree and ancestors, and the cycle reach. It is open for the I12
-     raise loop, Derive/blocked, the dirty cone and `cur-scope`. There, fuel
-     is a parameter and convergence is checked by flags.
+     scope subtree and ancestors, the cycle reach and the blocked set
+     (Derive). It is open for the I12 raise loop, the dirty cone and
+     `cur-scope`. There, fuel is a parameter and convergence is checked by
+     flags.
    - `step : World × item → Outcome` is sequential (D0). Items are slice
      effects with opaque continuation ids, completions, scheduling choices and
      ingress items. The step is `world-step w it = then-rule-r (raw w it)`: `raw`
@@ -2162,7 +2163,7 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    including JVM-hosted SCI: on Node, opaque identities are interned to
    distinct positive ids as on the JVM (`tests.verify-identity-test`), and
    the generated oracle's Node driver exports journals that the JVM replays
-   strictly, or runs the D1 repeatability gate. Other Node tests check
+   strictly, or runs the replay determinism gate (below). Other Node tests check
    observable behavior. Replay checks declaration edges against the installation and
    transfer history and checks target birth in the world or family journal. The adapter
    lemmas cover shared registration, first terminal claim, late withdrawal
@@ -2208,6 +2209,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      signature (not necessarily minimal)
      and replays a stored witness with `{:replay path}` (test.check is not
      used).
+   - The **replay determinism gate** (`{:determinism? true}`) runs each
+     generated program twice under the same schedule and requires identical
+     family journals: items, ids, allocator values and refusal snapshots. It
+     checks the engine alone (deterministic addressing), not the model.
 
 5. **The body contract:** B1–B8 property tests in partial-cps and spindel.
 

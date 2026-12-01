@@ -1,7 +1,8 @@
 # Replacing the lemma copier with a generic preservation theorem: prototype and path
 
 Status 2026-11-18: a scoped prototype (`generic-preservation-proto.clj` next to this note, not loaded by the
-model) and the plan below. The copier stays in place; nothing in the model depends on this note.
+model) and the plan below. Historical: the plan was carried out and the copier is deleted
+(notes/proof-layout.md §5y); nothing in the model depends on this note.
 
 ## What the copier does today
 

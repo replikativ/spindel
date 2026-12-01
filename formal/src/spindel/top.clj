@@ -3,11 +3,10 @@
   chain-start ⊂ … ⊂ chain, each adding one part (README.md, \"The invariant: bundles and the chain\");
   a part `<part>` has its step lemma `step-<part>` in its own namespace under inv/.
 
-  Headline statements of the model, in one place (correctness stage 1; the namespace's final home
-  is decided by the restructure). Layer 1:
+  Headline statements of layer 1 (layer 2's are in spindel.layer2.top):
 
     inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w        (the single top invariant)
-      chain            the bundle chain chain-start ⊂ … ⊂ chain (hm18): activations, I12 ranks, I10, I11a and the
+      chain            the bundle chain chain-start ⊂ … ⊂ chain (spindel.inv.members.step): activations, I12 ranks, I10, I11a and the
                      fork markers, I1, I5 dep-final, I8, the L5 computation facts, I14, h-mark, the
                      alive runs and edge kinds, h-mem2
       i5-seen            I5 observe (`seen` never ahead of the debtor's version)          (inv/base.clj)
