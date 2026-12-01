@@ -12,7 +12,8 @@
             [clojure.java.io :as io]
             [ansatz.core :as a]
             [ansatz.clj-model.proof :as proof]
-            [ansatz.export.writer :as writer])
+            [ansatz.export.writer :as writer]
+            [ansatz.kernel.level :as lvl])
   (:import [ansatz.kernel ConstantInfo ConstantInfo$RecursorRule Env Expr Name]
            [java.security MessageDigest]
            [java.util IdentityHashMap LinkedHashSet]))
@@ -65,6 +66,11 @@
 
 (defn- hex [^bytes b] (apply str (map #(format "%02x" %) b)))
 
+(defn- levels
+  "A constant's universe levels as text (the field is an array, whose own toString is an identity)."
+  [ls]
+  (pr-str (mapv lvl/->string (seq ls))))
+
 (defn- expr-hash
   "A structural SHA-256 of an expression: tags, constant names and levels, literals, projection
   indices and binder infos; binder names and metadata are left out (they do not change meaning)."
@@ -78,7 +84,8 @@
                 (6) (sha "let" (h (.o1 e)) (h (.o2 e)) (h (.o3 e)))
                 (9) (h (.o1 e))
                 (10) (sha "proj" (str (.o0 e)) (.longVal e) (h (.o1 e)))
-                (2) (sha "const" (str (.o0 e)) (str (.o1 e)))
+                (2) (sha "const" (str (.o0 e)) (levels (.o1 e)))
+                (1) (sha "sort" (lvl/->string (.o0 e)))
                 (sha "leaf" t (str e)))]
         (.put memo e r)
         r)))
