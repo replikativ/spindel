@@ -49,4 +49,4 @@
   {:target :node-test
    :output-to "target/dom-fuzz.js"
    :ns-regexp "differential-fuzz.*-test$"
-   :compiler-options {:optimizations :none}}}
+   :compiler-options {:optimizations :none}}}}
