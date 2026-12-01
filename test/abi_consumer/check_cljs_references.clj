@@ -16,7 +16,7 @@
 (def js (slurp (io/file out "out/abi_consumer/fixture.js")))
 (def refs (set (re-seq #"org\.replikativ\.spindel\.[A-Za-z0-9_$.]+" js)))
 (def targets (let [{:keys [clj cljs]} (edn/read-string (slurp (io/file "test/abi_consumer/expansion_targets.edn")))]
-              (into clj cljs)))
+               (into clj cljs)))
 
 (defn- resolve-ref
   "[ns-sym var] for a munged JS reference: the longest prefix that names a
