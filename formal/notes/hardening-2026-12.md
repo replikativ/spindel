@@ -103,8 +103,10 @@ Nothing here was run: no JVM was started, so every claim is from reading the sou
   computation is not idle. Only `well-formed-t27-rerun` (:29) is proved.
 - `rerun.clj` requires `engine.clj`, so `transition` (`src/spindel/engine.clj:3582`) cannot call it.
 - The oracle replays `[:rerun c]` outside `world-step`: `(= tag :rerun)` (`test/spindel/oracle.clj:~658`),
-  then `(en/then-rule-r (rerun/t27-rerun w0 c))` (:~1067-1074). That path has no host guard, no loser
-  cancel and no `inv-all`/`lit-all` tripwires. Tests: `host-rerun-replays-in-lockstep` and
+  then `(en/then-rule-r (rerun/t27-rerun w0 c))` in `replay`'s rerun/lexical branch. That path has no
+  host guard and no loser cancel; it does run the per-commit flags (`failed-flags`), but until
+  2026-12-01 no flag covered I14 (`inv-all` has no I14 part, and `top/inv` runs on samples 4, 5 and 13
+  only), which is why the finding below went unseen. The flags now include `:i14`. Tests: `host-rerun-replays-in-lockstep` and
   `forced-restart-takes-priority-over-a-fired-edge` (`test/spindel/oracle_test.clj:1203`, :1211).
 - Engine: `rerun!` (`src/org/replikativ/spindel/core.cljc:4502`) has no released or sealed check.
   Spec T27 is `docs/engine-spec.md:1243`.

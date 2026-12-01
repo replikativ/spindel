@@ -70,12 +70,12 @@ jobs:
           at: /home/circleci/
       - run:
           name: Formal model, proofs and engine-log oracle (formal/)
-          command: cd formal && clojure -M:test
+          command: cd formal && timeout 40m clojure -M:test
       - run:
           name: Generated engine oracle smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:count 32 :seconds 300}'
       - run:
-          name: Generated engine determinism smoke
+          name: Generated engine replay determinism smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:determinism? true :count 32 :seconds 300}'
 
 workflows:

@@ -2197,9 +2197,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - After each commit:
      - the projected engine state is compared with the model as id-keyed
        sets;
-     - executable invariant checks (`inv-all`, `lit-all`) run as tripwires.
-       The proved `inv` itself is evaluated on every replayed world of
-       samples 4, 5 and 13 (`top_test`), not on every replayed state;
+     - executable invariant checks (`inv-all`, `lit-all`, P10's
+       `cur-open-ok`, I14's `i14-ordered`) run as tripwires. The proved `inv`
+       itself is evaluated on every replayed world of samples 4, 5 and 13
+       (`top_test`), not on every replayed state;
      - refusals are compared through `Outcome.accepted`. Samples 43–50 drive
        the refusals of T21, the cycle, pins and handles, resources and the
        semaphore maximum.

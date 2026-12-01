@@ -247,7 +247,7 @@ closed are refused.**
   (`src/org/replikativ/spindel/core.cljc:4021-4023` for sources, :3325-3327 for spawn).
 
 Assessment: **needs sign-off until P10 is proved**. If the guard ever fired on an engine trace, the
-oracle would report an acceptance divergence (`formal/test/spindel/oracle.clj:1164`), because the
+oracle would report an acceptance divergence (`replay`'s `(not= accepted m-acc)`), because the
 engine accepts. See finding F3 for the tripwire, which does not run where the docstrings say it does.
 
 **R-G2. T6 is refused when the I12 rank raise exhausts its budget.**
@@ -451,7 +451,7 @@ Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md:1369-
 - The engine draws a family's ids from one allocator.
 - Layer 2 keeps one `next-id` per cell.
 - The oracle bridges the two with `skip-to` (iterated `bump`) before every item
-  (`skip-to`, `formal/test/spindel/oracle.clj:679-685`; applied at :1043).
+  (`skip-to`; applied in `replay` before every item that records `:allocator-before`).
 - Only `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj:1-7`,
   :126-132). `SysReach` has no skip constructor (`formal/src/spindel/layer2/top.clj:53-92`).
 
@@ -483,6 +483,16 @@ into the model's lexical step (`native-resources`, `formal/test/spindel/oracle.c
 :840). Assessment: **unclear**. This is engine data used as model input. It is outside `world-step`
 anyway (lexical items are not `Item`s).
 
+**O-5.** `align` picks the allocator before an item of a family log that records no
+`:allocator-before` (logs recorded before the generated oracle's allocator trace): the largest value
+in `[next-id − 8, next-id]` of the committed projection, at or above the model's, from which the model
+accepts the item and ends at the projection's `next-id`. The siblings' allocations are not in such a
+log, so some choice is needed; but it fits the model's allocator to the engine's, so a difference of up
+to 8 allocated ids in one item is absorbed rather than reported. Generated runs record
+`:allocator-before` from the family's actual commit order (`allocator-trace`, `generated.clj`), so
+`align` is not used there. Assessment: **sound** for the legacy samples, and the reason new samples
+should carry the allocator trace.
+
 ---
 
 ## Findings referred to above
@@ -491,7 +501,7 @@ Most severe first. F1–F3 change what the headline theorems can be relied on fo
 model decision; F7–F12 are small.
 
 - **F1 (high).** The oracle's family replay raises a world's allocator between items (`skip-to`, iterated
-  `bump`, `formal/test/spindel/oracle.clj:1043`), which is not a `WorldReach` or `SysReach` step; only
+  `bump`, applied in `replay`), which is not a `WorldReach` or `SysReach` step; only
   `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj`). T27 and the
   lexical items are replayed too. So "engine state = model state" plus `reach-inv` does not cover every
   generated run. A generated run never re-syncs (strict, fail-fast; now asserted by `generated.clj`).
@@ -518,6 +528,10 @@ model decision; F7–F12 are small.
   (`deb14`/`prec14`, `formal/src/spindel/inv/i14.clj`), and stamp 0 is below none with stamp ≥ 1. Checked on
   a two-computation world: `i14-idle-entries-ok` is true before `t27-rerun` and false after, so `inv` does
   not survive T27 there. The semantics is unaffected (an invalid entry names debtor 0, which adds no
-  validity arc); the witness choice is wrong. The oracle does not see it: T27 is applied outside
-  `world-step` and its tripwires. Fix with item 8 (`notes/hardening-2026-12.md`): the sentinel takes a
-  fresh stamp.
+  validity arc); the witness choice is wrong. The oracle's rerun branch runs the per-commit flags, but
+  none of them covered I14 (`inv-all` has no I14 part, and `top/inv` runs on samples 4, 5 and 13 only);
+  the flags now include `:i14` (`i14-ordered`, the part of `inv`). It did not fire on the recorded
+  samples (85 and 86 replay reruns) nor on 400 generated programs with 171 reruns of an idle
+  computation (seed 20261202): none reached an idle computation holding an entry on the rerun one. So no
+  allowance is in place; a run that reaches the shape fails with `:i14`, and the fix is item 8's
+  (`notes/hardening-2026-12.md`): the sentinel takes a fresh stamp.
