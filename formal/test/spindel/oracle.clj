@@ -39,6 +39,7 @@
             [spindel.engine :as en]
             [spindel.progress.casc :as casc]
             [spindel.inv.acts :as acts]
+            [spindel.inv.i8 :as i8]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
             [spindel.owned :as ow]
@@ -785,7 +786,10 @@
      ;; dep part since Z#48: T7 on a closed source consumes its edge)
      :lit-all (every? true? [(inv/lit-i1-scope w') (inv/lit-i10-current w') (inv/lit-i7-basis w')
                              (inv/lit-i8-sources w') (inv/lit-i8-runs w') (inv/lit-i9-res w')
-                             (inv/lit-i5-dep-final w')])}))
+                             (inv/lit-i5-dep-final w')])
+     ;; P10's state tripwire: every alive normal task run's current scope is open, so the model-only
+     ;; guard `cur-closed` (I8) cannot refuse a spawn or creation the engine accepts
+     :cur-open-ok (i8/cur-open-ok w')}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)

@@ -68,7 +68,10 @@
                                        :checked-step checked-step :close-events close-events))]
      (or
       (some (fn [[k {:keys [res]}]]
-              (or (when-let [d (first (:divergences res))]
+              (or ;; a re-synced world is not reachable by steps, so `reach-inv` would not cover it
+                  (when (pos? (:resyncs res 0))
+                    {:kind :tooling :event :resync :world k :resyncs (:resyncs res)})
+                  (when-let [d (first (:divergences res))]
                     (assoc d :kind :model-replay :event (first (:item d)) :world k))
                   (when-let [tag (first (keys (:skipped res)))]
                     {:kind :tooling :event :unmodelled-item :tag tag :world k})))
