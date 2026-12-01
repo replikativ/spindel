@@ -1744,6 +1744,11 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
     (S2) nor consume (S8) is defined for such a run. A computation that
     re-executes from a changed choice reads that choice as a dependency
     instead: S5's re-entry at the choice's `dep` edge.
+  - **Not after T21 (2026-12-01):** no savepoint is armed in a released
+    world. A run the release did not cancel (a task retained by a
+    computation's basis) fails the effect with `::released` in its body,
+    before any state change, as a creation there does; without a handler
+    the effect stays the identity on its payload.
   - `basis` is a frozen basis of `W` at this commit. It is never run or
     changed, only forked (`instantiate`, `consume`), 2026-11-22:
     - it is unborn (E4) from its construction, before it is published to

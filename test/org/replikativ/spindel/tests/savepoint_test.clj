@@ -169,3 +169,46 @@
          (let [c (spin (inc (core/savepoint :choose 1)))]
            (is (= [:ok 2] (outcome w (task (await c)))))))
        (core/release-world! w)))))
+
+(defn- wait-until-true [f]
+  (loop [n 0] (cond (f) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n))))))
+
+(deftest no-savepoint-is-armed-in-a-released-world
+  ;; T21 cancels what the root scope owns, but a task a computation's basis
+  ;; retains, and the tasks in its run scope (whose parent is no scope),
+  ;; survive while the computation is retained: here by that task's own
+  ;; wait on it. Such a run still runs after the release, and its
+  ;; savepoint is refused with ::released in its body before any state
+  ;; change (§8.2 S1): nothing is armed and the handler never sees it.
+  (let [w (core/world {:verify? true})
+        published (atom 0)
+        log (atom [])
+        go (binding [core/*world* w] (core/deferred))
+        cref (atom nil)]
+    (core/install-handlers! w {:s (fn [_] (swap! published inc))})
+    (binding [core/*world* w]
+      (let [never (core/deferred)
+            c (spin (let [_t (task (let [b (task (await go)
+                                                 (core/release-world! w)
+                                                 (swap! log conj [:released (core/released? w)])
+                                                 (try (core/savepoint :s 1)
+                                                      (swap! log conj :armed)
+                                                      (catch clojure.lang.ExceptionInfo e
+                                                        (swap! log conj [:refused (:spindel/released (ex-data e))]))))]
+                                     (swap! log conj :awaiting-c)
+                                     (await @cref)
+                                     (await b)))]
+                      (await never)))]
+        (reset! cref c)
+        (core/observe! c (fn [_ _]))
+        (is (wait-until-true #(some #{:awaiting-c} @log)))
+        (core/deliver! go :go)))
+    (is (wait-until-true #(= 3 (count @log))) (str @log))
+    (is (= [:awaiting-c [:released true] [:refused true]] (take 3 @log))
+        "the surviving run runs after T21; its savepoint fails with ::released")
+    (let [items (map :item (verify/log w))
+          after (rest (drop-while #(not= :release-world (first %)) items))]
+      (is (seq (take-while #(not= :release-world (first %)) items)))
+      (is (not-any? #(= :arm (first %)) after) "nothing is armed after the release"))
+    (Thread/sleep 50)
+    (is (zero? @published) "the handler never sees a publication")))

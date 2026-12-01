@@ -7052,7 +7052,10 @@
    savepoint resource and parks on it (T17), and a publication is offered to
    the handler, holding a frozen basis of the world at this commit; without
    one the effect is the identity on `payload`. The resource has no
-   controller: cancelled, it joins at once."
+   controller: cancelled, it joins at once. No savepoint is armed in a
+   released world (T21): a run the release did not cancel (a task a
+   computation's basis retains) fails the effect with ::released in its
+   body, before any state change, as a creation there throws."
   [site payload k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
@@ -7063,6 +7066,7 @@
                 (nil? h) (k payload)
                 (comp? (rv w (g r rw/R-OF))) (ek (ex-info "savepoint in a computation body is not supported" {}))
                 (> (long (or (aget (ctx) 2) 0)) 1) (ek (ex-info "savepoint in a nested slice is not supported yet" {}))
+                (g w rw/W-RELEASED) (ek (released-ex))
                 :else
                 (arm-and-park! r :savepoint k ek
                                (fn [w z]
