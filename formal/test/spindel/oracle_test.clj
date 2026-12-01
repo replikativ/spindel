@@ -281,7 +281,7 @@
         cl (vec (filter :proj (o/read-log "test/spindel/oracle/log-sample-14-child.edn")))
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) pl))
-        cr (o/replay cl :family? true :init (nth (:worlds pr) at))]
+        cr (o/replay cl :family? true :init (o/inherit (nth (:worlds pr) at) 0))]
     (is (= [:fork-host 22] (:item (nth pl at))))
     (is (= [23 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent, across the fork")
     (is (= [:write 3 15] (:item (first cl))) "the child's log starts after the fork")
@@ -324,7 +324,7 @@
     (is (= [[:cancel 20] [:resource-ack 22] [:cancel 13] [:resource-ack 15]] (map :item (subvec pl 16 20))) "abandon")
     (is (= [22 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
     (doseq [n [1 2]]
-      (let [l (inst n) r (o/replay l :family? true :init basis)]
+      (let [l (inst n) r (o/replay l :family? true :init (o/inherit basis (peek (:item (nth pl at)))))]
         (is (= [[:resource-fire 22 1] [:resource-ack 22] [:resource-fire 15 2] [:resource-ack 15]] (map (comp vec (partial take 3) :item) (subvec l 0 4)))
             "activate: the pending savepoint fires ok, the other one err ::forked")
         (is (= [13 0 0] ((juxt :checked :n-divergences :resyncs) r)) (str "instance " n))))))
@@ -337,7 +337,7 @@
         cl (vec (filter :proj (log c)))
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
-    {:pl pl :cl cl :pr pr :at at :cr (o/replay cl :family? true :init (nth (:worlds pr) at) :worlds? true)}))
+    {:pl pl :cl cl :pr pr :at at :cr (o/replay cl :family? true :init (o/inherit (nth (:worlds pr) at) 0) :worlds? true)}))
 (defn- src [w x] (s/source-find w x))
 
 ;; sample 18: a pull sequence of two elements read by a task: each `await` on an unrealized link is
@@ -554,7 +554,7 @@
   (let [pl (log p)
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
-    {:pl pl :pr pr :at at :basis (nth (:worlds pr) at) :cl (when c (vec (filter :proj (log c))))}))
+    {:pl pl :pr pr :at at :basis (o/inherit (nth (:worlds pr) at) 0) :cl (when c (vec (filter :proj (log c))))}))
 (defn- cur4 [f] (fn [x] (fn [b] (fn [p] (fn [c] (f x b p c))))))
 
 ;; 39: [:write 3 7] and [:post 4 8], admitted before the seal and processed after it, are refused in the item

@@ -114,6 +114,15 @@
                                                             an idle c is invalidated, a live one is
                                                             due again (`restart`) and marks from c
                                                             (spindel.engine `t27-rerun`) -
+    51  inherit z                              §8.1/§8.2 (internal): the first state of a derived
+                                                            world (fork, fork effect, instance). The
+                                                            own publications start empty (inherited
+                                                            savepoints are dormant, not root 6) and the
+                                                            pending activation is z (root 5; 0 for a
+                                                            fork); Rule R follows, as after every item
+                                                            (the engine's `inherited-savepoints!` at the
+                                                            child's first turn). Refused once released
+                                                            (spindel.engine `t-inherit`) -
   A stream is created by T1 (`create-source(-top)` with kind `sk-stream`, spindel.engine), which
   also allocates its first tail link (id = the stream's + 1).
   Indices 0-24 are unchanged; later items get the next indices.
@@ -262,7 +271,8 @@
   (drain [ids (List Nat)])                                         ; C1c B: [:normalize] (W-NORMALIZE)
   (retire-local [v Nat])                                           ; Z#77 T28: [:retire-local] (internal)
   (reject [st Nat] [x Nat])                                        ; §5.2: a rejected basis predecessor joins the adoption basis
-  (rerun [c Nat]))                                                 ; T27: the host writes computation c's rerun source
+  (rerun [c Nat])                                                  ; T27: the host writes computation c's rerun source
+  (inherit [z Nat]))                                               ; §8.1/§8.2: a derived world's first state (internal)
 
 ;; ---- validity tokens (§2, V#5): one check per token kind
 
@@ -1465,4 +1475,5 @@
     (drain ids) true
     (retire-local v) true
     (reject st x) (run-tok-ok w st)
-    (rerun c) true))
+    (rerun c) true
+    (inherit z) true))

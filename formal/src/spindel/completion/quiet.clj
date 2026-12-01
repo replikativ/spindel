@@ -579,7 +579,8 @@
           well-formed-serve-or        host-roots-revoked-serve-or
           well-formed-await-wire      host-roots-revoked-await-wire
           well-formed-await-raw       host-roots-revoked-await-raw
-          well-formed-t17-arm         host-roots-revoked-t17-arm}
+          well-formed-t17-arm         host-roots-revoked-t17-arm
+          well-formed-t-inherit       host-roots-revoked-t-inherit}
   ;; ---- sites: the row edits that set a handle count; the creations (their cells take the guard first)
   :sites (merge gk-row-sites
                 (tree/row-sites 'well-formed-comp-ins-fresh (constantly true) (fn [F] (list 'host-roots-revoked-comp-ins-fresh 'w F 'h2 'h0 'h1 'h3)))
@@ -716,6 +717,19 @@
   (simp only [t20-pin hg refuse]) (exact h)
   (simp only [t20-pin hg accept])
   (exact (host-roots-revoked-intro _ (well-formed-set-pins w (List.cons Nat x (:pins w)) (host-roots-revoked-well-formed w h)) (host-roots-revoked-set-pins-cons w x hr0 (host-roots-revoked-rest-of w h)))))
+;; Item.inherit: only while not released, which the facts do not constrain
+(a/theorem host-roots-revoked-t-inherit [w :- World, z :- Nat]
+  (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (case [false]
+    (simp only [t-inherit hr accept])
+    (have e (= (:released (inherit-raw w z)) false)) (exact hr)
+    (have p (= (host-roots-revoked-pending-rest (inherit-raw w z)) true))
+    (simp only [host-roots-revoked-pending-rest e Bool.not_false Bool.true_or])
+    (exact (host-roots-revoked-intro _ (well-formed-inherit-raw w z (host-roots-revoked-well-formed w h))
+             (host-roots-revoked-rest-open _ e p))))
+  (case [true] (simp only [t-inherit hr refuse]) (exact h)))
 (a/theorem host-roots-revoked-t20-unpin [w :- World, x :- Nat]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t20-unpin w x))) true))
   (intro h)

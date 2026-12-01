@@ -1659,6 +1659,14 @@
              (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
+;; Item.inherit: set-pubs and set-pending-act only
+(a/theorem sl-t-inherit [x :- Nat, w :- World, z :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pubs x w _) h)))
+  (simp only [t-inherit hr refuse]) (exact h))
+
 (a/theorem sl-t1-create-nonstream [x :- Nat, w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t1-create-nonstream w st kind v fresh))) true))
   (intro h)
@@ -1985,7 +1993,8 @@
   (rename_i ids) (exact (i10-ra w _ (ra-t-drain w ids) h))
   (rename_i v) (exact (i10-slice-intro _ _ (sl-t28-retire-local _ w v hx)))
   (rename_i st y) (exact (i10-slice-intro _ _ (sl-t-reject _ w st y hx)))
-  (rename_i c) (exact (i10-slice-intro _ _ (sl-t27-rerun _ w c hx))))
+  (rename_i c) (exact (i10-slice-intro _ _ (sl-t27-rerun _ w c hx)))
+  (rename_i z) (exact (i10-slice-intro _ _ (sl-t-inherit _ w z hx))))
 
 (a/theorem i10-raw [w :- World, it :- Item]
   (=> (= (inv-i10-slice w) true) (= (inv-i10-slice (:world (raw w it))) true))
@@ -3685,6 +3694,13 @@
              (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
+(a/theorem s9-t-inherit [w :- World, z :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pubs w _) h)))
+  (simp only [t-inherit hr refuse]) (exact h))
+
 (a/theorem s9-t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t1-create-nonstream w st kind v fresh))) true))
   (intro h)
@@ -3950,7 +3966,8 @@
   (rename_i ids) (exact (i9-ra w _ (ra-t-drain w ids) h))
   (rename_i v) (exact (s9-t28-retire-local w v h))
   (rename_i st y) (exact (s9-t-reject w st y h))
-  (rename_i c) (exact (s9-t27-rerun w c h)))
+  (rename_i c) (exact (s9-t27-rerun w c h))
+  (rename_i z) (exact (s9-t-inherit w z h)))
 
 (a/theorem i9-raw [w :- World, it :- Item]
   (=> (= (well-formed w) true) (= (inv-i9 w) true) (= (inv-i9 (:world (raw w it))) true))

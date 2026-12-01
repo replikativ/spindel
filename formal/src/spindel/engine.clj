@@ -2908,6 +2908,31 @@
   (simp [t21-release-world hr accept] at ha)
   (simp only [t21-release-world hr refuse]))
 
+;; §8.1/§8.2 (Item.inherit, internal): the first state of a derived world. A fork, fork effect or instance
+;; copies the parent's rows; its own publications start empty (the inherited savepoints are dormant, not
+;; §3.1 root 6), and its pending activation is z (root 5: the instance's pending savepoint resource; 0 for
+;; a fork). world-step's Rule R then demotes what only the parent's roots held (the engine's
+;; `inherited-savepoints!` at the child's first turn). Refused once released, like T21: GK keeps no
+;; pending activation in a released world, and no released world is derived from (layer 2's guards).
+(a/defn inherit-raw [w :- World, z :- Nat] World (set-pending-act (set-pubs w (List.nil PubRow)) z))
+(a/defn t-inherit [w :- World, z :- Nat] Outcome
+  (if (:released w) (refuse w) (accept (inherit-raw w z))))
+(a/theorem well-formed-inherit-raw [w :- World, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (inherit-raw w z)) true))
+  (intro h) (simp only [inherit-raw]) (exact (well-formed-set-pending-act _ z (well-formed-set-pubs w _ h))))
+(a/theorem well-formed-t-inherit [w :- World, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept]) (exact (well-formed-inherit-raw w z h))
+  (simp only [t-inherit hr refuse]) (exact h))
+(a/theorem t-inherit-refuse [w :- World, z :- Nat]
+  (=> (= (:accepted (t-inherit w z)) false) (= (:world (t-inherit w z)) w))
+  (intro ha)
+  (cases hr (:released w))
+  (simp [t-inherit hr accept] at ha)
+  (simp only [t-inherit hr refuse]))
+
 ;; ---- T1 in a body (engine `[:create-source st kind v fresh]`): in a computation run, `fresh`
 ;; naming a source of C's basis or adoption basis adopts it (by creation key, Z#82; no allocation, the
 ;; kind must match; it moves to the basis at the new site, like a re-spawn); otherwise fresh =
@@ -3697,7 +3722,8 @@
     (drain ids) (t-drain w ids)
     (retire-local v) (t28-retire-local w v)
     (reject st x) (t-reject w st x)
-    (rerun c) (t27-rerun w c)))
+    (rerun c) (t27-rerun w c)
+    (inherit z) (t-inherit w z)))
 
 ;; Z#56 (T21): a released world refuses the HOST's admissions (top-level creations, writes, observe,
 ;; pins, handles, host waits, source operations, cancel, close, detach), except while a run holds the
@@ -3756,7 +3782,8 @@
     (drain ids) false
     (retire-local v) false
     (reject st x) false
-    (rerun c) false))
+    (rerun c) false
+    (inherit z) false))
 (a/defn slice-held [w :- World] Bool (tbl-any run-slice (:runs w)))
 (a/defn host-item-refused [w :- World, it :- Item] Bool
   (Bool.and (:released w) (Bool.and (host-item it) (Bool.not (slice-held w)))))
@@ -3872,7 +3899,8 @@
   (exact (well-formed-t-drain w _ h))
   (exact (well-formed-t28-retire-local w _ h))
   (exact (well-formed-t-reject w _ _ h))
-  (exact (well-formed-t27-rerun w _ h)))
+  (exact (well-formed-t27-rerun w _ h))
+  (exact (well-formed-t-inherit w _ h)))
 
 (a/theorem transition-refuse [w :- World, it :- Item]
   (=> (= (:accepted (transition w it)) false) (= (:world (transition w it)) w))
@@ -3974,7 +4002,8 @@
   (exact (t-drain-refuse w _ ha))
   (exact (t28-retire-local-refuse w _ ha))
   (exact (t-reject-refuse w _ _ ha))
-  (exact (t27-rerun-refuse w _ ha)))
+  (exact (t27-rerun-refuse w _ ha))
+  (exact (t-inherit-refuse w _ ha)))
 
 (a/theorem well-formed-cancel-losers [w0 :- World, w1 :- World]
   (=> (= (well-formed w1) true) (= (well-formed (cancel-losers w0 w1)) true))
@@ -4085,6 +4114,7 @@
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp only [transition t-reject (run-tok-none w _ hg) refuse])
+  (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg))
 
 (a/theorem raw-l4 [w :- World, it :- Item]

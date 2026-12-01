@@ -681,15 +681,21 @@
 ;; that fires and is acknowledged at once (T17/T6, T18, T15): the run is active, out of its slice,
 ;; and its next item is `[:schedule r]`. The engine reserves the three ids in T17's order and
 ;; counts the effect in the child's run.
+(defn inherit
+  "A derived world's first state (layer 2's `inherit-world`): the item `[:inherit z]` (no own publication,
+  pending activation z, Rule R); z = 0 for a fork, the savepoint's resource for an instance."
+  [w z]
+  (:world (en/world-step w (item :inherit z))))
+
 (defn fork-child
   "The child's world of `[:fork r c]`, from the parent's world before the fork commit:
-  {:world :accepted}."
+  {:world :accepted}. The fork effect's items, then `inherit` (layer 2's `fork-effect-child`)."
   [w-pre r]
   (let [z (:next-id w-pre)
         st (:stamp (s/run-find w-pre r))
         steps (reductions (fn [o it] (en/world-step (:world o) it)) {:world w-pre :accepted true}
                           [(item :arm st s/rk-offload 0 z) (item :resource-fire z 1 0) (item :resource-ack z)])]
-    {:world (:world (last steps)) :accepted (every? :accepted steps)}))
+    {:world (inherit (:world (last steps)) 0) :accepted (every? :accepted steps)}))
 
 (defn skip-to
   "`w` with its allocator raised to `n` (`spindel.skip/skip-ids`: iterated `bump`, which keeps
@@ -1264,7 +1270,10 @@
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
             init (case kind
                    :root s/empty-world
-                   (:fork-host :instance) (pw (inc at))
+                   ;; a derived world starts with `inherit` (layer 2's fork-cell / inst-cell): z is the
+                   ;; instance's pending activation, the savepoint's resource (the arm's last field)
+                   :fork-host (inherit (pw (inc at)) 0)
+                   :instance (inherit (pw (inc at)) (peek (:item (nth (:log (spec parent)) at))))
                    :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
             world-id (ids k)
             res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
