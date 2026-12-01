@@ -64,7 +64,10 @@ bundle=$tree/target/legacy-dom-bench-$harness/bench.js
 if [ ! -f "$tree/.extracted" ]; then
   rm -rf "$tree"
   mkdir -p "$tree"
-  git -C "$root" archive "$SHA" | tar -x -C "$tree"
+  # From the repository top level: run in a subdirectory, git archive would
+  # archive only that subdirectory.
+  git -C "$(git -C "$root" rev-parse --show-toplevel)" archive "$SHA" | tar -x -C "$tree"
+  [ -f "$tree/deps.edn" ] || { echo "legacy-dom-bench: extraction of $SHA failed" >&2; exit 1; }
   touch "$tree/.extracted"
 fi
 if [ ! -f "$bundle" ]; then
