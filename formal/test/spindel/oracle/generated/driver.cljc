@@ -514,8 +514,9 @@
                   ;; Keep that dedicated executor FIFO and pump it between turns.
                   host/metadata-later! (:later! scheduler)
                   host/on-collect! (fn [x _] (aadd! keep-alive x) nil)]
-      (let [root (core/world (merge (select-keys schedule [:inline? :budget :slice-ms])
-                                  {:executor (:executor scheduler) :verify? true :hook hook}))]
+      (let [root (verify/check-rule-r!
+                  (core/world (merge (select-keys schedule [:inline? :budget :slice-ms])
+                                     {:executor (:executor scheduler) :verify? true :hook hook})))]
         (core/install-handlers! root {:generated (fn [p]
                                                  (let [w (:world p)
                                                        label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]

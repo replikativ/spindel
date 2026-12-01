@@ -12,8 +12,10 @@
 
 (defn- rows [w] (hs/mvals (f w rw/W-REG)))
 
+#?(:clj (def ^:private objects-class (Class/forName "[Ljava.lang.Object;")))
+
 (defn- row-array? [x]
-  #?(:clj (instance? (Class/forName "[Ljava.lang.Object;") x)
+  #?(:clj (instance? objects-class x)
      :cljs (array? x)))
 
 (def ^:dynamic *reg* nil)
@@ -183,6 +185,55 @@
                 x (concat (map (fn [x] [h x :missing]) (remove b a))
                           (map (fn [x] [h x :extra]) (remove a b)))]
             x)))))
+
+(declare violations)
+
+(defn retainer-violations
+  "Lemma R of the backward search (spec §10.10): for every computation,
+   task, run, scope, activation and edge of `w`, the engine's retainers
+   (`core/retainers`) are exactly the rows that have it as a §3.2
+   successor, plus :root for a §3.1 root. Returns the differences."
+  [w]
+  (binding [*reg* (f w rw/W-REG)]
+    (let [{:keys [succ roots type]} (retention-graph w)
+          ref (reduce-kv (fn [m u vs] (reduce (fn [m v] (update m v (fnil conj #{}) u)) m vs))
+                         (into {} (map (fn [r] [r #{:root}])) roots)
+                         succ)
+          kinds #{rw/T-COMP rw/T-TASK rw/T-RUN rw/T-SCOPE rw/T-ACT rw/T-EDGE}]
+      (vec (for [x (rows w)
+                 :let [i (row-id x)]
+                 :when (kinds (t x))
+                 :let [claimed (into #{} (map #(if (= % ::core/root) :root (row-id %)))
+                                     (remove nil? (core/retainers w x)))
+                       expected (get ref i #{})]
+                 :when (not= claimed expected)]
+             {:id i :type (t x) :missing (vec (remove claimed expected)) :extra (vec (remove expected claimed))})))))
+
+(defn- check! [what w v]
+  (when (seq v)
+    (throw (ex-info (str "verify: " what) {:spindel/verify what :world (f w rw/ID) :violations (vec (take 8 v))}))))
+
+(defonce ^:private checked-families (atom #{}))
+
+(def ^:private check-all?
+  "JVM property spindel.verify.rule-r: check every logging world."
+  #?(:clj (Boolean/getBoolean "spindel.verify.rule-r") :cljs false))
+
+(defn check-rule-r!
+  "Makes Rule R a hard failure in `w`'s family (forks and instances
+   included): after every logged commit `violations` must be empty, and at
+   every backward search's entry Lemma R must hold (`retainer-violations`);
+   each throws otherwise. `w` must log (`:verify? true`). Returns `w`."
+  [w]
+  (swap! checked-families conj (f w rw/W-FAMILY))
+  w)
+
+(defn- checked? [w]
+  (or check-all? (contains? @checked-families (f w rw/W-FAMILY))))
+
+(reset! core/verify-checks
+        {:commit (fn [w _item] (when (checked? w) (check! :rule-r w (violations w))))
+         :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))})
 
 (defn- admitted?
   "§3.4: rows kept without engine reason."
