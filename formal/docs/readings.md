@@ -18,7 +18,9 @@ decision or justification the code cites, and an assessment:
   oracle compares its consequences;
 - **needs sign-off**: the model and the spec wording disagree in substance, so either the spec text
   or the model has to change, and that is the user's decision;
-- **unclear**: not settled from the code; the entry says what is missing.
+- **unclear**: not settled from the code; the entry says what is missing;
+- **spec aligned**: the spec wording was changed to the intended behaviour the model already had
+  (branch `docs/spec-wording-formal`, 2026-12-01); the entry quotes the new wording.
 
 Where an entry says "documented", the reading is listed in a docstring and the code was checked
 against the docstring. Engine.clj's B1–B24 were not all re-derived from the spec text; those are marked "not re-verified".
@@ -38,8 +40,11 @@ Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
 - the first half of I4 is a step lemma for accepted steps only, not a conjunct of `inv`;
 - `WorldReach` excludes the lexical cleanup items and T27.
 
-Assessment: **needs sign-off**. Either G5 and §11 item 2 are narrowed to what is proved, or the gaps
-are closed. See finding F2.
+Assessment: **spec aligned**. G5 now states what the gate proves, per `formal/STATUS.md`: the proved
+items, I8 under the `cur-closed` guard, the partial ones (I2, I6, I7, I3 and I11a while roots 5 and 6
+are vacuous, I12's budget), I11b as a census gate, and what lies outside the inductions (T27, T23–T26,
+the oracle's allocator skips). §11 item 2 says the same; I4 and L1 hold in every reachable world through
+`reach-i4` and `reach-l1`.
 
 ---
 
@@ -97,8 +102,9 @@ Spec: root 1 is "the world root scope while the world is not released" (`docs/en
 Model: every root-kind scope is a root (`roots`, `formal/src/spindel/retain.clj:211-217`). The docstring
 says "Z#56: also after release-world, the root scope is never removed; T21 revokes the host's roots
 below" (`formal/src/spindel/retain.clj:38-40`).
-Assessment: **sound**, and it matches Z#56 (`docs/engine-spec.md:143-146`) and I11a's administrative
-allowance (`docs/engine-spec.md:1355`). The §3.1 wording is stale and should be aligned (a doc change).
+Assessment: **spec aligned**. §3.1 root 1 now reads "the world root scope, also after the world is
+released: it is never removed (Z#56), and T21 revokes the host's roots instead", matching I11a's
+administrative allowance.
 
 **R3.1-2. Host-wait edges are roots through `is-observe = host-cred`.**
 Model: `formal/src/spindel/retain.clj:201-202`; `host-cred` includes a wait edge with creditor 0
@@ -133,7 +139,7 @@ These readings are documented in `formal/src/spindel/rule.clj:72-110`.
 **R3.3-1** (rule.clj reading 1, :73-74). "Work owned by S" means the non-done runs of tasks owned in
 S's subtree. Computations owned there are not cancelled.
 Assessment: **sound** with §3.2 ("its owner scope does not keep it", `docs/engine-spec.md:756-757`).
-It is the basis of reading I8-1, which needs sign-off.
+It is the basis of reading I8-1 (spec aligned).
 
 **R3.3-2** (readings 2, 3 and 6, :75-77 and :84-86). These cover T14's children (the whole subtree),
 T16 closing run scopes, and the definition of "subtree empty".
@@ -158,9 +164,9 @@ Spec §3.3 step 1.3: idle if it has a result or `handles > 0`, "otherwise it is 
 entry*, or removed (`formal/src/spindel/rule.clj:36-39`, :274-289). §3.3's proof-shape sentence says
 "no non-done run or non-idle computation outside `live`" (`docs/engine-spec.md:837-840`). The model
 exempts tombstones (`normalized`, `formal/src/spindel/rule.clj:1097-1102`).
-Assessment: **needs sign-off** (wording only). §3.2 already introduces tombstones
-(`docs/engine-spec.md:784`), but §3.3 step 1.3 and the proof-shape sentence should name the third
-outcome and its exemption.
+Assessment: **spec aligned**. §3.3 step 1.3 now reads: "otherwise, if it is the body entity of a run
+that has a cleanup entry, it stays as that entry's tombstone (§3.2): not idle, with no edges and no
+validity, until the run retires (T13)", and the proof shape exempts tombstones.
 
 **R3.3-7** (readings 8, 13 and 14, :90-91 and :101-105). Detach is state-based and runs before the loop
 and in every round. Detach also applies to computations (Z#23). Rule R repeats rounds until there are
@@ -323,16 +329,17 @@ This section covers the readings where the model's predicate differs from the §
 coverage table (which predicates are conjuncts of `inv`) is in `tier2-findings.md`.
 
 **I1-1. Scope parents: parent 0 is allowed for every non-root scope.**
-- Spec: "every non-root scope has an existing parent" (`docs/engine-spec.md:1345`).
+- Spec (before 2026-12-01): "every non-root scope has an existing parent" (§6 I1).
 - Model: `lit-scope-parent` accepts root kind, `parent = 0`, or an existing parent
   (`formal/src/spindel/inv.clj:105-106`).
 - The docstring justifies the 0 case by "Z#26 computation run scope" (`formal/src/spindel/inv.clj:37`).
   The predicate does not restrict the exemption to that kind of scope, and the model does create other
   parent-0 scopes: run scopes of tasks owned by a computation (R-T4-1).
 
-Assessment: **needs sign-off**. Either the spec's I1 names the parent-less scopes (a computation's run
-scope, and the run scope of a computation-owned task), or the predicate is narrowed to exactly those
-scopes (a model change).
+Assessment: **spec aligned** for the wording: I1 now reads "every non-root scope has an existing
+parent, except a computation run's scope and the run scope of a task owned by a computation, which have
+none (Z#26)". The model's predicate is still wider (parent 0 for any kind of scope); narrowing it to
+those two cases is a model change, not done.
 
 **I1-2. Tasks may have owner 0 (detached) with no cleanup entry.**
 - Spec I1: "Every task, resource and non-detached source has an existing owner, or belongs to a cleanup
@@ -342,7 +349,9 @@ scopes (a model change).
 - Spec §3.3 step 2 itself detaches tasks: "every source or task that survives and whose owner is removed
   gets `owner := ⊥`" (`docs/engine-spec.md:829-834`).
 
-Assessment: **needs sign-off** (spec change): I1's sentence contradicts §3.3. The model follows §3.3.
+Assessment: **spec aligned**. I1 now reads "Every resource, non-detached task and non-detached source
+has an existing owner, or belongs to a cleanup entry … a detached task only finishes its cleanup (§3.3
+step 2)".
 
 **I1-3. Computations may have owner 0** (Z#23, `formal/src/spindel/inv.clj:93-94`).
 Assessment: **sound**. The spec's I1 does not mention computation owners.
@@ -367,7 +376,8 @@ every reachable world by a two-line meta argument. No theorem states it, and §1
   `formal/src/spindel/state.clj:212-213`).
 - §3.1 root 7 makes host waits wait edges whose creditor is the host (`docs/engine-spec.md:736`).
 
-Assessment: **needs sign-off** (spec wording): I5 should except host waits (T22).
+Assessment: **spec aligned**. I5 now reads "no `wait` edge exists without its activation, except a
+pending host wait (T22), whose creditor is the host".
 
 **I7-1. Idle shape.**
 - Spec: "an idle computation has no edges, no run, an empty `basis`, no adoption and no prefix
@@ -391,7 +401,9 @@ Assessment: **needs sign-off** on whether to close or narrow. See finding F5.
   (R3.3-1).
 - Spec: `docs/engine-spec.md:1352`.
 
-Assessment: **needs sign-off** (spec wording). Separately, I8 is proved only under R-G1.
+Assessment: **spec aligned**. I8 now reads "a closed scope owns no task whose run has `act ≠ done`,
+and no open source. A computation it owns is retained and cancelled by demand only (§3.2, Rule R), so it
+may keep a run". Separately, I8 is proved only under R-G1.
 
 **I9-1. An unwinding run has no activations at all** (`unwinding-acts-ok`,
 `formal/src/spindel/inv.clj:147-149`), and *all* its resources are cancelling or fired (`lit-i9-res`,
@@ -436,8 +448,8 @@ derived. It belongs to the engine contract of open-questions item 4.
   in storage* (`formal/src/spindel/inv/base.clj:2180-2188`). The model's statement is a post-state
   property (I3 at the post-state); it does not mention which transition removed the last reason.
 
-Assessment: **needs sign-off** (spec wording): L1 should list storage (finalizer refs, X#7/Z#3), as I3
-does.
+Assessment: **spec aligned**. L1 now lists "in storage (§3.2)" among the outcomes, as I3 does;
+`reach-l1` states it for every reachable world.
 
 **L5-1. The third disjunct of the safety half** ("a parked task in the cone that is not blocked",
 `l5-safety-total`, `formal/src/spindel/inv/members/step.clj:926-928`).
@@ -505,12 +517,13 @@ model decision; F7–F12 are small.
   `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj`). T27 and the
   lexical items are replayed too. So "engine state = model state" plus `reach-inv` does not cover every
   generated run. A generated run never re-syncs (strict, fail-fast; now asserted by `generated.clj`).
-- **F2 (high).** G5 and §11 item 2 claim more than `inv` and the headline theorems state (I2, I4 (a), I6, I7,
-  I8 via P10, I11b, I12's budget, lexical and T27 steps). Needs sign-off: narrow G5 or treat as blockers.
+- **F2 (high, spec aligned).** G5 and §11 item 2 claimed more than `inv` and the headline theorems state;
+  both now state what is proved (G5-1).
 - **F3 (medium).** I8 rests on the model-only guard `cur-closed`; its tripwire `cur-open-ok` ran only in unit
   tests. It is now an oracle flag.
-- **F4 (medium).** Predicates weaker than the §6 sentences: I1 parent 0 for any scope kind, I1 tasks with
-  owner 0, I5 host waits, I8 "owns", L1 storage (entries I1-1, I1-2, I5-1, I8-1, L1-1).
+- **F4 (medium, spec aligned).** Predicates weaker than the §6 sentences: I1 parent 0, I1 tasks with owner 0,
+  I5 host waits, I8 "owns", L1 storage (entries I1-1, I1-2, I5-1, I8-1, L1-1). The sentences now say what
+  was intended; I1-1's predicate is still wider than the two cases the spec names.
 - **F5 (medium).** I7: no predicate states that an idle computation has no prefix candidates; incoming
   wait/observe edges on idle computations are open.
 - **F6 (medium).** `ActRow.spawned` is the engine's `mine` payload, unchecked against the await's operands;

@@ -32,7 +32,7 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
  :rows
  [{:id "I1" :title "ownership" :status :proved
    :theorems [step-lit-i1-total step-lit-i1-scope-total step-lit-i1-owners-total]
-   :gap "Proved under two readings that need sign-off (docs/readings.md): I1-1, a scope with parent 0 is allowed for every non-root kind, wider than the computation run scopes Z#26 names; I1-2, a task may have owner 0 (§3.3 detaches it), which the §6 sentence does not allow. Also Z#23 and Z#25."}
+   :gap "Proved. The §6 wording names what the model reads (docs/readings.md I1-1, I1-2, spec aligned): computation run scopes and run scopes of computation-owned tasks have no parent, detached tasks no owner. The predicate is still wider than the first: it allows parent 0 for any scope kind. Also Z#23 and Z#25."}
   {:id "I2" :title "referential integrity" :status :partial
    :theorems [step-well-formed-total i2-live-basis-target step-chain]
    :gap "Edges reference existing rows and current computation runs' members exist; basis validity across raw edits and provisional demotions, and members of task and stale computation runs, are open."}
@@ -44,7 +44,7 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :gap "None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`."}
   {:id "I5" :title "consumption" :status :proved
    :theorems [step-i5-wait step-lit-i5-dep-final-total step-i5-seen-total]
-   :gap "Proved under reading I5-1 (docs/readings.md), which needs sign-off: T22 host waits are wait edges with no activation, exempt from \"no wait edge without its activation\"."}
+   :gap "None for Item steps. Pending host waits (T22) are the §6 exception to \"no wait edge without its activation\" (docs/readings.md I5-1, spec aligned)."}
   {:id "I6" :title "continuation placement" :status :partial
    :theorems [sealed-continuation-placement]
    :gap "Proved at the opaque cleanup boundary only; continuations are opaque ids, so placement inside host code is outside the model."}
@@ -83,7 +83,7 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :gap "LOC1's run half and LOC3 are proved; LOC1's task half and LOC2 have spawn, detach, own and filter lemmas, the other raw and normalization frames are open."}
   {:id "L1" :title "prompt reclamation" :status :proved
    :theorems [reach-l1 step-l1-total step-l1-comp-total step-l1-run-total]
-   :gap "As a post-state property in every reachable world (`reach-l1`), under reading L1-1 (docs/readings.md), which needs sign-off: the model lists storage among the outcomes, the §6 sentence does not."}
+   :gap "None: a post-state property in every reachable world (`reach-l1`); the outcomes include storage, as §6 L1 now lists (docs/readings.md L1-1, spec aligned)."}
   {:id "L2" :title "join" :status :partial
    :theorems [l2-eventually-retires-under-selection l2-world-quiet-under-census]
    :gap "Per-run retirement under fair selection; whole-world release takes census coverage and marker removal as premises; the Z#66 measure (suspended finalizers, child acknowledgements) is open."}
@@ -115,4 +115,4 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
   {:id "G5" :title "verification gate (spec §0)" :status :partial
    :theorems [inv-step reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
-   :gap "Partial rows above: I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12; I11b is a census gate. Readings needing sign-off: I1, I5, L1. The lexical steps and T27 are outside the inductions, and so are the oracle's allocator skips. The gate's wording claims more than is proved."}]}
+   :gap "The gate's wording (spec §0, 2026-12-01) states exactly this table: partial rows I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12; I11b a census gate; T27, the lexical steps and the oracle's allocator skips outside the inductions."}]}
