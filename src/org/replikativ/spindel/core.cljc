@@ -7102,8 +7102,11 @@
    one it inherited (dormant)."
   [w zid]
   (let [zid (long zid)
-        z (some #(when (== (id-of %) zid) %)
-                (concat (some-> (g w rw/W-ARMED) hs/oset-vals) (g w rw/W-DORMANT)))]
+        ;; the armed set is keyed by ID; the dormant list is short
+        z (or (some-> (g w rw/W-ARMED) (hs/oset-get zid))
+              (loop [zs (seq (g w rw/W-DORMANT))]
+                (when zs
+                  (let [z (first zs)] (if (== (id-of z) zid) z (recur (next zs)))))))]
     (when (and z (== rw/Z-ARMED (gl (peek-row w z) rw/Z-PHASE))) z)))
 
 (defn- sp-fire!
