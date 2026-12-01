@@ -389,3 +389,45 @@
       (is (false? @opened) "the scope's body never ran")
       (is (= baseline (settled-census w)) "no scope, run or row is left")
       (finally (core/release-world! w)))))
+
+(deftest forward-garbage-two-deep-is-cancelled-in-one-round
+  ;; C tracks x, spawns X = (task (await g)), creates D = (spin (await X))
+  ;; and awaits D; with `cycle?` also a task awaiting C. Let go, C, D, X
+  ;; and their runs are outside `live` together: one round cancels every
+  ;; run first, newest first (D's, X's, C's), then demotes. X's
+  ;; cancellation finds D's run cancelled already, so it invalidates D
+  ;; instead of delivering to it (the oracle's :fg-chain fragments).
+  (doseq [cycle? [false true]]
+    (testing (if cycle? "with a task awaiting C" "acyclic")
+      (let [w (core/world {:verify-rows? true})]
+        (try
+          (binding [core/*world* w]
+            (let [self (atom nil)
+                  d-out (atom nil)
+                  g (core/deferred)
+                  x (core/signal 3)
+                  c (spin (let [v (iv/get-new (track x))]
+                            (when cycle? (task (await @self)))
+                            (let [t (task (await g))
+                                  d (spin (await t))]
+                              (reset! d-out d)
+                              (await d))
+                            v))
+                  _ (reset! self c)
+                  uc (core/observe! c (fn [_ _]))]
+              (settle! w)
+              (uc)
+              (settle! w)
+              (is (= :invalid (validity w @d-out)) "X's cancellation invalidated D")
+              (reset! self nil)
+              (reset! d-out nil)
+              (core/deliver! g 9)
+              (is (= 3 (core/value c 2000 ::timeout)))))
+          ;; D's body holds X's handle; X names C its owner and C's validity
+          ;; names D: under the verification registry that keeps X, D's body
+          ;; and the sources registered (handles, §3.4), which a host without
+          ;; the registry collects. Nothing runs and nothing is left active.
+          (let [after (settled-census w)]
+            (is (zero? (get after :run 0)) "no run is left")
+            (is (zero? (get after :activation 0)) "no activation is left"))
+          (finally (core/release-world! w)))))))

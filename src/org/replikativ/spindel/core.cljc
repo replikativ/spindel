@@ -1287,19 +1287,33 @@
 
 (defn- fire-wait!
   "T9 on a wait edge: fills its activation's slot, or resolves the host
-   promise; the edge is consumed (D2)."
-  [w e]
-  (let [cred (rv w (g e rw/E-CRED))
-        d (rv w (g e rw/E-DEBTOR))
-        res (debtor-result d)]
-    (unlink! w e)
-    (if (and (some? cred) (not (fn? cred)) (act? cred))
-      (let [r (rv w (g cred rw/A-RUN))]
-        (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
-                   (== rw/ACT-PARKED (gl r rw/R-ACT)))
-          (slot-fill! w cred e res)))
-      (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
-        (aadd! (g w rw/W-CALLBACKS) [cred res])))))
+   promise; the edge is consumed (D2). `res`: the debtor's result unless
+   given."
+  ([w e] (fire-wait! w e (debtor-result (rv w (g e rw/E-DEBTOR)))))
+  ([w e res]
+   (let [cred (rv w (g e rw/E-CRED))]
+     (unlink! w e)
+     (if (and (some? cred) (not (fn? cred)) (act? cred))
+       (let [r (rv w (g cred rw/A-RUN))]
+         (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
+                    (== rw/ACT-PARKED (gl r rw/R-ACT)))
+           (slot-fill! w cred e res)))
+       (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
+         (aadd! (g w rw/W-CALLBACKS) [cred res]))))))
+
+(defn- comp-run-cancelled!
+  "The debtor side of cancelling `c`'s current run outside `live` (§3.3
+   step 1.2; not a replacement, which has none): its waiters fail with
+   ::cancelled and the armed dep edges on it are invalidated."
+  [w c]
+  (when (pos? (acount (g c rw/OUTS)))
+    (let [outs (acopy (g c rw/OUTS))
+          res [(cancelled-ex ::cancelled) true]]
+      (dotimes [i (acount outs)]
+        (let [e (rv w (anth outs i))
+              k (gl e rw/E-KIND)]
+          (cond (and (== k rw/EK-DEP) (g e rw/E-ARMED)) (invalidate! w e)
+                (== k rw/EK-WAIT) (fire-wait! w e res)))))))
 
 (defn- settle!
   "§4.5.2: `d` became live (or final). Changed out-edges fire before they
@@ -3554,67 +3568,61 @@
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) by retention counts
 
-(declare doomed-task-runs)
-
 (defn- demote!
-  "§3.3 step 1.3: a computation outside `live`. `memo` (optional): the
-   backward search's memo of the current pass."
-  ([w c] (demote! w c nil))
-  ([w c memo]
-   (let [r (rv w (g c rw/C-RUN))]
-     ;; step 1.2 first, newest first (the model's round): the runs no root
-     ;; reaches, of the tasks in the basis and adoption lists and C's own. A
-     ;; task cancelled while C's run is still parked on it delivers to that
-     ;; run instead of invalidating C. Tasks a root still holds are
-     ;; cancelled with the basis below (step 1.3).
-     (doseq [x (vals (cond-> (doomed-task-runs w c memo)
-                       (and r (not (== rw/ACT-DONE (gl r rw/R-ACT)))) (assoc (g r rw/ID) r)))]
-       (let [x (rv w x)] (when (and x (not (== rw/ACT-DONE (gl x rw/R-ACT)))) (cancel! w x ::cancelled))))
-     ;; a cancelled run that survives in cleanup must not count as current
-     ;; (I10, Z#42); one that retired at the cancel leaves nothing to make stale
-     (when (and r (current? c r) (identical? r (rv w (g c rw/C-RUN))))
-       (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
-   (let [ins (gm c rw/C-INS)
-         _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
-         validity (loop [acc []]
-                    (if (pos? (acount ins))
-                      (let [e (rv w (apop! ins))
-                            d (rv w (g e rw/E-DEBTOR))
-                            acc (conj acc [d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)])]
-                        (unlink! w e)
-                        (recur acc))
-                      acc))]
-     (let [rej (take-rejected! w c)]   ; Z#83: adoption rows, released as such
-       (when-let [b (g c rw/C-BASIS)]
-         (s! c rw/C-BASIS nil)
-         (dotimes [i (acount b)]
-           (let [x (rv w (anth b i))]
-             (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
-             (when (stream? x) (close-source! w x))   ; C0: like its tasks, inside this item
-             (basis-release! w x))))
-       (release-adoption! w c)
-       (doseq [x rej] (release-adopted! w (rv w x))))
-     (s! c rw/C-PENDING 0)
-     (if (or (some? (g c rw/C-DONE-EPOCH)) (pos? (gl c rw/HANDLES)))
-       (do (s! c rw/C-IDLE true)
+  "§3.3 step 1.3: a computation outside `live`. Inside Rule R the round has
+   cancelled every run outside `live` before (step 1.2, `act-dead!`); the
+   tasks of C's basis that a root still holds are cancelled here."
+  [w c]
+  (when-let [r (rv w (g c rw/C-RUN))]
+    (cancel! w r ::cancelled)
+    ;; a cancelled run that survives in cleanup must not count as current
+    ;; (I10, Z#42); one that retired at the cancel (§3.3 step 1.2, before
+    ;; this demotion) leaves nothing to make stale
+    (when (and (current? c r) (identical? r (rv w (g c rw/C-RUN))))
+      (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
+  (let [ins (gm c rw/C-INS)
+        _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
+        validity (loop [acc []]
+                   (if (pos? (acount ins))
+                     (let [e (rv w (apop! ins))
+                           d (rv w (g e rw/E-DEBTOR))
+                           acc (conj acc [d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)])]
+                       (unlink! w e)
+                       (recur acc))
+                     acc))]
+    (let [rej (take-rejected! w c)]   ; Z#83: adoption rows, released as such
+      (when-let [b (g c rw/C-BASIS)]
+        (s! c rw/C-BASIS nil)
+        (dotimes [i (acount b)]
+          (let [x (rv w (anth b i))]
+            (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
+            (when (stream? x) (close-source! w x))   ; C0: like its tasks, inside this item
+            (basis-release! w x))))
+      (release-adoption! w c)
+      (doseq [x rej] (release-adopted! w (rv w x))))
+    (s! c rw/C-PENDING 0)
+    (if (or (some? (g c rw/C-DONE-EPOCH)) (pos? (gl c rw/HANDLES)))
+      (do (s! c rw/C-IDLE true)
           ;; §3.4: an idle computation keeps no run; each of its runs still
           ;; in cleanup keeps it as a tombstone (§3.2, C-RUNS) until it retires
-           (s! c rw/C-RUN nil)
+          (s! c rw/C-RUN nil)
           ;; Z#64: a dirty computation (its result is not for its current
           ;; epoch: invalidated, or re-demoted right after a failed
           ;; validation) is :invalid, never valid by an empty edge list
           ;; A fresh one (no result) takes it from the removed edges too
           ;; (§3.3); an edge that never consumed a version makes it fail (Z#24).
-           (s! c rw/C-VALIDITY (if (and (or (nil? (g c rw/C-DONE-EPOCH))
-                                            (== (gl c rw/C-DONE-EPOCH) (gl c rw/C-EPOCH)))
-                                        (every? (comp some? second) validity))
-                                 validity
-                                 :invalid)))
+          (s! c rw/C-VALIDITY (if (and (or (nil? (g c rw/C-DONE-EPOCH))
+                                           (== (gl c rw/C-DONE-EPOCH) (gl c rw/C-EPOCH)))
+                                       (every? (comp some? second) validity))
+                                validity
+                                :invalid)))
       ;; a run in cleanup keeps it as a tombstone (§3.2); it goes at retirement.
       ;; Demoted by the backward search, other garbage may still count it:
       ;; it goes when the last reference does (§10.10)
-       (when (zero? (gl c rw/C-RUNS))
-         (if (zero? (gl c rw/REFS)) (unregister! w c) (s! c rw/C-DOOMED true)))))))
+      (when (zero? (gl c rw/C-RUNS))
+        ;; marked either way: a round may meet it queued again
+        (s! c rw/C-DOOMED true)
+        (when (zero? (gl c rw/REFS)) (unregister! w c))))))
 
 (defn- rq-step!
   "Rule R for a row whose retention count reached 0."
@@ -3813,10 +3821,10 @@
             :else (do (apop! stack) (recur))))))))
 
 (defn- live-row?
-  "Whether a root reaches `x`, decided with `memo` (shared by a pass); the
-   rows of a search that found no root are dead, added to `dead` (a
-   volatile sorted map, optional)."
-  [w memo dead x]
+  "Whether a root reaches `x`, decided with `memo` (shared by a `rule-r!`
+   call); the rows of a search that found no root are dead: added to `dead`
+   (a volatile sorted map) and to `todo` (optional)."
+  [w memo dead todo x]
   (let [m (hs/mget memo (g x rw/ID))]
     (cond
       (= m ::live) true
@@ -3832,81 +3840,172 @@
           (do (dotimes [j (acount visited)]
                 (let [y (anth visited j)]
                   (hs/mput! memo (g y rw/ID) ::dead)
-                  (when dead (vswap! dead assoc (g y rw/ID) y))))
+                  (vswap! dead assoc (g y rw/ID) y)
+                  (when todo (aadd! todo y))))
               false))))))
 
-(defn- doomed-task-runs
-  "The alive runs of the tasks in demoted `c`'s basis and adoption lists
-   that no root reaches (§3.3 step 1.2), by ID. `memo`: the current pass's,
-   else a fresh one with `c` dead (W-RQ: nothing retains `c`)."
-  [w c memo]
-  (let [memo (or memo (let [m (hs/lmap)] (hs/mput! m (g c rw/ID) ::dead) m))
-        add (fn [acc x]
-              (let [x (pk w x)]
-                (if (and x (task? x))
-                  (let [r (pk w (g x rw/K-RUN))]
-                    (if (and (run-alive? r) (not (live-row? w memo nil x))) (assoc acc (g r rw/ID) r) acc))
-                  acc)))]
-    (as-> (sorted-map-by >) acc
-      (reduce add acc (some-> (g c rw/C-BASIS) seq))
-      (reduce add acc (some-> (g c rw/C-ADOPT) seq))
-      (reduce add acc (vals (g c rw/C-ADOPT-K))))))
+(defn- add-successors!
+  "Adds the §3.2 successors of row `x` that Rule R may have to act on, or
+   that lead to such rows, to `out` (the forward direction of
+   `add-retainers!`; sources and resources are leaves)."
+  [w x out]
+  (let [t (gl x rw/TYPE)
+        add! (fn [y] (when-let [y (pk w y)] (aadd! out y)))
+        add-all! (fn [l] (when l (dotimes [i (acount l)] (add! (anth l i)))))]
+    (cond
+      (== t rw/T-COMP)
+      (when-not (g x rw/C-IDLE)
+        (when-let [r (pk w (g x rw/C-RUN))]
+          (when (or (run-alive? r) (== (gl r rw/R-EPOCH) (gl x rw/C-EPOCH))) (aadd! out r)))
+        (add-all! (g x rw/C-INS))
+        (add-all! (g x rw/C-BASIS))
+        (add-all! (g x rw/C-ADOPT))
+        (doseq [y (vals (g x rw/C-ADOPT-K))] (add! y))
+        (when-let [l (g x rw/C-ADOPT-BASE)]
+          (dotimes [i (acount l)] (when-let [e (pk w (anth l i))] (add! (g e rw/E-DEBTOR))))))
+
+      (== t rw/T-RUN)
+      (when (run-alive? x)
+        (add! (g x rw/R-OF))
+        (add! (g x rw/R-ACTV))
+        (if-let [sc (g x rw/R-SROW)]
+          (add! sc)
+          (let [k (pk w (g x rw/R-OF))]
+            (when (task? k)
+              (let [o (pk w (g k rw/OWNER))]
+                (when (and o (== rw/T-SCOPE (gl o rw/TYPE))) (aadd! out o)))))))
+
+      (== t rw/T-ACT)
+      (when-let [^objects ms (g x rw/A-MEMBERS)]
+        (dotimes [i (alength ms)]
+          (let [e (pk w (aget ms i))]
+            (when (and e (== rw/EK-WAIT (gl e rw/E-KIND))) (aadd! out e)))))
+
+      (== t rw/T-SCOPE)
+      (do (add! (g x rw/S-PARENT))
+          (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
+            (when-let [k (pk w k)] (add! (g k rw/K-RUN)))))
+
+      (== t rw/T-TASK) (add! (g x rw/K-RUN))
+      (== t rw/T-EDGE) (add! (g x rw/E-DEBTOR))
+      :else nil)))
+
+(defn- searchable? [x]
+  (let [t (gl x rw/TYPE)]
+    (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-RUN) (== t rw/T-SCOPE) (== t rw/T-ACT) (== t rw/T-EDGE))))
+
+(defn- dead-closure!
+  "§3.3: everything outside `live` that the dead rows of `dead` lead to: the
+   forward successors no root reaches (a backward search with `memo`),
+   transitively, added to `dead`."
+  [w memo dead]
+  (let [todo (alist)
+        out (alist)]
+    (doseq [y (vals @dead)] (aadd! todo y))
+    (loop []
+      (when (pos? (acount todo))
+        (aclear! out)
+        (add-successors! w (apop! todo) out)
+        (dotimes [i (acount out)]
+          (let [y (anth out i)]
+            (when (and (searchable? y) (nil? (hs/mget memo (g y rw/ID))))
+              (live-row? w memo dead todo y))))
+        (recur)))))
+
+(defn- act-dead!
+  "One §3.3 round on the rows outside `live` (`dead`, by ID): every alive run
+   cancelled (step 1.2), then every non-idle computation demoted (step 1.3),
+   each newest first, the model's table order. A task cancelled while its
+   awaiting computation's run is still parked delivers to it (the edge is
+   consumed); one whose awaiting run is cancelled already invalidates it. A
+   dead scope no longer holds its parent; it stays dead (nothing live reaches
+   it again), so its parent is queued once."
+  [w dead]
+  (let [ys (vals (rseq dead))]
+    (doseq [y ys]
+      (when (and (== rw/T-RUN (gl y rw/TYPE)) (run-alive? (pk w y)))
+        (let [r (rv w y)]
+          (cancel! w r ::cancelled)
+          (let [x (pk w (g r rw/R-OF))]
+            (when (and (comp? x) (== (gl r rw/R-EPOCH) (gl x rw/C-EPOCH)))
+              (comp-run-cancelled! w (rv w x)))))))
+    (doseq [y ys]
+      (when (comp? y)
+        (let [c (pk w y)]
+          (when (and c (not (g c rw/C-IDLE)) (not (g c rw/C-DOOMED)))
+            (demote! w (rv w y))))))
+    (doseq [y ys]
+      (when (and (== rw/T-SCOPE (gl y rw/TYPE)) (not (g (pk w y) rw/S-DEAD)))
+        (let [sc (rv w y)]
+          (s! sc rw/S-DEAD true)
+          (purple! w (g sc rw/S-PARENT)))))))
 
 (defn- cycle-pass!
   "§3.3 for retention cycles (§10.10): searches every candidate of
-   W-PURPLE; cancels the alive runs, then demotes the non-idle
-   computations of every set found dead, each newest first (the model's
-   round: step 1.2, then 1.3, in its table order), and queues each dead
-   scope's parent once: the scope no longer holds it."
-  [w]
+   W-PURPLE; the sets found dead, and what they lead to outside `live`, are
+   one round (`act-dead!`)."
+  [w memo]
   (let [pq (g w rw/W-PURPLE)
         cands (acopy pq)
-        memo (hs/lmap)
         dead (volatile! (sorted-map))]
     (aclear! pq)
-    (when (logging? w) (when-let [f (:pass @verify-checks)] (f w)))
+    (when (some? (g w rw/W-REG)) (when-let [f (:pass @verify-checks)] (f w)))
     (dotimes [i (acount cands)]
       (let [x (pk w (anth cands i))]
         (when (and x (nil? (hs/mget memo (g x rw/ID)))
                    (cond (comp? x) (and (pos? (gl x rw/REFS)) (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
                          (task? x) (and (pos? (gl x rw/REFS)) (run-alive? (pk w (g x rw/K-RUN))))
                          :else (== rw/T-SCOPE (gl x rw/TYPE))))
-          (live-row? w memo dead x))))
-    ;; §3.3 step 1.2 before 1.3, each newest first (the model's table order):
-    ;; the dead set's runs and the runs of the tasks its computations hold
-    ;; that no root reaches (forward garbage); a task cancelled while its
-    ;; awaiting computation's run is still parked delivers to it (the edge is
-    ;; consumed) instead of invalidating it
-    (let [ys (vals (rseq @dead))
-          comps (filter #(and (comp? %) (not (g % rw/C-IDLE)) (not (g % rw/C-DOOMED))) ys)
-          runs (reduce (fn [acc c] (merge acc (doomed-task-runs w c memo)))
-                       (into (sorted-map-by >)
-                             (keep (fn [y] (when (and (== rw/T-RUN (gl y rw/TYPE)) (run-alive? y)) [(g y rw/ID) y])))
-                             ys)
-                       comps)]
-      (doseq [y (vals runs)]
-        (let [r (rv w y)] (when (run-alive? r) (cancel! w r ::cancelled))))
-      (doseq [y comps]
-        (let [c (rv w y)]
-          (when (and (not (g c rw/C-IDLE)) (not (g c rw/C-DOOMED))) (demote! w c memo))))
-      ;; a dead scope no longer holds its parent; it stays dead (nothing live
-      ;; reaches it again), so its parent is queued once
-      (doseq [y ys]
-        (when (and (== rw/T-SCOPE (gl y rw/TYPE)) (not (g y rw/S-DEAD)))
-          (let [sc (rv w y)]
-            (s! sc rw/S-DEAD true)
-            (purple! w (g sc rw/S-PARENT))))))))
+          (live-row? w memo dead nil x))))
+    (when (seq @dead)
+      (dead-closure! w memo dead)
+      (act-dead! w @dead))))
+
+(defn- rq-seed?
+  "A row at retention count 0 that Rule R acts on (§3.3): a non-idle
+   computation, or a running task of a computation's."
+  [w x]
+  (and (zero? (gl x rw/REFS))
+       (cond (comp? x) (and (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
+             (task? x) (and (not (g x rw/K-DONE))
+                            (run-alive? (pk w (g x rw/K-RUN)))
+                            (some-> (pk w (g x rw/OWNER)) comp?))
+             :else false)))
 
 (defn- rule-r!
   "§3.3: rows whose retention count reached 0 (W-RQ), then the rows that may
-   have lost their last root path (W-PURPLE), to a fixpoint."
+   have lost their last root path (W-PURPLE), to a fixpoint. Each queued
+   batch is one round: the rows to act on, with what they lead to outside
+   `live`, all runs cancelled before any computation is demoted. One search
+   memo serves the call: `live` does not change inside it."
   [w]
   (let [rq (g w rw/W-RQ)
-        pq (g w rw/W-PURPLE)]
+        pq (g w rw/W-PURPLE)
+        memo (volatile! nil)
+        memo! #(or @memo (vreset! memo (hs/lmap)))]
     (loop []
       (cond
-        (pos? (acount rq)) (do (rq-step! w (rv w (apop! rq))) (recur))
-        (and pq (pos? (acount pq))) (do (cycle-pass! w) (recur))
+        (pos? (acount rq))
+        (let [xs (acopy rq)
+              dead (volatile! nil)]
+          (aclear! rq)
+          (dotimes [i (acount xs)]
+            (let [x (pk w (anth xs i))]
+              (when (and x (rq-seed? w x))
+                (let [m (memo!)]
+                  (hs/mput! m (g x rw/ID) ::dead)
+                  (vswap! dead (fnil assoc (sorted-map)) (g x rw/ID) x)))))
+          (when @dead
+            (dead-closure! w (memo!) dead)
+            (act-dead! w @dead))
+          ;; what counts alone decide: unregistering, tombstones (rows queued
+          ;; again by the round come next)
+          (loop [i (dec (acount xs))]
+            (when-not (neg? i)
+              (rq-step! w (rv w (anth xs i)))
+              (recur (dec i))))
+          (recur))
+        (and pq (pos? (acount pq))) (do (cycle-pass! w (memo!)) (recur))
         :else nil))))
 
 ;; ---------------------------------------------------------------------------

@@ -1978,17 +1978,21 @@ cases.
       searched backward over its §3.2 retainers until a root (§3.1). A
       search that finds one proves its path live; one that finds none has
       explored a set closed under retainers that holds no root, which is
-      therefore outside `live` as a whole: its runs are cancelled and then
-      its non-idle computations demoted, each newest first (a round of
-      §3.3: step 1.2, then 1.3), and each of its scopes queues its parent
-      once. Step 1.2 also covers forward garbage: the runs of the tasks in
-      a demoted computation's basis and adoption lists that no root
-      reaches are cancelled with the set's runs, so a task cancelled while
-      its awaiting computation's run is still parked delivers to that run;
-      a demotion by count (`W-RQ`) does the same, before the computation's
-      own run. Tasks a root still holds are cancelled with the basis (step
-      1.3). The two queues alternate to a fixpoint inside the transition. The search is iterative, memoized per pass, and reads rows
-      without copying them in a fork;
+      therefore outside `live` as a whole. Each batch of `W-RQ` rows (the
+      non-idle computations and a computation's running tasks at count 0)
+      and each set of dead sets a pass finds is one round of §3.3: the
+      rows outside `live` they lead to are added (a forward walk over
+      §3.2 successors, each searched backward), then every alive run of
+      the round is cancelled (step 1.2; a current computation run's
+      waiters fail with `::cancelled` and the armed dep edges on it are
+      invalidated, the model's debtor side) and only then every non-idle
+      computation demoted (step 1.3), each newest first, the model's table
+      order. A demotion still cancels the tasks of its basis that a root
+      holds. Each dead scope queues its parent once. One search memo
+      serves a whole `rule-r!` call: acting on rows outside `live` does
+      not change it. The two queues alternate to a fixpoint inside the
+      transition. The search is iterative and reads rows without copying
+      them in a fork;
     - the retainers come from reverse pointers, one per §3.2 in-edge: the
       edges on a debtor (`OUTS`) and their creditors, a creation's creator
       (set while it is in the creator's basis or adoption lists), the

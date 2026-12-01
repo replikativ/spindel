@@ -27,6 +27,9 @@
 ;;   :fg-task             C parks on a task of its own that awaits a deferred
 ;;                        (forward garbage when C is let go), beside a task
 ;;                        awaiting C; :fg-task-acyclic without that task
+;;   :fg-chain            the same through a computation D of C's that
+;;                        awaits the task (forward garbage two deep), with
+;;                        a task awaiting C in :fg-chain-cycle
 ;;   :savepoint-cycle     held by a pending publication (root 6) or an unborn
 ;;                        instance's pending activation (root 5); a second
 ;;                        pending savepoint that an instance does not hold
@@ -35,7 +38,8 @@
 ;; model gap). Pools: the gate's `:pool` option (:default, :cycle,
 ;; :model-gap) or `:fragments`.
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
-                      :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic])
+                      :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic
+                      :fg-chain :fg-chain-cycle])
 (def model-gap-fragments [:savepoint-cycle])
 
 ;; The default pool includes the cycle fragments.
@@ -333,7 +337,7 @@
       ;; C tracks s, spawns T2 = (task (await g)) and parks on it (with
       ;; :fg-task also a task awaiting C); C is let go, so T2's cancel must
       ;; reach C's parked run before C is demoted (§3.3 step 1.2 before 1.3)
-      (:fg-task :fg-task-acyclic)
+      (:fg-task :fg-task-acyclic :fg-chain :fg-chain-cycle)
       (let [s (add :signal [x] [])
             g (add :deferred [] [])
             c (add kind [s g] [s g])
