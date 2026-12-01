@@ -509,6 +509,19 @@
         (v/release-world! w)
         (flush! w)))))
 
+(defn- released-once-committed?
+  "Whether `w` is released once its release has committed. `release-world!`
+   returns before its item runs when another thread holds `w`'s gate (a
+   handoff or an atom sweep under load), so the JVM waits for the commit,
+   at most 5 s; a ClojureScript release with a free gate commits inline."
+  [w]
+  #?(:clj (let [end (+ (System/currentTimeMillis) 5000)]
+            (loop []
+              (cond (v/released? w) true
+                    (> (System/currentTimeMillis) end) false
+                    :else (do (Thread/sleep 2) (recur)))))
+     :cljs (v/released? w)))
+
 (deftest released?-is-true-once-the-release-committed
   (let [w (v/world)
         h (binding [v/*world* w] (v/signal 0))
@@ -517,9 +530,9 @@
                        (catch #?(:clj Exception :cljs :default) e (= :released? (:spindel/invalid (ex-data e)))))]
     (is (not (v/released? w)))
     (v/release-world! f)
-    (is (v/released? f))
+    (is (released-once-committed? f))
     (is (not (v/released? w)) "a fork's release leaves its parent")
     (v/release-world! w)
-    (is (v/released? w))
+    (is (released-once-committed? w))
     (is (invalid? h) "a world's, not a handle's (release! releases a handle)")
     (is (invalid? 42))))
