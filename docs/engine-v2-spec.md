@@ -1705,6 +1705,13 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   parks in an activation `A_sp` (mode `one`) whose single member is a
   `savepoint` edge `E_sp` (X#6). A publication `P = {edge: E_sp, basis}`
   is created, and the handler receives its handle.
+  - **Where (2026-11-30):** a publication is refused in a computation body,
+    like `fork` (D3): with a handler for its site the effect fails there
+    (without one it is the identity on its payload, as in any body). A computation run can be replaced (T11) and has
+    creditors waiting for its coherent result, and neither in-place resume
+    (S2) nor consume (S8) is defined for such a run. A computation that
+    re-executes from a changed choice reads that choice as a dependency
+    instead: S5's re-entry at the choice's `dep` edge.
   - `basis` is a frozen basis of `W` at this commit. It is never run or
     changed, only forked (`instantiate`, `consume`), 2026-11-22:
     - it is unborn (E4) from its construction, before it is published to
