@@ -9,3 +9,8 @@ echo
 echo
 
 ./bin/run-cljstests
+
+echo
+echo
+
+./bin/run-lifetime-gc

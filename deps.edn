@@ -53,9 +53,7 @@
                       {:mvn/version "0.15.60-replikativ.1"}
                       io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
-         ;; ^:gap tests record known v2 gaps (ported old behaviour not yet on
-         ;; v2, M6); they run on demand, not in the suite
-         :main-opts ["-m" "cognitect.test-runner" "-e" ":gap"]
+         :main-opts ["-m" "cognitect.test-runner"]
          :exec-fn cognitect.test-runner.api/test}
 
   :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.5"}
