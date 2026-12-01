@@ -75,14 +75,15 @@
 
 (def pinned-ctors
   {'WorldReach ["∀ (w : World), ∀ (e : @Eq.{1} World w empty-world), WorldReach w"
-                "∀ (w : World), ∀ (it : Item), ∀ (r : WorldReach w), WorldReach (world-step w it).0"]})
+                "∀ (w : World), ∀ (it : Item), ∀ (r : WorldReach w), WorldReach (world-step w it).0"
+                "∀ (w : World), ∀ (r : WorldReach w), WorldReach (bump w)"]})
 
 (deftest headline-statements
   (doseq [[n s] pinned-types] (is (= s (type-text n)) (str n)))
   (doseq [[n s] pinned-values] (is (= s (value-text n)) (str n)))
   (doseq [[n s] pinned-ctors] (is (= s (ctor-texts n)) (str n)))
   (testing "SysReach and MReach: constructor count (their guards are covered by headline-meaning)"
-    (is (= 30 (count (.ctors (lookup 'SysReach)))))
+    (is (= 31 (count (.ctors (lookup 'SysReach)))))
     (is (= 10 (count (.ctors (lookup 'MReach)))))))
 
 (defn fingerprint
@@ -105,10 +106,10 @@
 (def pinned-fingerprints
   '{inv-step {:constants 1640 :sha256 "dfecf39b3548064b8c203408a9429bc31dd9675f7a7010bb1b8c256a3b51ad46"}
     mv-refinement {:constants 175 :sha256 "6013f1115608c1578b8c3ad851a3edab8d07ec8f1edeb34889d71d255f3bf357"}
-    reach-d0 {:constants 1358 :sha256 "389f36eb28c63dcec4a1857f3b3435ec409cc2168d43f7220309da94892acccb"}
-    reach-inv {:constants 1645 :sha256 "e09c6e99d92ceac8d819c845e90cba2d80a1733f51852a2c6ec1592c5376440d"}
-    sys-reach-inv {:constants 1869 :sha256 "6f8ef6098c27d8b9744dc4452f6f1999a54f03ba7193af16bf0f5a4d0e5fd8ea"}
-    sys-reach-rinv {:constants 1551 :sha256 "094638b07fdff6ad53c2a12c91aa9829526a5a3d0c08830622f0cefde2eae8d5"}})
+    reach-d0 {:constants 1359 :sha256 "c7aad4a966e7abdd3f9b762e8919c26083caa216bf295c4711a14032c619defa"}
+    reach-inv {:constants 1646 :sha256 "0e6bc00aa2914af30a04b3446dcbe54f3ecb32eb5086dd6407df9a82698e8615"}
+    sys-reach-inv {:constants 1872 :sha256 "c9f8a16934f5653d966a770dbb4ec2fb5f73c240ff3d33eb14c54225f2c4e937"}
+    sys-reach-rinv {:constants 1554 :sha256 "791eed24b53a0e384d337ff4db2e2ebd69c9d7beff5667254efe65dc1d67f227"}})
 
 (deftest headline-meaning
   (doseq [[t fp] (fingerprints)]

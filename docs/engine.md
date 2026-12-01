@@ -214,12 +214,12 @@ P10 is open. `l5-safety-total` is the safety half of the spec's law L5. The comp
 prove that a released world stays released and a quiet world stays quiet. None of these is a
 liveness theorem: "eventually" statements (L2's join, L5's other half) are paper arguments.
 
-**Layer 2: a system of worlds** (`layer2.sys`, `layer2.skip`, `layer2.top`). A system is a table of
+**Layer 2: a system of worlds** (`layer2.sys`, `layer2.top`). A system is a table of
 cells, each holding one layer-1 world, and a table of publications. A fork is a value copy of the
 parent's world. `SysReach` has one constructor for the initial systems and one for each of 29
 operations (step in a cell, fork, wake, publish, resume, instantiate, activate, abandon, merge, seal,
 release, join, own, transfer, retire and others), each with the guards the engine is assumed to
-check. `sys-reach-inv` says that every reachable system satisfies `sysinv`.
+check, and one for an allocator skip in a cell (an id a sibling world took). `sys-reach-inv` says that every reachable system satisfies `sysinv`.
 
 **Physical representation** (`layer2.mvcc`). The engine does not copy a world at a fork; forks share
 rows through versions and tokens. `mv-refinement` says that every active world still reads every id
@@ -244,7 +244,7 @@ table shortens.
 | Base invariant | `well-formed w`: pending counts exact, every edge's ends exist and have the right kind, ids unique and below the allocator. It holds in the empty world and after every step from a world that satisfies `chain-start`. | proved | [§2](engine-spec.md#2-state-layer-1) (pending is exact), [§6](engine-spec.md#6-invariants-and-temporal-laws) I2 | `well-formed`, `well-formed-empty`, `step-well-formed-total` | [`edits.clj`](../formal/src/spindel/edits.clj), [`inv/base.clj`](../formal/src/spindel/inv/base.clj) |
 | The empty world is fine | `inv empty-world`. | proved | [§11](engine-spec.md#11-verification-plan-non-normative) item 2 | `inv-empty` | [`top.clj`](../formal/src/spindel/top.clj) |
 | Every step keeps the invariant | If `inv w`, then `inv` holds in the world after `world-step w it`, for every item, accepted or refused. The only premise is `inv w`. | proved | [§5.1](engine-spec.md#51-transitions), §6, §11 item 2 | `inv-step`; its core `step-chain` (`chain w` gives `chain` after the step) | [`top.clj`](../formal/src/spindel/top.clj), [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
-| Every reachable world is fine | Every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/src/spindel/top.clj) |
+| Every reachable world is fine | Every world reachable from the empty world by steps and allocator skips (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/src/spindel/top.clj) |
 | I1 ownership | Scopes have parents; tasks, resources and attached sources have owners or a cleanup entry; a detached source is closed. | proved | §6 | `step-lit-i1-total` | [`inv/i1_runs.clj`](../formal/src/spindel/inv/i1_runs.clj) |
 | I2 referential integrity | Edges, activations and their members name existing rows. Not covered: "every basis member exists or is idle" and some member edges. | partial | §6 | `step-well-formed-total`, `step-chain-start`, `step-chain` | [`inv/base.clj`](../formal/src/spindel/inv/base.clj), [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
 | I3 liveness | Every row is retained: in `live(W)`, in storage, in a cleanup entry, or admitted by §3.4. | proved | §6, [§3](engine-spec.md#3-retention) | `step-i3-inv` | [`completion/quiet_world.clj`](../formal/src/spindel/completion/quiet_world.clj) |

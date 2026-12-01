@@ -678,8 +678,8 @@
     {:world (:world (last steps)) :accepted (every? :accepted steps)}))
 
 (defn skip-to
-  "`w` with its allocator raised to `n` (`spindel.layer2.skip/skip-ids`: iterated `bump`, which
-  keeps `chain-to-marks-waiting`). The worlds of a family draw their ids from one allocator, so a world's log shows
+  "`w` with its allocator raised to `n` (`spindel.skip/skip-ids`: iterated `bump`, which keeps
+  `inv` (`spindel.top/inv-bump`) and is a step of `WorldReach` and `SysReach`). The worlds of a family draw their ids from one allocator, so a world's log shows
   `next-id` jump between its own items."
   [w n]
   (loop [w w] (if (< (:next-id w) n) (recur (s/bump w)) w)))

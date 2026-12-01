@@ -21,7 +21,10 @@ leaves the world unchanged.
   predicates that together state the invariants of spec §6 (table below).
 - `inv-empty`: the empty world satisfies `inv`.
 - `inv-step`: every item, accepted or refused, keeps `inv`; the only premise is `inv w`.
-- `reach-inv`: every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`.
+- `inv-bump`: skipping an id keeps `inv` (the worlds of a family share one allocator, so a world's
+  `next-id` jumps past the ids its siblings take).
+- `reach-inv`: every world reachable from the empty world by steps and skips (`WorldReach`) satisfies
+  `inv`.
 - `l5-safety-total` (L5, safety half): in a world satisfying the invariant where no slice can run, a
   demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
   run, or a parked task that is not blocked.
@@ -37,7 +40,8 @@ release, joins, owned forks, seal and merge, transfer and fork-local retirement 
 system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 
 - `sys-reach-inv`: every system reachable from an initial one (`SysReach`: `init` and one constructor
-  per operation, 29, each with the guard the engine guarantees as a premise) satisfies `sysinv`
+  per operation, 29, each with the guard the engine guarantees as a premise, and one for an allocator
+  skip in a cell) satisfies `sysinv`
   (`spindel.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
   live complete cell is ready (released, no run, every kid done, no marker); every live world is
   quiet-compatible; the host joins are well formed.
@@ -221,13 +225,13 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | | `ledger`, `owned`, `world-close`, `cleanup` | the task/scope completion ledger (derived); owned forks as world operations; world close and the owned-child acknowledgement ledger (Z#66 slice 2); lexical finalizer control (Z#66 slice 1: tokens, waits, boundaries) |
 | | `rerun` | T27, the host write to a computation's rerun source. Not an `Item`: only `well-formed` is proved for it, and the oracle applies it directly |
 | Predicates | `inv`, `local` | one executable Bool predicate per invariant of spec §6 (the tripwires the oracle runs), the spec's literal readings `lit-*`, I13 as guard lemmas, L1, I9 and I10's slice half; Z#77's LOC1/LOC2 |
-| Headline, layer 1 | `top` | `inv`, `inv-step`, `WorldReach`, `reach-inv` |
+| Headline, layer 1 | `top`, `skip` | `inv`, `inv-step`, `inv-bump` (an id taken by a sibling world), `WorldReach`, `reach-inv` |
 | Layer-1 invariant proofs | `inv.*` | the bundle chain `chain-start ⊂ … ⊂ chain` (next section), one namespace per invariant |
 | | `inv.members.*` | h-mem2 (the bundle `current-members`, P11), one namespace per group of transitions |
 | Progress | `progress.*` | fuel sufficiency and termination (P1–P12), L2 measures, L5 safety; `progress.z59`, `progress.z59-step`: Z#59 (leaves, not on the headline) |
 | I15 | `inv.i15`, `inv.i15-witness` | I15 coherence of results over a producer tape (not part of `inv`; universal preservation open) |
 | Completion (C1, C1c) | `completion.*` | released and quiet worlds, completion stability, open scopes, draining of inherited markers |
-| Layer 2 | `layer2.sys`, `layer2.skip`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`bump`); `sysinv`, `SysReach`, `sys-reach-inv` |
+| Layer 2 | `layer2.sys`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`sys-skip`); `sysinv`, `SysReach`, `sys-reach-inv` |
 | Physical | `layer2.mvcc` | the MVCC row representation (tokens, versions, copy maps), `mv-refinement` |
 | Utilities | `util` | function update at a Nat key (`fupd`) |
 | Proof layout | `pres.part`, `pres.frames`, `pres.exempt`, `pres.tree` | part definitions: the base proof as data, the bundle record, the primitive cells, `defpart` (part); footprints of the primitive edits and views of the parts (frames); the exemption forms and their uniform names; the generic step tree (`pres-<x>`, `part!`, `restate!`) that gives every part its composite lemmas |
@@ -307,7 +311,7 @@ messages and messages from that time use the old names. Kernel names did not cha
 | `quiet` | `completion.quiet` | `l5` | `progress.l5` |
 | `qworld` | `completion.quiet-world` | `z59` | `progress.z59` |
 | `lstab` | `completion.stable` | `sys` | `layer2.sys` |
-| `oscope` | `completion.open-scopes` | `skip` | `layer2.skip` |
+| `oscope` | `completion.open-scopes` | `skip` | `skip` (was `layer2.skip`) |
 | `drained` | `completion.drained` | `systop` | `layer2.top` |
 | `cow` | retired (superseded by `layer2.mvcc`; `fupd` is in `util`) | `mvcc` | `layer2.mvcc` |
 

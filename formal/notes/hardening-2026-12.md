@@ -557,6 +557,12 @@ steps) and (b)4 (I2) as separate milestones, with their own design review.
 
 ## F1: allocator skips in the oracle's family replay
 
+**Closed 2026-12-01** (branch `formal/kind2-proofs`): `inv-bump` (`top.clj`) from the per-part lemmas of
+`spindel.skip` (moved from `spindel.layer2.skip`); `WorldReach.skip` and `SysReach.skip` (`sys-skip`, no
+premise: a pending fork-local retirement's `rworld` moves with the skip, so `rinv` holds). Every part not
+in `chain-to-marks-waiting` had a generated `bump` cell already, so no new part lemma was needed. The design
+below is kept as written.
+
 The engine draws a family's ids from one allocator; the oracle raises a world's `next-id` between items
 (`skip-to`, iterated `bump`, `test/spindel/oracle.clj`), which neither `WorldReach` nor `SysReach`
 contains. `spindel.layer2.skip` proves only `chain-to-marks-waiting` stable under `bump`. Measured in a

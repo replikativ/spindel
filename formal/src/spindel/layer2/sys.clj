@@ -405,6 +405,22 @@
     (simp only [sys-wake hu])
     (exact (sinv-put cells k (wake-cell (cells k)) hs hc))))
 
+;; an id taken by a sibling world of the family (spindel.skip, oracle `skip-to`): the cell's world skips
+;; it. While a fork-local retirement is pending the creation snapshot moves with it, so `rinv` (no item
+;; reached the world) still holds; nothing else of the cell changes.
+(a/defn skip-cell [c :- Cell] Cell
+  (Cell.mk (bump (:world c)) (:live c) (:parent c) (:owner c) (:dormant c)
+           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c)
+           (if (:rpend c) (bump (:rworld c)) (:rworld c)) (:mergeable c)))
+(a/defn sys-skip [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell) (fupd cells k (skip-cell (cells k))))
+(a/theorem sinv-skip [cells :- (=> Nat Cell), k :- Nat] (=> (sinv cells) (sinv (sys-skip cells k)))
+  (intro hs)
+  (have hc (=> (= (:live (skip-cell (cells k))) true) (= (inv (:world (skip-cell (cells k)))) true)))
+  (intro hl) (simp only [skip-cell] at hl) (simp only [skip-cell])
+  (exact (inv-bump (:world (cells k)) (sinv-live-inv cells k hs hl)))
+  (simp only [sys-skip])
+  (exact (sinv-put cells k (skip-cell (cells k)) hs hc)))
+
 ;; ---------------------------------------------------------------------------
 ;; C1 world completion (T21, Z#67; engine `accept-child!`, `maybe-complete!`, E4). Internal: the
 ;; engine logs no item for it (its host-observation sidecars show it, oracle `check-observations`).
@@ -1631,6 +1647,13 @@
              (fn [hl :- (= (:live (cells k)) true)]
                (wqc-of (cells k) _ (qsinv-live cells k hq hl) (rel-wake-all (:dormant (cells k)) (:world (cells k)) (sinv-live cells k hs hl))
                  (fn [h :- (= (qh (:world (cells k))) true)] (qid-wake-all (:dormant (cells k)) (:world (cells k)) h))))))))
+(a/theorem cinv-skip [cells :- (=> Nat Cell), k :- Nat] (=> (cinv cells) (cinv (sys-skip cells k)))
+  (intro hc)
+  (simp only [sys-skip])
+  (exact (cinv-world-q cells k (skip-cell (cells k)) hc (rfl) (rfl) (rfl) (rfl)
+           (fn [hl :- (= (:live (cells k)) true)]
+             (And.intro (fn [r :- (= (:released (:world (cells k))) true)] r)
+                        (fn [hu :- (= (:unborn (cells k)) false), q :- (= (world-quiet (:world (cells k))) true)] q))))))
 
 (a/theorem cinv-resume-q [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
   (=> (sinv cells) (qsinv cells) (cinv cells) (cinv (sys-resume cells pubs p v)))
@@ -1688,6 +1711,14 @@
     (exact (cq-trans (cells k) (wake-cell (cells k)) (rfl)
              (fn [r :- (= (:released (:world (cells k))) true)] (rel-wake-all (:dormant (cells k)) (:world (cells k)) (sinv-live cells k hs hl) r))
              (fn [q :- (= (quiet-world-inv (:world (cells k))) true)] (quiet-world-inv-wake-all (:dormant (cells k)) (:world (cells k)) q)) (qsinv-live cells k hq hl)))))
+(a/theorem qsinv-skip [cells :- (=> Nat Cell), k :- Nat] (=> (qsinv cells) (qsinv (sys-skip cells k)))
+  (intro hq)
+  (simp only [sys-skip])
+  (apply (qsinv-put cells k (skip-cell (cells k)) hq))
+  (intro hl) (simp only [skip-cell] at hl)
+  (exact (cq-trans (cells k) (skip-cell (cells k)) (rfl)
+           (fn [r :- (= (:released (:world (cells k))) true)] r)
+           (fn [q :- (= (quiet-world-inv (:world (cells k))) true)] (quiet-world-inv-skip (:world (cells k)) q)) (qsinv-live cells k hq hl))))
 
 (a/theorem qsinv-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
   (=> (sinv cells) (qsinv cells) (qsinv (sys-resume cells pubs p v)))
@@ -2051,6 +2082,8 @@
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-wake hu]) (exact h))
   (case [false] (simp only [sys-wake hu]) (exact (jinv-same cells k (wake-cell (cells k)) h (rfl) (rfl) (rfl)))))
+(a/theorem jinv-skip [cells :- (=> Nat Cell), k :- Nat] (=> (jinv cells) (jinv (sys-skip cells k)))
+  (intro h) (simp only [sys-skip]) (exact (jinv-same cells k (skip-cell (cells k)) h (rfl) (rfl) (rfl))))
 (a/theorem jinv-accept [cells :- (=> Nat Cell), k :- Nat, m :- Nat] (=> (jinv cells) (jinv (sys-accept cells k m)))
   (intro h)
   (cases hc (:complete (cells k)))
@@ -2996,6 +3029,12 @@
   (intros h g) (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-wake hu]) (exact h))
   (case [false] (simp only [sys-wake hu]) (apply (rinv-off2 cells k _ h)) (rfl) (exact g)))
+(a/theorem rinv-skip [cells :- (=> Nat Cell), k :- Nat] (=> (rinv cells) (rinv (sys-skip cells k)))
+  (intro h) (simp only [sys-skip]) (apply (rinv-put cells k (skip-cell (cells k)) h))
+  (intro hp) (simp only [skip-cell] at hp)
+  (have h2 := h) (simp only [rinv] at h2)
+  (have e := (h2 k hp))
+  (simp only [skip-cell hp]) (rw [e]))
 (a/theorem rinv-accept [cells :- (=> Nat Cell), k :- Nat, m :- Nat] (=> (rinv cells) (rinv (sys-accept cells k m)))
   (intro h) (cases hc (:complete (cells k)))
   (case [true] (simp only [sys-accept hc]) (exact h))

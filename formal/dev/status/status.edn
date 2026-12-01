@@ -1,17 +1,17 @@
 {:preamble
  "One row per invariant and temporal law of spec §6, per progress obligation P1–P12 (README,
 \"Progress obligations\"), D0 and the gate G5 (spec §0). **proved**: a kernel-checked theorem for
-every world reachable from the empty world by `Item` steps (`WorldReach`, `reach-inv`), or for every
-reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
+every world reachable from the empty world by `Item` steps and allocator skips (`WorldReach`,
+`reach-inv`), or for every reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
 **oracle only**: an executable predicate checked on replayed engine states, no theorem; **open**:
 neither; **out of scope**: not modelled, by design.
 
 Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) and the host rerun write
 T27 (`t27-rerun`) are not `Item`s, so `reach-inv` and `sys-reach-inv` say nothing about worlds after
 them; they have separate lemmas only. `SysReach`'s constructor premises are assumptions about the
-engine, checked by the oracle. The oracle's family replay also raises a world's allocator between
-items (`bump`, ids taken by sibling worlds), which neither reachability relation contains; only
-`chain-to-marks-waiting` is proved stable under it (`spindel.layer2.skip`)."
+engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
+(`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
+spindel.skip)."
 
  :generated [step-i12-ranks]
 
@@ -111,5 +111,5 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :theorems [reach-d0]
    :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
   {:id "G5" :title "verification gate (spec §0)" :status :partial
-   :theorems [inv-step reach-inv sys-reach-inv mv-refinement]
+   :theorems [inv-step inv-bump reach-inv sys-reach-inv mv-refinement]
    :gap "I2, I6, I7, I8 and I12 are partial (rows above), the lexical steps and T27 are outside the inductions; the gate's wording claims more than is proved."}]}

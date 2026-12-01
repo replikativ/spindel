@@ -6,17 +6,17 @@ relative to `src/` and computed from the defining forms.
 
 One row per invariant and temporal law of spec §6, per progress obligation P1–P12 (README,
 "Progress obligations"), D0 and the gate G5 (spec §0). **proved**: a kernel-checked theorem for
-every world reachable from the empty world by `Item` steps (`WorldReach`, `reach-inv`), or for every
-reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
+every world reachable from the empty world by `Item` steps and allocator skips (`WorldReach`,
+`reach-inv`), or for every reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
 **oracle only**: an executable predicate checked on replayed engine states, no theorem; **open**:
 neither; **out of scope**: not modelled, by design.
 
 Scope of every "proved": the lexical cleanup steps T23–T26 (`LexicalItem`) and the host rerun write
 T27 (`t27-rerun`) are not `Item`s, so `reach-inv` and `sys-reach-inv` say nothing about worlds after
 them; they have separate lemmas only. `SysReach`'s constructor premises are assumptions about the
-engine, checked by the oracle. The oracle's family replay also raises a world's allocator between
-items (`bump`, ids taken by sibling worlds), which neither reachability relation contains; only
-`chain-to-marks-waiting` is proved stable under it (`spindel.layer2.skip`).
+engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
+(`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
+spindel.skip).
 
 | status | rows |
 |---|---:|
@@ -54,10 +54,10 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 | I13 coherence as guards | proved | `i13-fire-dep-live` (spindel/inv.clj:219), `t9-computation-wait-live` (spindel/step.clj:1129), `i13-complete-stale` (spindel/inv.clj:245) | Stated as guard lemmas of the transitions, not as a world invariant, which is the spec's form. |
 | I14 validity is acyclic | proved | `step-i14-total` (spindel/inv/i14.clj:2537) | None for Item steps. |
 | I15 coherence of results | partial | `i15-live-dep-seen` (spindel/inv/i15.clj:262) | Not part of `inv`; the bare statement is not inductive; certified traces and the oracle only. Universal preservation over a reachable tape is open (out of scope here). |
-| I16 fork-local closure (Z#77) | partial | `loc1-runs` (spindel/local.clj:74), `sys-reach-rinv` (spindel/layer2/top.clj:221), `own-local-refused` (spindel/engine.clj:3442), `loc1-fresh-task-under-local` (spindel/local.clj:36), `loc2-t-own` (spindel/local.clj:54) | LOC1's run half and LOC3 are proved; LOC1's task half and LOC2 have spawn, detach, own and filter lemmas, the other raw and normalization frames are open. |
+| I16 fork-local closure (Z#77) | partial | `loc1-runs` (spindel/local.clj:74), `sys-reach-rinv` (spindel/layer2/top.clj:227), `own-local-refused` (spindel/engine.clj:3442), `loc1-fresh-task-under-local` (spindel/local.clj:36), `loc2-t-own` (spindel/local.clj:54) | LOC1's run half and LOC3 are proved; LOC1's task half and LOC2 have spawn, detach, own and filter lemmas, the other raw and normalization frames are open. |
 | L1 prompt reclamation | proved | `step-l1-total` (spindel/inv/base.clj:2180), `step-l1-comp-total` (spindel/inv/base.clj:2190), `step-l1-run-total` (spindel/inv/base.clj:2201) | For accepted steps; a refused step changes nothing. |
 | L2 join | partial | `l2-eventually-retires-under-selection` (spindel/progress/measures.clj:1463), `l2-world-quiet-under-census` (spindel/progress/measures.clj:1524) | Per-run retirement under fair selection; whole-world release takes census coverage and marker removal as premises; the Z#66 measure (suspended finalizers, child acknowledgements) is open. |
-| L3 serial execution | proved | `reach-d0` (spindel/top.clj:84), `step-d0-total` (spindel/inv/base.clj:2172) | The one-slice bound; host ingress never waiting for the gate (H1, H2) is outside the model. |
+| L3 serial execution | proved | `reach-d0` (spindel/top.clj:98), `step-d0-total` (spindel/inv/base.clj:2172) | The one-slice bound; host ingress never waiting for the gate (H1, H2) is outside the model. |
 | L4 no resurrection | proved | `step-l4` (spindel/engine.clj:4042) | None. |
 | L5 admission | proved | `l5-safety-total` (spindel/inv/members/step.clj:926), `l5-eventually-dispatches` (spindel/progress/measures.clj:1980) | Safety as the spec states it, including its third disjunct (a parked unblocked task); deriving a cyclic wait is open, as the spec says. Liveness under weak fairness of T11. |
 | P1 live worklist fuel | proved | `live-converged-all` (spindel/retain.clj:1189) | None. |
@@ -72,5 +72,5 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 | P10 `cur-closed` never fires | open | `cur-open-of-rso` (spindel/inv/i14.clj:2651), `empty-subtree-keeps-run-scope` (spindel/inv/i14.clj:2695) | Preserving `rso` (an alive normal task run has an open scope) across close, detach and the cascade is open. |
 | P11 h-mark and h-mem2 are step invariants | proved | `step-h-mark-total` (spindel/inv/marks_step.clj:1658), `step-h-mem2-total` (spindel/inv/members/step.clj:937) | None. |
 | P12 I14 acyclic | proved | `step-i14-total` (spindel/inv/i14.clj:2537) | None. |
-| D0 one slice holder | proved | `reach-d0` (spindel/top.clj:84) | The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items. |
-| G5 verification gate (spec §0) | partial | `inv-step` (spindel/top.clj:53), `reach-inv` (spindel/top.clj:77), `sys-reach-inv` (spindel/layer2/top.clj:95), `mv-refinement` (spindel/layer2/mvcc.clj:2626) | I2, I6, I7, I8 and I12 are partial (rows above), the lexical steps and T27 are outside the inductions; the gate's wording claims more than is proved. |
+| D0 one slice holder | proved | `reach-d0` (spindel/top.clj:98) | The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items. |
+| G5 verification gate (spec §0) | partial | `inv-step` (spindel/top.clj:55), `inv-bump` (spindel/top.clj:75), `reach-inv` (spindel/top.clj:90), `sys-reach-inv` (spindel/layer2/top.clj:97), `mv-refinement` (spindel/layer2/mvcc.clj:2626) | I2, I6, I7, I8 and I12 are partial (rows above), the lexical steps and T27 are outside the inductions; the gate's wording claims more than is proved. |

@@ -1,11 +1,18 @@
-(ns ^:ansatz/lean spindel.layer2.skip
-  "Skipping an id keeps the layer-1 bundle: `chain-to-marks-waiting w` gives `chain-to-marks-waiting (bump w)`.
+(ns ^:ansatz/lean spindel.skip
+  "Skipping an id keeps every conjunct of the top invariant: `chain-skip`, `i5-seen-skip`, `sk-i9`,
+  `sk-i10-slice` and `sk-i3` give each conjunct of `inv` for `bump w` from the same conjunct for `w`
+  (`spindel.top/inv-bump` assembles them).
 
   The worlds of one family draw their ids from one allocator (engine `fork-world*`), so a world
   sees its `next-id` jump past ids its siblings took. In the model that is `bump`, applied any
-  number of times between items. Most components do not read `next-id` (equal by `rfl`); the
-  rest are monotone in it."
-  (:require [ansatz.core :as a] [spindel.inv.marks-step :refer :all]))
+  number of times between items: the skip constructors of `WorldReach` (spindel.top) and
+  `SysReach` (spindel.layer2.top). Most parts do not read `next-id` (equal by `rfl`); the rest are
+  monotone in it, through their generated `bump` cell (`<part>-bump`)."
+  (:require [ansatz.core :as a]
+            [spindel.inv.marks-step :refer :all]
+            [spindel.inv]
+            [spindel.inv.members.step]
+            [spindel.completion.quiet-world]))
 
 (a/theorem sk-ranks [w :- World] (= (ranks-ok (bump w)) (ranks-ok w)) (rfl))
 (a/theorem sk-i7-idle [w :- World] (= (i7-idle-rest (bump w)) (i7-idle-rest w)) (rfl))
@@ -133,3 +140,20 @@
   (induction n)
   (case [zero] (intro h) (simp only [skip-ids]) (exact h))
   (case [succ k ih] (intro h) (simp only [skip-ids]) (exact (chain-to-marks-waiting-skip _ (ih h)))))
+
+;; ---- the rest of the chain and the conjuncts proved beside it
+(a/theorem chain-to-edge-kinds-skip [w :- World] (=> (= (chain-to-edge-kinds w) true) (= (chain-to-edge-kinds (bump w)) true))
+  (intro h) (have p := (chain-to-edge-kinds-parts w h)) (simp only [chain-to-edge-kinds Bool.and_eq_true])
+  (exact (And.intro (chain-to-marks-waiting-skip w (And.left p))
+           (And.intro (alive-run-latest-bump w (And.left (And.right p))) (edge-kinds-bump w (And.right (And.right p)))))))
+(a/theorem chain-skip [w :- World] (=> (= (chain w) true) (= (chain (bump w)) true))
+  (intro h) (have p := (chain-parts w h)) (simp only [chain Bool.and_eq_true])
+  (exact (And.intro (chain-to-edge-kinds-skip w (And.left p)) (current-members-bump (List.nil Nat) w (And.right p)))))
+(a/theorem i5-seen-skip [w :- World] (=> (= (i5-seen w) true) (= (i5-seen (bump w)) true))
+  (intro h) (exact (i5-seen-bump w h)))
+(a/theorem sk-i9 [w :- World] (= (inv-i9 (bump w)) (inv-i9 w)) (rfl))
+(a/theorem sk-i10-slice [w :- World] (= (inv-i10-slice (bump w)) (inv-i10-slice w)) (rfl))
+(a/theorem sk-i3 [w :- World] (= (i3 (bump w)) (i3 w)) (rfl))
+(a/theorem quiet-world-inv-skip [w :- World] (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (bump w)) true))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (simp only [quiet-world-inv Bool.and_eq_true])
+  (exact (And.intro (chain-to-marks-waiting-skip w (And.left h)) (And.right h))))

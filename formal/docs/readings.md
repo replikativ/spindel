@@ -451,12 +451,14 @@ Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md:1369-
 - The engine draws a family's ids from one allocator.
 - Layer 2 keeps one `next-id` per cell.
 - The oracle bridges the two with `skip-to` (iterated `bump`) before every item
-  (`skip-to`, `formal/test/spindel/oracle.clj:679-685`; applied at :1043).
-- Only `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj:1-7`,
-  :126-132). `SysReach` has no skip constructor (`formal/src/spindel/layer2/top.clj:53-92`).
+  (`skip-to`, `formal/test/spindel/oracle.clj`).
+- `inv-bump` (`formal/src/spindel/top.clj`) proves `inv (bump w)` from `inv w`, from the per-part lemmas
+  of `formal/src/spindel/skip.clj`. `WorldReach` has the constructor `skip` (`bump w`) and `SysReach` the
+  constructor `skip` (`sys-skip`, `formal/src/spindel/layer2/sys.clj`), which needs no premise: while a
+  fork-local retirement is pending, the cell's creation snapshot `rworld` moves with the skip, so `rinv`
+  still says that no item reached the world.
 
-Assessment: **needs sign-off**, as a model change: prove `inv (bump w)` and add a skip step to the
-reachability relation. See finding F1.
+Assessment: **sound**, closed 2026-12-01 (finding F1).
 
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:
@@ -487,14 +489,14 @@ anyway (lexical items are not `Item`s).
 
 ## Findings referred to above
 
-Most severe first. F1–F3 change what the headline theorems can be relied on for; F4–F6 need a spec or
+Most severe first. F1–F3 change what the headline theorems can be relied on for (F1 is closed); F4–F6 need a spec or
 model decision; F7–F12 are small.
 
-- **F1 (high).** The oracle's family replay raises a world's allocator between items (`skip-to`, iterated
-  `bump`, `formal/test/spindel/oracle.clj:1043`), which is not a `WorldReach` or `SysReach` step; only
-  `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj`). T27 and the
-  lexical items are replayed too. So "engine state = model state" plus `reach-inv` does not cover every
-  generated run. A generated run never re-syncs (strict, fail-fast; now asserted by `generated.clj`).
+- **F1 (closed 2026-12-01).** The oracle's family replay raises a world's allocator between items (`skip-to`,
+  iterated `bump`, `formal/test/spindel/oracle.clj`). That skip is now a step of both reachability relations
+  (`WorldReach.skip`, `SysReach.skip`), and `inv-bump` proves `inv` stable under it (L2-1). T27 and the lexical
+  items are still replayed outside `world-step` (items 8 and 10 of `notes/hardening-2026-12.md`). A generated
+  run never re-syncs (strict, fail-fast; asserted by `generated.clj`).
 - **F2 (high).** G5 and §11 item 2 claim more than `inv` and the headline theorems state (I2, I4 (a), I6, I7,
   I8 via P10, I11b, I12's budget, lexical and T27 steps). Needs sign-off: narrow G5 or treat as blockers.
 - **F3 (medium).** I8 rests on the model-only guard `cur-closed`; its tripwire `cur-open-ok` ran only in unit
