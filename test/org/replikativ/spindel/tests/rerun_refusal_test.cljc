@@ -1,0 +1,85 @@
+(ns org.replikativ.spindel.tests.rerun-refusal-test
+  "T27: `rerun!` is a host write to a computation's rerun source, refused as
+   `write!` is: in a sealed world (C2) and in a released one (Z#56/Z#68), at
+   the call, or in its item when the seal or release landed while it was
+   queued. A refused rerun commits nothing."
+  (:require #?(:clj [clojure.test :refer [deftest is]]
+               :cljs [cljs.test :refer-macros [deftest is]])
+            [org.replikativ.spindel.core :as core :refer [spin]]
+            #?(:clj [org.replikativ.spindel.impl.host :as hs])
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.verify :as verify]))
+
+(defn- refusal [f]
+  (try (f) :accepted
+       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+         (let [d (ex-data e)]
+           (cond (:spindel/sealed d) :sealed
+                 (:spindel/released d) :released
+                 :else (throw e))))))
+
+(defn- id-of [c] (rw/g (core/row-of c) rw/ID))
+
+(defn- reruns
+  "The log's rerun items of the computation `id`: whether each was accepted."
+  [w id]
+  (keep #(when (= [:rerun id] (:item %)) (:accepted %)) (verify/log w)))
+
+(defn- comp-in [w]
+  (binding [core/*world* w] (spin 1)))
+
+(deftest a-rerun-is-accepted-in-an-open-world
+  (let [w (core/world {:verify? true})
+        c (comp-in w)]
+    (is (= :accepted (refusal #(core/rerun! c))))
+    (is (= [true] (reruns w (id-of c))))
+    (core/release-world! w)))
+
+(deftest a-sealed-world-refuses-a-rerun
+  (let [w (core/world {:verify? true})
+        c (comp-in w)]
+    (core/seal! w)
+    (is (= :sealed (refusal #(core/rerun! c))))
+    (is (empty? (reruns w (id-of c))) "refused at the call: no item")
+    (core/unseal! w)
+    (is (= :accepted (refusal #(core/rerun! c))) "unsealed: accepted again")
+    (is (= [true] (reruns w (id-of c))))
+    (core/release-world! w)))
+
+(deftest a-released-world-refuses-a-rerun
+  (let [w (core/world {:verify? true})
+        c (comp-in w)
+        id (id-of c)]
+    (core/release-world! w)
+    (is (= :released (refusal #(core/rerun! c))))
+    (is (empty? (reruns w id)) "refused at the call: no item")))
+
+#?(:clj
+   (defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n)))))))
+
+#?(:clj
+   (deftest a-rerun-queued-before-a-seal-or-release-is-refused-in-its-item
+     ;; admitted before the seal or release, processed after it: refused in
+     ;; the item (a refused log entry), no epoch step, nothing committed
+     (doseq [shut [:seal :release]]
+       (let [w (core/world {:verify? true})
+             c (comp-in w)
+             _ (is (= 1 (core/value c)))
+             row (core/row-of c)
+             id (id-of c)
+             epoch (rw/gl row rw/C-EPOCH)
+             lk (rw/g w rw/W-LOCK)
+             queued #(count (seq (rw/g w rw/W-INGRESS)))]
+         (hs/lock! lk)
+         (let [sealing (when (= shut :seal) (future (core/seal! w)))
+               _ (when sealing (is (wait-until #(= 1 (queued)))))
+               rerun (future (refusal #(core/rerun! c)))
+               _ (is (wait-until #(= (if sealing 2 1) (queued))))]
+           (when (= shut :release) (core/release-world! w))
+           (hs/unlock! lk)
+           (#'core/process! w)
+           (is (= :accepted (deref rerun 2000 ::timeout)) "admitted: the caller is not refused")
+           (some-> sealing (deref 2000 ::timeout))
+           (is (= [false] (reruns w id)) (name shut))
+           (is (= epoch (rw/gl row rw/C-EPOCH)) "no epoch step")
+           (when (= shut :seal) (core/release-world! w)))))))

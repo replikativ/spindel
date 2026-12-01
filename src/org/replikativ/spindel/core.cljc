@@ -4504,20 +4504,27 @@
    `mark-dirty!`). Its next run starts from the body. A live computation is
    invalidated at once (an epoch step, marking its creditors) and runs again
    if demanded; an idle one becomes invalid and runs when next demanded.
-   Throws for a handle that is not a computation."
+   Throws for a handle that is not a computation. A host source change
+   (T27), refused as `write!` is: ::sealed at the call in a sealed world
+   (C2), ::released at the call in a released one (T21), and in the item,
+   without a state change (a refused log entry), when the seal or release
+   landed while it was queued."
   [h]
   (admit-kind! h :rerun)
+  (admit-change! (world-of h))
   (host-call! (world-of h)
               #(let [c (row-of h) w (processing-world*)]
                  (when-not (comp? c)
                    (throw (invalid-op :rerun "rerun! is for computations")))
-                 (if (g c rw/C-IDLE)
-                   (s! c rw/C-VALIDITY :invalid)
-                   (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
-                       (s! c rw/C-RESTART true)
-                       (mark-from! w c)
-                       (maybe-schedule! w c)))
-                 (commit! w [:rerun (g c rw/ID)])
+                 (if (host-shut? w)
+                   (refuse! w [:rerun (g c rw/ID)])
+                   (do (if (g c rw/C-IDLE)
+                         (s! c rw/C-VALIDITY :invalid)
+                         (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
+                             (s! c rw/C-RESTART true)
+                             (mark-from! w c)
+                             (maybe-schedule! w c)))
+                       (commit! w [:rerun (g c rw/ID)])))
                  nil)))
 
 (defn unborn-ex []
