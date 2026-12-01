@@ -51,6 +51,7 @@
         c (comp-in w)
         id (id-of c)]
     (core/release-world! w)
+    (is (core/released? w) "the release committed before the rerun")
     (is (= :released (refusal #(core/rerun! c))))
     (is (empty? (reruns w id)) "refused at the call: no item")))
 
@@ -60,14 +61,15 @@
 #?(:clj
    (deftest a-rerun-queued-before-a-seal-or-release-is-refused-in-its-item
      ;; admitted before the seal or release, processed after it: refused in
-     ;; the item (a refused log entry), no epoch step, nothing committed
+     ;; the item (a refused log entry), no state change, nothing committed
      (doseq [shut [:seal :release]]
        (let [w (core/world {:verify? true})
              c (comp-in w)
              _ (is (= 1 (core/value c)))
              row (core/row-of c)
              id (id-of c)
-             epoch (rw/gl row rw/C-EPOCH)
+             state #(vector (rw/gl row rw/C-EPOCH) (rw/g row rw/C-VALIDITY) (rw/g row rw/C-RESTART))
+             before (state)
              lk (rw/g w rw/W-LOCK)
              queued #(count (seq (rw/g w rw/W-INGRESS)))]
          (hs/lock! lk)
@@ -81,5 +83,5 @@
            (is (= :accepted (deref rerun 2000 ::timeout)) "admitted: the caller is not refused")
            (some-> sealing (deref 2000 ::timeout))
            (is (= [false] (reruns w id)) (name shut))
-           (is (= epoch (rw/gl row rw/C-EPOCH)) "no epoch step")
+           (is (= before (state)) "no epoch step, validity or restart change")
            (when (= shut :seal) (core/release-world! w)))))))
