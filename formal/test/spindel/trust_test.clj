@@ -104,12 +104,12 @@
 (defn fingerprints [] (into (sorted-map) (map (juxt identity fingerprint)) headlines))
 
 (def pinned-fingerprints
-  '{inv-step {:constants 1640 :sha256 "dfecf39b3548064b8c203408a9429bc31dd9675f7a7010bb1b8c256a3b51ad46"}
+  '{inv-step {:constants 1648 :sha256 "32c9b098a3b12a0448c1f178c16c45e1ad33d1ecc27722956f92947e06699f91"}
     mv-refinement {:constants 175 :sha256 "6013f1115608c1578b8c3ad851a3edab8d07ec8f1edeb34889d71d255f3bf357"}
-    reach-d0 {:constants 1359 :sha256 "c7aad4a966e7abdd3f9b762e8919c26083caa216bf295c4711a14032c619defa"}
-    reach-inv {:constants 1646 :sha256 "0e6bc00aa2914af30a04b3446dcbe54f3ecb32eb5086dd6407df9a82698e8615"}
-    sys-reach-inv {:constants 1872 :sha256 "c9f8a16934f5653d966a770dbb4ec2fb5f73c240ff3d33eb14c54225f2c4e937"}
-    sys-reach-rinv {:constants 1554 :sha256 "791eed24b53a0e384d337ff4db2e2ebd69c9d7beff5667254efe65dc1d67f227"}})
+    reach-d0 {:constants 1367 :sha256 "223f267d2070293fa1a3ba6a5c391a4a9e0efd8d8435679ace7c012c54db22a9"}
+    reach-inv {:constants 1654 :sha256 "08eef49ad7fd60a70a3fcba083686fcb509d19cf2de0146d186c7f42fdb0dbe2"}
+    sys-reach-inv {:constants 1880 :sha256 "eba0818a8e4c27fabd4743ca29fa5fac409380fd5962a3335ab05e3cbb6d4f3a"}
+    sys-reach-rinv {:constants 1562 :sha256 "fe6f3ad08168607857d1d732eaf704fb932d9e743dfb37528a16dcc9c91409d7"}})
 
 (deftest headline-meaning
   (doseq [[t fp] (fingerprints)]

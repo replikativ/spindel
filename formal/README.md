@@ -71,7 +71,7 @@ or an `ON DELETE CASCADE` that deletes row by row and is consistent again only w
 The proof has four layers.
 
 1. **A step is a raw transition followed by Rule R.** `world-step w it = then-rule-r (raw w it)`. `raw` applies
-   the item (`transition`, a case split over the 50 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
+   the item (`transition`, a case split over the 51 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
    accepted await). `then-rule-r` runs Rule R (`rule-r`: rounds of `normalize` then `rule-r-filter`, bounded
    by fuel) if the item was accepted, and keeps the input world if it was refused.
 2. **Every transition is glue around primitive edits.** The glue is case splits on a lookup or a guard,
@@ -190,7 +190,7 @@ Kernel names are global; find a name with `grep -rn "(a/theorem NAME \["` (or `a
 
 1. `inv`, `inv-step`, `WorldReach`, `reach-inv` (`top`): the headline and its four-line induction.
 2. `World` (`state`), `Item` (`step`): the state (11 row tables, `pins`, `pending-act`, `released`,
-   `next-id`) and the 50 items.
+   `next-id`) and the 51 items.
 3. `world-step`, `raw`, `then-cancel-losers`, `then-rule-r`, `transition` (`engine`), `rule-r`, `rule-r-round` (`rule`): what a
    step is.
 4. `well-formed`, `well-formed-parts`, `well-formed-intro` (`edits`): the base every part sits on.
@@ -223,7 +223,6 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 |------|------------|------|
 | Transition system | `state`, `edits`, `reach`, `retain`, `step`, `rule`, `engine` | tables and rows; primitive table edits and the base invariant `well-formed`; least fixpoints and worklists; retention (`live`, storage, Rule R's filter); the `Item` type and raw transitions; Rule R and the cancel family; the transitions that create runs, `raw` and `world-step` |
 | | `ledger`, `owned`, `world-close`, `cleanup` | the task/scope completion ledger (derived); owned forks as world operations; world close and the owned-child acknowledgement ledger (Z#66 slice 2); lexical finalizer control (Z#66 slice 1: tokens, waits, boundaries) |
-| | `rerun` | T27, the host write to a computation's rerun source. Not an `Item`: only `well-formed` is proved for it, and the oracle applies it directly |
 | Predicates | `inv`, `local` | one executable Bool predicate per invariant of spec §6 (the tripwires the oracle runs), the spec's literal readings `lit-*`, I13 as guard lemmas, L1, I9 and I10's slice half; Z#77's LOC1/LOC2 |
 | Headline, layer 1 | `top`, `skip` | `inv`, `inv-step`, `inv-bump` (an id taken by a sibling world), `WorldReach`, `reach-inv` |
 | Layer-1 invariant proofs | `inv.*` | the bundle chain `chain-start ⊂ … ⊂ chain` (next section), one namespace per invariant |

@@ -36,7 +36,7 @@ Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
 - I11b is a census gate;
 - I8 holds under a model-only guard;
 - the first half of I4 is a step lemma for accepted steps only, not a conjunct of `inv`;
-- `WorldReach` excludes the lexical cleanup items and T27.
+- `WorldReach` excludes the lexical cleanup items (T27 is an `Item` since 2026-12-01).
 
 Assessment: **needs sign-off**. Either G5 and §11 item 2 are narrowed to what is proved, or the gaps
 are closed. See finding F2.
@@ -74,7 +74,7 @@ The spec has no such field. The `mine` payload of the `await` item is stored in 
 **S2-3. `Valid.stamp` and `Valid.crank`** (`formal/src/spindel/state.clj:99-101`).
 These are model-only witness fields for I14.
 - Written only when a validity entry is recorded (`formal/src/spindel/rule.clj:964-976`), and as 0 by
-  T27 (`formal/src/spindel/rerun.clj:15`).
+  T27 as the allocator `next-id` (the sentinel `Valid 0 0 n 0`, `comp-invalidate-row`, `formal/src/spindel/step.clj`).
 - Read only by the I14 predicates (`formal/src/spindel/inv/i14.clj:159-186`, :798, :1425-1462).
 - Transitions read only `:debtor` and `:version` (`valid-loop`, `formal/src/spindel/engine.clj:429-442`;
   `valid-edge`/`react-ok`, :531-538).
@@ -514,12 +514,13 @@ model decision; F7–F12 are small.
   dropped (B7).
 - **F11 (low).** Stale documentation (the README's "B1-B10").
 - **F12 (low).** `Valid.stamp`/`crank` are pure ghost state (S2-3): no action needed.
-- **F13 (medium, model).** T27 on an idle computation writes the sentinel `Valid 0 0 0 0`
+- **F13 (closed 2026-12-01).** T27 on an idle computation wrote the sentinel `Valid 0 0 0 0`
   (`rerun-row`, `formal/src/spindel/rerun.clj`), which breaks the I14 witness: an idle computation whose
   validity entry names the rerun computation needs that computation's entries ordered below the entry
   (`deb14`/`prec14`, `formal/src/spindel/inv/i14.clj`), and stamp 0 is below none with stamp ≥ 1. Checked on
   a two-computation world: `i14-idle-entries-ok` is true before `t27-rerun` and false after, so `inv` does
   not survive T27 there. The semantics is unaffected (an invalid entry names debtor 0, which adds no
   validity arc); the witness choice is wrong. The oracle does not see it: T27 is applied outside
-  `world-step` and its tripwires. Fix with item 8 (`notes/hardening-2026-12.md`): the sentinel takes a
-  fresh stamp.
+  `world-step` and its tripwires. Fixed with item 8 (`notes/hardening-2026-12.md`): T27 is the `Item`
+  `rerun`, its sentinel takes the allocator as stamp (`Valid 0 0 n 0`, crank 0), and
+  `i14-validity-raw-t27-invalidate` proves I14 through it (outside the strict window, which every step is).

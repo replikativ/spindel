@@ -42,8 +42,7 @@
             [spindel.inv.i8 :as i8]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
-            [spindel.owned :as ow]
-            [spindel.rerun :as rerun]))
+            [spindel.owned :as ow]))
 
 ;; ===========================================================================
 ;; Codes (state.clj)
@@ -655,7 +654,6 @@
       ;; run's current scope, in own-child!'s counting branch
       (= tag :fork) {:bump (second args) :fork-run (first args)}
       ;; C1c stage B (spindel.owned): `[:owned-done s child]` and the drain `[:normalize]`
-      (= tag :rerun) {:rerun (first args)}
       (or (and (= :finally-enter tag) (= 2 (count args)))
           (#{:finalizer-enter :await-finalization :cleanup-complete :finalizer-exit} tag)) {:lexical tag}
       (= tag :owned-done) {:owned-done (vec args)}
@@ -1064,7 +1062,7 @@
                      div? (update :divergences conj {:commit i :item item :model-items [:release-unborn] :class :real
                                                      :accepted {:engine accepted :model true}
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
-          (or (:rerun a) (:lexical a))
+          (:lexical a)
           (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
                 exit? (= :finalizer-exit (first item))
                 cut (when exit? (nth item 9 nil))
@@ -1072,9 +1070,7 @@
                 prefix (if close-events
                          (when observed-cut (subvec close-events 0 observed-cut))
                          (:request-events entry))
-                raw (if (:lexical a)
-                      (lexical-step w0 world-id native-resources prefix item)
-                      (rerun/t27-rerun w0 (:rerun a)))
+                raw (lexical-step w0 world-id native-resources prefix item)
                 outcome (en/then-rule-r raw)
                 w1 (:world outcome)
                 [operations issue] (check-operation (:operations acc) w0 world-id item accepted (:adapter-starts entry))

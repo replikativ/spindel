@@ -41,7 +41,6 @@
             [spindel.engine :as en]
             [spindel.inv :as inv]
             [spindel.oracle :as o]
-            [spindel.rerun :as rerun]
             [spindel.layer2.sys :as sys]
             [spindel.local :as lc]))
 
@@ -1216,7 +1215,7 @@
         [_ _ debtor] (:item (first (filter #(= :track (first (:item %))) before)))
         write (:item (o/adapt :table {:w world} [:write debtor 42]))
         fired (:world (en/world-step world write))
-        forced (:world (en/then-rule-r (rerun/t27-rerun fired cid)))]
+        forced (:world (en/world-step fired [(o/ctor-idx :rerun) cid]))]
     (is (some? (en/entry-edge fired cid)))
     (is (true? (:restart (s/comp-find forced cid))))
     (is (nil? (en/entry-edge forced cid)))
