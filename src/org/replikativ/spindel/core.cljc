@@ -5807,6 +5807,24 @@
   (require-world :complete? w)
   (boolean (g w rw/W-COMPLETE)))
 
+(defn released?
+  "Whether world `w` is released: its release (T21) has committed. A
+   snapshot, like `complete?`. A requested release whose item has not run
+   yet (`release-world!` returned while the gate was busy) is not released
+   yet; a released world may still clean up (its runs unwind; see
+   `complete?`). From then on the host's source changes, creations, pins,
+   observes, reads and items (`write!`, `deliver!`, `pin!`, `observe!`,
+   `value`, `swap-world!`, `host-call!`, `idle?`, ...) are refused with
+   ::released, except those of a run's own cleanup in it (Z#40); the
+   snapshots (`released?`, `complete?`, `sealed?`, `world-id`,
+   `world-close-failures`), `on-complete`/`await-complete` and an
+   idempotent `release-world!` still work. The read is not synchronized
+   with the gate and may lag on another thread; to wait for completion use
+   `on-complete`."
+  [w]
+  (require-world :released? w)
+  (boolean (g w rw/W-RELEASED)))
+
 #?(:clj
    (defn await-complete
      "JVM host: blocks until world `w` is complete; with a timeout, returns
