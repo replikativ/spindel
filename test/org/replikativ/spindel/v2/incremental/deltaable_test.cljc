@@ -1162,3 +1162,50 @@
                   (and (some? recorded)
                        (= (sorted? old) (sorted? new))
                        (= new (reduce d/apply-delta old recorded))))))
+
+;; =============================================================================
+;; Keyed vector helpers and wrapping (block editor example)
+;; =============================================================================
+
+(defrecord Block [id content])
+
+(deftest find-index-locates-the-first-match
+  (let [blocks [{:id 1} {:id 2} {:id 2 :dup true}]]
+    (is (= 1 (d/find-index #(= 2 (:id %)) blocks)))
+    (is (= 1 (d/find-index #(= 2 (:id %)) (d/deltaable-vector blocks))))
+    (is (nil? (d/find-index #(= 9 (:id %)) blocks)))
+    (is (nil? (d/find-index any? [])))))
+
+(deftest update-by-key-records-one-update
+  (let [dv (d/deltaable-vector [{:id 1 :content "a"} {:id 2 :content "b"} {:id 2 :content "c"}])
+        updated (d/update-by-key dv :id 2 assoc :content "x")]
+    (is (= [{:id 1 :content "a"} {:id 2 :content "x"} {:id 2 :content "c"}] @updated))
+    (is (= [{:delta :update :path [1] :value {:id 2 :content "x"} :old-value {:id 2 :content "b"}}]
+           (d/get-deltas updated)))
+    (testing "no match leaves the vector and its log unchanged"
+      (let [same (d/update-by-key dv :id 9 assoc :content "x")]
+        (is (identical? dv same))
+        (is (empty? (d/get-deltas same)))))))
+
+(deftest wrap-deltaable-is-shallow-and-recording
+  (testing "plain collections become clean deltaable wrappers"
+    (doseq [x [[1 [2]] {:a {:b 1}} #{1 #{2}}]]
+      (let [w (d/wrap-deltaable x)]
+        (is (d/deltaable? w))
+        (is (= x @w))
+        (is (empty? (d/get-deltas w)))
+        (is (= x (d/unwrap-deltaable w))))))
+  (testing "nested collections stay plain"
+    (is (not (d/deltaable? (nth @(d/wrap-deltaable [[1]]) 0)))))
+  (testing "wrappers, records, scalars and nil pass through"
+    (let [w (d/deltaable-vector [1])
+          r (->Block 1 "a")]
+      (is (identical? w (d/wrap-deltaable w)))
+      (is (identical? r (d/wrap-deltaable r)))
+      (is (= 3 (d/wrap-deltaable 3)))
+      (is (nil? (d/wrap-deltaable nil)))))
+  (testing "edits on a wrapper replay onto the plain value"
+    (let [old {:a 1}
+          w (-> (d/wrap-deltaable old) (assoc :b 2) (dissoc :a))]
+      (is (= {:b 2} (d/unwrap-deltaable w)))
+      (is (= {:b 2} (reduce d/apply-delta old (d/get-deltas w)))))))
