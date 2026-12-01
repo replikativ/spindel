@@ -215,6 +215,38 @@
                    outer (spin (await inner))]
                (vreset! target outer)
                (out outer))
+      :creator-cycle
+      (let [s (handle a)
+            self (volatile! nil)
+            cell (volatile! nil)
+            creates? (fn [v] (or (nil? c) (= c v)))
+            h (case b
+                :direct (spin (let [v (iv/get-new (track s))]
+                                (vreset! cell (when (creates? v) (spin [:k (await @self)])))
+                                v))
+                :sibling (spin (let [v (iv/get-new (track s))]
+                                 (vreset! cell (when (creates? v)
+                                                 (let [d (spin (await @self))]
+                                                   (spin [:k (await d)]))))
+                                 v))
+                :nested (spin (let [v (iv/get-new (track s))]
+                                (vreset! cell (when (creates? v)
+                                                (spin (await (spin [:k (await @self)])))))
+                                v)))]
+        (vreset! self h)
+        (put cell)
+        (out h))
+      :creation (out @(get-result a))
+      :creator-task-cycle
+      (let [s (handle a)
+            g (handle b)
+            self (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))]
+                      (task (await @self))
+                      (await g)
+                      v))]
+        (vreset! self h)
+        (out h))
       :task-owner (let [gate (handle a)
                         child (volatile! nil)]
                     (put child)

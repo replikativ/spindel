@@ -1,7 +1,11 @@
 (ns spindel.oracle.generated
   "Engine/model oracle and D1 repeatability gate. From formal/:
    clojure -M:oracle '{:seed 20261129 :count 10000}'
-   clojure -M:oracle '{:determinism? true :count 1000}'"
+   clojure -M:oracle '{:determinism? true :count 1000}'
+   clojure -M:oracle '{:fragments [:creator-cycle :creator-task-cycle] :count 32}'
+   `:fragments` replaces the program generator's fragment pool
+   (`program/fragments`); `program/gap-fragments` are the ones expected to
+   diverge until their gap is closed."
   (:require [clojure.data :as data]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -316,7 +320,8 @@
         (update :executor-contended-turns + (count (filter #(< 1 (first %)) (:decisions run)))))))
 
 (defn gate [options]
-  (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count} (merge defaults options)
+  (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count
+         pool :fragments :or {pool program/fragments}} (merge defaults options)
         start (System/nanoTime)
         deadline (+ start (* seconds 1000000000))
         summary (fn [done stats status]
@@ -335,7 +340,7 @@
         (>= (System/nanoTime) deadline) (summary done stats :time-budget)
         :else
         (let [index (+ offset done)
-              p (program/generate seed index size)
+              p (program/generate seed index size pool)
               ;; Schedules often reach the same model world with the same item.
               ;; Every commit still compares its own projection and acceptance.
               checked-step (memoize oracle/step-checked)

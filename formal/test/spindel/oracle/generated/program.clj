@@ -9,6 +9,16 @@
    :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
    :redispatch-chain :stale-adoption :stale-result])
 
+;; Fragments that witness a known engine gap: the engine and the model are
+;; expected to diverge on them until the gap is closed, so the default pool
+;; (CI's smoke runs) leaves them out. Request them with the gate's
+;; `:fragments` option, e.g. '{:fragments [:creator-cycle :creator-task-cycle]}'.
+;;   :creator-cycle, :creator-task-cycle  a creation that depends on its creator
+;;     (.internal/cycles/design.md): Rule R counts references and has no cycle
+;;     detection, so C and its creation keep each other once the host lets go;
+;;     the model's Rule R (reachability, spec §3.2-3.3) demotes both.
+(def gap-fragments [:creator-cycle :creator-task-cycle])
+
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
     (vswap! instructions conj {:id id :world world :op op :args args
@@ -224,22 +234,64 @@
 
       :cycle
       (let [c (add :cycle [] [])]
-        (add :read [c #{[:error :cycle]}] [c])))))
+        (add :read [c #{[:error :cycle]}] [c]))
+
+      ;; C tracks s and creates a computation that depends on C: directly
+      ;; (K awaits C), through a sibling (K awaits D, D awaits C, both created
+      ;; by C) or through a nested creation (C creates D, D creates K and awaits
+      ;; it, K awaits C). With `stop`, C creates it only while s holds x, so the
+      ;; write's re-run releases it from C's adoption basis; otherwise the re-run
+      ;; adopts it. Both are observed, then let go in either order; C is read
+      ;; again, and after a second write (a re-run of the demoted C).
+      :creator-cycle
+      (let [s (add :signal [x] [])
+            shape (choose rng [:direct :sibling :nested])
+            stop (when (.nextBoolean rng) x)
+            c (add :creator-cycle [s shape stop] [s])
+            oc (add :observe [c] [c])
+            r0 (read! c x oc)
+            k (add :creation [c] [c r0])
+            ok (add :observe [k] [k])
+            rk0 (read! k [:k x] ok)
+            w1 (add :write [s y] [s rk0])
+            r1 (read! c y w1)
+            rk1 (read! k [:k y] r1)
+            [o1 o2] (if (.nextBoolean rng) [ok oc] [oc ok])
+            u1 (add :unobserve [o1] [o1 rk1])
+            u2 (add :unobserve [o2] [o2 u1])
+            r2 (read! c y u2)
+            w2 (add :write [s (inc y)] [s r2])]
+        (read! c (inc y) w2))
+
+      ;; C creates a task T that awaits C, then parks on the deferred g; letting
+      ;; go of C leaves C's run and T's run parked on each other's demand.
+      :creator-task-cycle
+      (let [s (add :signal [x] [])
+            g (add :deferred [] [])
+            c (add :creator-task-cycle [s g] [s g])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            u (add :unobserve [oc] [oc parked])
+            d (add :deliver [g y] [g u])]
+        (read! c x d)))))
 
 (defn- mixed-seed [seed index]
   (unchecked-add (long seed) (unchecked-multiply -7046029254386353131 (long index))))
 
-(defn generate [seed index size]
-  (let [rng (Random. (mixed-seed seed index))
-        instructions (volatile! [])
-        kinds (vec (repeatedly (inc (.nextInt rng size)) #(choose rng fragments)))
-        ;; [kind first-id end-id] per fragment, for execution coverage
-        spans (mapv (fn [kind]
-                      (let [start (count @instructions)]
-                        (fragment! instructions rng size kind)
-                        [kind start (count @instructions)]))
-                    kinds)]
-    {:fragments kinds :instructions @instructions :spans spans}))
+(defn generate
+  "Program `index` of `seed`, drawn from `pool` (default `fragments`)."
+  ([seed index size] (generate seed index size fragments))
+  ([seed index size pool]
+   (let [rng (Random. (mixed-seed seed index))
+         instructions (volatile! [])
+         kinds (vec (repeatedly (inc (.nextInt rng size)) #(choose rng pool)))
+         ;; [kind first-id end-id] per fragment, for execution coverage
+         spans (mapv (fn [kind]
+                       (let [start (count @instructions)]
+                         (fragment! instructions rng size kind)
+                         [kind start (count @instructions)]))
+                     kinds)]
+     {:fragments kinds :instructions @instructions :spans spans})))
 
 (defn schedules [seed index size]
   (let [rng (Random. (mixed-seed (bit-xor seed 3266489917) index))]
