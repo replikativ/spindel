@@ -1,9 +1,9 @@
 (ns org.replikativ.spindel.dom.discharge
   "The discharge protocol: how a commit applies vdom changes to a target.
 
-  Adapters implement `PDischarge` (the browser adapter `v2.dom.browser` and
-  the headless test adapter `v2.dom.mock`); SSR renders vnodes directly
-  (`dom.ssr`). The commit walk (`v2.dom.commit`) drives the rest of this
+  Adapters implement `PDischarge` (the browser adapter `dom.browser` and
+  the headless test adapter `testing.dom`); SSR renders vnodes directly
+  (`dom.ssr`). The commit walk (`impl.dom.commit`) drives the rest of this
   namespace: `render-initial!` builds a detached subtree, `apply-seq-diff!`
   applies a keyed list's sequence-algebra diff
   `{:degree :grow :shrink :permutation :change :freeze}` (grow →
@@ -372,7 +372,7 @@
    Returns nil. Mutates the DOM under `parent-el` and the
    discharge's element registry (`set-element!`).
 
-   With `offset`, the caller knows where the fragment starts (the v2
+   With `offset`, the caller knows where the fragment starts (the
    commit walk tracks every slot's physical base, also an empty
    fragment's); without, it is derived as above."
   ([discharge parent-el diff prev-vnodes]
@@ -591,7 +591,7 @@
 ;; subtree a removal detaches and every created subtree attached to the tree.
 ;; Unbound, the functions below make no lifecycle calls.
 (def ^:dynamic ^:no-doc *mount-hooks*
-  "The commit hooks of a mount (`v2.dom.render`), or nil. When bound to
+  "The commit hooks of a mount (`dom.render`), or nil. When bound to
    `{:created (fn [vnode el]) :removed (fn [vnode]) :attached (fn [])}`,
    `render-initial!` reports each element it creates to `:created`
    (post-order, whether or not it has a `:ref`), a removal reports the

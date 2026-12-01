@@ -98,7 +98,7 @@
     (is (= :over-release (:spindel/invalid (try (core/sem-release! s) nil (catch Exception e (ex-data e))))))))
 
 (deftest test-create-with-zero-permits
-  ;; v2 refuses with ex-info (the old :pre raised AssertionError)
+  ;; The runtime refuses with ex-info (the old :pre raised AssertionError)
   (is (= :semaphore (:spindel/invalid (try (core/semaphore 0) nil (catch Exception e (ex-data e))))))
   (is (= :semaphore (:spindel/invalid (try (core/semaphore -1) nil (catch Exception e (ex-data e)))))))
 

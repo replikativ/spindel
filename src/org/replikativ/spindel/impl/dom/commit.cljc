@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.impl.dom.commit
-  "Commit-time reconciliation on engine v2 (phase-d design §3.3): the diff
+  "Commit-time reconciliation (phase-d design §3.3): the diff
   runs where the DOM is written, against the committed caches of the
   mount's store, and the caches advance in the same step as the DOM write.
   A build older than the committed state diffs to its residual against
@@ -13,7 +13,7 @@
   fragment's `:keys`. A subtree the walk creates (`render-initial!`) gets
   its caches seeded from its vnodes, not diffed.
 
-  Lifecycle calls are the mount's (`v2.dom.render`): it binds
+  Lifecycle calls are the mount's (`dom.render`): it binds
   `disch/*mount-hooks*` around the walk, and `*leave*` to hear when the
   walk leaves an element it reconciled in place."
   (:require [clojure.set]

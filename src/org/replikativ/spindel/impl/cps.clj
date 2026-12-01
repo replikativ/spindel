@@ -62,7 +62,7 @@
     (with-meta (if (vector? form) updated (apply list updated)) (meta form))))
 
 (defn body-of
-  "The body forms of `form` when it is a v2 body form (`spin`, `task`,
+  "The body forms of `form` when it is a body form (`spin`, `task`,
    `task-with`, `body*`, `aseq`) in `env`, else nil."
   [env form]
   (when (seq? form)
@@ -74,7 +74,7 @@
    its own scope, `env` the macro environment there; `::skip` from `f`
    skips that call's subforms. The walk tracks `let`/`loop`/`letfn`/`catch`
    locals; it does not enter `quote`, `var`, `fn`/`fn*`, `reify`,
-   `deftype`, the functions of a `letfn`, the bodies of the v2 body forms
+   `deftype`, the functions of a `letfn`, the bodies of the body forms
    (it walks their caller-evaluated operands: `aseq`'s initial state,
    `task-with`'s options) nor a macro declared `::opaque`; it expands
    other macros with `env`, except one declared `::transparent`, whose

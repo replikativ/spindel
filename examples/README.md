@@ -1,12 +1,12 @@
 # Spindel Examples
 
-Five browser demos that exercise Spindel v2's incremental DOM rendering
+Five browser demos that exercise Spindel's incremental DOM rendering
 end-to-end. Each demo has an HTML page in `public/` and a ClojureScript
 namespace in `src/examples/`.
 
 | Demo | What it shows |
 | --- | --- |
-| `todo_demo` | TODO MVC on v2. A signal holds a vector of todos. `ic/ifilter` selects visible rows and `ifor-each` preserves their keyed identity. |
+| `todo_demo` | TODO MVC. A signal holds a vector of todos. `ic/ifilter` selects visible rows and `ifor-each` preserves their keyed identity. |
 | `block_editor_demo` | Hierarchical block editor. `:focused` / `:collapsed` / `:hidden` live on each block, so every interaction emits per-block `:update` deltas. `:ref` registers the live DOM element of each row and the commit hook restores keyboard focus. |
 | `infinite_scroll_demo` | 10 000-item virtual list with `islice`. Overlapping windows reuse the DOM nodes of rows that stay visible. |
 | `tiptap_demo` | TipTap (ProseMirror) integration via `foreign-node`. Spindel manages the parent, TipTap owns the editor subtree; signal feedback loops keep a live HTML preview in sync. |

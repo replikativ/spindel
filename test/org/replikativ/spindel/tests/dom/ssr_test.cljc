@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.ssr-test
-  "Static SSR (`dom.ssr`) of the vnodes the engine-v2 elements build, and
+  "Static SSR (`dom.ssr`) of the vnodes the elements build, and
    of a vnode realized by a world."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]

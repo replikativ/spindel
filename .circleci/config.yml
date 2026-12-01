@@ -10,8 +10,8 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - spindel-ci-deps-v2-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
-            - spindel-ci-deps-v2-
+            - spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
+            - spindel-ci-deps-
             - deps-{{ checksum "deps.edn" }}
             - deps-
       - run:
@@ -24,7 +24,7 @@ jobs:
             clojure -P -M:cljs
             (cd formal && clojure -P -M:test:oracle)
       - save_cache:
-          key: spindel-ci-deps-v2-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
+          key: spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
           paths:
             - /home/circleci/.m2
             - /home/circleci/.gitlibs

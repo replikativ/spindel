@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.keyed-commit-test
-  "Keyed fragments in the v2 commit walk (sol's P4 review, findings 1-3).
+  "Keyed fragments in the commit walk (sol's P4 review, findings 1-3).
    A keyed slot's items sit at the physical position of the slot: after the
    siblings before it, also when the fragment was empty, and also while
    other slots of the same element change in the same commit. An item

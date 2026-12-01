@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.router-test
-  "The router on engine v2: route matching and reverse routing (pure,
+  "The router: route matching and reverse routing (pure,
    ported from dom/router_test), the route signal in the router's world,
    navigation, and `link` rendered through a mount: a click navigates and
    the mount commits the new route."

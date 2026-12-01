@@ -206,7 +206,7 @@
   [ex f]
   #?(:clj (try (.execute ^java.util.concurrent.Executor ex ^Runnable f)
                (catch Throwable _
-                 (.start (doto (Thread. ^Runnable f "spindel-v2-handoff") (.setDaemon true)))))
+                 (.start (doto (Thread. ^Runnable f "spindel-handoff") (.setDaemon true)))))
      :cljs (macrotask! f))
   nil)
 
@@ -234,7 +234,7 @@
      (delay (java.util.concurrent.ScheduledThreadPoolExecutor.
              1 (reify java.util.concurrent.ThreadFactory
                  (newThread [_ r]
-                   (doto (Thread. ^Runnable r "spindel-v2-metadata") (.setDaemon true))))))))
+                   (doto (Thread. ^Runnable r "spindel-metadata") (.setDaemon true))))))))
 
 (defn metadata-later!
   "Dedicated asynchronous metadata dispatch. Never uses an inline/user
@@ -283,7 +283,7 @@
    (def ^:private timer-exec
      (delay (doto (java.util.concurrent.ScheduledThreadPoolExecutor.
                    1 (reify java.util.concurrent.ThreadFactory
-                       (newThread [_ r] (doto (Thread. ^Runnable r "spindel-v2-timer") (.setDaemon true)))))
+                       (newThread [_ r] (doto (Thread. ^Runnable r "spindel-timer") (.setDaemon true)))))
               (.setRemoveOnCancelPolicy true)))))
 
 #?(:clj (deftype Timer [^java.util.concurrent.atomic.AtomicBoolean claimed fut]))

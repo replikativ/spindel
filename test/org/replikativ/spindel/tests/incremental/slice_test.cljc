@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.incremental.slice-test
-  "`islice` of `v2.incremental` (phase-d design §4.2), ported from
+  "`islice` of `incremental` (phase-d design §4.2), ported from
    `incremental/slice_test.cljc`: `:new` is the input's new value sliced by
    the window's new value, `:old` the input's old value sliced by the
    window's old value, and any delta is sound. A plain window map is its own

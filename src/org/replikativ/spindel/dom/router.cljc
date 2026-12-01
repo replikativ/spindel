@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.dom.router
-  "Signal-based router on engine v2, with browser History API integration.
+  "Signal-based router, with browser History API integration.
 
    Three layers:
    1. Route matching (pure): path <-> route data.

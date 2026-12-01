@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.render-fixture
-  "Fixture of the v2 DOM render tests (phase-d design §5.3, addendum
+  "Fixture of the DOM render tests (phase-d design §5.3, addendum
    §3.8.12). On the JVM each test body runs twice: on an inline world, and
    on `{:inline? false :budget 8}`, both with a manual executor the test
    steps, in verify mode. Reads go through `value-async` while the

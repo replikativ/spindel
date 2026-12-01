@@ -36,7 +36,7 @@
      (core/release-world! w))))
 
 (deftest bodies-compiled-before-exposure-do-not-see-the-effect
-  ;; R3 (v2:5634): the breakpoint is fixed when the body is compiled
+  ;; R3: the breakpoint is fixed when the body is compiled
   (checked
    (let [w (s/vworld)
          ctx (s/interpreter {:namespaces {'fx {'later (fn [] :plain)}}})

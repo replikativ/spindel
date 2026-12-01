@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.foreach-test
-  "`ifor-each` on engine v2 (phase-d design §4.3): one computation per item,
+  "`ifor-each` (phase-d design §4.3): one computation per item,
    created under `(with-key fa)` and `(with-key k)`, so a later run adopts
    each item by its key and only an item whose captures changed reruns. The
    items sit at keyed addresses under the fragment's address; keys are

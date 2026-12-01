@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.trace
-  "Traces of savepoints, and replay, on engine v2.
+  "Traces of savepoints, and replay,.
 
   A *trace* is what a computation did at its savepoints: for every site the
   value it was resumed with, a note, and an *anchor*, the savepoint itself
@@ -19,7 +19,7 @@
 
   `run` executes a computation under a policy; `replay` executes it again
   from one address under another policy, reusing everything upstream of it.
-  On v2 an incremental update is a replay from the earliest changed address
+  An incremental update is a replay from the earliest changed address
   (choices live in tasks, which do not re-run).
 
   Operations return CPS operations `(fn [resolve reject])` that complete as

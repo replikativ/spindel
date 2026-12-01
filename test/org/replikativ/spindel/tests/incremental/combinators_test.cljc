@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.incremental.combinators-test
-  "The stateless combinators of `v2.incremental` (phase-d design §4.2),
+  "The stateless combinators of `incremental` (phase-d design §4.2),
    ported from `incremental/combinator_test.cljc`.
 
    Each output is the transformation of the input interval's endpoints

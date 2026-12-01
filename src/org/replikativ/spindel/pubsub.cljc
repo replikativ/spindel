@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.pubsub
-  "Publish/subscribe over v2 streams (C0, core.async's structure over
+  "Publish/subscribe over streams (C0, core.async's structure over
    values). A position is already a tap: every reader holding one sees every
    element, and reading consumes nothing. `pub` routes a source into one
    stream per topic, so a subscriber wakes only for its topic; `sub` returns

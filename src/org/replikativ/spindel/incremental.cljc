@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.incremental
-  "Incremental combinators on engine v2 (phase-d design §4.2-§4.4).
+  "Incremental combinators (phase-d design §4.2-§4.4).
 
   `imap`, `ifilter`, `ireduce` and `islice` are plain functions with no
   per-call-site state. Each output is a typed interval: the transformation

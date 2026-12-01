@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.mock-retirement-test
-  "The v2 mock models the live tree only (sol's P4 review, finding 7): a
+  "The test adapter models the live tree only (sol's P4 review, finding 7): a
    detached subtree's nodes, attrs, properties and child lists are retired,
    so a mock kept after unmount holds no handler. The operation log is the
    separate, intended history."

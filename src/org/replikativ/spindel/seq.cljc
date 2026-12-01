@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.seq
-  "Async sequences over v2 positions (C0). A position is a value: `(await p)`
+  "Async sequences over positions (C0). A position is a value: `(await p)`
    returns `[v next-position]`, or nil at the end. Every combinator is a pull
    sequence whose state is passed from element to element (no shared mutable
    state), so its elements are realized once per world and forks stay

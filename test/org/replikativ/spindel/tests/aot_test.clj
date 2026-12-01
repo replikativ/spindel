@@ -26,7 +26,7 @@
          (pr-str (list 'defn 'body '[a b] wrapped)) "\n")))
 
 (defn- compile-body! [ns-name source]
-  (let [root (.toFile (Files/createTempDirectory "spindel-v2-aot-" (make-array FileAttribute 0)))
+  (let [root (.toFile (Files/createTempDirectory "spindel-aot-" (make-array FileAttribute 0)))
         src (io/file root "src")
         classes (io/file root "classes")
         file (io/file src (str (str/replace (str ns-name) "." "/") ".clj"))]

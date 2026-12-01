@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.dom.foreach
-  "Keyed lists on engine v2 (phase-d design §4.3).
+  "Keyed lists (phase-d design §4.3).
 
   `(ifor-each key-fn coll render-fn)` renders the items of `coll` (a
   collection or an interval, read by its new value) to a KeyedFragment.

@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.trace-test
-  "Traces and replay on v2 (org.replikativ.spindel.trace)."
+  "Traces and replay (org.replikativ.spindel.trace)."
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]

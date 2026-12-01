@@ -2,7 +2,7 @@
   "Virtual DOM node representation: predicates and constructors.
 
   A vnode is a map with a `:tag`: an element (`:attrs`, `:children`, the
-  engine-v2 elements also `:addr` and `:slots`), a text node
+  elements also `:addr` and `:slots`), a text node
   `{:tag :text :content s}` or a fragment `{:tag :fragment :children cs}`.
   Keyed lists are `dom.fragment/KeyedFragment`s.")
 

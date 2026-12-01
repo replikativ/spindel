@@ -3,7 +3,7 @@
 
   `ifor-each` returns a KeyedFragment of the rendered item vnodes; the
   parent element keeps it in a `:keyed` slot and flattens its items into
-  its children. Engine-v2 fragments also carry their call-site `:addr` and
+  its children. Fragments also carry their call-site `:addr` and
   `:keys`, one key per item, which the commit orders by.")
 
 ;; =============================================================================

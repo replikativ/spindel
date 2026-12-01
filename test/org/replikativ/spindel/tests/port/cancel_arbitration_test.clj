@@ -8,7 +8,7 @@
 
 (use-fixtures :each checking)
 
-;; Cancellation targets tasks in v2. A task awaiting a computation owns the
+;; Cancellation targets tasks. A task awaiting a computation owns the
 ;; operation; cancelling it withdraws that computation's demand.
 (defn- record! [h calls]
   (core/value-async h

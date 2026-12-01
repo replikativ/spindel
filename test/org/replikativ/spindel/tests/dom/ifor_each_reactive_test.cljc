@@ -6,7 +6,7 @@
    twice.
 
    The old bug was a stale per-call-site cache in `for-each*`'s spin path,
-   which re-emitted :add deltas and duplicated DOM children. v2 has no such
+   which re-emitted :add deltas and duplicated DOM children. The runtime has no such
    cache (phase-d design §4.3): the item's inner computation reruns, the
    item resumes at its await, and the list's `await-all` (a group await,
    which stores no continuation) restarts the list from its body, which
@@ -16,7 +16,7 @@
    a tick: the reactive items move with their keys (no item body reruns,
    which fails without the keyed memo) and still update in place.
 
-   API difference: the old render fn returned a raw `spin`; on v2 a plain
+   API difference: the old render fn returned a raw `spin`; now a plain
    function makes its computation with `el/component`, so its elements are
    placed at the item's DOM context (design §2.4)."
   (:refer-clojure :exclude [await])

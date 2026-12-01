@@ -1,13 +1,13 @@
 (ns org.replikativ.spindel.dom.browser
-  "The browser discharge on engine v2: applies commits to a real DOM (a
+  "The browser discharge: applies commits to a real DOM (a
   browser, or jsdom in Node). Engine-free: the same DOMDischarge as
   dom.browser, without the old engine's mount helpers; mount with
-  `v2.dom.render/render!`.
+  `dom.render/render!`.
 
     (render/render! container root (browser/make-dom-discharge js/document))
 
   The mount's host needs (deferred effects as macrotasks, clearing the
-  container, the :value/:checked properties) come from v2.dom.render's
+  container, the :value/:checked properties) come from dom.render's
   default PMountHost on JS."
   (:require [clojure.string :as str]
             [org.replikativ.spindel.dom.discharge :as disch]))

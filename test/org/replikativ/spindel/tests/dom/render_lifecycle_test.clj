@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.render-lifecycle-test
-  "The mount lifecycle on engine v2 (phase-d design §3.5, §3.6 M1-M10,
+  "The mount lifecycle (phase-d design §3.5, §3.6 M1-M10,
    §5.1-§5.3; addendum §3.8.4, §3.8.8): render! observes the root, its
    observe callback stores the delivery and posts one flush item to the
    world, and the flush commits the newest delivery the mount holds. A

@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.dom.elements
-  "HTML element macros on engine v2 (phase-d design §2.3-§2.6, A3).
+  "HTML element macros (phase-d design §2.3-§2.6, A3).
 
   An element macro starts from the current DOM context: the reserved
   locals `__dom-parent`/`__dom-slot` when its environment has them,

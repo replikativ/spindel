@@ -37,6 +37,6 @@
         (is (= 0 @a)) (is (= :v (core/deliver! d :v))) (is (nil? (m :msg))))
       (finally (core/release-world! left) (core/release-world! right)))))
 
-;; dropped: the old default :warn missing-state mode. v2 always throws
+;; dropped: the old default :warn missing-state mode. the runtime always throws
 ;; {:spindel/missing-state id} (design R6); both consumers' tests already ran
 ;; with -Dspindel.missing-state=throw.

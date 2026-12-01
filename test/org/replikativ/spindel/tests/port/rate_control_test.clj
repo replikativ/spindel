@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.port.rate-control-test
-  "Port of spin/rate_control_test.cljc to v2 (M6 phase A)."
+  "Port of spin/rate_control_test.cljc (M6 phase A)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.core :as core :refer [spin]]

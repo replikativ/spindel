@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.smoke
-  "Node smoke run of engine v2 (CLJS)."
+  "Node smoke run of the runtime (CLJS)."
   (:require [org.replikativ.spindel.core :as core :refer [spin task track await await-all take!]]
             [org.replikativ.spindel.combinators :as comb]
             [org.replikativ.spindel.incremental.interval :as iv]))

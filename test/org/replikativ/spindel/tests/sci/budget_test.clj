@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.sci.budget-test
-  "The hard budget abort of v2.sci (`:slice-budget-ms`, spec Z#80): a
+  "The hard budget abort of spindel.sci (`:slice-budget-ms`, spec Z#80): a
    runaway activation fails its run with an ordinary error, its open finally
    regions close in the model's order, and no SCI code of the run runs
    afterwards. `busy` spins for 3 s, far past the 100 ms budget, so without

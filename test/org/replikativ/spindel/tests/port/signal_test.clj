@@ -338,7 +338,7 @@
         (is (= 5 @exec-count))))))
 
 (deftest test-conditional-signal-tracking
-  ;; v2 (T11): a change re-enters the computation at the earliest changed
+  ;; (T11): a change re-enters the computation at the earliest changed
   ;; track site, so the prefix before that site (the exec-count swap) is not
   ;; repeated by a branch change; only a change of `condition`, the first
   ;; site, re-runs it. The old engine re-ran the whole body each time.

@@ -11,7 +11,7 @@
    that every sibling it did not touch is still the same node.
 
    A move must MOVE the node, not destroy and recreate it (see
-   `v2.dom.browser`'s move-child!: `Element.moveBefore()` keeps an
+   `dom.browser`'s move-child!: `Element.moveBefore()` keeps an
    <iframe>'s browsing context, a <video>'s srcObject). The last test moves
    a child in both directions through each adapter, the browser adapter on
    jsdom included, and checks that the same node lands at the index asked

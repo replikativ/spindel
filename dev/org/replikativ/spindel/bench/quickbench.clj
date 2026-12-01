@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.bench.quickbench
-  "Quick v2 perf probe (ns/update), same graphs as missionary_comparison."
+  "Quick perf probe (ns/update), same graphs as missionary_comparison."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.incremental :as ic]

@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.browser-cljs-test
-  "The v2 DOM on a real DOM (jsdom): the browser discharge, refs on attached
+  "The DOM renderer on a real DOM (jsdom): the browser discharge, refs on attached
    elements, the deferred hook after a macrotask, two writes in one batched
    handler (CB1), and controlled-input restore, CB5a-CB5i of phase-d
    addendum §3.8.12. Events are dispatched synchronously, as a browser

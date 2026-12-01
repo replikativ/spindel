@@ -1,5 +1,5 @@
 (ns examples.todo-demo
-  "A keyed todo list on the v2 runtime, with a log of committed DOM operations."
+  "A keyed todo list, with a log of committed DOM operations."
   (:require [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.dom.browser :as browser]
             [org.replikativ.spindel.dom.elements :as el]

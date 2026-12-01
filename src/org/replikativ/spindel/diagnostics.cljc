@@ -1,6 +1,6 @@
 (ns org.replikativ.spindel.diagnostics
   "Immutable snapshots for runtime diagnostics and retention tests
-   (engine-v2-spec §10, Diagnostics). Nothing here runs unless called."
+   (engine-spec §10, Diagnostics). Nothing here runs unless called."
   (:require [org.replikativ.spindel.core :as core]))
 
 (defn census

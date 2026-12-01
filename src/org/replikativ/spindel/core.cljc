@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.core
-  "Engine v2, layer 1 core (docs/engine-v2-spec.md).
+  "The world runtime, layer 1 core (docs/engine-spec.md).
 
    Scope so far: sources (signal, cell), computations, tasks with run scopes
    and structured cancellation, observe, pins, host waits, Rule R by
@@ -2704,7 +2704,7 @@
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
 (defn world?
-  "Whether x is a v2 world, including a released world."
+  "Whether x is a world, including a released world."
   [x]
   (and #?(:clj (identical? world-array-class (class x)) :cljs (array? x))
        (== (alength ^objects x) (+ rw/W-SIZE 3))
@@ -7396,7 +7396,7 @@
               ~a))))
      (defn effectful?
        "Macro time (A3): whether `form` performs an effect in its own scope:
-        calls a v2 breakpoint or a registered effect (`defeffect`), looked
+        calls a body breakpoint or a registered effect (`defeffect`), looked
         up through `env`, locals first. Nested bodies, closures and quoted
         forms are not its scope (see `macro-support/some-call`)."
        [env form]

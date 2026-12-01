@@ -122,7 +122,7 @@
                                  caught))))))))
 
 (deftest a-loop-over-an-already-discarded-scope-runs-to-its-end
-  ;; The v2 equivalent is discarding a fork. A repeated discard should
+  ;; The equivalent is discarding a fork. A repeated discard should
   ;; settle harmlessly, as the old scope's discard did. Use offload for H4.
   (let [child (core/fork! core/*world*)]
     (core/discard! child)

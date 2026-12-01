@@ -1,7 +1,7 @@
 (ns org.replikativ.spindel.bench.incremental-bench
   "Paired A/B probe for the incremental track path (#386 typed intervals):
    the delta.quickbench graphs of the #386 PR, unchanged, with configurable
-   warmup and measured updates. Compiles against engine-v2 before and after
+   warmup and measured updates. Compiles against the runtime before and after
    #385/#386/#387, so the same file measures both arms.
 
    :track-fanout  32 computations each read one slot of a 128-vector source

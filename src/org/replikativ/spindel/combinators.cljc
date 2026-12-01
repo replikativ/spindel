@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.combinators
-  "M6 phase A combinators on v2 (.internal/m6-phase-a-design.md R4, R7, R8).
+  "Combinators (.internal/m6-phase-a-design.md R4, R7, R8).
 
    Most combinators build lazy, cached, reactive computations (spins).
    Race and timeout build eager, one-shot tasks. A race's losers

@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.yggdrasil
-  "Yggdrasil systems in v2 worlds (not engine core): which stores a world
+  "Yggdrasil systems in worlds (not engine core): which stores a world
    holds, forks that record each store's base and branch it lazily, and their
    affine settlement (merge, discard, transfer, partition) with a journal the
    caller makes durable.

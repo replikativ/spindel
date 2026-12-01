@@ -1,7 +1,7 @@
 (ns org.replikativ.spindel.sci
-  "Engine v2 bodies in SCI (dvergr port step 6a).
+  "Spindel bodies in SCI.
 
-   `install!` gives an SCI context the v2 body surface in the SCI namespace
+   `install!` gives an SCI context the body surface in the SCI namespace
    `org.replikativ.spindel.core`: the macros `spin`, `task`, `task-with`,
    `aseq`, `with-scope` and `with-path`, and the effects `await`, `track`,
    `await-all`, `await-any`, `take!`, `acquire!`, `offload`, `external`,
@@ -95,14 +95,14 @@
 
 (defn- lineage [ctx]
   (or (:sci.impl/lineage ctx)
-      (throw (ex-info "v2.sci needs a forkable SCI context (:runtime-mode :forkable)"
+      (throw (ex-info "spindel.sci needs a forkable SCI context (:runtime-mode :forkable)"
                       {:type ::not-forkable}))))
 
 (defn- config
   "The configuration `install!` stored in `ctx` (forks share it)."
   [ctx]
   (or (::config @(:env ctx))
-      (throw (ex-info "v2.sci is not installed in this SCI context" {:type ::not-installed}))))
+      (throw (ex-info "spindel.sci is not installed in this SCI context" {:type ::not-installed}))))
 
 ;; The adapter activation running on this thread: the outermost `in-run`
 ;; entry of a run in a world, an array [activation world regions deadline
@@ -271,7 +271,7 @@
     (hs/execute-surely! (hs/executor)
                         (fn [] (try (f report)
                                     (catch Throwable t
-                                      (binding [*out* *err*] (println "v2.sci :on-abandon failed:" t))))))))
+                                      (binding [*out* *err*] (println "spindel.sci :on-abandon failed:" t))))))))
 
 (defn- abandon!
   "The hard path: the aborted activation's open regions are closed in the
@@ -491,7 +491,7 @@
      :pop-path (fn [s] (when-let [x (core/open-owned s)] (core/pop-path! x)) nil)}))
 
 ;; ---------------------------------------------------------------------------
-;; Expansion (SCI's resolution; mirrors the host body macros of v2.core)
+;; Expansion (SCI's resolution; mirrors the host body macros of core)
 
 (def ^:private builtin-effects
   "SCI name of each built-in effect -> its ABI key."
@@ -651,7 +651,7 @@
   (let [src (slurp (io/resource "is/simm/partial_cps/ioc.clj"))
         [from to] ioc-handler-lookup]
     (when-not (= 1 (count (re-seq (re-pattern (java.util.regex.Pattern/quote from)) src)))
-      (throw (ex-info "partial-cps ioc changed: the breakpoint handler lookup is not where v2.sci expects it"
+      (throw (ex-info "partial-cps ioc changed: the breakpoint handler lookup is not where spindel.sci expects it"
                       {:type ::incompatible-partial-cps})))
     (sci/eval-string* ctx (.replace ^String src ^String from ^String to))
     (sci/eval-string* (assoc ctx :unrestricted true)
@@ -687,7 +687,7 @@
                     {:type ::retired :retired sym :use use}))))
 
 (defn install!
-  "Installs the v2 body surface into the forkable SCI context `ctx` (created
+  "Installs the body surface into the forkable SCI context `ctx` (created
    with `:runtime-mode :forkable`); forks made afterwards share it. Returns
    `ctx`. Options:
 
@@ -709,7 +709,7 @@
   ([ctx {:keys [select effects slice-budget-ms on-abandon] :as opts}]
    (lineage ctx)
    (when (::config @(:env ctx))
-     (throw (ex-info "v2.sci is already installed in this SCI context" {:type ::installed})))
+     (throw (ex-info "spindel.sci is already installed in this SCI context" {:type ::installed})))
    (when (contains? opts :old-names)
      (throw (ex-info (str ":old-names is retired: interpreted code uses the " core-ns " names")
                      {:type ::invalid-options :retired :old-names})))
@@ -776,7 +776,7 @@
   [ctx sci-sym registered-sym]
   (when-not (and (qualified-symbol? sci-sym) (qualified-symbol? registered-sym)
                  (not= (str core-ns) (namespace sci-sym)))
-    (throw (ex-info "effects are named by qualified symbols, outside v2.core"
+    (throw (ex-info "effects are named by qualified symbols, outside org.replikativ.spindel.core"
                     {:type ::invalid-options :effect sci-sym})))
   (let [cfg (config ctx)
         n (symbol (name sci-sym))

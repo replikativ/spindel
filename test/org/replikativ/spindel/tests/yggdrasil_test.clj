@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.yggdrasil-test
-  "The yggdrasil-on-v2 layer (port step 5a, §2 of the step-5 design):
+  "The yggdrasil layer (port step 5a, §2 of the step-5 design):
    recorded bases and lazy branches, unmanaged forks (F10), merge and
    discard (F3-F6), the journal (F6a), immediate parents (F4), closing
    (F11), child-only systems (F8) and checkpoint bases."

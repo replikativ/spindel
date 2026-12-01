@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.impl.rows
-  "Row layouts for engine v2 (docs/engine-v2-spec.md §2, §10.1).
+  "Row layouts (docs/engine-spec.md §2, §10.1).
 
    Rows are object arrays with named field indices. Every row starts with
    TYPE and ID. Debtor rows (computations, sources, tasks) share the fields

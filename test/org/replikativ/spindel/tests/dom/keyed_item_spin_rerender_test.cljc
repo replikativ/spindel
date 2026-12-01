@@ -6,7 +6,7 @@
    rerun (the old property-box DOM-duplication bug: the column re-addressed
    structurally, failed to reconcile and was recreated).
 
-   On v2 an item's DOM context is its keyed address under the fragment's
+   An item's DOM context is its keyed address under the fragment's
    address (phase-d design §4.3), fixed by the list, not by a dynamic
    extent of the first run. The port compares the committed vdom's
    addresses before and after the rerun, as the old test did, and adds

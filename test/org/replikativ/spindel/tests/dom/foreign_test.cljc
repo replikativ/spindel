@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.foreign-test
-  "Foreign nodes on engine v2 (phase-d addendum §3.8.2): `foreign-node`
+  "Foreign nodes (phase-d addendum §3.8.2): `foreign-node`
    keeps its options and maps them onto the lifetime hook `:ref`, with
    `:on-unmount` as the returned cleanup. The container's attrs reconcile
    like any element's; its children belong to the library."

@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.impl.dom.addressing
-  "DOM element addresses on engine v2 (phase-d design §2.3-§2.4, A3).
+  "DOM element addresses (phase-d design §2.3-§2.4, A3).
 
   An element's address hashes its source location, its parent's address
   and its slot in the parent. The parent and slot reach an element in one

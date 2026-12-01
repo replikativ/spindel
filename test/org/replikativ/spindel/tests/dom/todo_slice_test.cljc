@@ -29,7 +29,7 @@
                       [clojure.java.io :as io]])))
 
 ;; ---------------------------------------------------------------------------
-;; The app, v2
+;; The app, world renderer
 
 (defn todo-item [t]
   (el/li {:class (if (:done t) "done" "pending")}
@@ -74,7 +74,7 @@
 
 (defn- normalize
   "Element and text ids renamed to first-seen ordinals (`ids` an atom map,
-   shared across the steps of one run), function values as :fn; the v2
+   shared across the steps of one run), function values as :fn; the
    mock's address fields and the operations on the container (the old
    render with no container makes none) dropped."
   [ids ops]
@@ -97,7 +97,7 @@
   (let [[old _] (reset-vals! log [])] old))
 
 ;; ---------------------------------------------------------------------------
-;; The v2 run
+;; The world run
 
 (defn- step!
   "Settles, then checks that the committed vdom is the root's value."
@@ -117,7 +117,7 @@
      (fx/call! env #(core/host-call! (:w env) (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
                                                                    (vals (aget ^objects (:w env) rw/W-REG)))))))))
 
-(defn- v2-run
+(defn- new-run
   "Runs every step; returns {:steps [{:step :ops :ssr :runs :item-runs}] ...}
    with the control object, the census after unmount and the leftovers."
   [env]
@@ -181,7 +181,7 @@
 (deftest the-todo-slice
   (fx/each-world
    (fn [env]
-     (let [run (v2-run env)
+     (let [run (new-run env)
            st (by-step run)
            s0-ops (:ops (st :s0))
            ul (ul-id s0-ops)]
@@ -229,7 +229,7 @@
 ;; ---------------------------------------------------------------------------
 ;; A2: the differential against the old engine's frozen operation logs.
 ;; s0-s7 are compared; s8 is not: the old render had no unmount (its stop!
-;; cancelled the spin and wrote nothing), so only the v2 side has
+;; cancelled the spin and wrote nothing), so only the world side has
 ;; operations there (A5). The fixture was recorded by the old engine
 ;; (old-run, removed with its namespaces) under the same `normalize`: ids
 ;; renumbered in first-seen order across the steps of one run.
@@ -242,10 +242,10 @@
        (fx/each-world
         (fn [env]
           (let [ids (atom {})
-                v2-ops (into {} (map (fn [s] [(:step s) (normalize ids (:ops s))])) (:steps (v2-run env)))]
+                new-ops (into {} (map (fn [s] [(:step s) (normalize ids (:ops s))])) (:steps (new-run env)))]
             (doseq [step (into [:s0] (map first) steps)]
               (testing (name step)
-                (is (= (old-ops step) (v2-ops step)))))))))))
+                (is (= (old-ops step) (new-ops step)))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; A8: SSR from a fork of a warm world

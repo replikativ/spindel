@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.combinators-test
-  "M6 phase A: combinators on v2 (parallel, race, timeout, sleep, spawn!, blocking)."
+  "M6 phase A: combinators (parallel, race, timeout, sleep, spawn!, blocking)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]

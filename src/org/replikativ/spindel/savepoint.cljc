@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.savepoint
-  "Savepoint sessions on engine v2 (§8.2): the old session API over
+  "Savepoint sessions (§8.2): the old session API over
    publications.
 
    A *savepoint* `sp` is a map
@@ -33,7 +33,7 @@
   "`f` as a callback that runs as host code: called inside a world (a slice
    or a callback under its gate), it runs `(f x)` later on the host executor,
    where it may call into any world (B7); otherwise at once. CPS operations
-   of this layer and of `v2.trace` deliver through it."
+   of this layer and of `trace` deliver through it."
   [f]
   (fn [x]
     (if (core/processing-world)
@@ -416,7 +416,7 @@
   "Ends the session: stops accepting resumes, abandons pending
   publications of the worlds it made and releases them. Returns a CPS
   operation `(fn [resolve reject])` that closes when invoked and resolves
-  once the releases are requested (engine v2 has no world join yet, so it
+  once the releases are requested (the engine has no world join yet, so it
   does not wait for their cleanup)."
   [s]
   (fn [resolve reject]

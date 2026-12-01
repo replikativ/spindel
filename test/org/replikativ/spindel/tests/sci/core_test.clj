@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.sci.core-test
-  "v2 bodies written in SCI behave as the host macros' (§7): effects across
+  "Bodies written in SCI behave as the host macros' (§7): effects across
    slices, loop/recur across effects, try/catch/finally across suspensions,
    bindings that span effects, cancellation, scopes. Ports
    sci/{await_boundary,trampoline}_test."

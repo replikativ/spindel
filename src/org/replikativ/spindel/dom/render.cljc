@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.dom.render
-  "Rendering on engine v2 (phase-d design §3.5, §5; addendum §3.8).
+  "Rendering (phase-d design §3.5, §5; addendum §3.8).
 
   `render!` observes a root handle and commits its deliveries to a
   container through a discharge. The observe callback does not commit: it
@@ -19,7 +19,7 @@
   - :ledger   addr -> {kind {:cleanup c :seq n}}: the successful setups
               whose cleanup has not yet been claimed. A claim dissocs the
               entry, then calls the cleanup, so none runs twice
-  - :store    the commit caches (v2.dom.cache), and the discharge with its
+  - :store    the commit caches (impl.dom.cache), and the discharge with its
               element registry
   - :current  addr -> {kind f}: the :on-commit and :on-commit-deferred
               fns of the committed tree, whether their setup ran, threw or

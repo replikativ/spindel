@@ -2,7 +2,7 @@
   "Which heap SCI code resumes against (R4, option A with H-body): the
    resolver names the interpreter for the world a slice runs in; inherited
    SCI work in a fork resumes against the fork's interpreter. Ports
-   sci/{world,boundary}_test to v2."
+   sci/{world,boundary}_test."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.sci :as ssci]

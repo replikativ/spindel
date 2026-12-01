@@ -1,5 +1,5 @@
 ;; The old engine's normalized operation log per step of the todo slice
-;; (v2.dom.todo-slice-test old-run, frozen before its producers were removed).
+;; (tests.dom.todo-slice-test old-run, frozen before its producers were removed).
 {:s0
  [{:op :create-element, :tag :div, :id [:n 0]}
   {:op :set-attr, :el [:n 0], :attr :class, :value "todo-app"}

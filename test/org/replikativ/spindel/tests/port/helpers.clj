@@ -28,11 +28,11 @@
   (let [f (or (ns-resolve 'org.replikativ.spindel.core sym)
               (do (require 'org.replikativ.spindel.combinators)
                   (ns-resolve 'org.replikativ.spindel.combinators sym)))]
-    (is (some? f) (str "Missing v2 public API: " sym))
+    (is (some? f) (str "Missing public API: " sym))
     f))
 
 (defmacro hot-spin [& body]
-  ;; Old eager-reactivity tests hold explicit demand on v2 computations.
+  ;; Old eager-reactivity tests hold explicit demand on computations.
   `(let [h# (core/spin ~@body)]
      (core/observe! h# (fn [_# _err?#]))
      h#))

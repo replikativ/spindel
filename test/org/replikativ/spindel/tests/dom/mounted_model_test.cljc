@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.mounted-model-test
-  "The mounted model on engine v2 (phase-d design §3.3): the committed tree
+  "The mounted model (phase-d design §3.3): the committed tree
    is the mounted model, and unmount is the difference between two
    successive committed trees (`commit/retire-dead!`). The caches live in a
    per-mount store passed explicitly, not in world state, so two mounts

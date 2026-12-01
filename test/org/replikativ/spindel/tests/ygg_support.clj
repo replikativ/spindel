@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.ygg-support
-  "Fixtures for the yggdrasil-on-v2 layer tests: in-memory datahike and
+  "Fixtures for the yggdrasil layer tests: in-memory datahike and
    geschichte stores, worlds, and polling for the layer's lifecycle work."
   (:require [clojure.test :refer [is]]
             [datahike.api :as d]

@@ -92,7 +92,7 @@
     (is (= [:a :b 2 :y] (sp/address [:b 2 :y] {:frame frame :key key :path [:a]})))
     (is (= [:a [[7] 3]] (sp/address nil {:frame frame :key key :path [:a]})))))
 
-(deftest selectors-read-paths-from-v2-addresses
+(deftest selectors-read-paths-from-addresses
   (let [d (sel/describe {:savepoint/address [:unit 2 :x] :savepoint/site :s})]
     (is ((sel/path [:unit :* :x]) d))
     (is ((sel/prefix [:unit]) d))

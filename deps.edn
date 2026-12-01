@@ -35,7 +35,7 @@
 
  :aliases
  {:test {:extra-paths ["test" "dev"]
-         ;; v2: every row write checks that the processed world owns the row
+         ;; Every row write checks that the processed world owns the row
          ;; (fork isolation), compiled in only for tests.
          :jvm-opts ["-Dspindel.check-writes=true"]
          :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}

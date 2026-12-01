@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.sci.support
-  "Shared setup for the v2.sci tests: verify worlds, installed interpreters."
+  "Shared setup for the spindel.sci tests: verify worlds, installed interpreters."
   (:require [clojure.test :refer [is]]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.sci :as ssci]
@@ -16,7 +16,7 @@
      (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
 
 (defn interpreter
-  "A forkable SCI context, interop locked (no `:allow :all`), with v2.sci
+  "A forkable SCI context, interop locked (no `:allow :all`), with spindel.sci
    installed. `sci-opts` go to `sci/init`, `opts` to `install!`."
   ([] (interpreter {} {}))
   ([sci-opts] (interpreter sci-opts {}))

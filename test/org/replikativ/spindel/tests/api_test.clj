@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.api-test
-  "M6 phase A: host calls, world state, refs, atoms (.internal/m6-phase-a-design.md v2)."
+  "M6 phase A: host calls, world state, refs, atoms (.internal/m6-phase-a-design.md)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]

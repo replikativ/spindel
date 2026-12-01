@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.savepoint-layer-test
-  "The v2 savepoint session layer (org.replikativ.spindel.savepoint)."
+  "The savepoint session layer (org.replikativ.spindel.savepoint)."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]

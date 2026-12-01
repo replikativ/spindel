@@ -10,4 +10,4 @@
 
 ;; abort-invalidates-reactive-observer is dropped: it invokes the internal
 ;; abort-spin-chain! transition before completion publication, inspecting
-;; dirty flags and completion subscriptions. v2 has no such public operation.
+;; dirty flags and completion subscriptions. The runtime has no such public operation.

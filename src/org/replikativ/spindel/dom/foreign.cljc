@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.dom.foreign
-  "Foreign nodes on engine v2: a container element whose children an
+  "Foreign nodes: a container element whose children an
   external library manages (TipTap, CodeMirror, a video player), not the
   vdom.
 

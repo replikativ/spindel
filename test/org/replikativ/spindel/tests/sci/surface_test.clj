@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.sci.surface-test
-  "What SCI code can reach: the v2 body surface by name, no engine internal,
+  "What SCI code can reach: the body surface by name, no engine internal,
    no world. Ports sci/{lock,context,boundary,trampoline}_test."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
@@ -211,7 +211,7 @@
        (ev w ctx "(clojure.core/in-ns 'user)")
        (is (= :refused (attempt "(ns-unmap 'org.replikativ.spindel.core 'task)")) "the ns form kept it read-only")
        (is (= 1 (v (ev w ctx "(ns agent-b (:require [org.replikativ.spindel.core :refer [task]])) (task 1)")))
-           "later code still names the v2 task")
+           "later code still names the task")
        (is (= 2 (v (ev w ctx "(ns agent-c (:require [org.replikativ.spindel.core :as c])) (c/spin (c/await (c/spin 2)))"))))
        (is (= 3 (v (ev w ctx "(ns agent-d) (org.replikativ.spindel.core/task (org.replikativ.spindel.core/await (org.replikativ.spindel.core/task 3)))")))))
      (testing "other namespaces keep the usual behaviour"

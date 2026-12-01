@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the v2 DOM acceptance test in Chromium. Node 22+ supplies WebSocket.
+# Run the DOM acceptance test in Chromium. Node 22+ supplies WebSocket.
 # Set CHROMIUM to the executable if it is not named chromium or chromium-browser.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.dom.core-test
-  "The vnode representation (`dom.core`, `dom.fragment`) as the engine-v2
+  "The vnode representation (`dom.core`, `dom.fragment`) as the
    elements build it, and its initial render through the discharge."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
