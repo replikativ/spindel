@@ -5,6 +5,7 @@
    sci/{await_boundary,trampoline}_test."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.sci :as v2sci]
             [org.replikativ.spindel.v2.sci.support :as s :refer [checked ev v outcome]]))
 
 (deftest a-task-awaits-across-slices
@@ -128,17 +129,43 @@
      (is (v2/fork-local? t))
      (v2/release-world! w))))
 
-(deftest old-names-are-aliases-only-when-asked
-  (let [src "(require '[org.replikativ.spindel.spin.cps :refer [spin]]
-                      '[org.replikativ.spindel.effects.await :refer [await]])
-             @(spin (inc (await (spin 41))))"]
-    (checked
-     (let [w (s/vworld)]
-       (is (thrown? Exception (ev w (s/interpreter) src)) "not installed by default")
-       (is (= 42 (ev w (s/interpreter {} {:old-names :task}) src)) "spin as task")
-       (is (= 42 (ev w (s/interpreter {} {:old-names :spin}) src)) "spin as computation")
-       (is (= :invalid (try (s/interpreter {} {:old-names :yes}) (catch Exception _ :invalid))))
-       (v2/release-world! w)))))
+(defn- compile-error
+  "The ex-data of the first cause of evaluating `src` that carries a :type."
+  [w ctx src]
+  (try (ev w ctx src) nil
+       (catch Exception e
+         (some #(when (:type (ex-data %)) (assoc (ex-data %) :message (ex-message %)))
+               (take-while some? (iterate ex-cause e))))))
+
+(deftest retired-spellings-fail-with-the-current-name
+  (checked
+   (let [w (s/vworld) ran (atom false)]
+     (doseq [src ["(require '[org.replikativ.spindel.spin.cps :refer [spin]]) (spin (+ 1 2))"
+                  "(require '[org.replikativ.spindel.spin.cps :as cps]) (cps/spin 1)"
+                  "(org.replikativ.spindel.spin.cps/spin 1)"]]
+       (let [{:keys [type retired use message]} (compile-error w (s/interpreter) src)]
+         (is (= ::v2sci/retired type) src)
+         (is (= 'org.replikativ.spindel.spin.cps/spin retired) src)
+         (is (re-find #"org\.replikativ\.spindel\.v2\.core/task" use) src)
+         (is (re-find #"org\.replikativ\.spindel\.v2\.core/spin" use) src)
+         (is (re-find #"is retired; use" message) src)))
+     (let [{:keys [type retired use]}
+           (compile-error w (s/interpreter)
+                          "(require '[org.replikativ.spindel.effects.await :refer [await]]) (task (await (task 1)))")]
+       (is (= ::v2sci/retired type))
+       (is (= 'org.replikativ.spindel.effects.await/await retired))
+       (is (= "org.replikativ.spindel.v2.core/await" use)))
+     (testing "the program does not start: nothing in the form runs"
+       (compile-error w (s/interpreter {:namespaces {'host {'ran! #(reset! ran true)}}} {})
+                      "(do (host/ran!) (org.replikativ.spindel.spin.cps/spin 1))")
+       (is (false? @ran)))
+     (testing "the current spelling of the same program runs"
+       (is (= 42 (v (ev w (s/interpreter) "(task (inc (await (task 41))))")))))
+     (v2/release-world! w))))
+
+(deftest old-names-option-is-retired
+  (let [e (try (s/interpreter {} {:old-names :task}) nil (catch Exception e (ex-data e)))]
+    (is (= {:type ::v2sci/invalid-options :retired :old-names} e))))
 
 (deftest an-exception-shaped-like-scis-wrapper-is-not-replaced
   ;; only SCI's own location wrapper is unwrapped; a user exception with the

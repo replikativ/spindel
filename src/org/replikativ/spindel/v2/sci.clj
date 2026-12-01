@@ -690,6 +690,23 @@
 
 (declare expose-effect!)
 
+(def ^:no-doc retired-spellings
+  "Interpreter spellings retired with the legacy runtime, per namespace:
+   `{retired-name current-spelling}`. A stored program that names one (by
+   refer, alias or qualified call) fails to compile with an error that names
+   the current spelling; the retired names are diagnostics, not aliases."
+  {'org.replikativ.spindel.spin.cps
+   {'spin (str core-ns "/task for a one-shot body or " core-ns "/spin for a reactive computation")}
+   'org.replikativ.spindel.effects.await
+   {'await (str core-ns "/await")}})
+
+(defn- retired
+  "A macro that refuses the retired spelling `sym` at compile time."
+  [sym use]
+  (fn [& _]
+    (throw (ex-info (str sym " is retired; use " use)
+                    {:type ::retired :retired sym :use use}))))
+
 (defn install!
   "Installs the v2 body surface into the forkable SCI context `ctx` (created
    with `:runtime-mode :forkable`); forks made afterwards share it. Returns
@@ -704,20 +721,19 @@
    - `:on-abandon` – called once, off the gate, with `{:world :run-id
      :regions :budget-ms}` when an activation is hard-aborted (`:regions`:
      how many open finally regions were closed without their finalizers).
-   - `:old-names` – nil (default), `:task` or `:spin`: also install
-     `org.replikativ.spindel.spin.cps/spin` as v2 `task` (one-shot, started
-     at once) or as v2 `spin` (a cached, lazy computation), and
-     `org.replikativ.spindel.effects.await/await` as `await`.
 
    Code then acts in the world the host binds (`v2/*world*`) or, inside a
-   body, in the world of the slice."
+   body, in the world of the slice. Retired spellings of the body surface
+   (`retired-spellings`) fail to compile with an error that names the
+   current one."
   ([ctx] (install! ctx {}))
-  ([ctx {:keys [select effects slice-budget-ms on-abandon] old :old-names}]
+  ([ctx {:keys [select effects slice-budget-ms on-abandon] :as opts}]
    (lineage ctx)
    (when (::config @(:env ctx))
      (throw (ex-info "v2.sci is already installed in this SCI context" {:type ::installed})))
-   (when-not (contains? #{nil :task :spin} old)
-     (throw (ex-info ":old-names is nil, :task or :spin" {:type ::invalid-options})))
+   (when (contains? opts :old-names)
+     (throw (ex-info (str ":old-names is retired: interpreted code uses the " core-ns " names")
+                     {:type ::invalid-options :retired :old-names})))
    (when-not (or (nil? slice-budget-ms) (pos-int? slice-budget-ms))
      (throw (ex-info ":slice-budget-ms is nil or a positive integer" {:type ::invalid-options})))
    (when (and slice-budget-ms (nil? (:interrupt-fn ctx)))
@@ -751,14 +767,14 @@
                                   (into {} (map (fn [[n f]] [n (sci/new-macro-var n f (read-only n*))])) ms)
                                   (into {} (map (fn [n] [n (sci/new-var n (outside n) (read-only n*))]))
                                         (keys builtin-effects)))))
-     (when old
-       (let [resolve-core #(sci/eval-string* ctx (str "(var " core-ns "/" % ")"))]
-         (sci/add-namespace! ctx 'org.replikativ.spindel.spin.cps
-                             {:obj (read-only-ns ctx 'org.replikativ.spindel.spin.cps)
-                              'spin (resolve-core (if (= old :task) "task" "spin"))})
-         (sci/add-namespace! ctx 'org.replikativ.spindel.effects.await
-                             {:obj (read-only-ns ctx 'org.replikativ.spindel.effects.await)
-                              'await (resolve-core "await")})))
+     (doseq [[ns-sym names] retired-spellings]
+       (let [n* (read-only-ns ctx ns-sym)]
+         (sci/add-namespace! ctx ns-sym
+                             (into {:obj n*}
+                                   (map (fn [[n use]]
+                                          [n (sci/new-macro-var n (retired (symbol (str ns-sym) (str n)) use)
+                                                                (read-only n*))]))
+                                   names))))
      (doseq [[s h] effects] (expose-effect! ctx s h))
      ctx)))
 
