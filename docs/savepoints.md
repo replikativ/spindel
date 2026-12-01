@@ -268,7 +268,11 @@ the terminal sites `:savepoint/result`, `:savepoint/error` and
 `:savepoint/abandoned`, exactly once per world, with the world it ended in.
 An abandoned world is given back to the scope at once (`world.scope/release!`);
 a world that ended with a result or an error is kept until its reader
-releases it or the session closes. A terminal savepoint has no continuation. This is
+releases it or the session closes. A world its owner releases before its end
+is delivered ends abandoned with `::released`; so does one released after its
+end was observed, when the result or error handler is refused by that release
+(it reads the world): such a handler has not received the end, the abandoned
+site does. A terminal savepoint has no continuation. This is
 Anglican's `result` checkpoint, and it is what lets one handler drive a
 computation from its first site to its last in any number of worlds without
 a second notification channel.

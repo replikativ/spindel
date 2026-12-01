@@ -283,3 +283,36 @@
         (is (empty? @uncaught) (str (first @uncaught)))
         ((sp/close! session) identity identity))
       (finally (Thread/setDefaultUncaughtExceptionHandler prev)))))
+
+(deftest an-end-refused-by-a-release-is-delivered-abandoned
+  ;; the computation returned, then its world's owner released it before
+  ;; the result handler read the world (here: the handler's own release
+  ;; stands in for one landing on another thread): the handler is refused
+  ;; with ::released, and the end reaches the abandoned site (T21)
+  (no-uncaught
+   (let [w (core/world) es (atom [])
+         s (sp/open! w {:handlers {sp/result-site (fn [e]
+                                                    (core/release-world! (:savepoint/world e))
+                                                    (is (wait-until #(core/released? w)))
+                                                    (swap! es conj [:result (core/get-in-world (:savepoint/world e) [:x])]))
+                                   sp/abandoned-site (fn [e] (swap! es conj [:abandoned (:spindel/released (ex-data (:savepoint/payload e)))]))}})]
+     (sp/start! s #(task 42))
+     (is (wait-until #(seq @es)))
+     (is (= [[:abandoned true]] @es)))))
+
+(deftest a-fork-released-while-unborn-ends-abandoned-when-resumed
+  ;; the session's root is released after a fork was made and before it was
+  ;; resumed: the unborn instance is discarded with its owner (F2, E4);
+  ;; resuming it does not throw, and its end is delivered abandoned
+  (no-uncaught
+   (let [w (core/world) pending (atom nil) [es hs] (ends)
+         s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+     (sp/start! s #(task (sp/savepoint :choose nil) (sp/savepoint :choose nil)))
+     (is (wait-until #(some? @pending)))
+     (let [k (sp/fork @pending)
+           kw (:savepoint/world k)]
+       (core/release-world! w)
+       (is (wait-until #(core/released? w)))
+       (is (nil? (sp/resume k 1)))
+       (is (wait-until #(= 2 (count @es))))
+       (is (= #{[:abandoned w] [:abandoned kw]} (set @es)))))))

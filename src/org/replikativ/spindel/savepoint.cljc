@@ -189,18 +189,31 @@
   "Delivers the end of `w`'s computation to its handler for `site`. A world
    released before its end was delivered (T21: host waits receive
    ::released) ends with the handlers it had when its end was watched,
-   unless the session gave it back itself."
+   unless the session gave it back itself. A result or error handler
+   refused because `w` was released meanwhile (it read the world after its
+   owner gave it back) has not received the end: the end is delivered
+   abandoned, with that refusal, so a release reaches the handlers however
+   close to the end it lands."
   [s w hs0 site payload]
   (when-not (and (released? w) (given-back? s w))
-    (when-let [h (get (handlers-now w hs0) site)]
-      (try (h {:savepoint/site site :savepoint/payload payload :savepoint/world w :savepoint/terminal? true})
-           (catch #?(:clj Throwable :cljs :default) _ nil)))))
+    (let [hs (handlers-now w hs0)
+          deliver! (fn [site payload]
+                     (when-let [h (get hs site)]
+                       (h {:savepoint/site site :savepoint/payload payload :savepoint/world w :savepoint/terminal? true})))]
+      (try (deliver! site payload)
+           (catch #?(:clj Throwable :cljs :default) e
+             (when (and (not= abandoned-site site) (:spindel/released (ex-data e))
+                        (released? w) (not (given-back? s w)))
+               (try (deliver! abandoned-site e)
+                    (catch #?(:clj Throwable :cljs :default) _ nil))))))))
 
 (defn- watch-end!
   "Delivers the terminal event of the session's task as `w` sees it, once,
    as host code (`off-world`). `hs0` is `w`'s handler table while it was
    alive. A world released before it ends, or before its end is watched,
-   ends abandoned with ::released."
+   ends abandoned with ::released: also an instance released while still
+   unborn (its owner's release discards it, E4), which refuses the observe
+   as unactivated."
   [s w hs0]
   (let [t (core/in-world w (:task s))
         done (atom false)
@@ -213,7 +226,9 @@
                                              v))))]
     (try (core/observe! t (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (if (:spindel/released (ex-data e)) (f [e true]) (throw e))))))
+           (cond (:spindel/released (ex-data e)) (f [e true])
+                 (core/released? w) (f [(core/released-ex) true])
+                 :else (throw e))))))
 
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint
