@@ -1527,8 +1527,13 @@
    sources they own, and releases the forks it owns (F2)."
   [w s]
   (when (g s rw/S-OPEN)
-    ;; §10.10 T2: the scope no longer holds its parent as an open root does
-    (purple! w (rv w (g s rw/S-PARENT)))
+    ;; §10.10 T2: the scope no longer holds its parent as an open root does.
+    ;; A parent found dead before (a finally region of a cancelled run opened
+    ;; this scope in its cleanup) is searched as new: dead again, it queues
+    ;; its own parent again
+    (let [p (g s rw/S-PARENT)]
+      (when (and p (g (peek-row w p) rw/S-DEAD)) (s! (rv w p) rw/S-DEAD false))
+      (purple! w p))
     (s! s rw/S-OPEN false)
     (when-let [xs (g s rw/S-SOURCES)]
       (s! s rw/S-SOURCES nil)
@@ -6351,6 +6356,11 @@
   []
   (require-body!)
   (let [r (or (processing-run*) (throw (ex-info "with-scope outside a body" {})))
+        ;; a run cancelled during its slice (Rule R inside one of its own
+        ;; commits) opens no root under its dead scopes: the body unwinds as
+        ;; at an effect. Its finally regions, run in cleanup, still may.
+        _ (when (and (== rw/ACT-DONE (gl r rw/R-ACT)) (zero? (long (or (g r rw/R-INFIN) 0))))
+            (throw (cancelled-ex ::cancelled)))
         w (processing-world*)
         p (current-scope! w r)
         s (new-scope w (alloc-id! w) :explicit p)]

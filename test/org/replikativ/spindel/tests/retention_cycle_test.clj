@@ -356,3 +356,36 @@
               (is (= 3 (core/value c 2000 ::timeout)))))
           (is (= baseline (settled-census w)) "no run, task or row is left")
           (finally (core/release-world! w)))))))
+
+;; ---------------------------------------------------------------------------
+;; A run cancelled inside its own slice
+
+(deftest with-scope-in-a-run-cancelled-during-its-slice-opens-nothing
+  ;; C's body lets C go (the host's unobserve, called from the body): C's
+  ;; count drops to 0 at that commit and Rule R demotes it, cancelling the
+  ;; run whose slice is on the stack. The body then reaches `with-scope`:
+  ;; like an effect of a cancelled run it unwinds, and opens no explicit
+  ;; scope (an open one would be a root under the cancelled run's scope,
+  ;; held open forever by the dropped await inside it).
+  (let [w (core/world {:verify-rows? true})
+        baseline (settled-census w)
+        opened (atom false)]
+    (try
+      (binding [core/*world* w]
+        (let [stop (atom nil)
+              g (core/deferred)
+              x (core/signal 0)
+              c (spin (let [v (iv/get-new (track x))]
+                        (when (= 1 v)
+                          (@stop)
+                          (with-scope (reset! opened true) (await g)))
+                        v))
+              uc (core/observe! c (fn [_ _]))]
+          (is (= 0 (core/value c 2000 ::timeout)))
+          (reset! stop uc)
+          (core/write! x 1)
+          (settle! w)
+          (reset! stop nil)))
+      (is (false? @opened) "the scope's body never ran")
+      (is (= baseline (settled-census w)) "no scope, run or row is left")
+      (finally (core/release-world! w)))))
