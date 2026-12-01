@@ -428,6 +428,39 @@
 ;; (check-observations).
 (def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res :pubs])
 
+(def projected-fields
+  "The fields of a row, per table, in both projections (`world->proj` and the engine's
+  `verify/projection`); a source's fields depend on its kind. `diff` compares exactly these: a
+  field one side has and the other lacks is a difference (`::absent`), so a field cannot drop out
+  of the comparison unnoticed (spindel.oracle-fields-test)."
+  (let [source #{:owner :kind :state :version :open :handles}]
+    {:scopes #{:parent :kind :open}
+     :comps #{:owner :inputs :body :run :started :epoch :done-epoch :pending :rank :version :result :idle
+              :validity :basis :adoption :handles}
+     :tasks #{:owner :run :inputs :result :handles :local}
+     :runs #{:of :stamp :epoch :scope :act :mode :slice :effect-index :finalizers :finalizer :cleanup-wait
+             :resources}
+     :sources source
+     [:sources :link] (into source #{:rtask :pull :next})
+     [:sources :stream] (into source #{:tail})
+     :edges #{:kind :creditor :debtor :cont :at :phase :marked :seen :baseline}
+     :acts #{:run :mode :members :slots :remaining :cont}
+     :res #{:owner :kind :at :phase}
+     :pubs #{:edge :basis :handles}}))
+
+(defn row-fields-key
+  "The `projected-fields` key of a row of table `t` (sources: by kind when it adds fields)."
+  [t row]
+  (let [k (when (= t :sources) [t (kw-of source-kinds (:kind row))])]
+    (if (contains? projected-fields k) k t)))
+
+(def ^:dynamic *legacy-absent*
+  "Fields an engine projection may lack: recorded samples made by engines before the field was
+  projected (`:started` before the engine projected it, `:local` before Z#77, task `:inputs` in
+  samples 1-3). Absent on the engine side, they are not compared; present, they are. The
+  generated oracle replays the live engine and binds this to #{}."
+  #{[:comps :started] [:tasks :local] [:tasks :inputs]})
+
 (defn diff
   "Precise differences between two projections (engine first): a vector of
   {:table :id :field :engine :model}; a missing row has :field :row and the row (or nil)."
@@ -441,10 +474,14 @@
             :let [er (get et id) mr (get mt id)]
             d (cond (nil? er) [{:table t :id id :field :row :engine nil :model mr}]
                     (nil? mr) [{:table t :id id :field :row :engine er :model nil}]
-                    ;; only fields both sides project (the model's fields the engine projects)
-                    :else (for [f (sort (set/intersection (set (keys er)) (set (keys mr))))
-                                :when (not= (get er f) (get mr f))]
-                            {:table t :id id :field f :engine (get er f) :model (get mr f)}))]
+                    ;; the projected fields (`projected-fields`): one a side lacks is a difference,
+                    ;; unless the engine side is a recorded sample older than the field (`*legacy-absent*`)
+                    :else (for [f (sort (set/union (set (keys er)) (set (keys mr))))
+                                :let [ek? (contains? er f) mk? (contains? mr f)]
+                                :when (not (and (not ek?) mk? (contains? *legacy-absent* [t f])))
+                                :when (or (not= ek? mk?) (not= (get er f) (get mr f)))]
+                            {:table t :id id :field f :engine (if ek? (get er f) ::absent)
+                             :model (if mk? (get mr f) ::absent)}))]
         d)
       (for [t [:cleanup :pins :pending-act :released :next-id :close-failures]
             :when (not= (get e t) (get m t))]
