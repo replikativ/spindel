@@ -253,7 +253,7 @@
                           :message "verify: Rule R diverged from the reference (verify/check!)"
                           :expected [] :actual fs}))))))
 
-(def ^:private check-all?
+(def check-all?
   "JVM property spindel.verify.rule-r: check every logging world."
   #?(:clj (Boolean/getBoolean "spindel.verify.rule-r") :cljs false))
 

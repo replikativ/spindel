@@ -4,12 +4,15 @@
             #?(:cljs [clojure.string :as str])
             [org.replikativ.spindel.core :as core :refer [aseq await await-all take! task]]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.rows :as rw])
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.verify :as verify])
   #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [aseq task]])))
 
 (def ^:private workload-size 100000)
 (def ^:private sample-every 1000)
-(def ^:private timeout-ms 30000)
+;; the deadline catches hangs; with Rule R checked against the reference
+;; at every commit (-Dspindel.verify.rule-r) each commit traces the world
+(def ^:private timeout-ms (if verify/check-all? 180000 30000))
 (def ^:private stack-limit 512)
 
 (defn- now-ms []
