@@ -540,7 +540,8 @@ These belong to yggdrasil and dvergr, which build on §9.
   - reactive: `track`, and `await` on non-final debtors, are *dependencies*.
 - **Task** `K`:
   - an uncached body, used for processes, loops, agent turns and pumps;
-  - subsumes `spawn!` and the work-admission `task`;
+  - created by `task` or `task-with`; it subsumes the legacy runtime's
+    `spawn!` and work-admission `task` (§13);
   - every `await` in a task is a one-shot *wait*.
 - **Fork-local** (Z#77): a task created with the fork-local option, or owned
   by a fork-local scope; a scope is fork-local when its parent chain reaches
@@ -1135,7 +1136,7 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
         and `write!` their value) without waiting for the item;
       - `value-async` and `observe!` return their withdrawal fn without
         waiting for the registration; a withdrawal queues after it (FIFO);
-      - a creation (`task`, `spawn!`, a source) returns a handle that stays
+      - a creation (`task`, `task-with`, a source) returns a handle that stays
         unbound until its item commits;
       - `release-world!` returns its rows-left fn without waiting for the
         release;
@@ -2202,8 +2203,9 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
        semaphore maximum.
    - Divergences are reported per commit. The recorded-log oracle does not
      shrink; the generated-program oracle (`spindel.oracle.generated`)
-     reduces a divergent program and schedule to a minimal witness with the
-     same divergence signature within a time budget (`:reducer-seconds`)
+     shrinks a divergent program and schedule greedily, within a time budget
+     (`:reducer-seconds`), to a smaller witness with the same divergence
+     signature (not necessarily minimal)
      and replays a stored witness with `{:replay path}` (test.check is not
      used).
 
