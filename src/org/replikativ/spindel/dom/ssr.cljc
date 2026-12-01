@@ -1,25 +1,17 @@
 (ns org.replikativ.spindel.dom.ssr
   "Server-side rendering: render vdom trees to HTML strings.
 
-  Pure functions, no execution context needed. Works with vnodes created
-  by element macros in simple mode (no context) or with any vdom tree.
+  Pure functions, no world needed. Works with the vnodes the element
+  macros build outside a render, with a vnode a world realized, or with
+  any vdom tree.
 
   Usage:
     (require '[org.replikativ.spindel.dom.ssr :as ssr])
-    (require '[org.replikativ.spindel.dom.elements :as el])
+    (require '[org.replikativ.spindel.v2.dom.elements :as el])
     (ssr/render-to-string (el/div {:class \"app\"} (el/h1 \"Hello\")))"
   (:require [clojure.string :as str]
             [org.replikativ.spindel.dom.core :as core]
-            [org.replikativ.spindel.dom.fragment :as frag]
-            [org.replikativ.spindel.incremental.deltaable :as d]))
-
-(defn- plain
-  "Attrs/children as a plain value — builds attach plain maps/vectors under
-   commit-time reconciliation, but legacy vnodes may still carry deltaables."
-  [x]
-  (cond (nil? x) nil
-        (d/deltaable? x) @x
-        :else x))
+            [org.replikativ.spindel.dom.fragment :as frag]))
 
 ;; =============================================================================
 ;; HTML Escaping
@@ -92,15 +84,15 @@
     (str/join (map render-to-string (:items vnode)))
 
     (core/fragment? vnode)
-    (str/join (map render-to-string (plain (:children vnode))))
+    (str/join (map render-to-string (:children vnode)))
 
     (core/element-node? vnode)
     (let [tag (name (:tag vnode))
-          attrs (render-attrs (plain (:attrs vnode)))
+          attrs (render-attrs (:attrs vnode))
           void? (void-element? (:tag vnode))]
       (if void?
         (str "<" tag attrs " />")
-        (let [children (str/join (map render-to-string (plain (:children vnode))))]
+        (let [children (str/join (map render-to-string (:children vnode)))]
           (str "<" tag attrs ">" children "</" tag ">"))))
 
     :else ""))

@@ -1,11 +1,9 @@
 (ns org.replikativ.spindel.v2.dom.mock
-  "A mock discharge for the v2 DOM tests (phase-d design §5.4, addendum
-  §3.8.2, §3.8.12): the operation log and element registry of the old
-  engine's test-only MockDischarge (`dom.mock-discharge`), plus a
-  child-list model of the tree (so tests can read the DOM and ask
-  whether an element is attached), element
-  attrs and properties, a queue of deferred work that a test runs with
-  `run-deferred!`, and failure injection.
+  "A headless discharge for DOM tests (phase-d design §5.4, addendum
+  §3.8.2, §3.8.12): an operation log and element registry, a child-list
+  model of the tree (so tests can read the DOM and ask whether an element
+  is attached), element attrs and properties, a queue of deferred work
+  that a test runs with `run-deferred!`, and failure injection.
 
   The tree model holds the live tree only: a subtree detached by
   `remove-child!`, `replace-child!` or `clear-container!` (or orphaned by

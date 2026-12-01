@@ -47,8 +47,3 @@
   "Get the items vector from a KeyedFragment."
   [fragment]
   (:items fragment))
-
-(defn fragment-deltas
-  "Get the deltas from a KeyedFragment."
-  [fragment]
-  (:deltas fragment))

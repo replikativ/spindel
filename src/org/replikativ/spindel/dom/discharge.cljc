@@ -1,48 +1,21 @@
 (ns org.replikativ.spindel.dom.discharge
-  "Effect discharge protocol for applying vdom deltas to external targets.
+  "The discharge protocol: how a commit applies vdom changes to a target.
 
-  This namespace defines the protocol for discharging vdom changes to
-  real targets (DOM, string for SSR, test mock, etc.).
+  Adapters implement `PDischarge` (the browser adapter `v2.dom.browser` and
+  the headless test adapter `v2.dom.mock`); SSR renders vnodes directly
+  (`dom.ssr`). The commit walk (`v2.dom.commit`) drives the rest of this
+  namespace: `render-initial!` builds a detached subtree, `apply-seq-diff!`
+  applies a keyed list's sequence-algebra diff
+  `{:degree :grow :shrink :permutation :change :freeze}` (grow →
+  permutation → shrink → change → freeze), and `apply-child-delta!` applies
+  one slot change: `:add`, `:remove`, `:update` (in-place reconcile or
+  destroy and create), `:add-fragment`, `:remove-fragment`,
+  `:replace-with-fragment` and `:replace-fragment-with-single`.
 
-  **Two delta surfaces:**
-
-  The discharge layer accepts two delta vocabularies that flow through
-  the same `apply-child-delta!` dispatcher:
-
-  *Legacy slot-reconciliation deltas* (kept for backwards-compat with
-  call sites that haven't migrated):
-
-  - `:add`     — Add child at path
-  - `:remove`  — Remove child at path
-  - `:update`  — Update (in-place reconcile or destroy+create) at path
-  - `:move`    — Move child from one position to another
-  - `:add-fragment` / `:remove-fragment` — Fragment becoming visible / invisible
-  - `:replace-with-fragment` / `:replace-fragment-with-single`
-  - `:fragment-update` / `:replace-all` — Bulk updates / fallback
-
-  *Typed sequence-algebra diffs* (preferred; algebra-native):
-
-  - `:seq-diff` carrying a 5-field map
-    `{:degree :grow :shrink :permutation :change :freeze}`
-    consumed by `apply-seq-diff!` via the standard incseq pipeline:
-    grow → permutation → shrink → change → freeze.
-
-  The typed shape is what producers (foreach, the new combinators)
-  emit going forward.
-
-  **Attribute deltas** still come from `DeltaableMap` on attrs:
-  `:add`, `:update`, `:remove`.
-
-  Implementations: the browser adapter (`v2.dom.browser`), the
-  headless test adapter (`v2.dom.mock`) and, until the old engine is
-  removed, its `dom.browser` DOMDischarge; SSR renders vnodes directly
-  (`dom.ssr`).
-
-  Lifecycle calls of a commit belong to its caller, through
-  `*mount-hooks*`; unbound, refs fire inline (the standalone contract)."
+  Lifecycle calls of a commit belong to its mount, through `*mount-hooks*`;
+  outside a mount the functions make no lifecycle calls."
   (:require [org.replikativ.spindel.dom.core :as core]
             [org.replikativ.spindel.dom.fragment :as frag]
-            [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.permutation :as perm]
             [replikativ.logging :as log]))
 
@@ -129,7 +102,6 @@
 ;; =============================================================================
 
 (declare render-initial!)
-(declare call-ref!)
 (declare call-refs-on-unmount!)
 (declare attached!)
 
@@ -144,10 +116,8 @@
 (defn- vnode-fingerprint
   "Return a small, log-friendly summary of a vnode to help locate collisions."
   [vnode]
-  (let [attrs (when-let [a (:attrs vnode)]
-                (if (d/deltaable? a) @a a))
-        children (when-let [c (:children vnode)]
-                   (if (d/deltaable? c) @c c))
+  (let [attrs (:attrs vnode)
+        children (:children vnode)
         text-content (some (fn [c]
                              (when (and (map? c) (= :text (:tag c)))
                                (:content c)))
@@ -238,27 +208,12 @@
 ;; =============================================================================
 ;; Key-aware reconciliation
 ;;
-;; When an `:update` child delta arrives, the old DOM element can be reused
-;; in place if old-vnode and new-vnode are *compatible* — same `:tag`,
-;; `:key`, and `:addr`. We then update only the attributes that actually
-;; differ (computed as a diff between old-attrs and new-attrs) and DO NOT
-;; re-fire the `:ref` callback. The DOM element identity is preserved, so
-;; anything that hooked into `:ref` on mount (rich-text editors, IME state,
-;; focus, video players, …) survives across re-renders.
-;;
-;; Without it, every per-render closure capture in `:on-mount` /
-;; `:on-unmount` (whose identity differs on every render) bubbles up as a
-;; vnode-value inequality, triggers a `:update` delta from
-;; `dom/foreach.cljc/compute-fine-grained-deltas`, and tears down the DOM
-;; element. With it, the reused element is just attribute-diffed and the
-;; ref callback is left alone.
-;;
-;; Children reconciliation is intentionally minimal: when both old and new
-;; children are non-empty, we delegate to the existing
-;; `apply-child-delta!` machinery via the new vnode's own `:children`
-;; DeltaableVector deltas (if any). Pure leaf vnodes (foreign-node, text-
-;; only nodes) skip this entirely. Recursive deep reconciliation of
-;; regular-element children is a follow-up.
+;; When an `:update` child delta arrives, the old DOM element is reused in
+;; place if old-vnode and new-vnode are compatible: same `:tag`, `:key` and
+;; `:addr`. Only the attributes that differ are written and the element's
+;; identity is preserved, so anything hooked to it on mount (rich-text
+;; editors, IME state, focus, video players) survives the re-render. The
+;; commit walk recurses into address-equal children itself.
 ;; =============================================================================
 
 (defn reconcilable?
@@ -282,11 +237,7 @@
        (= (:addr old-vnode) (:addr new-vnode))))
 
 (defn- vnode-attrs [vnode]
-  (let [a (:attrs vnode)]
-    (cond
-      (nil? a) {}
-      (d/deltaable? a) @a
-      :else a)))
+  (or (:attrs vnode) {}))
 
 (defn- reconcile-attrs!
   "Apply attribute diff between old-vnode and new-vnode to the existing
@@ -374,14 +325,6 @@
           :when (>= p at-pos)]
     (swap! tracker assoc i (inc p))))
 
-(defn- shift-positions-on-remove!
-  "Update tracker map after removing the element at position `at-pos`. All
-   remaining elements at positions > at-pos shift left by 1."
-  [tracker at-pos]
-  (doseq [[i p] @tracker
-          :when (> p at-pos)]
-    (swap! tracker assoc i (dec p))))
-
 (defn- fragment-offset
   "Compute the index in `parent-el`'s child list at which this
    fragment's children start. Derived from the first prev-vnode's
@@ -389,10 +332,10 @@
    the fragment's start.
 
    Returns 0 when there's no first prev-vnode (the fragment is
-   empty), or when the discharge can't answer `child-index-of`
-   (mock, SSR). Both fall back to the legacy assumption that the
-   fragment occupies the whole parent — which is correct when the
-   fragment IS the whole parent."
+   empty) or when the discharge can't answer `child-index-of`: the
+   fragment is then taken to start the parent, which is correct when
+   the fragment IS the whole parent. The commit walk always passes its
+   tracked offset instead."
   [discharge parent-el prev-vnodes]
   (or (when-let [first-vnode (first prev-vnodes)]
         (when-let [first-el (get-element discharge (:addr first-vnode))]
@@ -521,11 +464,11 @@
   (reconcile-attrs! discharge el old-vnode new-vnode))
 
 ;; =============================================================================
-;; Child Delta Application (New Delta-Direct System)
+;; Child Delta Application
 ;; =============================================================================
 
 (defn apply-child-delta!
-  "Apply a single child delta from slot reconciliation."
+  "Apply a single child delta of the commit walk's slot reconciliation."
   [discharge el delta]
   (case (:delta delta)
     ;; Simple add: render and insert. The caller (the commit walk) seeds
@@ -636,95 +579,31 @@
           (insert-child! discharge el child-el index)
           (attached!))))
 
-    ;; Fragment internal update: apply adjusted deltas
-    :fragment-update
-    (let [{:keys [adjusted-deltas deltas]} delta
-          ;; Use adjusted-deltas if available (have absolute indices)
-          ;; Otherwise fall back to deltas
-          internal-deltas (or adjusted-deltas deltas)]
-      (doseq [d internal-deltas]
-        (apply-child-delta! discharge el d)))
-
-    ;; Full replacement fallback
-    :replace-all
-    (let [{:keys [path old-items items]} delta
-          start-idx (or (first path) 0)
-          old-count (count old-items)]
-      ;; Call ref callbacks with nil before removing
-      (doseq [item old-items]
-        (call-refs-on-unmount! item))
-      ;; Remove all old items from end
-      (doseq [i (reverse (range start-idx (+ start-idx old-count)))]
-        (remove-child! discharge el i))
-      ;; Insert all new items
-      (doseq [[offset item] (map-indexed vector items)]
-        (let [child-el (render-initial! discharge item)]
-          (when child-el
-            (insert-child! discharge el child-el (+ start-idx offset))
-            (attached!)))))
-
-    ;; Move child within collection (reordering)
-    :move
-    (let [from-idx (first (:from-path delta))
-          to-idx (first (:to-path delta))]
-      (move-child! discharge el from-idx to-idx))
-
-    ;; Typed sequence-algebra diff: the producer emits a single
-    ;; `:seq-diff` carrying the 5-field record. Discharge applies it
-    ;; via the algebra's pipeline (grow → permutation → shrink →
-    ;; change → freeze) with in-place reuse where keys/addrs match.
-    ;;
-    ;; The producer must also include `:prev-items` — the ordered
-    ;; vector of vnodes the diff is relative to — because discharge
-    ;; doesn't otherwise track per-slot vnode identities.
-    :seq-diff
-    (let [{:keys [diff prev-items]} delta]
-      (apply-seq-diff! discharge el diff prev-items))
-
     ;; Unknown delta type - ignore
     nil))
 
 ;; =============================================================================
-;; Ref Callback Helpers
+;; Lifecycle hooks
 ;; =============================================================================
 
-(defn- call-ref!
-  "Call ref callback safely if present.
-
-  Args:
-    vnode - The vnode that may have a :ref function
-    el - The DOM element (or nil for unmount)"
-  [vnode el]
-  (when-let [ref-fn (:ref vnode)]
-    (try
-      (ref-fn el)
-      (catch #?(:clj Throwable :cljs :default) e
-        (log/error ::ref-callback-error {:tag (:tag vnode)
-                                         :el el
-                                         :error e})))))
-
-;; Lifecycle calls during a commit are the caller's: it binds `*mount-hooks*`
+;; Lifecycle calls during a commit are the mount's: it binds `*mount-hooks*`
 ;; around the commit and hears every element `render-initial!` creates, every
 ;; subtree a removal detaches and every created subtree attached to the tree.
-;; Unbound — `render-initial!` or a delta applied outside a commit — a ref
-;; fires inline: on the created element (post-order, while the subtree is
-;; still detached; the caller owns attachment) and with nil on removal.
+;; Unbound, the functions below make no lifecycle calls.
 (def ^:dynamic ^:no-doc *mount-hooks*
   "The commit hooks of a mount (`v2.dom.render`), or nil. When bound to
    `{:created (fn [vnode el]) :removed (fn [vnode]) :attached (fn [])}`,
-   the mount owns every lifecycle call: `render-initial!` reports each
-   element it creates to `:created` (post-order, whether or not it has a
-   `:ref`) and calls no ref, a removal reports the departing subtree to
-   `:removed` (before it is detached) instead of calling refs with nil, and
-   each attach of a `render-initial!` result to the parent calls the
-   optional `:attached`."
+   `render-initial!` reports each element it creates to `:created`
+   (post-order, whether or not it has a `:ref`), a removal reports the
+   departing subtree to `:removed` before it is detached, and each attach
+   of a `render-initial!` result to the parent calls the optional
+   `:attached`."
   nil)
 
 (defn- mount-ref!
   [vnode el]
-  (if-let [h *mount-hooks*]
-    ((:created h) vnode el)
-    (call-ref! vnode el)))
+  (when-let [h *mount-hooks*]
+    ((:created h) vnode el)))
 
 (defn- attached!
   "The subtree(s) `render-initial!` just built were attached to the parent."
@@ -733,32 +612,14 @@
     (f)))
 
 (defn ^:no-doc call-refs-on-unmount!
-  "Recursively call ref callbacks with nil for a vnode and its descendants.
-  REFS ONLY — state retirement (caches, element registry) is derived once,
-  from the difference between successive committed trees
-  (`commit/retire-dead!`), not accumulated from unmount walks."
+  "Report a departing subtree to the mount's `:removed` hook. REFS ONLY —
+  state retirement (caches, element registry) is derived once, from the
+  difference between successive committed trees (`commit/retire-dead!`),
+  not accumulated from unmount walks."
   [vnode]
-  (when vnode
-    (cond
-      *mount-hooks*
-      ((:removed *mount-hooks*) vnode)
-
-      (core/text-node? vnode)
-      nil  ; Text nodes have no :addr and no refs
-
-      (frag/keyed-fragment? vnode)
-      (doseq [item (frag/fragment-items vnode)]
-        (call-refs-on-unmount! item))
-
-      (core/vnode? vnode)
-      (do
-        (call-ref! vnode nil)
-        (when-let [children (:children vnode)]
-          (let [child-vec (if (d/deltaable? children) @children children)]
-            (doseq [child child-vec]
-              (call-refs-on-unmount! child)))))
-
-      :else nil)))
+  (when-let [h *mount-hooks*]
+    (when vnode
+      ((:removed h) vnode))))
 
 ;; =============================================================================
 ;; Initial Render (create all elements)
@@ -769,9 +630,7 @@
 
   Creates all elements and stores references. Returns the subtree's root
   element DETACHED — attaching it is the caller's job. Under
-  `*mount-hooks*` each created element is reported to `:created`;
-  unbound, `:ref` callbacks fire inline, post-order, on the still-detached
-  subtree."
+  `*mount-hooks*` each created element is reported to `:created`."
   [discharge vnode]
   (cond
     (nil? vnode)
@@ -785,9 +644,7 @@
 
     (core/fragment? vnode)
     ;; Fragments don't create an element, just render children
-    (let [children (when-let [ch (:children vnode)]
-                     (if (d/deltaable? ch) @ch ch))]
-      (mapv #(render-initial! discharge %) children))
+    (mapv #(render-initial! discharge %) (:children vnode))
 
     (frag/keyed-fragment? vnode)
     ;; KeyedFragment: render all items
@@ -796,16 +653,14 @@
 
     (core/vnode? vnode)
     (let [el (create-element! discharge vnode)
-          children (when-let [ch (:children vnode)]
-                     (if (d/deltaable? ch) @ch ch))]
+          children (:children vnode)]
       ;; Store element reference by stable address
       (set-element! discharge (:addr vnode) el)
       ;; Detect duplicate :addr claims (e.g., siblings from `for` instead of ifor-each)
       (register-addr! vnode)
 
       ;; Set all attributes (defer :value until after children for <select>)
-      (let [raw-attrs (when-let [attrs (:attrs vnode)]
-                        (if (d/deltaable? attrs) @attrs attrs))
+      (let [raw-attrs (:attrs vnode)
             deferred-value (get raw-attrs :value)]
         (doseq [[k v] raw-attrs]
           (when (not= k :value)
@@ -825,7 +680,7 @@
         (when deferred-value
           (set-attribute! discharge el :value deferred-value)))
 
-      ;; the fully rendered element: to the mount's hook, or its ref inline
+      ;; the fully rendered element, to the mount's hook
       (mount-ref! vnode el)
 
       el)

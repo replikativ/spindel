@@ -4,8 +4,7 @@
   A vnode is a map with a `:tag`: an element (`:attrs`, `:children`, the
   engine-v2 elements also `:addr` and `:slots`), a text node
   `{:tag :text :content s}` or a fragment `{:tag :fragment :children cs}`.
-  Keyed lists are `dom.fragment/KeyedFragment`s."
-  (:require [org.replikativ.spindel.incremental.deltaable :as d]))
+  Keyed lists are `dom.fragment/KeyedFragment`s.")
 
 ;; =============================================================================
 ;; VNode Predicates
@@ -37,42 +36,8 @@
 ;; VNode Creation
 ;; =============================================================================
 
-(defn make-vnode
-  "Create a new vnode with deltaable attrs and children.
-
-  Args:
-    tag: Keyword for HTML tag (e.g. :div, :span)
-    attrs: Map of attributes (will be wrapped in deltaable-map)
-    children: Optional vector of child vnodes
-
-  Returns: Immutable VNode map with:
-    :tag - Element tag keyword
-    :key - Explicit key from attrs (for list reconciliation)
-    :attrs - DeltaableMap of attributes
-    :children - DeltaableVector of child vnodes
-    :ref - User's ref callback function (if any)"
-  ([tag attrs]
-   (make-vnode tag attrs []))
-  ([tag attrs children]
-   (let [key-val (:key attrs)
-         ref-fn (:ref attrs)
-         attrs-clean (dissoc attrs :key :ref)]
-     (cond-> {:tag tag
-              :attrs (d/deltaable-map attrs-clean)
-              :children (d/deltaable-vector (vec children))}
-       key-val (assoc :key key-val)
-       ref-fn (assoc :ref ref-fn)))))
-
 (defn make-text-vnode
-  "Create a text vnode. Text nodes are simple strings in the children vector."
+  "A text vnode: `{:tag :text :content (str content)}`."
   [content]
   {:tag :text
    :content (str content)})
-
-(defn make-fragment-vnode
-  "Create a fragment vnode (multiple children without wrapper element)."
-  ([]
-   (make-fragment-vnode []))
-  ([children]
-   {:tag :fragment
-    :children (d/deltaable-vector (vec children))}))
