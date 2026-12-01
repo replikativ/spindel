@@ -32,7 +32,7 @@
 ;; on this thread (B6: continuations close over no engine object; F1: rows
 ;; hold no pointer to a world, the world is the one being processed).
 
-#?(:clj (def ^ThreadLocal ctx-tl (ThreadLocal.))
+#?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
    :cljs (def ctx-cell (doto (object-array 4) (aset 2 0))))
 
@@ -106,7 +106,7 @@
 
 #?(:cljs (def ^:private conveyed (volatile! {})))   ; key -> [getter setter]
 
-(defn register-conveyed!
+(defn ^:no-doc register-conveyed!
   "CLJS: host-level bindings of the var behind `getter`/`setter` reach the
    tasks and computations created under them (use the `convey` macro)."
   [k getter setter]
@@ -161,7 +161,7 @@
 
 (declare require-body! admit-host-domain!)
 
-(defn push-bindings!
+(defn ^:no-doc push-bindings!
   "CLJS body `binding` (B10): binds `entries` [[k getter setter value] ...]
    in the running run. Returns what `pop-bindings!` restores."
   [entries]
@@ -180,7 +180,7 @@
              (doseq [[_ _ st v] entries] (st v))
              [(some? r) prev olds entries])))
 
-(defn pop-bindings!
+(defn ^:no-doc pop-bindings!
   "CLJS: leaves a body `binding` (push-bindings!)."
   [[in-run? prev olds entries]]
   #?(:cljs (do (dorun (map (fn [[_ _ st] o] (st o)) entries olds))
@@ -350,7 +350,7 @@
 (declare host!)
 
 #?(:clj
-   (defmacro gated
+   (defmacro ^:no-doc gated
      "H1: runs `body` as a host item of world `w`: directly when this thread
       already holds the world (a slice or a callback), else enqueued and
       processed per H2. Returns the body's value when it ran before return."
@@ -384,7 +384,7 @@
   (control-ex "source closed" {:spindel/closed true}))
 
 #?(:clj
-   (defmacro rv
+   (defmacro ^:no-doc rv
      "M5: the world's view of the row a reference names (m5 design v3). An
       owned row is itself; others resolve through the world's forward map
       (stage 1b). Non-rows (callbacks, nil) pass through."
@@ -626,7 +626,7 @@
           (if (= owner a) (version-of r f) (recur (rest l))))
         (throw (lineage-ex r))))))
 
-(defn resolve-row
+(defn ^:no-doc resolve-row
   "This world's own row for reference `r` (the `rv` slow path): an owned row
    stamped by an older epoch is preserved and restamped (MVCC, §2.3); an
    inherited row is copied into this world from the version it sees (§2.4)."
@@ -712,7 +712,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Commit log (verify mode only, §11.4)
 
-(defn logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
+(defn ^:no-doc logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
 (defn- by-identity? [x]
   (not (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)
@@ -729,7 +729,7 @@
     (coll? x) [:seq (mapv #(intern-opaque! w %) x)]
     :else x))
 
-(defn intern-opaque!
+(defn ^:no-doc intern-opaque!
   "Verify mode: the Nat for an opaque value. Collections intern structurally
    by their members' Nats. Identity objects are held weakly."
   [w x]
@@ -783,7 +783,7 @@
            (catch #?(:clj Throwable :cljs :default) t (report! "commit observer" t)))))
   nil)
 
-(defn log-commit!
+(defn ^:no-doc log-commit!
   "Verify mode, at the end of a transition: the accepted entry, then the
    commit observer (`observe-commit!`)."
   [w item0]
@@ -793,7 +793,7 @@
     index))
 
 #?(:clj
-   (defmacro receipt-commit!
+   (defmacro ^:no-doc receipt-commit!
      "Run Rule R and return this transition's journal index in verify mode."
      [w item]
      `(let [world# ~w]
@@ -801,7 +801,7 @@
         (when (some? (g world# rw/W-LOG)) (log-commit! world# ~item)))))
 
 #?(:clj
-   (defmacro commit!
+   (defmacro ^:no-doc commit!
      "End of a transition: Rule R (§5.1), then the log entry in verify mode.
       The item form is only evaluated when logging."
      [w item]
@@ -1787,7 +1787,7 @@
 ;; current version) or [from ds], `ds` holding one entry per version in
 ;; (from, version]. A write with unknown deltas (a plain write) resets it.
 
-(def ^:const delta-bound 32)
+(def ^:no-doc ^:const delta-bound 32)
 
 (defn- log-deltas! [x ver ds]
   (if (nil? ds)
@@ -2095,7 +2095,7 @@
   (prohibit-initializer-reentry!)
   (when-let [refusal (finalizer-refusal)] (throw refusal)))
 
-(defn guard-catch!
+(defn ^:no-doc guard-catch!
   "An ordinary catch outside a canceled run's finalizer may not resume
    the protected body. A catch executing inside the finalizer stays local."
   []
@@ -2103,7 +2103,7 @@
     (when (and (== 1 (gl r rw/R-MODE)) (zero? (long (or (g r rw/R-INFIN) 0))))
       (throw (cancelled-ex ::cancelled)))))
 
-(defn enter-finally!
+(defn ^:no-doc enter-finally!
   "Body contract: a `finally` region opens (rewritten by the body macros)."
   []
   (require-body!)
@@ -2127,7 +2127,7 @@
   (let [[primary failures] (lexical-result outcome)]
     [[:opaque primary] [:opaque-seq failures]]))
 
-(defn exit-finally!
+(defn ^:no-doc exit-finally!
   "A `finally` region closes; its block runs now (C1 W4: the run is in a
    finally clause until `leave-finalizer!`)."
   []
@@ -2138,7 +2138,7 @@
                      [:finalizer-enter (id-of r) region (if error? 2 1) (log-result [v error?]) [:opaque k] [:opaque ek]]
                      [:finally-exit (id-of r)]))))
 
-(defn leave-finalizer!
+(defn ^:no-doc leave-finalizer!
   "The finally clause entered by `exit-finally!` ended (also by a throw).
    Without a running clause it is refused, as in the model (a refused log
    entry), and throws: the body broke the region protocol."
@@ -2163,7 +2163,7 @@
                                          (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
                                       [:finally-leave (id-of r)]))))))))
 
-(defn begin-finalizer!
+(defn ^:no-doc begin-finalizer!
   "T23. Keep the protected outcome on the run until the clause exits."
   [outcome k ek]
   (let [r (processing-run*)]
@@ -2177,7 +2177,7 @@
 (defn ^:no-doc log-cleanup-failure! [event]
   (log/error :world/cancellation-cleanup-failure event))
 
-(defn finish-finalizer!
+(defn ^:no-doc finish-finalizer!
   "T26. Clear the boundary before resuming its saved outer continuation."
   [[failure failed?]]
   (let [r (processing-run*)
@@ -2252,7 +2252,7 @@
 
 (declare await-group!)
 
-(defn track-effect!
+(defn ^:no-doc track-effect!
   "T7, on signals and cells (Z#54)."
   [x k ek]
   (if-let [refusal (finalizer-refusal)]
@@ -2608,7 +2608,7 @@
 
 (defn- stream-ex [] (invalid-op :await "a stream is read through its positions: (position s)"))
 
-(defn await-effect!
+(defn ^:no-doc await-effect!
   "T6 with mode `one`; on a mailbox it is `take` (Z#54)."
   [h k ek]
   (let [w (processing-world*)
@@ -2641,8 +2641,8 @@
         (some #(stream? (row-view-of w %)) ds) (ek (stream-ex))
         :else (await-group! ds mode k ek false)))))
 
-(defn await-all-effect! [ds k ek] (group-effect! ds :all k ek))
-(defn await-any-effect! [ds k ek] (group-effect! ds :any k ek))
+(defn ^:no-doc await-all-effect! [ds k ek] (group-effect! ds :all k ek))
+(defn ^:no-doc await-any-effect! [ds k ek] (group-effect! ds :any k ek))
 
 (defn- same-capture?
   "Formalism §1.6: `identical?`, or for a scalar the same value of the same type."
@@ -2992,7 +2992,7 @@
   (let [x (handle-row w h)]
     (if (and w x) (peek-row w x) x)))
 
-(defn row-of
+(defn ^:no-doc row-of
   "The row behind a handle, as the processed world sees it. A handle of
    another world must name a row this world inherited."
   ([op h] (row-of (require-handle op h)))
@@ -3071,7 +3071,7 @@
                             {:spindel/invalid ::too-many-creations :site site}))))
         (effect-key! r site))))   ; below 2^20: the packed long, decoded by restore-ordinals!
 
-(defn with-key*
+(defn ^:no-doc with-key*
   "§5.2 (Z#82), the thunk form of `with-key`: calls `f` with `k` appended to
    the running run's keys, restored however `f` exits. Outside a body it
    calls `f` unkeyed."
@@ -3096,7 +3096,7 @@
     (do (s! x rw/K-FRAME frame) (s! x rw/K-PATH (g r rw/R-PATH))))
   x)
 
-(defn push-path!
+(defn ^:no-doc push-path!
   "§8.2 P1, entering `with-path`: appends `p` to the running run's path.
    Returns the path to restore at exit; nil outside a body."
   [p]
@@ -3106,7 +3106,7 @@
       (s! r rw/R-PATH (not-empty (into (or prev []) p)))
       [prev])))
 
-(defn pop-path!
+(defn ^:no-doc pop-path!
   "§8.2 P2, leaving `with-path`: restores the path `push-path!` returned."
   [saved]
   (when saved
@@ -3176,7 +3176,7 @@
   []
   (when (g (processing-world*) rw/W-RELEASED) (throw (released-ex))))
 
-(defn create-comp!
+(defn ^:no-doc create-comp!
   "T3. `site` is a macro-time int, `inputs` the captured values."
   [site inputs body]
   (require-body!)
@@ -3869,7 +3869,7 @@
       (throw (if (g w rw/W-RELEASED) (released-ex) (shut-ex w))))))
 
 #?(:clj
-   (defmacro ingress-body
+   (defmacro ^:no-doc ingress-body
      "The body of host!/internal!: `admit?` is a literal, so the release
       check folds away for internal items. On the JVM a thread inside
       `without-inline-turns` that holds no gate takes the non-inline branch
@@ -4075,7 +4075,7 @@
     (hs/dq-poll! (deque x rw/X-VALUE))
     (do (s! x rw/X-VALUE (dec (gl x rw/X-VALUE))) :acquired)))
 
-(defn consume-effect!
+(defn ^:no-doc consume-effect!
   "`take!` (mailbox) or `acquire!` (semaphore): a consuming operation, always
    a wait edge, never a dependency (§4.3). Waiters are served FIFO."
   [x k ek]
@@ -4322,7 +4322,7 @@
                     (commit! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) (handle-id h)]))))
        h))))
 
-(defn new-aseq-at
+(defn ^:no-doc new-aseq-at
   "`new-aseq` at creation site `site` with the captured `inputs` (the `aseq`
    macro). In a computation run the sequence is a creation in its basis: a
    re-entry with the same captures and initial state adopts it (V4), so its
@@ -5350,7 +5350,7 @@
   ;; a completion, not an admission: accepted after release (T21, L2)
   (internal! w #(let [z (rv w z)] (resource-fire! w z res) (resource-ack! w z))))
 
-(defn offload-effect!
+(defn ^:no-doc offload-effect!
   "`(offload f)`: runs the plain function `f` on the world's executor,
    outside every world (§4.3). `f` must not call into the world
    synchronously; it may enqueue ingress."
@@ -5378,7 +5378,7 @@
                                                   (do (hs/ctl-finish! ctl) (join! w z res)))))))))))
             (unwind! ek))))
 
-(defn sleep-effect!
+(defn ^:no-doc sleep-effect!
   "`(sleep ms)`: a timer resource."
   [ms k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
@@ -5390,7 +5390,7 @@
                (set-ctl! w z (hs/schedule! ms (fn [] (join! w z [nil false]))))))
             (unwind! ek))))
 
-(defn external-effect!
+(defn ^:no-doc external-effect!
   "R2 `(external f)`: parks on an external operation. After the commit, under
    the gate, `(f complete!)` is called once; it must be finite and must not
    block, and returns nil or a cancel fn. `(complete! v)` / `(complete! e
@@ -5522,7 +5522,7 @@
                #(doseq [f hooks] (hs/execute-or! ex (fn [_] (op-run-hook! c f)) (fn [] (op-run-hook! c f)))))))
     joined?))
 
-(defn await-op-effect!
+(defn ^:no-doc await-op-effect!
   "`(await-op op)` / `(await-op op {:detach true})`."
   [op opts k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
@@ -5957,7 +5957,7 @@
     (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))
     (lt/unregister-world! (g w rw/W-FAMILY) (g w rw/ID))))
 
-(defn open-scope!
+(defn ^:no-doc open-scope!
   "T16 open: an explicit scope, child of the run's current scope, a root
    while open (§3.1). Used by `with-scope`."
   []
@@ -5971,7 +5971,7 @@
     (commit! w [:open-scope (g r rw/ID) (g s rw/ID)])
     s))
 
-(defn close-scope-fx!
+(defn ^:no-doc close-scope-fx!
   "T16 close at the end of `with-scope`: cancels the work it still owns."
   [s]
   (let [w (processing-world*)
@@ -6701,7 +6701,7 @@
                              (doseq [notify (:observers pending)]
                                (isolated! "cleanup observer" #(notify result)))))))))
 
-(defn await-finalization-effect! [op k ek]
+(defn ^:no-doc await-finalization-effect! [op k ek]
   (let [w (processing-world*)
         r (processing-run*)]
     (cond
@@ -6869,7 +6869,7 @@
        (let [a (long (g ancestor rw/ID))]
          (boolean (some #(== a (long (first %))) (g w rw/W-LINEAGE))))))
 
-(defn fork-effect!
+(defn ^:no-doc fork-effect!
   "D3/Q4 `(fork)` in a task body: the fork boundary is this effect's commit.
    The parent continues with [:parent child-world]; in the child the run
    exists parked at the effect and resumes with [:child nil] (Q4)."
@@ -7001,7 +7001,7 @@
   (s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table))
   w)
 
-(defn savepoint-effect!
+(defn ^:no-doc savepoint-effect!
   "S1 `(savepoint site payload)`: with a handler for `site`, the run arms a
    savepoint resource and parks on it (T17), and a publication is offered to
    the handler, holding a frozen basis of the world at this commit; without
@@ -7261,7 +7261,7 @@
 
 ;; the captured values of a body that captures none: the expansion of `spin`
 ;; and `task` refers to it, so it exists on both platforms
-(def empty-inputs (object-array 0))
+(def ^:no-doc empty-inputs (object-array 0))
 
 #?(:clj (defonce ^:private extra-breakpoints (clojure.core/atom {})))
 
@@ -7277,7 +7277,7 @@
   #?(:clj (swap! extra-breakpoints assoc sym `bp-custom))
   sym)
 
-(defn custom-effect!
+(defn ^:no-doc custom-effect!
   [sym args site k ek]
   (if-let [refusal (finalizer-refusal)]
     (ek refusal)
@@ -7303,37 +7303,37 @@
 
 #?(:clj
    (do
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-track [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-track [_ctx r e]
        (fn [[x]] `(track-effect! (row-of :track ~x) ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await [_ctx r e]
        (fn [[x]] `(await-effect! ~x ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-all [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-all [_ctx r e]
        (fn [[xs]] `(await-all-effect! ~xs ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-any [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-any [_ctx r e]
        (fn [[xs]] `(await-any-effect! ~xs ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-savepoint [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-savepoint [_ctx r e]
        (fn [[site payload]] `(savepoint-effect! ~site ~payload ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-fork [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-fork [_ctx r e]
        (fn [_] `(fork-effect! ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-offload [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-offload [_ctx r e]
        (fn [[f opts]] `(offload-effect! ~f ~opts ~r ~e)))
-     (defn bp-finalizer [ctx k ek]
+     (defn ^:no-doc bp-finalizer [ctx k ek]
        (ms/finalizer-breakpoint ioc/invert `begin-finalizer! `finish-finalizer! ctx k ek))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-finalization [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-finalization [_ctx r e]
        (fn [[op]] `(await-finalization-effect! ~op ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-await-op [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-op [_ctx r e]
        (fn [[op opts]] `(await-op-effect! ~op ~opts ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-external [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-external [_ctx r e]
        (fn [[f]] `(external-effect! ~f ~r ~e)))
      (declare site-of)
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
        (let [form (:form ctx)
              sym (ioc/var-name (:env ctx) (first form))
              site (site-of form)]
          (fn [args] `(custom-effect! '~sym [~@args] ~site ~r ~e))))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [_ctx r e]
        (fn [[ms]] `(sleep-effect! ~ms ~r ~e)))
-     (defn ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [_ctx r e]
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [_ctx r e]
        (fn [[x]] `(consume-effect! (row-of :take ~x) ~r ~e)))
      (def ^:private breakpoints
        {'org.replikativ.spindel.core/track `bp-track
@@ -7466,7 +7466,7 @@
        [opts & body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(start-task-at! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))
-     (defmacro body*
+     (defmacro ^:no-doc body*
        "A body (fn [ok err]) compiled like a spin's, in the enclosing scope."
        [& body]
        (body-fn &env body))

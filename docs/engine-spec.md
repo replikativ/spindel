@@ -2134,9 +2134,12 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    resource identity and live, terminal or cached admission evidence. Strict
    replay checks physical registration counts per capability and the actual
    T26 continuation, cause and ordered cleanup failures at handoff. These
-   identity checks apply to JVM verification journals, including JVM-hosted
-   SCI. CLJS uses zero for opaque identities. Node tests check observable
-   behavior. Replay checks declaration edges against the installation and
+   identity checks apply to verification journals on both platforms,
+   including JVM-hosted SCI: on Node, opaque identities are interned to
+   distinct positive ids as on the JVM (`tests.verify-identity-test`), and
+   the generated oracle's Node driver exports journals that the JVM replays
+   strictly, or runs the D1 repeatability gate. Other Node tests check
+   observable behavior. Replay checks declaration edges against the installation and
    transfer history and checks target birth in the world or family journal. The adapter
    lemmas cover shared registration, first terminal claim, late withdrawal
    and inert repeated return. Family replay does not reconstruct the physical
@@ -2174,8 +2177,12 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      - refusals are compared through `Outcome.accepted`. Samples 43–50 drive
        the refusals of T21, the cycle, pins and handles, resources and the
        semaphore maximum.
-   - Divergences are reported per commit; there is no automatic shrinking
-     (test.check is not used by the oracle).
+   - Divergences are reported per commit. The recorded-log oracle does not
+     shrink; the generated-program oracle (`spindel.oracle.generated`)
+     reduces a divergent program and schedule to a minimal witness with the
+     same divergence signature within a time budget (`:reducer-seconds`)
+     and replays a stored witness with `{:replay path}` (test.check is not
+     used).
 
 5. **The body contract:** B1–B8 property tests in partial-cps and spindel.
 
