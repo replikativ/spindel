@@ -313,9 +313,15 @@
                       (when (even? v) (task (await never) v))
                       (await never)))
             u (core/observe! c (fn [_ _]))
-            census #(do (verify/gc-settle! w)
-                        (core/host-call! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
-                                                                    (vals (aget ^objects w rw/W-REG)))))))]
+            census1 #(do (verify/gc-settle! w)
+                         (core/host-call! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
+                                                                     (vals (aget ^objects w rw/W-REG)))))))
+            ;; once it stops changing (bounded): a collection can still be
+            ;; releasing rows after one settle, more so with Rule R's
+            ;; reference checks on (-Dspindel.verify.rule-r)
+            census #(loop [n 0 prev nil]
+                      (let [c (census1)]
+                        (if (or (= c prev) (>= n 20)) c (recur (inc n) c))))]
         (dotimes [i 100] (core/write! s (inc i)))
         (let [before (census)]
           (dotimes [i 10000] (core/write! s (+ 101 i)))

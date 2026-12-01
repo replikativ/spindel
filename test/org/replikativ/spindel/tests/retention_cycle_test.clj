@@ -365,8 +365,8 @@
   ;; count drops to 0 at that commit and Rule R demotes it, cancelling the
   ;; run whose slice is on the stack. The body then reaches `with-scope`:
   ;; like an effect of a cancelled run it unwinds, and opens no explicit
-  ;; scope (an open one would be a root under the cancelled run's scope,
-  ;; held open forever by the dropped await inside it).
+  ;; scope (an open one would be a root under the cancelled run's scope
+  ;; until the run retires).
   (let [w (core/world {:verify-rows? true})
         baseline (settled-census w)
         opened (atom false)]

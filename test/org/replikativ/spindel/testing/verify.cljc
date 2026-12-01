@@ -2,7 +2,8 @@
   "Reference Rule R (§3): `live(W)` by a full trace from the §3.1 roots over
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require #?(:clj [clojure.test :as ct])
+            [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw #?@(:clj [:refer [acount anth aput!]])])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [acount anth aput!]])))
@@ -188,6 +189,21 @@
 
 (declare violations)
 
+(defn- bases-miscounted?
+  "C-/K-BASES counts each holder's baselines on the row: the holder's
+   C-ADOPT-BASE entries whose debtor it is."
+  [x]
+  (let [field (condp == (t x) rw/T-COMP rw/C-BASES rw/T-TASK rw/K-BASES nil)
+        v (when field (f x field))]
+    (when v
+      (let [counts (if (map? v) (into {} (map (fn [[id [_ n]]] [id n])) v) {(row-id v) 1})]
+        (some (fn [[hid n]]
+                (let [h (canon (hs/mget *reg* hid))
+                      held (count (filter #(= (row-id x) (row-id (canon (f (canon %) rw/E-DEBTOR))))
+                                          (when h (f h rw/C-ADOPT-BASE))))]
+                  (not= n held)))
+              counts)))))
+
 (defn retainer-violations
   "Lemma R of the backward search (spec §10.10): for every computation,
    task, run, scope, activation and edge of `w`, the engine's retainers
@@ -203,17 +219,39 @@
       (vec (for [x (rows w)
                  :let [i (row-id x)]
                  :when (kinds (t x))
-                 :let [claimed (into #{} (map #(if (= % ::core/root) :root (row-id %)))
-                                     (remove nil? (core/retainers w x)))
+                 :let [rs (remove nil? (core/retainers w x))
+                       claimed (into #{} (map #(if (= % ::core/root) :root (row-id %))) rs)
                        expected (get ref i #{})]
-                 :when (not= claimed expected)]
-             {:id i :type (t x) :missing (vec (remove claimed expected)) :extra (vec (remove expected claimed))})))))
+                 :when (or (not= claimed expected) (bases-miscounted? x))]
+             {:id i :type (t x) :missing (vec (remove claimed expected)) :extra (vec (remove expected claimed))
+              :bases-miscounted (boolean (bases-miscounted? x))})))))
+
+(defonce ^{:doc "Divergences `check!` found, kept until a test var ends: a throw inside
+   a body's commit becomes that body's error and could pass unnoticed, so
+   every test var also fails on a non-empty list (the :end-test-var report
+   below)."} failures (atom []))
 
 (defn- check! [what w v]
   (when (seq v)
-    (throw (ex-info (str "verify: " what) {:spindel/verify what :world (f w rw/ID) :violations (vec (take 8 v))}))))
+    (let [data {:spindel/verify what :world (f w rw/ID) :violations (vec (take 8 v))}]
+      (swap! failures conj data)
+      (throw (ex-info (str "verify: " what) data)))))
 
 (defonce ^:private checked-families (atom #{}))
+
+#?(:clj
+   (do
+     ;; per test var: no family stays checked across tests, and a divergence
+     ;; recorded by `check!` fails the var it happened in
+     (defmethod ct/report :begin-test-var [_]
+       (reset! checked-families #{}))
+     (defmethod ct/report :end-test-var [_]
+       (let [fs @failures]
+         (when (seq fs)
+           (reset! failures [])
+           (ct/do-report {:type :fail
+                          :message "verify: Rule R diverged from the reference (verify/check!)"
+                          :expected [] :actual fs}))))))
 
 (def ^:private check-all?
   "JVM property spindel.verify.rule-r: check every logging world."
