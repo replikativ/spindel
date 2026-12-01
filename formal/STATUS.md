@@ -42,6 +42,9 @@ spindel.skip).
 | 2026-12-01 | `dac1412d` | oracle with T27 as an `Item` | `clojure -M:oracle '{:seed 20261203 :count 250}'`: 250 programs, 750 schedules, 273 s; 174 `[:rerun c]` commits (87 on an idle computation) replayed through `world-step` | pass: every flag including `:i14` |
 | 2026-12-01 | `dac1412d` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
 | 2026-12-01 | `7be08702` | formal suite (T27 as an `Item`, merged with #395) | `clojure -M:test`: 398 tests, 211,663 assertions; 18,191 kernel-checked theorems | pass, including the per-constant trust fingerprints re-pinned for `Item.rerun` and the skip constructors |
+| 2026-12-01 | `57bd653d` | formal suite (rerun refused like write; merged with #399, #401) | `clojure -M:test`: 400 tests, 211,703 assertions; 18,199 kernel-checked theorems | pass, including sample 87 (a queued rerun refused after release), kernel replay of 1,133 steps, and the fingerprints re-pinned in `host-item` and `seal-item` only |
+| 2026-12-01 | `57bd653d` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261204 :count 250}'`: 250 programs, 198 `[:rerun c]` commits, at load about 22 | pass |
+| 2026-12-01 | `57bd653d` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
 
 ## Items
 
