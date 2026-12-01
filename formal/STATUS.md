@@ -14,7 +14,9 @@ neither; **out of scope**: not modelled, by design.
 Scope of every "proved": the lexical cleanup steps T23–T26 (`LexicalItem`) and the host rerun write
 T27 (`t27-rerun`) are not `Item`s, so `reach-inv` and `sys-reach-inv` say nothing about worlds after
 them; they have separate lemmas only. `SysReach`'s constructor premises are assumptions about the
-engine, checked by the oracle.
+engine, checked by the oracle. The oracle's family replay also raises a world's allocator between
+items (`bump`, ids taken by sibling worlds), which neither reachability relation contains; only
+`chain-to-marks-waiting` is proved stable under it (`spindel.layer2.skip`).
 
 | status | rows |
 |---|---:|

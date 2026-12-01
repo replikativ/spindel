@@ -2067,10 +2067,11 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      links (`chain-start` … `chain`), each adding one campaign's parts.
    - No Mathlib: Init's `List` lemmas suffice.
 
-   Size: about 77k lines in 70 namespaces grouped by topic
+   Size: about 81k lines in 77 namespaces grouped by topic
    (`formal/README.md` has the map, the name legend and the old names); about
-   6,000 theorems are written by hand and about 10,200 are generated from the
-   tree for the parts (kernel-checked like the rest).
+   6,200 theorems are written by hand and about 10,600 are generated from the
+   tree for the parts (kernel-checked like the rest; 16,816 in all,
+   2026-12-01).
 
 2. **Safety.** The model's top invariant is
    `inv w := chain w ∧ i5-seen w ∧ inv-i9 w ∧ inv-i10-slice w ∧ i3 w`
