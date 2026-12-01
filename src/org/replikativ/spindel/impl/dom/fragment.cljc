@@ -23,7 +23,7 @@
 ;; Constructors
 ;; =============================================================================
 
-(defn keyed-fragment
+(defn ^:no-doc keyed-fragment
   "Create a KeyedFragment with items and optional deltas.
 
   Args:

@@ -119,7 +119,7 @@
    the commit hooks (`:ref`, `:on-commit`, `:on-commit-deferred`)."
   [:key :ref :on-commit :on-commit-deferred])
 
-(defn build-element
+(defn ^:no-doc build-element
   "A vnode of plain values from evaluated children. `my-addr` is the
    element's structural address; with a :key in `attrs` the vnode's :addr
    is keyed under it. The slots keep a nil child's place, so a later

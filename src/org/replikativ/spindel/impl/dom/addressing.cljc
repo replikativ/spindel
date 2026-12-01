@@ -19,19 +19,19 @@
             #?(:clj [clojure.string :as str])
             #?(:clj [replikativ.logging :as log])))
 
-(defn element-address
+(defn ^:no-doc element-address
   "The address of the element at source location `loc` (a map of :file
    :line :column) under `parent` (an address, nil at the root) in `slot`."
   [loc parent slot]
   (keyword (str "el-" (h/content-hash [loc parent slot]))))
 
-(defn keyed-child-address
+(defn ^:no-doc keyed-child-address
   "The address of a child keyed by `k` under `parent`: independent of its
    position."
   [parent k]
   (keyword (str "keyed-" (h/content-hash [parent :keyed k]))))
 
-(defn check-keys!
+(defn ^:no-doc check-keys!
   "Throws unless the item keys `ks` of a keyed list are distinct and
    neither nil nor false: ::invalid-key, ::duplicate-key (ex-data :type).
    The keyed diff drops nil and false keys, and the commit keeps one item
@@ -56,7 +56,7 @@
   "The synchronous context of a plain component call (a Ctx), or nil."
   nil)
 
-(defn call-with-context
+(defn ^:no-doc call-with-context
   "Calls `(f)` with the synchronous context `parent`, `slot`: `current`
    returns them on this thread until `f` returns."
   [parent slot f]
@@ -80,7 +80,7 @@
                  {:site site
                   :note "a context read outside its component call: create the computation with el/component"}))))
 
-(defn current
+(defn ^:no-doc current
   "[parent slot] of the synchronous context, or [nil nil] at the root or
    when the context's call has returned or runs on another thread. `site`
    names the reading element for the JVM diagnostic."
