@@ -1980,10 +1980,10 @@
                       (aadd! bs x))
                     (aadd! gone x))
                   (recur)))
-              ;; an edge whose debtor took a baseline is a move (§10.10)
-              (let [moved (into #{} (map #(g % rw/ID)) bs)]
-                (dotimes [i (acount gone)]
-                  (let [e (anth gone i)] (unlink! w e (contains? moved (g e rw/ID))))))
+              ;; an edge whose debtor took a baseline is a move (§10.10);
+              ;; `has-base?` reads the edge alone, so it answers as above
+              (dotimes [i (acount gone)]
+                (let [e (anth gone i)] (unlink! w e (has-base? w e))))
               (s! c rw/C-ADOPT-BASE bs))))
         (when (and e body? (pos? (acount ins)))
           (s! c rw/C-UNREAD (acount ins)))
