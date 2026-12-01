@@ -33,6 +33,19 @@
           done? (== rw/ACT-DONE (long (f r rw/R-ACT)))]
       (when (or current? (not done?)) r))))
 
+(defn- run-scope-or-parent
+  "§3.2 run -> its run scope -> that scope's parent. The engine materializes
+   a run scope on first use (`run-scope!`); every run has one in the spec and
+   the model, with the task's owner scope as parent (Z#26). An
+   unmaterialized run scope owns nothing, so it stands for its parent: the
+   owner scope of the run's task, or none."
+  [r]
+  (or (f r rw/R-SROW)
+      (let [x (canon (f r rw/R-OF))]
+        (when (== rw/T-TASK (t x))
+          (let [o (canon (f x rw/OWNER))]
+            (when (and (row-array? o) (== rw/T-SCOPE (t o))) o))))))
+
 ;; MVCC: a reference may name another world's live row; its fields are read
 ;; through the world's own row (`canon`), never from the reference itself.
 (defn- successors* [row]
@@ -47,7 +60,7 @@
     rw/T-RUN (when-not (== rw/ACT-DONE (long (f row rw/R-ACT)))
                (concat [(f row rw/R-OF)]
                        (some-> (f row rw/R-ACTV) list)
-                       (some-> (f row rw/R-SROW) list)
+                       (some-> (run-scope-or-parent row) list)
                        (f row rw/R-RES)))
     rw/T-ACT (let [x (canon (f (canon (f row rw/A-RUN)) rw/R-OF))]
                (concat (when (== rw/T-COMP (t x))
