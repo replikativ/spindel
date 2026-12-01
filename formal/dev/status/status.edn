@@ -27,7 +27,22 @@ spindel.skip)."
    :result "pass: `:i14` never fired (F13's shape not reached)"}
   {:date "2026-12-01" :commit "ba1eb4f7" :gate "formal suite"
    :run "`clojure -M:test`: 397 tests, 210,458 assertions; 16,818 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}]
+   :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}
+  {:date "2026-12-01" :commit "93d84899" :gate "formal suite (F1, kernel replay)"
+   :run "`clojure -M:test` (branch formal/kind2-proofs): 396 tests, 211,412 assertions; 18,006 kernel-checked theorems"
+   :result "pass, including the trust test with the re-pinned `WorldReach`/`SysReach` constructors and `spindel.kernel-replay-test` (1,124 steps)"}
+  {:date "2026-12-01" :commit "93d84899" :gate "oracle (spec §0)"
+   :run "`clojure -M:oracle '{:seed 20261202 :count 250}'`: 250 programs, 750 schedules, 316 s at load about 18"
+   :result "pass"}
+  {:date "2026-12-01" :commit "93d84899" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
+  {:date "2026-12-01" :commit "dac1412d" :gate "oracle with T27 as an `Item`"
+   :run "`clojure -M:oracle '{:seed 20261203 :count 250}'`: 250 programs, 750 schedules, 273 s; 174 `[:rerun c]` commits (87 on an idle computation) replayed through `world-step`"
+   :result "pass: every flag including `:i14`"}
+  {:date "2026-12-01" :commit "dac1412d" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}]
 
  :rows
  [{:id "I1" :title "ownership" :status :proved

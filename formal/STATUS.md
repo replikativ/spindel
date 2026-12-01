@@ -34,6 +34,11 @@ spindel.skip).
 | 2026-12-01 | `a130ebc3` | replay determinism | `clojure -M:oracle '{:determinism? true :count 1000}'` (seed 20261129): 1,000 programs, 3,000 schedules, 39 s | pass: identical journals |
 | 2026-12-01 | `16a073ea` | oracle with the `:i14` flag | `clojure -M:oracle '{:seed 20261202 :count 400}'`: 400 programs, 171 reruns of an idle computation | pass: `:i14` never fired (F13's shape not reached) |
 | 2026-12-01 | `ba1eb4f7` | formal suite | `clojure -M:test`: 397 tests, 210,458 assertions; 16,818 kernel-checked theorems | pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel) |
+| 2026-12-01 | `93d84899` | formal suite (F1, kernel replay) | `clojure -M:test` (branch formal/kind2-proofs): 396 tests, 211,412 assertions; 18,006 kernel-checked theorems | pass, including the trust test with the re-pinned `WorldReach`/`SysReach` constructors and `spindel.kernel-replay-test` (1,124 steps) |
+| 2026-12-01 | `93d84899` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261202 :count 250}'`: 250 programs, 750 schedules, 316 s at load about 18 | pass |
+| 2026-12-01 | `93d84899` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
+| 2026-12-01 | `dac1412d` | oracle with T27 as an `Item` | `clojure -M:oracle '{:seed 20261203 :count 250}'`: 250 programs, 750 schedules, 273 s; 174 `[:rerun c]` commits (87 on an idle computation) replayed through `world-step` | pass: every flag including `:i14` |
+| 2026-12-01 | `dac1412d` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
 
 ## Items
 

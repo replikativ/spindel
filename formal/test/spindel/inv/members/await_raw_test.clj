@@ -98,7 +98,8 @@
    (owned-done s c) false
    (drain ids) false
    (retire-local v) false
-   (reject st x) false)),
+   (reject st x) false
+   (rerun c) false)),
  loser-task
  (a/defn
   loser-task
