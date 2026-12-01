@@ -9,7 +9,7 @@
   :collection-test
   {:target :node-test
    :output-to "target/collections-test.js"
-   :ns-regexp "org.replikativ.spindel.v2.(binding-cljc|lexical-cleanup|await-op-cljs)-test"
+   :ns-regexp "org.replikativ.spindel.tests.(binding-cljc|lexical-cleanup|await-op-cljs)-test"
    :compiler-options {:optimizations :none :elide-asserts false}}
 
   ;; Local test runner: `npx shadow-cljs compile test` (or `watch test`).
@@ -42,7 +42,7 @@
                       :closure-warnings {:useless-code :off}}}
 
   ;; The differential DOM fuzzer and its pinned regressions alone
-  ;; (v2/dom/differential_fuzz_test.cljs), without the rest of the suite:
+  ;; (tests/dom/differential_fuzz_test.cljs), without the rest of the suite:
   ;; `npx shadow-cljs compile dom-fuzz && node target/dom-fuzz.js`.
   :dom-fuzz
   {:target :node-test

@@ -5,5 +5,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 clojure -J-Xmx1g -Sdeps '{:paths ["src" "test-cljs"]}' -M -m cljs.main \
   -co '{:optimizations :advanced :output-dir "target/dom-browser/out" :output-to "target/dom-browser/main.js"}' \
-  -c org.replikativ.spindel.v2.dom-acceptance
+  -c org.replikativ.spindel.tests.dom-acceptance
 exec node test-cljs/browser/dom.mjs

@@ -2,27 +2,27 @@
   "Run EDN programs on normal engine ingress and capture their committed states."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.v2.core :as v2 :refer [await await-all await-any spin task track]]
-            [org.replikativ.spindel.v2.host :as host]
-            [org.replikativ.spindel.v2.incremental :as inc]
-            [org.replikativ.spindel.v2.rows :as row #?@(:clj [:refer [alist acount anth aadd!]])]
-            [org.replikativ.spindel.v2.verify :as verify])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.rows :refer [alist acount anth aadd!]]))
+            [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task track]]
+            [org.replikativ.spindel.impl.host :as host]
+            [org.replikativ.spindel.incremental :as inc]
+            [org.replikativ.spindel.impl.rows :as row #?@(:clj [:refer [alist acount anth aadd!]])]
+            [org.replikativ.spindel.testing.verify :as verify])
+  #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [alist acount anth aadd!]]))
   #?(:clj (:import [java.util.concurrent Executor])))
 
 (defn- scope-task [depth d x]
   (task
    (case depth
-     1 (v2/with-scope (task (await d)) x)
-     2 (v2/with-scope (v2/with-scope (task (await d)) x))
-     3 (v2/with-scope (v2/with-scope (v2/with-scope (task (await d)) x))))))
+     1 (core/with-scope (task (await d)) x)
+     2 (core/with-scope (core/with-scope (task (await d)) x))
+     3 (core/with-scope (core/with-scope (core/with-scope (task (await d)) x))))))
 
 (defn- keyed [s offset]
   (spin
    (let [ks (iv/get-new (track s))
          children (loop [ks (seq ks) out []]
                     (if-let [k (first ks)]
-                      (recur (next ks) (conj out (v2/with-key k (spin (+ offset k)))))
+                      (recur (next ks) (conj out (core/with-key k (spin (+ offset k)))))
                       out))]
      (await-all children))))
 
@@ -37,7 +37,7 @@
                      (if (neg? i)
                        lost
                        (let [failed (try (await-any [(nth tasks i) ready]) 0
-                                         (catch #?(:clj Throwable :cljs :default) t (if (v2/cancelled? t) 1 (throw t))))]
+                                         (catch #?(:clj Throwable :cljs :default) t (if (core/cancelled? t) 1 (throw t))))]
                          (when (< i (dec (count owners)))
                            (await-any [ready (nth owners (inc i))]))
                          (recur (dec i) (+ lost failed)))))
@@ -53,7 +53,7 @@
 
 (defn- interrupted [branch left right tick gate]
   (spin
-   (v2/with-key @branch (task (await gate)))
+   (core/with-key @branch (task (await gate)))
    (try (track (if (even? @branch) left right))
         (track tick)
         (await gate)
@@ -62,7 +62,7 @@
 (defn- stale-adoption [owner old-task waiting ready never first-ready second-ready]
   (spin
    (let [first-value (try (await-any [old-task first-ready])
-                          (catch #?(:clj Throwable :cljs :default) t (if (v2/cancelled? t) :early (throw t))))]
+                          (catch #?(:clj Throwable :cljs :default) t (if (core/cancelled? t) :early (throw t))))]
      (if (= :early first-value)
        :early
        (let [value (await-any [waiting ready])]
@@ -115,7 +115,7 @@
 
 (defn- result [v error?]
   (if error?
-    [:error (cond (v2/cancelled? v) :cancelled
+    [:error (cond (core/cancelled? v) :cancelled
                   (:spindel/released (ex-data v)) :released
                   (:spindel/forked (ex-data v)) :forked
                   (:spindel/cycle (ex-data v)) :cycle
@@ -124,7 +124,7 @@
 
 (defn- demand-result [h]
   (let [r (volatile! [])]
-    (v2/value-async h (fn [v e] (vswap! r conj (result v e))))
+    (core/value-async h (fn [v e] (vswap! r conj (result v e))))
     r))
 
 (defn- last-index [w pred]
@@ -179,27 +179,27 @@
                        addr [world k]]
                    (if (= origin world) h
                        (or (get-result addr)
-                           (let [alias (v2/in-world w h)]
+                           (let [alias (core/in-world w h)]
                              (vswap! results assoc addr alias)
                              alias)))))
         [a b c] args
         out (fn [h] (vswap! handles assoc id [world h]))
         put (fn [x] (vswap! results assoc id x))]
     (case op
-      :signal (out (v2/signal w a))
-      :deferred (out (v2/deferred w))
+      :signal (out (core/signal w a))
+      :deferred (out (core/deferred w))
       :track (let [s (handle a)] (out (spin (iv/get-new (track s)))))
       :derive (let [h (handle a)] (out (spin (await h))))
       :self-write (let [s (handle a)]
                     (out (spin (let [value (iv/get-new (track s))]
-                                 (when (= b value) (v2/write! s c))
+                                 (when (= b value) (core/write! s c))
                                  value))))
-      :rerun (v2/rerun! (handle a))
+      :rerun (core/rerun! (handle a))
       :count-runs (let [n (atom a)] (out (spin (swap! n inc))))
       :vanished-key (let [tick (handle a)
                           branch (atom 0)]
                       (put branch)
-                      (out (spin (v2/with-key @branch (spin :child))
+                      (out (spin (core/with-key @branch (spin :child))
                                  (try (iv/get-new (track tick)) (finally nil)))))
       (:reshaped-reads :interrupted)
       (let [branch (atom 0)
@@ -208,7 +208,7 @@
         (out (if (= :interrupted op)
                (interrupted branch left right tick gate)
                (reshaped branch left right tick))))
-      :change (do (reset! (get-result a) c) (v2/write! (handle b) c))
+      :change (do (reset! (get-result a) c) (core/write! (handle b) c))
       :stale-adoption (out (apply stale-adoption (handle a) @(get-result a) (map handle (rest args))))
       :cycle (let [target (volatile! nil)
                    inner (spin (await-all [(deref target)]))
@@ -224,11 +224,11 @@
       :task (let [d (handle a)] (out (task (await d))))
       :cleanup-task
       (let [ack (volatile! nil)
-            op (v2/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
+            op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
-        (out (task (try b (finally (v2/await-finalization op))))))
+        (out (task (try b (finally (core/await-finalization op))))))
       :close-task (let [target (@worlds a)]
-                    (out (task (try b (finally (v2/await-finalization (v2/close-world! target)))))))
+                    (out (task (try b (finally (core/await-finalization (core/close-world! target)))))))
       :finish-cleanup ((first @(get-result a)) b)
       :fail-cleanup ((second @(get-result a)) (ex-info "generated cleanup failure" {:value b}))
       :all (let [hs (mapv handle a)] (out (spin (await-all hs))))
@@ -236,51 +236,51 @@
       :scoped-task (out (scope-task a (handle b) c))
       :with-key (out (keyed (handle a) b))
       :for-keyed (out (keyed-for (handle a) b))
-      :publish (out (task (v2/savepoint :generated a)))
+      :publish (out (task (core/savepoint :generated a)))
       :observe (let [xs (volatile! [])
-                     stop (v2/observe! (handle a) (fn [v e] (vswap! xs conj (result v e))))]
+                     stop (core/observe! (handle a) (fn [v e] (vswap! xs conj (result v e))))]
                  (put {:values xs :stop stop}))
       :unobserve ((:stop (get-result a)))
       (:read :watch-result) (put {:values (demand-result (handle a))})
       :watch-join (let [calls (volatile! 0)]
-                    (v2/on-joined (handle a) #(vswap! calls inc))
+                    (core/on-joined (handle a) #(vswap! calls inc))
                     (put calls))
-      :write (v2/write! (handle a) b)
-      :deliver (v2/deliver! (handle a) b)
-      :cancel (v2/cancel-task! (handle a))
+      :write (core/write! (handle a) b)
+      :deliver (core/deliver! (handle a) b)
+      :cancel (core/cancel-task! (handle a))
       :refused-delivery (let [before (count (verify/log w))
                               pre (verify/projection w)]
-                          (v2/deliver! (handle a) b)
+                          (core/deliver! (handle a) b)
                           (let [entry (nth (verify/log w) before nil)
                                 post (verify/projection w)]
                             (when (false? (:accepted entry))
-                              (vswap! trace conj {:world (v2/world-id w) :index before :item (:item entry)
+                              (vswap! trace conj {:world (core/world-id w) :index before :item (:item entry)
                                                   :next-id (:next-id post)}))
                             (put (assoc (select-keys entry [:item :accepted]) :preserved? (= pre post)))))
       (:fork :fork-owned :fork-after-cleanup)
       (do
         (when (= op :fork-after-cleanup) ((first @(get-result a)) b))
         (let [owner (when (= :fork-owned op) a)
-              child (v2/fork! w (cond-> {:mergeable? true} owner (assoc :owner (@worlds owner))))
-              idx (last-index w #(= [:fork-host (v2/world-id child)] %))]
+              child (core/fork! w (cond-> {:mergeable? true} owner (assoc :owner (@worlds owner))))
+              idx (last-index w #(= [:fork-host (core/world-id child)] %))]
           (vswap! boundaries assoc id (cond-> {:kind :fork-host :from world :at idx}
                                         owner (assoc :owner owner)))
           (vswap! worlds assoc id child)))
-      :seal (v2/seal! w)
-      :merge (put (v2/merge! w (get @worlds a)))
-      :release-world (v2/release-world! w)
-      :close-request (v2/close-world! w (@worlds a))
+      :seal (core/seal! w)
+      :merge (put (core/merge! w (get @worlds a)))
+      :release-world (core/release-world! w)
+      :close-request (core/close-world! w (@worlds a))
       :publication (let [pub (get @publications world)]
                      (put pub))
       :instantiate (let [pub (get-result a)
-                         child (v2/instantiate pub)
+                         child (core/instantiate pub)
                          idx (last-index w #(and (= :arm (first %)) (= (:act pub) (last %))))]
                      (verify/inherit-coherence! w (:act pub) child)
-                     (vswap! trace conj {:instance-id (v2/world-id child)})
+                     (vswap! trace conj {:instance-id (core/world-id child)})
                      (vswap! boundaries assoc id {:kind :instance :from world :at idx})
                      (vswap! worlds assoc id child))
-      :activate (v2/activate! w a)
-      :resume (v2/resume! (get-result a) b)
+      :activate (core/activate! w a)
+      :resume (core/resume! (get-result a) b)
       (:observer-value :join-count :fence) nil)))
 
 (defn- check! [failures {:keys [results]} {:keys [id op args]}]
@@ -309,7 +309,7 @@
    :log-length (into (by-world) (map (fn [[k w]] [k (count (verify/log w))])) worlds)
    :obs (into (by-world)
               (map (fn [[k ^objects w]]
-                     [k {:complete? (v2/complete? w)
+                     [k {:complete? (core/complete? w)
                          :released? (boolean (aget w row/W-RELEASED))
                          :runs (aget w row/W-RUNS)
                          :kids (when-let [kids (aget w row/W-KIDS)] (host/kids-count kids))}]))
@@ -320,9 +320,9 @@
   [handles]
   (into (sorted-map)
         (keep (fn [[id [_ h]]]
-                (when (instance? #?(:clj org.replikativ.spindel.v2.core.Handle :cljs v2/Handle) h)
-                  (when-let [^objects x (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.v2.core.Handle h
-                                                                  :cljs ^v2/Handle h)) 0)]
+                (when (instance? #?(:clj org.replikativ.spindel.core.Handle :cljs core/Handle) h)
+                  (when-let [^objects x (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.core.Handle h
+                                                                  :cljs ^core/Handle h)) 0)]
                     [id (aget x row/ID)]))))
         handles))
 
@@ -342,7 +342,7 @@
                         proj (:proj (anth log i))
                         violations (into (verify/violations w) (verify/key-violations w))
                         bounds (row-count-violations w proj limits)
-                        event {:world (v2/world-id w) :index i :item item
+                        event {:world (core/world-id w) :index i :item item
                                :next-id (:next-id proj)}]
                     (vswap! trace conj event)
                     (when (seq violations)
@@ -351,9 +351,9 @@
                       (vswap! failures conj (assoc event :kind :row-bound :event (first item) :bounds bounds))))
                   (catch #?(:clj Exception :cljs :default) e
                     (vswap! failures conj {:kind :tooling :event :verify-hook :message (ex-message e)})))))
-        hook (vary-meta hook assoc ::v2/refused-await
+        hook (vary-meta hook assoc ::core/refused-await
                         (fn [w i item]
-                          (vswap! trace conj {:world (v2/world-id w) :index i :item item :refused-await? true})))
+                          (vswap! trace conj {:world (core/world-id w) :index i :item item :refused-await? true})))
         keep-alive (alist)
         ticks (volatile! 0)
         tick-step #?(:clj (get schedule :ticks-per-read 0)
@@ -366,9 +366,9 @@
                   ;; Keep that dedicated executor FIFO and pump it between turns.
                   host/metadata-later! (:later! scheduler)
                   host/on-collect! (fn [x _] (aadd! keep-alive x) nil)]
-      (let [root (v2/world (merge (select-keys schedule [:inline? :budget :slice-ms])
+      (let [root (core/world (merge (select-keys schedule [:inline? :budget :slice-ms])
                                   {:executor (:executor scheduler) :verify? true :hook hook}))]
-        (v2/install-handlers! root {:generated (fn [p]
+        (core/install-handlers! root {:generated (fn [p]
                                                  (let [w (:world p)
                                                        label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]
                                                    (vswap! (:publications state) assoc label p)))})
@@ -380,8 +380,8 @@
                           (when (#{:publication :observer-value :finish-cleanup :fail-cleanup :fork-after-cleanup :change :rerun} op) (drain! scheduler))
                           (let [w (@worlds world)
                                 reply (volatile! nil)]
-                            (v2/host! w (fn []
-                                          (binding [v2/*world* w]
+                            (core/host! w (fn []
+                                          (binding [core/*world* w]
                                             (vreset! reply
                                                      (try
                                                        (execute! state w cmd)
@@ -401,8 +401,8 @@
         (drain! scheduler)
         (let [settled (checkpoint @worlds :settled)
               ids (handle-ids @(:handles state))
-              _ (doseq [[_ w] (sort-by (comp - v2/world-id val) @worlds)]
-                  (v2/release-world! w))
+              _ (doseq [[_ w] (sort-by (comp - core/world-id val) @worlds)]
+                  (core/release-world! w))
               _ (drain! scheduler)
               obs (checkpoint @worlds :finished)
               events (verify/close-events root)
@@ -410,14 +410,14 @@
               family (into (by-world)
                            (map (fn [[k w]]
                                   (let [log (verify/log w)]
-                                    (when-not (and (v2/complete? w)
-                                                   (terminals (v2/world-id w))
+                                    (when-not (and (core/complete? w)
+                                                   (terminals (core/world-id w))
                                                    (zero? (host/kids-count (aget ^objects w row/W-KIDS)))
                                                    (nil? (aget ^objects w row/W-CLOSING-KIDS))
                                                    (= 1 (host/msize (aget ^objects w row/W-REG))))
                                       (vswap! failures conj {:kind :host :event :final-state :world k
                                                              :observation (get-in obs [:obs k])}))
                                     [k (assoc (get @(:boundaries state) k)
-                                              :log log :engine-id (v2/world-id w) :refusal-state? true)]))) @worlds)]
+                                              :log log :engine-id (core/world-id w) :refusal-state? true)]))) @worlds)]
           {:family family :close-events events :observations [settled obs] :failures @failures
            :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids})))))

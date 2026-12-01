@@ -14,8 +14,8 @@
 
   Lifecycle calls of a commit belong to its mount, through `*mount-hooks*`;
   outside a mount the functions make no lifecycle calls."
-  (:require [org.replikativ.spindel.dom.core :as core]
-            [org.replikativ.spindel.dom.fragment :as frag]
+  (:require [org.replikativ.spindel.impl.dom.vnode :as vnode]
+            [org.replikativ.spindel.impl.dom.fragment :as frag]
             [org.replikativ.spindel.incremental.permutation :as perm]
             [replikativ.logging :as log]))
 
@@ -228,10 +228,10 @@
    the destroy+create fallback ensures text-content updates actually
    reach the DOM."
   [old-vnode new-vnode]
-  (and (core/vnode? old-vnode)
-       (core/vnode? new-vnode)
-       (not (core/text-node? old-vnode))
-       (not (core/text-node? new-vnode))
+  (and (vnode/vnode? old-vnode)
+       (vnode/vnode? new-vnode)
+       (not (vnode/text-node? old-vnode))
+       (not (vnode/text-node? new-vnode))
        (= (:tag old-vnode) (:tag new-vnode))
        (= (:key old-vnode) (:key new-vnode))
        (= (:addr old-vnode) (:addr new-vnode))))
@@ -636,13 +636,13 @@
     (nil? vnode)
     nil
 
-    (core/text-node? vnode)
+    (vnode/text-node? vnode)
     (let [el (create-text! discharge (:content vnode))]
       ;; Text nodes don't have :addr — skip storing ref since they're
       ;; always replaced wholesale and never looked up by address
       el)
 
-    (core/fragment? vnode)
+    (vnode/fragment? vnode)
     ;; Fragments don't create an element, just render children
     (mapv #(render-initial! discharge %) (:children vnode))
 
@@ -651,7 +651,7 @@
     (do
       (mapv #(render-initial! discharge %) (frag/fragment-items vnode)))
 
-    (core/vnode? vnode)
+    (vnode/vnode? vnode)
     (let [el (create-element! discharge vnode)
           children (:children vnode)]
       ;; Store element reference by stable address

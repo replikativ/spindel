@@ -4,7 +4,7 @@
   A selector is a predicate over a site descriptor
   `{:address a :path p :site s}` — the address the site ran under, its
   readable path and its site kind. On engine v2 the address is the path
-  (`v2/with-path` prefixes it): a vector address as is, any other `[a]`;
+  (`core/with-path` prefixes it): a vector address as is, any other `[a]`;
   the old engine's savepoints and entries carry their own `:path`.
   `regenerate`, block moves, and interventions take selectors, so a caller
   names sites the way it named them in the program: `(id :mu)`,

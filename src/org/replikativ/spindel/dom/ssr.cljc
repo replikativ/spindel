@@ -7,11 +7,11 @@
 
   Usage:
     (require '[org.replikativ.spindel.dom.ssr :as ssr])
-    (require '[org.replikativ.spindel.v2.dom.elements :as el])
+    (require '[org.replikativ.spindel.dom.elements :as el])
     (ssr/render-to-string (el/div {:class \"app\"} (el/h1 \"Hello\")))"
   (:require [clojure.string :as str]
-            [org.replikativ.spindel.dom.core :as core]
-            [org.replikativ.spindel.dom.fragment :as frag]))
+            [org.replikativ.spindel.impl.dom.vnode :as vnode]
+            [org.replikativ.spindel.impl.dom.fragment :as frag]))
 
 ;; =============================================================================
 ;; HTML Escaping
@@ -77,16 +77,16 @@
     (nil? vnode)
     ""
 
-    (core/text-node? vnode)
+    (vnode/text-node? vnode)
     (escape-html (:content vnode))
 
     (frag/keyed-fragment? vnode)
     (str/join (map render-to-string (:items vnode)))
 
-    (core/fragment? vnode)
+    (vnode/fragment? vnode)
     (str/join (map render-to-string (:children vnode)))
 
-    (core/element-node? vnode)
+    (vnode/element-node? vnode)
     (let [tag (name (:tag vnode))
           attrs (render-attrs (:attrs vnode))
           void? (void-element? (:tag vnode))]

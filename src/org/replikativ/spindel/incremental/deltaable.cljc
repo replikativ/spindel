@@ -24,12 +24,12 @@
      (get-deltas dm))  ; => [{:delta :add :path [:b] :value 2}
                        ;;     {:delta :update :path [:users] :value [\"Alice\"] :old-value []}]"
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]
-            [org.replikativ.spindel.incremental.deltaable.vector :as dvec]
-            [org.replikativ.spindel.incremental.deltaable.map :as dmap]
-            [org.replikativ.spindel.incremental.deltaable.set :as dset])
-  #?(:clj (:import [org.replikativ.spindel.incremental.deltaable.vector DeltaableVector]
-                   [org.replikativ.spindel.incremental.deltaable.map DeltaableMap]
-                   [org.replikativ.spindel.incremental.deltaable.set DeltaableSet])))
+            [org.replikativ.spindel.impl.deltaable.vector :as dvec]
+            [org.replikativ.spindel.impl.deltaable.map :as dmap]
+            [org.replikativ.spindel.impl.deltaable.set :as dset])
+  #?(:clj (:import [org.replikativ.spindel.impl.deltaable.vector DeltaableVector]
+                   [org.replikativ.spindel.impl.deltaable.map DeltaableMap]
+                   [org.replikativ.spindel.impl.deltaable.set DeltaableSet])))
 
 ;; =============================================================================
 ;; Re-export protocols from deltaable.protocols

@@ -3,11 +3,11 @@
 
    This demonstrates integrating TipTap directly with spindel (no React wrapper).
    The foreign-node creates a container whose children TipTap manages."
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
-            [org.replikativ.spindel.v2.dom.elements :as el]
-            [org.replikativ.spindel.v2.dom.render :as render]
-            [org.replikativ.spindel.v2.dom.browser :as browser]
-            [org.replikativ.spindel.v2.dom.foreign :refer [foreign-node]]
+  (:require [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.dom.elements :as el]
+            [org.replikativ.spindel.dom.render :as render]
+            [org.replikativ.spindel.dom.browser :as browser]
+            [org.replikativ.spindel.dom.foreign :refer [foreign-node]]
             [org.replikativ.spindel.incremental.interval :as iv]
             ["@tiptap/core" :refer [Editor]]
             ["@tiptap/starter-kit" :default StarterKit]))
@@ -66,10 +66,10 @@
 
 (defn ^:export ^:dev/after-load init []
   (when-not @cleanup
-    (let [world (v2/world)
-          content (v2/signal world initial-html)
-          ctl (binding [v2/*world* world]
+    (let [world (core/world)
+          content (core/signal world initial-html)
+          ctl (binding [core/*world* world]
                 (render/render! (.getElementById js/document "app")
                                 (make-app-spin content (atom nil))
                                 (browser/make-dom-discharge js/document)))]
-      (reset! cleanup (fn [] ((:unmount! ctl)) (v2/release-world! world))))))
+      (reset! cleanup (fn [] ((:unmount! ctl)) (core/release-world! world))))))

@@ -2,8 +2,8 @@
 ;; of ../spindel-v2/.internal/oracle/samples.clj. Samples 4 and 5 have no generator (engine
 ;; a28563d, hand-driven); the oracle reads their clauses as ending within the exit's commit.
 ;; From the repository root: clojure -M:bench -i formal/test/spindel/v2/oracle/gen/samples-legacy.clj
-(require 'org.replikativ.spindel.v2.group-test 'clojure.pprint)
-(in-ns 'org.replikativ.spindel.v2.group-test)
+(require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
+(in-ns 'org.replikativ.spindel.tests.group-test)
 (def dir "formal/test/spindel/v2/oracle/")
 (defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
 

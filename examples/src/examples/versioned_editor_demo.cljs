@@ -45,11 +45,11 @@
    `active-branch`, `branch-menu-open?`, and `prompt-input`. Spindel's
    typed-delta algebra propagates per-block changes incrementally;
    `ifor-each` handles the keyed reconciliation."
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
-            [org.replikativ.spindel.v2.dom.browser :as browser]
-            [org.replikativ.spindel.v2.dom.elements :as el]
-            [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
-            [org.replikativ.spindel.v2.dom.render :as render]
+  (:require [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.dom.browser :as browser]
+            [org.replikativ.spindel.dom.elements :as el]
+            [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
+            [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.string :as str]))
 
@@ -984,7 +984,7 @@
                          (mapv mk-block-row annotated))]
      (el/div {:class "layout"}
         ;; DAG panel on the left.
-             (v2/await (render-dag bs active (when previewing? viewed-idx)))
+             (core/await (render-dag bs active (when previewing? viewed-idx)))
 
         ;; Main column on the right.
              (el/div {:class "main-column"}
@@ -1063,10 +1063,10 @@
     (reset! try-counter 0)
     (reset! next-id 100)
     (reset! next-commit-id 1)
-    (let [world (v2/world)
-          source (v2/signal world @model)
+    (let [world (core/world)
+          source (core/signal world @model)
           pending? (atom false)
-          ctl (binding [v2/*world* world]
+          ctl (binding [core/*world* world]
                 (render/render! (.getElementById js/document "app")
                                 (make-app-spin source)
                                 (browser/make-dom-discharge js/document)))]
@@ -1082,4 +1082,4 @@
                         (reset! pending? false)
                         ((:unmount! ctl))
                         (reset! model initial-model)
-                        (v2/release-world! world))))))
+                        (core/release-world! world))))))

@@ -6,18 +6,18 @@
 ;;   :normalize #{scope}   W-NORMALIZE, the owner scopes inherited and not yet drained
 ;; Worlds are read under their gate without a turn (a host item would be a fork's first turn),
 ;; so a fork's undrained W-NORMALIZE is visible.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/v2/oracle/gen/samples-c1c-b.clj
+;; From the repository root: clojure -M:bench -i formal/test/spindel/core/oracle/gen/samples-c1c-b.clj
 (ns samples-c1c-b
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [task await]]
-            [org.replikativ.spindel.v2.rows :as rw]
-            [org.replikativ.spindel.v2.host :as hs]
-            [org.replikativ.spindel.v2.verify :as verify]
+  (:require [org.replikativ.spindel.core :as core :refer [task await]]
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/v2/oracle/")
+(def dir "formal/test/spindel/core/oracle/")
 (defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
-(defn vworld [acc] (v2/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
+(defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 
 (defn- f [^objects row i] (aget row (int i)))
 
@@ -27,7 +27,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'v2/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
 
 (defn- obs
   "The world's observations; `seen` (an atom {world-id {id row}}) keeps every task and
@@ -41,9 +41,9 @@
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
            ;; a fork's write copies an inherited row: read this world's version of each
-           rows (into {} (map (fn [[id row]] [id (#'v2/peek-row w row)])) (get @seen wid))
+           rows (into {} (map (fn [[id row]] [id (#'core/peek-row w row)])) (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))]
-       {:complete? (v2/complete? w)
+       {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))
         :runs (long (or (f w rw/W-RUNS) 0))
         :kids (when-let [k (f w rw/W-KIDS)] (hs/kids-count k))
@@ -90,7 +90,7 @@
    body); the parent delivers the child to `kid` (as `(wrap child)`), awaits `pgate` and
    returns :parent. The child is counted on the parent run's scope."
   [kid wrap pgate child-body]
-  `(task (let [[side# child#] (v2/fork)]
+  `(task (let [[side# child#] (core/fork)]
            (if (= side# :child)
              ~child-body
              (do (deliver ~kid (~wrap child#)) (await ~pgate) :parent)))))
@@ -100,21 +100,21 @@
 ;; the count, and the task is done but not complete. The child completes once the host work
 ;; stops: the owner runs [:owned-done s child], the scope goes and the task completes.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) stop (promise) started (promise)]
-  (binding [v2/*world* w]
-    (let [pgate (v2/deferred)
-          t (forking-task kid identity pgate (v2/offload (stubborn stop started)))
+  (binding [core/*world* w]
+    (let [pgate (core/deferred)
+          t (forking-task kid identity pgate (core/offload (stubborn stop started)))
           child (deref kid 2000 nil)
           _ (deref started 2000 nil)
           ws {:parent w :child child}]
       (checkpoint! sc seen ws :child-running)
-      (v2/deliver! pgate :go)
-      (prn :sample-34 (v2/value t 2000 :timeout))
+      (core/deliver! pgate :go)
+      (prn :sample-34 (core/value t 2000 :timeout))
       (checkpoint! sc seen ws :task-returned)
       (deliver stop true)
-      (v2/await-complete child 2000 :timeout)
+      (core/await-complete child 2000 :timeout)
       (checkpoint! sc seen ws :owned-done)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
       (finish! 34 ws sc acc))))
 
@@ -125,16 +125,16 @@
 ;; see the collection, so it would keep the parent incomplete).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) parked (promise)
       ws (atom nil) child-log (atom nil)]
-  (binding [v2/*world* w]
-    (let [pgate (v2/deferred)
+  (binding [core/*world* w]
+    (let [pgate (core/deferred)
           t (forking-task kid (fn [c] (java.lang.ref.WeakReference. c)) pgate
-                          (v2/external (fn [_complete!] (deliver parked true) nil)))
+                          (core/external (fn [_complete!] (deliver parked true) nil)))
           ^java.lang.ref.WeakReference probe (deref kid 2000 nil)
           _ (deref parked 2000 nil)]
       (reset! ws {:parent w :child (.get probe)})
       (checkpoint! sc seen @ws :child-parked)
-      (v2/deliver! pgate :go)
-      (prn :sample-35 (v2/value t 2000 :timeout))
+      (core/deliver! pgate :go)
+      (prn :sample-35 (core/value t 2000 :timeout))
       (Thread/sleep 60)
       ;; released but not complete: read without the completion wait
       (swap! sc conj {:step :task-returned
@@ -157,29 +157,29 @@
 ;; fast path the release runs first, then the turn's drain, then completion). Then the
 ;; parent's own child completes ([:owned-done]).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) stop (promise) started (promise)]
-  (binding [v2/*world* w]
-    (let [pgate (v2/deferred)
-          t (forking-task kid identity pgate (v2/offload (stubborn stop started)))
+  (binding [core/*world* w]
+    (let [pgate (core/deferred)
+          t (forking-task kid identity pgate (core/offload (stubborn stop started)))
           child (deref kid 2000 nil)
           _ (deref started 2000 nil)
-          _ (v2/deliver! pgate :go)
-          _ (prn :sample-36 (v2/value t 2000 :timeout))
-          touched (v2/fork! w)
-          untouched (v2/fork! w)
+          _ (core/deliver! pgate :go)
+          _ (prn :sample-36 (core/value t 2000 :timeout))
+          touched (core/fork! w)
+          untouched (core/fork! w)
           ws {:parent w :child child :touched touched :untouched untouched}]
       (checkpoint! sc seen ws :forked)
-      (v2/call-in! touched (fn [] :touched))
+      (core/call-in! touched (fn [] :touched))
       (checkpoint! sc seen ws :touched)
-      (v2/release-world! untouched)
-      (v2/await-complete untouched 2000 :timeout)
+      (core/release-world! untouched)
+      (core/await-complete untouched 2000 :timeout)
       (checkpoint! sc seen ws :untouched-released)
-      (v2/release-world! touched)
-      (v2/await-complete touched 2000 :timeout)
+      (core/release-world! touched)
+      (core/await-complete touched 2000 :timeout)
       (deliver stop true)
-      (v2/await-complete child 2000 :timeout)
+      (core/await-complete child 2000 :timeout)
       (checkpoint! sc seen ws :owned-done)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
       (finish! 36 ws sc acc))))
 
@@ -187,11 +187,11 @@
 ;; the parent's last run holds the gate; the run retires and the release runs before
 ;; [:owned-done], and the parent completes only after it.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) go (promise) spinning (promise)]
-  (binding [v2/*world* w]
-    (let [pg (v2/deferred)
-          t (task (let [[side child] (v2/fork)]
+  (binding [core/*world* w]
+    (let [pg (core/deferred)
+          t (task (let [[side child] (core/fork)]
                     (if (= side :child)
-                      (await (v2/deferred))
+                      (await (core/deferred))
                       (do (deliver kid child)
                           (await pg)
                           ;; resumed on the delivering host thread: it holds the gate
@@ -201,16 +201,16 @@
           child (deref kid 2000 nil)
           ws {:parent w :child child}]
       (checkpoint! sc seen ws :forked)
-      (future (v2/deliver! pg 1))
+      (future (core/deliver! pg 1))
       (deref spinning 2000 nil)
-      (v2/release-world! w)
-      (v2/release-world! child)
-      (v2/await-complete child 2000 :timeout)
+      (core/release-world! w)
+      (core/release-world! child)
+      (core/await-complete child 2000 :timeout)
       (Thread/sleep 50)
       (prn :sample-37-kids-before-retire (hs/kids-count (f w rw/W-KIDS))
            :queued (mapv :item (verify/log w)))
       (deliver go true)
-      (v2/await-complete w 2000 :timeout)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :complete)
       (finish! 37 ws sc acc))))
 
@@ -218,30 +218,30 @@
 ;; instance, inherits it in W-NORMALIZE; the instance drains it at activation ([:normalize]).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) stop (promise) started (promise)
       pubs (atom {})]
-  (v2/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-  (binding [v2/*world* w]
-    (let [pgate (v2/deferred)
-          t (forking-task kid identity pgate (v2/offload (stubborn stop started)))
+  (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
+  (binding [core/*world* w]
+    (let [pgate (core/deferred)
+          t (forking-task kid identity pgate (core/offload (stubborn stop started)))
           child (deref kid 2000 nil)
           _ (deref started 2000 nil)
-          _ (v2/deliver! pgate :go)
-          _ (prn :sample-38 (v2/value t 2000 :timeout))
-          b (task (inc (v2/savepoint :choose :b)))
+          _ (core/deliver! pgate :go)
+          _ (prn :sample-38 (core/value t 2000 :timeout))
+          b (task (inc (core/savepoint :choose :b)))
           _ (loop [n 0] (when (and (< n 400) (not (get @pubs :b))) (Thread/sleep 5) (recur (inc n))))
           p (get @pubs :b)
-          i (v2/instantiate p)
+          i (core/instantiate p)
           ws {:parent w :child child :instance i}]
       (checkpoint! sc seen ws :instantiated)
-      (v2/activate! i 1)
-      (prn :sample-38-instance (binding [v2/*world* i] (v2/value (v2/in-world i b) 2000 :timeout)))
+      (core/activate! i 1)
+      (prn :sample-38-instance (binding [core/*world* i] (core/value (core/in-world i b) 2000 :timeout)))
       (checkpoint! sc seen ws :activated)
       (deliver stop true)
-      (v2/await-complete child 2000 :timeout)
-      (v2/abandon! p)
-      (v2/release-world! i)
-      (v2/await-complete i 2000 :timeout)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/await-complete child 2000 :timeout)
+      (core/abandon! p)
+      (core/release-world! i)
+      (core/await-complete i 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
       (finish! 38 ws sc acc))))
 

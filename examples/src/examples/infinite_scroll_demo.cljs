@@ -1,10 +1,10 @@
 (ns examples.infinite-scroll-demo
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
-            [org.replikativ.spindel.v2.dom.browser :as browser]
-            [org.replikativ.spindel.v2.dom.elements :as el]
-            [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
-            [org.replikativ.spindel.v2.dom.render :as render]
-            [org.replikativ.spindel.v2.incremental :as ic]
+  (:require [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.dom.browser :as browser]
+            [org.replikativ.spindel.dom.elements :as el]
+            [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
+            [org.replikativ.spindel.dom.render :as render]
+            [org.replikativ.spindel.incremental :as ic]
             [org.replikativ.spindel.incremental.interval :as iv]
             [examples.shared.logging-discharge :as logging]))
 
@@ -100,9 +100,9 @@
 
 (defn ^:export ^:dev/after-load init []
   (when-not @cleanup
-    (let [world (v2/world)
-          items (v2/signal world (generate-items INITIAL_ITEMS))
-          position (v2/signal world 0)
+    (let [world (core/world)
+          items (core/signal world (generate-items INITIAL_ITEMS))
+          position (core/signal world 0)
           by-id #(.getElementById js/document %)
           container (by-id "scroll-container")
           log (atom [])
@@ -139,7 +139,7 @@
                        "btn-remove-items" (swap! items #(into [] (take (max 0 (- (count %) 100)) %)))
                        "btn-reset" (do (jump! 0) (reset! items (generate-items INITIAL_ITEMS)))
                        nil)))
-          ctl (binding [v2/*world* world]
+          ctl (binding [core/*world* world]
                 (render/render! container (make-app-spin items position update-panels!) discharge))]
       (.addEventListener container "scroll" scroll!)
       (.addEventListener js/document "click" click!)
@@ -147,4 +147,4 @@
                         (.removeEventListener js/document "click" click!)
                         (.removeEventListener container "scroll" scroll!)
                         ((:unmount! ctl))
-                        (v2/release-world! world))))))
+                        (core/release-world! world))))))

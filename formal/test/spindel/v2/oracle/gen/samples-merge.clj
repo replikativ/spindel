@@ -1,7 +1,7 @@
 ;; Merge log sample for the layer-2 oracle (sample 17): the parent's log and the child's own log.
 ;; From the repository root: clojure -M:bench -i formal/test/spindel/v2/oracle/gen/samples-merge.clj
-(require 'org.replikativ.spindel.v2.group-test 'clojure.pprint)
-(in-ns 'org.replikativ.spindel.v2.group-test)
+(require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
+(in-ns 'org.replikativ.spindel.tests.group-test)
 (def dir (or (System/getenv "SAMPLE_DIR") "formal/test/spindel/v2/oracle/"))
 (defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
 

@@ -30,74 +30,74 @@
 ;;     in cleanup too), its last handle goes; run 2's cleanup ends first, then run 1's. y stays until both retired.
 ;;
 ;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/v2/oracle/gen/samples-adoption.clj
+;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/core/oracle/gen/samples-adoption.clj
 ;; Generated logs are registered in oracle_test.clj (`adoption-specs`).
 (ns samples-adoption
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await aseq take! offload]]
-            [org.replikativ.spindel.v2.verify :as verify]
+  (:require [org.replikativ.spindel.core :as core :refer [spin task track await aseq take! offload]]
+            [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/v2/oracle/")
+(def dir "formal/test/spindel/core/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])
-(defn vworld [acc] (v2/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
-(defn- in [w g] (binding [v2/*world* w] (g)))
+(defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
+(defn- in [w g] (binding [core/*world* w] (g)))
 
 (defn finish! [n w acc]
-  (v2/release-world! w)
-  (assert (true? (v2/await-complete w 2000 :timeout)) "the world completes")
+  (core/release-world! w)
+  (assert (true? (core/await-complete w 2000 :timeout)) "the world completes")
   (prn (dump! (str dir "log-sample-" n "-w.edn") (verify/log w)))
   (prn :sample n :divergences @acc))
 
 ;; 68
 (let [acc (atom []) w (vworld acc) held (atom nil)
-      [s c o] (in w #(let [s (v2/signal 0)
-                           mb (v2/mailbox)
+      [s c o] (in w #(let [s (core/signal 0)
+                           mb (core/mailbox)
                            c (spin (let [v (iv/get-new (track s))]
                                      (when (zero? v)
                                        (task (take! mb))
                                        (reset! held (task (take! mb))))
                                      (take! mb)))]
-                       (v2/observe! c (fn [_ _]))
+                       (core/observe! c (fn [_ _]))
                        [s c (spin (await @held))]))]
-  (v2/observe! o (fn [_ _]))
-  (v2/write! s 1)
-  (v2/write! s 2)
+  (core/observe! o (fn [_ _]))
+  (core/write! s 1)
+  (core/write! s 2)
   (finish! 68 w acc))
 
 ;; 69
 (let [acc (atom []) w (vworld acc)
-      [s c] (in w #(let [s (v2/signal 0)]
+      [s c] (in w #(let [s (core/signal 0)]
                      [s (spin (let [v (iv/get-new (track s))
-                                    a (when (zero? v) (v2/signal 0))
-                                    m (v2/mailbox)]
+                                    a (when (zero? v) (core/signal 0))
+                                    m (core/mailbox)]
                                 v))]))]
-  (v2/observe! c (fn [_ _]))
-  (v2/write! s 1)
-  (v2/write! s 2)
+  (core/observe! c (fn [_ _]))
+  (core/write! s 1)
+  (core/write! s 2)
   (finish! 69 w acc))
 
 ;; 70
 (let [acc (atom []) w (vworld acc)
-      [s c] (in w #(let [s (v2/signal 0)
-                         never (v2/deferred)]
+      [s c] (in w #(let [s (core/signal 0)
+                         never (core/deferred)]
                      [s (spin (let [v (iv/get-new (track s))
                                     k (task (await never) v)
                                     xs (aseq [n v] [n (inc n)])]
                                 v))]))]
-  (v2/observe! c (fn [_ _]))
-  (v2/write! s 1)
+  (core/observe! c (fn [_ _]))
+  (core/write! s 1)
   (finish! 70 w acc))
 
 ;; 71
 (let [acc (atom []) w (vworld acc)
-      s (in w #(let [s (v2/signal 0)
-                     t (v2/signal 0)
-                     d (v2/deferred)
-                     mb (v2/mailbox)
+      s (in w #(let [s (core/signal 0)
+                     t (core/signal 0)
+                     d (core/deferred)
+                     mb (core/mailbox)
                      y (spin (iv/get-new (track t)))
                      c (spin (let [v (iv/get-new (track s))]
                                (when (zero? v)
@@ -105,19 +105,19 @@
                                  (iv/get-new (track t))
                                  (await d))
                                (take! mb)))]
-                 (v2/observe! c (fn [_ _]))
+                 (core/observe! c (fn [_ _]))
                  s))]
-  (v2/write! s 1)
+  (core/write! s 1)
   (finish! 71 w acc))
 
 ;; 72
 (let [acc (atom []) w (vworld acc)
-      [x z] (in w #(let [d (v2/deferred)
-                         t (v2/signal 0)
-                         mb (v2/mailbox)]
+      [x z] (in w #(let [d (core/deferred)
+                         t (core/signal 0)
+                         mb (core/mailbox)]
                      [(spin (await d))
                       (spin (iv/get-new (track t)) (take! mb))]))]
-  (doseq [c [x z]] ((v2/observe! c (fn [_ _]))))
+  (doseq [c [x z]] ((core/observe! c (fn [_ _]))))
   (finish! 72 w acc)
   (prn :kept (every? some? [x z])))
 
@@ -129,14 +129,14 @@
     :held))
 (let [acc (atom []) w (vworld acc)
       started (promise) hold (promise) seen (promise)
-      [y h] (in w #(let [d (v2/deferred)]
+      [y h] (in w #(let [d (core/deferred)]
                      [(spin (try (await d) (finally nil)))
                       (spin (offload (hold-until started hold)))]))]
-  ((v2/observe! y (fn [_ _])))
-  (let [u (v2/observe! h (fn [_ _]))]
+  ((core/observe! y (fn [_ _])))
+  (let [u (core/observe! h (fn [_ _]))]
     (deref started 2000 nil)
     (u))
-  (v2/observe! h (fn [v _] (deliver seen v)))
+  (core/observe! h (fn [v _] (deliver seen v)))
   (Thread/sleep 50)
   (deliver hold true)
   (assert (= :held (deref seen 2000 :timeout)) "the fresh run completes")
@@ -150,9 +150,9 @@
       pairs (atom [[s1 h1] [s2 h2]])
       pick! (fn [] (let [[s h] (first @pairs)] (swap! pairs rest) (hold-until s h)))
       y (in w #(spin (offload (pick!))))]
-  (let [u (v2/observe! y (fn [_ _]))] (deref s1 2000 nil) (u))
-  (let [u (v2/observe! y (fn [_ _]))] (deref s2 2000 nil) (u))
-  (v2/release! y)
+  (let [u (core/observe! y (fn [_ _]))] (deref s1 2000 nil) (u))
+  (let [u (core/observe! y (fn [_ _]))] (deref s2 2000 nil) (u))
+  (core/release! y)
   (deliver h2 true)
   (Thread/sleep 100)
   (deliver h1 true)

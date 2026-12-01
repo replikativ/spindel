@@ -1,7 +1,7 @@
 (ns samples-z66b
   (:require [clojure.pprint :as pp]
-            [org.replikativ.spindel.v2.core :as v :refer [task]]
-            [org.replikativ.spindel.v2.verify :as verify]))
+            [org.replikativ.spindel.core :as v :refer [task]]
+            [org.replikativ.spindel.testing.verify :as verify]))
 
 (let [w (v/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
       target (v/fork! w)

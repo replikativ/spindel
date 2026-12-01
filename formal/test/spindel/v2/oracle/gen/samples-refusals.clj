@@ -69,26 +69,26 @@
 ;;
 ;; Generated on fix/v2-no-nested-host-slice (47f0609: a host operation inside a slice starts no
 ;; nested slice). From the worktree root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/v2/oracle/gen/samples-refusals.clj
+;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/core/oracle/gen/samples-refusals.clj
 (ns samples-refusals
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [task spin await await-all track acquire!]]
-            [org.replikativ.spindel.v2.seq :as aseq]
-            [org.replikativ.spindel.v2.rows :as rw]
-            [org.replikativ.spindel.v2.host :as hs]
-            [org.replikativ.spindel.v2.verify :as verify]
+  (:require [org.replikativ.spindel.core :as core :refer [task spin await await-all track acquire!]]
+            [org.replikativ.spindel.seq :as aseq]
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/v2/oracle/")
+(def dir "formal/test/spindel/core/oracle/")
 (defn dump! [path l & [compact?]]
   (spit path (if compact? (str "[" (apply str (map #(str (pr-str %) "\n") l)) "]\n") (with-out-str (clojure.pprint/pprint l))))
   [path (count l) (frequencies (map (comp first :item) l))])
-(defn vworld [acc] (v2/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
+(defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn- f [^objects row i] (aget row (int i)))
 (defn- wait-until [g] (loop [n 400] (or (g) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
 (defn- queued [w] (count (seq (f w rw/W-INGRESS))))
-(defn- try-val [h] (try (v2/value h 2000 :timeout) (catch Throwable e [:err (ex-message e)])))
+(defn- try-val [h] (try (core/value h 2000 :timeout) (catch Throwable e [:err (ex-message e)])))
 (defn- refused [w] (mapv :item (remove :accepted (verify/log w))))
 
 (defn- under-gate
@@ -97,7 +97,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'v2/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
 
 (defn- validity [v]
   (if (sequential? v) (mapv (fn [[d ver]] [(f d rw/ID) ver]) v) v))
@@ -113,10 +113,10 @@
            wid (f w rw/ID)
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
-           rows (into {} (map (fn [[id row]] [id (#'v2/peek-row w row)])) (get @seen wid))
+           rows (into {} (map (fn [[id row]] [id (#'core/peek-row w row)])) (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))
-           _ (when-let [o (#'v2/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
-       {:complete? (v2/complete? w)
+           _ (when-let [o (#'core/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
+       {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))
         :runs (long (or (f w rw/W-RUNS) 0))
         :kids (when-let [k (f w rw/W-KIDS)] (hs/kids-count k))
@@ -140,12 +140,12 @@
         :owned-by (get @owners wid)
         :holders (into (sorted-map)
                        (keep (fn [[sid ^objects e]]
-                               (let [n (count (remove #'v2/holder-dead? (aget e 0)))]
+                               (let [n (count (remove #'core/holder-dead? (aget e 0)))]
                                  (when (pos? n) [sid n]))))
                        (some-> (f w rw/W-OWNED) hs/mentries))
         :comps (into (sorted-map)
                      (for [[id row0] live :when (= rw/T-COMP (f row0 rw/TYPE))
-                           :let [row (#'v2/peek-row w row0)]]
+                           :let [row (#'core/peek-row w row0)]]
                        [id {:epoch (f row rw/C-EPOCH) :done-epoch (f row rw/C-DONE-EPOCH)
                             :idle? (boolean (f row rw/C-IDLE)) :validity (validity (f row rw/C-VALIDITY))}]))}))))
 
@@ -166,52 +166,52 @@
 
 ;; 43
 (let [acc (atom []) sc (sidecar) w (vworld acc) kid (promise)]
-  (binding [v2/*world* w]
-    (let [s (v2/signal 1) d (v2/deferred) m (v2/mailbox) sem (v2/semaphore 1)
-          st (v2/stream) h2 (v2/signal 5) c (spin 7)
-          t (task (await (v2/deferred)))
-          hostfork (v2/fork! w)
-          ft (task (let [[side child] (v2/fork)]
+  (binding [core/*world* w]
+    (let [s (core/signal 1) d (core/deferred) m (core/mailbox) sem (core/semaphore 1)
+          st (core/stream) h2 (core/signal 5) c (spin 7)
+          t (task (await (core/deferred)))
+          hostfork (core/fork! w)
+          ft (task (let [[side child] (core/fork)]
                      (if (= side :child)
-                       (await (v2/deferred))
-                       (do (deliver kid child) (await (v2/deferred))))))
+                       (await (core/deferred))
+                       (do (deliver kid child) (await (core/deferred))))))
           effect (deref kid 2000 nil)
           ws {:root w :hostfork hostfork :effect effect}
-          _ (v2/pin! s)
+          _ (core/pin! s)
           _ (checkpoint! sc ws :before)
           lk (f w rw/W-LOCK)
           n (atom 0)
-          q! (fn [g] (let [fu (future (binding [v2/*world* w] (try (g) nil (catch Throwable e (ex-message e)))))]
+          q! (fn [g] (let [fu (future (binding [core/*world* w] (try (g) nil (catch Throwable e (ex-message e)))))]
                        (swap! n inc)
                        (when-not (wait-until #(= @n (queued w))) (prn :43-not-queued @n))
                        fu))]
       (hs/lock! lk)
-      (let [ops [(q! #(v2/write! s 2))
+      (let [ops [(q! #(core/write! s 2))
                  (q! #(task :never))
                  (q! #(spin 9))
-                 (q! #(v2/deliver! d 1))
-                 (q! #(v2/post! m 1))
-                 (q! #(v2/sem-release! sem))
-                 (q! #(v2/append! st 1))
-                 (q! #(v2/close! st))
-                 (q! #(v2/cancel-task! t))
-                 (q! #(v2/unpin! s))
-                 (q! #(v2/release! h2))
-                 (q! #(v2/pin! c))
-                 (q! #(v2/observe! c (fn [_ _])))
-                 (q! #(v2/value-async c (fn [_ _])))]]
-        (v2/release-world! w)                  ; T21 first
+                 (q! #(core/deliver! d 1))
+                 (q! #(core/post! m 1))
+                 (q! #(core/sem-release! sem))
+                 (q! #(core/append! st 1))
+                 (q! #(core/close! st))
+                 (q! #(core/cancel-task! t))
+                 (q! #(core/unpin! s))
+                 (q! #(core/release! h2))
+                 (q! #(core/pin! c))
+                 (q! #(core/observe! c (fn [_ _])))
+                 (q! #(core/value-async c (fn [_ _])))]]
+        (core/release-world! w)                  ; T21 first
         (hs/unlock! lk)
-        (#'v2/process! w)
+        (#'core/process! w)
         (prn :43-ops (mapv #(deref % 2000 :timeout) ops)))
-      (prn :43-complete (mapv #(v2/await-complete % 2000 :timeout) [effect hostfork w]))
+      (prn :43-complete (mapv #(core/await-complete % 2000 :timeout) [effect hostfork w]))
       (checkpoint! sc ws :released)
       (prn :43 (try-val ft))
       (finish! 43 ws sc acc))))
 
 ;; 44
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
+  (binding [core/*world* w]
     (let [cell (clojure.core/atom nil)
           a (spin (await (clojure.core/deref cell)))
           b (spin (inc (await a)))
@@ -220,55 +220,55 @@
       (checkpoint! sc ws :created)
       (prn :44 (try-val a) (try-val b))
       (checkpoint! sc ws :failed)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 44 ws sc acc))))
 
 ;; 45
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
-    (let [gate (v2/deferred)
+  (binding [core/*world* w]
+    (let [gate (core/deferred)
           ts (loop [i 0 prev gate acc []]
                (if (= i 66) acc
                    (let [t (let [p prev] (task (await p)))] (recur (inc i) t (conj acc t)))))
           top (peek ts)
           ws {:w w}]
-      (prn :45-blocked (wait-until #(v2/call-in! w (fn [] (#'v2/blocked? w (#'v2/row-of top) 0)))))
+      (prn :45-blocked (wait-until #(core/call-in! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
       (checkpoint! sc ws :blocked)
-      (v2/deliver! gate :go)
+      (core/deliver! gate :go)
       (prn :45 (try-val top))
       (checkpoint! sc ws :delivered)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 45 ws sc acc true))))
 
 ;; 46
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
-    (let [s (v2/signal 1)
+  (binding [core/*world* w]
+    (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
-          d (v2/deferred)
+          d (core/deferred)
           got (promise)
           ws {:w w}]
-      (v2/pin! c) (v2/pin! c)
+      (core/pin! c) (core/pin! c)
       (checkpoint! sc ws :pinned)
-      (v2/unpin! c) (v2/unpin! c) (v2/unpin! c)            ; the third at count 0: refused
-      (v2/pin! s)
-      (let [un (v2/value-async d (fn [v e] (deliver got [v e])))]
+      (core/unpin! c) (core/unpin! c) (core/unpin! c)            ; the third at count 0: refused
+      (core/pin! s)
+      (let [un (core/value-async d (fn [v e] (deliver got [v e])))]
         (un)                                              ; host-unawait before the delivery
-        (v2/deliver! d 5))
-      (let [h (v2/signal 9)] (v2/release! h) (v2/release! h))
+        (core/deliver! d 5))
+      (let [h (core/signal 9)] (core/release! h) (core/release! h))
       (checkpoint! sc ws :dropped)
-      (v2/unpin! s)
+      (core/unpin! s)
       (prn :46-unawaited (deref got 100 :none) :c (try-val c))
       ;; handle-new: p's inner computation keeps its row (p's basis) but its body handle is collected
-      (let [x (v2/signal 1)
+      (let [x (core/signal 1)
             p (spin (let [n (iv/get-new (track x))
                           inner (spin 10)]
                       (+ n (await inner))))
-            stop (v2/observe! p (fn [_ _]))]
+            stop (core/observe! p (fn [_ _]))]
         (try-val p)
         (let [inner (nth (:item (last (filter #(= :create-comp (first (:item %))) (verify/log w)))) 2)]
           (prn :46-inner-dropped inner
@@ -278,50 +278,50 @@
                        (> i 20) false
                        :else (recur (inc i))))))
         (checkpoint! sc ws :inner-dropped)
-        (v2/write! x 2)
+        (core/write! x 2)
         (prn :46-p (try-val p))
         (checkpoint! sc ws :readopted)
         (stop))
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 46 ws sc acc))))
 
 ;; 47
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
+  (binding [core/*world* w]
     (let [t (task (let [c (spin 41)
-                        xs (v2/aseq [n 0] (when (< n 2) [n (inc n)]))
+                        xs (core/aseq [n 0] (when (< n 2) [n (inc n)]))
                         ys (aseq/amap inc xs)
                         [y0 nx] (await ys)
                         [y1 _] (await nx)]
                     [(await c) y0 y1]))
-          q (spin (let [zs (v2/aseq [n 5] (when (< n 6) [n (inc n)]))]
+          q (spin (let [zs (core/aseq [n 5] (when (< n 6) [n (inc n)]))]
                     (first (await zs))))
           ws {:w w}]
       (prn :47 (try-val t) (try-val q))
       (checkpoint! sc ws :read)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 47 ws sc acc))))
 
 ;; 48
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
-    (let [sem (v2/semaphore 1)
+  (binding [core/*world* w]
+    (let [sem (core/semaphore 1)
           cp (promise)
-          t (task [(v2/sleep 20)
-                   (v2/offload (fn [] :off))
-                   (v2/external (fn [complete!] (deliver cp complete!) nil))])
+          t (task [(core/sleep 20)
+                   (core/offload (fn [] :off))
+                   (core/external (fn [complete!] (deliver cp complete!) nil))])
           _ (future ((deref cp 2000 nil) :ext))
           _ (prn :48-resources (try-val t))
           late (promise)
-          u (task (v2/external (fn [complete!] (deliver late complete!) (fn [] nil))))
+          u (task (core/external (fn [complete!] (deliver late complete!) (fn [] nil))))
           ws {:w w}
           _ (deref late 2000 nil)
           _ (checkpoint! sc ws :external-armed)
-          _ (v2/cancel-task! u)
+          _ (core/cancel-task! u)
           _ (checkpoint! sc ws :cancelling)
           _ ((deref late 2000 nil) :too-late)            ; refused fire, then the ack
           _ (prn :48-cancelled (try-val u))
@@ -330,46 +330,46 @@
           t2 (task (acquire! sem) :t2)
           _ (wait-until #(= 2 (count (filter (fn [e] (= :take (first (:item e)))) (verify/log w)))))
           _ (checkpoint! sc ws :acquirer-parked)
-          _ (v2/sem-release! sem)                         ; served to t2
+          _ (core/sem-release! sem)                         ; served to t2
           _ (prn :48-t2 (try-val t2))
-          _ (v2/sem-release! sem)                         ; back to the maximum
-          over (try (v2/sem-release! sem) :no-throw (catch Throwable e (:spindel/invalid (ex-data e))))]
-      (prn :48-over over :permits (v2/permits sem))
+          _ (core/sem-release! sem)                         ; back to the maximum
+          over (try (core/sem-release! sem) :no-throw (catch Throwable e (:spindel/invalid (ex-data e))))]
+      (prn :48-over over :permits (core/permits sem))
       (checkpoint! sc ws :over-released)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 48 ws sc acc))))
 
 ;; 49
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
-    (let [gate (v2/deferred) slow (v2/deferred)
+  (binding [core/*world* w]
+    (let [gate (core/deferred) slow (core/deferred)
           bad (task (await gate) (throw (ex-info "boom" {})))
           ok (task :ok)
           t (task (await-all [ok slow bad]))
           ws {:w w}]
       (wait-until #(some (fn [e] (= :all (nth (:item e) 3 nil))) (verify/log w)))
       (checkpoint! sc ws :awaiting)
-      (v2/deliver! gate :go)
+      (core/deliver! gate :go)
       (prn :49 (try-val t))
       (checkpoint! sc ws :failed-fast)
-      (v2/deliver! slow :late)
+      (core/deliver! slow :late)
       (checkpoint! sc ws :slow-delivered)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 49 ws sc acc))))
 
 ;; 50
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [v2/*world* w]
-    (let [s (v2/signal 1)
+  (binding [core/*world* w]
+    (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
-          stop (v2/observe! c (fn [_ _]))
+          stop (core/observe! c (fn [_ _]))
           _ (try-val c)
           _ (stop)                                        ; c idle
-          _ (v2/write! s 2)                               ; ... and invalid: it needs a run
+          _ (core/write! s 2)                               ; ... and invalid: it needs a run
           ws {:w w}
           _ (checkpoint! sc ws :idle-invalid)
           t (task (inc (await c)))
@@ -377,15 +377,15 @@
           _ (checkpoint! sc ws :awaited)
           seen-o (promise) seen-v (promise)
           d1 (spin 10) d2 (spin 20)
-          u (task (let [stop (v2/observe! d1 (fn [v _] (deliver seen-o v)))
-                        un (v2/value-async d2 (fn [v _] (deliver seen-v v)))]
+          u (task (let [stop (core/observe! d1 (fn [v _] (deliver seen-o v)))
+                        un (core/value-async d2 (fn [v _] (deliver seen-v v)))]
                     [stop un]))
           [stop-o _] (try-val u)]
       (prn :50b (deref seen-o 2000 :timeout) (deref seen-v 2000 :timeout))
       (checkpoint! sc ws :observed-from-body)
       (stop-o)
-      (v2/release-world! w)
-      (v2/await-complete w 2000 :timeout)
+      (core/release-world! w)
+      (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
       (finish! 50 ws sc acc))))
 

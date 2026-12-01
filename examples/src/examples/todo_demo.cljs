@@ -1,11 +1,11 @@
 (ns examples.todo-demo
   "A keyed todo list on the v2 runtime, with a log of committed DOM operations."
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
-            [org.replikativ.spindel.v2.dom.browser :as browser]
-            [org.replikativ.spindel.v2.dom.elements :as el]
-            [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
-            [org.replikativ.spindel.v2.dom.render :as render]
-            [org.replikativ.spindel.v2.incremental :as ic]
+  (:require [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.dom.browser :as browser]
+            [org.replikativ.spindel.dom.elements :as el]
+            [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
+            [org.replikativ.spindel.dom.render :as render]
+            [org.replikativ.spindel.incremental :as ic]
             [org.replikativ.spindel.incremental.interval :as iv]
             [examples.shared.logging-discharge :as logging]))
 
@@ -148,9 +148,9 @@
 
 (defn ^:export ^:dev/after-load init []
   (when-not @cleanup
-    (let [world (v2/world)
-          todos (v2/signal world [])
-          mode (v2/signal world :all)
+    (let [world (core/world)
+          todos (core/signal world [])
+          mode (core/signal world :all)
           counter (atom 0)
           log (atom [])
           pending? (atom false)
@@ -174,7 +174,7 @@
                         (when (compare-and-set! pending? true false)
                           (set! (.-textContent ops-label) (str " | Ops: " (count @log)))
                           (refresh-log! panel @log)))))))
-      (let [ctl (binding [v2/*world* world]
+      (let [ctl (binding [core/*world* world]
                   (render/render! container (make-app-spin todos mode update-stats!) discharge))]
         (.addEventListener controls "click" handler)
         (reset! cleanup (fn []
@@ -182,4 +182,4 @@
                           (remove-watch log ::panel)
                           (reset! pending? false)
                           ((:unmount! ctl))
-                          (v2/release-world! world)))))))
+                          (core/release-world! world)))))))

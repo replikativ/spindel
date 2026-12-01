@@ -16,8 +16,8 @@
   (:require [clojure.string :as str]
             [missionary.core :as m]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.v2.core :as v2 #?@(:cljs [:include-macros true])]
-            [org.replikativ.spindel.v2.diagnostics :as diag])
+            [org.replikativ.spindel.core :as core #?@(:cljs [:include-macros true])]
+            [org.replikativ.spindel.diagnostics :as diag])
   #?(:clj (:import [com.sun.management ThreadMXBean]
                    [java.lang.management ManagementFactory])))
 
@@ -77,33 +77,33 @@
 (declare measure-updates run-missionary-graph)
 
 (defn- v2-graph [kind source]
-  (let [leaf (fn [] (v2/spin (iv/get-new (v2/track source))))]
+  (let [leaf (fn [] (core/spin (iv/get-new (core/track source))))]
     (case kind
-      :switch-reactive (let [left (v2/spin (* 2 (iv/get-new (v2/track source))))
-                             right (v2/spin (* 3 (iv/get-new (v2/track source))))]
-                         [(v2/spin (let [n (iv/get-new (v2/track source))]
-                                    (v2/await (if (even? n) left right))))])
-      :switch (let [left (v2/spin 10) right (v2/spin 20)]
-                [(v2/spin (let [n (iv/get-new (v2/track source))]
-                           (+ n (v2/await (if (even? n) left right)))))])
+      :switch-reactive (let [left (core/spin (* 2 (iv/get-new (core/track source))))
+                             right (core/spin (* 3 (iv/get-new (core/track source))))]
+                         [(core/spin (let [n (iv/get-new (core/track source))]
+                                    (core/await (if (even? n) left right))))])
+      :switch (let [left (core/spin 10) right (core/spin 20)]
+                [(core/spin (let [n (iv/get-new (core/track source))]
+                           (+ n (core/await (if (even? n) left right)))))])
       :fanout (mapv (fn [_] (leaf)) (range 100))
-      :chain [(reduce (fn [prev _] (v2/spin (inc (v2/await prev)))) (leaf) (range 50))]
-      :diamond (let [b (v2/spin (* 2 (iv/get-new (v2/track source))))
-                     c (v2/spin (* 3 (iv/get-new (v2/track source))))
-                     d (v2/spin (+ (v2/await b) (v2/await c)))
-                     e (v2/spin (* 2 (v2/await d)))
-                     f (v2/spin (* 3 (v2/await d)))
-                     g (v2/spin (+ (v2/await e) (v2/await f)))]
+      :chain [(reduce (fn [prev _] (core/spin (inc (core/await prev)))) (leaf) (range 50))]
+      :diamond (let [b (core/spin (* 2 (iv/get-new (core/track source))))
+                     c (core/spin (* 3 (iv/get-new (core/track source))))
+                     d (core/spin (+ (core/await b) (core/await c)))
+                     e (core/spin (* 2 (core/await d)))
+                     f (core/spin (* 3 (core/await d)))
+                     g (core/spin (+ (core/await e) (core/await f)))]
                  [d g])
       :fanin (let [children (mapv (fn [_] (leaf)) (range 50))]
-               [(v2/spin (loop [children children total 0]
+               [(core/spin (loop [children children total 0]
                           (if-let [child (first children)]
-                            (recur (next children) (+ total (v2/await child)))
+                            (recur (next children) (+ total (core/await child)))
                             total)))])
       ;; a computation that creates and awaits a fresh owned child per run
-      :child (let [root (v2/spin (let [n (iv/get-new (v2/track source))
-                                      child (v2/spin (* 2 n))]
-                                  (v2/await child)))]
+      :child (let [root (core/spin (let [n (iv/get-new (core/track source))
+                                      child (core/spin (* 2 n))]
+                                  (core/await child)))]
                [root]))))
 
 (declare setting)
@@ -128,16 +128,16 @@
     "none" {:slice-ms nil}))
 
 (defn- v2-world []
-  (v2/world (merge (slice-option) (when (verify-rows?) {:verify-rows? true}))))
+  (core/world (merge (slice-option) (when (verify-rows?) {:verify-rows? true}))))
 
 (defn- settle-census
   "Census after forcing weak-handle drops (JVM) and letting the world
    process them."
   [w]
   #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-              (v2/call-in! w (fn [] nil))
+              (core/call-in! w (fn [] nil))
               (Thread/sleep 20)
-              (v2/call-in! w (fn [] nil)))
+              (core/call-in! w (fn [] nil)))
      :cljs (when-let [gc (aget js/globalThis "gc")] (gc)))
   (let [c (diag/census w)]
     {:rows (reduce + (vals (:rows-by-kind c))) :rows-by-kind (:rows-by-kind c)
@@ -146,7 +146,7 @@
 (defn- v2-release!
   "Release `w`; in the verification pass report rows left after release."
   [w]
-  (let [left (v2/release-world! w)]
+  (let [left (core/release-world! w)]
     (when (verify-rows?)
       #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20)))
          ;; JS: release work continues in later macrotasks (H2 budget and
@@ -167,18 +167,18 @@
 
 (defn- run-v2 [kind n warmup]
   (let [w (v2-world)]
-    (binding [v2/*world* w]
-      (let [source (v2/signal w 0)
+    (binding [core/*world* w]
+      (let [source (core/signal w 0)
             roots (v2-graph kind source)
             values (mapv (fn [_] (volatile! nil)) roots)
             counts (mapv (fn [_] (volatile! 0)) roots)
             failure (volatile! nil)
             cancels (mapv (fn [root value seen]
-                            (v2/observe! root (fn [v err?] (if err? (vreset! failure v) (do (vreset! value v) (vswap! seen inc))))))
+                            (core/observe! root (fn [v err?] (if err? (vreset! failure v) (do (vreset! value v) (vswap! seen inc))))))
                           roots values counts)
             input (volatile! 0)
             census (volatile! nil)
-            measurement (measure-updates #(v2/write! source (vswap! input inc)) warmup n
+            measurement (measure-updates #(core/write! source (vswap! input inc)) warmup n
                                          (when (verify-rows?) #(vreset! census (settle-census w))))
             observed (mapv deref values)
             seen (mapv deref counts)
@@ -291,20 +291,20 @@
         ok (fn [x] (vreset! last-value x) (vswap! seen inc))
         fail (fn [e] (throw e))
         step! (case kind
-                :l0 (fn [] (let [i (vswap! input inc)] (v2/value-async (v2/task i) (fn [v err?] (if err? (fail v) (ok v))))))
+                :l0 (fn [] (let [i (vswap! input inc)] (core/value-async (core/task i) (fn [v err?] (if err? (fail v) (ok v))))))
                 :task-await (fn [] (let [i (vswap! input inc)
-                                         d (v2/deferred w)
-                                         t (v2/task (inc (v2/await d)))]
-                                     (v2/value-async t (fn [v err?] (if err? (fail v) (ok v))))
-                                     (v2/deliver! d i))))
+                                         d (core/deferred w)
+                                         t (core/task (inc (core/await d)))]
+                                     (core/value-async t (fn [v err?] (if err? (fail v) (ok v))))
+                                     (core/deliver! d i))))
         census (volatile! nil)
         ;; *world* is bound once, outside the measured loop (missionary has no
         ;; ambient context to bind). The world barrier is inside the timed
         ;; window: every measured item has been processed when it stops.
-        measurement (binding [v2/*world* w]
+        measurement (binding [core/*world* w]
                       (measure-updates step! warmup n
                                        (when (verify-rows?) #(vreset! census (settle-census w)))
-                                       #?(:clj #(v2/call-in! w (fn [] nil)) :cljs nil)))]
+                                       #?(:clj #(core/call-in! w (fn [] nil)) :cljs nil)))]
     (when-not (and (= (cond-> (+ n warmup) (= kind :task-await) inc) @last-value)
                    (= (+ n warmup) @seen))
       (throw (ex-info "v2 lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
@@ -362,10 +362,10 @@
 (defn- run-v2-particle [n warmup]
   (let [w (v2-world)
         pub (volatile! nil)]
-    (v2/install-handlers! w {:choose (fn [p] (vreset! pub p))})
-    (binding [v2/*world* w]
-      (let [t (v2/task (inc (v2/savepoint :choose nil)))
-            _ #?(:clj (v2/call-in! w (fn [] nil)) :cljs nil)
+    (core/install-handlers! w {:choose (fn [p] (vreset! pub p))})
+    (binding [core/*world* w]
+      (let [t (core/task (inc (core/savepoint :choose nil)))
+            _ #?(:clj (core/call-in! w (fn [] nil)) :cljs nil)
             p (or @pub (throw (ex-info "v2 particle: no publication" {})))
             input (volatile! 0)
             seen (volatile! 0)
@@ -373,22 +373,22 @@
             step! (fn []
                     (let [i (vswap! input inc)
                           before @seen
-                          c (v2/instantiate p)]
-                      (v2/activate! c i)
-                      (v2/value-async (v2/in-world c t)
+                          c (core/instantiate p)]
+                      (core/activate! c i)
+                      (core/value-async (core/in-world c t)
                                       (fn [v err?]
                                         (if (and (not err?) (= v (inc i)))
                                           (vswap! seen inc)
                                           (vreset! bad [i v err?]))))
                       (when-not (== (inc before) @seen)
                         (vreset! bad (or @bad [i :not-delivered-before-release])))
-                      (v2/release-world! c)))
+                      (core/release-world! c)))
             census (volatile! nil)
             measurement (measure-updates step! warmup n
                                          (when (verify-rows?) #(vreset! census (settle-census w))))
             parent-pending (= :pending @(:state p))
             parent-result (volatile! ::none)
-            unawait (v2/value-async t (fn [v _] (vreset! parent-result v)))]
+            unawait (core/value-async t (fn [v _] (vreset! parent-result v)))]
         (unawait)
         (when-not (and (nil? @bad) (= (+ n warmup) @seen) parent-pending (= ::none @parent-result))
           (throw (ex-info "v2 particle mismatch" {:bad @bad :seen @seen :parent-pending parent-pending
@@ -396,7 +396,7 @@
         (let [result (cond-> (assoc measurement :checksum (hash @input) :deliveries @seen
                                     :isolation {:parent-pending parent-pending})
                        (verify-rows?) (assoc :census-warm @census :census-measured (settle-census w)))]
-          (v2/dispose! p)
+          (core/dispose! p)
           (merge result (v2-release! w)))))))
 
 (defn- run-missionary-particle [n warmup]

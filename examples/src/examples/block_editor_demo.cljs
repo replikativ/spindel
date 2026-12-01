@@ -1,10 +1,10 @@
 (ns examples.block-editor-demo
   "A hierarchical contenteditable document rendered by keyed block ID."
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin track]]
-            [org.replikativ.spindel.v2.dom.browser :as browser]
-            [org.replikativ.spindel.v2.dom.elements :as el]
-            [org.replikativ.spindel.v2.dom.foreach :refer [ifor-each]]
-            [org.replikativ.spindel.v2.dom.render :as render]
+  (:require [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.dom.browser :as browser]
+            [org.replikativ.spindel.dom.elements :as el]
+            [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
+            [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.string :as str]
             [org.replikativ.spindel.incremental.deltaable :as d]))
@@ -573,17 +573,17 @@
   (when-not @cleanup
     (reset! id-counter 0)
     (init-sample-data!)
-    (let [world (v2/world)
-          source (v2/signal world (d/unwrap-deltaable @blocks))
+    (let [world (core/world)
+          source (core/signal world (d/unwrap-deltaable @blocks))
           container (.getElementById js/document "editor-container")
-          ctl (binding [v2/*world* world]
+          ctl (binding [core/*world* world]
                 (render/render! container (make-app-spin source)
                                 (browser/make-dom-discharge js/document)))
           listeners [["keydown" handle-keydown false] ["input" handle-input false]
                      ["click" handle-click false] ["focus" handle-focus true] ["blur" handle-blur true]]]
       (add-watch blocks ::render
                  (fn [_ _ _ next-blocks]
-                   (v2/swap-deltas! source (fn [_] [(d/unwrap-deltaable next-blocks)
+                   (core/swap-deltas! source (fn [_] [(d/unwrap-deltaable next-blocks)
                                                     (d/get-deltas next-blocks)]))))
       (doseq [[event handler capture?] listeners]
         (.addEventListener container event handler capture?))
@@ -593,4 +593,4 @@
                         (remove-watch blocks ::render)
                         ((:unmount! ctl))
                         (reset! blocks (d/deltaable-vector []))
-                        (v2/release-world! world))))))
+                        (core/release-world! world))))))

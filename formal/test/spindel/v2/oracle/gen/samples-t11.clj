@@ -3,47 +3,47 @@
 ;; outer computation subscribes or reruns after the signal write.
 (ns samples-t11
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [spin task track await]]
-            [org.replikativ.spindel.v2.verify :as verify]
+  (:require [org.replikativ.spindel.core :as core :refer [spin task track await]]
+            [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
-(def dir "formal/test/spindel/v2/oracle/")
+(def dir "formal/test/spindel/core/oracle/")
 (defn dump! [path l]
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])
-(defn vworld [acc] (v2/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
-(defn- in [w g] (binding [v2/*world* w] (g)))
+(defn vworld [acc] (core/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
+(defn- in [w g] (binding [core/*world* w] (g)))
 
 (defn finish! [n w acc]
-  (v2/release-world! w)
-  (assert (true? (v2/await-complete w 2000 :timeout)) "the world completes")
+  (core/release-world! w)
+  (assert (true? (core/await-complete w 2000 :timeout)) "the world completes")
   (prn (dump! (str dir "log-sample-" n "-w.edn") (verify/log w)))
   (assert (empty? @acc) (pr-str @acc)))
 
 ;; 63
 (let [acc (atom []) w (vworld acc) seen (promise)
-      [s d c] (in w #(let [s (v2/signal 0) d (v2/deferred)]
+      [s d c] (in w #(let [s (core/signal 0) d (core/deferred)]
                        [s d (spin (try :v
                                        (finally
                                          (let [x (iv/get-new (track s))]
                                            (when (= 1 x) (await d))))))]))]
-  (v2/observe! c (fn [v err?] (deliver seen [(if err? (:spindel/invalid (ex-data v)) v) err?])))
+  (core/observe! c (fn [v err?] (deliver seen [(if err? (:spindel/invalid (ex-data v)) v) err?])))
   (assert (= [:finalizer true] (deref seen 2000 :timeout)))
-  (v2/write! s 1)
-  (v2/deliver! d :late)
+  (core/write! s 1)
+  (core/deliver! d :late)
   (finish! 63 w acc)
   (java.lang.ref.Reference/reachabilityFence [s d c]))
 
 ;; 64
 (let [acc (atom []) w (vworld acc) runs (atom 0) seen (promise) changed (promise)
-      [s inner c] (in w #(let [s (v2/signal 0)
+      [s inner c] (in w #(let [s (core/signal 0)
                          inner (spin (iv/get-new (track s)))]
-                     (v2/observe! inner (fn [v err?] (when (and (not err?) (= v 1)) (deliver changed v))))
+                     (core/observe! inner (fn [v err?] (when (and (not err?) (= v 1)) (deliver changed v))))
                      [s inner (spin (try (swap! runs inc) :v (finally (await inner))))]))]
-  (v2/observe! c (fn [v err?] (deliver seen [(:spindel/invalid (ex-data v)) err?])))
+  (core/observe! c (fn [v err?] (deliver seen [(:spindel/invalid (ex-data v)) err?])))
   (assert (= [:finalizer true] (deref seen 2000 :timeout)))
-  (v2/write! s 1)
+  (core/write! s 1)
   (assert (= 1 (deref changed 2000 :timeout)))
   (assert (= 1 @runs) "only the live inner computation reruns")
   (finish! 64 w acc)
@@ -51,8 +51,8 @@
 
 ;; 65
 (let [acc (atom []) w (vworld acc)
-      t (in w #(task (v2/leave-finalizer!) :unreached))
-      r (try (v2/value t 2000 :timeout) (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))]
+      t (in w #(task (core/leave-finalizer!) :unreached))
+      r (try (core/value t 2000 :timeout) (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))]
   (assert (= :finally-leave r) "the task fails with the refusal")
   (finish! 65 w acc))
 
