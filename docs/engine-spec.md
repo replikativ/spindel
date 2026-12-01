@@ -274,7 +274,7 @@ the remaining obligations for formal acceptance.
     2026-11-17, option C): **seal, diff, resolver merge, transfer.**
     `seal(W)` refuses host admissions (task and computation starts from the
     host, observe) and every host source change (write, swap, deliver, post,
-    semaphore release, append, close) until `unseal(W)`; bodies and
+    semaphore release, append, close, rerun) until `unseal(W)`; bodies and
     propagation continue. A refusal throws `{:spindel/sealed true}` to a
     waiting caller; an item admitted before the seal and processed after it
     is a refused log entry (an observe's callback receives the refusal).

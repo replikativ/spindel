@@ -4504,21 +4504,30 @@
    `mark-dirty!`). Its next run starts from the body. A live computation is
    invalidated at once (an epoch step, marking its creditors) and runs again
    if demanded; an idle one becomes invalid and runs when next demanded.
-   Throws for a handle that is not a computation."
+   Throws for a bound handle that is not a computation. A host source
+   change (T27), refused as `write!` is: before its item, ::sealed in a
+   sealed world (C2) and ::released in a released one (T21), also when the
+   caller holds the world's gate (an item or callback of it), except a
+   run's own slice (Z#40); in the item, without a state change (a refused
+   log entry), when the seal or release landed while it was queued or an
+   unbound handle turns out not to be a computation."
   [h]
   (admit-kind! h :rerun)
-  (host-call! (world-of h)
-              #(let [c (row-of h) w (processing-world*)]
-                 (when-not (comp? c)
-                   (throw (invalid-op :rerun "rerun! is for computations")))
-                 (if (g c rw/C-IDLE)
-                   (s! c rw/C-VALIDITY :invalid)
-                   (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
-                       (s! c rw/C-RESTART true)
-                       (mark-from! w c)
-                       (maybe-schedule! w c)))
-                 (commit! w [:rerun (g c rw/ID)])
-                 nil)))
+  (let [w (world-of h)]
+    (admit-change! w)
+    (admit-world! w)
+    (host-call! w
+                #(let [c (row-of h) w (processing-world*)]
+                   (if (or (nil? c) (not (kind-ok? c :rerun)) (host-shut? w))
+                     (refuse! w [:rerun (some-> c (g rw/ID))])
+                     (do (if (g c rw/C-IDLE)
+                           (s! c rw/C-VALIDITY :invalid)
+                           (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
+                               (s! c rw/C-RESTART true)
+                               (mark-from! w c)
+                               (maybe-schedule! w c)))
+                         (commit! w [:rerun (g c rw/ID)])))
+                   nil))))
 
 (defn unborn-ex []
   (control-ex "instance not activated: only writes before activate! (S3)" {:spindel/unborn true}))
@@ -6466,7 +6475,8 @@
 (defn seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
    observe) and host source changes (write, swap, deliver, post, release,
-   append, close) until `unseal!`; its bodies and propagation continue.
+   append, close, rerun) until `unseal!`; its bodies and propagation
+   continue.
    Idempotent. A sealed world's `diff` is stable once it is quiescent."
   [w]
   (host-call-for! :seal w #(do (hs/flag-set! (g w rw/W-SEALED) true) nil)))
