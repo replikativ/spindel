@@ -232,12 +232,16 @@ the layer-2 operations and compares every committed state and every refusal.
 
 ## The properties, each with its pointers
 
-Files are under [`formal/src/spindel/`](../formal/src/spindel/). The statements are
-paraphrases; the source is the theorem. The Status column uses the words of the model's README:
-**proved** (a theorem), **partial** (some clauses proved), **oracle only** (an executable check on
-replayed engine states, no theorem), **out of scope** (not modelled, by design). For I11a–I16, L1–L3
-and P1–P12 use the [invariant table](../formal/README.md#invariant-table) of that README, which this
-table shortens.
+The status of every §6 invariant and law, P1–P12, D0 and the gate G5 lives in one place,
+[`formal/STATUS.md`](../formal/STATUS.md): one row each, with its theorems (file:line, computed) and
+its gap, checked by the formal suite. In short: I5, I9, I10, I13 (as guard theorems), I14, I4, L1, L3,
+L4 and L5's safety half are proved for every world reachable by `Item`s; I8 under the model-only guard `cur-closed` (P10
+open); I1, I2, I3, I6, I7, I11a, I12, I15 and I16 are partial; I11b is a census gate. The exact
+readings are in [`formal/docs/readings.md`](../formal/docs/readings.md).
+
+The table below lists the headline theorems. Files are under
+[`formal/src/spindel/`](../formal/src/spindel/). The statements are paraphrases; the source is the
+theorem.
 
 | Property | Plain statement | Status | Spec | Theorem | File |
 |---|---|---|---|---|---|
@@ -245,19 +249,6 @@ table shortens.
 | The empty world is fine | `inv empty-world`. | proved | [§11](engine-spec.md#11-verification-plan-non-normative) item 2 | `inv-empty` | [`top.clj`](../formal/src/spindel/top.clj) |
 | Every step keeps the invariant | If `inv w`, then `inv` holds in the world after `world-step w it`, for every item, accepted or refused. The only premise is `inv w`. | proved | [§5.1](engine-spec.md#51-transitions), §6, §11 item 2 | `inv-step`; its core `step-chain` (`chain w` gives `chain` after the step) | [`top.clj`](../formal/src/spindel/top.clj), [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
 | Every reachable world is fine | Every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/src/spindel/top.clj) |
-| I1 ownership | Scopes have parents; tasks, resources and attached sources have owners or a cleanup entry; a detached source is closed. | proved | §6 | `step-lit-i1-total` | [`inv/i1_runs.clj`](../formal/src/spindel/inv/i1_runs.clj) |
-| I2 referential integrity | Edges, activations and their members name existing rows. Not covered: "every basis member exists or is idle" and some member edges. | partial | §6 | `step-well-formed-total`, `step-chain-start`, `step-chain` | [`inv/base.clj`](../formal/src/spindel/inv/base.clj), [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
-| I3 liveness | Every row is retained: in `live(W)`, in storage, in a cleanup entry, or admitted by §3.4. | proved | §6, [§3](engine-spec.md#3-retention) | `step-i3-inv` | [`completion/quiet_world.clj`](../formal/src/spindel/completion/quiet_world.clj) |
-| I4 work is reachable | A run that is not done is in `live(W)`; a done run that is not retired has a cleanup entry. | proved | §6 | `step-i4-p3` (accepted steps), `step-chain-to-i1-runs` | [`inv/base.clj`](../formal/src/spindel/inv/base.clj), [`inv/i1_runs.clj`](../formal/src/spindel/inv/i1_runs.clj) |
-| I5 consumption | No `wait` edge without its activation; no armed `dep` edge on a final debtor; an `observe` edge's `seen` never exceeds its debtor's version. | proved | §6 | `step-i5-total`, `step-i5-seen-total`, `step-lit-i5-dep-final-total`, `step-i5-wait` | [`inv/base.clj`](../formal/src/spindel/inv/base.clj), [`inv/i5.clj`](../formal/src/spindel/inv/i5.clj), [`inv.clj`](../formal/src/spindel/inv.clj) |
-| I6 continuation placement | Continuations exist only in activations, `dep` edges, finalizer boundaries and scheduled slices. The model treats continuations as opaque ids. | out of scope | §6 | none | none |
-| I7 idle shape | An idle computation has no edges, no run, an empty basis and no adoption. The empty-basis clause is oracle only. | partial | §6 | `step-lit-i7-total` | [`inv/base.clj`](../formal/src/spindel/inv/base.clj) |
-| I8 closed scopes | A closed scope owns no run that is not done and no open source. The proof uses the model-only guard `cur-closed`; that the guard never fires (P10) is open. | proved, under that guard | §6 | `step-lit-i8-total` | [`inv/i8.clj`](../formal/src/spindel/inv/i8.clj) |
-| I9 unwinding | An unwinding run has no ordinary activation; its resources are cancelling or fired. Z#66 is not modelled. | proved for synchronous finalizers | §6 | `step-i9`, `step-lit-i9-res-total`, `step-edge-kinds` | [`inv.clj`](../formal/src/spindel/inv.clj), [`inv/base.clj`](../formal/src/spindel/inv/base.clj), [`inv/members/cascade.clj`](../formal/src/spindel/inv/members/cascade.clj) |
-| I10 runs | A computation has at most one current run; a task has exactly one run until it completes; at most one run holds the slice. | proved | §6 | `step-lit-i10-current-total`, `alive-run-latest-i10-comp`, `step-lit-i10-task-total`, `step-i10-slice` | [`inv/i10.clj`](../formal/src/spindel/inv/i10.clj), [`inv/alive_runs.clj`](../formal/src/spindel/inv/alive_runs.clj), [`inv/base.clj`](../formal/src/spindel/inv/base.clj), [`inv.clj`](../formal/src/spindel/inv.clj) |
-| I11a–I16 | I11a, I14: proved. I12: the rank order is proved, the `::cycle` refusal is not. I13: guard lemmas only. I11b: out of scope. I15: not modelled. I16: the run half and LOC3 are proved, the rest is oracle only. | mixed | §6 | `step-i11a-total`, `step-i14-total`, `step-rank-total`, `i13-fire-dep-live`, `loc1-runs`, `sys-reach-rinv` | see the [invariant table](../formal/README.md#invariant-table) |
-| L4 no resurrection | If the item's validity token is invalid (`raw-token-ok w it = false`), the step is a refusal and the world is unchanged. | proved | §6 L4, §2 (validity tokens) | `step-l4` | [`engine.clj`](../formal/src/spindel/engine.clj) |
-| L5 admission, safety half | In a world that satisfies `chain` and is `quiescent`, take a computation that is waiting (not idle and not live). Then these three cannot all hold: nothing in its cone is blocked, no non-idle `needs-run` computation in its cone is eligible, and every parked task in its cone is blocked. So one of the spec's three cases holds. That the third case is a cyclic wait among tasks is a paper step; the liveness half is a paper argument. | proved (safety half) | §6 L5, [§4.5](engine-spec.md#45-coherence-and-scheduling-r6-v1-v2-w1-w7) | `l5-safety-total` | [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
 | Rule R leaves no orphan (P9) | If `well-formed w` and `rule-r-safe w`, then `no-orphans (rule-r w)`. | proved | [§3.3](engine-spec.md#33-rule-r-a3-x10) | `rule-r-no-orphans`; the other loops: [progress obligations](../formal/README.md#progress-obligations) | [`inv/i1_owners.clj`](../formal/src/spindel/inv/i1_owners.clj) |
 | Layer 2: every reachable system is fine | `SysReach cells pubs` gives `sysinv cells pubs`: every live world and every live publication's basis satisfies `inv`; a live complete cell is ready; every live world is quiet-compatible; the host joins are well formed. The guards of the operations are premises of `SysReach`. | proved, under those guards | [§8](engine-spec.md#8-layer-2-forks-and-savepoints) (F5), §11 item 2 | `sys-reach-inv` | [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj) |
 | Fork-local retirement comes first | In every reachable system, a cell whose fork-local retirement is pending has processed no item. | proved | §6 I16 (Z#77) | `sys-reach-rinv` | [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj) |
@@ -352,12 +343,14 @@ The full account is the model's [trust boundary](../formal/README.md#trust-bound
   differs from the spec's wording.
 - **No liveness.** L2 (join) and the liveness half of L5 are paper arguments. Some loops have fuel
   with no sufficiency theorem (the I12 raise loop, blockedness, the dirty cone, `cur-scope`).
-- **Open or partial invariants.** I2, I7 and I13 are partial; I15 is not modelled; I6 and I11b are
-  out of scope; P10 (the guard `cur-closed` never fires) is open; parts of I16 are oracle only.
+- **Open or partial invariants.** See [`formal/STATUS.md`](../formal/STATUS.md): I1, I2, I3, I6, I7,
+  I11a, I12, I15 and I16 are partial, I11b is a census gate, and P10 (the guard `cur-closed` never
+  fires) is open.
 - **Planned behaviour.** Z#66 (asynchronous finalizers, T23–T26, world close and join) is neither
   implemented nor modelled.
-- **Not modelled at all:** host ingress and threads (H1–H4), the host `rerun` (T27), continuations
-  and bodies, deltas.
+- **Not modelled at all:** host ingress and threads (H1–H4), continuations and bodies, deltas. The
+  host `rerun` (T27) is modelled, but only its well-formedness is proved; it becomes an `Item` on the
+  kind-2 branch.
 
 Three gaps concern the re-entry rule in particular:
 
@@ -382,8 +375,8 @@ Three gaps concern the re-entry rule in particular:
    one screen.
 5. [formal/README.md, the reading list](../formal/README.md#reading-list-the-whole-proof-in-14-stops):
    the step proof in 14 stops.
-6. [formal/README.md, the invariant table](../formal/README.md#invariant-table): status per
-   invariant and per progress obligation.
+6. [formal/STATUS.md](../formal/STATUS.md): status per invariant and per progress obligation,
+   with theorems and gaps.
 7. [formal/notes/LAYER2.md](../formal/notes/LAYER2.md), then
    [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj): forks, savepoints and the MVCC
    refinement.

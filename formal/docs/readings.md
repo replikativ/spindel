@@ -18,7 +18,9 @@ decision or justification the code cites, and an assessment:
   oracle compares its consequences;
 - **needs sign-off**: the model and the spec wording disagree in substance, so either the spec text
   or the model has to change, and that is the user's decision;
-- **unclear**: not settled from the code; the entry says what is missing.
+- **unclear**: not settled from the code; the entry says what is missing;
+- **spec aligned**: the spec wording was changed to the intended behaviour the model already had
+  (branch `docs/spec-wording-formal`, 2026-12-01); the entry quotes the new wording.
 
 Where an entry says "documented", the reading is listed in a docstring and the code was checked
 against the docstring. Engine.clj's B1–B24 were not all re-derived from the spec text; those are marked "not re-verified".
@@ -28,18 +30,22 @@ against the docstring. Engine.clj's B1–B24 were not all re-derived from the sp
 ## §0 G5 (proof gate)
 
 **G5-1. "Safety (I1–I13, L1, L4 and the safety half of L5) is a proof gate".**
-Spec: `docs/engine-spec.md:483-485`. §11 item 2 says "Covered by `inv`: I1, I3, I4, I5, I8, I9 …, I10,
-I11a, I12 …, I14" (`docs/engine-spec.md:2080-2082`).
+Spec: `docs/engine-spec.md` §0. §11 item 2 says "Covered by `inv`: I1, I3, I4, I5, I8, I9 …, I10,
+I11a, I12 …, I14" (`docs/engine-spec.md` §11).
 Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
-(`formal/src/spindel/top.clj:36-37`). The I-by-I comparison is in `tier2-findings.md`. In short:
+(`formal/src/spindel/top.clj:36-37`). The I-by-I comparison is summarized in `formal/STATUS.md`. In short:
 - I2, I6, I7 and I13 are partial or are guard lemmas;
 - I11b is a census gate;
 - I8 holds under a model-only guard;
 - the first half of I4 is a step lemma for accepted steps only, not a conjunct of `inv`;
 - `WorldReach` excludes the lexical cleanup items and T27.
 
-Assessment: **needs sign-off**. Either G5 and §11 item 2 are narrowed to what is proved, or the gaps
-are closed. See finding F2.
+Assessment: **spec aligned**. G5 now states what the gate proves, per `formal/STATUS.md`: what is
+proved for every world reachable by `Item`s (I4's first half and L1 through `reach-i4`/`reach-l1`, for
+layer-1 worlds only, since `sysinv` carries only `inv`), I8 under the `cur-closed` guard, the partial
+items (I1 as the model states it, I2, I6, I7, I3 and I11a while roots 5 and 6 are vacuous, I12's
+budget, I15, I16), I11b as a census gate, and what lies outside the inductions (T27 with only
+well-formedness, T23–T26, the oracle's allocator skips). §11 item 2 says the same.
 
 ---
 
@@ -47,7 +53,7 @@ are closed. See finding F2.
 
 **S2-1. `CompRow.tomb`** (`formal/src/spindel/state.clj:121-135`, the field at :128).
 The spec has no such field. §3.2 says only that a cleanup entry retains "its body entity as a
-tombstone when the entity has no other reason" (`docs/engine-spec.md:784`).
+tombstone when the entity has no other reason" (`docs/engine-spec.md` §3.2).
 - Model: a Boolean set by Rule R's demotion of a computation that has neither a result nor a handle
   (`comp-tomb-row`, `formal/src/spindel/rule.clj:274-278`; `comp-demote-row`, :284-289).
 - It is read by three decisions:
@@ -62,7 +68,7 @@ Assessment:
   re-sync uses: not idle, no result, `handles = 0`, `C.run` set and `C.run` in `cleanup`
   (`formal/test/spindel/oracle.clj:245-247`). No theorem states that.
 - The `handle-new` refusal **needs sign-off**. No spec text that refuses a new handle on a
-  tombstone. Z#29 (`docs/engine-spec.md:58-61`) only says when a new handle adds 1.
+  tombstone. Z#29 (`docs/engine-spec.md` "History and tags") only says when a new handle adds 1.
 
 See finding F7.
 
@@ -93,16 +99,17 @@ compares results.
 ### §3.1 Roots
 
 **R3.1-1. The root scope is a root even after release.**
-Spec: root 1 is "the world root scope while the world is not released" (`docs/engine-spec.md:730`).
+Spec: root 1 is "the world root scope while the world is not released" (`docs/engine-spec.md` §3.1).
 Model: every root-kind scope is a root (`roots`, `formal/src/spindel/retain.clj:211-217`). The docstring
 says "Z#56: also after release-world, the root scope is never removed; T21 revokes the host's roots
 below" (`formal/src/spindel/retain.clj:38-40`).
-Assessment: **sound**, and it matches Z#56 (`docs/engine-spec.md:143-146`) and I11a's administrative
-allowance (`docs/engine-spec.md:1355`). The §3.1 wording is stale and should be aligned (a doc change).
+Assessment: **spec aligned**. §3.1 root 1 now reads "the world root scope, also after the world is
+released: it is never removed (Z#56), and T21 revokes the host's roots instead", matching I11a's
+administrative allowance.
 
 **R3.1-2. Host-wait edges are roots through `is-observe = host-cred`.**
 Model: `formal/src/spindel/retain.clj:201-202`; `host-cred` includes a wait edge with creditor 0
-(`formal/src/spindel/state.clj:212-213`). This matches root 7 (`docs/engine-spec.md:736`).
+(`formal/src/spindel/state.clj:212-213`). This matches root 7 (`docs/engine-spec.md` §3.1).
 Assessment: **sound**. Note that `host-cred` also exempts these edges from "creditor is an activation"
 in `well-formed` (`formal/src/spindel/edits.clj:403-405`). That is the source of reading I5-1.
 
@@ -115,11 +122,11 @@ in `well-formed` (`formal/src/spindel/edits.clj:403-405`). That is the source of
 4. Savepoint edges are retained explicitly and as members.
 5. 0 means "none".
 
-Assessment: **sound**. They are representation choices consistent with `docs/engine-spec.md:742-761`.
+Assessment: **sound**. They are representation choices consistent with `docs/engine-spec.md` §3.2.
 
 **R3.2-6. Prefix candidates are not retention edges.**
-§3.2 lists "its `basis` (including candidates until release)" (`docs/engine-spec.md:748`), and I2 says
-"Prefix candidate status adds no retention reference" (`docs/engine-spec.md:1346`). Model:
+§3.2 lists "its `basis` (including candidates until release)" (`docs/engine-spec.md` §3.2), and I2 says
+"Prefix candidate status adds no retention reference" (`docs/engine-spec.md` §6 I2). Model:
 `retain-succ` has no contribution from `prefix-creations` or `prefix-reads`
 (`formal/src/spindel/retain.clj:189-196`), and the field comment says that candidates "identify
 existing basis entries and dep edges. Rule R already retains both" (`formal/src/spindel/state.clj:131`).
@@ -132,16 +139,16 @@ These readings are documented in `formal/src/spindel/rule.clj:72-110`.
 
 **R3.3-1** (rule.clj reading 1, :73-74). "Work owned by S" means the non-done runs of tasks owned in
 S's subtree. Computations owned there are not cancelled.
-Assessment: **sound** with §3.2 ("its owner scope does not keep it", `docs/engine-spec.md:756-757`).
-It is the basis of reading I8-1, which needs sign-off.
+Assessment: **sound** with §3.2 ("its owner scope does not keep it", `docs/engine-spec.md` §3.2).
+It is the basis of reading I8-1 (spec aligned).
 
 **R3.3-2** (readings 2, 3 and 6, :75-77 and :84-86). These cover T14's children (the whole subtree),
 T16 closing run scopes, and the definition of "subtree empty".
-Assessment: **sound**. Not re-verified clause by clause against T16 (`docs/engine-spec.md:1236`).
+Assessment: **sound**. Not re-verified clause by clause against T16 (`docs/engine-spec.md` §5.1 T16).
 
 **R3.3-3** (reading 4, :78-81). A cancelled task without a result gets `err ::cancelled` and becomes
 final (Z#39).
-Assessment: **sound** (`docs/engine-spec.md:85-86`).
+Assessment: **sound** (`docs/engine-spec.md` "History and tags").
 
 **R3.3-4** (reading 5, :82-83). "The head finalizer's cleanup slice is not represented: `slice` is
 unchanged by cancel".
@@ -150,33 +157,36 @@ Assessment: **sound** for the ordinary items. The cleanup slice is modelled sepa
 
 **R3.3-5** (reading 7, :87-89). Validity of an edge that never consumed a version is `(0, 0)`. Debtor
 0 never exists, so validation fails.
-Assessment: **sound** (Z#24, `docs/engine-spec.md:815-817`).
+Assessment: **sound** (Z#24, `docs/engine-spec.md` §3.3).
 
 **R3.3-6. A third demotion outcome: the tombstone.**
 Spec §3.3 step 1.3: idle if it has a result or `handles > 0`, "otherwise it is removed"
-(`docs/engine-spec.md:810-819`). Model: idle, *or a tombstone when it is the body entity of a cleanup
+(`docs/engine-spec.md` §3.3). Model: idle, *or a tombstone when it is the body entity of a cleanup
 entry*, or removed (`formal/src/spindel/rule.clj:36-39`, :274-289). §3.3's proof-shape sentence says
-"no non-done run or non-idle computation outside `live`" (`docs/engine-spec.md:837-840`). The model
+"no non-done run or non-idle computation outside `live`" (`docs/engine-spec.md` §3.3). The model
 exempts tombstones (`normalized`, `formal/src/spindel/rule.clj:1097-1102`).
-Assessment: **needs sign-off** (wording only). §3.2 already introduces tombstones
-(`docs/engine-spec.md:784`), but §3.3 step 1.3 and the proof-shape sentence should name the third
-outcome and its exemption.
+Assessment: **spec aligned**. §3.2 defines the tombstone once (kept until its computation's last
+unretired run retires; idle if the demotion found a result or handles, otherwise not idle with no edges
+and no validity), §3.3 step 1.3 demotes only computations that are not tombstones and names the
+tombstone outcome, the termination measure counts non-idle computations that are not tombstones
+(`comp-active`), the proof shape exempts them (`comp-normalized`), and §3.4 keeps an idle tombstone
+with `handles = 0` (`run-stored`).
 
 **R3.3-7** (readings 8, 13 and 14, :90-91 and :101-105). Detach is state-based and runs before the loop
 and in every round. Detach also applies to computations (Z#23). Rule R repeats rounds until there are
 no orphans (Z#25).
-Assessment: **sound** (`docs/engine-spec.md:829-834`).
+Assessment: **sound** (`docs/engine-spec.md` §3.3).
 
 **R3.3-8** (reading 16, :106-110). Closing a source wakes its member edges and wait edges, and then T10
 runs. Tracks (non-member dep edges) are not invalidated by a close.
-Assessment: **sound** per Z#53 (`docs/engine-spec.md:117-121`). Not re-verified for the "tracks"
+Assessment: **sound** per Z#53 (`docs/engine-spec.md` "History and tags"). Not re-verified for the "tracks"
 clause.
 
 ### §3.4 Admissions
 
 **R3.4-1. Admission policy: keep while `handles > 0`; never drop by policy.**
 Model: `formal/src/spindel/retain.clj:59-63` and :285-299. Spec: an idle computation "may be dropped at
-any time" and "must be dropped when `handles = 0`" (`docs/engine-spec.md:844-848`).
+any time" and "must be dropped when `handles = 0`" (`docs/engine-spec.md` §3.4).
 Assessment: **sound**. The model picks one admissible policy. The oracle forces the engine to use the
 same one. That is a property of the oracle, not of the spec.
 
@@ -187,7 +197,7 @@ Assessment: **sound**. It does not affect retention.
 
 **R3-S1. Storage = finalizer refs of live runs, closed upward under the current parent chain**
 (`formal/src/spindel/retain.clj:50-52`, :281-282).
-Assessment: **sound** (`docs/engine-spec.md:763-772`, Z#38/Z#52).
+Assessment: **sound** (`docs/engine-spec.md` §3.2, Z#38/Z#52).
 
 **R3-S2. `CleanupRow.rows` is model state that feeds the filter, and the oracle compares only the
 cleanup keys.**
@@ -195,7 +205,7 @@ cleanup keys.**
 - `canon` keeps only the cleanup keys (`formal/test/spindel/oracle.clj:417`).
 
 Assessment: **sound** as a representation, provided the recorded rows equal what the spec says an
-entry retains (`docs/engine-spec.md:776-785`). The oracle checks this only through the
+entry retains (`docs/engine-spec.md` §3.2). The oracle checks this only through the
 consequences, namely which rows survive the filter.
 
 ---
@@ -239,10 +249,10 @@ These are documented in `formal/src/spindel/engine.clj:75-192`.
 closed are refused.**
 - Definition: `formal/src/spindel/engine.clj:2912-2921`.
 - Used at `formal/src/spindel/engine.clj:3584` (`create-source`) and :3599 (`spawn`).
-- Spec T1 and T4 (`docs/engine-spec.md:1221`, :1224) have no such refusal.
+- Spec T1 and T4 (`docs/engine-spec.md` §5.1, T1 and T4 rows) have no such refusal.
 - Decision: "a reachable-equivalent guard … that keeps I8's proof local" (`formal/src/spindel/engine.clj:2912-2915`).
-- The obligation that the guard never fires is P10, which is open (`formal/README.md` Progress
-  obligations; `docs/engine-spec.md:2097-2099`).
+- The obligation that the guard never fires is P10, which is open (`formal/STATUS.md` P10 row;
+  `docs/engine-spec.md` §11).
 - The engine has no such check: it creates the row under `current-scope!` unconditionally
   (`src/org/replikativ/spindel/core.cljc:4021-4023` for sources, :3325-3327 for spawn).
 
@@ -251,14 +261,14 @@ oracle would report an acceptance divergence (`replay`'s `(not= accepted m-acc)`
 engine accepts. See finding F3 for the tripwire, which does not run where the docstrings say it does.
 
 **R-G2. T6 is refused when the I12 rank raise exhausts its budget.**
-README I12 row ("T6 can also refuse on rank-raise exhaustion"). Spec I12 (`docs/engine-spec.md:1357`)
+`formal/STATUS.md` I12 row ("T6 can also refuse on rank-raise exhaustion"). Spec I12 (`docs/engine-spec.md` §6 I12)
 names only the `::cycle` refusal.
 Assessment: **needs sign-off**, for the same reason as R-G1. Proving that the budget suffices is open
 (the spec says so). The oracle detects a firing as an acceptance divergence.
 
 **R-G3. `complete` with result tag `none` is refused** (`complete-refused`,
 `formal/src/spindel/engine.clj:2929-2930`).
-Assessment: **sound**. Z#50 says a result is `ok` or `err`, never none (`docs/engine-spec.md:99-100`),
+Assessment: **sound**. Z#50 says a result is `ok` or `err`, never none (`docs/engine-spec.md` "History and tags"),
 so the item is malformed.
 
 **R-G4. `handle-new` on a tombstone is refused** (`formal/src/spindel/engine.clj:2017`).
@@ -266,7 +276,7 @@ See S2-1. Assessment: **needs sign-off**.
 
 ### Other transition readings
 
-**R-T6-1. "Loser tasks created by R for this await" (T6, `docs/engine-spec.md:1226`; Z#61, :182-185).**
+**R-T6-1. "Loser tasks created by R for this await" (T6, `docs/engine-spec.md` §5.1 T6; Z#61 in "History and tags").**
 - Model: the losers are the tasks in the item's `mine` list (stored as `spawned`) that are owned by
   `R.scope`, whose run is alive, and on which no edge exists (`loser-task`,
   `formal/src/spindel/engine.clj:2069-2072`; B9, :109-112).
@@ -284,24 +294,24 @@ Assessment: **needs sign-off**. The engine and the model agree with each other, 
 show a deviation from the spec sentence.
 
 **R-T4-1. The run scope of a task owned by a computation has parent 0.**
-- Spec T4: "run scope with parent `K.owner`" (`docs/engine-spec.md:1224`).
+- Spec T4: "run scope with parent `K.owner`" (`docs/engine-spec.md` §5.1 T4).
 - Model: `task-scope-parent w owner = if (scope-has w owner) owner 0`
   (`formal/src/spindel/engine.clj:649`), used by `spawn-rows` (:652-654).
 
 Assessment: **sound** as a representation, since a computation id names no scope. The spec sentence
-and I1 (`docs/engine-spec.md:1345`) do not cover this case. See I1-1.
+and I1 (`docs/engine-spec.md` §6 I1) do not cover this case. See I1-1.
 
 **R-T4-2. "Current scope" (B15).**
 - Model: the largest id among `R.scope` and the open explicit scopes reachable from it through open
   explicit children (`formal/src/spindel/engine.clj:672-675`).
 - Engine: the top of the run's own scope stack (`R-SCOPES`), else the run scope
   (`src/org/replikativ/spindel/core.cljc:1317-1323`).
-- Spec: "Owner is the current scope" (`docs/engine-spec.md:1221`).
+- Spec: "Owner is the current scope" (`docs/engine-spec.md` §5.1 T1).
 
 Assessment: **unclear**. The two agree when every open explicit child of a run's scope chain was opened
 by that run and ids grow with nesting. That this holds in every reachable world is not established.
 The oracle compares owners, so a disagreement would show as a divergence. Fuel sufficiency of
-`cur-scope` is also listed as open (`docs/engine-spec.md:2052-2053`).
+`cur-scope` is also listed as open (`docs/engine-spec.md` §11).
 
 **R-T9-1. Savepoint edges do nothing when they fire in layer 1.**
 `fire-savepoint-todo w e = w` (`formal/src/spindel/step.clj:547-548`, used at :559; docstring :172-173,
@@ -323,26 +333,30 @@ This section covers the readings where the model's predicate differs from the §
 coverage table (which predicates are conjuncts of `inv`) is in `tier2-findings.md`.
 
 **I1-1. Scope parents: parent 0 is allowed for every non-root scope.**
-- Spec: "every non-root scope has an existing parent" (`docs/engine-spec.md:1345`).
+- Spec (before 2026-12-01): "every non-root scope has an existing parent" (§6 I1).
 - Model: `lit-scope-parent` accepts root kind, `parent = 0`, or an existing parent
   (`formal/src/spindel/inv.clj:105-106`).
 - The docstring justifies the 0 case by "Z#26 computation run scope" (`formal/src/spindel/inv.clj:37`).
   The predicate does not restrict the exemption to that kind of scope, and the model does create other
   parent-0 scopes: run scopes of tasks owned by a computation (R-T4-1).
 
-Assessment: **needs sign-off**. Either the spec's I1 names the parent-less scopes (a computation's run
-scope, and the run scope of a computation-owned task), or the predicate is narrowed to exactly those
-scopes (a model change).
+Assessment: **spec aligned** for the wording: I1 now reads "every non-root scope has an existing
+parent, except a computation run's scope and the run scope of a task owned by a computation, which have
+none (Z#26; R-T4-1)". The model's predicate is weaker (parent 0 for any kind of scope), so I1 is listed
+as partial (STATUS.md, G5); narrowing the predicate is model work, not done.
 
 **I1-2. Tasks may have owner 0 (detached) with no cleanup entry.**
 - Spec I1: "Every task, resource and non-detached source has an existing owner, or belongs to a cleanup
-  entry" (`docs/engine-spec.md:1345`).
+  entry" (`docs/engine-spec.md` §6 I1).
 - Model: `task-owner-ok` accepts owner 0 (`formal/src/spindel/inv.clj:88-89`; `lit-i1-own`,
   `formal/src/spindel/inv/i1_owners.clj:950-952`).
 - Spec §3.3 step 2 itself detaches tasks: "every source or task that survives and whose owner is removed
-  gets `owner := ⊥`" (`docs/engine-spec.md:829-834`).
+  gets `owner := ⊥`" (`docs/engine-spec.md` §3.3).
 
-Assessment: **needs sign-off** (spec change): I1's sentence contradicts §3.3. The model follows §3.3.
+Assessment: **spec aligned** for the wording: I1 now reads "Every resource, non-detached task and
+non-detached source has an existing owner, or belongs to a cleanup entry … a detached task only finishes
+its cleanup (§3.3 step 2)". The model's `task-owner-ok` accepts owner 0 for every task and does not
+state the cleanup-only clause, so I1 is listed as partial.
 
 **I1-3. Computations may have owner 0** (Z#23, `formal/src/spindel/inv.clj:93-94`).
 Assessment: **sound**. The spec's I1 does not mention computation owners.
@@ -358,26 +372,27 @@ The second half is `r3-ok` in `i1-runs` (`formal/src/spindel/inv/i1_runs.clj:56-
 `(:accepted (raw w it)) = true` and is not a conjunct of `inv`.
 Assessment: **sound** in substance. A refused step does not change the world, so the clause holds in
 every reachable world by a two-line meta argument. No theorem states it, and §11's "Covered by `inv`:
-… I4" (`docs/engine-spec.md:2080`) is not literally true. See finding F8.
+… I4" (`docs/engine-spec.md` §11) is not literally true. See finding F8.
 
 **I5-1. Host waits are wait edges without an activation.**
-- Spec: "no `wait` edge exists without its activation" (`docs/engine-spec.md:1349`).
+- Spec: "no `wait` edge exists without its activation" (`docs/engine-spec.md` §6 I5).
 - Model: `wait-cred-ok` accepts creditor 0, the host (`formal/src/spindel/inv.clj:110-111`). The same
   exemption is built into `well-formed` (`cred-ok`/`host-cred`, `formal/src/spindel/edits.clj:403-405`,
   `formal/src/spindel/state.clj:212-213`).
-- §3.1 root 7 makes host waits wait edges whose creditor is the host (`docs/engine-spec.md:736`).
+- §3.1 root 7 makes host waits wait edges whose creditor is the host (`docs/engine-spec.md` §3.1).
 
-Assessment: **needs sign-off** (spec wording): I5 should except host waits (T22).
+Assessment: **spec aligned**. I5 now reads "no `wait` edge exists without its activation, except a
+pending host wait (T22), whose creditor is the host".
 
 **I7-1. Idle shape.**
 - Spec: "an idle computation has no edges, no run, an empty `basis`, no adoption and no prefix
-  candidates" (`docs/engine-spec.md:1351`).
+  candidates" (`docs/engine-spec.md` §6 I7).
 - Model, in `inv`: `idle-clean` (no run, empty adoption basis and baselines, empty basis), `dm-one`
   (no dep or marked edge with an idle creditor) (`formal/src/spindel/inv/idle.clj:40-47`), and the
   "no dep edge with an idle debtor" part of `i14-ordered`.
 
 Not stated anywhere:
-- incoming wait and observe edges on an idle debtor (acknowledged in the README I7 row);
+- incoming wait and observe edges on an idle debtor (acknowledged in the `formal/STATUS.md` I7 row);
 - empty `prefix-creations`/`prefix-reads`. No predicate in `formal/src/spindel/inv/`, `completion/` or
   `progress/` mentions these fields. `comp-make-idle` clears them
   (`formal/src/spindel/rule.clj:266-270`), but no invariant says so.
@@ -389,17 +404,19 @@ Assessment: **needs sign-off** on whether to close or narrow. See finding F5.
   `formal/src/spindel/inv/i8.clj:5-6`.
 - A computation owned by a closed scope may still have an alive run. This follows rule.clj reading 1
   (R3.3-1).
-- Spec: `docs/engine-spec.md:1352`.
+- Spec: `docs/engine-spec.md` §6 I8.
 
-Assessment: **needs sign-off** (spec wording). Separately, I8 is proved only under R-G1.
+Assessment: **spec aligned**. I8 now reads "a closed scope owns no task whose run has `act ≠ done`,
+and no open source. A computation the scope owns is neither retained nor cancelled by its owner scope
+(§3.2), so it may keep a run". Separately, I8 is proved only under R-G1.
 
 **I9-1. An unwinding run has no activations at all** (`unwinding-acts-ok`,
 `formal/src/spindel/inv.clj:147-149`), and *all* its resources are cancelling or fired (`lit-i9-res`,
 :150-154). The spec says "no ordinary activations" and "its ordinary resources"
-(`docs/engine-spec.md:1353`).
+(`docs/engine-spec.md` §6 I9).
 Assessment: **sound**. The model is stronger. This is consistent because the Z#66 sealed waiter lives
 in the finalizer boundary, not in an activation. It holds for ordinary items only. The lexical items
-have separate lemmas (README I9 row).
+have separate lemmas (`formal/STATUS.md` I9 row).
 
 **I10-1. "Stale and retiring"** is stated through `i10-current` (`formal/src/spindel/inv/i10.clj:78-104`),
 `alive-run-latest` and `inv-i10-task`. The exemption lists `gxz`/`gkz` are empty at the top level.
@@ -410,20 +427,20 @@ Assessment: **sound**. Not re-verified clause by clause.
   host-creditor edges, pins, rows with `handles > 0`, `pending-act`, and cleanup rows
   (`formal/src/spindel/inv.clj:183-200`).
 - Spec: also "pending world close and owned-child acknowledgements (Z#66 slice 2)"
-  (`docs/engine-spec.md:1355`).
+  (`docs/engine-spec.md` §6 I11a).
 - Layer 1 has no world-close state in `World` (`formal/src/spindel/state.clj:154-158`; the close
   ledger is in `formal/src/spindel/world_close.clj`, not in `World`).
 
 Assessment: **sound** for layer 1. Those obligations belong to layer 2 and are not covered by the
-layer-1 I11a. The README I11a row should say so.
+layer-1 I11a; the `formal/STATUS.md` I11a row says so.
 
 **I16-1. LOC1, run half: holds by definition.**
 `scope-local` counts a run's own scope (`formal/src/spindel/engine.clj:755-759`), so `loc1-runs` is
 proved for every world with no premise (`formal/src/spindel/local.clj:74`).
 Assessment: **sound**, and it matches the spec's definition of fork-local scope
-(`docs/engine-spec.md:546-549`). The README's "proved" status should say "definitional".
+(`docs/engine-spec.md` §1). The `formal/STATUS.md` I16 row lists it among the proved halves; it holds by definition.
 
-**I16-2. "A world with `retire ≠ ⊥` has processed no item"** (`docs/engine-spec.md:1361`) is
+**I16-2. "A world with `retire ≠ ⊥` has processed no item"** (`docs/engine-spec.md` §6 I16) is
 `rinv: rpend → world = rworld` (`formal/src/spindel/layer2/sys.clj:2955-2956`). It is proved by
 `sys-reach-rinv` (`formal/src/spindel/layer2/top.clj:221`). Every `SysReach` constructor that changes
 a cell's world requires `rpend = false` as a premise (`hr0`, `formal/src/spindel/layer2/top.clj:63-91`).
@@ -431,17 +448,17 @@ Assessment: **sound** as stated, but the clause is assumed of the engine (a `Sys
 derived. It belongs to the engine contract of open-questions item 4.
 
 **L1-1. Prompt reclamation adds "in storage".**
-- Spec L1: "removed, demoted, admitted by §3.4, or in a cleanup entry" (`docs/engine-spec.md:1365`).
+- Spec L1: "removed, demoted, admitted by §3.4, or in a cleanup entry" (`docs/engine-spec.md` §6 L1).
 - Model `step-l1-total`: after an accepted step, a row outside live is in cleanup rows, admitted, *or
   in storage* (`formal/src/spindel/inv/base.clj:2180-2188`). The model's statement is a post-state
   property (I3 at the post-state); it does not mention which transition removed the last reason.
 
-Assessment: **needs sign-off** (spec wording): L1 should list storage (finalizer refs, X#7/Z#3), as I3
-does.
+Assessment: **spec aligned**. L1 now lists "in storage (§3.2)" among the outcomes, as I3 does;
+`reach-l1` states it for every reachable world.
 
 **L5-1. The third disjunct of the safety half** ("a parked task in the cone that is not blocked",
 `l5-safety-total`, `formal/src/spindel/inv/members/step.clj:926-928`).
-Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md:1369-1372`).
+Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md` §6 L5).
 
 ---
 
@@ -505,12 +522,13 @@ model decision; F7–F12 are small.
   `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj`). T27 and the
   lexical items are replayed too. So "engine state = model state" plus `reach-inv` does not cover every
   generated run. A generated run never re-syncs (strict, fail-fast; now asserted by `generated.clj`).
-- **F2 (high).** G5 and §11 item 2 claim more than `inv` and the headline theorems state (I2, I4 (a), I6, I7,
-  I8 via P10, I11b, I12's budget, lexical and T27 steps). Needs sign-off: narrow G5 or treat as blockers.
+- **F2 (high, spec aligned).** G5 and §11 item 2 claimed more than `inv` and the headline theorems state;
+  both now state what is proved (G5-1).
 - **F3 (medium).** I8 rests on the model-only guard `cur-closed`; its tripwire `cur-open-ok` ran only in unit
   tests. It is now an oracle flag.
-- **F4 (medium).** Predicates weaker than the §6 sentences: I1 parent 0 for any scope kind, I1 tasks with
-  owner 0, I5 host waits, I8 "owns", L1 storage (entries I1-1, I1-2, I5-1, I8-1, L1-1).
+- **F4 (medium, spec aligned).** Predicates weaker than the §6 sentences: I1 parent 0, I1 tasks with owner 0,
+  I5 host waits, I8 "owns", L1 storage (entries I1-1, I1-2, I5-1, I8-1, L1-1). The sentences now say what
+  was intended; I1-1's predicate is still wider than the two cases the spec names.
 - **F5 (medium).** I7: no predicate states that an idle computation has no prefix candidates; incoming
   wait/observe edges on idle computations are open.
 - **F6 (medium).** `ActRow.spawned` is the engine's `mine` payload, unchecked against the await's operands;
@@ -520,7 +538,7 @@ model decision; F7–F12 are small.
 - **F9 (low).** LOC3 is assumed through `SysReach`'s `hr0` premises; the LOC1 run half holds by definition.
 - **F10 (low).** Two more model-only outcomes: T6 refused on raise exhaustion (R-G2), a reactivation edge
   dropped (B7).
-- **F11 (low).** Stale documentation (the README's "B1-B10").
+- **F11 (low).** Stale documentation (the README's "B1-B10"; fixed).
 - **F12 (low).** `Valid.stamp`/`crank` are pure ghost state (S2-3): no action needed.
 - **F13 (medium, model).** T27 on an idle computation writes the sentinel `Valid 0 0 0 0`
   (`rerun-row`, `formal/src/spindel/rerun.clj`), which breaks the I14 witness: an idle computation whose
