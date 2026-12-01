@@ -1207,6 +1207,15 @@
       (is (= (count log) (:checked res)))
       (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (str "sample " n)))))
 
+(deftest queued-rerun-refused-after-release
+  ;; sample 87 (oracle/gen/samples-rerun.clj): a rerun admitted while the world is open, processed
+  ;; after its release, is refused in its item (engine #401; model: `host-item (rerun c)`)
+  (let [log (o/read-log (str dir "log-sample-87-w.edn"))
+        res (o/replay log :strict? true)]
+    (is (= [false] (keep #(when (= :rerun (first (:item %))) (:accepted %)) log)))
+    (is (= (count log) (:checked res)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))))
+
 (deftest forced-restart-takes-priority-over-a-fired-edge
   (let [log (o/read-log (str dir "log-sample-86-w.edn"))
         before (vec (take-while #(not= :rerun (first (:item %))) log))

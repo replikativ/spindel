@@ -315,18 +315,21 @@ a savepoint as an offload-kind resource with a wait edge (`rk-savepoint`,
 (`formal/src/spindel/step.clj:137-141`).
 Assessment: **sound** (documented representation choices).
 
-**R-T27-1. `rerun!` is accepted in a released and in a sealed world.**
-- Model: the `Item` `rerun` is neither a host item nor a seal item (`host-item (rerun c) false`,
-  `formal/src/spindel/engine.clj`; `seal-item (rerun c) false`, `formal/src/spindel/layer2/sys.clj`), and
-  `t27-rerun` has no released or sealed check (its comment: "engine `rerun!`").
+**R-T27-1. `rerun!` in a released and in a sealed world (resolved).**
+- Model (before the alignment): the `Item` `rerun` was neither a host item nor a seal item
+  (`host-item`, `formal/src/spindel/engine.clj`; `seal-item`, `formal/src/spindel/layer2/sys.clj`).
 - Spec: T27 is a host write to `C`'s rerun source (`docs/engine-spec.md` §5.1 T27, §4.1). A released world
   refuses host writes (Z#56, Z#68: only cleanup effects and resource completions are still admitted), and a
   sealed world refuses host source changes outside a slice (C2, §9, Z#74).
-- Engine: `rerun!` checks neither, so the model copies it to keep the oracle in lockstep.
+- Engine (before #401): `rerun!` checked neither, and the model copied it to keep the oracle in lockstep.
 
-Assessment: **needs sign-off: engine fix in progress (`fix/rerun-refusals`); the model follows.** When the
-engine refuses `rerun!` in a released and a sealed world, `host-item` and `seal-item` return true for
-`rerun`, and the oracle samples that exercise it are re-recorded.
+Assessment: **engine and model aligned** (engine #401, `fix/rerun-refusals`). `rerun!` now refuses as
+`write!` does: at the call in a sealed world (`admit-change!`) and in a released one (ingress admission,
+in-gate host callers included, a run's own slice exempt, Z#40), and in its item, with `{:accepted false}` and
+nothing committed, when the seal or release landed while it was queued; an unbound handle that is not a
+computation is refused in its item. The model has the same refusal shape: `host-item (rerun c)` and
+`seal-item (rerun c)` are true, and `t27-rerun` refuses an id that is no computation, the world
+unchanged. Sample 87 replays a rerun queued before a release and refused in its item.
 
 ---
 
