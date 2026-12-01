@@ -130,9 +130,10 @@
      (core/release-world! w))))
 
 (defn- compile-error
-  "The ex-data of the first cause of evaluating `src` that carries a :type."
+  "The ex-data of the first cause of evaluating `src` (without the prelude)
+   that carries a :type."
   [w ctx src]
-  (try (ev w ctx src) nil
+  (try (ssci/eval-string w ctx src) nil
        (catch Exception e
          (some #(when (:type (ex-data %)) (assoc (ex-data %) :message (ex-message %)))
                (take-while some? (iterate ex-cause e))))))
@@ -146,15 +147,20 @@
        (let [{:keys [type retired use message]} (compile-error w (s/interpreter) src)]
          (is (= ::ssci/retired type) src)
          (is (= 'org.replikativ.spindel.spin.cps/spin retired) src)
-         (is (re-find #"org\.replikativ\.spindel\.v2\.core/task" use) src)
-         (is (re-find #"org\.replikativ\.spindel\.v2\.core/spin" use) src)
+         (is (re-find #"org\.replikativ\.spindel\.core/task" use) src)
+         (is (re-find #"org\.replikativ\.spindel\.core/spin" use) src)
          (is (re-find #"is retired; use" message) src)))
      (let [{:keys [type retired use]}
            (compile-error w (s/interpreter)
-                          "(require '[org.replikativ.spindel.effects.await :refer [await]]) (task (await (task 1)))")]
+                          "(require '[org.replikativ.spindel.effects.await :refer [await]]) (org.replikativ.spindel.core/task (await 1))")]
        (is (= ::ssci/retired type))
        (is (= 'org.replikativ.spindel.effects.await/await retired))
        (is (= "org.replikativ.spindel.core/await" use)))
+     (doseq [src ["(require '[org.replikativ.spindel.v2.core :refer [task]]) (task 1)"
+                  "(org.replikativ.spindel.v2.core/await (org.replikativ.spindel.core/task 1))"]]
+       (let [{:keys [type use]} (compile-error w (s/interpreter) src)]
+         (is (= ::ssci/retired type) src)
+         (is (#{"org.replikativ.spindel.core/task" "org.replikativ.spindel.core/await"} use) src)))
      (testing "the program does not start: nothing in the form runs"
        (compile-error w (s/interpreter {:namespaces {'host {'ran! #(reset! ran true)}}} {})
                       "(do (host/ran!) (org.replikativ.spindel.spin.cps/spin 1))")

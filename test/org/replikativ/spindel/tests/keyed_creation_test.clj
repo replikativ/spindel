@@ -21,9 +21,9 @@
   "The row ID behind handle `x`, inside a body or a world item."
   [x] (aget ^objects (core/row-of x) rw/ID))
 
-(defn- hid [w x] (core/call-in! w #(rid x)))
+(defn- hid [w x] (core/host-call! w #(rid x)))
 
-(defn- proj [w] (core/call-in! w #(verify/projection w)))
+(defn- proj [w] (core/host-call! w #(verify/projection w)))
 
 (defn- adoption
   "C's basis and adoption basis, as ID sets."
@@ -437,11 +437,11 @@
 (defn- seed-ordinal!
   "Inside a body: the running run's next positional ordinal at `site` is `n`."
   [site n]
-  (let [^objects r (core/active-run)]
+  (let [^objects r (#'core/processing-run*)]
     (when-not (aget r rw/R-ORD) (aset r rw/R-ORD (hs/vmap)))
     (hs/mput! (aget r rw/R-ORD) site n)))
 
-(defn- registered [] (count (aget ^objects (#'core/cw) rw/W-REG)))
+(defn- registered [] (count (aget ^objects (core/processing-world) rw/W-REG)))
 
 (defn- at-the-limit
   "Inside a body: one creation with `make` gives its site; with the site's
@@ -449,7 +449,7 @@
    kind and what the rejection changed: the run's effect index and the
    number of registered rows."
   [make]
-  (let [^objects r (core/active-run)
+  (let [^objects r (#'core/processing-run*)
         site (site-of-key (creation-key-of (make)))
         _ (seed-ordinal! site M)
         eidx (long (aget r rw/R-EIDX))
@@ -463,7 +463,7 @@
                   (seed-ordinal! site (dec M))
                   (let [last-ok (creation-key-of (mk))
                         e (try (mk) nil (catch Throwable e e))]
-                    (aset ^objects (core/active-run) rw/R-KORD {[site [:k]] (+ M 5)})
+                    (aset ^objects (#'core/processing-run*) rw/R-KORD {[site [:k]] (+ M 5)})
                     [site last-ok (invalid-of e) (creation-key-of (core/with-key :k (mk)))])))
         [site last-ok kind keyed] (now t)]
     (is (= (+ (* site M) (dec M)) last-ok) "ordinal 2^20 - 1 is a valid creation")
@@ -511,7 +511,7 @@
                   (if (= i 2)
                     (let [[[s _]] acc]
                       ;; site s + 1's first occurrence, from the same counter map
-                      (conj acc [(inc s) (#'core/effect-key! (core/active-run) (inc s))]))
+                      (conj acc [(inc s) (#'core/effect-key! (#'core/processing-run*) (inc s))]))
                     (let [[site key] (key-here)]
                       (when (zero? i) (seed-ordinal! site M))
                       (recur (inc i) (conj acc [site key]))))))
@@ -630,7 +630,7 @@
     (core/post! (core/in-world child mb) [:b])
     (is (= (select-keys orig [:b]) (now cc)) "the fork adopts :b from its own copy")
     (let [a (adoption w c)
-          ca (let [p (core/call-in! child #(verify/projection child))
+          ca (let [p (core/host-call! child #(verify/projection child))
                    x (get-in p [:comps (hid w c)])]
                {:basis (set (map first (:basis x))) :adopt (set (get-in x [:adoption :basis]))})]
       (is (= #{(:a orig)} (:basis a)))
@@ -714,7 +714,7 @@
         u (core/observe! c (fn [_ _]))
         _ (is (= 3 (now c)))
         found (fn [i]
-                (core/call-in! w (fn []
+                (core/host-call! w (fn []
                                  (let [^objects x (core/row-of c)
                                        ^java.util.List l (or (aget x i) (let [l (java.util.ArrayList.)] (aset x i l) l))
                                        first-row (.get ^java.util.List (aget x rw/C-BASIS) 0)]
@@ -722,17 +722,17 @@
                                    (let [v (kv w)]
                                      (.remove l (int (dec (.size l)))) (.remove l (int (dec (.size l))))
                                      (set (map :container v)))))))]
-    (is (= [] (core/call-in! w #(kv w))))
+    (is (= [] (core/host-call! w #(kv w))))
     (is (= #{:basis :rows :physical-basis} (found rw/C-BASIS)))
     (is (= #{:adoption :rows} (found rw/C-ADOPT)))
     (is (= [{:container :kept :key [0 [:x] 0] :comp (hid w c)} {:container :kept :completed true :comp (hid w c)}]
-           (core/call-in! w (fn []
+           (core/host-call! w (fn []
                             (let [^objects x (core/row-of c)]
                               ;; a basis row under another key, left by a completed run
                               (aset x rw/C-KEPT-K {[0 [:x] 0] (.get ^java.util.List (aget x rw/C-BASIS) 0)})
                               (let [v (kv w)] (aset x rw/C-KEPT-K nil) v)))))
         "the kept keyed prefix of a restart (T11)")
-    (is (= [] (core/call-in! w #(kv w))) "restored")
+    (is (= [] (core/host-call! w #(kv w))) "restored")
     (u)))
 
 (deftest the-verify-hook-checks-rejected-basis-rows
@@ -743,7 +743,7 @@
         u (core/observe! c (fn [_ _]))
         _ (is (= 3 (now c)))
         found (fn [pending? mutate]
-                (core/call-in! w (fn []
+                (core/host-call! w (fn []
                                  (let [^objects x (core/row-of c)
                                        ^java.util.List basis (aget x rw/C-BASIS)
                                        saved (java.util.ArrayList. basis)
@@ -759,7 +759,7 @@
         "a rejected row twice in the basis: the logical split would hide it")
     (is (= #{:rejected} (found true (fn [x _] (aset x rw/C-REJ [x])))) "a rejected row outside the basis")
     (is (= #{:kept} (found false (fn [x a] (aset x rw/C-REJ [a])))) "rejected rows outlive the completed run")
-    (is (= [] (core/call-in! w #(verify/key-violations w))) "restored")
+    (is (= [] (core/host-call! w #(verify/key-violations w))) "restored")
     (u)))
 
 ;; ---------------------------------------------------------------------------
@@ -928,7 +928,7 @@
       (is (= 3 (count @ids)) "the first run, the parent's restart and the fork's")
       (is (apply = @ids) "each world readopts :b from its own copy")
       (is (= (set (first @ids)) (:basis (adoption w c))))
-      (is (= [] (core/call-in! child #(verify/key-violations child))))
+      (is (= [] (core/host-call! child #(verify/key-violations child))))
       (uc)
       (core/release-world! child))
     (u)))
@@ -1064,7 +1064,7 @@
           child (core/fork! w)
           cc (core/in-world child c)
           uc (core/observe! cc (fn [_ _]))
-          cadoption #(let [x (get-in (core/call-in! child (fn [] (verify/projection child))) [:comps (hid w c)])]
+          cadoption #(let [x (get-in (core/host-call! child (fn [] (verify/projection child))) [:comps (hid w c)])]
                        {:basis (set (map first (:basis x))) :adopt (set (get-in x [:adoption :basis]))})]
       (is (contains? (:adopt (cadoption)) t1) "the fork inherits it in the adoption basis")
       (is (not (contains? (:basis (cadoption)) t1)))
@@ -1073,7 +1073,7 @@
       (is (= [2] (now cc)))
       (is (not (contains? (:basis (cadoption)) t1)) "the fork's completion released it")
       (is (= #{} (:adopt (cadoption))))
-      (is (= [] (core/call-in! child #(verify/key-violations child))))
+      (is (= [] (core/host-call! child #(verify/key-violations child))))
       (is (contains? (:adopt (adoption w c)) t1) "the parent's copy still waits")
       (core/post! mb :go)
       (is (= [2] (now c)))

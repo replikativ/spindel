@@ -234,7 +234,7 @@
                    (let [t (let [p prev] (task (await p)))] (recur (inc i) t (conj acc t)))))
           top (peek ts)
           ws {:w w}]
-      (prn :45-blocked (wait-until #(core/call-in! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
+      (prn :45-blocked (wait-until #(core/host-call! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
       (checkpoint! sc ws :blocked)
       (core/deliver! gate :go)
       (prn :45 (try-val top))

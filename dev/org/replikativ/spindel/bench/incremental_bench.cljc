@@ -51,7 +51,7 @@
                                               (vswap! latest assoc k v)
                                               (when err? (vreset! failed v)))))
                         roots))
-            step (fn [i] (ic/swap! source assoc (mod i 128) (+ 1000 i)))]
+            step (fn [i] (ic/swap-recording-deltas! source assoc (mod i 128) (+ 1000 i)))]
         (try
           (dotimes [i warmup] (step i))
           (let [count-before @deliveries

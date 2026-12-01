@@ -33,7 +33,7 @@
 
 (defn- census [w]
   (verify/gc-settle! w)
-  (core/call-in! w #(frequencies (map (fn [r] (aget ^objects r rw/TYPE)) (vals (aget ^objects w rw/W-REG))))))
+  (core/host-call! w #(frequencies (map (fn [r] (aget ^objects r rw/TYPE)) (vals (aget ^objects w rw/W-REG))))))
 
 (deftest a-pull-sequence-is-a-value
   (checked

@@ -12,14 +12,14 @@
   (spin (loop [i 0] (if (< i 3) (do (await (spin i)) (recur (inc i))) [k i]))))
 
 (defn- settle-loop [d]
-  (comb/spawn! (spin (loop [i 0]
+  (comb/demand! (spin (loop [i 0]
                        (if (< i 3)
                          (do (await (spin nil)) (recur (inc i))) i)))
                {:on-success d}))
 
 (deftest a-child-spawned-from-a-body-runs-its-loop
   (let [d (core/deferred)]
-    (is (= :ok (h/result (spin (comb/spawn! (looper :x) {:on-success d}) :ok))))
+    (is (= :ok (h/result (spin (comb/demand! (looper :x) {:on-success d}) :ok))))
     (is (= [:x 3] (h/result d)))))
 
 (deftest a-child-spawned-from-a-loop-body-runs-its-loop
@@ -27,13 +27,13 @@
     (is (= :parent-done
            (h/result (spin (loop [j 0]
                              (if (< j 2)
-                               (do (comb/spawn! (looper j) {:on-success (ds j)}) (recur (inc j)))
+                               (do (comb/demand! (looper j) {:on-success (ds j)}) (recur (inc j)))
                                :parent-done))))))
     (is (= [[0 3] [1 3]] (mapv h/result ds)))))
 
 (deftest a-child-spawned-after-an-await-runs-its-loop
   (let [ready (core/deferred) d (core/deferred)
-        parent (spin (await ready) (comb/spawn! (looper :after) {:on-success d}) :ok)]
+        parent (spin (await ready) (comb/demand! (looper :after) {:on-success d}) :ok)]
     (core/value-async parent (fn [_ _]))
     (ready :go)
     (is (= :ok (h/result parent)))
@@ -42,8 +42,8 @@
 (deftest a-loop-started-by-a-spawn-callback-runs-to-its-end
   (let [ok (core/deferred) failed (core/deferred)]
     (is (= :parent-done
-           (h/result (spin (comb/spawn! (spin :child) {:on-success (fn [_] (settle-loop ok))})
-                           (comb/spawn! (spin (throw (ex-info "child" {}))) {:on-error (fn [_] (settle-loop failed))})
+           (h/result (spin (comb/demand! (spin :child) {:on-success (fn [_] (settle-loop ok))})
+                           (comb/demand! (spin (throw (ex-info "child" {}))) {:on-error (fn [_] (settle-loop failed))})
                            :parent-done))))
     (is (= [3 3] (mapv h/result [ok failed])))))
 
@@ -54,7 +54,7 @@
         stop (core/observe! watched (fn [_ err?]
                                     (when-not err?
                                       (binding [core/*world* child]
-                                        (comb/spawn! (looper :watch) {:on-success #(deliver d %)})))))]
+                                        (comb/demand! (looper :watch) {:on-success #(deliver d %)})))))]
     (try (is (= [:watch 3] (deref d 2000 ::timeout)))
          (finally (stop)))))
 
@@ -63,16 +63,16 @@
         s (spin (loop [i 0]
                   (when (= i 1) (throw (ex-info "bounce-error" {})))
                   (await (spin nil)) (recur (inc i))))]
-    (comb/spawn! s {:on-error (fn [_] (swap! rejections inc))})
+    (comb/demand! s {:on-error (fn [_] (swap! rejections inc))})
     (is (= "bounce-error" (h/result (spin (try (await s) (catch Exception e (ex-message e)))))))
     (is (= 1 @rejections))))
 
 (deftest a-throw-in-a-loop-started-by-a-spawn-callback-reaches-its-handler
   (let [handled (atom 0) escaped (atom nil)]
     (try
-      (comb/spawn! (spin :now)
+      (comb/demand! (spin :now)
                    {:on-success (fn [_]
-                                  (comb/spawn!
+                                  (comb/demand!
                                    (spin (loop [i 0]
                                            (when (= i 1) (throw (ex-info "callback-bounce" {})))
                                            (await (spin nil)) (recur (inc i))))

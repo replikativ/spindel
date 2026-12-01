@@ -48,7 +48,7 @@
           (is (nil? (:old result))))
 
            ;; After conj
-        (ic/swap! todos conj {:text "Spin 1"})
+        (ic/swap-recording-deltas! todos conj {:text "Spin 1"})
 
         (let [result @spin-result
               new-val (identity (:new result))
@@ -69,13 +69,13 @@
         @deltas-spin
 
            ;; Conj operation
-        (ic/swap! items conj :a)
+        (ic/swap-recording-deltas! items conj :a)
 
         (let [deltas @deltas-spin]
           (is (some? deltas) "Should have deltas after conj"))
 
            ;; Multiple operations
-        (ic/swap! items conj :b)
+        (ic/swap-recording-deltas! items conj :b)
 
         (let [deltas @deltas-spin]
           (is (some? deltas) "Should have deltas after multiple operations"))))))

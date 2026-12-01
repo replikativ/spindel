@@ -112,8 +112,8 @@
             c (spin (track x))
             stop (core/observe! c (fn [_ _]))]
         (try
-          (ic/swap! x conj 1)
-          (ic/swap! x conj 2)
+          (ic/swap-recording-deltas! x conj 1)
+          (ic/swap-recording-deltas! x conj 2)
           (let [child (core/fork! w)
                 xc (core/in-world child x)
                 fresh (binding [core/*world* child] (spin (track xc)))
@@ -123,16 +123,16 @@
               (is (= {:baseline? false :old nil :new [1 2] :deltas nil :old-version nil :version 2}
                      (peek @seen))
                   "a fork's first track has no baseline and the inherited version")
-              (ic/swap! xc conj 3)
+              (ic/swap-recording-deltas! xc conj 3)
               (is (= {:baseline? true :old [1 2] :new [1 2 3] :deltas [{:delta :add :path [2] :value 3}]
                       :old-version 2 :version 3}
                      (peek @seen)))
-              (core/host-call! child #(dotimes [i (inc core/delta-bound)] (ic/swap! xc conj i)))
+              (core/host-call! child #(dotimes [i (inc core/delta-bound)] (ic/swap-recording-deltas! xc conj i)))
               (let [i (peek @seen) n (+ 3 (inc core/delta-bound))]
                 (is (= [true [1 2 3] nil 3 n]
                        ((juxt :baseline? :old :deltas :old-version :version) i))
                     "evicted history: the baseline and versions stay, the deltas are unknown")
-                (ic/swap! xc conj :next)
+                (ic/swap-recording-deltas! xc conj :next)
                 (is (= [n (inc n) [{:delta :add :path [n] :value :next}]]
                        ((juxt :old-version :version :deltas) (peek @seen)))
                     "the next delivery chains from the evicted one's version"))

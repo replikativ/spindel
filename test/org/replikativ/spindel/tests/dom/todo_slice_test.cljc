@@ -112,9 +112,9 @@
      "Row counts by type, after collection (the census gate)."
      [env]
      (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-     (fx/call! env #(core/call-in! (:w env) (fn [] nil)))
+     (fx/call! env #(core/host-call! (:w env) (fn [] nil)))
      (Thread/sleep 20)
-     (fx/call! env #(core/call-in! (:w env) (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
+     (fx/call! env #(core/host-call! (:w env) (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
                                                                    (vals (aget ^objects (:w env) rw/W-REG)))))))))
 
 (defn- v2-run

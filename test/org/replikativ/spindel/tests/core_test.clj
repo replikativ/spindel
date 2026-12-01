@@ -156,16 +156,16 @@
              d (spin [:saw (await c)])
              seen (atom [])]
          (core/observe! d (fn [v _] (swap! seen conj v)))
-         (core/call-in! w #(do (core/write! a 10) (core/write! b 20)))   ; both fire in one item
+         (core/host-call! w #(do (core/write! a 10) (core/write! b 20)))   ; both fire in one item
          (is (= [:saw :no-await] (core/value d 1000 ::timeout)))
          (is (= [[] []]
-                (core/call-in! w #(mapv (fn [x] (mapv (fn [e] (boolean (aget ^objects e rw/E-ARMED)))
+                (core/host-call! w #(mapv (fn [x] (mapv (fn [e] (boolean (aget ^objects e rw/E-ARMED)))
                                                     (aget ^objects (core/row-of x) rw/OUTS)))
                                       [a b])))
              "T11 cuts the fired sibling on b and T12 releases the unread edge on a")
          (core/write! b 30)
          (is (= [:saw :no-await] (core/value d 1000 ::timeout)) "the creditor settles after a later write")
-         (is (zero? (core/call-in! w #(aget ^objects (core/row-of d) rw/C-PENDING))) "nothing is left pending"))))))
+         (is (zero? (core/host-call! w #(aget ^objects (core/row-of d) rw/C-PENDING))) "nothing is left pending"))))))
 
 (deftest an-idle-chain-read-from-the-top-sees-a-write
   ;; Z#64: validating `p` finds its idle debtor `a` invalid; Rule R re-demotes

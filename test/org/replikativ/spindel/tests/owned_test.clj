@@ -122,7 +122,7 @@
          (is (= #{sid} (:normalize (counts touched)) (:normalize (counts untouched))) "inherited")
          (is (= {} (:owned (counts touched))) "the counts are the parent's, not the fork's")
          (testing "a host item first: the first turn drains"
-           (core/call-in! touched (fn [] nil))
+           (core/host-call! touched (fn [] nil))
            (is (= #{} (:normalize (counts touched))))
            (is (= [[:normalize]] (items touched)))
            (is (true? (core/await-joined (core/in-world touched t) 2000 ::timeout)) "the fork's copy of the task joins"))

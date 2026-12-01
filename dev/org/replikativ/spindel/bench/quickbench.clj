@@ -114,8 +114,8 @@
                                   (core/deliver! d i))
                    :host-read #(core/value-async c cb))]
         (dotimes [_ n] (step))
-        (core/call-in! w (fn [] nil))
-        (let [i (instructions #(do (dotimes [_ n] (step)) (core/call-in! w (fn [] nil))))]
+        (core/host-call! w (fn [] nil))
+        (let [i (instructions #(do (dotimes [_ n] (step)) (core/host-call! w (fn [] nil))))]
           (long (/ i n)))))))
 
 (defn instr-per-update [kind n]
@@ -174,7 +174,7 @@
    delta-aware? across trials. Set instructions? for a separate perf pass."
   [kind delta-aware? warmup n instructions?]
   (let [w (core/world {:budget 100000 :slice-ms nil})
-        update! (if delta-aware? ic/swap! swap!)
+        update! (if delta-aware? ic/swap-recording-deltas! swap!)
         initial (case kind
                   :swap-scalar 0
                   :swap-map (zipmap (range 1000) (range))

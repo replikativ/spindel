@@ -136,7 +136,7 @@
    site's count seeded at 2^20 the next one is rejected, and caught."
   [make key-of]
   (let [site (Math/floorDiv (long (key-of (make))) 1048576)]
-    (hs/mput! (aget ^objects (core/active-run) rw/R-ORD) site 1048576)
+    (hs/mput! (aget ^objects (#'core/processing-run*) rw/R-ORD) site 1048576)
     (try (make) :created (catch Exception e (:spindel/invalid (ex-data e))))))
 (defn- frame-key [h] (peek (aget ^objects (core/row-of h) rw/C-FRAME)))
 (defn- row-key [h] (aget ^objects (core/row-of h) rw/KEY))

@@ -131,7 +131,7 @@
                          (let [r (aget ^objects (core/row-of t) rw/K-RUN)]
                            [(#'core/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
                             (count (filter :accepted (verify/log w)))]))]
-          (core/call-in! w
+          (core/host-call! w
                        (fn []
                          (let [before (snapshot)
                                error (try

@@ -180,7 +180,7 @@
 ;; --- R2 external waits
 
 (defn- census [w]
-  (core/call-in! w #(frequencies (map (fn [r] (aget ^objects r org.replikativ.spindel.impl.rows/TYPE))
+  (core/host-call! w #(frequencies (map (fn [r] (aget ^objects r org.replikativ.spindel.impl.rows/TYPE))
                                     (vals (aget ^objects w org.replikativ.spindel.impl.rows/W-REG))))))
 
 (defn- runs-and-res [w]

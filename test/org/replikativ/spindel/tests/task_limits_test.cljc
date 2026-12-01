@@ -8,7 +8,7 @@
 (defn- admission-state [w]
   (let [next (rw/g w rw/W-NEXT)
         log (rw/g w rw/W-LOG)
-        r (core/active-run)]
+        r (#'core/processing-run*)]
     [#?(:clj (.get ^java.util.concurrent.atomic.AtomicLong next) :cljs (aget next 0))
      (count (host/mvals (rw/g w rw/W-REG)))
      #?(:clj (.size ^java.util.ArrayList log) :cljs (.-length log))

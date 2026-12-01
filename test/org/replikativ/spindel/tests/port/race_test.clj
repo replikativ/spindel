@@ -150,7 +150,7 @@
 (deftest timeout-releases-its-timer-and-wait-edges-when-input-wins
   (let [w core/*world*
         census (fn []
-                 (core/call-in! w
+                 (core/host-call! w
                               #(frequencies (map (fn [r] (aget ^objects r rw/TYPE))
                                                  (vals (aget ^objects w rw/W-REG))))))
         finish (core/deferred)

@@ -30,7 +30,7 @@
       (assert (= [5] (core/value c 2000 ::timeout)))
       (stop)
       (let [stop (core/observe! c cb)]
-        (core/call-in! w #(do (core/write! s (v/versioned-value 6 1))
+        (core/host-call! w #(do (core/write! s (v/versioned-value 6 1))
                             (core/write! s (v/versioned-value 7 2))))
         (let [old (core/value c 2000 ::timeout)]
           (assert (= [7] old))

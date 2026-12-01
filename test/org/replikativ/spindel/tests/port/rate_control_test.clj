@@ -3,7 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.core :as core :refer [spin]]
-            [org.replikativ.spindel.combinators :refer [debounce throttle sample relieve timeout sleep accumulate]]
+            [org.replikativ.spindel.combinators :refer [debounce throttle sample relieve timeout timer accumulate]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (use-fixtures :each (fn [f] (binding [core/*world* (core/world)] (f))))
@@ -16,7 +16,7 @@
   (is (= 42 @(timeout (spin 42) 1000 :fallback))))
 
 (deftest test-timeout-fallback-on-slow-spin
-  (is (= :fallback @(timeout (sleep 1000 :slow) 50 :fallback))))
+  (is (= :fallback @(timeout (timer 1000 :slow) 50 :fallback))))
 
 (deftest test-sample-returns-value-after-interval
   (let [[v ms] (elapsed-ms #(deref (sample (spin 42) 100)))]

@@ -35,7 +35,7 @@
                         (when (zero? nn) (await-any [ready (ds 1)]))
                         [vs nn]))
               cs (core/observe! c (fn [_ _]))
-              cid (core/call-in! w #(aget ^objects (core/row-of c) 1))]
+              cid (core/host-call! w #(aget ^objects (core/row-of c) 1))]
           (assert (= [(vec (repeat n 5)) 0] (core/value c 2000 ::timeout)))
           (doseq [s stops] (s))
           (let [start (count (verify/log w))]
@@ -43,7 +43,7 @@
             (let [final (try (core/value c 5000 ::timeout) (catch Throwable t [:threw (ex-message t)]))
                   items (map :item (drop start (verify/log w)))
                   disp (filter #(and (#{:dispatch :start} (first %)) (= cid (second %))) items)
-                  p (core/call-in! w #(verify/projection w))
+                  p (core/host-call! w #(verify/projection w))
                   row (get-in p [:comps cid])]
               (assert (= [(vec (repeat n [:err "cancelled"])) 7] final))
               (assert (= 4 (count disp)))
@@ -99,7 +99,7 @@
                         (await never)
                         [v b]))))
           cs (core/observe! c (fn [_ _]))
-          cid (core/call-in! w #(aget ^objects (core/row-of c) 1))]
+          cid (core/host-call! w #(aget ^objects (core/row-of c) 1))]
       (assert (some? @zh))
       (ds)
       (core/deliver! gy :y)

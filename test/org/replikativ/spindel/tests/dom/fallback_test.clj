@@ -97,7 +97,7 @@
   "A timer with constant captures: adopted with its cached settled result
    after its first run."
   [_q]
-  (comb/sleep delay-ms ::pending))
+  (comb/timer delay-ms ::pending))
 
 (defn- region-text [env] (get-in (dom env) [0 2]))
 

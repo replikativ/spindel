@@ -21,9 +21,10 @@
 
 (deftest engine-internals-are-not-requirable
   (let [w (s/vworld) ctx (s/interpreter)]
-    (doseq [sym ['spawn! 'create-comp! 'await-effect! 'custom-effect! 'enter-finally! 'open-scope!
-                 'row-of 'cw 'active-run 'current-world '*world* 'world 'fork! 'fork 'in-world
-                 'release-world! 'register-effect! 'defeffect 'body* 'empty-inputs]]
+    (doseq [sym ['start-task-at! 'create-comp! 'await-effect! 'custom-effect! 'enter-finally! 'open-scope!
+                 'row-of 'processing-world 'in-run? 'current-world '*world* 'world 'fork! 'fork 'in-world
+                 'release-world! 'register-effect! 'defeffect 'body* 'empty-inputs
+                 'capture-activation 'same-activation? 'seal-owned 'open-owned]]
       (is (nil? (ev w ctx (str "(resolve 'org.replikativ.spindel.core/" sym ")"))) (str sym)))
     (doseq [n ['org.replikativ.spindel.impl.rows 'org.replikativ.spindel.sci
                'org.replikativ.spindel.impl.host 'org.replikativ.spindel.savepoint]]

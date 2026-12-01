@@ -14,7 +14,7 @@
 (deftest swap-records-deltas-and-stores-the-plain-value
   (let [s (core/signal []) t (tracker s)]
     (is (= [nil [] nil] @t) "a first track has no deltas")
-    (ic/swap! s conj :a)
+    (ic/swap-recording-deltas! s conj :a)
     (is (= [[] [:a] [{:delta :add :path [0] :value :a}]] @t))
     (is (= [:a] @s))
     (is (= (hash [:a]) (hash @s)) "the stored value is a plain vector")
@@ -31,7 +31,7 @@
   ;; two writes in one host item: the computation runs once, after both
   (let [s (core/signal {}) [res stop] (observed s)]
     (try
-      (core/host-call! core/*world* #(do (ic/swap! s assoc :x 1) (ic/swap! s assoc :y 2)))
+      (core/host-call! core/*world* #(do (ic/swap-recording-deltas! s assoc :x 1) (ic/swap-recording-deltas! s assoc :y 2)))
       (is (= [{:delta :add :path [:x] :value 1} {:delta :add :path [:y] :value 2}] @res))
       (finally (stop)))))
 
@@ -40,7 +40,7 @@
   ;; first track (old nil, deltas nil)
   (let [s (core/signal []) c (spin (let [i (track s)] [(:old i) (:deltas i)]))]
     (is (= [nil nil] @c))
-    (ic/swap! s conj :a)
+    (ic/swap-recording-deltas! s conj :a)
     (is (= [nil nil] @c))))
 
 (deftest a-plain-write-makes-the-deltas-unknown
@@ -48,15 +48,15 @@
     @t
     (swap! s conj :z)
     (is (= [[] [:z] nil] @t))
-    (ic/swap! s conj :b)
+    (ic/swap-recording-deltas! s conj :b)
     (is (= [[:z] [:z :b] [{:delta :add :path [1] :value :b}]] @t) "a later swap is known again")))
 
 (deftest truncation-beyond-the-bound-gives-nil
   (let [s (core/signal []) [res stop] (observed s)]
     (try
-      (core/host-call! core/*world* #(dotimes [i 40] (ic/swap! s conj i)))
+      (core/host-call! core/*world* #(dotimes [i 40] (ic/swap-recording-deltas! s conj i)))
       (is (nil? @res) "40 writes since the baseline exceed the bound")
-      (ic/swap! s conj :next)
+      (ic/swap-recording-deltas! s conj :next)
       (is (= [{:delta :add :path [40] :value :next}] @res) "the next delivery is known again")
       (finally (stop)))))
 

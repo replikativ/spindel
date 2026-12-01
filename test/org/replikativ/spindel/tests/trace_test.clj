@@ -67,7 +67,7 @@
   (let [w (core/world) s (sp/open! w)
         p (promise)]
     ((trace/run s program trace/payload-policy)
-     (fn [t] (deliver p [(core/cw) (core/get-in-world (:trace/world t) [:savepoint/seed])]))
+     (fn [t] (deliver p [(core/processing-world) (core/get-in-world (:trace/world t) [:savepoint/seed])]))
      (fn [e] (deliver p [:err e])))
     (let [[cw seed] (deref p 5000 [:timeout])]
       (is (nil? cw) "not inside any world")

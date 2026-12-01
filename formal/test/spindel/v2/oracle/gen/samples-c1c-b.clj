@@ -168,7 +168,7 @@
           untouched (core/fork! w)
           ws {:parent w :child child :touched touched :untouched untouched}]
       (checkpoint! sc seen ws :forked)
-      (core/call-in! touched (fn [] :touched))
+      (core/host-call! touched (fn [] :touched))
       (checkpoint! sc seen ws :touched)
       (core/release-world! untouched)
       (core/await-complete untouched 2000 :timeout)

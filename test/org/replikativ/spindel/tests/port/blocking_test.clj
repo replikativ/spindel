@@ -78,7 +78,7 @@
   (do
     (let [release (promise)
           slow (spin (await (comb/blocking #(deref release 10000 :never))))
-          fast (spin (+ 1 (await (comb/sleep 10 1))))]
+          fast (spin (+ 1 (await (comb/timer 10 1))))]
       (future (try @slow (catch Throwable _ nil)))
       (is (= 2 (core/value fast 2000 ::stuck)) "another Spin of the context completes meanwhile")
       (deliver release :done)

@@ -70,7 +70,7 @@
 (defn- deref-weak [r] (when r #?(:clj (.get ^java.lang.ref.WeakReference r) :cljs (.deref r))))
 
 (defn- host-only! [op]
-  (when (or (core/active-run) (core/cw))
+  (when (or (core/in-run?) (core/processing-world))
     (throw (refusal ::not-host (str op ": a host operation, refused in a body or while processing a world (B7)")
                     {:op op}))))
 

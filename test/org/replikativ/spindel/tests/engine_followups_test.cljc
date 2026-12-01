@@ -307,9 +307,9 @@
   (let [w (v/world {:slice-ms 0})
         out (atom nil)
         try-spawn (fn []
-                    (let [owner (rw/g (v/active-run) rw/R-OF)
+                    (let [owner (rw/g (#'v/processing-run*) rw/R-OF)
                           stamp (rw/stamp owner)
-                          bad (failure #(v/spawn! nil (object-array 0) nil {:unknown true}))]
+                          bad (failure #(v/start-task-at! nil (object-array 0) nil {:unknown true}))]
                       (reset! out [(:spindel/invalid bad) (identical? stamp (rw/stamp owner))])))]
     (with-turns
       (fn [flush!]
@@ -328,7 +328,7 @@
         (let [w (v/world {:slice-ms 0})
               pub (atom nil)
               run (atom nil)
-              capture #(reset! run (v/active-run))
+              capture #(reset! run (#'v/processing-run*))
               target (binding [v/*world* w]
                        (v/install-handlers! w {:p #(reset! pub %)})
                        (task-with {:fork-local local?} (capture) (v/savepoint :p nil)))]

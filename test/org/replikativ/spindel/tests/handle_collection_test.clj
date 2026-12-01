@@ -178,7 +178,7 @@
         (is (= [30 false] (deref sibling-settled 2000 ::timeout)))
         ;; The sibling's offload has published in the parent. Process one host
         ;; barrier so no world being inspected still has a slice in flight.
-        (core/call-in! p (fn [] nil))
+        (core/host-call! p (fn [] nil))
         (when action
           (is (not (identical? (raw-row p id) (raw-row c id))))
           (is (= 1 (:handles (snapshot (raw-row c id)))))

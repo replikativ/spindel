@@ -28,7 +28,7 @@
   "The world's observations; `seen` (an atom {world-id {id row}}) keeps every task and
    scope row met so far, so removed ones are still reported."
   [^objects w seen]
-  ((fn [g] (if (f w rw/W-RELEASED) (g) (core/call-in! w g)))   ; released: read once complete
+  ((fn [g] (if (f w rw/W-RELEASED) (g) (core/host-call! w g)))   ; released: read once complete
    (fn []
      (let [reg (f w rw/W-REG)
            live (into {} (map (fn [[id row]] [id row])) reg)

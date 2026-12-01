@@ -18,7 +18,7 @@
   (is (= :timed-out (h/result (comb/timeout (core/deferred) 20 :timed-out)))))
 
 (deftest a-sleep-still-delivers-its-value
-  (is (= :woke (h/result (comb/sleep 20 :woke)))))
+  (is (= :woke (h/result (comb/timer 20 :woke)))))
 
 (deftest cancelling-a-sleep-releases-its-entry-and-settles-its-awaiter
   (let [cleaned (promise)
@@ -48,6 +48,6 @@
   (let [cleaned (promise) late (atom false)
         slow (spin (try (core/sleep 600000) (reset! late true) :slow
                         (finally (deliver cleaned :released))))]
-    (is (= :fast (h/result (comb/race (comb/sleep 20 :fast) slow))))
+    (is (= :fast (h/result (comb/race (comb/timer 20 :fast) slow))))
     (is (= :released (deref cleaned 2000 ::timeout)))
     (is (false? @late))))

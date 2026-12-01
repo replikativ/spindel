@@ -17,7 +17,7 @@
 
 (defn- now [h] (core/value h 2000 ::timeout))
 
-(defn- rid [h] (core/call-in! core/*world* #(aget ^objects (core/row-of h) rw/ID)))
+(defn- rid [h] (core/host-call! core/*world* #(aget ^objects (core/row-of h) rw/ID)))
 
 (defn card
   "A plain component."
@@ -157,7 +157,7 @@
   ;; call: the context it sees there is the dead record, holding no run
   (let [kept (atom nil)
         run (atom nil)
-        c (spin (reset! run (core/active-run))
+        c (spin (reset! run (#'core/processing-run*))
                 (el/div (spawner kept)))
         _ (now c)
         [fields live values] (now @kept)]

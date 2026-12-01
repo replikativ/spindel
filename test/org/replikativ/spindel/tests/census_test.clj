@@ -110,7 +110,7 @@
 
 (deftest opaque-collections-preserve-equality-without-retaining-handles
   (let [w (core/world {:verify? true})
-        refs (core/call-in! w
+        refs (core/host-call! w
                           (fn []
                             (let [h (core/deferred w)
                                   intern #(core/intern-opaque! w %)
@@ -143,7 +143,7 @@
 (deftest refused-payloads-are-interned-and-reclaimed
   (let [w (core/world {:verify? true})
         d (core/deferred w)
-        ref (core/call-in! w
+        ref (core/host-call! w
                          (fn []
                            (let [h (core/deferred w)]
                              (core/deliver! d :first)

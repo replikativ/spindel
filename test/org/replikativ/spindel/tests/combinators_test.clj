@@ -48,12 +48,12 @@
   (checked
    (let [w (vworld) loser-ran-to-end (atom false)]
      (binding [core/*world* w]
-       (is (= [:ok :fast] (outcome (comb/race (comb/sleep 5 :fast) (comb/sleep 2000 :slow)))))
+       (is (= [:ok :fast] (outcome (comb/race (comb/timer 5 :fast) (comb/timer 2000 :slow)))))
        (is (= [:ok :fallback] (outcome (comb/timeout (comb/never) 10 :fallback))))
-       (is (= [:ok :in-time] (outcome (comb/timeout (comb/sleep 5 :in-time) 2000 :fallback))))
+       (is (= [:ok :in-time] (outcome (comb/timeout (comb/timer 5 :in-time) 2000 :fallback))))
        (testing "a loser demanded only by the race loses its demand and is cancelled"
          (let [slow (spin (core/sleep 300) (reset! loser-ran-to-end true) :slow)]
-           (is (= [:ok :fast] (outcome (comb/race (comb/sleep 5 :fast) slow))))
+           (is (= [:ok :fast] (outcome (comb/race (comb/timer 5 :fast) slow))))
            (Thread/sleep 400)
            (is (false? @loser-ran-to-end))))))))
 
@@ -61,11 +61,11 @@
   (checked
    (let [w (vworld) ok (promise) bad (promise)]
      (binding [core/*world* w]
-       (comb/spawn! (task :done) {:on-success #(deliver ok %)})
-       (comb/spawn! (task (throw (ex-info "no" {:x 1}))) {:on-error #(deliver bad (ex-data %))})
+       (comb/demand! (task :done) {:on-success #(deliver ok %)})
+       (comb/demand! (task (throw (ex-info "no" {:x 1}))) {:on-error #(deliver bad (ex-data %))})
        (is (= :done (deref ok 1000 nil)))
        (is (= {:x 1} (deref bad 1000 nil)))
-       (comb/spawn! (task :fine) {:on-success (fn [_] (throw (ex-info "callback bug" {})))})
+       (comb/demand! (task :fine) {:on-success (fn [_] (throw (ex-info "callback bug" {})))})
        (is (= [:ok :still-fine] (outcome (task :still-fine))) "a failing callback does not hurt the world")))))
 
 (def ^:dynamic *conveyed* nil)

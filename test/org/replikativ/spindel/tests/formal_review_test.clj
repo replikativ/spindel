@@ -18,7 +18,7 @@
      ~@body
      (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
 (defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
-(defn- rank [w h] (core/call-in! w #(aget ^objects (#'core/row-of h) rw/C-RANK)))
+(defn- rank [w h] (core/host-call! w #(aget ^objects (#'core/row-of h) rw/C-RANK)))
 (defn- invalid [f] (try (f) :accepted (catch clojure.lang.ExceptionInfo e (or (:spindel/invalid (ex-data e)) (throw e)))))
 
 (deftest revalidation-raises-the-rank
@@ -80,7 +80,7 @@
                   (if (= i 100) acc
                       (let [t (let [p prev] (task (await p)))] (recur (inc i) t (conj acc t)))))
              top (peek ts)]
-         (is (wait-until #(core/call-in! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
+         (is (wait-until #(core/host-call! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
          (core/deliver! gate :go)
          (is (= :go (core/value top 2000 ::timeout))))))))
 
@@ -136,7 +136,7 @@
   (let [depths (atom [])
         orig @#'core/slice!]
     (with-redefs [core/slice! (fn [r g]
-                              (let [r* (#'core/active-run)]
+                              (let [r* (#'core/processing-run*)]
                                 (swap! depths conj (boolean (and r* (aget ^objects r* rw/R-SLICE)))))
                               (orig r g))]
       (checked
@@ -214,7 +214,7 @@
              b (spin (inc (await a)))
              _ (reset! cell b)]
          (is (vector? (try (core/value a 1000 ::timeout) (catch clojure.lang.ExceptionInfo e [:err (ex-message e)]))))
-         (core/call-in! w
+         (core/host-call! w
                       (fn []
                         (doseq [row (hs/mvals (aget ^objects w rw/W-REG))
                                 :when (and (== rw/T-EDGE (aget ^objects row rw/TYPE))
@@ -243,7 +243,7 @@
                            y (await d)]
                        (+ x y (await (nth gates (min i 1))))))
              stop (core/observe! c (fn [_ _]))
-             adopt-base #(core/call-in! w (fn [] (count (seq (aget ^objects (#'core/row-of c) rw/C-ADOPT-BASE)))))]
+             adopt-base #(core/host-call! w (fn [] (count (seq (aget ^objects (#'core/row-of c) rw/C-ADOPT-BASE)))))]
          (core/deliver! (first gates) 0)
          (is (= 11 (core/value c 1000 ::timeout)))
          (core/write! s 2)                     ; restart: d's edge (after the track) becomes a suffix entry
@@ -264,7 +264,7 @@
        (let [cell (atom nil)
              refused-state (atom nil)
              state (fn []
-                     (let [r (#'core/active-run)]
+                     (let [r (#'core/processing-run*)]
                        [(#'core/peek-id w) (aget ^objects r rw/R-EIDX) (aget ^objects r rw/R-CURSOR)
                         (set (keys (aget ^objects w rw/W-FWD)))]))
              a (spin (let [before (state)]
@@ -283,7 +283,7 @@
          (is (some #(and (= :await (first (:item %))) (false? (:accepted %))) (verify/log w))
              "the await was refused")
          ;; the commit right after the refusal: no dep edge from a was left behind
-         (let [aid (core/call-in! w #(aget ^objects (#'core/row-of a) rw/ID))
+         (let [aid (core/host-call! w #(aget ^objects (#'core/row-of a) rw/ID))
                l (verify/log w)
                i (first (keep-indexed (fn [i e] (when (and (= :await (first (:item e))) (false? (:accepted e))) i)) l))
                nxt (first (filter :proj (drop (inc i) l)))]

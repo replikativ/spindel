@@ -25,9 +25,9 @@
   "The row ID behind handle `x`, inside a body or a world item."
   [x] (aget ^objects (core/row-of x) rw/ID))
 
-(defn- hid [w x] (core/call-in! w #(rid x)))
+(defn- hid [w x] (core/host-call! w #(rid x)))
 
-(defn- proj [w] (core/call-in! w #(verify/projection w)))
+(defn- proj [w] (core/host-call! w #(verify/projection w)))
 
 (defn- adoption
   "C's basis and adoption basis, as ID sets."
@@ -36,7 +36,7 @@
     {:basis (set (map first (:basis p)))
      :adopt (set (get-in p [:adoption :basis]))}))
 
-(defn- settle! [w] (core/call-in! w (fn [] nil)) (core/call-in! w (fn [] nil)))
+(defn- settle! [w] (core/host-call! w (fn [] nil)) (core/host-call! w (fn [] nil)))
 
 ;; ---------------------------------------------------------------------------
 ;; A-repl-1 (R3): rejected predecessors stay in the adoption basis
@@ -314,7 +314,7 @@
                       (await never)))
             u (core/observe! c (fn [_ _]))
             census #(do (verify/gc-settle! w)
-                        (core/call-in! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
+                        (core/host-call! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
                                                                 (vals (aget ^objects w rw/W-REG)))))))]
         (dotimes [i 100] (core/write! s (inc i)))
         (let [before (census)]
@@ -514,7 +514,7 @@
        (let [started (promise) hold (promise)
              y (spin (offload (hold-until started hold)))
              id (hid w y)
-             comp-in (fn [wx] (get-in (core/call-in! wx #(verify/projection wx)) [:comps id]))]
+             comp-in (fn [wx] (get-in (core/host-call! wx #(verify/projection wx)) [:comps id]))]
          (let [u (core/observe! y (fn [_ _]))] (deref started 1000 nil) (u))
          (let [child (core/fork! w)
                yc (core/in-world child y)]

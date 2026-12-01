@@ -21,7 +21,6 @@
   `for-keyed` is the keyed memo map: one computation per item, created
   under `core/with-key`, so a later run adopts each item's computation by
   its key, in any order, and reruns only the items whose captures changed."
-  (:refer-clojure :exclude [swap!])
   (:require [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.algebra :as a]
@@ -29,7 +28,7 @@
             [org.replikativ.spindel.incremental.sequence-algebra :as sa])
   #?(:cljs (:require-macros [org.replikativ.spindel.incremental])))
 
-(defn swap!
+(defn swap-recording-deltas!
   "Apply f and args to a clean shallow delta-tracking view of the source.
    Record only edits descended from that view. Store and return the plain
    result."

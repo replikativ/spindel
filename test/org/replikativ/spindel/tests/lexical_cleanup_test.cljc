@@ -541,7 +541,7 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) other (core/fork! w)]
-        (doseq [[submit target] [[core/send-world! w] [core/send-world! other] [core/host! other] [core/host-call! other] [core/call-in! other]]]
+        (doseq [[submit target] [[core/send-world! w] [core/send-world! other] [core/host! other] [core/host-call! other] [core/host-call! other]]]
           (let [ran (atom false)
                 result (reply (clause w #(submit target (fn [] (reset! ran true)))))]
             (flush! result some?)
@@ -972,7 +972,7 @@
                           (flush! answer #(not= ::pending %))
                           @answer))
               seen (atom nil)
-              drop-it (fn [] (core/release! s) (core/release! s) (reset! seen (core/cw)))
+              drop-it (fn [] (core/release! s) (core/release! s) (reset! seen (core/processing-world)))
               t (make-task w mode d drop-it)
               _ (flush!)
               child (if (= mode :instance)

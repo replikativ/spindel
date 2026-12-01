@@ -16,7 +16,7 @@
         (try
           (is (= [:a] (swap! s conj :a)))
           (is (nil? (:deltas @last-interval)))
-          (is (= [:a :b] (ic/swap! s conj :b)))
+          (is (= [:a :b] (ic/swap-recording-deltas! s conj :b)))
           (is (= [{:delta :add :path [1] :value :b}] (:deltas @last-interval)))
           (is (= [] (core/swap-deltas! s (fn [_] [[] [:clear]]))))
           (is (= [:clear] (:deltas @last-interval)))
@@ -35,14 +35,14 @@
           (core/write! s [])
           (is (nil? (ops)))
           (is (= 9 (:old (ic/ireduce + 9 (peek @deliveries)))))
-          (ic/swap! s identity)
+          (ic/swap-recording-deltas! s identity)
           (is (= [] (ops)))
-          (ic/swap! s (constantly (pop (conj (d/deltaable-vector []) :foreign))))
+          (ic/swap-recording-deltas! s (constantly (pop (conj (d/deltaable-vector []) :foreign))))
           (is (nil? (ops)))
-          (core/host-call! w #(dotimes [i (inc core/delta-bound)] (ic/swap! s conj i)))
+          (core/host-call! w #(dotimes [i (inc core/delta-bound)] (ic/swap-recording-deltas! s conj i)))
           (is (nil? (ops)))
           (is (= [] (:old (peek @deliveries))))
-          (ic/swap! s conj :next)
+          (ic/swap-recording-deltas! s conj :next)
           (is (= [{:delta :add :path [(inc core/delta-bound)] :value :next}] (ops)))
           (let [before (count @deliveries)]
             (doseq [bad [nil [[]] [[] nil :extra] (list [] nil) [[] '()] [[] {}]]]
@@ -63,20 +63,20 @@
             seen (atom [])
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))]
         (try
-          (core/host-call! w #(do (ic/swap! s conj :a) (ic/swap! s identity)))
+          (core/host-call! w #(do (ic/swap-recording-deltas! s conj :a) (ic/swap-recording-deltas! s identity)))
           (let [i (peek @seen)]
             (is (= [[] [:a]] [(:old i) (:new i)]))
             (is (= [{:delta :add :path [0] :value :a}] (:deltas i)))
             (is (iv/has-deltas? i))
             (is (false? (iv/no-change? i))))
-          (ic/swap! s identity)
+          (ic/swap-recording-deltas! s identity)
           (let [[i j] (take-last 2 @seen)]
             (is (iv/baseline? j))
             (is (= (:version i) (:old-version j)) "consecutive deliveries chain by version")
             (is (iv/no-change? j))
             (is (false? (iv/has-deltas? j))))
           (let [n (count @seen)]
-            (ic/swap! s identity)
+            (ic/swap-recording-deltas! s identity)
             (is (= n (count @seen))
                 "an equal interval at later versions is cut off as before"))
           (finally (stop) (core/release-world! w)))))))
@@ -89,11 +89,11 @@
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))
             refused (atom nil)]
         (try
-          (core/host-call! w #(do (ic/swap! s conj 1)
+          (core/host-call! w #(do (ic/swap-recording-deltas! s conj 1)
                                 (try (core/swap-deltas! s (constantly [[:bad] '()]))
                                      (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
                                        (reset! refused (ex-data e))))
-                                (ic/swap! s conj 2)))
+                                (ic/swap-recording-deltas! s conj 2)))
           (is (= {:spindel/invalid :swap-deltas :expected '[new ops-or-nil]} @refused))
           (is (= [1 2] (:new (peek @seen))))
           (is (= [{:delta :add :path [0] :value 1} {:delta :add :path [1] :value 2}]
@@ -110,14 +110,14 @@
             ops #(:deltas (peek @seen))
             stale (atom nil)]
         (try
-          (ic/swap! s (fn [v] (reset! stale v) (conj v :b)))
+          (ic/swap-recording-deltas! s (fn [v] (reset! stale v) (conj v :b)))
           (is (= [{:delta :add :path [1] :value :b}] (ops)) "derived edits record")
-          (ic/swap! s (fn [_] (conj @stale :b)))
+          (ic/swap-recording-deltas! s (fn [_] (conj @stale :b)))
           (is (= [:a :b] (:new (peek @seen))))
           (is (nil? (ops)) "an equal-valued wrapper from an earlier invocation records unknown")
-          (ic/swap! s (fn [_] [:a :b :c]))
+          (ic/swap-recording-deltas! s (fn [_] [:a :b :c]))
           (is (nil? (ops)) "a plain replacement records unknown")
-          (ic/swap! s (fn [v] (-> v (conj :d) (with-meta {:m 1}) pop)))
+          (ic/swap-recording-deltas! s (fn [v] (-> v (conj :d) (with-meta {:m 1}) pop)))
           (is (= [:add :remove] (mapv :delta (ops))) "metadata keeps the recording identity")
           (finally (stop) (core/release-world! w)))))))
 
@@ -139,10 +139,10 @@
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))]
         (try
           (doseq [[label outer]
-                  [[:swap #(swap! s (fn [v] (ic/swap! s conj :x) (conj v :y)))]
-                   [:incremental-swap #(ic/swap! s (fn [v] (ic/swap! s conj :x) (conj v :y)))]
+                  [[:swap #(swap! s (fn [v] (ic/swap-recording-deltas! s conj :x) (conj v :y)))]
+                   [:incremental-swap #(ic/swap-recording-deltas! s (fn [v] (ic/swap-recording-deltas! s conj :x) (conj v :y)))]
                    [:swap-deltas #(core/swap-deltas! s (fn [v]
-                                                       (ic/swap! s conj :x)
+                                                       (ic/swap-recording-deltas! s conj :x)
                                                        [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]
                    [:nested-swap-deltas #(core/swap-deltas! s (fn [v]
                                                               (core/swap-deltas! s (fn [u] [(conj u :x) [{:delta :add :path [(count u)] :value :x}]]))
@@ -155,6 +155,6 @@
               (is (nil? (:deltas i)) (str label))))
           (testing "an updater that writes another source still records"
             (let [other (core/signal 0)]
-              (ic/swap! s (fn [v] (core/write! other 1) (conj v :z)))
+              (ic/swap-recording-deltas! s (fn [v] (core/write! other 1) (conj v :z)))
               (is (= [{:delta :add :path [1] :value :z}] (:deltas (peek @seen))))))
           (finally (stop) (core/release-world! w)))))))

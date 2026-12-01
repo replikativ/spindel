@@ -135,9 +135,9 @@
    process them."
   [w]
   #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-              (core/call-in! w (fn [] nil))
+              (core/host-call! w (fn [] nil))
               (Thread/sleep 20)
-              (core/call-in! w (fn [] nil)))
+              (core/host-call! w (fn [] nil)))
      :cljs (when-let [gc (aget js/globalThis "gc")] (gc)))
   (let [c (diag/census w)]
     {:rows (reduce + (vals (:rows-by-kind c))) :rows-by-kind (:rows-by-kind c)
@@ -304,7 +304,7 @@
         measurement (binding [core/*world* w]
                       (measure-updates step! warmup n
                                        (when (verify-rows?) #(vreset! census (settle-census w)))
-                                       #?(:clj #(core/call-in! w (fn [] nil)) :cljs nil)))]
+                                       #?(:clj #(core/host-call! w (fn [] nil)) :cljs nil)))]
     (when-not (and (= (cond-> (+ n warmup) (= kind :task-await) inc) @last-value)
                    (= (+ n warmup) @seen))
       (throw (ex-info "v2 lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
@@ -365,7 +365,7 @@
     (core/install-handlers! w {:choose (fn [p] (vreset! pub p))})
     (binding [core/*world* w]
       (let [t (core/task (inc (core/savepoint :choose nil)))
-            _ #?(:clj (core/call-in! w (fn [] nil)) :cljs nil)
+            _ #?(:clj (core/host-call! w (fn [] nil)) :cljs nil)
             p (or @pub (throw (ex-info "v2 particle: no publication" {})))
             input (volatile! 0)
             seen (volatile! 0)

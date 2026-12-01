@@ -137,3 +137,22 @@
                                                               (res :ok)))))))
                        nil))
     (is (false? (deref under-a 2000 ::timeout)))))
+
+(deftest run-and-world-predicates
+  (in-world [w]
+            (testing "on a host thread outside every world"
+              (is (false? (core/in-run?)))
+              (is (nil? (core/processing-world)))
+              (is (false? (core/can-register-cancel-hook?))))
+            (testing "in a host item of the world: its world, no run"
+              (is (= [false true false]
+                     (core/host-call! w #(vector (core/in-run?) (identical? w (core/processing-world))
+                                                 (core/can-register-cancel-hook?))))))
+            (testing "in a body slice: the run's world; a hook only in an op's start"
+              (is (= [true true false [true]]
+                     (core/value (task [(core/in-run?) (identical? w (core/processing-world))
+                                        (core/can-register-cancel-hook?)
+                                        (await-op (fn [res _] (res [(core/can-register-cancel-hook?)])))])
+                                 2000 ::timeout))))
+            (core/release-world! w)
+            (is (true? (core/await-complete w 2000 ::timeout)))))

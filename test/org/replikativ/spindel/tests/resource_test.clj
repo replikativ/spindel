@@ -19,7 +19,7 @@
      (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
 
 (defn- census [w]
-  (let [fr (core/call-in! w #(frequencies (map (fn [r] (aget ^objects r rw/TYPE)) (vals (aget ^objects w rw/W-REG)))))]
+  (let [fr (core/host-call! w #(frequencies (map (fn [r] (aget ^objects r rw/TYPE)) (vals (aget ^objects w rw/W-REG)))))]
     {:runs (get fr rw/T-RUN 0) :res (get fr rw/T-RES 0) :edges (get fr rw/T-EDGE 0)}))
 
 (defn- wait-until [f]

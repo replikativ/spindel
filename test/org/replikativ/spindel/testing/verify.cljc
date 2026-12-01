@@ -374,11 +374,11 @@
   ([debtor delivered] (body-read debtor delivered :ok))
   ([debtor delivered tag]
    (let [row (core/row-of debtor)
-         r (core/active-run)
+         r (#'core/processing-run*)
          version (::version (meta delivered))]
      (assert (nat-int? version) "untagged I15 input")
      (cond-> {:debtor (id row) :version version :epoch (f r rw/R-EPOCH)
-              :value (intern! (core/cw) delivered)}
+              :value (intern! (core/processing-world) delivered)}
        (= :err tag) (assoc :tag tag)
        (or (and (= (t row) rw/T-TASK) (f row rw/K-DONE))
            (and (= (t row) rw/T-SOURCE)
@@ -392,8 +392,8 @@
    A generated computation used as a debtor can carry its predicted output version."
   ([value reads] (body-result value reads nil))
   ([value reads output-version]
-   (let [w (core/cw)
-         r (core/active-run)
+   (let [w (core/processing-world)
+         r (#'core/processing-run*)
          result (with-meta [value] (cond-> {::producer-epoch (f r rw/R-EPOCH)}
                                      (some? output-version) (assoc ::version output-version)))
          ledger (::ledger (meta (f w rw/W-HOOK)))]
@@ -519,6 +519,6 @@
    process the drops (the census gate, §0)."
      [w]
      (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-     (core/call-in! w (fn [] nil))
+     (core/host-call! w (fn [] nil))
      (Thread/sleep 20)
-     (core/call-in! w (fn [] nil))))
+     (core/host-call! w (fn [] nil))))

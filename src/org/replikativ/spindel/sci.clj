@@ -81,7 +81,6 @@
             [org.replikativ.spindel.impl.cps :as ms]
             [is.simm.partial-cps.runtime :as pr]
             [org.replikativ.spindel.core :as core]
-            [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [sci.core :as sci]
             [sci.ctx-store :as store]
@@ -106,8 +105,9 @@
       (throw (ex-info "v2.sci is not installed in this SCI context" {:type ::not-installed}))))
 
 ;; The adapter activation running on this thread: the outermost `in-run`
-;; entry of a run in a world, an array [world run regions deadline budget
-;; aborted? dead]. `regions` holds the run's finally stack as SCI code
+;; entry of a run in a world, an array [activation world regions deadline
+;; budget aborted? dead], `activation` the engine's opaque token of the world
+;; and run (`core/capture-activation`). `regions` holds the run's finally stack as SCI code
 ;; changed it through the spliced functions, innermost last: `:open` (a
 ;; region whose body runs, the engine's R-FINS) or `:running` (its finally
 ;; clause runs, R-INFIN). `deadline` and `budget` are nanos (nil: no
@@ -119,7 +119,7 @@
   "The activation of the run on this thread, when the adapter runs it."
   ^objects []
   (when-let [^objects a (.get adapting)]
-    (when (and (identical? (aget a 0) (core/cw)) (identical? (aget a 1) (core/active-run)))
+    (when (core/same-activation? (aget a 0))
       a)))
 
 (defn- regions
@@ -160,17 +160,13 @@
   "The budget error when `cell` (of the activation a continuation was
    captured in) records a hard abort that applies to the world processed
    now: the aborted world itself, or a world forked from it after the abort
-   (its fork cut is not below the id counter at the abort). Savepoint
-   instances and forks made before keep their own runs."
+   (`core/abort-mark-applies?`). Savepoint instances and forks made before
+   keep their own runs."
   [^objects cell]
   (when cell
-    (when-let [[e wid fam next-id] (aget cell 0)]
-      (let [w (core/cw)]
-        (when (and w (identical? (hs/deref-weak fam) (rw/g w rw/W-FAMILY))
-                   (or (= wid (rw/g w rw/ID))
-                       (some (fn [[a cut]] (and (= a wid) (>= (long cut) (long next-id))))
-                             (rw/g w rw/W-LINEAGE))))
-          e)))))
+    (when-let [[e mark] (aget cell 0)]
+      (when (core/abort-mark-applies? mark)
+        e))))
 
 (defn check-budget!
   "The budget poll (`:slice-budget-ms`, see `install!`). The embedding calls
@@ -186,7 +182,7 @@
     (when-let [dl (aget a 3)]
       (let [now (System/nanoTime)]
         (when (and (> (- now (long dl)) 0)
-                   (identical? (aget a 0) (core/cw)) (identical? (aget a 1) (core/active-run)))
+                   (core/same-activation? (aget a 0)))
           (aset a 5 true)
           (aset a 3 (num (+ now (long (aget a 4)))))
           (abort-again!)))))
@@ -258,7 +254,7 @@
   (when-let [^objects a (.get handing-off)]
     (.remove handing-off)
     (and (identical? e (aget a 2))
-         (identical? (aget a 0) (core/cw)) (identical? (aget a 1) (core/active-run)))))
+         (core/same-activation? (aget a 0)))))
 
 (defn- budget-ex
   "The error a hard-aborted run completes with: ordinary, with no cause (the
@@ -285,13 +281,11 @@
    whose start callback was aborted) never re-enters SCI and fails when it
    resumes. Returns the error to throw."
   [cfg ^objects a]
-  (let [w (aget a 0) r (aget a 1)
+  (let [act (aget a 0) w (aget a 1)
         e (budget-ex (aget a 4))]
-    (aset ^objects (aget a 6) 0
-          [e (rw/g w rw/ID) (hs/weak (rw/g w rw/W-FAMILY))
-           (let [^java.util.concurrent.atomic.AtomicLong n (rw/g w rw/W-NEXT)] (.get n))])
+    (aset ^objects (aget a 6) 0 [e (core/abort-mark act)])
     (let [n (close-regions! (aget a 2))]
-      (notify-abandon! cfg {:world w :run-id (rw/g r rw/ID) :regions n
+      (notify-abandon! cfg {:world w :run-id (core/activation-run-id act) :regions n
                             :budget-ms (quot (long (aget a 4)) 1000000)}))
     e))
 
@@ -311,16 +305,16 @@
    with the budget error (`abandon!`), a refused one with the refusal; both
    are put in `own` when given (a continuation hands them on)."
   [cfg [ctx cc stack] f ^objects own]
-  (let [w (core/cw)
-        r (core/active-run)
+  (let [act (core/capture-activation)
+        w (core/activation-world act)
         ^objects prev (.get adapting)]
-    (if (and r prev (identical? w (aget prev 0)) (identical? r (aget prev 1)))
+    (if (and prev (core/in-run?) (core/same-activation? (aget prev 0)))
       (do (when (aget prev 5) (abort-again!)) (f))
       (let [b (doto (object-array 1) (aset 0 stack))
             budget (when-let [ms (:slice-budget-ms @cfg)] (* 1000000 (long ms)))
             t0 (System/nanoTime)
             a (doto (object-array 7)
-                (aset 0 w) (aset 1 r) (aset 2 b)
+                (aset 0 act) (aset 1 w) (aset 2 b)
                 (aset 3 (when budget (+ t0 (long budget)))) (aset 4 budget) (aset 5 false)
                 (aset 6 (object-array 1)))
             entered (volatile! false)
@@ -368,7 +362,7 @@
   [cfg w [ctx cc] f refused]
   (fn [& args]
     (let [entered (volatile! false)]
-      (try (let [target (select cfg (or (core/cw) w) ctx)]
+      (try (let [target (select cfg (or (core/processing-world) w) ctx)]
              ((sci/continuation-context-fn (sci/retarget-continuation-context cc target)
                                            (fn [] (vreset! entered true) (apply f args)))))
            (catch Throwable t
@@ -394,27 +388,6 @@
 ;; ---------------------------------------------------------------------------
 ;; The functions the expansion calls (spliced as values)
 
-(deftype ^:private Opaque [x run world])
-
-(defn- opened
-  "`x` (a scope or a saved path) for the active run in the processed world."
-  [x]
-  (Opaque. x (core/active-run) (core/cw)))
-
-(defn- own
-  "The value inside `o` when the active run opened it: the same run (by id)
-   in the world that opened it or in a world derived from it that inherited
-   `row` (a fork); else nil."
-  [o row-of-x]
-  (when (instance? Opaque o)
-    (let [^Opaque o o
-          r (core/active-run) w (core/cw) r0 (.-run o) w0 (.-world o)]
-      (when (and r w r0 w0
-                 (identical? (rw/g w rw/W-FAMILY) (rw/g w0 rw/W-FAMILY))
-                 (= (rw/g r rw/ID) (rw/g r0 rw/ID))
-                 (or (identical? w w0) (#'core/inherited? w (or (row-of-x (.-x o)) r0))))
-        (.-x o)))))
-
 (defn- inputs [v] (if (empty? v) core/empty-inputs (object-array v)))
 
 (defn- abi
@@ -435,7 +408,7 @@
                                 (catch Throwable t
                                   (when (identical? t (aget own 0))
                                     (.set handing-off (doto (object-array 3)
-                                                        (aset 0 (core/cw)) (aset 1 (core/active-run)) (aset 2 t))))
+                                                        (aset 0 (core/capture-activation)) (aset 2 t))))
                                   (throw t))))))
         body* (fn [cap body] (fn [ok err] (in-run cfg cap #(body (settled ok) (settled err)))))
         fx (fn [native]
@@ -445,8 +418,8 @@
     {:create-comp (fn [site ins body]
                     (core/create-comp! site (inputs ins) (body* (capture home true) body)))
      :spawn (fn
-              ([site ins body] (core/spawn! site (inputs ins) (body* (capture home true) body)))
-              ([site ins body opts] (core/spawn! site (inputs ins) (body* (capture home true) body) opts)))
+              ([site ins body] (core/start-task-at! site (inputs ins) (body* (capture home true) body)))
+              ([site ins body opts] (core/start-task-at! site (inputs ins) (body* (capture home true) body) opts)))
      :new-aseq (fn [site ins step init]
                  (let [cap (capture home true)]
                    ;; `step` binds the state (destructuring, `:or` defaults): SCI
@@ -461,11 +434,11 @@
      :sleep (fx core/sleep-effect!)
      :offload (fn [f opts k ek]
                 (let [cap (capture home false)]
-                  (thunk-or-nil (core/offload-effect! (in-interpreter cfg (core/cw) cap f fail-refused) opts
+                  (thunk-or-nil (core/offload-effect! (in-interpreter cfg (core/processing-world) cap f fail-refused) opts
                                                     (k* cap k) (err* cap ek)))))
      :external (fn [f k ek]
                  (let [cap (capture home false)
-                       w (core/cw)]
+                       w (core/processing-world)]
                    (thunk-or-nil (core/external-effect! (fn [complete!]
                                                         (let [c ((in-interpreter cfg w cap f fail-refused) complete!)]
                                                           ;; aborted in the start callback (a host helper
@@ -477,7 +450,7 @@
                                                       (k* cap k) (err* cap ek)))))
      :await-op (fn [op opts k ek]
                  (let [cap (capture home false)]
-                   (thunk-or-nil (core/await-op-effect! (in-interpreter cfg (core/cw) cap op fail-refused) opts
+                   (thunk-or-nil (core/await-op-effect! (in-interpreter cfg (core/processing-world) cap op fail-refused) opts
                                                       (k* cap k) (err* cap ek)))))
      :savepoint (fn [site payload k ek]
                   (let [cap (capture home false)]
@@ -512,10 +485,10 @@
                         nil)
      ;; a scope or saved path acts only in the run that opened it (refused,
      ;; with no effect, in another run or an unrelated world)
-     :open-scope (fn [] (live!) (opened (core/open-scope!)))
-     :close-scope (fn [s] (when-let [x (own s identity)] (core/close-scope-fx! x)) nil)
-     :push-path (fn [p] (live!) (opened (core/push-path! p)))
-     :pop-path (fn [s] (when-let [x (own s (constantly nil))] (core/pop-path! x)) nil)}))
+     :open-scope (fn [] (live!) (let [x (core/open-scope!)] (core/seal-owned x x)))
+     :close-scope (fn [s] (when-let [x (core/open-owned s)] (core/close-scope-fx! x)) nil)
+     :push-path (fn [p] (live!) (core/seal-owned (core/push-path! p) nil))
+     :pop-path (fn [s] (when-let [x (core/open-owned s)] (core/pop-path! x)) nil)}))
 
 ;; ---------------------------------------------------------------------------
 ;; Expansion (SCI's resolution; mirrors the host body macros of v2.core)
@@ -690,11 +663,17 @@
 
 (declare expose-effect!)
 
+(def ^:private retired-core-ns
+  "The interim namespace of the body surface; each of its names is retired
+   in favour of the same name in `core-ns`."
+  'org.replikativ.spindel.v2.core)
+
 (def ^:no-doc retired-spellings
   "Interpreter spellings retired with the legacy runtime, per namespace:
    `{retired-name current-spelling}`. A stored program that names one (by
    refer, alias or qualified call) fails to compile with an error that names
-   the current spelling; the retired names are diagnostics, not aliases."
+   the current spelling; the retired names are diagnostics, not aliases.
+   `install!` adds `retired-core-ns` with every name of the body surface."
   {'org.replikativ.spindel.spin.cps
    {'spin (str core-ns "/task for a one-shot body or " core-ns "/spin for a reactive computation")}
    'org.replikativ.spindel.effects.await
@@ -767,7 +746,9 @@
                                   (into {} (map (fn [[n f]] [n (sci/new-macro-var n f (read-only n*))])) ms)
                                   (into {} (map (fn [n] [n (sci/new-var n (outside n) (read-only n*))]))
                                         (keys builtin-effects)))))
-     (doseq [[ns-sym names] retired-spellings]
+     (doseq [[ns-sym names] (assoc retired-spellings retired-core-ns
+                                   (into {} (map (fn [n] [n (str core-ns "/" n)]))
+                                         (concat (keys ms) (keys builtin-effects))))]
        (let [n* (read-only-ns ctx ns-sym)]
          (sci/add-namespace! ctx ns-sym
                              (into {:obj n*}

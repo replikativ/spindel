@@ -223,7 +223,7 @@
    and records a weak reference to its run in `run`; releases the root
    handle. Returns the control map."
   [env kept run]
-  (let [root (spin (reset! run (java.lang.ref.WeakReference. (core/active-run)))
+  (let [root (spin (reset! run (java.lang.ref.WeakReference. (#'core/processing-run*)))
                    (let [child (spin (el/span "child"))]
                      (reset! kept child)
                      (el/div (await child))))
@@ -472,7 +472,7 @@
        (core/observe! s (fn [x _] (swap! seen conj x)))
        (core/observe! dc (fn [x _] (when x (swap! deltas conj x))))
        (fx/settle! env)
-       (core/host! (:w env) #(do (ic/swap! s conj :a) (ic/swap! s conj :b)))
+       (core/host! (:w env) #(do (ic/swap-recording-deltas! s conj :a) (ic/swap-recording-deltas! s conj :b)))
        (fx/settle! env)
        (is (= [[] [:a :b]] @seen) "a plain observer sees the latest pending value")
        (is (= [[{:delta :add :path [0] :value :a} {:delta :add :path [1] :value :b}]] @deltas)

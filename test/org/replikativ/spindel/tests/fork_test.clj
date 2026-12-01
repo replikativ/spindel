@@ -365,7 +365,7 @@
              _ (is (= 1 (core/value c 1000 ::timeout)))
              child (core/fork! w)
              cc (core/in-world child c)
-             proj #(core/call-in! child (fn [] (verify/projection child)))
+             proj #(core/host-call! child (fn [] (verify/projection child)))
              _ (core/observe! cc (fn [_ _]))]
          (core/write! (core/in-world child s) 1)
          (is (= 2 (core/value cc 1000 ::timeout)))
@@ -379,6 +379,6 @@
            (is (= 2 (core/value cc 1000 ::timeout)))
            (verify/gc-settle! child)
            (is (nil? (get-in (proj) [:comps a])) "the fork's child goes once its handle is collected")
-           (is (some? (get-in (core/call-in! w #(verify/projection w)) [:comps a])) "the parent's is untouched"))
+           (is (some? (get-in (core/host-call! w #(verify/projection w)) [:comps a])) "the parent's is untouched"))
          (core/release-world! child)))
      (core/release-world! w))))

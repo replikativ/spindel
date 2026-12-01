@@ -57,22 +57,26 @@
             (if (nil? c) (ctx-init!) c))
      :cljs ctx-cell))
 
-(defn- active-run*
-  ;; Engine call sites only: the public `active-run` stays an ordinary var,
-  ;; so consumers can redefine it.
+(defn- processing-run*
+  ;; The run this thread is processing (engine call sites only).
   #?(:clj {:inline (fn [] `(aget ~(ctx-form) 1))})
   [] (aget (ctx) 1))
-(defn active-run [] (aget (ctx) 1))
+
+(defn in-run?
+  "Whether this thread is running a body slice now."
+  [] (some? (aget (ctx) 1)))
 (defn- set-active! #?(:clj {:inline (fn [r] `(let [r# ~r] (aset (ctx) 1 r#)))})
   [r] (aset (ctx) 1 r))
 
-(defn- cw*
-  ;; Engine call sites only: the public `cw` stays an ordinary var.
+(defn- processing-world*
+  ;; Engine call sites only: the public `processing-world` stays an ordinary
+  ;; var.
   #?(:clj {:inline (fn [] `(aget ~(ctx-form) 0))})
   [] (aget (ctx) 0))
 
-(defn cw
-  "The world this thread is processing."
+(defn processing-world
+  "The world this thread is processing, or nil. Unlike `current-world` it
+   ignores `*world*`: it is the world whose gate the thread holds."
   [] (aget (ctx) 0))
 
 (defn- enter-world!
@@ -85,7 +89,7 @@
   [prev] (aset (ctx) 0 prev))
 
 ;; test builds (rows/check-writes?): s! checks rows against this epoch
-(vreset! rw/processed-epoch (fn [] (when-let [w (cw*)] (aget ^objects w rw/W-EPOCH))))
+(vreset! rw/processed-epoch (fn [] (when-let [w (processing-world*)] (aget ^objects w rw/W-EPOCH))))
 
 ;; Dynamic bindings belong to the run, not to the thread that runs a slice.
 ;; A run starts from its creator's frame (C-BIND, or the task's at spawn);
@@ -120,7 +124,7 @@
   "The binding frame a creation (or a fork of the running run) starts from."
   []
   #?(:clj (clojure.lang.Var/getThreadBindingFrame)
-     :cljs (if-let [r (active-run*)]
+     :cljs (if-let [r (processing-run*)]
              (read-back (g r rw/R-BIND))
              (let [m @conveyed]
                (when (seq m) (reduce-kv (fn [acc k [gt st]] (assoc acc k [gt st (gt)])) {} m))))))
@@ -163,7 +167,7 @@
   [entries]
   (require-body!)
   #?(:clj (throw (ex-info "push-bindings! is CLJS only" {}))
-     :cljs (let [r (active-run*)
+     :cljs (let [r (processing-run*)
                  olds (mapv (fn [[_ gt]] (gt)) entries)
                  prev (when r (g r rw/R-BIND))]
              (when r
@@ -180,7 +184,7 @@
   "CLJS: leaves a body `binding` (push-bindings!)."
   [[in-run? prev olds entries]]
   #?(:cljs (do (dorun (map (fn [[_ _ st] o] (st o)) entries olds))
-               (when in-run? (when-let [r (active-run*)] (s! r rw/R-BIND prev)))))
+               (when in-run? (when-let [r (processing-run*)] (s! r rw/R-BIND prev)))))
   nil)
 
 ;; ---------------------------------------------------------------------------
@@ -1560,7 +1564,7 @@
   "Runs `f` as a slice of `r` on the host stack, restoring the caller's
    active run afterwards (I10)."
   [r f]
-  (let [prev (active-run*)
+  (let [prev (processing-run*)
         c (ctx)
         #?@(:clj [pf (thread-frame)
                   rf (or (g r rw/R-BIND) pf)]
@@ -1575,20 +1579,20 @@
     (try
       (try (force! (f))
            (catch #?(:clj Throwable :cljs :default) t
-             (complete! (or (active-run*) r) t true)))
+             (complete! (or (processing-run*) r) t true)))
       (finally
         ;; re-resolve: a fork effect in this slice made `r` a shared basis row
         (aset c 2 #?(:clj (num (dec (long (aget c 2)))) :cljs (dec (aget c 2))))
         #?(:clj (let [f (thread-frame)]
-                  (s! (rv (cw*) r) rw/R-BIND f)
+                  (s! (rv (processing-world*) r) rw/R-BIND f)
                   (when-not (identical? f pf) (clojure.lang.Var/resetThreadBindingFrame pf)))
            :cljs (let [t (aget c 3)]
                    (when t
-                     (let [r (rv (cw*) r)]
+                     (let [r (rv (processing-world*) r)]
                        (when-let [m (g r rw/R-BIND)] (s! r rw/R-BIND (read-back m))))
                      (reduce-kv (fn [_ _ [st outer]] (st outer)) nil @t))
                    (aset c 3 po)))
-        (let [w (cw*) r (rv w r)]
+        (let [w (processing-world*) r (rv w r)]
           ;; a done run whose slice still holds the flag (a cleanup slice, or a
           ;; cancelled run unwinding) returns here: an explicit item
           ;; (Z#49); T13 retires it within that item, as T12 does (Z#34)
@@ -1601,8 +1605,8 @@
                 (set-active! prev)
                 (retire-check! w r))))))))
 
-(defn- ok-k [v] (complete! (active-run*) v false))
-(defn- err-k [t] (complete! (active-run*) t true))
+(defn- ok-k [v] (complete! (processing-run*) v false))
+(defn- err-k [t] (complete! (processing-run*) t true))
 
 (defn- release-adopted! [w x]
   ;; §5.2: a task the new run did not re-spawn is cancelled
@@ -1710,7 +1714,7 @@
   "T12."
   [r v err?]
   (when (and r (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (nil? (some-> (g r rw/R-FINS) :pending)))
-    (let [w (cw*)
+    (let [w (processing-world*)
           x (rv w (g r rw/R-OF))]
       (when (and (logging? w) (comp? x))
         (coherence-evidence! w :complete r x [v err?]))
@@ -1960,7 +1964,7 @@
   "The active run if an effect token is valid (§2): the run exists, holds the
    slice and is not done."
   []
-  (let [r (active-run*)]
+  (let [r (processing-run*)]
     (when-not r (throw (ex-info "effect outside a body" {})))
     (when (and (g r rw/R-SLICE) (not (== rw/ACT-DONE (gl r rw/R-ACT)))) r)))
 
@@ -1969,7 +1973,7 @@
    through `ek` (the cleanup continues in this slice, B8); otherwise the
    continuation is dropped (L4)."
   [ek]
-  (let [r (active-run*)]
+  (let [r (processing-run*)]
     (when (and r (g r rw/R-SLICE) (== rw/ACT-DONE (gl r rw/R-ACT)) (pos? (fins r)))
       (ek (cancelled-ex ::cancelled)))))
 
@@ -2079,9 +2083,9 @@
   (when (and (no-finalizers? r) (nil? (g r rw/R-RES))) k))
 
 (defn- running-finalizer?
-  #?(:clj {:inline (fn [] `(when-let [r# (active-run*)] (pos? (long (or (g r# rw/R-INFIN) 0)))))})
+  #?(:clj {:inline (fn [] `(when-let [r# (processing-run*)] (pos? (long (or (g r# rw/R-INFIN) 0)))))})
   []
-  (when-let [r (active-run*)] (pos? (long (or (g r rw/R-INFIN) 0)))))
+  (when-let [r (processing-run*)] (pos? (long (or (g r rw/R-INFIN) 0)))))
 
 (defn- finalizer-refusal []
   (when (running-finalizer?)
@@ -2095,7 +2099,7 @@
   "An ordinary catch outside a canceled run's finalizer may not resume
    the protected body. A catch executing inside the finalizer stays local."
   []
-  (when-let [r (active-run*)]
+  (when-let [r (processing-run*)]
     (when (and (== 1 (gl r rw/R-MODE)) (zero? (long (or (g r rw/R-INFIN) 0))))
       (throw (cancelled-ex ::cancelled)))))
 
@@ -2103,11 +2107,11 @@
   "Body contract: a `finally` region opens (rewritten by the body macros)."
   []
   (require-body!)
-  (when-let [r (active-run*)]
+  (when-let [r (processing-run*)]
     (let [state (g r rw/R-FINS)
           region (inc (long (or (:generation state) 0)))]
       (s! r rw/R-FINS (assoc state :generation region :regions (conj (or (:regions state) []) region)))
-      (commit! (cw*) [:finally-enter (g r rw/ID) region]))))
+      (commit! (processing-world*) [:finally-enter (g r rw/ID) region]))))
 
 (def ^:private lexical-failure-marker #?(:clj (Object.) :cljs (js-obj)))
 
@@ -2127,10 +2131,10 @@
   "A `finally` region closes; its block runs now (C1 W4: the run is in a
    finally clause until `leave-finalizer!`)."
   []
-  (when-let [r (active-run*)]
+  (when-let [r (processing-run*)]
     (s! r rw/R-FINS (update (g r rw/R-FINS) :regions pop))
     (s! r rw/R-INFIN (inc (long (or (g r rw/R-INFIN) 0))))
-    (commit! (cw*) (if-let [[region [v error?] k ek] (:pending (g r rw/R-FINS))]
+    (commit! (processing-world*) (if-let [[region [v error?] k ek] (:pending (g r rw/R-FINS))]
                      [:finalizer-enter (id-of r) region (if error? 2 1) (log-result [v error?]) [:opaque k] [:opaque ek]]
                      [:finally-exit (id-of r)]))))
 
@@ -2140,16 +2144,16 @@
    entry), and throws: the body broke the region protocol."
   ([] (leave-finalizer! nil nil nil) nil)
   ([outcome delivered request-cut]
-   (when-let [r (active-run*)]
+   (when-let [r (processing-run*)]
      (let [boundary (:pending (g r rw/R-FINS))
            n (long (or (g r rw/R-INFIN) 0))]
        (if (zero? n)
-         (do (refuse! (cw*) [:finally-leave (g r rw/ID)])
+         (do (refuse! (processing-world*) [:finally-leave (g r rw/ID)])
              (throw (ex-info "finally-leave without a running finally clause (B3)"
                              {:spindel/invalid :finally-leave})))
          (do (s! r rw/R-FINS (dissoc (g r rw/R-FINS) :pending))
              (s! r rw/R-INFIN (dec n))
-             (receipt-commit! (cw*) (if (and boundary outcome)
+             (receipt-commit! (processing-world*) (if (and boundary outcome)
                                       (let [[region [_ body-failed?] k ek] boundary
                                             route (cond (== 1 (gl r rw/R-MODE)) :cancelled
                                                         (or body-failed? (second outcome)) :unwind
@@ -2162,7 +2166,7 @@
 (defn begin-finalizer!
   "T23. Keep the protected outcome on the run until the clause exits."
   [outcome k ek]
-  (let [r (active-run*)]
+  (let [r (processing-run*)]
     (when (or (not (pos? (fins r))) (:pending (g r rw/R-FINS)))
       (throw (ex-info "no open lexical region at finalizer entry" {:spindel/invalid :finalizer})))
     (s! r rw/R-FINS (assoc (g r rw/R-FINS) :pending [(peek (:regions (g r rw/R-FINS))) outcome k ek]))
@@ -2176,9 +2180,9 @@
 (defn finish-finalizer!
   "T26. Clear the boundary before resuming its saved outer continuation."
   [[failure failed?]]
-  (let [r (active-run*)
+  (let [r (processing-run*)
         [region [body body-failed?] k ek] (:pending (g r rw/R-FINS))
-        w (cw*)
+        w (processing-world*)
         cancellation-failure? (and failed? (== 1 (gl r rw/R-MODE)))
         request-cut (when (or cancellation-failure? (logging? w))
                       (with-close-lock w #(vector (some? (g w rw/W-CLOSE))
@@ -2252,12 +2256,12 @@
   "T7, on signals and cells (Z#54)."
   [x k ek]
   (if-let [refusal (finalizer-refusal)]
-    (do (refuse! (cw*) [:track (id-of (active-run*)) (id-of x) [:opaque k] 0])
+    (do (refuse! (processing-world*) [:track (id-of (processing-run*)) (id-of x) [:opaque k] 0])
         (ek refusal))
     (if-not (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
       (ek (invalid-op :track "track is for signals and cells"))
       (if-let [r (valid-run)]
-        (let [w (cw*)
+        (let [w (processing-world*)
               c (rv w (g r rw/R-OF))]
           (cond
             (not (comp? c))
@@ -2366,7 +2370,7 @@
   [x depth]
   (if (>= (long depth) 64)
     (notify-blocked-walk! x)
-    (let [w (cw*)
+    (let [w (processing-world*)
           outs (g x rw/OUTS)]
       (dotimes [i (acount outs)]
         ;; an edge's kind never changes after link!: read it from the reference,
@@ -2389,7 +2393,7 @@
   "notify-blocked! from depth 64 on: the same propagation as a worklist,
    each entity once (a cycle of waits ends it)."
   [x0]
-  (let [w (cw*)]
+  (let [w (processing-world*)]
     (loop [todo [x0] seen #{}]
       (when-let [x (peek todo)]
         (let [todo (pop todo)
@@ -2474,7 +2478,7 @@
    refused before anything changes (the model's refusal is atomic)."
   [ds mode k ek track?]
   (if-let [r (valid-run)]
-    (let [w (cw*)
+    (let [w (processing-world*)
           x (peek-row w (g r rw/R-OF))
           in-comp? (comp? x)
           before (when (and in-comp? (logging? w)) (await-state w r))]
@@ -2607,10 +2611,10 @@
 (defn await-effect!
   "T6 with mode `one`; on a mailbox it is `take` (Z#54)."
   [h k ek]
-  (let [w (cw*)
+  (let [w (processing-world*)
         d (row-view-of w (require-handle :await h))]
     (if (running-finalizer?)
-      (let [r (active-run*)
+      (let [r (processing-run*)
             before (when (logging? w) (await-state w r))
             refusal (finalizer-refusal)]
         (when before (refuse-await! w r before [:await (id-of r) [(id-of d)] :one [:opaque k] 0 []]))
@@ -2625,7 +2629,7 @@
 
 (defn- group-effect! [ds mode k ek]
   (let [ds (vec ds)
-        w (cw*)]
+        w (processing-world*)]
     (doseq [h ds] (require-handle mode h))
     (if-let [refusal (or (when (and (= mode :any) (empty? ds))
                            (invalid-op :any "await-any needs at least one input"))
@@ -2900,6 +2904,73 @@
 (defn- inherited? [w x]
   (inherited-id? w (rw/creator x) (id-of x)))
 
+;; ---------------------------------------------------------------------------
+;; Interpreter adapter ABI (design rev 3 §2, internal ABI): an embedded
+;; interpreter (org.replikativ.spindel.sci) recognizes the slice it runs, the
+;; worlds a hard abort applies to and the scope and path tokens its code may
+;; reopen through these opaque values. Rows and lineage stay here.
+
+(deftype ^:no-doc Activation [world run])
+
+(defn ^:no-doc capture-activation
+  "The world and run this thread processes now, as an opaque activation."
+  [] (Activation. (processing-world*) (processing-run*)))
+
+(defn ^:no-doc same-activation?
+  "Whether this thread processes exactly the world and run `a` captured (the
+   same objects: a fork's copy of the run is another run)."
+  [^Activation a]
+  (and (identical? (.-world a) (processing-world*))
+       (identical? (.-run a) (processing-run*))))
+
+(defn ^:no-doc activation-world [^Activation a] (.-world a))
+
+(defn ^:no-doc activation-run-id
+  "The id of `a`'s run, or nil outside a run."
+  [^Activation a]
+  (some-> (.-run a) id-of))
+
+(defn ^:no-doc abort-mark
+  "A mark of `a`'s world now: `abort-mark-applies?` holds in that world and
+   in worlds forked from it after this call, not in forks made before."
+  [^Activation a]
+  (let [w (.-world a)]
+    [(id-of w) (hs/weak (g w rw/W-FAMILY)) (peek-id w)]))
+
+(defn ^:no-doc abort-mark-applies?
+  "Whether the world processed now is the world of `mark` or was forked from
+   it after the mark (its fork cut is not below the id counter then)."
+  [[wid fam next-id]]
+  (let [w (processing-world*)]
+    (boolean
+     (and w (identical? (hs/deref-weak fam) (g w rw/W-FAMILY))
+          (or (= wid (id-of w))
+              (some (fn [[a cut]] (and (= a wid) (>= (long cut) (long next-id))))
+                    (g w rw/W-LINEAGE)))))))
+
+(deftype ^:no-doc Owned [x row activation])
+
+(defn ^:no-doc seal-owned
+  "`x` (a scope or a saved path) sealed to the run processed now. `row` is
+   the row whose inheritance a fork must show to reopen it (nil: the run)."
+  [x row]
+  (Owned. x row (capture-activation)))
+
+(defn ^:no-doc open-owned
+  "The value `o` seals when the run processed now sealed it: the same run
+   (by id) in the world that sealed it, or in a world of the same family
+   that inherited the sealed row (or run) at its fork cut; else nil."
+  [o]
+  (when (instance? Owned o)
+    (let [^Owned o o
+          ^Activation a (.-activation o)
+          r (processing-run*) w (processing-world*) r0 (.-run a) w0 (.-world a)]
+      (when (and r w r0 w0
+                 (identical? (g w rw/W-FAMILY) (g w0 rw/W-FAMILY))
+                 (= (id-of r) (id-of r0))
+                 (or (identical? w w0) (inherited? w (or (.-row o) r0))))
+        (.-x o)))))
+
 (defn- lineage-ex [x]
   (ex-info "the row belongs to a world outside this world's lineage"
            {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
@@ -2925,7 +2996,7 @@
   "The row behind a handle, as the processed world sees it. A handle of
    another world must name a row this world inherited."
   ([op h] (row-of (require-handle op h)))
-  ([h] (let [w (cw*)
+  ([h] (let [w (processing-world*)
              x (handle-row w h)]
          (if w (rv w x) x))))
 
@@ -3005,7 +3076,7 @@
    the running run's keys, restored however `f` exits. Outside a body it
    calls `f` unkeyed."
   [k f]
-  (if-let [r (active-run*)]
+  (if-let [r (processing-run*)]
     (let [prev (g r rw/R-KEY)]
       (s! r rw/R-KEY (conj (or prev []) k))
       (try (f) (finally (s! r rw/R-KEY prev))))
@@ -3030,7 +3101,7 @@
    Returns the path to restore at exit; nil outside a body."
   [p]
   (require-body!)
-  (when-let [r (active-run*)]
+  (when-let [r (processing-run*)]
     (let [prev (g r rw/R-PATH)]
       (s! r rw/R-PATH (not-empty (into (or prev []) p)))
       [prev])))
@@ -3039,7 +3110,7 @@
   "§8.2 P2, leaving `with-path`: restores the path `push-path!` returned."
   [saved]
   (when saved
-    (when-let [r (active-run*)]
+    (when-let [r (processing-run*)]
       (s! r rw/R-PATH (nth saved 0)))))
 
 (defn- reject!
@@ -3103,16 +3174,16 @@
    body that released its own world): a creation throws ::released before
    any item or state change."
   []
-  (when (g (cw*) rw/W-RELEASED) (throw (released-ex))))
+  (when (g (processing-world*) rw/W-RELEASED) (throw (released-ex))))
 
 (defn create-comp!
   "T3. `site` is a macro-time int, `inputs` the captured values."
   [site inputs body]
   (require-body!)
-  (if-let [r (active-run*)]
+  (if-let [r (processing-run*)]
     (when (valid-run)
       (body-released!)
-      (let [w (cw*)
+      (let [w (processing-world*)
             c (rv w (g r rw/R-OF))
             ;; §5.2: first, so a rejected creation (the ordinal limit)
             ;; changes nothing: no effect index, id or registration
@@ -3211,20 +3282,20 @@
         (throw (ex-info "task-with: invalid limits" {:spindel/invalid :task-with :reason :invalid-limits}))))
     (boolean (:fork-local opts))))
 
-(defn spawn!
+(defn ^:no-doc start-task-at!
   "T4. Inside a computation run the task is a creation in its basis,
    adopted by later runs (§5.2); inside a task run it is a structured child
    of the run scope (Q10); at top level it is owned by the root scope.
    `opts` (`task-with`): `{:fork-local true}` makes the task fork-local
    (Z#77), as is every task created under a fork-local scope; never inside
    a computation."
-  ([site inputs body] (spawn! site inputs body nil))
+  ([site inputs body] (start-task-at! site inputs body nil))
   ([site inputs body opts]
    (require-body!)
-   (if-let [r (active-run*)]
+   (if-let [r (processing-run*)]
      (when (valid-run)
        (body-released!)
-       (let [w (cw*)
+       (let [w (processing-world*)
              local (fork-local-opt opts)
              owner (g r rw/R-OF)
              _ (when (and local (comp? owner))
@@ -3341,7 +3412,7 @@
     (comp? d)
     (do (when (g d rw/C-IDLE) (validate! w d))
         (when (and (needs-run? w d) (eligible? w d))
-          (if (let [r (active-run*)] (and r (identical? (cw*) w) (g (rv w r) rw/R-SLICE)))
+          (if (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
             ;; D0: a host operation of this world inside a slice (observe!,
             ;; value-async, pin!) leaves the world's one slice to the running
             ;; run; the demanded run is dispatched at the next drain step. An
@@ -3618,7 +3689,7 @@
           ;; still under an enclosing world's gate (a nested entry): the
           ;; action, and the handoff of a world (which can run its turn on
           ;; this thread), waits for that gate to be left too
-          (holding-gate?) (aadd! (g (cw*) rw/W-AFTER) x)
+          (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) x)
           (fn? x)
           (try (x)
                (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t)))
@@ -3686,7 +3757,7 @@
   "C2 (§9, model F1): `w` is sealed and the operation is the host's, not an
    effect of a run of `w` (bodies and propagation continue after a seal)."
   [w]
-  (and (hs/flag? (g w rw/W-SEALED)) (not (and (identical? w (cw*)) (active-run*)))))
+  (and (hs/flag? (g w rw/W-SEALED)) (not (and (identical? w (processing-world*)) (processing-run*)))))
 
 (def ^:private expected-kind
   {:write #{:signal :cell} :swap #{:signal :cell} :swap-deltas #{:signal :cell} :swap-changed? #{:signal :cell}
@@ -3719,7 +3790,7 @@
    a run's own slice (Z#40: a finalizer may still write, deliver, post,
    release and close)."
   [w]
-  (and (g w rw/W-RELEASED) (not (and (identical? w (cw*)) (active-run*)))))
+  (and (g w rw/W-RELEASED) (not (and (identical? w (processing-world*)) (processing-run*)))))
 
 (defn- host-shut?
   "A host source change refused in its item: sealed (C2) or released."
@@ -3794,7 +3865,7 @@
 
 (defn- admit-world! [w]
   (when (or (g w rw/W-RELEASED) (g w rw/W-SHUT))
-    (when-not (and (identical? w (cw*)) (active-run*))
+    (when-not (and (identical? w (processing-world*)) (processing-run*))
       (throw (if (g w rw/W-RELEASED) (released-ex) (shut-ex w))))))
 
 #?(:clj
@@ -3812,7 +3883,7 @@
        `(let [~w' ~w ~f' ~f ~lk (g ~w' rw/W-LOCK)]
           (when ~admit? (admit-world! ~w'))
           (cond
-            (hs/held? ~lk) (if (identical? ~w' (cw*))
+            (hs/held? ~lk) (if (identical? ~w' (processing-world*))
                              (~f')
                              (let [~prev (enter-world! ~w')]
                                (try (first-entry! ~w') (~f') (finally (leave-world! ~prev)))))
@@ -3865,9 +3936,9 @@
    slice's world (Z#44: such operations are effects of the running run, and
    a body copied into a fork addresses the fork); outside, the handle's."
   [h]
-  (if (and (active-run*) (cw*))
-    (cw*)
-    (if (instance? Handle h) (.-w ^Handle h) (cw*))))
+  (if (and (processing-run*) (processing-world*))
+    (processing-world*)
+    (if (instance? Handle h) (.-w ^Handle h) (processing-world*))))
 
 ;; ---------------------------------------------------------------------------
 ;; Host API
@@ -3920,7 +3991,7 @@
    it only through edges and handles (§5.2)."
   [r kind v init]
   (body-released!)
-  (let [w (cw*)
+  (let [w (processing-world*)
         x (rv w (g r rw/R-OF))
         ;; §5.2: first, a rejected creation changes nothing
         key (when (comp? x) (creation-key! r -1))]
@@ -3961,7 +4032,7 @@
 (defn- create-source-top! [w kind v init]
   (require-body!)
   (require-creation-world (rw/kind-names kind) w)
-  (if-let [r (active-run*)]
+  (if-let [r (processing-run*)]
     (if (valid-run) (create-source-in-run! r kind v init) (throw (ex-info "source creation in a cancelled run" {})))
     (create-source-top-host! w kind v init)))
 
@@ -3983,7 +4054,7 @@
     h))
 
 (defn- source-world []
-  (if (active-run*) (cw*) *world*))
+  (if (processing-run*) (processing-world*) *world*))
 
 (defn signal
   "T1 at top level: a signal in `w` (default `*world*`)."
@@ -4011,7 +4082,7 @@
   (if-let [refusal (or (when-not (kind-ok? (row-of x) :take) (invalid-op :take (kind-msg :take)))
                        (finalizer-refusal))] (ek refusal)
           (if-let [r (valid-run)]
-            (let [w (cw*)
+            (let [w (processing-world*)
                   at (next-at! r)
                   aid (alloc-id! w)
                   deliver? (run-current? w r)]
@@ -4069,7 +4140,7 @@
   (admit-kind! h :post)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (cw*)]
+         (let [x (row-of h) w (processing-world*)]
            (if (or (closed? x) (not (kind-ok? x :post)) (host-shut? w))
              (refuse! w [:post (g x rw/ID) [:opaque v]])
              (do (s! x rw/VERSION (inc (gl x rw/VERSION)))
@@ -4094,7 +4165,7 @@
   (admit-kind! h :release)
   (admit-change! (world-of h))
   (let [over? (host-call! (world-of h)
-                          #(let [x (row-of h) w (cw*)]
+                          #(let [x (row-of h) w (processing-world*)]
                              (cond
                                (or (closed? x) (not (kind-ok? x :release))) (do (refuse! w [:release (g x rw/ID)]) false)
                                (host-shut? w) (do (refuse! w [:release (g x rw/ID)]) false)
@@ -4129,7 +4200,7 @@
   (admit-kind! h :deliver)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (cw*)]
+         (let [x (row-of h) w (processing-world*)]
            (if (or (final? x) (not (kind-ok? x :deliver)) (host-shut? w))
              (refuse! w [:deliver (g x rw/ID) [:opaque v]])
              (do (s! x rw/X-VALUE v)
@@ -4233,11 +4304,11 @@
   ([f init] (new-aseq f init nil))
   ([f init id]
    (require-body!)
-   (if-let [r (active-run*)]
+   (if-let [r (processing-run*)]
      (when (valid-run)
        (body-released!)
        (next-at! r)
-       (let [w (cw*) h (new-link! w [f init (thread-frame) id 0] nil)]
+       (let [w (processing-world*) h (new-link! w [f init (thread-frame) id 0] nil)]
          (commit! w [:create-link (g r rw/ID) (handle-id h)])
          h))
      (let [w (require-creation-world :aseq *world*)
@@ -4259,13 +4330,13 @@
    item is [:create-link run link], with the adopted link's id on adoption."
   [site inputs f init]
   (require-body!)
-  (let [r (active-run*)
-        x (when r (rv (cw*) (g r rw/R-OF)))]
+  (let [r (processing-run*)
+        x (when r (rv (processing-world*) (g r rw/R-OF)))]
     (if-not (and x (comp? x))
       (new-aseq f init)
       (when (valid-run)
         (body-released!)
-        (let [w (cw*)
+        (let [w (processing-world*)
               key (creation-key! r site)   ; §5.2: first, a rejected creation changes nothing
               old (adopt! w r x key #(when (link? %)
                                        (let [spec (g % rw/X-REALIZE)]
@@ -4300,7 +4371,7 @@
   ([w-or-opts] (if (and (map? w-or-opts) (not (record? w-or-opts))) (stream (source-world) w-or-opts) (stream w-or-opts nil)))
   ([w {:keys [id]}]
    (create-source-top! w rw/SRC-STREAM nil
-                       (fn [x] (s! x rw/X-VALUE (new-link! (cw*) [nil nil nil (or id (g x rw/ID)) 0] nil))))))
+                       (fn [x] (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id (g x rw/ID)) 0] nil))))))
 
 (defn- end-stream!
   "Realizes the stream's tail as the end, or with the error `err`, inside the
@@ -4318,7 +4389,7 @@
   (admit-kind! h :append)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (cw*)]
+         (let [x (row-of h) w (processing-world*)]
            (cond
              (not (stream? x)) (throw (invalid-op :append "append! is for streams"))
              (host-shut? w) (refuse! w [:append (g x rw/ID) [:opaque v] 0])
@@ -4345,7 +4416,7 @@
    (admit-kind! h :close)
    (admit-change! (world-of h))
    (gated (world-of h)
-          (let [x (row-of h) w (cw*)]
+          (let [x (row-of h) w (processing-world*)]
             (when-not (stream? x) (throw (invalid-op :close "close! is for streams")))
             (if (host-shut? w)
               (refuse! w [:close (g x rw/ID) (if err 2 0) [:opaque err]])
@@ -4384,7 +4455,7 @@
    finalizer capability, including when a slice performed the write."
   [w id ref old new]
   (when-let [callbacks (seq (lt/callbacks (g w rw/W-WATCHES) id))]
-    (let [run (active-run*)]
+    (let [run (processing-run*)]
       (set-active! nil)
       (try
         (doseq [[k f] callbacks]
@@ -4416,7 +4487,7 @@
   (admit-kind! h :write)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (cw*)]
+         (let [x (row-of h) w (processing-world*)]
            (if (or (closed? x) (not (kind-ok? x :write)) (host-shut? w))
              (refuse! w [:write (g x rw/ID) [:opaque v]])
              (write-row! w x h v ds))))
@@ -4437,7 +4508,7 @@
   [h]
   (admit-kind! h :rerun)
   (host-call! (world-of h)
-              #(let [c (row-of h) w (cw*)]
+              #(let [c (row-of h) w (processing-world*)]
                  (when-not (comp? c)
                    (throw (invalid-op :rerun "rerun! is for computations")))
                  (if (g c rw/C-IDLE)
@@ -4527,11 +4598,11 @@
   (let [m (calling-frame)]
     (try
       (gated (world-of h)
-             (when-not (or (shut-roots! (cw*) m)
+             (when-not (or (shut-roots! (processing-world*) m)
                            (when-not (kind-ok? (row-of h) :pin)
-                             (refuse! (cw*) [:pin (g (row-of h) rw/ID)])
+                             (refuse! (processing-world*) [:pin (g (row-of h) rw/ID)])
                              true))
-               (let [x (row-of h) w (cw*)
+               (let [x (row-of h) w (processing-world*)
                      pins (g w rw/W-PINS)
                      n (long (or (second (hs/mget pins (id-of x))) 0))]
                  (hs/mput! pins (id-of x) [x (inc n)])
@@ -4543,7 +4614,7 @@
 (defn unpin! [h]
   (require-handle :unpin h)
   (gated (world-of h)
-         (let [x (row-of h) w (cw*)
+         (let [x (row-of h) w (processing-world*)
                pins (g w rw/W-PINS)
                n (long (or (second (hs/mget pins (id-of x))) 0))]
            (if (zero? n)
@@ -4583,7 +4654,7 @@
   [h]
   (admit-kind! h :cancel-task)
   (gated (world-of h)
-         (let [k (require-row-kind :cancel-task (row-of h)) w (cw*)]
+         (let [k (require-row-kind :cancel-task (row-of h)) w (processing-world*)]
            (if-let [r (let [r (rv w (g k rw/K-RUN))] (when (and r (not (g r rw/R-SLICE))) r))]
              (do (cancel! w r ::cancelled)
                  (commit! w [:cancel (g r rw/ID)]))
@@ -4599,7 +4670,7 @@
 (defn- holding-gate?
   "This thread is processing a world (a slice, a host item or a callback)."
   []
-  (when-let [c (cw*)] (hs/held? (g c rw/W-LOCK))))
+  (when-let [c (processing-world*)] (hs/held? (g c rw/W-LOCK))))
 
 (def ^:private census-row-kinds
   {rw/T-SCOPE :scope
@@ -4636,7 +4707,7 @@
   (require-world :census w)
   (let [lk (g w rw/W-LOCK)]
     (cond
-      (and (identical? w (cw*)) (hs/held? lk)) (census-under-gate w)
+      (and (identical? w (processing-world*)) (hs/held? lk)) (census-under-gate w)
       (holding-gate?) (throw (invalid-op :census "census while processing another world (B7)"))
       :else (do (hs/lock! lk)
                 (try (census-under-gate w)
@@ -4645,14 +4716,14 @@
                        (handoff! w)))))))
 
 (defn- admit-host-domain! [w deferred?]
-  (when (or deferred? (not (identical? w (cw*)))) (require-body!)))
+  (when (or deferred? (not (identical? w (processing-world*)))) (require-body!)))
 
 (defn- host-call-for!
   [op w f]
   (require-world op w)
   (admit-host-domain! w false)
   (cond
-    (and (identical? w (cw*)) (hs/held? (g w rw/W-LOCK))) (f)
+    (and (identical? w (processing-world*)) (hs/held? (g w rw/W-LOCK))) (f)
     (holding-gate?)
     (throw (ex-info "host-call! while processing another world (B7): use send-world!"
                     {:spindel/invalid :host-call}))
@@ -4676,11 +4747,6 @@
   [w f]
   (host-call-for! :host-call w f))
 
-(defn call-in!
-  "Tooling and tests: host-call!."
-  [w f]
-  (host-call-for! :call-in w f))
-
 (declare current-world)
 
 (defn send-world!
@@ -4694,7 +4760,7 @@
   (when (g w rw/W-SHUT) (throw (shut-ex w)))
   (hs/mpsc-add! (g w rw/W-INGRESS) f)
   (if (holding-gate?)
-    (when-not (identical? w (cw*)) (aadd! (g (cw*) rw/W-AFTER) w))
+    (when-not (identical? w (processing-world*)) (aadd! (g (processing-world*) rw/W-AFTER) w))
     (handoff! w))
   nil)
 
@@ -4735,7 +4801,7 @@
    bound *world*, else the world this thread is processing (a host item or a
    callback on a drainer thread)."
   []
-  (if (and (active-run*) (cw*)) (cw*) (or *world* (cw*))))
+  (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
 
 (defn resolve-ref
   "The handle of `r`'s row in `w` (default: the current world). The row must
@@ -4847,7 +4913,7 @@
                   #(let [old (g w rw/W-STATE)
                          new (apply f old args)]
                      (s! w rw/W-STATE new)
-                     (commit! w [:world-state (some-> (active-run*) (g rw/ID)) [:opaque old] [:opaque new]])
+                     (commit! w [:world-state (some-> (processing-run*) (g rw/ID)) [:opaque old] [:opaque new]])
                      new)))
 
 (defn swap-world!
@@ -5017,7 +5083,7 @@
    `timeout-val` when the result is not there in time."
   ([h] (value h nil nil))
   ([h timeout-ms timeout-val]
-   (when (active-run*) (throw (ex-info "blocking value inside a body (B7)" {})))
+   (when (processing-run*) (throw (ex-info "blocking value inside a body (B7)" {})))
    ;; R7: a callback runs under the gate; waiting there would deadlock
    (when (holding-gate?) (throw (ex-info "blocking value while processing a world (B7)" {})))
    #?(:clj
@@ -5264,7 +5330,7 @@
   "T17 then T6 on the new resource, one effect and one commit (Z#55): the
    resource, its activation and the wait edge, in that id order."
   [r kind k ek start!]
-  (let [w (cw*)
+  (let [w (processing-world*)
         at (next-at! r)
         z (new-resource! w r kind at)
         aid (alloc-id! w)
@@ -5367,7 +5433,12 @@
 ;; op settled (or was cancelled before it started). `:detach` waives the
 ;; physical join. Start and hooks run on the world's executor after the gate.
 
-(def ^:dynamic *op-ctl* nil)
+(def ^:private ^:dynamic *op-ctl* nil)
+
+(defn can-register-cancel-hook?
+  "Whether `on-cancel!` may register a hook here: inside an `await-op` op's
+   start, also after a cancel was requested."
+  [] (some? *op-ctl*))
 
 ;; controller: [0 state :new|:started|:never  1 cancelled?  2 result
 ;;              3 start-returned?  4 hooks  5 hooks-pending  6 acked?
@@ -5447,7 +5518,7 @@
                                   [hooks false])))))]
     (when (seq hooks)
       (let [ex (aget c 10)]
-        (aadd! (g (cw*) rw/W-AFTER)
+        (aadd! (g (processing-world*) rw/W-AFTER)
                #(doseq [f hooks] (hs/execute-or! ex (fn [_] (op-run-hook! c f)) (fn [] (op-run-hook! c f)))))))
     joined?))
 
@@ -5673,9 +5744,9 @@
   "Dispatch an already admitted or internal item without taking two gates: from inside
    another world's gate it is scheduled after that gate is left."
   [w f]
-  (if (and (holding-gate?) (not (identical? w (cw*))))
+  (if (and (holding-gate?) (not (identical? w (processing-world*))))
     (do (hs/mpsc-add! (g w rw/W-INGRESS) f)
-        (aadd! (g (cw*) rw/W-AFTER) w))
+        (aadd! (g (processing-world*) rw/W-AFTER) w))
     (ingress* w f false)))
 
 (defn on-complete
@@ -5735,7 +5806,7 @@
       `timeout-val` if it is not in time (and withdraws). Returns true."
      ([w] (await-complete w nil nil))
      ([w timeout-ms timeout-val]
-      (when (active-run*) (throw (ex-info "blocking await-complete inside a body (B7)" {})))
+      (when (processing-run*) (throw (ex-info "blocking await-complete inside a body (B7)" {})))
       (when (holding-gate?) (throw (ex-info "blocking await-complete while processing a world (B7)" {})))
       (let [p (promise)
             withdraw (on-complete w #(deliver p true))]
@@ -5780,7 +5851,7 @@
       Returns true."
      ([h] (await-joined h nil nil))
      ([h timeout-ms timeout-val]
-      (when (active-run*) (throw (ex-info "blocking await-joined inside a body (B7)" {})))
+      (when (processing-run*) (throw (ex-info "blocking await-joined inside a body (B7)" {})))
       (when (holding-gate?) (throw (ex-info "blocking await-joined while processing a world (B7)" {})))
       (let [p (promise)
             withdraw (on-joined h #(deliver p true))]
@@ -5891,8 +5962,8 @@
    while open (§3.1). Used by `with-scope`."
   []
   (require-body!)
-  (let [r (or (active-run*) (throw (ex-info "with-scope outside a body" {})))
-        w (cw*)
+  (let [r (or (processing-run*) (throw (ex-info "with-scope outside a body" {})))
+        w (processing-world*)
         p (current-scope! w r)
         s (new-scope w (alloc-id! w) :explicit p)]
     (when (g p rw/S-LOCAL) (s! s rw/S-LOCAL true))   ; Z#77
@@ -5903,9 +5974,9 @@
 (defn close-scope-fx!
   "T16 close at the end of `with-scope`: cancels the work it still owns."
   [s]
-  (let [w (cw*)
+  (let [w (processing-world*)
         s (rv w s)]                          ; captured before a fork: this world's copy
-    (when-let [r (active-run*)]
+    (when-let [r (processing-run*)]
       (when-let [ss (gm r rw/R-SCOPES)]
         (let [i (last-idx-of ss s)]
           (when-not (neg? i) (hs/remove-at! ss i)))))
@@ -6166,7 +6237,7 @@
    the item now (H2), else the fork is refused. An item `w`'s drainer took
    meanwhile is short and never waits, so its result is awaited."
   [w f]
-  (if (and (holding-gate?) (not (identical? w (cw*))))
+  (if (and (holding-gate?) (not (identical? w (processing-world*))))
     (let [claim (hs/flag false)
           res (volatile! nil)]
       (gated w (when (hs/flag-cas! claim false true)
@@ -6250,7 +6321,7 @@
    (when-some [owner (:owner opts)] (require-world :fork owner))
    ;; a body forks its own world with the (fork) effect; a host fork of
    ;; another world is a host operation of that world, also from a body
-   (when (and (active-run*) (identical? w (cw*)))
+   (when (and (processing-run*) (identical? w (processing-world*)))
      (throw (ex-info "fork! inside a body: use the (fork) effect" {})))
    (let [owner (:owner opts)
          init-state (:init-state opts)
@@ -6358,7 +6429,7 @@
       parent
       (fn []
         (let [lk (g child rw/W-LOCK)]
-          (if (or (active-run*) (identical? parent child) (hs/held? lk) (hs/flag? (g parent rw/W-SEALED)))
+          (if (or (processing-run*) (identical? parent child) (hs/held? lk) (hs/flag? (g parent rw/W-SEALED)))
             false
             ;; deadlock-free: a holder of the child's gate never waits for another
             ;; gate (B7), and metadata jobs only try
@@ -6472,7 +6543,7 @@
         [prior _] (swap-vals! state #(if (:outcome %) % (assoc-in % [:subscribers live] cb)))]
     (when-let [report (:outcome prior)]
       (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))]
-        (if (holding-gate?) (aadd! (g (cw*) rw/W-AFTER) notify) (notify))))
+        (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) notify) (notify))))
     (close-withdrawal state live)))
 
 (defn observe-close!
@@ -6516,11 +6587,11 @@
 (defn close-world!
   "Request the physical close of an owned descendant. The observation origin
    is explicit on the host, or selected by *world*. A slice acts in its world."
-  ([target] (close-world! (if (active-run*) (cw*) *world*) target))
+  ([target] (close-world! (if (processing-run*) (processing-world*) *world*) target))
   ([origin target]
    (require-world :close-world origin)
    (require-world :close-world target)
-   (when (and (active-run*) (not (identical? origin (cw*))))
+   (when (and (processing-run*) (not (identical? origin (processing-world*))))
      (throw (invalid-op :close-world "a slice must use its own observation origin")))
    (let [{:keys [result path cut]} (request-close! target origin)]
      (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) (id-of target)
@@ -6631,8 +6702,8 @@
                                (isolated! "cleanup observer" #(notify result)))))))))
 
 (defn await-finalization-effect! [op k ek]
-  (let [w (cw*)
-        r (active-run*)]
+  (let [w (processing-world*)
+        r (processing-run*)]
     (cond
       (not (and r (g r rw/R-SLICE) (:pending (g r rw/R-FINS))))
       (ek (invalid-op :await-finalization "cleanup wait outside an active lexical finalizer"))
@@ -6684,7 +6755,7 @@
                                           (fn []
                                             (when-let [basis (get (g w rw/W-WAITING-FINALIZERS) rid)]
                                               (consume-cleanup! w (rv w basis) origin region sequence result false (when (logging? w) (intern-opaque! w op))))))
-                            (if (holding-gate?) (aadd! (g (cw*) rw/W-AFTER) w) (handoff! w)))]
+                            (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w) (handoff! w)))]
                       (observe-cleanup! state enqueue receipt)))
             nil))))))
 
@@ -6749,7 +6820,7 @@
                          old #(when-not % (kid-done! t2 :rollback))
                          (fn []
                            (let [lk (g child rw/W-LOCK)]
-                             (when-not (or (active-run*) (hs/held? lk))
+                             (when-not (or (processing-run*) (hs/held? lk))
                                (hs/lock! lk)
                                (try
                                  (let [^objects h (g child rw/W-HOLDER)]
@@ -6806,14 +6877,14 @@
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
             (cond
-              (comp? (rv (cw*) (g r rw/R-OF)))
+              (comp? (rv (processing-world*) (g r rw/R-OF)))
               (ek (ex-info "fork in a computation body is not supported" {}))
-              (g (rv (cw*) (g r rw/R-OF)) rw/K-LOCAL)
+              (g (rv (processing-world*) (g r rw/R-OF)) rw/K-LOCAL)
               (ek (invalid-op :fork-local "fork in a fork-local task: the fork would retire it (Z#77)"))
               (> (long (or (aget (ctx) 2) 0)) 1)
               (ek (ex-info "fork in a nested slice is not supported yet" {}))
               :else
-              (let [w (cw*)
+              (let [w (processing-world*)
                     owner (current-scope! w r)            ; F2: materialized before the boundary
             ;; in the child the effect is a resource its run arms, fired and acknowledged at
             ;; once: the ids in T17's order (resource, activation, wait edge)
@@ -6885,8 +6956,8 @@
    while leaving the original savepoint edge alone."
   [^Publication pub allow-descendant?]
   (prohibit-initializer-reentry!)
-  (if (active-run*)
-    (let [w (cw*)
+  (if (processing-run*)
+    (let [w (processing-world*)
           origin (.-origin pub)]
       (when-not (and (identical? (.-family-id pub) (g w rw/W-NEXT))
                      (inherited-id? w origin (.-act pub)))
@@ -6939,7 +7010,7 @@
   [site payload k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
-            (let [w (cw*)
+            (let [w (processing-world*)
                   handlers (g w rw/W-SP-HANDLERS)
                   h (or (get handlers site) (get handlers :default))]
               (cond
@@ -7216,7 +7287,7 @@
           ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
             key (effect-key! r site)
             op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
-                             :key key :frame (frame-of (rv (cw*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
+                             :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
                     (catch #?(:clj Throwable :cljs :default) t [:error t]))]
         (case (when (vector? op) (first op))
           :value (k (nth op 1))
@@ -7384,7 +7455,7 @@
        "A task (T4): started at once; structured child of the creating run."
        [& body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
-         `(spawn! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
+         `(start-task-at! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
      (defmacro task-with
        "`task` with options, a map evaluated at run time. `{:fork-local true}`
         (Z#77): the task, and every task its runs create under their scopes,
@@ -7394,7 +7465,7 @@
         reserved. Omitted or nil limits allow ordinary task admission."
        [opts & body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
-         `(spawn! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))
+         `(start-task-at! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))
      (defmacro body*
        "A body (fn [ok err]) compiled like a spin's, in the enclosing scope."
        [& body]

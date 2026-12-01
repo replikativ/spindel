@@ -101,7 +101,7 @@
          (recur))))))
 
 (defn- row-census [w]
-  (core/call-in! w #(frequencies (map (fn [row] (aget ^objects row rw/TYPE))
+  (core/host-call! w #(frequencies (map (fn [row] (aget ^objects row rw/TYPE))
                                     (hs/mvals (aget ^objects w rw/W-REG))))))
 
 (deftest bounded-workers-drain-a-large-backlog

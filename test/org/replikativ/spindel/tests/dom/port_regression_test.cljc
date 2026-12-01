@@ -136,7 +136,7 @@
                         (el/ul (ifor-each :id interval
                                           (fn [row] (el/li (or (:label row) (:id row))))))))
            {:keys [state] :as ctl} (fx/render! env root)
-           edit! (fn [f & args] (fx/call! env #(apply inc/swap! items f args)))
+           edit! (fn [f & args] (fx/call! env #(apply inc/swap-recording-deltas! items f args)))
            ops (fn [] (mapv (juxt :delta :path :old-value) (iv/get-deltas @seen)))]
        (is (empty? (iv/get-deltas @seen)))
        (edit! conj a)

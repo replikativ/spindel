@@ -36,7 +36,7 @@
    of this layer and of `v2.trace` deliver through it."
   [f]
   (fn [x]
-    (if (core/cw)
+    (if (core/processing-world)
       (hs/execute! (hs/executor) #(f x))
       (f x))))
 
@@ -434,7 +434,7 @@
         (reset! (:worlds s) #{})
         ;; Close is effective now. Only the root metadata write and its
         ;; acknowledgement must move off a foreign gate (B7).
-        (if (and (core/cw) (not (identical? root (core/cw))))
+        (if (and (core/processing-world) (not (identical? root (core/processing-world))))
           ((off-world finish) nil)
           (finish nil))
         (catch #?(:clj Throwable :cljs :default) e (reject e))))))

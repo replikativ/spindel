@@ -28,10 +28,11 @@
   (let [hs (vec hs)]
     (task (await-any hs))))
 
-(defn sleep
+(defn timer
   "A computation that settles with `value` after `ms` (lazy: the timer arms
-   when it is demanded)."
-  ([ms] (sleep ms nil))
+   when it is demanded). Inside a body, `core/sleep` suspends the body
+   itself."
+  ([ms] (timer ms nil))
   ([ms value] (spin (core/sleep ms) value)))
 
 (defn timeout
@@ -39,23 +40,24 @@
    A timeout withdraws demand from a computation; it does not cancel a
    shared task passed as `h`."
   [h ms fallback]
-  (race h (sleep ms fallback)))
+  (race h (timer ms fallback)))
 
 (defn never
   "A deferred that is never delivered."
   []
   (core/deferred))
 
-(defn spawn!
-  "Fire-and-forget: demands `h` and calls `on-success`/`on-error` with its
-   result (host callbacks; an exception in one is reported, never re-entered).
-   Returns a fn that withdraws the demand. The demand is a host root until
-   it settles or is withdrawn (R7)."
-  ([h] (spawn! h {}))
+(defn demand!
+  "Holds host demand on `h` until it settles or the demand is withdrawn, and
+   calls `on-success`/`on-error` with its result (host callbacks; an
+   exception in one is reported, never re-entered). Returns a fn that
+   withdraws the demand. The demand is a host root until it settles or is
+   withdrawn (R7); a task's ownership stays with its owner."
+  ([h] (demand! h {}))
   ([h {:keys [on-success on-error]}]
    (let [report (fn [which t]
-                  #?(:clj (binding [*out* *err*] (println "spawn!" which "callback failed:" t))
-                     :cljs (js/console.error "spawn!" which "callback failed:" t)))]
+                  #?(:clj (binding [*out* *err*] (println "demand!" which "callback failed:" t))
+                     :cljs (js/console.error "demand!" which "callback failed:" t)))]
      (core/value-async h (fn [v err?]
                          (try (if err?
                                 (if on-error (on-error v) (report :on-error v))

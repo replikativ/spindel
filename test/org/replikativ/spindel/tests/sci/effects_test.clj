@@ -125,7 +125,7 @@
      (let [w (s/vworld)
            p (s/interpreter)]
        ;; refuses calls outside a slice (executor threads), answers slices
-       (ssci/set-resolver! p (fn [_ ctx] (when (core/active-run) ctx)))
+       (ssci/set-resolver! p (fn [_ ctx] (when (core/in-run?) ctx)))
        (ev w p "(def ran (atom 0))")
        (is (= [:caught ::ssci/no-interpreter]
               (v (ev w p "(task (try (offload (fn [] (swap! ran inc))) (catch Exception e [:caught (:type (ex-data e))])))"))))

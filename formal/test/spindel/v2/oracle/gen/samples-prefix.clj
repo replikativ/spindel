@@ -56,7 +56,7 @@
     (let [a (core/signal 1) b (core/signal 2) runs (atom 0)
           c (spin (if (= 1 (swap! runs inc)) (core/await-all [a b]) :no-await))
           d (spin [:saw (core/await c)]) stop (core/observe! d (fn [_ _]))]
-      (core/call-in! w #(do (core/write! a 10) (core/write! b 20)))
+      (core/host-call! w #(do (core/write! a 10) (core/write! b 20)))
       (assert (= [:saw :no-await] (core/value d 2000 ::timeout)))
       (core/write! b 30)
       (assert (= [:saw :no-await] (core/value d 2000 ::timeout)))
