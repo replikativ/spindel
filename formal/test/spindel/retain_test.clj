@@ -34,6 +34,7 @@
 (defn- rows-with [w k x] (filter #(= (:id %) x) (get w k)))
 (defn- first-row [w k x] (first (rows-with w k x)))
 (defn- alive? [run] (not= (:act run) s/act-done))
+(defn- armed-savepoint? [z] (and (= (:kind z) s/rk-savepoint) (= (:phase z) s/rp-armed)))
 
 (defn ref-succ [w x]
   (concat
@@ -69,7 +70,7 @@
    (for [e (rows-with w :edges x) y (nz (:debtor e))] y)
    ;; an armed savepoint resource retains its owner run (§3.1 roots 5 and 6 reach the parked run's entity)
    (for [z (rows-with w :res x)
-         :when (and (= (:kind z) s/rk-savepoint) (= (:phase z) s/rp-armed))
+         :when (armed-savepoint? z)
          y (nz (:owner z))] y)))
 
 (defn ref-roots [w]
@@ -81,7 +82,7 @@
           (nz (:pending-act w))
           ;; root 6: an own publication whose savepoint resource is armed
           (for [p (:pubs w)
-                :when (some-> (first-row w :res (:id p)) ((fn [z] (and (= (:kind z) s/rk-savepoint) (= (:phase z) s/rp-armed))))))]
+                :when (some-> (first-row w :res (:id p)) armed-savepoint?)]
             (:id p))))
 
 (defn ref-live [w]
@@ -309,7 +310,8 @@
         pickb (fn [] (zero? (.nextInt rng 2)))
         some-ids (fn [] (vec (repeatedly (.nextInt rng 3) pick)))
         rows (group-by first (for [id (range 1 (inc n))] [(.nextInt rng 10) id]))
-        ids-of (fn [k] (map second (get rows k)))]
+        ids-of (fn [k] (map second (get rows k)))
+        rshuffle (fn [xs] (let [l (java.util.ArrayList. ^java.util.Collection (vec xs))] (java.util.Collections/shuffle l rng) (vec l)))]
     (world
      {:scopes (for [id (ids-of 0)] (scope id (pick0) (.nextInt rng 3) (pickb)))
       :comps (for [id (ids-of 1)]
@@ -329,9 +331,9 @@
       :acts (for [id (ids-of 6)] (act id (pick0) (some-ids)))
       :res (for [id (ids-of 7)] (s/->ResRow id (pick0) (if (pickb) s/rk-savepoint s/rk-timer) 0 (.nextInt rng 3)))
       ;; own publications, keyed by resource ids (some by ids of other rows)
-      :pubs (for [id (concat (take 2 (shuffle (ids-of 7))) (take 1 (ids-of 8)))] (s/->PubRow id 0 [] 0))
+      :pubs (for [id (concat (take 2 (rshuffle (ids-of 7))) (take 1 (ids-of 8)))] (s/->PubRow id 0 [] 0))
       :forks (for [id (ids-of 9)] (s/->ForkRow id 0 (pick0)))
-      :cleanup (for [run (take (.nextInt rng 2) (shuffle (ids-of 3)))] (s/->CleanupRow run (some-ids)))
+      :cleanup (for [run (take (.nextInt rng 2) (rshuffle (ids-of 3)))] (s/->CleanupRow run (some-ids)))
       :pins (some-ids)
       :pending-act (pick0)
       :released (zero? (.nextInt rng 5))
