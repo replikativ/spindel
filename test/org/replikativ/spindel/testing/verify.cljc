@@ -239,29 +239,50 @@
 
 (defonce ^:private checked-families (atom #{}))
 
+;; Per test var no family stays checked across tests, and a divergence
+;; recorded by `check!` fails the var it happened in; one raised on a drainer
+;; thread after its var ended fails the next var or, at the latest, its
+;; namespace; one after the last namespace fails the run.
 #?(:clj
    (do
-     ;; per test var: no family stays checked across tests, and a divergence
-     ;; recorded by `check!` fails the var it happened in
-     (defmethod ct/report :begin-test-var [_]
-       (reset! checked-families #{}))
-     (defmethod ct/report :end-test-var [_]
+     (defonce ^:private report-methods
+       (into {} (map (fn [k] [k (get-method ct/report k)])) [:begin-test-var :end-test-var :end-test-ns :summary]))
+
+     (defn- report-failures! [where]
        (let [fs @failures]
          (when (seq fs)
            (reset! failures [])
            (ct/do-report {:type :fail
-                          :message "verify: Rule R diverged from the reference (verify/check!)"
-                          :expected [] :actual fs}))))))
+                          :message (str "verify: Rule R diverged from the reference (verify/check!, " where ")")
+                          :expected [] :actual fs}))))
+
+     (defmethod ct/report :begin-test-var [m]
+       ((report-methods :begin-test-var) m)
+       (reset! checked-families #{}))
+     (defmethod ct/report :end-test-var [m]
+       (report-failures! "in this test")
+       ((report-methods :end-test-var) m))
+     (defmethod ct/report :end-test-ns [m]
+       (report-failures! "after this namespace's tests")
+       ((report-methods :end-test-ns) m))
+     (defmethod ct/report :summary [m]
+       ((report-methods :summary) m)
+       (let [fs @failures]
+         (when (seq fs)
+           (reset! failures [])
+           (throw (ex-info "verify: Rule R diverged from the reference after the last test" {:failures fs})))))))
 
 (def check-all?
-  "JVM property spindel.verify.rule-r: check every logging world."
+  "JVM property spindel.verify.rule-r: check every world with a registry
+   (`:verify?` or `:verify-rows?`)."
   #?(:clj (Boolean/getBoolean "spindel.verify.rule-r") :cljs false))
 
 (defn check-rule-r!
   "Makes Rule R a hard failure in `w`'s family (forks and instances
-   included): after every logged commit `violations` must be empty, and at
-   every backward search's entry Lemma R must hold (`retainer-violations`);
-   each throws otherwise. `w` must log (`:verify? true`). Returns `w`."
+   included): after every commit `violations` must be empty, and at every
+   backward search's entry Lemma R must hold (`retainer-violations`); each
+   throws otherwise. `w` needs a registry (`:verify?` or `:verify-rows?`).
+   Returns `w`."
   [w]
   (swap! checked-families conj (f w rw/W-FAMILY))
   w)

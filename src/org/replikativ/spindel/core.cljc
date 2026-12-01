@@ -785,10 +785,18 @@
   nil)
 
 (def ^:no-doc verify-checks
-  "Verify mode only (test builds set it): {:pass (fn [w]) :commit (fn [w
-   item])}, run at the backward search's entry and after every logged
-   commit; each throws on a divergence from the reference Rule R."
+  "Verify modes only (test builds set it): {:pass (fn [w]) :commit (fn [w
+   item])}, run at the backward search's entry and after every commit of a
+   world with a registry (`:verify?` or `:verify-rows?`; `item` is nil
+   without a log); each throws on a divergence from the reference Rule R."
   (clojure.core/atom nil))
+
+(defn ^:no-doc reg-commit!
+  "`:verify-rows?` mode, at the end of a transition: the reference Rule R
+   check (`verify-checks`)."
+  [w]
+  (when-let [f (:commit @verify-checks)] (f w nil))
+  nil)
 
 (defn ^:no-doc log-commit!
   "Verify mode, at the end of a transition: the accepted entry, the
@@ -807,7 +815,8 @@
      [w item]
      `(let [world# ~w]
         (rule-r! world#)
-        (when (some? (g world# rw/W-LOG)) (log-commit! world# ~item)))))
+        (cond (some? (g world# rw/W-LOG)) (log-commit! world# ~item)
+              (some? (g world# rw/W-REG)) (reg-commit! world#)))))
 
 #?(:clj
    (defmacro ^:no-doc commit!
