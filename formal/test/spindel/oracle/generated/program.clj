@@ -9,15 +9,26 @@
    :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
    :redispatch-chain :stale-adoption :stale-result])
 
-;; Fragments that witness a known engine gap: the engine and the model are
-;; expected to diverge on them until the gap is closed, so the default pool
-;; (CI's smoke runs) leaves them out. Request them with the gate's
-;; `:fragments` option, e.g. '{:fragments [:creator-cycle :creator-task-cycle]}'.
-;;   :creator-cycle, :creator-task-cycle  a creation that depends on its creator
-;;     (.internal/cycles/design.md): Rule R counts references and has no cycle
-;;     detection, so C and its creation keep each other once the host lets go;
-;;     the model's Rule R (reachability, spec §3.2-3.3) demotes both.
-(def gap-fragments [:creator-cycle :creator-task-cycle])
+;; Fragments of the retention-cycle gap (.internal/cycles/design.md). The
+;; default pool (CI's smoke runs) leaves them out: on the engine as built the
+;; unreachable cycles diverge from the model, which demotes them (spec
+;; §3.2-3.3), while the engine's reference counts keep them. The others are
+;; cycles a root still reaches by a path the counts do not see; they pass
+;; today and guard a cycle mechanism against demoting live rows. Request them
+;; with the gate's `:fragments` option, e.g. '{:fragments [:creator-cycle]}'.
+;;   :creator-cycle       a creation that depends on its creator: direct,
+;;                        through a sibling, or nested; adopted or released
+;;                        by a re-run (unreachable once let go)
+;;   :creator-task-cycle  one or two tasks awaiting their creator, optionally
+;;                        inside finally regions (unreachable once let go)
+;;   :scope-cycle         a task of C's task awaits C; held by an open explicit
+;;                        scope or a host-awaited sibling task (live), or by
+;;                        nothing (unreachable)
+;;   :dup-member          a task awaits (await-all [K K]) of its creator K;
+;;                        live while K's creator holds K, unreachable after
+;;   :savepoint-cycle     held by a pending publication (root 6), and in an
+;;                        instance by its pending activation (root 5) (live)
+(def gap-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member :savepoint-cycle])
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -268,12 +279,69 @@
       :creator-task-cycle
       (let [s (add :signal [x] [])
             g (add :deferred [] [])
-            c (add :creator-task-cycle [s g] [s g])
+            c (add :creator-task-cycle [s g (inc (.nextInt rng 2)) (.nextBoolean rng)] [s g])
             oc (add :observe [c] [c])
             parked (add :fence [] [oc])
             u (add :unobserve [oc] [oc parked])
             d (add :deliver [g y] [g u])]
-        (read! c x d)))))
+        (read! c x d))
+
+      ;; C creates T1 and awaits it; T1 spawns T3, which awaits C, then parks on
+      ;; g inside an open explicit scope or by awaiting a sibling task T4. With
+      ;; `held` the host awaits T4. C is let go, then g is delivered and C read.
+      :scope-cycle
+      (let [s (add :signal [x] [])
+            g (add :deferred [] [])
+            shape (choose rng [:explicit :sibling])
+            held (and (= :sibling shape) (.nextBoolean rng))
+            c (add :scope-cycle [s g shape] [s g])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            hold (when held
+                   (let [t4 (add :creation [c] [c parked])]
+                     (add :watch-result [t4] [t4])))
+            u (add :unobserve [oc] (cond-> [oc parked] hold (conj hold)))
+            settled (add :fence [] [u])
+            d (add :deliver [g y] [g settled])]
+        (read! c x d))
+
+      ;; P tracks s and creates K, whose task awaits (await-all [K K]) and which
+      ;; awaits that task; P awaits K while s holds x. The write makes P stop
+      ;; awaiting K but keep creating it; then P is let go and read again.
+      :dup-member
+      (let [s (add :signal [x] [])
+            p (add :dup-member [s x] [s])
+            op (add :observe [p] [p])
+            parked (add :fence [] [op])
+            w1 (add :write [s y] [s parked])
+            r1 (read! p y w1)
+            u (add :unobserve [op] [op r1])
+            w2 (add :write [s (inc y)] [s u])]
+        (read! p (inc y) w2))
+
+      ;; C creates task K and awaits it; K spawns T, which awaits C, and parks at
+      ;; a savepoint. C is let go while the publication is pending, which keeps
+      ;; the cycle live (root 6). Optionally an instance is made and written
+      ;; while unborn (its pending activation keeps the cycle, root 5), then
+      ;; released unborn. C is observed again: its run must still be the parked
+      ;; one, so resuming the publication completes C. (Resumed or activated
+      ;; while nothing else holds the cycle, the run would be garbage, §3.3.)
+      :savepoint-cycle
+      (let [c (add :savepoint-cycle [] [])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            p (add :publication [c] [c parked])
+            u (add :unobserve [oc] [oc p])
+            settled (add :fence [] [u])
+            before (if (.nextBoolean rng)
+                     (let [i (add :instantiate [p] [p settled])
+                           touched (emit! instructions i :signal [0] [])]
+                       (emit! instructions i :release-world [] [touched]))
+                     settled)
+            again (add :observe [c] [c before])
+            r (add :resume [p x] [p again])
+            done (read! c [:k x] r)]
+        (add :unobserve [again] [again done])))))
 
 (defn- mixed-seed [seed index]
   (unchecked-add (long seed) (unchecked-multiply -7046029254386353131 (long index))))

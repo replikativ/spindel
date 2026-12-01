@@ -167,8 +167,10 @@
                    (max-arg #{:signal} #(if (vector? (first %)) (count (first %)) 0))
                    (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
     {:fork-depth (apply max (vals depths))
-     :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted} (constantly 1)) (max-arg #{:scoped-task} first))
-     :width (max width (max-arg #{:chain-reader :stale-adoption} (constantly 2)))
+     :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted
+                            :creator-task-cycle :scope-cycle} (constantly 1))
+                 (max-arg #{:scoped-task} first))
+     :width (max width (max-arg #{:chain-reader :stale-adoption :dup-member} (constantly 2)))
      :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
 
 (defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
@@ -240,11 +242,50 @@
       :creator-task-cycle
       (let [s (handle a)
             g (handle b)
+            n (or c 1)
+            fin? (boolean (get args 3))
             self (volatile! nil)
             h (spin (let [v (iv/get-new (track s))]
-                      (task (await @self))
+                      (loop [i 0]
+                        (when (< i n)
+                          (if fin?
+                            (task (try (await @self) (finally nil)))
+                            (task (await @self)))
+                          (recur (inc i))))
                       (await g)
                       v))]
+        (vreset! self h)
+        (out h))
+      :scope-cycle
+      (let [s (handle a)
+            g (handle b)
+            self (volatile! nil)
+            t4 (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          t1 (task (let [_t3 (task (await @self))]
+                                     (if (= :explicit c)
+                                       (core/with-scope (await g))
+                                       (let [x (task (await g))]
+                                         (vreset! t4 x)
+                                         (await x)))
+                                     v))]
+                      (await t1)))]
+        (vreset! self h)
+        (put t4)
+        (out h))
+      :dup-member
+      (let [s (handle a)
+            kself (volatile! nil)]
+        (out (spin (let [v (iv/get-new (track s))
+                         k (spin (let [t (task (await-all [@kself @kself]))]
+                                   (await t)))]
+                     (vreset! kself k)
+                     (if (= v b) (await k) v)))))
+      :savepoint-cycle
+      (let [self (volatile! nil)
+            h (spin (let [k (task (let [_t (task (await @self))]
+                                    [:k (core/savepoint :generated 0)]))]
+                      (await k)))]
         (vreset! self h)
         (out h))
       :task-owner (let [gate (handle a)
@@ -446,7 +487,11 @@
                                                    (terminals (core/world-id w))
                                                    (zero? (host/kids-count (aget ^objects w row/W-KIDS)))
                                                    (nil? (aget ^objects w row/W-CLOSING-KIDS))
-                                                   (= 1 (host/msize (aget ^objects w row/W-REG))))
+                                                   ;; E4: an instance released unborn is
+                                                   ;; discarded as if dropped; its inherited
+                                                   ;; rows go with the world object
+                                                   (or (aget ^objects w row/W-UNBORN)
+                                                       (= 1 (host/msize (aget ^objects w row/W-REG)))))
                                       (vswap! failures conj {:kind :host :event :final-state :world k
                                                              :observation (get-in obs [:obs k])}))
                                     [k (assoc (get @(:boundaries state) k)
