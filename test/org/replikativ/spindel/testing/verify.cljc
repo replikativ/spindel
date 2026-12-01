@@ -61,6 +61,25 @@
 
 (defn- successors [row] (map canon (successors* row)))
 
+(defn- savepoint-roots
+  "§3.1 roots 5 and 6. A publication whose savepoint edge is armed (root 6)
+   and an unborn instance's `pending-activation` (root 5) retain that edge,
+   and the edge's debtor is the parked run's body entity (§2, savepoint
+   edges). The engine represents the edge as a wait on a savepoint resource
+   owned by the run: this world's own armed ones (`W-ARMED`; a fork's
+   inherited ones are dormant and its `pubs` start empty, §8.1), and the one
+   `W-PENDING-ACT` names (inherited, dormant). A publication's handle is not
+   tracked by the engine: one dropped while pending abandons its run (S7) as
+   a later item, so until then its savepoint stays a root."
+  [w]
+  (let [sp? (fn [z] (and (= :savepoint (f z rw/Z-KIND)) (== rw/Z-ARMED (long (f z rw/Z-PHASE)))))
+        entity (fn [z] (some-> (canon (f z rw/OWNER)) (f rw/R-OF) canon))
+        own (filter sp? (map canon (some-> (f w rw/W-ARMED) hs/oset-vals)))
+        pending (when-some [zid (f w rw/W-PENDING-ACT)]
+                  (filter #(and (== (long zid) (long (f % rw/ID))) (sp? %))
+                          (map canon (concat (some-> (f w rw/W-ARMED) hs/oset-vals) (f w rw/W-DORMANT)))))]
+    (keep entity (concat own pending))))
+
 (declare live*)
 
 (defn live
@@ -69,18 +88,21 @@
   (binding [*reg* (f w rw/W-REG)]
     (live* w)))
 
-(defn- live* [w]
-  (let [reg (rows w)
-        roots (map canon (concat [(f w rw/W-ROOT)]
+(defn- roots* [w reg]
+  (map canon (concat [(f w rw/W-ROOT)]
                       ;; open explicit scopes (§3.1)
-                                 (filter #(and (== rw/T-SCOPE (t %)) (= :explicit (f % rw/S-KIND)) (f % rw/S-OPEN)) reg)
-                                 (map first (vals (f w rw/W-PINS)))
+                     (filter #(and (== rw/T-SCOPE (t %)) (= :explicit (f % rw/S-KIND)) (f % rw/S-OPEN)) reg)
+                     (map first (vals (f w rw/W-PINS)))
+                     (savepoint-roots w)
                       ;; observe edges, and host awaits (pending host promises)
-                                 (filter #(and (== rw/T-EDGE (t %))
-                                               (let [k (long (f % rw/E-KIND))]
-                                                 (or (== k rw/EK-OBSERVE)
-                                                     (and (== k rw/EK-WAIT) (fn? (f % rw/E-CRED))))))
-                                         reg)))
+                     (filter #(and (== rw/T-EDGE (t %))
+                                   (let [k (long (f % rw/E-KIND))]
+                                     (or (== k rw/EK-OBSERVE)
+                                         (and (== k rw/EK-WAIT) (fn? (f % rw/E-CRED))))))
+                             reg))))
+
+(defn- live* [w]
+  (let [roots (roots* w (rows w))
         seen (hs/imap)]
     (loop [todo (vec roots)]
       (when-let [x (peek todo)]
