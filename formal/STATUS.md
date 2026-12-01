@@ -32,7 +32,8 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 |---|---|---|---|---|
 | 2026-12-01 | `a130ebc3` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261201 :count 2000}'`: 2,000 programs, 6,000 schedules, 1,013 s (about 2 programs/s, so 10k would take about 85 min; 2,000 were run instead). Started at load 3.99, ended at 5.5 (other sessions' jobs). | pass: no divergence at any commit, no re-sync, every flag including `cur-open-ok` |
 | 2026-12-01 | `a130ebc3` | replay determinism | `clojure -M:oracle '{:determinism? true :count 1000}'` (seed 20261129): 1,000 programs, 3,000 schedules, 39 s | pass: identical journals |
-| 2026-12-01 | `d05d0c8e` | formal suite | `clojure -M:test`: 395 tests, 210,225 assertions; 16,816 kernel-checked theorems | pass, including `spindel.trust-test` (no `sorryAx`; propext, Quot.sound, Classical.choice only) |
+| 2026-12-01 | `16a073ea` | oracle with the `:i14` flag | `clojure -M:oracle '{:seed 20261202 :count 400}'`: 400 programs, 171 reruns of an idle computation | pass: `:i14` never fired (F13's shape not reached) |
+| 2026-12-01 | `ba1eb4f7` | formal suite | `clojure -M:test`: 397 tests, 210,458 assertions; 16,818 kernel-checked theorems | pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel) |
 
 ## Items
 

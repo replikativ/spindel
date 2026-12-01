@@ -22,9 +22,12 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
   {:date "2026-12-01" :commit "a130ebc3" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 1000}'` (seed 20261129): 1,000 programs, 3,000 schedules, 39 s"
    :result "pass: identical journals"}
-  {:date "2026-12-01" :commit "d05d0c8e" :gate "formal suite"
-   :run "`clojure -M:test`: 395 tests, 210,225 assertions; 16,816 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (no `sorryAx`; propext, Quot.sound, Classical.choice only)"}]
+  {:date "2026-12-01" :commit "16a073ea" :gate "oracle with the `:i14` flag"
+   :run "`clojure -M:oracle '{:seed 20261202 :count 400}'`: 400 programs, 171 reruns of an idle computation"
+   :result "pass: `:i14` never fired (F13's shape not reached)"}
+  {:date "2026-12-01" :commit "ba1eb4f7" :gate "formal suite"
+   :run "`clojure -M:test`: 397 tests, 210,458 assertions; 16,818 kernel-checked theorems"
+   :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}]
 
  :rows
  [{:id "I1" :title "ownership" :status :proved
