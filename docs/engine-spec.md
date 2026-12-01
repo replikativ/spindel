@@ -1978,10 +1978,10 @@ cases.
       searched backward over its §3.2 retainers until a root (§3.1). A
       search that finds one proves its path live; one that finds none has
       explored a set closed under retainers that holds no root, which is
-      therefore outside `live` as a whole: its non-idle computations are
-      demoted and its runs cancelled, in ID order, and each of its scopes
-      queues its parent. The two queues alternate to a fixpoint inside the
-      transition. The search is iterative, memoized per pass, and reads rows
+      therefore outside `live` as a whole: its runs are cancelled and then
+      its non-idle computations demoted, each newest first (a round of
+      §3.3: step 1.2, then 1.3), and each of its scopes queues its parent
+      once. The two queues alternate to a fixpoint inside the transition. The search is iterative, memoized per pass, and reads rows
       without copying them in a fork;
     - the retainers come from reverse pointers, one per §3.2 in-edge: the
       edges on a debtor (`OUTS`) and their creditors, a creation's creator
