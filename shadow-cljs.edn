@@ -49,15 +49,4 @@
   {:target :node-test
    :output-to "target/dom-fuzz.js"
    :ns-regexp "differential-fuzz.*-test$"
-   :compiler-options {:optimizations :none}}
-
-  :lib
-  {:target :node-library
-   :output-to "target/spindel.js"
-   :exports {:default org.replikativ.spindel.v2.core}}
-
-  :browser-test
-  {:target :browser-test
-   :test-dir "target/browser-test"
-   :ns-regexp "-test$"
-   :runner-ns shadow.test.browser}}}
+   :compiler-options {:optimizations :none}}}
