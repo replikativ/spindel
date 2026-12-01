@@ -4533,31 +4533,46 @@
   (control-ex "instance not activated: only writes before activate! (S3)" {:spindel/unborn true}))
 
 (defn- calling-frame
-  "Marks the caller of a host operation, so its item can tell whether it runs
-   while that caller is still waiting on it (JVM: the caller's thread)."
+  "Marks the caller of a host operation while it is in the call, so its item
+   can tell whether it runs for a caller still waiting on it, and leave a
+   refusal for it (`shut-roots!`)."
   []
-  #?(:clj (Thread/currentThread) :cljs (volatile! true)))
+  (volatile! #?(:clj (Thread/currentThread) :cljs true)))
 
 (defn- in-calling-frame? [m]
-  #?(:clj (identical? m (Thread/currentThread)) :cljs @m))
+  #?(:clj (identical? @m (Thread/currentThread)) :cljs (true? @m)))
 
-(defn- leave-calling-frame! [m]
-  #?(:clj nil :cljs (vreset! m false)))
+(defn- leave-calling-frame!
+  "Ends the call marked `m`; a refusal its item left stays for `refused!`."
+  [m]
+  (when (in-calling-frame? m) (vreset! m nil))
+  nil)
+
+(defn- refused!
+  "After `leave-calling-frame!`: throws the refusal the item of the call
+   marked `m` left for its caller, if any."
+  [m]
+  (when-let [e @m] (throw e)))
 
 (defn- shut-roots!
   "T21/Z#40/Z#68: a released world takes no new root. Host items are refused
    at ingress, but a cleanup slice may still run host operations of its own
    world (Z#40: write, deliver, post, release, close); an observe or a pin
    from there would add a root after T21 revoked them, and a computation it
-   demands could run after the world completed. The refusal throws to a
-   caller still waiting on the operation (`m`, its calling frame). An item
-   admitted before T21 but processed after it, in a turn another thread
-   drains, is revoked as T21 revokes roots instead (true): its observe
-   callback receives ::released, its pin is dropped. Thrown there, the
-   refusal would reach the draining thread, not the caller."
+   demands could run after the world completed. The refusal reaches a
+   caller still in the operation (`m`, its calling frame): the item leaves
+   it in `m` (`:refused`) and the caller throws it once the item returned
+   (`refused!`). Thrown in the item, it would be lost when the caller's own
+   thread processes the item in a turn, where a throw is isolated. An item
+   admitted before T21 but processed after it, after its caller returned or
+   in a turn another thread drains, is revoked as T21 revokes roots instead
+   (`:revoked`): its observe callback receives ::released, its pin is
+   dropped."
   [w m]
   (when (g w rw/W-RELEASED)
-    (if (in-calling-frame? m) (throw (released-ex)) true)))
+    (if (in-calling-frame? m)
+      (do (vreset! m (released-ex)) :refused)
+      :revoked)))
 
 (defn observe!
   "T8: `cb` receives (value err?) with its newest pending result. Returns an unobserve fn."
@@ -4571,24 +4586,26 @@
     (admit-change! w)
     (try
       (gated w
-             (cond
-               (shut-roots! w m)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
-               ;; C2: sealed meanwhile (admitted before the seal)
-               (host-sealed? w)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
-               :else
-               (let [d (row-of h)]
-                 (if (stream? d)
-                   ;; a stream is read through its positions (as value-async, C0)
-                   (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-                   (let [e (link! w rw/EK-OBSERVE cb d 0)]
-                     (vreset! ev e)
-                     (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
-                     (deliver-observe! w e)
-                     (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
-                     (demand! w d))))))
+             (case (shut-roots! w m)
+               :refused nil
+               :revoked (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+               (cond
+                 ;; C2: sealed meanwhile (admitted before the seal)
+                 (host-sealed? w)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
+                 :else
+                 (let [d (row-of h)]
+                   (if (stream? d)
+                     ;; a stream is read through its positions (as value-async, C0)
+                     (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                     (let [e (link! w rw/EK-OBSERVE cb d 0)]
+                       (vreset! ev e)
+                       (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
+                       (deliver-observe! w e)
+                       (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
+                       (demand! w d)))))))
       (finally (leave-calling-frame! m)))
+    (refused! m)
     (fn []
       (withdraw!
        (fn []
@@ -4617,7 +4634,8 @@
                  (hs/mput! pins (id-of x) [x (inc n)])
                  (ref-inc! x)
                  (commit! w [:pin (g x rw/ID)]))))
-      (finally (leave-calling-frame! m))))
+      (finally (leave-calling-frame! m)))
+    (refused! m))
   h)
 
 (defn unpin! [h]
