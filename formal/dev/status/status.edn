@@ -15,6 +15,17 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 
  :generated [step-i12-ranks]
 
+ :gates
+ [{:date "2026-12-01" :commit "a130ebc3" :gate "oracle (spec §0)"
+   :run "`clojure -M:oracle '{:seed 20261201 :count 2000}'`: 2,000 programs, 6,000 schedules, 1,013 s (about 2 programs/s, so 10k would take about 85 min; 2,000 were run instead). Started at load 3.99, ended at 5.5 (other sessions' jobs)."
+   :result "pass: no divergence at any commit, no re-sync, every flag including `cur-open-ok`"}
+  {:date "2026-12-01" :commit "a130ebc3" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 1000}'` (seed 20261129): 1,000 programs, 3,000 schedules, 39 s"
+   :result "pass: identical journals"}
+  {:date "2026-12-01" :commit "d05d0c8e" :gate "formal suite"
+   :run "`clojure -M:test`: 395 tests, 210,225 assertions; 16,816 kernel-checked theorems"
+   :result "pass, including `spindel.trust-test` (no `sorryAx`; propext, Quot.sound, Classical.choice only)"}]
+
  :rows
  [{:id "I1" :title "ownership" :status :proved
    :theorems [step-lit-i1-total step-lit-i1-scope-total step-lit-i1-owners-total]

@@ -60,6 +60,11 @@
      "| status | rows |\n|---|---:|\n"
      (apply str (for [s statuses :when (counts s)] (str "| " (status-label s) " | " (counts s) " |\n")))
      "| **total** | " (count rows) " |\n\n"
+     (when-let [g (seq (:gates data))]
+       (str "## Gate runs\n\n| Date | Commit | Gate | Run | Result |\n|---|---|---|---|---|\n"
+            (apply str (for [{:keys [date commit gate run result]} g]
+                         (str "| " date " | `" commit "` | " (cell gate) " | " (cell run) " | " (cell result) " |\n")))
+            "\n## Items\n\n"))
      "| Item | Status | Theorems | Gap |\n|---|---|---|---|\n"
      (apply str
             (for [{:keys [id title status theorems gap]} rows]
