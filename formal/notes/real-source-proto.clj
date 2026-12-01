@@ -2,15 +2,15 @@
 ;; transition, T14's local part `cancel-run-local` (overridden by 8 bundles under the copier).
 ;;
 ;; Not part of the model (nothing loads it). To reproduce, from formal/ in a REPL (clojure -M:repl):
-;;   (require 'spindel.v2.pres.tree)                ; about 2 minutes
+;;   (require 'spindel.pres.tree)                ; about 2 minutes
 ;;   (load-file "notes/real-source-proto.clj")
 ;;
-;; Today rule.clj states well-formed-cancel-run-local over well-formed, and spindel.v2.pres.tree generates
+;; Today rule.clj states well-formed-cancel-run-local over well-formed, and spindel.pres.tree generates
 ;; pres-cancel-run-local from its source text. Here the generic lemma is the source (`src-cancel-run-
 ;; local`, written by hand over an abstract part Q, its callees as hypotheses) and the base lemma is
 ;; derived from it: Q := the trivial part, every hypothesis the base lemma of that callee.
 
-(in-ns 'spindel.v2.pres.tree)
+(in-ns 'spindel.pres.tree)
 
 ;; ---- the generic composite, written by hand: T14 on run r, local part
 (a/theorem src-cancel-run-local

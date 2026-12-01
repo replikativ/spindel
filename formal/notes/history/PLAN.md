@@ -19,44 +19,44 @@ Feasibility notes: `../ansatz/.internal/design/spindel-v2-feasibility.md`.
 ## Layout
 | ns | content | stage |
 |---|---|---|
-| `spindel.v2.reach` | generic `Reach succ roots`, worklist closure (fuel, converged flag), soundness/closure/completeness; generic `Derive` least fixpoint (blockedness) | skeleton |
-| `spindel.v2.state` | rows of §2, lookups, primitive edits | skeleton |
-| `spindel.v2.edits` | exact-`pending` edit lemmas, I2 edit lemmas | skeleton |
-| `spindel.v2.retain` | §3.1 roots and §3.2 successors over a World, `live` via reach, cleanup rows, §3.4 admissions, Rule R filter (stability, I3, idempotence) | done (filter) |
-| `spindel.v2.step` | Item (payload table), raw T1, T2, T7–T9, T15, T17–T20 | done |
-| `spindel.v2.rule` | T13 (Z#18/Z#25), T14, T15 (Z#6), T16, T10 cascade, Rule R rounds (normalize + filter until no orphan) | done |
-| `spindel.v2.engine` | T3–T6, T8 (validation), T11, T12, settle, T22, scheduling choice, handle-new; `world-step` and the step theorems | done (layer 1 minus finalizer/savepoint/source-op items) |
-| `spindel.v2.rank-step` | P5: `inv-rank` (inv-sample + I12 ranks) preserved by every step (`step-rank`); ranks frames per primitive edit, composite inv-sample lemmas re-checked for the bundle (`rank-copy!`) | done |
-| `spindel.v2.casc` | P4: cascade completion under acts-alive (`casc-done-ok`, potential `casc-pot`); P2: normalization ends normalized (`normalized-ok`, `rule-r-normalized-ok`, `step-normalized-ok`); bundle copy `bc-copy!` | done |
-| `spindel.v2.acts` | activation invariant `ga` preserved by every step (`step-acts`), so P2/P4 without acts-alive (`step-normalized-ga`, `step-i4-ga`, `casc-done-ga`); generic bundle copier `copy!` (bundles `ga`, `gx`) | done |
-| `spindel.v2.inv` | predicates for I1/I5/I7/I9/I10/I11a (tripwire `inv-all`), counterexamples to literal I1/I5/I7/I8/I9/I10, I13 guards, L1, I10 D0 (`step-i10-slice`), I9 (`step-i9`), I5 wait half (`step-i5-wait`) | in progress |
-| `spindel.v2.lit` | literal invariants through `world-step`: I10 task part (`step-lit-i10-task`, bundle `gl`), I9 resources (`step-lit-i9-res`, bundle `g9`); P3 core `filter-safe-of-refs`; copier `lcopy!` with source patches (`patch!`) | in progress |
-| `spindel.v2.idle` | I7 (idle shape) through the step: bundle `g7` (a7, dep/marked creditor awake, idle clean, slice-normal alive, observe host), companion `awo` (T6/T11/reactivation chains), cascade completeness for demote (`kdb`, `casc-kill`); `step-g7`, `step-lit-i7` | done (honest hyps ga, rule-r-safe) |
-| `spindel.v2.qworld` | C1 quiet half: bundle `gc` (every cleanup entry's run is a run row; `step-gc-rest`), `qinv` = p3l && K && gc && I3 (`step-qinv`, `qinv-empty`), the closure lemma `quiet-rows` (a quiet world with qinv holds only scopes), the refusal lemma `quiet-refused`, `quiet-step`, `quiet-stays` | done |
-| `spindel.v2.ledger` | C1c stage A (Z#70): derived completion ledger, `task-held`, `task-complete` (not held and no run scope row k + 2), `scope-complete` (no row); layer-2 host joins in sys.clj (`Cell.joins` of `Join` records, `sys-join`, `sys-deliver`, `sys-withdraw`, `complete-cell` delivers the rest) | done (theorems in lstab, oscope, qworld, sys) |
-| `spindel.v2.lstab` | C1c stage A proof stage, stability: parametric bundle `gst k s` (k below the allocator and task k not held, s below the allocator and no scope row s), copied over raw/normalize with T12/T13/T14 task-row overrides; `step-gst`, `task-complete-stable`, `scope-complete-stable` | done |
-| `spindel.v2.oscope` | C1c stage A proof stage (questions 10, 14): bundle `gos` (every open non-root scope has a run row whose run scope is it or on its parent chain), copied with overrides at run creation, open-scope (`cur-scope` cases), detach, Z#18 deletion (`parent-outside`), T13 (subtree convergence `sub-conv`, completeness `sub-within`, witness bundle `gox x` over the source closes) and Rule R (`run-kept`, kept parents); `step-gos`, `gos-empty` | done |
-| `spindel.v2.owned` | C1c stage B (Z#71, v4 L2): owned forks as layer-1 world operations. The count W-OWNED-N is the fork markers (`ForkRow`: id = the child world's id, owner = the forking run's current scope; one per counted child), the inherited markers of a fork are its W-NORMALIZE (`Cell.norm` in sys.clj); `own-world` (+1, counting branch `own-ok`), `owned-done-world` (`[:owned-done s child]`), `drain-world` (`[:normalize]`), `no-markers` (completion); retention: retain.clj `fork-keep` (a marker keeps itself and its owner's ancestor chain, storage) | model (theorems: proof stage) |
-| `spindel.v2.tomb` | C1 Q6: tombstones are dormant. Bundle `gy y` (copy of the raw step and of normalization): every alive run's computation and every dep edge's creditor is no tombstone (`ta-one`, `dep-untomb`), nor is computation y; `gy 0` is in P3's round invariant `ri` (`refs-untomb`, the new premise of `filter-safe-of-refs`); `trc` (acts-alive && gy 0) is the round context the i10/i14/hmk2/hm18 normalization chains take; `step-gy`, `gy-empty` | done |
-| `spindel.v2.acyc` | Z#69: scope parents are acyclic. Bundle `gcy` = inv-sample && `gcy-rest` (every scope's parent below the allocator, `cy-par-below`; no scope on its own `scope-ancestors`, `scopes-acyclic`, equivalently no `Reach (scope-up w) (scope-up w y) y`); generic graph lemmas (sub-graph, fresh node, re-parenting outside the subtree); copy as i1's G1 with overrides at run creation, open-scope and detach; `step-gcy`, `step-acyc` / `acyc-empty` (from p3b), `step-acyclic`, `step-acyclic-reach` | done |
-| `spindel.v2.p3` | P3 complete: bundles `mdb` (marked edges are dep), `esb` (edge-sep: references are non-edge ids), `aha` (activation runs exist and are alive), round invariant `ri` -> every round filter-safe (`rule-r-safe-ri`); combined bundle `p3b` (ga, inv-rank, gl, g9, g7, mdb, esb, aha) with `step-p3b` and the step theorems with no honest hypothesis (`step-rule-r-safe`, `step-inv-total`, `step-acts-total`, `step-rank-total`, ...) | done |
-| `spindel.v2.i10` | literal I10, computation part (one current run per computation) through the step: bundle `g10 gxz gkz` (E1 run epoch <= C.epoch, E2 a current run is C.run of an awake C and alive or C.done-epoch = C.epoch, run pointers name runs of their entity; computations gxz / runs gkz exempt), job condition for cascades (`job-ok`, transport bundle `nq`), bundle `g10r` = g10 [] [] for the raw transition (T5); `step-g10`, `step-lit-i10-current`, `p3c` = p3b && g10r with `step-p3c`, `p3c-empty`, `step-lit-i10-current-total` (no honest hypothesis) | done |
-| `spindel.v2.i11` | I11a through the step: bundle `gw` (id 2 is the root scope's, run scopes are not 2, no fork markers), `reach-roots-obl` (reach from the roots = the root scope or reach from the obligations), `i11a-of` (from I3); `p3d` = p3c && gw && inv-i11a with `step-p3d`, `p3d-empty`, `step-i11a-total` (no honest hypothesis) | done |
-| `spindel.v2.l5` | L5 reduced to step invariants: h-cur from g10r (`l5-h-cur`), h-mem's step form `h-mem2` (`h-mem-of2` at quiescent points), `l5-safety-inv` (p3c, h-mark, h-mem2); settle worklist fuel sufficiency (`settle-done-ok`); I5 dep-final as the model has it (`i5-dep-final-mem`, tripwire) | in progress (h-mark, h-mem2 through the step open) |
-| `spindel.v2.progress` | L2 as measure lemmas: bundle `mb` (slice-ok + a tracked run's bound, 146 lemmas copied by `lcopy!`), `step-sok`, `step-mu-le` (no step raises a done run's (mu-f, mu-z)), `finally-exit-dec`, `slice-exit-dec`, `ack-dec`, `slice-exit-retires`, `ack-retires`; L5 safety half `l5-safety` (rank induction) under three tripwire-checked state facts (h-cur, h-mark, h-mem); fair-execution and L5 liveness stay paper arguments (ns docstring) | done |
-| `spindel.v2.i1` | literal I1, scope clause, through the step: Rule R's filter keeps every kept scope's parent (`filter-lit-i1-scope`: live is parent-closed, cleanup rows and storage are closed upward under the current parent fields, Z#52); bundle `g1` = inv-sample && lit-i1-scope copied over raw/normalize; `p3e` = p3d && g1 with `step-p3e`, `p3e-empty`, `step-lit-i1-scope-total` | done (scope clause; the other clauses in i1o/i1r) |
-| `spindel.v2.i5` | literal I5 dep-final clause through the step: bundle `g5 xd` (armed dep edges have a non-final or exempt debtor), discharging fires (`jw`, `jw-fire-edge`, `jw-fold`) at close/detach (Z#53), T14, T12, deliver, T6's fast path; `p3f` = p3e && g5 [] with `step-p3f`, `p3f-empty`, `step-lit-i5-dep-final-total` | done (branch rest) |
-| `spindel.v2.i1o` | Rule R's loop ends with no orphan (`rule-r-no-orphans`: the owner count never grows, NZ bundle over normalize, and `detach-lt`); literal I1 owners of tasks/computations/sources (bundle `gso`: owner 0 => closed); `p3g` = p3f && gso && i1-own, `step-lit-i1-owners-total` | done (branch rest) |
-| `spindel.v2.i1r` | literal I1 resource owners and run entities/scopes (bundles grx/gr0, krb/neb for T12's retirement through the cascade, acts-alive threaded through normalization, `gr0-filter`); `p3h` = p3g && gr0, `step-lit-i1-total` (every clause of inv-i1) | done (branch rest) |
-| `spindel.v2.i8` | literal I8 (closed scopes) through the step: bundle `g8 xs` over key lists (alive runs of tasks owned by a closed scope are in the escape list xs; open sources have a non-closed owner), `close-local` (escape grows by `owned-runs`), cascade with the pending cancel jobs as escape list (`g8-cascade`, P4 empties it), ga threaded to the raw cascade sites, acts-alive through Rule R; `p3i` = p3h && g8 [], `step-lit-i8-total` | done (with the raw0 guard `cur-closed`: obligation P10 open) |
-| `spindel.v2.z59` | Z#59 as theorems: T11 leaves no fired dep edge of the re-entered computation (`z59-t11-no-fired`), a fired edge on a written source starts no marking (`z59-fired-starts-none`); tripwires for the step form and the aux facts dle/cde (z59_test) | done (h-mark/h-mem2 through the step open) |
-| `spindel.v2.hmk` | h-mark (P11) through the step: bundle `hmk hxm` (marked edges are dep edges on a computation that is strongly waiting, `hk-wt`, or exempt), every primitive (non-frames with premises: mark/unmark/remove/drop), overrides for fires, T10 finalize, T7, reactivation, release, T11 (watch `hsw`), T3 (mark fold with the marked set exempt, discharged at the end), detach; `hk-h-mark` (hmk [] -> h-mark) | done (continued in hmk2) |
-| `spindel.v2.hmk2` | h-mark (P11) through the step, continued: edge keys backward `hk-ek` (ek-* copied from l5's es-nm), edge survival through fires (`hk-sv-*`), comps frames through fires/settles (`hk-cs-*`); T2 (`hmk-write-raw-x`, `t2-hmk`: roots strong after their armed edge's fire, cone in-edges survive and are marked), T12 + settle (`hmk-complete-raw-x`, `t12-hmk`: the completed computation, then the settle queue, is the exemption list), Rule R's demote (`hmk-norm-round`, `hmk-rule-r`: the round's strays are exempt, i14's `vr`), raw0 with gd/g7/ga/g10r premises, `step-hmk`, `p3l` = p3k && hmk [], `step-p3l`, `p3l-empty`, `step-h-mark-total` | done (h-mark; h-mem2 open) |
-| `spindel.v2.i14` | I14 (Z#60: the validity graph over idle computations is acyclic) through the step: validity entries carry model-only `stamp`/`crank` (allocator and creditor rank at demotion); `iv14` + `dna` as bundle `v14` with a raw-part bundle `vq xq xw xs` (reactivation queue, demand watch, strict window for I12 raises) and a Rule R bundle `vr xd xr` (the round's strays); `step-v14`, `p3k` = p3j && v14 with `step-p3k`, `p3k-empty`; `i14-acyclic`, `step-i14-total` | done (branch i14) |
-| `spindel.v2.hm5` | h-mem2 (P11) overrides continued: T7 track, take/T17 arm, T14 cancel-acts, T10 finalize family (hmk threaded), T13 run-pointer clears; tools for new activations (`h3r-act-ins`, `h3-undo-g`, `h3-r-new2`) | in progress (branch hm5) |
-| `spindel.v2.react` | P8 (`react-done-ok`: reactivation worklist empties within react-fuel) and P6 (`valid-done-ok`: the validation walk, each idle computation expanded once, ends within valid-fuel) | done |
-| `spindel.v2.mvcc` | layer 2 physical, MVCC representation (engine #260): rows with stamps and versions, tokens and cells, lineage resolution, barrier, pruning, token end; refinement against the value-copy model (`mv-refinement`, `mv-no-missing-version`) and the row-monitor interleaving (`mi-protocol`); see notes/LAYER2.md §9 | done (2026-11-15) |
-| `spindel.v2.oracle` (test) | lockstep driver against the engine commit log (table + legacy formats, re-sync, quiesce, implicit `slice-exit`, refused items without projection, triage in `oracle_test`) | done (every sample of the replay set without divergence or triage list; 1 regenerated by spindel #271, 4-5 by #270; 2 and 3 retired to adapter fixtures, 2026-11-16) |
+| `spindel.reach` | generic `Reach succ roots`, worklist closure (fuel, converged flag), soundness/closure/completeness; generic `Derive` least fixpoint (blockedness) | skeleton |
+| `spindel.state` | rows of §2, lookups, primitive edits | skeleton |
+| `spindel.edits` | exact-`pending` edit lemmas, I2 edit lemmas | skeleton |
+| `spindel.retain` | §3.1 roots and §3.2 successors over a World, `live` via reach, cleanup rows, §3.4 admissions, Rule R filter (stability, I3, idempotence) | done (filter) |
+| `spindel.step` | Item (payload table), raw T1, T2, T7–T9, T15, T17–T20 | done |
+| `spindel.rule` | T13 (Z#18/Z#25), T14, T15 (Z#6), T16, T10 cascade, Rule R rounds (normalize + filter until no orphan) | done |
+| `spindel.engine` | T3–T6, T8 (validation), T11, T12, settle, T22, scheduling choice, handle-new; `world-step` and the step theorems | done (layer 1 minus finalizer/savepoint/source-op items) |
+| `spindel.rank-step` | P5: `inv-rank` (inv-sample + I12 ranks) preserved by every step (`step-rank`); ranks frames per primitive edit, composite inv-sample lemmas re-checked for the bundle (`rank-copy!`) | done |
+| `spindel.casc` | P4: cascade completion under acts-alive (`casc-done-ok`, potential `casc-pot`); P2: normalization ends normalized (`normalized-ok`, `rule-r-normalized-ok`, `step-normalized-ok`); bundle copy `bc-copy!` | done |
+| `spindel.acts` | activation invariant `ga` preserved by every step (`step-acts`), so P2/P4 without acts-alive (`step-normalized-ga`, `step-i4-ga`, `casc-done-ga`); generic bundle copier `copy!` (bundles `ga`, `gx`) | done |
+| `spindel.inv` | predicates for I1/I5/I7/I9/I10/I11a (tripwire `inv-all`), counterexamples to literal I1/I5/I7/I8/I9/I10, I13 guards, L1, I10 D0 (`step-i10-slice`), I9 (`step-i9`), I5 wait half (`step-i5-wait`) | in progress |
+| `spindel.lit` | literal invariants through `world-step`: I10 task part (`step-lit-i10-task`, bundle `gl`), I9 resources (`step-lit-i9-res`, bundle `g9`); P3 core `filter-safe-of-refs`; copier `lcopy!` with source patches (`patch!`) | in progress |
+| `spindel.idle` | I7 (idle shape) through the step: bundle `g7` (a7, dep/marked creditor awake, idle clean, slice-normal alive, observe host), companion `awo` (T6/T11/reactivation chains), cascade completeness for demote (`kdb`, `casc-kill`); `step-g7`, `step-lit-i7` | done (honest hyps ga, rule-r-safe) |
+| `spindel.qworld` | C1 quiet half: bundle `gc` (every cleanup entry's run is a run row; `step-gc-rest`), `qinv` = p3l && K && gc && I3 (`step-qinv`, `qinv-empty`), the closure lemma `quiet-rows` (a quiet world with qinv holds only scopes), the refusal lemma `quiet-refused`, `quiet-step`, `quiet-stays` | done |
+| `spindel.ledger` | C1c stage A (Z#70): derived completion ledger, `task-held`, `task-complete` (not held and no run scope row k + 2), `scope-complete` (no row); layer-2 host joins in sys.clj (`Cell.joins` of `Join` records, `sys-join`, `sys-deliver`, `sys-withdraw`, `complete-cell` delivers the rest) | done (theorems in lstab, oscope, qworld, sys) |
+| `spindel.lstab` | C1c stage A proof stage, stability: parametric bundle `gst k s` (k below the allocator and task k not held, s below the allocator and no scope row s), copied over raw/normalize with T12/T13/T14 task-row overrides; `step-gst`, `task-complete-stable`, `scope-complete-stable` | done |
+| `spindel.oscope` | C1c stage A proof stage (questions 10, 14): bundle `gos` (every open non-root scope has a run row whose run scope is it or on its parent chain), copied with overrides at run creation, open-scope (`cur-scope` cases), detach, Z#18 deletion (`parent-outside`), T13 (subtree convergence `sub-conv`, completeness `sub-within`, witness bundle `gox x` over the source closes) and Rule R (`run-kept`, kept parents); `step-gos`, `gos-empty` | done |
+| `spindel.owned` | C1c stage B (Z#71, v4 L2): owned forks as layer-1 world operations. The count W-OWNED-N is the fork markers (`ForkRow`: id = the child world's id, owner = the forking run's current scope; one per counted child), the inherited markers of a fork are its W-NORMALIZE (`Cell.norm` in sys.clj); `own-world` (+1, counting branch `own-ok`), `owned-done-world` (`[:owned-done s child]`), `drain-world` (`[:normalize]`), `no-markers` (completion); retention: retain.clj `fork-keep` (a marker keeps itself and its owner's ancestor chain, storage) | model (theorems: proof stage) |
+| `spindel.tomb` | C1 Q6: tombstones are dormant. Bundle `gy y` (copy of the raw step and of normalization): every alive run's computation and every dep edge's creditor is no tombstone (`ta-one`, `dep-untomb`), nor is computation y; `gy 0` is in P3's round invariant `ri` (`refs-untomb`, the new premise of `filter-safe-of-refs`); `trc` (acts-alive && gy 0) is the round context the i10/i14/hmk2/hm18 normalization chains take; `step-gy`, `gy-empty` | done |
+| `spindel.acyc` | Z#69: scope parents are acyclic. Bundle `gcy` = inv-sample && `gcy-rest` (every scope's parent below the allocator, `cy-par-below`; no scope on its own `scope-ancestors`, `scopes-acyclic`, equivalently no `Reach (scope-up w) (scope-up w y) y`); generic graph lemmas (sub-graph, fresh node, re-parenting outside the subtree); copy as i1's G1 with overrides at run creation, open-scope and detach; `step-gcy`, `step-acyc` / `acyc-empty` (from p3b), `step-acyclic`, `step-acyclic-reach` | done |
+| `spindel.p3` | P3 complete: bundles `mdb` (marked edges are dep), `esb` (edge-sep: references are non-edge ids), `aha` (activation runs exist and are alive), round invariant `ri` -> every round filter-safe (`rule-r-safe-ri`); combined bundle `p3b` (ga, inv-rank, gl, g9, g7, mdb, esb, aha) with `step-p3b` and the step theorems with no honest hypothesis (`step-rule-r-safe`, `step-inv-total`, `step-acts-total`, `step-rank-total`, ...) | done |
+| `spindel.i10` | literal I10, computation part (one current run per computation) through the step: bundle `g10 gxz gkz` (E1 run epoch <= C.epoch, E2 a current run is C.run of an awake C and alive or C.done-epoch = C.epoch, run pointers name runs of their entity; computations gxz / runs gkz exempt), job condition for cascades (`job-ok`, transport bundle `nq`), bundle `g10r` = g10 [] [] for the raw transition (T5); `step-g10`, `step-lit-i10-current`, `p3c` = p3b && g10r with `step-p3c`, `p3c-empty`, `step-lit-i10-current-total` (no honest hypothesis) | done |
+| `spindel.i11` | I11a through the step: bundle `gw` (id 2 is the root scope's, run scopes are not 2, no fork markers), `reach-roots-obl` (reach from the roots = the root scope or reach from the obligations), `i11a-of` (from I3); `p3d` = p3c && gw && inv-i11a with `step-p3d`, `p3d-empty`, `step-i11a-total` (no honest hypothesis) | done |
+| `spindel.l5` | L5 reduced to step invariants: h-cur from g10r (`l5-h-cur`), h-mem's step form `h-mem2` (`h-mem-of2` at quiescent points), `l5-safety-inv` (p3c, h-mark, h-mem2); settle worklist fuel sufficiency (`settle-done-ok`); I5 dep-final as the model has it (`i5-dep-final-mem`, tripwire) | in progress (h-mark, h-mem2 through the step open) |
+| `spindel.progress` | L2 as measure lemmas: bundle `mb` (slice-ok + a tracked run's bound, 146 lemmas copied by `lcopy!`), `step-sok`, `step-mu-le` (no step raises a done run's (mu-f, mu-z)), `finally-exit-dec`, `slice-exit-dec`, `ack-dec`, `slice-exit-retires`, `ack-retires`; L5 safety half `l5-safety` (rank induction) under three tripwire-checked state facts (h-cur, h-mark, h-mem); fair-execution and L5 liveness stay paper arguments (ns docstring) | done |
+| `spindel.i1` | literal I1, scope clause, through the step: Rule R's filter keeps every kept scope's parent (`filter-lit-i1-scope`: live is parent-closed, cleanup rows and storage are closed upward under the current parent fields, Z#52); bundle `g1` = inv-sample && lit-i1-scope copied over raw/normalize; `p3e` = p3d && g1 with `step-p3e`, `p3e-empty`, `step-lit-i1-scope-total` | done (scope clause; the other clauses in i1o/i1r) |
+| `spindel.i5` | literal I5 dep-final clause through the step: bundle `g5 xd` (armed dep edges have a non-final or exempt debtor), discharging fires (`jw`, `jw-fire-edge`, `jw-fold`) at close/detach (Z#53), T14, T12, deliver, T6's fast path; `p3f` = p3e && g5 [] with `step-p3f`, `p3f-empty`, `step-lit-i5-dep-final-total` | done (branch rest) |
+| `spindel.i1o` | Rule R's loop ends with no orphan (`rule-r-no-orphans`: the owner count never grows, NZ bundle over normalize, and `detach-lt`); literal I1 owners of tasks/computations/sources (bundle `gso`: owner 0 => closed); `p3g` = p3f && gso && i1-own, `step-lit-i1-owners-total` | done (branch rest) |
+| `spindel.i1r` | literal I1 resource owners and run entities/scopes (bundles grx/gr0, krb/neb for T12's retirement through the cascade, acts-alive threaded through normalization, `gr0-filter`); `p3h` = p3g && gr0, `step-lit-i1-total` (every clause of inv-i1) | done (branch rest) |
+| `spindel.i8` | literal I8 (closed scopes) through the step: bundle `g8 xs` over key lists (alive runs of tasks owned by a closed scope are in the escape list xs; open sources have a non-closed owner), `close-local` (escape grows by `owned-runs`), cascade with the pending cancel jobs as escape list (`g8-cascade`, P4 empties it), ga threaded to the raw cascade sites, acts-alive through Rule R; `p3i` = p3h && g8 [], `step-lit-i8-total` | done (with the raw0 guard `cur-closed`: obligation P10 open) |
+| `spindel.z59` | Z#59 as theorems: T11 leaves no fired dep edge of the re-entered computation (`z59-t11-no-fired`), a fired edge on a written source starts no marking (`z59-fired-starts-none`); tripwires for the step form and the aux facts dle/cde (z59_test) | done (h-mark/h-mem2 through the step open) |
+| `spindel.hmk` | h-mark (P11) through the step: bundle `hmk hxm` (marked edges are dep edges on a computation that is strongly waiting, `hk-wt`, or exempt), every primitive (non-frames with premises: mark/unmark/remove/drop), overrides for fires, T10 finalize, T7, reactivation, release, T11 (watch `hsw`), T3 (mark fold with the marked set exempt, discharged at the end), detach; `hk-h-mark` (hmk [] -> h-mark) | done (continued in hmk2) |
+| `spindel.hmk2` | h-mark (P11) through the step, continued: edge keys backward `hk-ek` (ek-* copied from l5's es-nm), edge survival through fires (`hk-sv-*`), comps frames through fires/settles (`hk-cs-*`); T2 (`hmk-write-raw-x`, `t2-hmk`: roots strong after their armed edge's fire, cone in-edges survive and are marked), T12 + settle (`hmk-complete-raw-x`, `t12-hmk`: the completed computation, then the settle queue, is the exemption list), Rule R's demote (`hmk-norm-round`, `hmk-rule-r`: the round's strays are exempt, i14's `vr`), raw0 with gd/g7/ga/g10r premises, `step-hmk`, `p3l` = p3k && hmk [], `step-p3l`, `p3l-empty`, `step-h-mark-total` | done (h-mark; h-mem2 open) |
+| `spindel.i14` | I14 (Z#60: the validity graph over idle computations is acyclic) through the step: validity entries carry model-only `stamp`/`crank` (allocator and creditor rank at demotion); `iv14` + `dna` as bundle `v14` with a raw-part bundle `vq xq xw xs` (reactivation queue, demand watch, strict window for I12 raises) and a Rule R bundle `vr xd xr` (the round's strays); `step-v14`, `p3k` = p3j && v14 with `step-p3k`, `p3k-empty`; `i14-acyclic`, `step-i14-total` | done (branch i14) |
+| `spindel.hm5` | h-mem2 (P11) overrides continued: T7 track, take/T17 arm, T14 cancel-acts, T10 finalize family (hmk threaded), T13 run-pointer clears; tools for new activations (`h3r-act-ins`, `h3-undo-g`, `h3-r-new2`) | in progress (branch hm5) |
+| `spindel.react` | P8 (`react-done-ok`: reactivation worklist empties within react-fuel) and P6 (`valid-done-ok`: the validation walk, each idle computation expanded once, ends within valid-fuel) | done |
+| `spindel.mvcc` | layer 2 physical, MVCC representation (engine #260): rows with stamps and versions, tokens and cells, lineage resolution, barrier, pruning, token end; refinement against the value-copy model (`mv-refinement`, `mv-no-missing-version`) and the row-monitor interleaving (`mi-protocol`); see notes/LAYER2.md §9 | done (2026-11-15) |
+| `spindel.oracle` (test) | lockstep driver against the engine commit log (table + legacy formats, re-sync, quiesce, implicit `slice-exit`, refused items without projection, triage in `oracle_test`) | done (every sample of the replay set without divergence or triage list; 1 regenerated by spindel #271, 4-5 by #270; 2 and 3 retired to adapter fixtures, 2026-11-16) |
 
 ## Running
 - One JVM per worker, through `../ansatz/.internal/scripts/jvm-slot.sh` (`repl PORT` or
@@ -82,7 +82,7 @@ Record any ansatz limitation in `notes/ansatz-gaps.md` with a minimal repro; it 
   per distinct debtor). Run stamp = run id.
 - Engine log: seq of `{:item [:tag …] :accepted bool :proj {table {id row-map}}}` per commit; nil = none (model 0);
   enums as keywords; values/continuations opaque Nats; result `[:ok v]`/`[:err e]`/nil.
-- `spindel.v2.oracle` (ours): replay items through compiled `step`, compare accepted + projection (id-keyed sets,
+- `spindel.oracle` (ours): replay items through compiled `step`, compare accepted + projection (id-keyed sets,
   model-held fields only), assert live-converged + normalization convergence + invariant tripwire; uncovered items
   skipped and counted.
 - Engine log samples: `../spindel-v2/.internal/oracle/log-sample-1.edn` (10 commits), `log-sample-2.edn` (34 commits:
@@ -100,13 +100,13 @@ Record any ansatz limitation in `notes/ansatz-gaps.md` with a minimal repro; it 
   removes the edge on a final debtor), T11 removes E on a final debtor on resume and restart; Z#40 create-source/
   track/arm refused in a cleanup slice; Z#41 detach re-parents the run scope; Z#42 demote steps the epoch when
   C.run is current; Z#43 complete refused with open regions; Z#44 host items in a slice accepted (already so).
-  Acceptance logs 4 (regenerated), 5, 6 (engine a28563d, engine-v2) in test/spindel/v2/oracle/: zero
+  Acceptance logs 4 (regenerated), 5, 6 (engine a28563d, engine-v2) in test/spindel/oracle/: zero
   divergences; refused items carry no `:proj` (accepted flag compared). The former literal-reading
   counterexamples are resolved and the `lit-*` predicates run as a second tripwire (random drivers; oracle
   except I5). Open finding: T7 `track` on a closed (final) signal keeps an armed dep edge in engine and model
   (sample 5 commit 11), against literal I5 (D2: remove after the delivery, as T6 does with T10).
 
-## Invariants (spindel.v2.inv): findings (2026-11-04)
+## Invariants (spindel.inv): findings (2026-11-04)
 Predicates for I1, I5, I7, I9, I10, I11a run as a tripwire (`inv-all`) in engine_test's random driver,
 inv_test (unrestricted and D0-respecting drivers) and the oracle (`:inv-all` flag). The spec's literal
 readings below are FALSE on the model; each has a D0 counterexample of accepted items in
@@ -174,7 +174,7 @@ Remaining, with the auxiliary invariants each needs (all predicates already run 
   I1/I5/I7/I8/I9/I10 forms (they now hold on every tripwire; I5 still needs T7 on a closed source decided).
 
 ### Literal invariants (branch `lit`, 2026-11-04)
-Proved through `world-step` (spindel.v2.lit, hypotheses as step-inv: `rule-r-safe` of the raw world, plus `ga` for I10):
+Proved through `world-step` (spindel.lit, hypotheses as step-inv: `rule-r-safe` of the raw world, plus `ga` for I10):
 - I10 task part: `step-lit-i10-task : ga w -> gl w -> rule-r-safe raw -> inv-i10-task (world-step w it)` (every run of a
   task K is K.run; a task without result has its run, not done), bundle `gl` preserved (`step-gl`).
 - I9 resources: `step-lit-i9-res : g9 w -> rule-r-safe raw -> lit-i9-res (world-step w it)`, bundle `g9` (`step-g9`).
@@ -213,9 +213,9 @@ Remaining, with what each needs (gap 20: `simp only [← h]` ignores the arrow):
   in cleanup (the engine commits `slice-exit` before T13: sample 7 commit 19, granularity). Sample 7 (engine 6136b5b):
   one granularity divergence (commit 19). Sample 5 (engine a28563d) predates Z#48: its dep edge 14 on the closed signal
   is gone in the model (commits 11-39, recorded). The oracle's `:lit-all` tripwire includes `lit-i5-dep-final`.
-- I7 proved through the step (`step-lit-i7`; spindel.v2.idle): a7 needs demote's own cascade to kill every alive run of
+- I7 proved through the step (`step-lit-i7`; spindel.idle): a7 needs demote's own cascade to kill every alive run of
   C (`demote-dead`: per-job cascade completeness over `casc-done-ok`, which needs acts-alive: normalization threads it).
-- P3 proved (spindel.v2.p3): `step-p3b : p3b w -> p3b (world-step w it)`, `step-rule-r-safe : p3b w -> rule-r-safe raw`;
+- P3 proved (spindel.p3): `step-p3b : p3b w -> p3b (world-step w it)`, `step-rule-r-safe : p3b w -> rule-r-safe raw`;
   the honest hypothesis is discharged for step-inv, step-acts, step-rank, step-gl, step-g9, step-g7 (`*-total`).
   `p3b empty-world` by rfl.
 - Literal I5 is FALSE again (inv_test `literal-i5-reactivation-counterexample`): reactivation (§3.4, engine `validate!`)
@@ -239,7 +239,7 @@ Remaining, with what each needs (gap 20: `simp only [← h]` ignores the arrow):
   `:resume-savepoint`/`:activate` after a cancel.
 
 ### Branch `i10` (2026-11-04): literal I10, computation part
-Proved (spindel.v2.i10): `step-lit-i10-current-total : p3c w -> lit-i10-current (world-step w it)` with
+Proved (spindel.i10): `step-lit-i10-current-total : p3c w -> lit-i10-current (world-step w it)` with
 `p3c = p3b && g10r`, `step-p3c`, `p3c-empty`. The sketch (cur-ok, epochs <= C.epoch, of below the allocator) needed:
 - `cur-done` as part of E2 (a current run is alive, or C.done-epoch = C.epoch): T5's fresh case (done-epoch none,
   C.run not busy) would otherwise start a second current run next to a cancelled current run kept in cleanup.
@@ -283,7 +283,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   (regenerated: T13 now within the slice-exit commit) and 8 (new, the I5 trace) replay with no divergence. Literal
   I5's dep-final clause now holds on every tripwire; its proof through the step is open (needs an invariant on
   unfilled member dep edges: T10 keeps armed dep edges that are unfilled activation members).
-- I11a proved (spindel.v2.i11, `step-i11a-total : p3d w -> inv-i11a (world-step w it)`): from I3 (the filter keeps
+- I11a proved (spindel.i11, `step-i11a-total : p3d w -> inv-i11a (world-step w it)`): from I3 (the filter keeps
   live/cleanup/admitted/stored rows) and reach from the roots = the root scope (id 2) or reach from the obligations.
   The root scope's successors are the running tasks it owns (reached from their alive run, using i10's "K.run names a
   run of K") and its fork markers (none in layer 1). Tripwire: i11_test random drivers (gw, inv-i11a).
@@ -294,7 +294,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   dep-final clause of I5.
 
 ### Branch `progress` (2026-11-04)
-- L2 proved as measure lemmas (spindel.v2.progress): mu-f = |finalizers| + [a finalizer or the slice is held] (the cleanup
+- L2 proved as measure lemmas (spindel.progress): mu-f = |finalizers| + [a finalizer or the slice is held] (the cleanup
   slice still to return, Z#35), mu-z = |resources|; lexicographic (finalizers, then resources), both components monotone.
   (b) `step-mu-le`: a done run is, after any step, absent or done with mu-f and mu-z at most as before (under p3b and the new
   invariant `sok`: a run holding the slice is alive or unwinding, `step-sok`); new cancellations enter the measure.
@@ -385,7 +385,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   decision needed; (g) commit 22: the engine commits `[:resource-ack 20]` before T13 retires run 15 (`retire-check!` after
   `commit!`; T15 says "then T13", as Z#51 settled for slice-exit) — engine fix suggested. Adapter: a refused fire is logged
   `[:resource-fire z]` (no payload) and maps to the model's refused T18.
-- **Literal I1, scope clause, PROVED through the step** (spindel.v2.i1): `step-lit-i1-scope-total : p3e w -> lit-i1-scope
+- **Literal I1, scope clause, PROVED through the step** (spindel.i1): `step-lit-i1-scope-total : p3e w -> lit-i1-scope
   (world-step w it)`, `p3e = p3d && g1`, `step-p3e`, `p3e-empty`. Crux `filter-lit-i1-scope`: a kept scope is live (live is
   closed under the parent edge), retained by cleanup or storage (closed upward), or admitted (impossible: ids are unique).
   Bundle g1 copied over raw and normalize (144 lemmas) with overrides for add-run-scope (+ spawn/start/dispatch: the parent
@@ -424,7 +424,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   (3) the root scope is never removed, even after T21 (I11a allowance). Samples 7–11 regenerated against 27fc1e4.
 
 ### Branch `z55` (2026-11-04): Z#53-Z#56, samples 7-11
-- **Z#55** (model): Item row 8 is `arm st kind k fresh` = T17 + its park (spindel.v2.engine `t17-arm`/`arm-park`):
+- **Z#55** (model): Item row 8 is `arm st kind k fresh` = T17 + its park (spindel.engine `t17-arm`/`arm-park`):
   resource fresh (step.clj `arm-raw`, which no longer steps the index: `run-arm` only adds the resource), then
   `take-park` on the armed row: `one` activation fresh + 1 (cont k), its wait edge fresh + 2 on the resource (at = the
   effect index), the run parks, effect-index + 1 once. kind timer (0) | offload (2) (`arm-kind-ok`); a normal run only.
@@ -462,7 +462,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - **Finding** (spec/engine, not fixed): a `take` on an already-closed, empty mailbox or semaphore parks the run for good
   in the engine (core.cljc `consume-effect!` has no closed check) and in the model; Z#53's "no run stays parked on a
   final debtor" suggests err ::closed at once. Not an I5 violation (wait edge). Spec decision needed.
-- **Literal I5 dep-final through the step**: PROVED in branch rest (spindel.v2.i5; see that section). Plan as it was: Plan: bundle `g5 xd w = inv-sample &&
+- **Literal I5 dep-final through the step**: PROVED in branch rest (spindel.i5; see that section). Plan as it was: Plan: bundle `g5 xd w = inv-sample &&
   every armed dep edge has a non-final debtor or one in the exempt list xd` (lit copier with a parameter). Finality
   sites (exempt chains, overrides): `close-source`/`detach-source` (needs: after `wake-closed`, no armed dep member on
   d: fire-edge disarms its target, arms nothing, adds no member; then T10's `finalize-one` drops the rest), `deliver-raw`,
@@ -473,7 +473,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 
 
 ### Branch `rest` (2026-11-04): literal I5 dep-final, all of literal I1, h-mark counterexample
-- **Literal I5 dep-final PROVED** (spindel.v2.i5): `step-lit-i5-dep-final-total : p3f w -> lit-i5-dep-final (world-step w it)`,
+- **Literal I5 dep-final PROVED** (spindel.i5): `step-lit-i5-dep-final-total : p3f w -> lit-i5-dep-final (world-step w it)`,
   `p3f = p3e && g5 []`, `step-p3f`, `p3f-empty`. Bundle `g5 xd` (every armed dep edge has a non-final debtor, or one in
   xd; finality read from the source/task tables, `fin-st`), lit's copier with keys (`ek5` edge (kind, phase, debtor),
   `sfin`, `task-done`). Arming sites with guards: dep-consumed/consume-entry (non-final only, p3's kx: rows with the
@@ -495,10 +495,10 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   `invalidate!` -> `mark-from!`), so it is not affected. Spec decision needed: mark through ARMED dep edges only (engine),
   and/or T11 consumes every fired edge at the entry site. Consequence: L5 cannot be proved unconditionally (goal 2); h-mem2
   through the step was not attempted.
-- **Rule R terminates with no orphan PROVED** (spindel.v2.i1o, `rule-r-no-orphans`): the owner count (rows with a non-zero
+- **Rule R terminates with no orphan PROVED** (spindel.i1o, `rule-r-no-orphans`): the owner count (rows with a non-zero
   owner) never grows through normalization (bundle NZ, 100+ lemmas copied) or the filter, and detach lowers it when the
   round's input has an orphan (`detach-lt`); the fuel 1 + #ids suffices. This is new obligation P9.
-- **Literal I1 PROVED, every clause** (spindel.v2.i1o + i1r): owners of tasks/computations (0 or existing) and sources
+- **Literal I1 PROVED, every clause** (spindel.i1o + i1r): owners of tasks/computations (0 or existing) and sources
   (existing, or 0 and closed: bundle gso) from no-orphans; resource owners and run entities/scopes from bundle gr0
   (R1 a resource's owner run holds it, R2 a run's entity and scope exist, R3 a run is alive or has a cleanup entry)
   and Rule R's filter keeping every run (`run-kept`). Needed: (1) T12: a run that completes retirable has no cleanup
@@ -531,7 +531,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - **Oracle sample 12** (engine engine-v2 4d8a06e, 17 commits): replays with NO divergence (oracle_test
   `sample-12-table-format`: the closed, detached mailbox hands out its backlog [7] (version 1 -> 2), the next take fails
   with no version step and ids 19, 20 allocated). Samples 7-11 unchanged, still zero divergences.
-- **Literal I8 PROVED** (spindel.v2.i8): `step-lit-i8-total : p3i w -> lit-i8-runs (world-step w it) && lit-i8-sources
+- **Literal I8 PROVED** (spindel.i8): `step-lit-i8-total : p3i w -> lit-i8-runs (world-step w it) && lit-i8-sources
   (world-step w it)`, `p3i = p3h && g8 []`, `step-p3i`, `p3i-empty`. Bundle `g8 xs` over key lists (runs (id, of, alive)
   = lit's rkey, tasks (id, owner), scopes (id, open), sources (id, owner, open)); closedness is `tbl-any` over the keys
   (monotone under deletions and the filter, no unique-ids argument). The plan as written: closing a subtree
@@ -553,7 +553,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   the subtree must be in `owned-runs`, which needs (c) + the subtree inversion (every visited scope is the root or a child
   of a visited one: an invariant of `reach-closure-l`, no convergence needed) + (d) distinct runs have distinct scopes and
   (e) run scopes have kind run (T16 closes explicit scopes only, T21 the root)).
-- **P8 PROVED** (spindel.v2.react, `react-done-ok : inv-sample w -> react-done w d`): `react-run8` = react-loop with its
+- **P8 PROVED** (spindel.react, `react-done-ok : inv-sample w -> react-done w d`): `react-run8` = react-loop with its
   leftover queue (`react-run8-world`); potential |queue| + vm8 (validity entries of idle computations); the
   reactivation's edges and rank raises keep every computation's (id, idle, #validity) key.
 - **P6: model bug found and fixed, then PROVED**. `valid-loop` walked every path of the validity DAG (no memo): three
@@ -592,7 +592,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   divergence (oracle_test `sample-13-table-format`: both edges 15, 16 of computation 5 fired, T11 re-arms 15 and cuts
   16, the later write to 4 marks nothing, 6 stays live). Samples 7-12 unchanged: zero divergences. i8_test's
   cur-open-ok tripwire runs over samples 7-13. Suite after merging main: 121 tests / 138,514 assertions, green.
-- **Z#59 as theorems** (spindel.v2.z59, 16 lemmas): `z59-t11-no-fired : entry-edge w c = some e -> no dep edge of c is
+- **Z#59 as theorems** (spindel.z59, 16 lemmas): `z59-t11-no-fired : entry-edge w c = some e -> no dep edge of c is
   fired in consume-entry (cut-suffix w c true k (:id e)) e` (E is the least fired id, `z59-earliest-min`; every later
   dep edge is cut, `z59-cut-p1`; E itself is re-armed or removed); `z59-fired-starts-none` (a computation with no ARMED
   dep edge on x is no root of the write's marking). The theorem cuts the world the entry is read from; `dispatch-raw`
@@ -636,7 +636,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   (§8.1, like offload). Samples follow with the phase-A batch.
 
 ### Branch `l5b` (2026-11-04): the h-mark plan's auxiliary facts through the step (P11 step (0))
-- **Aux bundle `gd` PROVED through `world-step`** (spindel.v2.hm): per computation (keyed (id, run, epoch,
+- **Aux bundle `gd` PROVED through `world-step`** (spindel.hm): per computation (keyed (id, run, epoch,
   done-epoch), `gdkeys`) `dle` (done-epoch <= epoch, 0 < epoch), `hrb` (C.run below the allocator), `rof` (C.run
   names a run of C), `cde` (done-epoch = epoch -> no ALIVE run of C at its epoch, by `of`: any run id). `step-gd :
   g7 w -> g10r w -> gd w -> rule-r-safe raw -> gd (world-step w it)`; `p3j = p3i && gd`, `step-p3j`, `p3j-empty`
@@ -682,7 +682,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   h-mem2 on top of the same bundle (plan in branch l5). Then I14, P10 (untouched in this branch).
 
 ### Branch `hm` (2026-11-04): the h-mark bundle (P11), all but T2, T12 and demote
-- **Bundle `hmk hxm`** (spindel.v2.hmk) = inv-sample && every marked edge is a dep edge whose debtor is a computation row
+- **Bundle `hmk hxm`** (spindel.hmk) = inv-sample && every marked edge is a dep edge whose debtor is a computation row
   (`tbl-has`) and either every row with that id is *strongly waiting* (`hk-wt`: not idle, and done-epoch < epoch or
   pending /= 0) or the debtor is in the exemption list `hxm`. The strict `<` makes every epoch step a frame without dle;
   with gd's dle it is the same as waiting. `hk-h-mark : hmk [] w -> h-mark w`, `hmk-empty`. Tripwire (hmk_test): `hmk []`
@@ -741,7 +741,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   way across passes. The witness is lexicographic: a later pass has a larger stamp (Rule R never allocates, so a pass
   shares the stamp; T6, T8 and T22 allocate before any reactivation or raise), within a pass I12 orders the demotions
   (a dep edge's debtor has a smaller rank, ranks do not move in Rule R).
-- **Invariant `v14`** (spindel.v2.i14) = inv-sample && `iv14` (for every idle C and entry v: stamp(v) <= next-id; for every
+- **Invariant `v14`** (spindel.i14) = inv-sample && `iv14` (for every idle C and entry v: stamp(v) <= next-id; for every
   row D with v's debtor id: stamp(v) < next-id or rank(D) < crank(v), and when D is idle every entry of D is below v)
   && `dna` (no dep edge has an idle computation debtor; z59_test's tripwire, now a theorem). `i14-acyclic`: along a
   validity path the entries strictly descend (`prec14` transitive, irreflexive: `reach-above`, `any-above-self`).
@@ -786,7 +786,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - Suite (after merging main, hmk included): 131 tests / 156,116 assertions, green.
 
 ### Branch `hm2` (2026-11-04): h-mark through the step (P11, first half)
-- **h-mark PROVED through `world-step` with no honest hypothesis** (spindel.v2.hmk2): `step-p3l : p3l w -> p3l (world-step w it)`,
+- **h-mark PROVED through `world-step` with no honest hypothesis** (spindel.hmk2): `step-p3l : p3l w -> p3l (world-step w it)`,
   `p3l = p3k && hmk []` (p3k = p3j && v14 from branch i14), `p3l-empty`, `step-h-mark-total : p3l w -> h-mark (world-step w it)`,
   `p3l-h-mark`. `step-hmk` takes gd, g7, ga, g10r, inv-rank, v14 and rule-r-safe of the input world (all from p3k).
 - T2 (`hmk-write-raw-x`): W0 = source-upd, W1 = the fire fold over `edges-onto x`, W2 = the mark fold over
@@ -822,7 +822,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - Suite (main merged at 361cca6, hmk2 included): 131 tests / 156,148 assertions, green.
 
 ### Branch `hm3` (2026-11-04): the h-mem2 bundle (P11, second half), in progress
-- **Bundle `h3 xm`** (spindel.v2.hm3), tripwired clean (hm3_test: random drivers 3 x 12-15 x 80, samples 7-13) =
+- **Bundle `h3 xm`** (spindel.hm3), tripwired clean (hm3_test: random drivers 3 x 12-15 x 80, samples 7-13) =
   inv-sample && per activation A and run row R with id A.run: A.run < next-id, R.of < next-id, R.epoch <= C.epoch for
   every row C with id R.of (E1 on activation runs), and, unless R.of is exempt, when R is current for C (a row with
   C.epoch <= R.epoch): C's rows have done-epoch < epoch (`h3-cs`), every member x of A is exempt by id or names an edge, and
@@ -877,7 +877,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - Suite (main unchanged at f37264f, hm3 included): 135 tests / 162,102 assertions, green.
 
 ### Branch `hm4` (2026-11-04): AR through the step; the h-mem2 fires
-- **AR PROVED through the step** (spindel.v2.ar, own bundle `ar`, copier `AR`, prefix ar-): `ar` = inv-sample && every alive
+- **AR PROVED through the step** (spindel.ar, own bundle `ar`, copier `AR`, prefix ar-): `ar` = inv-sample && every alive
   run R has R.of < next-id and every computation row with id R.of has run = R.id (I10's computation part; `ar-i10-comp` gives
   the literal `inv-i10-comp`). `step-ar : g7 w -> ga w -> ar w -> rule-r-safe raw -> ar (world-step w it)`, `ar-empty`.
   Frames: computation edits keeping (id, run) (`ark`), run edits keeping (id, of, alive) (`arrk`) or by idle's `run-down`
@@ -888,7 +888,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
   not alive; idle -> g7's a7; C.run = 0 -> run ids are positive), T11 (`ar-cancel-pred-none`: idle's KDB/casc-kill with
   kl0 = [C.run]; acts-alive from ga), demote (`ar-demote-finish` with idle's `demote-dead`), normalize via G7's forms.
   raw0 patched with g7 (T5) and ga (T11).
-- **h3 fires PROVED** (spindel.v2.hm4): `h3-fire-edge : h3 xm w -> h3 xm (fire-edge res w x)` for every xm. Mechanism: the
+- **h3 fires PROVED** (spindel.hm4): `h3-fire-edge : h3 xm w -> h3 xm (fire-edge res w x)` for every xm. Mechanism: the
   first activation with member x is the only one that can be obliged to x (`h3-freeb-of`; for a non-dep edge the creditor's
   id: `h3-freeb-cred`); a fill removes x from every row with that id (`h3-free-fill`), so x is free afterwards; a delivery to a
   final debtor / a current wait fire exempts x (`h3-xm-cons`), edits the edge (remove: hk-safe of a current run's computation by
@@ -910,7 +910,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - No counterexample (the tripwires of h3 [] and AR stay clean).
 
 ### Branch `hm5` (2026-11-04): h3 overrides, continued (T7, take/T17, the first cascade pieces)
-- **Proved** (spindel.v2.hm5, all kernel-checked, hm5_test):
+- **Proved** (spindel.hm5, all kernel-checked, hm5_test):
   - tools: `h3-free-by` (freeness by contradiction from an obliged holder), `h3-ob-has` (an obliged non-exempt member
     names an edge), `h3-free-noedge`, freeness transport (`h3-free-ins-fresh`, `h3-free-edge-upd`, `h3-fa-congr`,
     `h3-fa-run-upd`, `h3-fa-use`); new activations: `h3-g10-run` (g10r: R.of < next-id and E1), `h3-gd-cs` (gd: an alive
@@ -974,7 +974,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - Suite (main merged, up to date at eb05b78; hm5 included): 138 tests / 162,224 assertions, green.
 
 ### `hm14` (2026-11-13): T11 dispatch keeps h3 through `raw`
-- **Proved** (spindel.v2.hm14, statements = notes/hm14-contracts.edn, test hm14_test): `h14-dispatch-raw-h3`,
+- **Proved** (spindel.hm14, statements = notes/hm14-contracts.edn, test hm14_test): `h14-dispatch-raw-h3`,
   `h14-t11-outcome`, `h14-raw0g-dispatch-outcome`, `h14-raw-dispatch-accepted`, `h14-raw-dispatch-outcome`
   (p3la w, h3 xm w -> h3 xm at `raw w (dispatch-comp c fresh)`; a refusal is the input world).
 - Argument: after `cancel-pred` no activation holds a run of C (`ar-cancel-pred-none` + acts-alive), so every dep
@@ -988,7 +988,7 @@ No counterexample. Tripwire: i10_test random drivers (g10r and lit-i10-current o
 - **Remaining for h-mem2 through the step**: items 6 (T12), 8 (release-world, Rule R) and 9 (integration) above.
 
 ### `hm15` (2026-11-13): raw lifts, T22 host await, T8 observe
-- **Proved** (spindel.v2.hm15): `h15-raw0g-lift` (h3 at raw0's world -> at raw0g's), `h15-raw-lift` (p3la w, h3 at
+- **Proved** (spindel.hm15): `h15-raw0g-lift` (h3 at raw0's world -> at raw0g's), `h15-raw-lift` (p3la w, h3 at
   raw0g's world -> at raw's, via `h13-raw0g-support` + `h13-post-h3`): the assembly over all items is now one case per
   item at `raw0`. `h15-host-await-raw-h3`, `h15-raw0-host-await-h3` (T22), `h15-t8-full-h3` (T8): the fresh edge
   (`hm3-insert-edge-checked`, `insert-edge-fresh-h3`), the demand (`h3-demand-reactive` with g7 and aha of the world
@@ -1207,7 +1207,7 @@ Stage B found one false obligation (completion stability, below). A4/A5 wait for
   at the owner's queued internal item (family spec `:accepted-from`, sample 23a's `:owner-free`).
 - A run scope that owns nothing (no task, no source owner, no child scope) reads as closed (A1: never materialized
   means nothing to close); the former `:lazy-run-scope` deviation is dropped.
-- Deviation: `:released-proj` (the engine's verify projection, test/org/replikativ/spindel/v2/verify.clj, hard-codes
+- Deviation: `:released-proj` (the engine's verify projection, test/org/replikativ/spindel/verify.clj, hard-codes
   `:released false` after the release commit; the sidecar has `:released? true`). Dropped when PR #268 merges (A4).
 - Samples 22-27: every world replays with 0 divergences and every checkpoint of every sidecar matches; samples 1-21
   unchanged (0 divergences, triaged lists as before).
@@ -1282,7 +1282,7 @@ guard and the take arm's cleanup refusal), hm18 (blocked by hm17).
   for every live born cell (an unborn instance released by E4 needs only R).
 
 ### hq (step 3), state
-- Released half: DONE (0c2a49e). spindel.v2.quiet `grel` bundle; `step-released` (p3b w, released w -> released after
+- Released half: DONE (0c2a49e). spindel.quiet `grel` bundle; `step-released` (p3b w, released w -> released after
   any step).
 - K: DONE (0d8d35c). `gk-rest` = pending-act = 0, no publication row, and once released no pin and no host-creditor
   edge; `step-k` (p3b w, K w -> K after any step), `k-empty`. Edge insertions are patched (track/reactivation: dep;
@@ -1364,7 +1364,7 @@ New (Stage B finding):
   on an existing row runs only through adoption, which finds the row through a reference, and a tombstone has none):
   `t-handle-new`'s computation arm refuses `(:tomb c)`, and `comp-h1` copies the flag (was: cleared it; the former
   corner "handle-new on a tombstone clears the flag" is gone). engine_test `c1-handle-new-tombstone-refused`.
-- Proofs: the tombstone is dormant (spindel.v2.tomb, `gy`); P3 (`filter-safe-of-refs`) needs it for a dep edge's
+- Proofs: the tombstone is dormant (spindel.tomb, `gy`); P3 (`filter-safe-of-refs`) needs it for a dep edge's
   creditor (`refs-untomb`), I10/I14/h-mark/h-mem2's normalization rounds for a stray run's or a dep edge's
   computation (`trc`). Demotion proofs split on `demote-idle` (`demote-row-idle-upd`/`demote-row-tomb-upd`, lit.clj):
   I10 `g10-tomb` (key `ck-tomb`), I14 `vrk-frame` with domination (`dom14-wake`).
@@ -1416,7 +1416,7 @@ New (Stage B finding):
   fixtures in `projection-roundtrip` (roundtrip + `log-format`). The strict deviations stay covered by sample 4's
   strict test. Every sample of the replay set replays with 0 divergences and no triage list.
 
-### Quiet half, step (2): the closure lemma (spindel.v2.qworld)
+### Quiet half, step (2): the closure lemma (spindel.qworld)
 - New bundle `gc`: every cleanup entry's run is a run row. Cleanup entries are written at a run's cancel
   (`cancel-run-local`, from `job-apply`'s run-find) and at T12's `retire-after` (run-find), and go with the run
   (`retire-with`: run-del then cleanup-del); the filter keeps every cleanup entry's run (it is in `cleanup-rows`).
@@ -1432,7 +1432,7 @@ New (Stage B finding):
   cleanup entry (gc), nothing admitted (K's handle clause), no storage (no run)); a scope id is no other row's id
   (`scope-only`, unique ids); I3 keeps every row id, so every non-scope table is empty.
 
-### Quiet half, step (3): the refusal lemma (spindel.v2.qworld)
+### Quiet half, step (3): the refusal lemma (spindel.qworld)
 - `quiet-refused` (`qh w -> (:accepted (raw w it)) = false` for every item): host items by `host-shut` (released, no
   run holds a slice); the others (`raw0-quiet`) by raw0's released guards (creations and link items: root-shut,
   body-shut, cc-shut), for want of a run (every token item: `tok-run` is none; schedule, finalize, slice-exit), or for
@@ -1501,7 +1501,7 @@ New (Stage B finding):
   position (`t-detach-g1` i1, `t-detach-esb` p3, `t-detach-g8` i8; proof text only). Every other detach proof cases
   on `detach-ok` only (refusing more is a refused case). **No theorem statement changed.** Definitions changed:
   `detach-ok`; new: `scope-within`.
-- Invariant (spindel.v2.acyc, 97e634e): `scopes-acyclic w` = no scope is on its own `scope-ancestors` (executable),
+- Invariant (spindel.acyc, 97e634e): `scopes-acyclic w` = no scope is on its own `scope-ancestors` (executable),
   equivalent to `forall y, Reach (scope-up w) (scope-up w y) y -> False` (`cy-acyc-of`, `cy-acyc-intro`). The
   bundle `gcy-rest` adds `cy-par-below`: every scope's parent is below the allocator. That auxiliary fact is needed
   for scope creation: a fresh scope (id next-id) is then nobody's parent, so no cycle passes through it; it holds
@@ -1548,7 +1548,7 @@ changed: no new item, so no `Item` constructor and no layer-1 transition changes
 ### Mapping
 | Z#70 rule | level | model |
 |---|---|---|
-| task complete: done, run retired (T13), run scope removed or never materialized | layer 1, derived | `spindel.v2.ledger/task-complete w k` = not `task-held w k` (a task row with result none or run /= 0) and no scope row k+2. The eager run scope collapses the two engine cases: one never materialized owns nothing, so T13 removes it in the retiring step (`remove-if-empty`), exactly when the engine completes the task with no K-SROW. |
+| task complete: done, run retired (T13), run scope removed or never materialized | layer 1, derived | `spindel.ledger/task-complete w k` = not `task-held w k` (a task row with result none or run /= 0) and no scope row k+2. The eager run scope collapses the two engine cases: one never materialized owns nothing, so T13 removes it in the retiring step (`remove-if-empty`), exactly when the engine completes the task with no K-SROW. |
 | scope complete: its row removed | layer 1, derived | `scope-complete w s` = no scope row s. The root scope is never removed (Z#56: `root-in`, and it is a root), so it is never complete, also in a complete world (sidecars: scope 2 present after completion). |
 | K-COMPLETE / S-COMPLETE flags, set once | engine bookkeeping | not modelled: derived predicates. Stability (once complete, complete forever) is a theorem to prove (later stage). |
 | S-TASK / K-SROW recorded at materialization | engine bookkeeping | the pairing k <-> k+2 is fixed by the allocation order (oracle contract), no field. |
@@ -1577,7 +1577,7 @@ only by a child's cleanup chain) is therefore not complete, as in the engine (it
   checkpoint `step`).
 
 ### Results
-- Commits: 661415c (this plan), ee2fddc (`spindel.v2.ledger`), e1c1078 (sys.clj host joins), 0f3500d (oracle,
+- Commits: 661415c (this plan), ee2fddc (`spindel.ledger`), e1c1078 (sys.clj host joins), 0f3500d (oracle,
   samples 29-32), b38bf56 (tests).
 - Every namespace loads (no item, no layer-1 transition changed; sys.clj re-checks with the new Cell field). No
   `sorry`. **No theorem statement changed.** Definitions changed: `Cell` (new last field `joins`) and its
@@ -1665,7 +1665,7 @@ only by a child's cleanup chain) is therefore not complete, as in the engine (it
   delivered; a delivered join stays delivered under withdraw and a second delivery; join on 0 refused); oracle_test
   sample 33 in `c1c-specs`, `c1c-sample-shapes` checks `:materialized?` presence and the 2/1/0 counts.
 
-### Step 2: stability (spindel.v2.lstab)
+### Step 2: stability (spindel.lstab)
 - Bundle `gst k s` = inv-sample && `gst-rest k s` (k < next-id, task k not held: no row, or result /= none and run 0;
   s < next-id, no scope row s), parameters `tk9`/`sc9` (the copier puts parameters before the source binders, which
   use `k` and `s`). Primitives: `*-ins-fresh` insert at next-id (> k, s), scope update/deletion/filter only keep or
@@ -1673,18 +1673,18 @@ only by a child's cleanup chain) is therefore not complete, as in the engine (it
   = false`, rfl for every update that keeps result and run); the three that write them: `task-cancel-result`
   (writes over none only, `gst-task-tcr`, patch of `inv-debtor-side`), `task-clear-run` (`gst-task-tcl`, patch of
   `inv-clear-task-run`), and T12's `task-result-row res` (run kept, result tag ok/err from raw0's `complete-refused`
-  guard: overrides `gst-complete-body`, `gst-complete-raw`, `t12-gst` and the raw0 patch, as GL in spindel.v2.lit).
+  guard: overrides `gst-complete-body`, `gst-complete-raw`, `t12-gst` and the raw0 patch, as GL in spindel.lit).
 - Theorems: `step-gst` (Rule R's honest hypothesis), `task-complete-stable` (p3b w, k + 2 < next-id, task-complete w k
   -> task-complete after any step), `scope-complete-stable` (p3b w, s < next-id, scope-complete w s -> the same after
   any step; the bundle at k = 0, which is never a row). No counterexample. A collected task row with its run scope
   still present reads not held, so its completion is then "no scope row k + 2" (covered: the clauses are separate).
 
-### Step 3: a complete world has every task and every non-root scope complete (spindel.v2.oscope, qworld)
+### Step 3: a complete world has every task and every non-root scope complete (spindel.oscope, qworld)
 - New invariant `gos-rest w`: every scope row that is open and not root-kind (`os-need`) has a run row whose run scope
   is the row itself or on its parent chain (`hw`, via Z#69's `scope-within`). With no run, no open non-root scope;
   then live is the root scope (roots: root scope and open explicit scopes; the root scope's parent is 0, gw), and
   I3 + K leave only live rows.
-- Why it holds (bundle `gos` = inv-sample && gos-rest, copied over raw/normalize with spindel.v2.lit's copier):
+- Why it holds (bundle `gos` = inv-sample && gos-rest, copied over raw/normalize with spindel.lit's copier):
   frames for every table but scopes and runs; run updates keep `:scope` (extra argument, rfl); `run-ins` adds a
   witness; scope closes remove obligations (`close-hk`); overrides:
   `gos-add-run-scope` (the run scope's witness is the new run), `t-open-scope-gos` (`cur-scope` is the run scope or
@@ -1886,7 +1886,7 @@ engine follows this model. Mapping and questions 15-18 agreed with the engine se
 - REPL notes: tomb's `GY` is a `defonce` (unmap it before reloading tomb); the 1g REPL slot runs out of heap in i14
   after several reloads (a 4g REPL via `jvm-slot.sh run` loads everything).
 
-### Step 3: normalization (spindel.v2.drained, sys.clj)
+### Step 3: normalization (spindel.drained, sys.clj)
 - `drain-clean`: p3l w -> after `drain-world w ids` no marker has an id in ids (a refused drain: there was none).
   The drain deletes them (`fold-del-out`: `nat-fold fork-del` leaves no fork with an id in the list); Z#18's removal,
   the any-loser cancel and Rule R add no marker: the copier bundle `gnf ids` (`fork-out`: the id is not in ids;
@@ -2044,7 +2044,7 @@ Option C (decided): the engine owns the mechanism, not the policy. Modelled in s
   retention root).
 
 ## Correctness stage 1, item 4: headline statements (2026-11-18, branch `formal/top`)
-- `spindel.v2.top` (layer 1, loaded before sys): `inv w := p3m ∧ svb ∧ inv-i9 ∧ inv-i10-slice ∧ i3`; `inv-empty`,
+- `spindel.top` (layer 1, loaded before sys): `inv w := p3m ∧ svb ∧ inv-i9 ∧ inv-i10-slice ∧ i3`; `inv-empty`,
   `inv-step` (every item keeps inv; `step-inv` is the older inv-sample statement of engine.clj, kept), `Reach1`
   (start: the empty world; step: any item) and `reach-inv`. `inv-p3l` projects to the old layer-2 bundle.
 - Layer 2 carries `inv`: `sinv`/`pinv` read `inv` instead of p3l. `sinv-live-inv` gives inv; `sinv-live` keeps its
@@ -2052,7 +2052,7 @@ Option C (decided): the engine owns the mechanism, not the policy. Modelled in s
   `inv-wake-all`, `inv-fork-effect-world`, `inv-items-run`, `inv-merge-world`, `inv-own`, `inv-owned-done`,
   `inv-drain` (compositions of `inv-step`), `top-inv-release-unborn` (rfl: no part of inv reads `released`).
   `sinv-world-cell` takes `inv w2`.
-- `spindel.v2.systop`: `sysinv cells pubs := sinv ∧ pinv ∧ cinv ∧ qsinv ∧ qpinv ∧ jinv`; `SysReach` with an `init`
+- `spindel.systop`: `sysinv cells pubs := sinv ∧ pinv ∧ cinv ∧ qsinv ∧ qpinv ∧ jinv`; `SysReach` with an `init`
   constructor (live cells hold the empty world, none complete, no join, no live publication) and one constructor
   per operation of sys.clj (28), each with the premises its theorems take, which are the guards the model leaves to
   the caller: fork and fork effect from a live cell, and with an id no cell has accepted; instantiate of a live
@@ -2163,7 +2163,7 @@ entry, `(fork)` in a fork-local run refused, computations never marked). Engine 
   which projects no `:local`, ahead of the engine's). Checks: oracle-test 35 tests, 833 assertions, 0 failures; the
   sys/top/hm13/engine/step/rule/retain set 91 tests, 72,401 assertions, 0 failures (`.internal/fork-local-model/`).
 
-### LOC1, LOC2 (spindel.v2.local)
+### LOC1, LOC2 (spindel.local)
 - `loc1` (`loc1-task`: a task owned by a fork-local scope is fork-local; `loc1-run`: a run of a fork-local task has a
   fork-local run scope), `loc2` (no fork marker owned by a fork-local scope). Proved: `loc1-runs` (the run half holds
   in every world). Tripwire `fork-local-closure` (oracle_test): LOC1 and LOC2 on every replayed world of 51-56, and

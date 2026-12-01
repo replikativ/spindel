@@ -302,7 +302,7 @@
 
  ;; ---------------------------------------------------------------------------------------------
  ;; step.clj legacy (decision 18): deleted if nothing outside the set references it. At the
- ;; substitution nothing was: test/spindel/v2/step_test.clj and rule_test.clj drove the compiled
+ ;; substitution nothing was: test/spindel/step_test.clj and rule_test.clj drove the compiled
  ;; `st/dispatch`, which called t1-create-source, t8-observe, t15-resource-ack and retire-check, and
  ;; step_test listed the lemmas. (Candidates were: dispatch run-items t1-create-source t8-observe
  ;; t15-resource-ack retire retire-check close-scope-shallow.)

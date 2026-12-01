@@ -11,7 +11,7 @@
   :oracle {:extra-paths ["test" "../test"]
            :extra-deps {org.replikativ/spindel {:local/root ".."}}
            :jvm-opts ["-Xmx1g" "-Xss16m" "-Dspindel.check-writes=true"]
-           :main-opts ["-m" "spindel.v2.oracle.generated"]}
+           :main-opts ["-m" "spindel.oracle.generated"]}
   :repl {:extra-paths ["test"]
          :extra-deps {nrepl/nrepl {:mvn/version "1.3.0"}}
          :jvm-opts ["-Xss16m"]

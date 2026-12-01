@@ -3244,13 +3244,13 @@
   ["t8-obs" "t8-observe" :freed-by-rename]
   ["t8-obs-refuse" "t8-observe-refuse" :freed-by-rename]]
  :generator-edits
-[{:file "src/spindel/v2/pres/part.clj",
+[{:file "src/spindel/pres/part.clj",
   :line 109,
   :old "(bsym B \"-sample\")",
   :new "(bsym B \"-well-formed\")",
   :why
   "<part>-sample (the part implies the base) is now <part>-well-formed"}
- {:file "src/spindel/v2/pres/part.clj",
+ {:file "src/spindel/pres/part.clj",
   :line 127,
   :old
   "(symbol (cond (str/starts-with? s \"inv-\") (str p (subs s 4))",
@@ -3258,30 +3258,30 @@
   "(symbol (if (str/includes? s \"well-formed\") (str/replace-first s \"well-formed\" (name (:pred B)))",
   :why
   "copy-name, one case: every base lemma is well-formed-<x>, its copy for a part is <part>-<x> (also step-well-formed -> step-<part>). Lines 128-129 (the -inv-sample and -inv cases) go; line 130 stays as the else branch, without its :else; `p` becomes unused"}
- {:file "src/spindel/v2/pres/part.clj",
+ {:file "src/spindel/pres/part.clj",
   :line 128,
   :old
   "(str/ends-with? s \"-inv-sample\") (str (subs s 0 (- (count s) 11)) \"-\" (name (:pred B)))",
   :new "",
   :why "copy-name: case removed"}
- {:file "src/spindel/v2/pres/part.clj",
+ {:file "src/spindel/pres/part.clj",
   :line 129,
   :old
   "(str/ends-with? s \"-inv\") (str (subs s 0 (- (count s) 4)) \"-\" (name (:pred B)))",
   :new "",
   :why "copy-name: case removed"}
- {:file "src/spindel/v2/pres/part.clj",
+ {:file "src/spindel/pres/part.clj",
   :line 130,
   :old ":else (str s \"-\" (name (:pred B)))))))",
   :new "(str s \"-\" (name (:pred B))))))))",
   :why "copy-name: the else branch of the `if`"}
- {:file "src/spindel/v2/pres/tree.clj",
+ {:file "src/spindel/pres/tree.clj",
   :line 145,
   :old "(symbol (str \"raw0-\" (name ctor) \"-inv\"))",
   :new "(symbol (str \"well-formed-transition-\" (name ctor)))",
   :why
   "the 49 derived per-item base lemmas raw0-<item>-inv -> well-formed-transition-<item>; the defn's own name is in rules.edn :clj-vars"}
- {:file "src/spindel/v2/pres/tree.clj",
+ {:file "src/spindel/pres/tree.clj",
   :line 437,
   :old
   "base (str \"pres-\" (cond (str/starts-with? s \"inv-\") (subs s 4)",
@@ -3289,23 +3289,23 @@
   "base (str \"pres-\" (str/replace-first s \"well-formed-\" \"\"))]",
   :why
   "pres-name: pres-<x> for base lemma well-formed-<x>. Lines 438-440 (the other cond cases) go"}
- {:file "src/spindel/v2/pres/tree.clj",
+ {:file "src/spindel/pres/tree.clj",
   :line 438,
   :old
   "(str/ends-with? s \"-inv-sample\") (subs s 0 (- (count s) 11))",
   :new "",
   :why "pres-name: case removed"}
- {:file "src/spindel/v2/pres/tree.clj",
+ {:file "src/spindel/pres/tree.clj",
   :line 439,
   :old "(str/ends-with? s \"-inv\") (subs s 0 (- (count s) 4))",
   :new "",
   :why "pres-name: case removed"}
- {:file "src/spindel/v2/pres/tree.clj",
+ {:file "src/spindel/pres/tree.clj",
   :line 440,
   :old ":else s))]",
   :new "",
   :why "pres-name: case removed"}
- {:file "src/spindel/v2/inv/rank_step.clj",
+ {:file "src/spindel/inv/rank_step.clj",
   :line 644,
   :old
   "(symbol (cond (str/ends-with? s \"-inv-sample\") (str (subs s 0 (- (count s) 11)) \"-rk\")",
@@ -3313,23 +3313,23 @@
   "(symbol (if (str/includes? s \"well-formed\") (str/replace-first s \"well-formed\" \"i12-ranks\")",
   :why
   "rank-name: rk-<x> / <x>-rk -> i12-ranks-<x>. Lines 645-646 go; line 647 becomes the else branch"}
- {:file "src/spindel/v2/inv/rank_step.clj",
+ {:file "src/spindel/inv/rank_step.clj",
   :line 645,
   :old "(str/starts-with? s \"inv-\") (str \"rk-\" (subs s 4))",
   :new "",
   :why "rank-name: case removed"}
- {:file "src/spindel/v2/inv/rank_step.clj",
+ {:file "src/spindel/inv/rank_step.clj",
   :line 646,
   :old
   "(str/ends-with? s \"-inv\") (str (subs s 0 (- (count s) 4)) \"-rk\")",
   :new "",
   :why "rank-name: case removed"}
- {:file "src/spindel/v2/inv/rank_step.clj",
+ {:file "src/spindel/inv/rank_step.clj",
   :line 647,
   :old ":else (str s \"-rk\")))))",
   :new "(str s \"-i12-ranks\")))))",
   :why "rank-name: the else branch"}
- {:file "src/spindel/v2/progress/casc.clj",
+ {:file "src/spindel/progress/casc.clj",
   :line 481,
   :old
   "(symbol (cond (str/starts-with? s \"inv-\") (str \"bc-\" (subs s 4))",
@@ -3337,362 +3337,362 @@
   "(symbol (if (str/includes? s \"well-formed\") (str/replace-first s \"well-formed\" \"cascade-bound\")",
   :why
   "bc-name: bc-<x> / <x>-bc -> cascade-bound-<x>. Line 482 goes; line 483 becomes the else branch"}
- {:file "src/spindel/v2/progress/casc.clj",
+ {:file "src/spindel/progress/casc.clj",
   :line 482,
   :old
   "(str/ends-with? s \"-inv\") (str (subs s 0 (- (count s) 4)) \"-bc\")",
   :new "",
   :why "bc-name: case removed"}
- {:file "src/spindel/v2/progress/casc.clj",
+ {:file "src/spindel/progress/casc.clj",
   :line 483,
   :old ":else (str s \"-bc\")))))",
   :new "(str s \"-cascade-bound\")))))",
   :why "bc-name: the else branch"}
- {:file "src/spindel/v2/edits.clj",
+ {:file "src/spindel/edits.clj",
   :line 1229,
   :old "(str \"inv-\" prefix \"-upd\")",
   :new "(str \"well-formed-\" prefix \"-upd\")",
   :why "inv-<row>-upd -> well-formed-<row>-upd"}
- {:file "src/spindel/v2/edits.clj",
+ {:file "src/spindel/edits.clj",
   :line 1248,
   :old "(str \"inv-\" prefix \"-upd\")",
   :new "(str \"well-formed-\" prefix \"-upd\")",
   :why "as line 1229"}
- {:file "src/spindel/v2/engine.clj",
+ {:file "src/spindel/engine.clj",
   :line 302,
   :old "(str \"inv-\" prefix \"-ins-fresh\")",
   :new "(str \"well-formed-\" prefix \"-ins-fresh\")",
   :why "inv-<row>-ins-fresh -> well-formed-<row>-ins-fresh"}
- {:file "src/spindel/v2/engine.clj",
+ {:file "src/spindel/engine.clj",
   :line 1774,
   :old "(symbol (str f \"-inv\"))",
   :new "(symbol (str \"well-formed-\" f))",
   :why "defnew-lemmas: <f>-inv -> well-formed-<f>"}
- {:file "src/spindel/v2/engine.clj",
+ {:file "src/spindel/engine.clj",
   :line 1775,
   :old "(symbol (str next-f \"-inv\"))",
   :new "(symbol (str \"well-formed-\" next-f))",
   :why "defnew-lemmas: the next level's lemma"}
- {:file "src/spindel/v2/step.clj",
+ {:file "src/spindel/step.clj",
   :line 1251,
   :old "(symbol (str f \"-inv\"))",
   :new "(symbol (str \"well-formed-\" f))",
   :why "defdrop-lemmas: <f>-inv -> well-formed-<f>"}
- {:file "src/spindel/v2/completion/stable.clj",
+ {:file "src/spindel/completion/stable.clj",
   :line 249,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "\"well-formed-\" is 12 characters"}
- {:file "src/spindel/v2/inv/acts.clj",
+ {:file "src/spindel/inv/acts.clj",
   :line 408,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/inv/acyclic.clj",
+ {:file "src/spindel/inv/acyclic.clj",
   :line 532,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/inv/copier.clj",
+ {:file "src/spindel/inv/copier.clj",
   :line 181,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/inv/copier.clj",
+ {:file "src/spindel/inv/copier.clj",
   :line 2216,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/inv/i10.clj",
+ {:file "src/spindel/inv/i10.clj",
   :line 840,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/inv/i11.clj",
+ {:file "src/spindel/inv/i11.clj",
   :line 188,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/progress/measures.clj",
+ {:file "src/spindel/progress/measures.clj",
   :line 550,
   :old "(subs (name o) 4)",
   :new "(subs (name o) 12)",
   :why "as above"}
- {:file "src/spindel/v2/inv/i10.clj",
+ {:file "src/spindel/inv/i10.clj",
   :line 826,
   :old "(exempt/defexempt 'g10",
   :new "(exempt/defexempt 'i10-current",
   :why
   "the substitution would write 'i10-current-exempt and the API would build i10-current-exempt-exempt-<role>; the argument is the part, not its exempt form"}
- {:file "src/spindel/v2/inv/i1_runs.clj",
+ {:file "src/spindel/inv/i1_runs.clj",
   :line 716,
   :old "(exempt/defexempt 'grx",
   :new "(exempt/defexempt 'i1-runs",
   :why "as above: grx-exempt-<role> -> i1-runs-exempt-<role>"}
- {:file "src/spindel/v2/inv/copier.clj",
+ {:file "src/spindel/inv/copier.clj",
   :line 1157,
   :old ":transport '{kw glx-kw}",
   :new ":transport '{view i10-task-exempt-frame}",
   :why
   "the site name is a quoted symbol; the substitution would write i10-task-view. gl-exempt-transport-kw -> i10-task-exempt-transport-view"}
- {:file "test/spindel/v2/inv/members/dispatch_test.clj",
+ {:file "test/spindel/inv/members/dispatch_test.clj",
   :line 12,
   :old "(.startsWith (str (:name %)) \"h14-\")",
   :new
   "(#{\"current-members-acts-alive-no-holder\"\n            \"current-members-add-run-scope-hand\"\n            \"current-members-cancel-pred\"\n            \"current-members-cancel-pred-no-holder\"\n            \"current-members-consume-entry\"\n            \"current-members-cut-suffix\"\n            \"current-members-dispatch-raw\"\n            \"current-members-entry-after-cut-keys\"\n            \"current-members-entry-edge-facts\"\n            \"current-members-entry-free-after-cut\"\n            \"current-members-free-dep-no-holder\"\n            \"current-members-host-guarded-transition-dispatch-outcome\"\n            \"current-members-new-run-of\"\n            \"current-members-raw-dispatch-accepted\"\n            \"current-members-raw-dispatch-outcome\"\n            \"current-members-t11-dispatch-outcome\"\n            \"h14-cancel-pred-entry-keys\"\n            \"h14-edge-predicate-cascade\"\n            \"h14-edge-predicate-job-apply\"} (str (:name %)))",
   :why
   "selects the 19 h14- contracts of notes/hm14-contracts.edn by prefix; under current-members- the prefix also matches the manifest's 29 h3-/hm3-/h3r-/h9-/h13- names. $H14-NAMES is filled by renames.clj with the 19 names as they are after the substitution"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 1642,
   :old "\"aha-\"",
   :new "\"act-runs-alive-\"",
   :why "mk-bundle prefix of aha -> act-runs-alive"}
- {:file "src/spindel/v2/inv/alive_runs.clj",
+ {:file "src/spindel/inv/alive_runs.clj",
   :line 352,
   :old "\"ar-\"",
   :new "\"alive-run-latest-\"",
   :why "mk-bundle prefix of ar -> alive-run-latest"}
- {:file "src/spindel/v2/inv/idle.clj",
+ {:file "src/spindel/inv/idle.clj",
   :line 1199,
   :old "\"awo-\"",
   :new "\"comp-awake-owns-run-\"",
   :why "mk-bundle prefix of awo -> comp-awake-owns-run"}
- {:file "src/spindel/v2/inv/copier.clj",
+ {:file "src/spindel/inv/copier.clj",
   :line 1334,
   :old "\"ch-\"",
   :new "\"comp-exists-\"",
   :why "mk-bundle prefix of ch -> comp-exists"}
- {:file "src/spindel/v2/inv/idle.clj",
+ {:file "src/spindel/inv/idle.clj",
   :line 2029,
   :old "\"edb-\"",
   :new "\"no-dep-edges-of-\"",
   :why "mk-bundle prefix of edb -> no-dep-edges-of"}
- {:file "src/spindel/v2/inv/members/cascade.clj",
+ {:file "src/spindel/inv/members/cascade.clj",
   :line 94,
   :old "\"ekb-\"",
   :new "\"edge-kinds-\"",
   :why "mk-bundle prefix of ekb -> edge-kinds"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 918,
   :old "\"esb-\"",
   :new "\"refs-not-edges-\"",
   :why "mk-bundle prefix of esb -> refs-not-edges"}
- {:file "src/spindel/v2/inv/members/step.clj",
+ {:file "src/spindel/inv/members/step.clj",
   :line 226,
   :old "\"fb-\"",
   :new "\"members-round-frame-\"",
   :why "mk-bundle prefix of fb -> members-round-frame"}
- {:file "src/spindel/v2/inv/i1_scopes.clj",
+ {:file "src/spindel/inv/i1_scopes.clj",
   :line 482,
   :old "\"g1-\"",
   :new "\"i1-scopes-\"",
   :why "mk-bundle prefix of g1 -> i1-scopes"}
- {:file "src/spindel/v2/inv/i10.clj",
+ {:file "src/spindel/inv/i10.clj",
   :line 830,
   :old "\"g10-\"",
   :new "\"i10-current-exempt-\"",
   :why "mk-bundle prefix of g10 -> i10-current-exempt"}
- {:file "src/spindel/v2/inv/i10.clj",
+ {:file "src/spindel/inv/i10.clj",
   :line 2875,
   :old "\"g10r-\"",
   :new "\"i10-current-\"",
   :why "mk-bundle prefix of g10r -> i10-current"}
- {:file "src/spindel/v2/inv/i5.clj",
+ {:file "src/spindel/inv/i5.clj",
   :line 429,
   :old "\"g5-\"",
   :new "\"i5-dep-final-\"",
   :why "mk-bundle prefix of g5 -> i5-dep-final"}
- {:file "src/spindel/v2/inv/idle.clj",
+ {:file "src/spindel/inv/idle.clj",
   :line 630,
   :old "\"g7-\"",
   :new "\"i7-idle-\"",
   :why "mk-bundle prefix of g7 -> i7-idle"}
- {:file "src/spindel/v2/inv/i8.clj",
+ {:file "src/spindel/inv/i8.clj",
   :line 958,
   :old "\"g8-\"",
   :new "\"i8-closed-\"",
   :why "mk-bundle prefix of g8 -> i8-closed"}
- {:file "src/spindel/v2/inv/copier.clj",
+ {:file "src/spindel/inv/copier.clj",
   :line 1625,
   :old "\"g9-\"",
   :new "\"i9-res-\"",
   :why "mk-bundle prefix of g9 -> i9-res"}
- {:file "src/spindel/v2/inv/acts.clj",
+ {:file "src/spindel/inv/acts.clj",
   :line 346,
   :old "\"ga-\"",
   :new "\"acts-parked-\"",
   :why "mk-bundle prefix of ga -> acts-parked"}
- {:file "src/spindel/v2/completion/quiet_world.clj",
+ {:file "src/spindel/completion/quiet_world.clj",
   :line 141,
   :old "\"gc-\"",
   :new "\"cleanup-runs-exist-\"",
   :why "mk-bundle prefix of gc -> cleanup-runs-exist"}
- {:file "src/spindel/v2/inv/acyclic.clj",
+ {:file "src/spindel/inv/acyclic.clj",
   :line 525,
   :old "\"gcy-\"",
   :new "\"scope-parents-acyclic-\"",
   :why "mk-bundle prefix of gcy -> scope-parents-acyclic"}
- {:file "src/spindel/v2/inv/comp_facts.clj",
+ {:file "src/spindel/inv/comp_facts.clj",
   :line 569,
   :old "\"gd-\"",
   :new "\"comp-facts-\"",
   :why "mk-bundle prefix of gd -> comp-facts"}
- {:file "src/spindel/v2/completion/quiet.clj",
+ {:file "src/spindel/completion/quiet.clj",
   :line 480,
   :old "\"gk-\"",
   :new "\"host-roots-revoked-\"",
   :why "mk-bundle prefix of gk -> host-roots-revoked"}
- {:file "src/spindel/v2/inv/copier.clj",
+ {:file "src/spindel/inv/copier.clj",
   :line 148,
   :old "\"gl-\"",
   :new "\"i10-task-\"",
   :why "mk-bundle prefix of gl -> i10-task"}
- {:file "src/spindel/v2/completion/drained.clj",
+ {:file "src/spindel/completion/drained.clj",
   :line 47,
   :old "\"gnf-\"",
   :new "\"markers-gone-\"",
   :why "mk-bundle prefix of gnf -> markers-gone"}
- {:file "src/spindel/v2/completion/open_scopes.clj",
+ {:file "src/spindel/completion/open_scopes.clj",
   :line 932,
   :old "\"gos-\"",
   :new "\"open-scopes-have-runs-\"",
   :why "mk-bundle prefix of gos -> open-scopes-have-runs"}
- {:file "src/spindel/v2/completion/open_scopes.clj",
+ {:file "src/spindel/completion/open_scopes.clj",
   :line 915,
   :old "\"gox-\"",
   :new "\"open-scopes-have-runs-exempt-\"",
   :why "mk-bundle prefix of gox -> open-scopes-have-runs-exempt"}
- {:file "src/spindel/v2/inv/i1_runs.clj",
+ {:file "src/spindel/inv/i1_runs.clj",
   :line 773,
   :old "\"gr0-\"",
   :new "\"i1-runs-\"",
   :why "mk-bundle prefix of gr0 -> i1-runs"}
- {:file "src/spindel/v2/completion/quiet.clj",
+ {:file "src/spindel/completion/quiet.clj",
   :line 62,
   :old "\"grel-\"",
   :new "\"stays-released-\"",
   :why "mk-bundle prefix of grel -> stays-released"}
- {:file "src/spindel/v2/inv/i1_runs.clj",
+ {:file "src/spindel/inv/i1_runs.clj",
   :line 424,
   :old "\"grx-\"",
   :new "\"i1-runs-exempt-\"",
   :why "mk-bundle prefix of grx -> i1-runs-exempt"}
- {:file "src/spindel/v2/inv/i1_owners.clj",
+ {:file "src/spindel/inv/i1_owners.clj",
   :line 806,
   :old "\"gso-\"",
   :new "\"i1-detached-closed-\"",
   :why "mk-bundle prefix of gso -> i1-detached-closed"}
- {:file "src/spindel/v2/completion/stable.clj",
+ {:file "src/spindel/completion/stable.clj",
   :line 240,
   :old "\"gst-\"",
   :new "\"task-unheld-scope-absent-\"",
   :why "mk-bundle prefix of gst -> task-unheld-scope-absent"}
- {:file "src/spindel/v2/inv/i11.clj",
+ {:file "src/spindel/inv/i11.clj",
   :line 178,
   :old "\"gw-\"",
   :new "\"root-scope-reserved-\"",
   :why "mk-bundle prefix of gw -> root-scope-reserved"}
- {:file "src/spindel/v2/inv/acts.clj",
+ {:file "src/spindel/inv/acts.clj",
   :line 349,
   :old "\"gx-\"",
   :new "\"acts-parked-exempt-\"",
   :why "mk-bundle prefix of gx -> acts-parked-exempt"}
- {:file "src/spindel/v2/inv/tomb.clj",
+ {:file "src/spindel/inv/tomb.clj",
   :line 459,
   :old "\"gy-\"",
   :new "\"tombs-dormant-\"",
   :why "mk-bundle prefix of gy -> tombs-dormant"}
- {:file "src/spindel/v2/inv/members/bundle.clj",
+ {:file "src/spindel/inv/members/bundle.clj",
   :line 1642,
   :old "\"hm3-\"",
   :new "\"current-members-\"",
   :why "mk-bundle prefix of h3 -> current-members"}
- {:file "src/spindel/v2/inv/comp_facts.clj",
+ {:file "src/spindel/inv/comp_facts.clj",
   :line 1019,
   :old "\"hkw-\"",
   :new "\"dispatch-epoch-kept-\"",
   :why "mk-bundle prefix of hkw -> dispatch-epoch-kept"}
- {:file "src/spindel/v2/inv/marks.clj",
+ {:file "src/spindel/inv/marks.clj",
   :line 595,
   :old "\"hmk-\"",
   :new "\"marks-waiting-\"",
   :why "mk-bundle prefix of hmk -> marks-waiting"}
- {:file "src/spindel/v2/inv/marks.clj",
+ {:file "src/spindel/inv/marks.clj",
   :line 1465,
   :old "\"hsw-\"",
   :new "\"done-epoch-below-\"",
   :why "mk-bundle prefix of hsw -> done-epoch-below"}
- {:file "src/spindel/v2/inv/i8.clj",
+ {:file "src/spindel/inv/i8.clj",
   :line 1528,
   :old "\"ka-\"",
   :new "\"awaiting-run-alive-\"",
   :why "mk-bundle prefix of ka -> awaiting-run-alive"}
- {:file "src/spindel/v2/inv/members/dispatch.clj",
+ {:file "src/spindel/inv/members/dispatch.clj",
   :line 270,
   :old "\"kc-\"",
   :new "\"edge-kind-kept-\"",
   :why "mk-bundle prefix of kc -> edge-kind-kept"}
- {:file "src/spindel/v2/inv/idle.clj",
+ {:file "src/spindel/inv/idle.clj",
   :line 1566,
   :old "\"kdb-\"",
   :new "\"alive-runs-listed-\"",
   :why "mk-bundle prefix of kdb -> alive-runs-listed"}
- {:file "src/spindel/v2/inv/i1_runs.clj",
+ {:file "src/spindel/inv/i1_runs.clj",
   :line 1120,
   :old "\"krb-\"",
   :new "\"run-retirable-\"",
   :why "mk-bundle prefix of krb -> run-retirable"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 2581,
   :old "\"kx-\"",
   :new "\"edge-debtor-kept-\"",
   :why "mk-bundle prefix of kx -> edge-debtor-kept"}
- {:file "src/spindel/v2/progress/measures.clj",
+ {:file "src/spindel/progress/measures.clj",
   :line 535,
   :old "\"mb-\"",
   :new "\"l2-measure-\"",
   :why "mk-bundle prefix of mb -> l2-measure"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 156,
   :old "\"mdb-\"",
   :new "\"marks-on-dep-\"",
   :why "mk-bundle prefix of mdb -> marks-on-dep"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 171,
   :old "\"mdk-\"",
   :new "\"mark-targets-dep-\"",
   :why "mk-bundle prefix of mdk -> mark-targets-dep"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 1626,
   :old "\"na-\"",
   :new "\"no-act-of-run-\"",
   :why "mk-bundle prefix of na -> no-act-of-run"}
- {:file "src/spindel/v2/inv/i1_runs.clj",
+ {:file "src/spindel/inv/i1_runs.clj",
   :line 1125,
   :old "\"neb-\"",
   :new "\"run-gone-\"",
   :why "mk-bundle prefix of neb -> run-gone"}
- {:file "src/spindel/v2/inv/i10.clj",
+ {:file "src/spindel/inv/i10.clj",
   :line 1105,
   :old "\"nq-\"",
   :new "\"i10-current-transport-\"",
   :why "mk-bundle prefix of nq -> i10-current-transport"}
- {:file "src/spindel/v2/inv/i1_owners.clj",
+ {:file "src/spindel/inv/i1_owners.clj",
   :line 170,
   :old "\"nzb-\"",
   :new "\"owner-count-at-most-\"",
   :why "mk-bundle prefix of nzb -> owner-count-at-most"}
- {:file "src/spindel/v2/inv/base.clj",
+ {:file "src/spindel/inv/base.clj",
   :line 2679,
   :old "\"svb-\"",
   :new "\"i5-seen-\"",
   :why "mk-bundle prefix of svb -> i5-seen"}
- {:file "src/spindel/v2/inv/i14.clj",
+ {:file "src/spindel/inv/i14.clj",
   :line 738,
   :old "\"vq-\"",
   :new "\"i14-validity-raw-\"",
   :why "mk-bundle prefix of vq -> i14-validity-raw"}
- {:file "src/spindel/v2/inv/i14.clj",
+ {:file "src/spindel/inv/i14.clj",
   :line 1403,
   :old "\"vr-\"",
   :new "\"i14-validity-rule-r-\"",

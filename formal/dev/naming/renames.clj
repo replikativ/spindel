@@ -65,7 +65,7 @@
 (defn mentions? [sym x] (boolean (some #{sym} (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) x))))
 (def base-old (name (:old (:base rules))))
 (def base-new (name (:new (:base rules))))
-(def base-nss #{"spindel.v2.edits" "spindel.v2.step" "spindel.v2.rule" "spindel.v2.engine"})
+(def base-nss #{"spindel.edits" "spindel.step" "spindel.rule" "spindel.engine"})
 
 (defn base-stem
   "X of a base lemma named inv-X, X-inv or X-inv-sample."
@@ -273,7 +273,7 @@
 (defn syms-of [form] (set (map name (filter symbol? (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) form)))))
 (def refs (into {} (for [[n {:keys [form]}] hand] [n (disj (syms-of (drop 2 form)) n)])))
 (def legacy
-  (let [step-decls (set (for [[n {:keys [file]}] hand :when (str/ends-with? file "v2/step.clj")] n))
+  (let [step-decls (set (for [[n {:keys [file]}] hand :when (str/ends-with? file "spindel/step.clj")] n))
         roots (set (map str (:legacy-roots rules)))]
     (loop [L roots]
       (let [more (set (for [n step-decls :when (and (not (L n)) (= :theorem (:kind (hand n))) (some L (refs n)))] n))]
@@ -291,7 +291,7 @@
                ;; a homonym is not a reference: a constructor of another inductive (SysReach.retire),
                ;; a Clojure function a test file defines itself (inv_test's run-items)
                :let [own (set (map (comp str second) (filter #(and (seq? %) ('#{defn defn- def} (first %))) (parse f))))
-                     real (remove #(or (own %) (and (ctor-shorts %) (not (str/ends-with? f "v2/step.clj")))) hit)]]
+                     real (remove #(or (own %) (and (ctor-shorts %) (not (str/ends-with? f "spindel/step.clj")))) hit)]]
            {:file f :form (or nm (pr-str (take 2 (if (seq? form) form [form])))) :names (vec (sort hit))
             :real (vec (sort real))}))))
 
