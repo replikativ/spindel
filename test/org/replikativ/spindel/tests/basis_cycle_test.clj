@@ -1,27 +1,17 @@
 (ns org.replikativ.spindel.tests.basis-cycle-test
-  "Witness for spec §10.10: a computation C whose body creates a child
-   computation K (a creation in C's basis) that awaits C, a dep back-edge
-   from K to C. Rule R is reference counting with no cycle tracer, so this
-   checks that the world returns to its root-scope census once the host lets
-   go: C observed and settled, then unobserved and every handle dropped.
-   The variant re-runs C so that K is adopted across the run.
-
-   Both tests are ^:gap: they fail on the engine as built. After the host
-   lets go the census stays at {:scope 1 :source 1 :computation 2 :edge 2}
-   instead of {:scope 1}: K's dep edge keeps C's reference count above 0, so
-   C is never queued for Rule R, never demoted, and its basis keeps K. The
-   spec reclaims both (§3.2 least `live`, §3.3 steps 1.3 and 3, I11a; the
-   model's `rule-r` and `step-i11a-total`). Controls with no back-edge (no
-   child, a child awaiting nothing, a child awaiting another computation)
-   return to {:scope 1}. Pending a design decision; the suite excludes
-   :gap.
-
-   Further ^:gap witnesses of the same gap follow: a transitive cycle (K
-   awaits D, D awaits C; or C creates D, D creates K, K awaits C), a cycle
+  "Retention cycles through a creation (spec §3.2-3.3, §10.10): a
+   computation C whose body creates a child computation K (a creation in
+   C's basis) that awaits C, a dep back-edge from K to C. Reference counts
+   alone keep both once the host lets go (K's dep edge keeps C's count above
+   0, C's basis keeps K); Rule R's backward search finds the pair outside
+   `live` and reclaims it, so the world returns to its root-scope census.
+   The variants: K adopted across re-runs of C, a transitive cycle (K awaits
+   D, D awaits C; or C creates D, D creates K, K awaits C), a cycle
    inherited by a fork, a cycle whose K holds a resource inside a finally
-   region, and a cycle let go before the re-run that would break it. A
-   re-run that breaks the cycle while K is still observed is a passing
-   control. The generated oracle's `gap-fragments` produce the same shapes."
+   region, and a cycle let go before the re-run that would break it.
+   Controls with no back-edge (no child, a child awaiting nothing, a child
+   awaiting another computation) and a re-run that breaks the cycle while K
+   is still observed return to {:scope 1} as well."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin track await sleep]]
@@ -106,7 +96,7 @@
         (reset! k-out nil)
         out))))
 
-(deftest ^:gap a-basis-child-awaiting-its-creator-is-reclaimed
+(deftest a-basis-child-awaiting-its-creator-is-reclaimed
   (let [w (core/world {:verify-rows? true})
         baseline (settled-census w)
         {:keys [k-value]} (run-cycle! w 0)]
@@ -115,7 +105,7 @@
       (is (= baseline (settled-census w)) "back to the root-scope census")
       (finally (core/release-world! w)))))
 
-(deftest ^:gap an-adopted-basis-child-awaiting-its-creator-is-reclaimed
+(deftest an-adopted-basis-child-awaiting-its-creator-is-reclaimed
   (let [w (core/world {:verify-rows? true})
         baseline (settled-census w)
         {:keys [k-value adopted?]} (run-cycle! w 3)]
@@ -126,8 +116,7 @@
       (finally (core/release-world! w)))))
 
 ;; ---------------------------------------------------------------------------
-;; More witnesses for the same gap (.internal/cycles/design.md). Each ^:gap
-;; test fails on the engine as built; the controls beside them pass.
+;; More cycle shapes, with controls beside them.
 
 (defn- transitive!
   "C creates two computations in its basis and the observed one reaches C
@@ -158,7 +147,7 @@
       (reset! out nil)
       v)))
 
-(deftest ^:gap a-transitive-cycle-is-reclaimed
+(deftest a-transitive-cycle-is-reclaimed
   (doseq [shape [:sibling :nested]]
     (testing (name shape)
       (let [w (core/world {:verify-rows? true})
@@ -197,7 +186,7 @@
       (reset! k-out nil)
       [child out])))
 
-(deftest ^:gap a-cycle-across-a-fork-is-reclaimed-in-each-world
+(deftest a-cycle-across-a-fork-is-reclaimed-in-each-world
   ;; The fork inherits the observe edges as roots (Z#45); only its release
   ;; withdraws them. The control (K awaits nothing) leaves no row.
   (doseq [back? [false true]]
@@ -240,7 +229,7 @@
       (reset! k-out nil)
       nil)))
 
-(deftest ^:gap a-cycle-holding-a-resource-runs-its-finalizer
+(deftest a-cycle-holding-a-resource-runs-its-finalizer
   ;; Demotion cancels K's run (§3.3 step 1.3): the timer is cancelled and
   ;; joined (T15) and the finally region runs (B8). The control has no
   ;; back-edge.
@@ -313,12 +302,12 @@
                     [mid (core/value c 2000 ::timeout)]))]
     {:mid mid :c v :end (settled-census w)}))
 
-(deftest ^:gap a-cycle-let-go-before-the-re-run-that-breaks-it-is-reclaimed
+(deftest a-cycle-let-go-before-the-re-run-that-breaks-it-is-reclaimed
   ;; Letting go makes C and K unreachable at once (§3.3): C becomes idle
   ;; (its handle admits it, §3.4) and K, whose handle is gone, is removed;
   ;; neither keeps an edge. The later read validates C, finds x changed and
-  ;; re-runs it, and that run creates no K. Today C and K stay non-idle
-  ;; until the read: the census in between still has both and their edges.
+  ;; re-runs it, and that run creates no K. Counts alone would keep C and K
+  ;; non-idle until the read, with their edges.
   (let [w (core/world {:verify-rows? true})
         baseline (settled-census w)]
     (try

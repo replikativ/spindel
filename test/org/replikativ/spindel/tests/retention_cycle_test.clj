@@ -1,19 +1,18 @@
 (ns org.replikativ.spindel.tests.retention-cycle-test
   "Retention cycles through creations that the spec keeps live, and more
-   that it reclaims (§3.2 least `live`, §3.3; basis-cycle-test has the
-   first witnesses). The live ones guard a future cycle mechanism: each is a
-   cycle of reference counts that a root still reaches by a path the counts
-   do not see, so a mechanism that decided liveness from counts alone would
-   demote it. They pass on the engine as built, which never reclaims a
-   cycle. The ^:gap ones are unreachable cycles the engine keeps (the suite
-   excludes :gap).
+   that it reclaims (§3.2 least `live`, §3.3, §10.10; basis-cycle-test has
+   the first shapes). The live ones are cycles of reference counts that a
+   root still reaches by a path the counts do not see: Rule R's backward
+   search must find that path and keep them. The others are unreachable and
+   reclaimed.
 
    Roots that hold a cycle here: an open explicit scope (§3.1 root 4) whose
    parent is the run scope owning a task that awaits C (scope -> parent,
    scope -> the task runs it owns); a host wait on a sibling task, whose run
    scope's parent is that same run scope; a pending publication (root 6) and
    an unborn instance's pending activation (root 5), which retain the parked
-   run's entity."
+   run's entity. The model has no layer-1 publications yet, so it demotes
+   the savepoint-held cycles at once (the oracle's :model-gap pool)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all with-scope savepoint]]
@@ -150,10 +149,9 @@
       (is (= baseline (settled-census w)))
       (finally (core/release-world! w)))))
 
-(deftest ^:gap a-cycle-under-an-unawaited-sibling-is-reclaimed
+(deftest a-cycle-under-an-unawaited-sibling-is-reclaimed
   ;; Without the host wait nothing reaches the scopes: C, T1, T3 and T4 are
   ;; garbage once C is let go (§3.3), so C's run and the tasks are cancelled.
-  ;; Today every run stays parked.
   (let [w (core/world {:verify-rows? true})]
     (try
       (let [{:keys [c t1 t3 t4 live]} (scope-cycle! w :sibling false)]
@@ -184,7 +182,10 @@
           up (core/observe! p (fn [_ _]))]
       (settle! w)
       (core/write! x 1)
-      (let [out {:p p :x x :k @kself :t @t-out :stop up}]
+      (let [out {:p p :x x :k @kself :t @t-out :stop up
+                 ;; K's body captures the cell: emptied before the census, or
+                 ;; K's row would keep its own handle alive
+                 :clear! #(reset! kself nil)}]
         (reset! t-out nil)
         out))))
 
@@ -201,15 +202,16 @@
         (stop))
       (finally (core/release-world! w)))))
 
-(deftest ^:gap a-repeated-group-member-cycle-is-reclaimed
+(deftest a-repeated-group-member-cycle-is-reclaimed
   ;; Once P is let go, K and T keep each other (K's basis holds T, T's one
   ;; shared wait edge holds K) and are garbage (§3.3).
   (let [w (core/world {:verify-rows? true})
         baseline (settled-census w)]
     (try
-      (let [{:keys [p stop]} (duplicate-member! w)]
+      (let [{:keys [p stop clear!]} (duplicate-member! w)]
         (is (= 1 (core/value p 2000 ::timeout)))
-        (stop))
+        (stop)
+        (clear!))
       (is (= baseline (settled-census w)) "back to the root-scope census")
       (finally (core/release-world! w)))))
 
@@ -288,7 +290,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Two cycle tasks with finalizers
 
-(deftest ^:gap a-cycle-of-two-tasks-with-finalizers-runs-both
+(deftest a-cycle-of-two-tasks-with-finalizers-runs-both
   ;; C creates two tasks that await C inside a finally region, then parks on
   ;; a gate. Let go, all three are garbage: C's run and both tasks are
   ;; cancelled and both finalizers run (cleanup slices in some order, which
