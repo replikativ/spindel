@@ -1,8 +1,9 @@
 (ns org.replikativ.spindel.dom.differential-fuzz
   "Program model for the differential DOM fuzzer
-   (`dom/differential_fuzz_test.cljs`): random component trees as DATA, the
-   reference state model the op sequences run against, and a
-   printer that turns a (shrunk) program back into readable spindel code.
+   (`org.replikativ.spindel.v2.dom.differential-fuzz-test`): random
+   component trees as DATA, the reference state model the op sequences run
+   against, and a printer that turns a (shrunk) program back into readable
+   spindel code.
 
    Why programs are data. test.check shrinks values, not code. A program here
    is a small tree of nodes interpreted by the engine under test. Every node
@@ -90,7 +91,7 @@
 (def max-depth
   "Depth cap of generated program trees. With at most 3 children per
    element a tree stays under a few hundred nodes; every node is a mounted
-   subtree in two contexts per observation."
+   subtree in two worlds per observation."
   5)
 
 (defn- gen-node

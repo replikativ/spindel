@@ -2,8 +2,8 @@
   "The jsdom side of the differential DOM fuzzer: run one case
    (`run-case`), the async quick-check driver with greedy shrinking
    (`quick-check-async`), and the failure report. The oracle is described
-   in `differential_fuzz_test.cljs`; the program model in
-   `differential_fuzz.cljc`."
+   in `org.replikativ.spindel.v2.dom.differential-fuzz-test`; the program
+   model in `org.replikativ.spindel.dom.differential-fuzz`."
   (:require [cljs.pprint :as pp]
             [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -27,13 +27,13 @@
 
 (defn next-task
   "A promise that resolves after the event-loop tasks queued before it ran.
-   The EventLoopExecutor schedules every drain and spin execution as one
-   such task, so this is the engine's own unit of progress."
+   A world hands off the rest of a turn between such tasks (scheduler H2),
+   so a few of them let a commit settle."
   []
   (js/Promise. (fn [resolve _] (js/setTimeout resolve 0))))
 
 (def max-settle-tasks
-  "How many event-loop tasks a context may stay busy before `settle!` calls
+  "How many event-loop tasks a world may stay busy before `settle!` calls
    it a livelock. A healthy trial settles in tens."
   5000)
 
@@ -45,7 +45,7 @@
   "ONE jsdom document per process. Every mount gets its own container
    element in it: a jsdom window per mount is retained long after `.close`
    (measured: ~1000 windows alive after 200 trials, 2 GB heap exhausted by
-   trial ~1000), and nothing here needs document isolation — contexts,
+   trial ~1000), and nothing here needs document isolation — worlds,
    discharges and element registries are per mount."
   (delay (.-document (.-window (JSDOM. "<!DOCTYPE html><html><body></body></html>")))))
 
@@ -162,7 +162,7 @@
 
 (defn- fresh-canonical
   "Canonical DOM of `program` mounted from scratch at model `state`, in a NEW
-   execution context. Resolves to {:dom :html :violations}."
+   world. Resolves to {:dom :html :violations}."
   [runtime program state]
   (let [c ((:world runtime))]
     (-> (js/Promise.resolve nil)

@@ -93,9 +93,9 @@
              (.then done (fn [e] (is false (str e)) (done))))))
 
 ;; ---------------------------------------------------------------------------
-;; The hand-written repros of the fuzzer's defects (old engine:
-;; dom/differential_fuzz_regressions_test.cljs), on the retained renderer and
-;; browser adapter. Each mounts a root on a fresh jsdom body, runs its steps
+;; The hand-written repros of the fuzzer's defects (the legacy engine's
+;; dom/differential_fuzz_regressions_test.cljs, kept on branch
+;; archive/legacy-runtime), on the retained renderer and browser adapter. Each mounts a root on a fresh jsdom body, runs its steps
 ;; to quiescence and compares the body's HTML.
 
 (defn- scenario
