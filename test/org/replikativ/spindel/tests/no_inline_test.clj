@@ -156,7 +156,7 @@
          s (binding [core/*world* w] (core/signal 0))]
      (is (= [:inner :other]
             (core/host-call! w (fn [] (core/without-inline-turns
-                                     (fn [] [(core/host! w (fn [] :inner)) (core/host! other (fn [] :other))])))))
+                                       (fn [] [(core/host! w (fn [] :inner)) (core/host! other (fn [] :other))])))))
          "an item runs a nested host item at once, and another world's inline")
      (binding [core/*world* w]
        (is (= 5 (core/value (task (core/no-inline (core/write! s 5)) (iv/get-new (track s))) 2000 ::timeout))

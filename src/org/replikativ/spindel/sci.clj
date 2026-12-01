@@ -435,23 +435,23 @@
      :offload (fn [f opts k ek]
                 (let [cap (capture home false)]
                   (thunk-or-nil (core/offload-effect! (in-interpreter cfg (core/processing-world) cap f fail-refused) opts
-                                                    (k* cap k) (err* cap ek)))))
+                                                      (k* cap k) (err* cap ek)))))
      :external (fn [f k ek]
                  (let [cap (capture home false)
                        w (core/processing-world)]
                    (thunk-or-nil (core/external-effect! (fn [complete!]
-                                                        (let [c ((in-interpreter cfg w cap f fail-refused) complete!)]
+                                                          (let [c ((in-interpreter cfg w cap f fail-refused) complete!)]
                                                           ;; aborted in the start callback (a host helper
                                                           ;; swallowed it): the effect fails now, so the
                                                           ;; parked run resumes into its failure
-                                                          (when-let [^objects a (activation)]
-                                                            (when (aget a 5) (throw (budget-ex (aget a 4)))))
-                                                          (if (fn? c) (in-interpreter cfg w cap c join-refused) c)))
-                                                      (k* cap k) (err* cap ek)))))
+                                                            (when-let [^objects a (activation)]
+                                                              (when (aget a 5) (throw (budget-ex (aget a 4)))))
+                                                            (if (fn? c) (in-interpreter cfg w cap c join-refused) c)))
+                                                        (k* cap k) (err* cap ek)))))
      :await-op (fn [op opts k ek]
                  (let [cap (capture home false)]
                    (thunk-or-nil (core/await-op-effect! (in-interpreter cfg (core/processing-world) cap op fail-refused) opts
-                                                      (k* cap k) (err* cap ek)))))
+                                                        (k* cap k) (err* cap ek)))))
      :savepoint (fn [site payload k ek]
                   (let [cap (capture home false)]
                     (thunk-or-nil (core/savepoint-effect! site payload (k* cap k) (err* cap ek)))))

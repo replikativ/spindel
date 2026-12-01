@@ -225,9 +225,9 @@
   (binding [s/*divergences* (atom [])]
     (let [check (verify/checking-hook s/*divergences*)
           w (core/world {:verify? true
-                       :hook (fn [w item]
-                               (when (= :finally-exit (first item)) (Thread/sleep 180))
-                               (check w item))})
+                         :hook (fn [w item]
+                                 (when (= :finally-exit (first item)) (Thread/sleep 180))
+                                 (check w item))})
           sig (binding [core/*world* w] (core/signal 0))
           p (interpreter (atom []) {'sig sig})
           t (ev w p "(def c (spin (try (track sig) (busy) (finally :x))))

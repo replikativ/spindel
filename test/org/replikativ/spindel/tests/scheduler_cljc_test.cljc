@@ -40,10 +40,10 @@
               (core/release-world! w)
               (cb (- (now-ms) t0) v))
        :cljs (core/value-async s (fn [v _err?]
-                                 (let [ms (- (now-ms) t0)]
-                                   (core/release-world! w)
+                                   (let [ms (- (now-ms) t0)]
+                                     (core/release-world! w)
                                    ;; outside the callback's gate
-                                   (js/setTimeout #(cb ms v) 0)))))))
+                                     (js/setTimeout #(cb ms v) 0)))))))
 
 (defn- check-chain [ms v]
   (is (= n-turns v))
@@ -155,13 +155,13 @@
         log (atom [])
         handles (atom [])]
     (core/host! w (fn []
-                  (binding [core/*world* w]
-                    (dotimes [i k-tasks]
-                      (swap! handles conj
-                             (task #?(:cljs (when (zero? i) (js/setTimeout #(swap! log conj :probe) 0)))
-                                   (busy! slice-cost-ms)
-                                   (swap! log conj (if (and subs (= i (dec k-tasks))) [i @subs] i))
-                                   i))))))
+                    (binding [core/*world* w]
+                      (dotimes [i k-tasks]
+                        (swap! handles conj
+                               (task #?(:cljs (when (zero? i) (js/setTimeout #(swap! log conj :probe) 0)))
+                                     (busy! slice-cost-ms)
+                                     (swap! log conj (if (and subs (= i (dec k-tasks))) [i @subs] i))
+                                     i))))))
     (let [t0 (now-ms)
           done? #(= k-tasks (count (remove #{:probe} @log)))
           finish #(do (core/release-world! w) (cb @log))]

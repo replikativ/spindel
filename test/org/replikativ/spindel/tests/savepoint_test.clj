@@ -132,19 +132,19 @@
                            [(#'core/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
                             (count (filter :accepted (verify/log w)))]))]
           (core/host-call! w
-                       (fn []
-                         (let [before (snapshot)
-                               error (try
-                                       (case refusal
-                                         :foreign-owner (core/consume pub 1 foreign)
-                                         :second-initializer
-                                         (core/consume pub 2 w (fn [i] (fn [s] (if (zero? i) s (throw failure))))))
-                                       nil
-                                       (catch Exception e e))]
-                           (case refusal
-                             :foreign-owner (is (= :lineage (:spindel/invalid (ex-data error))))
-                             :second-initializer (is (identical? failure error)))
-                           (is (= before (snapshot)) (name refusal)))))
+                           (fn []
+                             (let [before (snapshot)
+                                   error (try
+                                           (case refusal
+                                             :foreign-owner (core/consume pub 1 foreign)
+                                             :second-initializer
+                                             (core/consume pub 2 w (fn [i] (fn [s] (if (zero? i) s (throw failure))))))
+                                           nil
+                                           (catch Exception e e))]
+                               (case refusal
+                                 :foreign-owner (is (= :lineage (:spindel/invalid (ex-data error))))
+                                 :second-initializer (is (identical? failure error)))
+                               (is (= before (snapshot)) (name refusal)))))
           (core/resume! pub :retry)
           (is (= [:ok :retry] (outcome w t)))))
       (core/release-world! foreign)

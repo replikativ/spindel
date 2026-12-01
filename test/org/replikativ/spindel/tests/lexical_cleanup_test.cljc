@@ -80,9 +80,9 @@
               detached (atom 0)
               events (atom [])
               op (core/cleanup-operation w target
-                                       (fn [ok _]
-                                         (reset! ack ok)
-                                         #(swap! detached inc)))]
+                                         (fn [ok _]
+                                           (reset! ack ok)
+                                           #(swap! detached inc)))]
           (binding [core/*world* w]
             (let [t (task (try (try :value
                                     (finally
@@ -100,9 +100,9 @@
           ;; Both calls are in the same host item. A queued success cannot
           ;; take its slice before cancellation publishes the task result.
               (core/host! w (fn []
-                            (when queued? (@ack :ready))
-                            (core/cancel-task! t)
-                            (is (false? @retired))))
+                              (when queued? (@ack :ready))
+                              (core/cancel-task! t)
+                              (is (false? @retired))))
               (is (core/cancelled? (first @result)))
               (when-not queued?
                 (is (= [:enter] @events))
@@ -127,10 +127,10 @@
               ack (atom nil)
               calls (atom 0)
               op (core/cleanup-operation w target
-                                       (fn [ok _]
-                                         (swap! calls inc)
-                                         (reset! ack ok)
-                                         nil))
+                                         (fn [ok _]
+                                           (swap! calls inc)
+                                           (reset! ack ok)
+                                           nil))
               events (atom [])]
           (binding [core/*world* w]
             (let [t (task (try :body
@@ -140,8 +140,8 @@
                                                      (if (:spindel/forked (ex-data e)) :forked :unexpected)))]
                                    (swap! events conj [(core/world-id (core/current-world)) result])))))
                   child (core/host-call! w (fn []
-                                           (when queued? (@ack :ok))
-                                           (core/fork! w)))]
+                                             (when queued? (@ack :ok))
+                                             (core/fork! w)))]
               (flush!)
               (when-not queued? (@ack :ok))
               (flush! events #(= 2 (count %)))
@@ -163,9 +163,9 @@
             detaches (atom 0)
             events (atom [])
             op (core/cleanup-operation w child (fn [ok _]
-                                               (swap! starts inc)
-                                               (ok :ready)
-                                               #(swap! detaches inc)))]
+                                                 (swap! starts inc)
+                                                 (ok :ready)
+                                                 #(swap! detaches inc)))]
         (doseq [world [child w w]]
           (binding [core/*world* world]
             (task (try :value
@@ -264,10 +264,10 @@
               starts (atom 0)
               seen (atom [])
               op (core/cleanup-operation w child
-                                       (fn [ok _]
-                                         (swap! starts inc)
-                                         (when settles-first? (ok :ready))
-                                         (throw failure)))]
+                                         (fn [ok _]
+                                           (swap! starts inc)
+                                           (when settles-first? (ok :ready))
+                                           (throw failure)))]
           (binding [core/*world* w]
             (dotimes [_ 2]
               (task (try :body
@@ -473,9 +473,9 @@
       (let [root (core/world {:slice-ms 0}) w (core/fork! root) child (core/fork! w)
             registered (atom false)
             op (core/cleanup-operation w child (fn [ok _]
-                                               (let [withdraw (core/on-complete child #(ok :closed))]
-                                                 (reset! registered true)
-                                                 withdraw)))
+                                                 (let [withdraw (core/on-complete child #(ok :closed))]
+                                                   (reset! registered true)
+                                                   withdraw)))
             r (binding [core/*world* w] (reply (task (try :body (finally (core/await-finalization op))))))]
         (flush! registered true?)
         (is (core/transfer! child root))
@@ -557,9 +557,9 @@
             pub (atom nil) accept (atom nil)
             registered (atom false)
             op (core/cleanup-operation w target (fn [ok _]
-                                                (let [withdraw (core/on-complete target #(ok :done))]
-                                                  (reset! registered true)
-                                                  withdraw)))
+                                                  (let [withdraw (core/on-complete target #(ok :done))]
+                                                    (reset! registered true)
+                                                    withdraw)))
             waiting (reply (wait-task w op))
             host! core/host!]
         (core/install-handlers! root {:p #(reset! pub %)})
@@ -626,8 +626,8 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0 :verify? true
-                         :hook (fn [w [tag]] (when (#{:await-finalization :finalizer-exit} tag)
-                                               (core/assoc-in-world! w [:hook] tag)))})
+                           :hook (fn [w [tag]] (when (#{:await-finalization :finalizer-exit} tag)
+                                                 (core/assoc-in-world! w [:hook] tag)))})
             t (core/fork! w) op (core/cleanup-operation w t (fn [ok _] (ok :done) nil))
             r (reply (wait-task w op))]
         (flush! r some?)
@@ -968,7 +968,7 @@
               handles (fn [world]
                         (let [answer (atom ::pending)]
                           (core/host! world #(reset! answer (some-> (host/mget (rows/g world rows/W-REG) id)
-                                                                  (rows/gl rows/HANDLES))))
+                                                                    (rows/gl rows/HANDLES))))
                           (flush! answer #(not= ::pending %))
                           @answer))
               seen (atom nil)

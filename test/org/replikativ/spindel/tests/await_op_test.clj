@@ -22,8 +22,8 @@
                                   (core/value (task (await-op (fn [_ _] (throw (ex-info "start blew up" {}))))) 2000 ::timeout)))
             (testing "the op sees the originating world and the run's bindings"
               (is (= [true 7] (core/value (task (binding [*print-length* 7]
-                                                (await-op (fn [res _] (res [(identical? w core/*world*) *print-length*])))))
-                                        2000 ::timeout))))
+                                                  (await-op (fn [res _] (res [(identical? w core/*world*) *print-length*])))))
+                                          2000 ::timeout))))
             (core/release-world! w)
             (is (true? (core/await-complete w 2000 ::timeout)))))
 
@@ -129,13 +129,13 @@
         a (core/world) b (core/world {:executor inline})
         under-a (promise)]
     (core/host-call! a (fn []
-                       (core/host! b (fn [] (binding [core/*world* b]
-                                            (task (await-op (fn [res _]
-                                                              (deliver under-a (.isHeldByCurrentThread
-                                                                                ^java.util.concurrent.locks.ReentrantLock
-                                                                                (aget ^objects a 2)))
-                                                              (res :ok)))))))
-                       nil))
+                         (core/host! b (fn [] (binding [core/*world* b]
+                                                (task (await-op (fn [res _]
+                                                                  (deliver under-a (.isHeldByCurrentThread
+                                                                                    ^java.util.concurrent.locks.ReentrantLock
+                                                                                    (aget ^objects a 2)))
+                                                                  (res :ok)))))))
+                         nil))
     (is (false? (deref under-a 2000 ::timeout)))))
 
 (deftest run-and-world-predicates

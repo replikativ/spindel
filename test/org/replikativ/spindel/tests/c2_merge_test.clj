@@ -116,8 +116,8 @@
                     (core/write! t 11)
                     (core/seal! child)
                     (let [r (core/merge! w child {:resolve (fn [ident base pv cv]
-                                                           (reset! seen [(some? ident) base pv cv])
-                                                           (resolve base pv cv))})]
+                                                             (reset! seen [(some? ident) base pv cv])
+                                                             (resolve base pv cv))})]
                       {:merged r :s (core/value s) :t (core/value t) :seen @seen
                        :released (boolean (wait-until #(aget ^objects child rw/W-RELEASED)))})))))]
     (checked

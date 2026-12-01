@@ -11,15 +11,15 @@
     (dotimes [i 20000] (m i))
     (is (= (range 20000)
            (core/value (task (loop [i 0 acc []]
-                             (if (< i 20000) (recur (inc i) (conj acc (take! m))) acc)))
-                     30000 ::timeout)))))
+                               (if (< i 20000) (recur (inc i) (conj acc (take! m))) acc)))
+                       30000 ::timeout)))))
 
 (deftest a-loop-over-an-assigned-deferred-does-not-grow-the-stack
   (let [d (core/deferred)]
     (d 1)
     (is (= 20000 (core/value (task (loop [i 0 acc 0]
-                                   (if (< i 20000) (recur (inc i) (+ acc (await d))) acc)))
-                           30000 ::timeout)))))
+                                     (if (< i 20000) (recur (inc i) (+ acc (await d))) acc)))
+                             30000 ::timeout)))))
 
 (deftest cancelling-after-synchronous-takes-runs-finally-once
   (let [m (core/mailbox) never (core/deferred) seen (atom [])]
@@ -70,7 +70,7 @@
       (try
         (binding [core/*world* child]
           (is (= (range 50) (core/value (task (loop [i 0 acc []]
-                                              (if (< i 50) (recur (inc i) (conj acc (take! cm))) acc)))))))
+                                                (if (< i 50) (recur (inc i) (conj acc (take! cm))) acc)))))))
         (is (= (range 50) (core/value (task (loop [i 0 acc []]
-                                            (if (< i 50) (recur (inc i) (conj acc (take! m))) acc))))))
+                                              (if (< i 50) (recur (inc i) (conj acc (take! m))) acc))))))
         (finally (core/release-world! child))))))

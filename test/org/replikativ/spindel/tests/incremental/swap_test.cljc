@@ -90,10 +90,10 @@
             refused (atom nil)]
         (try
           (core/host-call! w #(do (ic/swap-recording-deltas! s conj 1)
-                                (try (core/swap-deltas! s (constantly [[:bad] '()]))
-                                     (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
-                                       (reset! refused (ex-data e))))
-                                (ic/swap-recording-deltas! s conj 2)))
+                                  (try (core/swap-deltas! s (constantly [[:bad] '()]))
+                                       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+                                         (reset! refused (ex-data e))))
+                                  (ic/swap-recording-deltas! s conj 2)))
           (is (= {:spindel/invalid :swap-deltas :expected '[new ops-or-nil]} @refused))
           (is (= [1 2] (:new (peek @seen))))
           (is (= [{:delta :add :path [0] :value 1} {:delta :add :path [1] :value 2}]
@@ -142,11 +142,11 @@
                   [[:swap #(swap! s (fn [v] (ic/swap-recording-deltas! s conj :x) (conj v :y)))]
                    [:incremental-swap #(ic/swap-recording-deltas! s (fn [v] (ic/swap-recording-deltas! s conj :x) (conj v :y)))]
                    [:swap-deltas #(core/swap-deltas! s (fn [v]
-                                                       (ic/swap-recording-deltas! s conj :x)
-                                                       [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]
+                                                         (ic/swap-recording-deltas! s conj :x)
+                                                         [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]
                    [:nested-swap-deltas #(core/swap-deltas! s (fn [v]
-                                                              (core/swap-deltas! s (fn [u] [(conj u :x) [{:delta :add :path [(count u)] :value :x}]]))
-                                                              [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]]]
+                                                                (core/swap-deltas! s (fn [u] [(conj u :x) [{:delta :add :path [(count u)] :value :x}]]))
+                                                                [(conj v :y) [{:delta :add :path [(count v)] :value :y}]]))]]]
             (core/write! s [])
             (outer)
             (let [i (peek @seen)]

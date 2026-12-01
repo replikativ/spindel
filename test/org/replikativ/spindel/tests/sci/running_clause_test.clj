@@ -69,11 +69,11 @@
    (let [w (s/vworld) child (core/fork! w)
          starts (atom 0) registered (promise)
          op (core/cleanup-operation w child
-                                  (fn [ok _]
-                                    (swap! starts inc)
-                                    (let [withdraw (core/on-complete child #(ok :closed))]
-                                      (deliver registered true)
-                                      withdraw)))
+                                    (fn [ok _]
+                                      (swap! starts inc)
+                                      (let [withdraw (core/on-complete child #(ok :closed))]
+                                        (deliver registered true)
+                                        withdraw)))
          ctx (s/interpreter {:bindings {'op op}})
          body "(task (try :body (finally (await-finalization op))))"]
      (try
@@ -105,7 +105,7 @@
 (deftest transfer-respects-an-interpreted-wait
   (let [root (s/vworld) w (core/fork! root) child (core/fork! w) ready (promise)
         op (core/cleanup-operation w child (fn [ok _] (let [off (core/on-complete child #(ok :closed))]
-                                                      (deliver ready true) off)))
+                                                        (deliver ready true) off)))
         ctx (s/interpreter {:bindings {'op op}})]
     (try
       (let [t (ev w ctx "(task (try :body (finally (await-finalization op))))")]

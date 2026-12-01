@@ -115,7 +115,7 @@
      (fx/call! env #(core/host-call! (:w env) (fn [] nil)))
      (Thread/sleep 20)
      (fx/call! env #(core/host-call! (:w env) (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
-                                                                   (vals (aget ^objects (:w env) rw/W-REG)))))))))
+                                                                       (vals (aget ^objects (:w env) rw/W-REG)))))))))
 
 (defn- new-run
   "Runs every step; returns {:steps [{:step :ops :ssr :runs :item-runs}] ...}

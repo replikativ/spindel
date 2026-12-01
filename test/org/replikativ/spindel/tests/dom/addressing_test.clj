@@ -174,7 +174,7 @@
     (if-let [k (first ks)]
       (recur (rest ks)
              (conj acc (core/with-key k (el/component (swap! runs update [:a k] (fnil inc 0))
-                                                    (el/li (str "a" k))))))
+                                                      (el/li (str "a" k))))))
       acc)))
 
 (defn- helper-b [runs ks]
@@ -182,7 +182,7 @@
     (if-let [k (first ks)]
       (recur (rest ks)
              (conj acc (core/with-key k (el/component (swap! runs update [:b k] (fnil inc 0))
-                                                    (el/li (str "b" k))))))
+                                                      (el/li (str "b" k))))))
       acc)))
 
 (deftest helper-sites-with-overlapping-keys
@@ -207,7 +207,7 @@
     (if-let [k (first ks)]
       (recur (rest ks)
              (conj acc (core/with-key k (el/component (swap! runs update [tag k] (fnil inc 0))
-                                                    (el/li (str (name tag) k))))))
+                                                      (el/li (str (name tag) k))))))
       acc)))
 
 (deftest one-helper-twice-with-overlapping-keys

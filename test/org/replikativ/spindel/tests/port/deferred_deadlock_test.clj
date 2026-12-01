@@ -36,7 +36,7 @@
 (deftest test-deferred-synchronous-cps-delivery
   (is (= :inner-result
          (core/value (task (let [d (core/deferred)
-                               inner (fn [resolve _reject] (resolve :inner-result))
-                               resolve (fn [v] (d v))]
-                           (inner resolve identity)
-                           (await d)))))))
+                                 inner (fn [resolve _reject] (resolve :inner-result))
+                                 resolve (fn [v] (d v))]
+                             (inner resolve identity)
+                             (await d)))))))

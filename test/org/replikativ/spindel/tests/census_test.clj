@@ -111,19 +111,19 @@
 (deftest opaque-collections-preserve-equality-without-retaining-handles
   (let [w (core/world {:verify? true})
         refs (core/host-call! w
-                          (fn []
-                            (let [h (core/deferred w)
-                                  intern #(core/intern-opaque! w %)
-                                  a (intern {:nested [#{h} (list h)]})]
-                              (is (= a (intern {:nested (list #{h} [h])})))
-                              (is (not= (intern [h]) (intern #{h})))
-                              (is (not= (intern {h :value}) (intern {:value h})))
-                              (is (= (intern [:metadata])
-                                     (intern (with-meta [:metadata] {:handle h}))))
-                              (is (= 0 (intern nil)))
-                              (is (= 1 (intern :org.replikativ.spindel.core/cancelled)))
-                              (is (= 2 (intern :org.replikativ.spindel.core/closed)))
-                              [(java.lang.ref.WeakReference. h)])))]
+                              (fn []
+                                (let [h (core/deferred w)
+                                      intern #(core/intern-opaque! w %)
+                                      a (intern {:nested [#{h} (list h)]})]
+                                  (is (= a (intern {:nested (list #{h} [h])})))
+                                  (is (not= (intern [h]) (intern #{h})))
+                                  (is (not= (intern {h :value}) (intern {:value h})))
+                                  (is (= (intern [:metadata])
+                                         (intern (with-meta [:metadata] {:handle h}))))
+                                  (is (= 0 (intern nil)))
+                                  (is (= 1 (intern :org.replikativ.spindel.core/cancelled)))
+                                  (is (= 2 (intern :org.replikativ.spindel.core/closed)))
+                                  [(java.lang.ref.WeakReference. h)])))]
     (verify/gc-settle! w)
     (is (every? #(nil? (.get ^java.lang.ref.WeakReference %)) refs))
     (is (= {:scope 1} (census w)))))
@@ -144,11 +144,11 @@
   (let [w (core/world {:verify? true})
         d (core/deferred w)
         ref (core/host-call! w
-                         (fn []
-                           (let [h (core/deferred w)]
-                             (core/deliver! d :first)
-                             (core/deliver! d {:nested [h]})
-                             (java.lang.ref.WeakReference. h))))]
+                             (fn []
+                               (let [h (core/deferred w)]
+                                 (core/deliver! d :first)
+                                 (core/deliver! d {:nested [h]})
+                                 (java.lang.ref.WeakReference. h))))]
     (let [entry (last (filter #(false? (:accepted %)) (verify/log w)))]
       (is (= :deliver (first (:item entry))))
       (is (true? (integer? (last (:item entry))))))

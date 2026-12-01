@@ -237,7 +237,7 @@
                               (if-let [x (first xs)]
                                 (recur (rest xs)
                                        (conj acc (core/with-key x (spin (swap! runs update x (fnil inc 0))
-                                                                      [x (= x (iv/get-new (track sel)))]))))
+                                                                        [x (= x (iv/get-new (track sel)))]))))
                                 acc))]
                      (swap! ids conj (mapv rid hs))
                      (await-all hs)))

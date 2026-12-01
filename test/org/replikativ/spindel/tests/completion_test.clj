@@ -332,11 +332,11 @@
   (let [queue (java.util.concurrent.LinkedBlockingQueue.)
         acks (atom {})
         w (core/world {:executor (reify java.util.concurrent.Executor
-                                 (execute [_ r] (.add queue r)))
-                     :verify? true
-                     :hook (fn [world [op]]
-                             (when (= :resource-ack op)
-                               (swap! acks update (core/world-id world) (fnil inc 0))))})
+                                   (execute [_ r] (.add queue r)))
+                       :verify? true
+                       :hook (fn [world [op]]
+                               (when (= :resource-ack op)
+                                 (swap! acks update (core/world-id world) (fnil inc 0))))})
         child (binding [core/*world* w]
                 (let [t (task (core/sleep 60000))]
                   (core/host-call! w #(do (core/cancel-task! t) (core/fork! w)))))

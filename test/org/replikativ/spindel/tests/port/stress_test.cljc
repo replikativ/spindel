@@ -59,10 +59,10 @@
 
 (defn- queue-work! [w m deadline]
   (core/host-call! w
-                 #(dotimes [i workload-size]
-                    (when (zero? (mod i sample-every))
-                      (check-deadline! deadline))
-                    (core/post! m i))))
+                   #(dotimes [i workload-size]
+                      (when (zero? (mod i sample-every))
+                        (check-deadline! deadline))
+                      (core/post! m i))))
 
 (deftest a-cps-loop-drains-a-queued-mailbox-with-bounded-stack
   (in-world {}
@@ -102,7 +102,7 @@
 
 (defn- row-census [w]
   (core/host-call! w #(frequencies (map (fn [row] (aget ^objects row rw/TYPE))
-                                    (hs/mvals (aget ^objects w rw/W-REG))))))
+                                        (hs/mvals (aget ^objects w rw/W-REG))))))
 
 (deftest bounded-workers-drain-a-large-backlog
   (in-world {:verify? true}

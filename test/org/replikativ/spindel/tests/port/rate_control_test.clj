@@ -119,8 +119,8 @@
         parent-published (promise) child-finished (promise)
         parent-result (promise) child-result (promise)
         stop-parent (core/observe! latest (fn [v _]
-                                          (deliver parent-result v)
-                                          (deliver parent-published true)))
+                                            (deliver parent-result v)
+                                            (deliver parent-published true)))
         stop-child (core/observe! (core/in-world child latest) (fn [v _] (deliver child-result v)))
         worker (future
                  (try

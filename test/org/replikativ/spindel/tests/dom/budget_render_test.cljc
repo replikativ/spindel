@@ -62,7 +62,7 @@
           ;; The callback is posted inside the item; H2 posts the handoff on exit.
           (with-redefs [hs/macrotask! (fn [run] (js/setTimeout run 0))]
             (core/host! w (fn []
-                          (dotimes [_ 3] (core/send-world! w #(swap! ran inc)))
-                          (fx/after-turns env (fn []
-                                                (is (= 3 @ran))
-                                                (done)))))))))))
+                            (dotimes [_ 3] (core/send-world! w #(swap! ran inc)))
+                            (fx/after-turns env (fn []
+                                                  (is (= 3 @ran))
+                                                  (done)))))))))))

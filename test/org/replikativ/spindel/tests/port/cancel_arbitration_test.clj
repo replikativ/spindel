@@ -12,8 +12,8 @@
 ;; operation; cancelling it withdraws that computation's demand.
 (defn- record! [h calls]
   (core/value-async h
-                  (fn [v err?]
-                    (swap! calls conj (if err? [:rejected (core/cancelled? v)] [:resolved v])))))
+                    (fn [v err?]
+                      (swap! calls conj (if err? [:rejected (core/cancelled? v)] [:resolved v])))))
 
 (deftest a-child-completing-inline-after-its-parent-was-cancelled-does-not-resume-it-again
   (with-world [w]

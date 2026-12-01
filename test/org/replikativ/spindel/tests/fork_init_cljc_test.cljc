@@ -81,12 +81,12 @@
                   w (core/world {:verify? true})
                   cid (atom nil)
                   c (core/host-call! w (fn []
-                                       (binding [core/*world* w]
-                                         (task (child-slice w (fn [id st]
-                                                                (is (= @cid id) "the child's copy of the task")
-                                                                (is (= {:k :held} st) "sees its initial state")
-                                                                (finish)))))
-                                       (core/fork! w {:init-state (fn [s _] (assoc s :k :held))})))]
+                                         (binding [core/*world* w]
+                                           (task (child-slice w (fn [id st]
+                                                                  (is (= @cid id) "the child's copy of the task")
+                                                                  (is (= {:k :held} st) "sees its initial state")
+                                                                  (finish)))))
+                                         (core/fork! w {:init-state (fn [s _] (assoc s :k :held))})))]
               (reset! cid (core/world-id c))
               (is (= {:k :held} (core/world-state c)))
               (is (= [@cid] (fork-ids w)))

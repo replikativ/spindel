@@ -698,8 +698,8 @@
            (when-not (contains? (:systems @pe) sid) (throw (unknown-system sid)))
            (check-base! sid b))
          (let [child (core/fork! parent (cond-> {}
-                                        owner (assoc :owner owner)
-                                        init-state (assoc :init-state init-state)))
+                                          owner (assoc :owner owner)
+                                          init-state (assoc :init-state init-state)))
                id (random-uuid)
                rec (atom {:fork/id id :parent phk :parent-fork (:fork-id @pe) :status :open
                           :parent-world-id (core/world-id parent) :child-world-id (core/world-id child)

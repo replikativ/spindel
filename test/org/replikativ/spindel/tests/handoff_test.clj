@@ -66,8 +66,8 @@
          c2 (vworld {:inline? false})
          got (atom #{})]
      (is (nil? (core/host-call! p (fn [] (core/send-world! c1 #(swap! got conj :c1))
-                                  (core/send-world! c2 #(swap! got conj :c2))
-                                  nil)))
+                                    (core/send-world! c2 #(swap! got conj :c2))
+                                    nil)))
          "the caller sees no rejection")
      (is (true? (loop [n 0] (cond (= #{:c1 :c2} @got) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n)))))))
      (doseq [x [p c1 c2]] (core/release-world! x))

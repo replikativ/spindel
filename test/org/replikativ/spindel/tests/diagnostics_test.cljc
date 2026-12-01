@@ -78,9 +78,9 @@
             other (core/world {:verify? true})
             journaled-child (core/fork! other)]
         (is (= :census (core/host-call! w
-                                      #(try (diag/census child)
-                                            (catch #?(:clj Exception :cljs :default) e
-                                              (:spindel/invalid (ex-data e)))))))
+                                        #(try (diag/census child)
+                                              (catch #?(:clj Exception :cljs :default) e
+                                                (:spindel/invalid (ex-data e)))))))
         (is (= (assoc (diag/census w) :watches 0) (diag/census child)))
         (is (= 2 (:worlds (diag/census w))))
         (is (= 1 (:handles (diag/census child))))

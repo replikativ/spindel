@@ -77,7 +77,7 @@
           f (spin (throw failure))]
       (binding [*err* (java.io.StringWriter.)]
         (comb/demand! s {:on-success (fn [v] (swap! ok conj v) (throw (ex-info "callback" {})))
-                        :on-error #(swap! bad conj %)})
+                         :on-error #(swap! bad conj %)})
         (is (= [:value] @ok)) (is (empty? @bad)) (is (= :value (h/result s)))
         (comb/demand! f {:on-error (fn [e] (swap! bad conj e) (throw (ex-info "callback" {})))})
         (is (= [failure] @bad)) (is (= [:err failure] (h/outcome f)))))))

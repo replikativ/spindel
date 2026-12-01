@@ -298,7 +298,7 @@
          (core/write! s 2)
          (is (h/wait-until #(= [:fin] @log)) "cancelled at the second cut")
          (is (= ::core/cancelled (try (core/value @held 1000 ::timeout)
-                                    (catch Throwable e (:spindel/cancelled (ex-data e) e))))
+                                      (catch Throwable e (:spindel/cancelled (ex-data e) e))))
              "the handle reads the cancellation")
          (u))))))
 
@@ -315,7 +315,7 @@
             u (core/observe! c (fn [_ _]))
             census #(do (verify/gc-settle! w)
                         (core/host-call! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
-                                                                (vals (aget ^objects w rw/W-REG)))))))]
+                                                                    (vals (aget ^objects w rw/W-REG)))))))]
         (dotimes [i 100] (core/write! s (inc i)))
         (let [before (census)]
           (dotimes [i 10000] (core/write! s (+ 101 i)))

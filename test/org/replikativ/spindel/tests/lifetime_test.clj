@@ -173,10 +173,10 @@
            t (binding [core/*world* w]
                (task (try
                        (core/offload #(do (deliver entered true)
-                                        (loop []
-                                          (when-not (realized? finish)
-                                            (try (Thread/sleep 5) (catch InterruptedException _))
-                                            (recur)))))
+                                          (loop []
+                                            (when-not (realized? finish)
+                                              (try (Thread/sleep 5) (catch InterruptedException _))
+                                              (recur)))))
                        (finally (swap! a inc)))))]
        (is (= true (deref entered 2000 false)))
        (core/release-world! w)

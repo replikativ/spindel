@@ -78,9 +78,9 @@
                ;; the fork from a host item of w, which first starts a task:
                ;; the child inherits it as runnable work
                (core/host-call! w (fn []
-                                  (binding [core/*world* w]
-                                    (task (swap! seen conj (let [r (recorder)] (conj r (committed? w (first r)))))))
-                                  (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
+                                    (binding [core/*world* w]
+                                      (task (swap! seen conj (let [r (recorder)] (conj r (committed? w (first r)))))))
+                                    (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
            cid (core/world-id c)
            mine (filterv #(= cid (first %)) @seen)]
        (is (= 1 (count mine)) "the child's copy of the task ran once")
@@ -95,9 +95,9 @@
   (checked
    (let [obs (atom [])
          w (core/world {:verify? true
-                      :hook (fn [w item]
-                              (when (= :fork-host (first item))
-                                (swap! obs conj [:observer (second item) (member? w (second item))])))})
+                        :hook (fn [w item]
+                                (when (= :fork-host (first item))
+                                  (swap! obs conj [:observer (second item) (member? w (second item))])))})
          register lt/register-world!
          regs (atom [])
          c (with-redefs [lt/register-world! (fn [family x id & more]
@@ -133,8 +133,8 @@
          n (next-id w)
          got (atom nil)
          e (try (core/fork! w {:init-state (fn [s ctx]
-                                           (reset! got [s ctx])
-                                           (throw (ex-info "init failed" {::init true})))})
+                                             (reset! got [s ctx])
+                                             (throw (ex-info "init failed" {::init true})))})
                 nil
                 (catch clojure.lang.ExceptionInfo e e))]
      (is (::init (ex-data e)) "the initializer's throw is the fork's")
@@ -151,14 +151,14 @@
 
 (deftest a-throwing-observer-does-not-undo-an-accepted-fork
   (let [w (core/world {:verify? true
-                     :hook (fn [_ item]
-                             (when (= :fork-host (first item)) (throw (ex-info "observer failed" {}))))})
+                       :hook (fn [_ item]
+                               (when (= :fork-host (first item)) (throw (ex-info "observer failed" {}))))})
         seen (atom [])
         err (java.io.StringWriter.)
         c (binding [*err* err]
             (core/host-call! w (fn []
-                               (binding [core/*world* w] (task (swap! seen conj (recorder))))
-                               (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
+                                 (binding [core/*world* w] (task (swap! seen conj (recorder))))
+                                 (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
         cid (core/world-id c)]
     (is (some? cid) "the fork returns the child")
     (is (committed? w cid) "the fork is accepted")
@@ -197,8 +197,8 @@
          seen (atom [])]
      (deliver parent w)
      (let [c (core/host-call! w (fn []
-                                (binding [core/*world* w] (task (swap! seen conj (recorder))))
-                                (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))
+                                  (binding [core/*world* w] (task (swap! seen conj (recorder))))
+                                  (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))
            cid (core/world-id c)]
        (is (zero? @nested) "no handoff runs under the parent's gate")
        (is (wait-until #(some (fn [[id]] (= cid id)) @seen)) "the child runs after the gate")
@@ -263,8 +263,8 @@
                                           (on-collect x action))]
              (binding [*err* err]
                (core/host-call! w (fn []
-                                  (binding [core/*world* w] (task (swap! seen conj (recorder))))
-                                  (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))))
+                                    (binding [core/*world* w] (task (swap! seen conj (recorder))))
+                                    (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))))
          cid (core/world-id c)
          [action member-at-install] (get @actions cid)]
      (is (false? @fail-once) "the sweep request failed")
@@ -306,9 +306,9 @@
 (deftest the-release-observer-sees-the-released-world
   (let [seen (atom [])
         w (core/world {:verify? true
-                     :hook (fn [w item]
-                             (when (= :release-world (first item))
-                               (swap! seen conj (aget ^objects w rw/W-RELEASED))))})]
+                       :hook (fn [w item]
+                               (when (= :release-world (first item))
+                                 (swap! seen conj (aget ^objects w rw/W-RELEASED))))})]
     (core/release-world! w)
     (is (= [true] @seen) "T21 is complete when its observer runs")
     (is (true? (core/await-complete w 2000 ::timeout)))))
@@ -321,7 +321,7 @@
 
 (deftest a-failing-report-cannot-interrupt-a-fork
   (let [w (core/world {:verify? true
-                     :hook (fn [_ item] (when (= :fork-host (first item)) (throw (ex-info "observer failed" {}))))})
+                       :hook (fn [_ item] (when (= :fork-host (first item)) (throw (ex-info "observer failed" {}))))})
         closed (proxy [java.io.Writer] []
                  (write [& _] (throw (java.io.IOException. "Stream closed")))
                  (flush [] (throw (java.io.IOException. "Stream closed")))
@@ -377,9 +377,9 @@
      ;; one host item starts two tasks: the first publishes at its savepoint
      ;; while the second is still runnable, so the basis inherits it
      (core/host-call! w (fn []
-                        (binding [core/*world* w]
-                          (task (core/savepoint :s nil) (swap! seen conj (conj (recorder) :resumed)))
-                          (task (swap! seen conj (recorder))))))
+                          (binding [core/*world* w]
+                            (task (core/savepoint :s nil) (swap! seen conj (conj (recorder) :resumed)))
+                            (task (swap! seen conj (recorder))))))
      (is (= 1 (count @pubs)))
      (stale-generation! w)
      (let [i (with-synchronous-maintenance
@@ -426,9 +426,9 @@
      (stale-generation! w)
      (with-synchronous-maintenance
        (core/host-call! w (fn []
-                          (binding [core/*world* w]
-                            (task (core/savepoint :s nil) :after)
-                            (task (swap! seen conj (recorder)))))))
+                            (binding [core/*world* w]
+                              (task (core/savepoint :s nil) :after)
+                              (task (swap! seen conj (recorder)))))))
      (let [p (first @pubs)
            bid (core/world-id (:basis p))]
        (is (member? w bid) "the basis is registered")
@@ -469,9 +469,9 @@
          frozen? (fn [f] (= :frozen (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
      (core/host-call! w (fn []
-                        (binding [core/*world* w]
-                          (task (core/savepoint :s nil) :after)
-                          (task (swap! seen conj (recorder))))))
+                          (binding [core/*world* w]
+                            (task (core/savepoint :s nil) :after)
+                            (task (swap! seen conj (recorder))))))
      (let [p (first @pubs)
            b (:basis p)
            bid (core/world-id b)]

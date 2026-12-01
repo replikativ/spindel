@@ -13,9 +13,9 @@
 
 (defn- settle-loop [d]
   (comb/demand! (spin (loop [i 0]
-                       (if (< i 3)
-                         (do (await (spin nil)) (recur (inc i))) i)))
-               {:on-success d}))
+                        (if (< i 3)
+                          (do (await (spin nil)) (recur (inc i))) i)))
+                {:on-success d}))
 
 (deftest a-child-spawned-from-a-body-runs-its-loop
   (let [d (core/deferred)]
@@ -52,9 +52,9 @@
   (let [child (core/fork! core/*world*) d (promise)
         watched (core/host-call! child #(binding [core/*world* child] (spin :watched)))
         stop (core/observe! watched (fn [_ err?]
-                                    (when-not err?
-                                      (binding [core/*world* child]
-                                        (comb/demand! (looper :watch) {:on-success #(deliver d %)})))))]
+                                      (when-not err?
+                                        (binding [core/*world* child]
+                                          (comb/demand! (looper :watch) {:on-success #(deliver d %)})))))]
     (try (is (= [:watch 3] (deref d 2000 ::timeout)))
          (finally (stop)))))
 
@@ -71,12 +71,12 @@
   (let [handled (atom 0) escaped (atom nil)]
     (try
       (comb/demand! (spin :now)
-                   {:on-success (fn [_]
-                                  (comb/demand!
-                                   (spin (loop [i 0]
-                                           (when (= i 1) (throw (ex-info "callback-bounce" {})))
-                                           (await (spin nil)) (recur (inc i))))
-                                   {:on-error (fn [_] (swap! handled inc))}))})
+                    {:on-success (fn [_]
+                                   (comb/demand!
+                                    (spin (loop [i 0]
+                                            (when (= i 1) (throw (ex-info "callback-bounce" {})))
+                                            (await (spin nil)) (recur (inc i))))
+                                    {:on-error (fn [_] (swap! handled inc))}))})
       (catch Throwable e (reset! escaped e)))
     (is (nil? @escaped)) (is (= 1 @handled))))
 

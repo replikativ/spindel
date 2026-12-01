@@ -181,7 +181,7 @@
 
 (defn- census [w]
   (core/host-call! w #(frequencies (map (fn [r] (aget ^objects r org.replikativ.spindel.impl.rows/TYPE))
-                                    (vals (aget ^objects w org.replikativ.spindel.impl.rows/W-REG))))))
+                                        (vals (aget ^objects w org.replikativ.spindel.impl.rows/W-REG))))))
 
 (defn- runs-and-res [w]
   (let [c (census w)]
@@ -289,18 +289,18 @@
          seen (atom [])
          watch (fn [k ref old new] (swap! seen conj [k (identical? a ref) old new]))]
      (core/host-call! w
-                    (fn []
-                      (binding [core/*world* nil]
-                        (is (identical? w (core/current-world)))
-                        (is (identical? a (add-watch a :k watch)))
-                        (is (= {:k watch} (.getWatches ^clojure.lang.IRef a))))))
+                      (fn []
+                        (binding [core/*world* nil]
+                          (is (identical? w (core/current-world)))
+                          (is (identical? a (add-watch a :k watch)))
+                          (is (= {:k watch} (.getWatches ^clojure.lang.IRef a))))))
      (binding [core/*world* w] (swap! a inc))
      (is (= [[:k true 0 1]] @seen))
      (core/host-call! w
-                    (fn []
-                      (binding [core/*world* nil]
-                        (is (identical? a (remove-watch a :k)))
-                        (is (empty? (.getWatches ^clojure.lang.IRef a))))))
+                      (fn []
+                        (binding [core/*world* nil]
+                          (is (identical? a (remove-watch a :k)))
+                          (is (empty? (.getWatches ^clojure.lang.IRef a))))))
      (binding [core/*world* w] (swap! a inc))
      (is (= 1 (count @seen))))))
 

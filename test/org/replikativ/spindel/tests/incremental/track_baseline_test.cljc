@@ -24,7 +24,7 @@
       (let [x (core/signal [])
             seen (atom [])
             stop (core/observe! (spin (let [i (track x)] (swap! seen conj (summary i)) (:new i)))
-                              (fn [_ _]))]
+                                (fn [_ _]))]
         (try
           (core/swap-deltas! x (fn [v] [(conj v 1) [:op]]))
           (is (= [{:baseline? false :old nil :new [] :deltas nil :old-version nil :version 0}
@@ -69,13 +69,13 @@
         (let [a (core/signal 0) x (core/signal [10])
               seen (atom [])
               stop (core/observe! (spin (try (iv/get-new (track a)) (finally nil))
-                                      (let [i (track x)] (swap! seen conj (summary i)) (:new i)))
-                                (fn [_ _]))]
+                                        (let [i (track x)] (swap! seen conj (summary i)) (:new i)))
+                                  (fn [_ _]))]
           (try
             ;; a's edge has no continuation: the body restarts, and the
             ;; suffix edge on x becomes an adoption baseline
             (core/host-call! w #(do (core/write! a 1)
-                                  (core/swap-deltas! x (fn [v] [(conj v 11) [:op]]))))
+                                    (core/swap-deltas! x (fn [v] [(conj v 11) [:op]]))))
             (is (= [{:baseline? false :old nil :new [10] :deltas nil :old-version nil :version 0}
                     {:baseline? true :old [10] :new [10 11] :deltas [:op] :old-version 0 :version 1}]
                    @seen))

@@ -165,9 +165,9 @@
             d (core/deferred)
             cs (vec (for [i (range 2)]
                       (core/spin (try (await d)
-                                    (finally
-                                      (try (core/write! x [:fin i]) (swap! fins conj i)
-                                           (catch Exception e (swap! errs conj e))))))))
+                                      (finally
+                                        (try (core/write! x [:fin i]) (swap! fins conj i)
+                                             (catch Exception e (swap! errs conj e))))))))
             unobs (mapv #(core/observe! % (fn [_ _])) cs)]
         (Thread/sleep 20)
         (let [c (core/fork! w)]

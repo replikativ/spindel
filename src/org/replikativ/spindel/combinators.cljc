@@ -59,11 +59,11 @@
                   #?(:clj (binding [*out* *err*] (println "demand!" which "callback failed:" t))
                      :cljs (js/console.error "demand!" which "callback failed:" t)))]
      (core/value-async h (fn [v err?]
-                         (try (if err?
-                                (if on-error (on-error v) (report :on-error v))
-                                (when on-success (on-success v)))
-                              (catch #?(:clj Throwable :cljs :default) t
-                                (report (if err? :on-error :on-success) t))))))))
+                           (try (if err?
+                                  (if on-error (on-error v) (report :on-error v))
+                                  (when on-success (on-success v)))
+                                (catch #?(:clj Throwable :cljs :default) t
+                                  (report (if err? :on-error :on-success) t))))))))
 
 (defn blocking
   "A computation of `(f)` run off the world, on `:pool` (an Executor) or the

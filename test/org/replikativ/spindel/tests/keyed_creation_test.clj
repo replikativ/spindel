@@ -715,22 +715,22 @@
         _ (is (= 3 (now c)))
         found (fn [i]
                 (core/host-call! w (fn []
-                                 (let [^objects x (core/row-of c)
-                                       ^java.util.List l (or (aget x i) (let [l (java.util.ArrayList.)] (aset x i l) l))
-                                       first-row (.get ^java.util.List (aget x rw/C-BASIS) 0)]
-                                   (.add l first-row) (.add l first-row)
-                                   (let [v (kv w)]
-                                     (.remove l (int (dec (.size l)))) (.remove l (int (dec (.size l))))
-                                     (set (map :container v)))))))]
+                                     (let [^objects x (core/row-of c)
+                                           ^java.util.List l (or (aget x i) (let [l (java.util.ArrayList.)] (aset x i l) l))
+                                           first-row (.get ^java.util.List (aget x rw/C-BASIS) 0)]
+                                       (.add l first-row) (.add l first-row)
+                                       (let [v (kv w)]
+                                         (.remove l (int (dec (.size l)))) (.remove l (int (dec (.size l))))
+                                         (set (map :container v)))))))]
     (is (= [] (core/host-call! w #(kv w))))
     (is (= #{:basis :rows :physical-basis} (found rw/C-BASIS)))
     (is (= #{:adoption :rows} (found rw/C-ADOPT)))
     (is (= [{:container :kept :key [0 [:x] 0] :comp (hid w c)} {:container :kept :completed true :comp (hid w c)}]
            (core/host-call! w (fn []
-                            (let [^objects x (core/row-of c)]
+                                (let [^objects x (core/row-of c)]
                               ;; a basis row under another key, left by a completed run
-                              (aset x rw/C-KEPT-K {[0 [:x] 0] (.get ^java.util.List (aget x rw/C-BASIS) 0)})
-                              (let [v (kv w)] (aset x rw/C-KEPT-K nil) v)))))
+                                  (aset x rw/C-KEPT-K {[0 [:x] 0] (.get ^java.util.List (aget x rw/C-BASIS) 0)})
+                                  (let [v (kv w)] (aset x rw/C-KEPT-K nil) v)))))
         "the kept keyed prefix of a restart (T11)")
     (is (= [] (core/host-call! w #(kv w))) "restored")
     (u)))
@@ -744,16 +744,16 @@
         _ (is (= 3 (now c)))
         found (fn [pending? mutate]
                 (core/host-call! w (fn []
-                                 (let [^objects x (core/row-of c)
-                                       ^java.util.List basis (aget x rw/C-BASIS)
-                                       saved (java.util.ArrayList. basis)
-                                       epoch (aget x rw/C-EPOCH)]
-                                   (when pending? (aset x rw/C-EPOCH (inc (long epoch))))
-                                   (mutate x (.get basis 0))
-                                   (let [v (verify/key-violations w)]
-                                     (.clear basis) (.addAll basis saved)
-                                     (aset x rw/C-REJ nil) (aset x rw/C-EPOCH epoch)
-                                     (set (map :container v)))))))]
+                                     (let [^objects x (core/row-of c)
+                                           ^java.util.List basis (aget x rw/C-BASIS)
+                                           saved (java.util.ArrayList. basis)
+                                           epoch (aget x rw/C-EPOCH)]
+                                       (when pending? (aset x rw/C-EPOCH (inc (long epoch))))
+                                       (mutate x (.get basis 0))
+                                       (let [v (verify/key-violations w)]
+                                         (.clear basis) (.addAll basis saved)
+                                         (aset x rw/C-REJ nil) (aset x rw/C-EPOCH epoch)
+                                         (set (map :container v)))))))]
     (is (= #{} (found true (fn [x a] (aset x rw/C-REJ [a])))) "a rejected row physically in the basis once is well formed")
     (is (= #{:physical-basis} (found true (fn [x a] (.add ^java.util.List (aget x rw/C-BASIS) a) (aset x rw/C-REJ [a]))))
         "a rejected row twice in the basis: the logical split would hide it")
@@ -777,7 +777,7 @@
     (if-let [x (first xs)]
       (recur (rest xs)
              (conj acc (core/with-key x (spin (swap! runs update x (fnil inc 0))
-                                            [x (= x (iv/get-new (track sel)))]))))
+                                              [x (= x (iv/get-new (track sel)))]))))
       acc)))
 
 (deftest a-restart-readopts-keyed-prefix-creations
@@ -808,7 +808,7 @@
                            (if-let [x (first xs)]
                              (recur (rest xs)
                                     (conj acc (core/with-key x (spin (swap! runs update x (fnil inc 0))
-                                                                   [g x (= x (iv/get-new (track sel)))]))))
+                                                                     [g x (= x (iv/get-new (track sel)))]))))
                              acc))]
                   (swap! ids conj (mapv rid hs))
                   (await-all hs)))
@@ -828,7 +828,7 @@
         log (atom [])
         seen (atom [])
         c (spin (let [k (core/with-key :t (task (swap! log conj :start)
-                                              (try (await never) (finally (swap! log conj :fin)))))
+                                                (try (await never) (finally (swap! log conj :fin)))))
                       s (core/with-key :s (core/signal 0))
                       q (core/with-key :q (aseq [n 0] [n (inc n)]))
                       i (core/with-key :i (spin (iv/get-new (track sel))))]
@@ -1185,12 +1185,12 @@
   (let [counts (atom [])
         parent (atom nil)
         w (core/world {:verify? true :slice-ms nil
-                     :hook (fn [_ [op]]
-                             (when (= :dispatch op)
-                               (let [row (core/row-of @parent)
-                                     unread (aget ^objects row rw/C-UNREAD)]
-                                 (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
-                                                     (if (number? unread) unread (count unread))]))))})]
+                       :hook (fn [_ [op]]
+                               (when (= :dispatch op)
+                                 (let [row (core/row-of @parent)
+                                       unread (aget ^objects row rw/C-UNREAD)]
+                                   (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
+                                                       (if (number? unread) unread (count unread))]))))})]
     (try
       (binding [core/*world* w]
         (let [key-input (atom 0) trigger (core/signal 0) gate (core/deferred) fins (atom 0)

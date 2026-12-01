@@ -151,8 +151,8 @@
   (let [w core/*world*
         census (fn []
                  (core/host-call! w
-                              #(frequencies (map (fn [r] (aget ^objects r rw/TYPE))
-                                                 (vals (aget ^objects w rw/W-REG))))))
+                                  #(frequencies (map (fn [r] (aget ^objects r rw/TYPE))
+                                                     (vals (aget ^objects w rw/W-REG))))))
         finish (core/deferred)
         t (comb/timeout finish 60000 :fallback)]
     (is (= 1 (get (census) rw/T-RES 0)) "the timeout timer is armed")

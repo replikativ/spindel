@@ -432,8 +432,8 @@
            root (spin (el/div (str (iv/get-new (track s)))))
            {:keys [state] :as ctl} (fx/render! env root)
            _ (core/observe! root (fn [vn _]
-                                 (when (= "2" (get-in vn [:children 0 :content]))
-                                   (core/send-world! w #(core/write! s 3)))))]
+                                   (when (= "2" (get-in vn [:children 0 :content]))
+                                     (core/send-world! w #(core/write! s 3)))))]
        (fx/settle! env)
        (fx/write! env s 2)
        (is (= 3 (render/revision state)) "the flush committed the older delivery, a second one the newest")
@@ -545,11 +545,11 @@
                 worker (future
                          (try
                            (core/host! w
-                                     #(do (deliver ctl (render/render! :container root (:discharge mock)))
-                                          (core/value-async root
-                                                          (fn [x _]
-                                                            (deliver read-result x)
-                                                            (wait-for empty-poll)))))
+                                       #(do (deliver ctl (render/render! :container root (:discharge mock)))
+                                            (core/value-async root
+                                                              (fn [x _]
+                                                                (deliver read-result x)
+                                                                (wait-for empty-poll)))))
                            true
                            (finally (deliver handed-off (.size q)))))]
             (try

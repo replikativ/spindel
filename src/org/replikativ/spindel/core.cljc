@@ -2135,8 +2135,8 @@
     (s! r rw/R-FINS (update (g r rw/R-FINS) :regions pop))
     (s! r rw/R-INFIN (inc (long (or (g r rw/R-INFIN) 0))))
     (commit! (processing-world*) (if-let [[region [v error?] k ek] (:pending (g r rw/R-FINS))]
-                     [:finalizer-enter (id-of r) region (if error? 2 1) (log-result [v error?]) [:opaque k] [:opaque ek]]
-                     [:finally-exit (id-of r)]))))
+                                   [:finalizer-enter (id-of r) region (if error? 2 1) (log-result [v error?]) [:opaque k] [:opaque ek]]
+                                   [:finally-exit (id-of r)]))))
 
 (defn ^:no-doc leave-finalizer!
   "The finally clause entered by `exit-finally!` ended (also by a throw).
@@ -2154,14 +2154,14 @@
          (do (s! r rw/R-FINS (dissoc (g r rw/R-FINS) :pending))
              (s! r rw/R-INFIN (dec n))
              (receipt-commit! (processing-world*) (if (and boundary outcome)
-                                      (let [[region [_ body-failed?] k ek] boundary
-                                            route (cond (== 1 (gl r rw/R-MODE)) :cancelled
-                                                        (or body-failed? (second outcome)) :unwind
-                                                        :else :returned)]
-                                        [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
-                                         [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
-                                         (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
-                                      [:finally-leave (id-of r)]))))))))
+                                                    (let [[region [_ body-failed?] k ek] boundary
+                                                          route (cond (== 1 (gl r rw/R-MODE)) :cancelled
+                                                                      (or body-failed? (second outcome)) :unwind
+                                                                      :else :returned)]
+                                                      [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
+                                                       [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
+                                                       (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
+                                                    [:finally-leave (id-of r)]))))))))
 
 (defn ^:no-doc begin-finalizer!
   "T23. Keep the protected outcome on the run until the clause exits."

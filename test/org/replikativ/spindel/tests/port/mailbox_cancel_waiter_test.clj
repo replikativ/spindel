@@ -15,7 +15,7 @@
     (is (core/cancelled? (second (outcome cancelled))))
     (is (= [:m1]
            (core/value (task (loop [n (count [:m1]) acc []]
-                             (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
+                               (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
 
 (deftest test-cancelled-direct-waiter-preserves-message
   (let [m (core/mailbox) received (atom ::none)
@@ -26,7 +26,7 @@
     (is (core/cancelled? (second (outcome cancelled))))
     (is (= [:m1]
            (core/value (task (loop [n (count [:m1]) acc []]
-                             (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
+                               (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
 
 (deftest test-wedge-shape-matches-production
   (let [m (core/mailbox) received (atom ::none)
@@ -37,4 +37,4 @@
     (is (core/cancelled? (second (outcome cancelled))))
     (is (= [:lost :q1 :q2 :q3]
            (core/value (task (loop [n (count [:lost :q1 :q2 :q3]) acc []]
-                             (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
+                               (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))

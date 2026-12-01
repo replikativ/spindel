@@ -92,9 +92,9 @@
            flush! #(core/no-inline (core/host! w (fn [] (swap! log conj :flush))))]
        (dotimes [i k]
          (core/observe! s (fn [v _]
-                          (when (= 1 v)
-                            (swap! log conj i)
-                            (when (zero? i) @(future (flush!)))))))
+                            (when (= 1 v)
+                              (swap! log conj i)
+                              (when (zero? i) @(future (flush!)))))))
        (core/write! s 1)
        (is (= (range budget) @log) "the caller's turn ran a budget's worth of the batch")
        (is (= 1 (.size q)) "the rest is handed to the drainer")
@@ -116,9 +116,9 @@
   [s k log]
   (dotimes [i k]
     (core/observe! s (fn [v _]
-                     (when (= 1 v)
-                       (swap! log conj i)
-                       (busy-ms! 3))))))
+                       (when (= 1 v)
+                         (swap! log conj i)
+                         (busy-ms! 3))))))
 
 #?(:clj
    (deftest callbacks-count-toward-the-time-slice
@@ -241,7 +241,7 @@
              delivery (atom nil)]
          (core/observe! s (fn [v _] (when (= 1 v) (reset! delivery @items))))
          (core/host! w #(do (core/write! s 1)
-                          (dotimes [_ 30] (core/send-world! w (fn [] (swap! items inc))))))
+                            (dotimes [_ 30] (core/send-world! w (fn [] (swap! items inc))))))
          (loop [] (when-let [r (.poll q)] (.run ^Runnable r) (recur)))
          (is (= 30 @items))
          (is (and (number? @delivery) (< @delivery 30)))
@@ -255,6 +255,6 @@
     (core/observe! s (fn [v _] (when (= 1 v) (reset! seen @ran))))
     (binding [core/*world* w]
       (core/host! w #(do (core/write! s 1)
-                       (dotimes [_ 20] (core/task (swap! ran inc))))))
+                         (dotimes [_ 20] (core/task (swap! ran inc))))))
     (is (and (number? @seen) (< @seen 20)))
     (core/release-world! w)))

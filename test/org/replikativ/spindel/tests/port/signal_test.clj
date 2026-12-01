@@ -408,7 +408,7 @@
 
 (deftest test-signal-interval-destructuring
   (let [s (core/signal 10) c (spin (let [{:keys [new old deltas]} (track s)]
-                                   {:new new :old old :deltas deltas}))]
+                                     {:new new :old old :deltas deltas}))]
     (is (= 10 (:new (core/value c))))))
 
 (deftest test-signal-get-detailed

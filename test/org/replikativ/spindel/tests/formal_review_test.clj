@@ -136,17 +136,17 @@
   (let [depths (atom [])
         orig @#'core/slice!]
     (with-redefs [core/slice! (fn [r g]
-                              (let [r* (#'core/processing-run*)]
-                                (swap! depths conj (boolean (and r* (aget ^objects r* rw/R-SLICE)))))
-                              (orig r g))]
+                                (let [r* (#'core/processing-run*)]
+                                  (swap! depths conj (boolean (and r* (aget ^objects r* rw/R-SLICE)))))
+                                (orig r g))]
       (checked
        (let [w (vworld)]
          (binding [core/*world* w]
            (let [c (spin (+ 1 2)) d (spin (+ 3 4)) seen (promise) seen2 (promise)]
              (is (= :ok (core/value (task (core/observe! c (fn [v _] (deliver seen v)))
-                                        (core/value-async d (fn [v _] (deliver seen2 v)))
-                                        :ok)
-                                  1000 ::timeout)))
+                                          (core/value-async d (fn [v _] (deliver seen2 v)))
+                                          :ok)
+                                    1000 ::timeout)))
              (is (= [3 7] [(deref seen 1000 ::none) (deref seen2 1000 ::none)]))
              (is (not-any? true? @depths) "no slice starts while another run holds the slice")
              (is (= 2 (core/value (task (inc (await (spin 1)))) 1000 ::timeout)) "awaits unchanged"))))))))
@@ -215,15 +215,15 @@
              _ (reset! cell b)]
          (is (vector? (try (core/value a 1000 ::timeout) (catch clojure.lang.ExceptionInfo e [:err (ex-message e)]))))
          (core/host-call! w
-                      (fn []
-                        (doseq [row (hs/mvals (aget ^objects w rw/W-REG))
-                                :when (and (== rw/T-EDGE (aget ^objects row rw/TYPE))
-                                           (== rw/EK-DEP (aget ^objects row rw/E-KIND)))]
-                          (let [c (#'core/rv w (aget ^objects row rw/E-CRED))
-                                d (#'core/rv w (aget ^objects row rw/E-DEBTOR))]
-                            (when (and (== rw/T-COMP (aget ^objects c rw/TYPE)) (== rw/T-COMP (aget ^objects d rw/TYPE)))
-                              (is (> (long (aget ^objects c rw/C-RANK)) (long (aget ^objects d rw/C-RANK)))
-                                  "I12 on every live dep edge"))))))
+                          (fn []
+                            (doseq [row (hs/mvals (aget ^objects w rw/W-REG))
+                                    :when (and (== rw/T-EDGE (aget ^objects row rw/TYPE))
+                                               (== rw/EK-DEP (aget ^objects row rw/E-KIND)))]
+                              (let [c (#'core/rv w (aget ^objects row rw/E-CRED))
+                                    d (#'core/rv w (aget ^objects row rw/E-DEBTOR))]
+                                (when (and (== rw/T-COMP (aget ^objects c rw/TYPE)) (== rw/T-COMP (aget ^objects d rw/TYPE)))
+                                  (is (> (long (aget ^objects c rw/C-RANK)) (long (aget ^objects d rw/C-RANK)))
+                                      "I12 on every live dep edge"))))))
          (core/release-world! w)
          (is (true? (core/await-complete w 2000 ::timeout))))))))
 

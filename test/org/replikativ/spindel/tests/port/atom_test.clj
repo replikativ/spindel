@@ -18,8 +18,8 @@
 
 (deftest test-atom-in-spin-context
   (is (= [1 2] (core/value (task (let [cache (core/atom [])]
-                                 (swap! cache conj 1)
-                                 (swap! cache conj 2)))))))
+                                   (swap! cache conj 1)
+                                   (swap! cache conj 2)))))))
 
 (deftest test-atom-watchers
   (let [a (core/atom 0) calls (atom [])]

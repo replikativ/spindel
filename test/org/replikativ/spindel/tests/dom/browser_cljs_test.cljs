@@ -203,10 +203,10 @@
                                            ;; the acknowledgement: a read queued behind the
                                            ;; handler's wait and withdrawal
                                            (core/value-async (:root @state)
-                                                           (fn [_ _]
-                                                             (is (= "12a" (.-value input)) "the P4 scope: no asynchronous restore")
-                                                             ((:unmount! ctl))
-                                                             (done))))))))))))
+                                                             (fn [_ _]
+                                                               (is (= "12a" (.-value input)) "the P4 scope: no asynchronous restore")
+                                                               ((:unmount! ctl))
+                                                               (done))))))))))))
 
 (deftest cb5g-a-queued-callback-after-the-withdrawal
   (with-world {:budget 2}
@@ -224,10 +224,10 @@
                                            (set! (.-value input) "999")
                                            ;; the acknowledgement: a callback queued behind the late one
                                            (core/value-async ack
-                                                           (fn [_ _]
-                                                             (is (= "999" (.-value input)) "the late callback writes nothing")
-                                                             ((:unmount! ctl))
-                                                             (done))))))))))))
+                                                             (fn [_ _]
+                                                               (is (= "999" (.-value input)) "the late callback writes nothing")
+                                                               ((:unmount! ctl))
+                                                               (done))))))))))))
 
 (deftest cb5h-the-callback-defers-to-a-flush-that-spills
   (async done*
@@ -251,14 +251,14 @@
                                                                       (when this? (reset! hit budget))
                                   ;; the acknowledgement: a read queued behind the flush
                                                                       (core/value-async (:root @state)
-                                                                                      (fn [_ _]
-                                                                                        (when this?
-                                                                                          (is (= 2 (render/revision state)) "the flush commits")
-                                                                                          (is (= "12a" (.-value input)) "but does not restore"))
-                                                                                        ((:unmount! ctl))
-                                                                                        (later 0 (fn []
-                                                                                                   (core/release-world! w)
-                                                                                                   (try-budget (inc budget))))))))))))))]
+                                                                                        (fn [_ _]
+                                                                                          (when this?
+                                                                                            (is (= 2 (render/revision state)) "the flush commits")
+                                                                                            (is (= "12a" (.-value input)) "but does not restore"))
+                                                                                          ((:unmount! ctl))
+                                                                                          (later 0 (fn []
+                                                                                                     (core/release-world! w)
+                                                                                                     (try-budget (inc budget))))))))))))))]
            (try-budget 3))))
 
 (deftest cb5i-liveness

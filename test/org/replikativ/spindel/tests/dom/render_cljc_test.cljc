@@ -41,8 +41,8 @@
                     root (spin (el/div (str (iv/get-new (track s)))))
                     ctl (volatile! nil)]
                 (core/observe! root (fn [vn _]
-                                    (when (= "2" (get-in vn [:children 0 :content]))
-                                      ((:unmount! @ctl)))))
+                                      (when (= "2" (get-in vn [:children 0 :content]))
+                                        ((:unmount! @ctl)))))
                 (let [{:keys [state] :as c} (render/render! :container root (:discharge m))]
                   (vreset! ctl c)
                   (render/on-revision state 1

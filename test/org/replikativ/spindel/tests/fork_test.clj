@@ -259,14 +259,14 @@
   (let [w (core/world) other (core/world)]
     (holding-the-gate w 300)
     (let [r (core/value (binding [core/*world* other]
-                        (task (try (core/fork! w) :forked
-                                   (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
-                      2000 ::timeout)]
+                          (task (try (core/fork! w) :forked
+                                     (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
+                        2000 ::timeout)]
       (is (= :busy r)))
     (Thread/sleep 350)
     (is (= :forked (core/value (binding [core/*world* other]
-                               (task (core/release-world! (core/fork! w)) :forked))
-                             2000 ::timeout))
+                                 (task (core/release-world! (core/fork! w)) :forked))
+                               2000 ::timeout))
         "an idle world forks at once")
     (core/release-world! other)
     (core/release-world! w)))

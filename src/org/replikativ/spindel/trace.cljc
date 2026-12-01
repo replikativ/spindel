@@ -180,10 +180,10 @@
                       ;; the anchor's entry and everything before it are the
                       ;; fork's own trace already; this site is decided anew
                       (core/update-in-world! (:savepoint/world fork) [:savepoint/trace]
-                                           (fn [t] (let [t (or t empty-trace)]
-                                                     (-> t
-                                                         (update :trace/entries dissoc address)
-                                                         (update :trace/order (fn [o] (vec (remove #{address} o))))))))
+                                             (fn [t] (let [t (or t empty-trace)]
+                                                       (-> t
+                                                           (update :trace/entries dissoc address)
+                                                           (update :trace/order (fn [o] (vec (remove #{address} o))))))))
                       (decide-site! fork site-opts))
                     reject)))))))
 

@@ -81,8 +81,8 @@
          p (s/interpreter {:bindings {'d d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (fn [world interpreter]
-                                    (or (get @registry world)
-                                        (get (swap! registry assoc world (sci/fork interpreter)) world))))
+                                   (or (get @registry world)
+                                       (get (swap! registry assoc world (sci/fork interpreter)) world))))
          t (ev w p "(def state (atom [])) (def t (task (let [x (await d)] (swap! state conj x) @state))) t")
          child (core/fork! w)
          evaluation (future (ev w p "[:parent @t]"))]

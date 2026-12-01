@@ -199,8 +199,8 @@
               (:spindel/invalid
                (binding [core/*world* w]
                  (core/value (core/spin (try (task-with {:fork-local true} 1) nil
-                                         (catch clojure.lang.ExceptionInfo e (ex-data e))))
-                           1000 ::timeout))))))
+                                             (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                             1000 ::timeout))))))
      (testing "unknown options are refused"
        (is (thrown? clojure.lang.ExceptionInfo (binding [core/*world* w] (task-with {:nope 1} 1)))))
      (done! w))))
@@ -212,9 +212,9 @@
        (is (= :fork-local
               (binding [core/*world* w]
                 (core/value (task-with {:fork-local true}
-                                     (try (core/fork) nil
-                                          (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e)))))
-                          1000 ::timeout)))))
+                                       (try (core/fork) nil
+                                            (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e)))))
+                            1000 ::timeout)))))
      (testing "detach of an unmarked task into a fork-local scope"
        (let [scope (promise) inner (promise) d (binding [core/*world* w] (core/deferred))]
          (binding [core/*world* w]
@@ -369,7 +369,7 @@
 
 (defn- waiters [c h]
   (core/host-call! c #(.size ^java.util.ArrayDeque
-                     (aget ^objects (core/row-of (core/in-world c h)) org.replikativ.spindel.impl.rows/X-WAITERS))))
+                       (aget ^objects (core/row-of (core/in-world c h)) org.replikativ.spindel.impl.rows/X-WAITERS))))
 
 (deftest a-retired-consuming-waiter-leaves-the-fifo
   (checked

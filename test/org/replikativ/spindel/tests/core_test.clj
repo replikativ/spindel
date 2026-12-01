@@ -160,8 +160,8 @@
          (is (= [:saw :no-await] (core/value d 1000 ::timeout)))
          (is (= [[] []]
                 (core/host-call! w #(mapv (fn [x] (mapv (fn [e] (boolean (aget ^objects e rw/E-ARMED)))
-                                                    (aget ^objects (core/row-of x) rw/OUTS)))
-                                      [a b])))
+                                                        (aget ^objects (core/row-of x) rw/OUTS)))
+                                          [a b])))
              "T11 cuts the fired sibling on b and T12 releases the unread edge on a")
          (core/write! b 30)
          (is (= [:saw :no-await] (core/value d 1000 ::timeout)) "the creditor settles after a later write")

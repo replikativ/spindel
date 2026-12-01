@@ -33,8 +33,8 @@
                handle (binding [core/*world* world]
                         (core/task
                          (core/await-op (fn [succeed _]
-                                        (reset! started? true)
-                                        (succeed nil)))))]
+                                          (reset! started? true)
+                                          (succeed nil)))))]
       ;; The executor runs the start in a later JS macrotask.
            (core/cancel-task! handle)
            (checked-outcome! world handle done

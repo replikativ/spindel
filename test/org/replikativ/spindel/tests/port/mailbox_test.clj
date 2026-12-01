@@ -46,14 +46,14 @@
   (let [m (core/mailbox)]
     (dotimes [i 10] (m i))
     (is (= (range 10) (core/value (task (loop [i 0 acc []]
-                                        (if (< i 10) (recur (inc i) (conj acc (take! m))) acc))))))))
+                                          (if (< i 10) (recur (inc i) (conj acc (take! m))) acc))))))))
 
 (deftest test-mailbox-multiple-producers
   (let [m (core/mailbox)
         producers (mapv (fn [i] (future (dotimes [j 10] (m [i j])))) (range 10))]
     (doseq [p producers] (is (nil? (deref p 5000 ::timeout))))
     (let [results (core/value (task (loop [i 0 acc []]
-                                    (if (< i 100) (recur (inc i) (conj acc (take! m))) acc))))]
+                                      (if (< i 100) (recur (inc i) (conj acc (take! m))) acc))))]
       (is (= 100 (count results)))
       (is (= 100 (count (distinct results)))))))
 
