@@ -10,9 +10,9 @@
 
    **Retired spellings** (`retired-spellings`) are rejected with an error
    that names the current spelling: `eval-string` pre-scans the whole
-   program (`check-retired!`) and evaluates none of its forms, and a
-   `require`, `:refer` or `:as` of a retired namespace throws where it is
-   evaluated (an installed `:load-fn`).
+   program (`check-retired!`) and evaluates none of its forms; a `require`,
+   `:refer` or `:as` of a retired namespace throws where it is evaluated,
+   and the namespaces are read-only, so code cannot define them.
 
    **Expansion.** The macros are host functions run by SCI's macroexpander.
    They take the body apart as the host macros do (`register-finally`, the
@@ -711,7 +711,13 @@
    qualified name in one, in any position. Throws `::retired` with the
    current spelling for the first one, before any form is evaluated;
    returns nil otherwise. `eval-string` calls it; embedders that evaluate
-   stored programs another way call it first."
+   stored programs another way call it first.
+
+   It reads tokens, not forms: names built at run time (`(require (symbol
+   ...))`, `read-string`, `load-string`) are not seen (the read-only
+   namespaces still refuse them when they run), and it conservatively
+   rejects retired names inside `#_`, unselected `#?` branches and quoted
+   data."
   [source]
   (doseq [tok (re-seq source-token source)
           :when (not (#{\" \; \\} (first tok)))
@@ -719,14 +725,26 @@
     (when-let [use (and (re-find #"^org\.replikativ\.spindel\." tok) (retired-use sym))]
       (throw (retired-ex sym use)))))
 
-(defn- refusing-load-fn
-  "An SCI `:load-fn` that refuses retired namespaces (a require, `:refer`
-   or `:as` of one throws there) and delegates the rest to `prev`."
-  [prev]
-  (fn [{:keys [namespace] :as m}]
-    (if-let [use (retired-use namespace)]
-      (throw (retired-ex namespace use))
-      (when prev (prev m)))))
+(defn- install-retired!
+  "Registers each retired namespace read-only (no new names, no `in-ns`
+   definitions, no reload) with macros that refuse its retired names at
+   compile time, and a `:sci.impl/required-fn` that makes every `require`,
+   `:refer` or `:as` of it throw. The current spelling is in the error."
+  [ctx surface]
+  (doseq [[ns-sym names] retired-spellings
+          :let [names (if (= ns-sym retired-core-ns)
+                        (into names (map (fn [n] [n (str core-ns "/" n)])) surface)
+                        names)
+                n* (sci/create-ns ns-sym {:sci/built-in true
+                                          :sci.impl/required-fn
+                                          (fn [_] (throw (retired-ex ns-sym (:ns names))))})]]
+    (sci/add-namespace! ctx ns-sym
+                        (into {:obj n*}
+                              (map (fn [[n use]]
+                                     (let [sym (symbol (str ns-sym) (str n))]
+                                       [n (sci/new-macro-var n (fn [& _] (throw (retired-ex sym use)))
+                                                             (read-only n*))])))
+                              (dissoc names :ns)))))
 
 (defn install!
   "Installs the body surface into the forkable SCI context `ctx` (created
@@ -744,9 +762,11 @@
      how many open finally regions were closed without their finalizers).
 
    Code then acts in the world the host binds (`core/*world*`) or, inside a
-   body, in the world of the slice. A `require` of a retired namespace
-   (`retired-spellings`) throws with the current spelling; `eval-string`
-   rejects a program that names one before evaluating any form."
+   body, in the world of the slice. The retired namespaces
+   (`retired-spellings`) are registered read-only: a `require`, `:refer`
+   or `:as` of one throws, and so does compiling a call of one of their
+   names, each with the current spelling; `eval-string` rejects a program
+   that names one before evaluating any form."
   ([ctx] (install! ctx {}))
   ([ctx {:keys [select effects slice-budget-ms on-abandon] :as opts}]
    (lineage ctx)
@@ -788,7 +808,7 @@
                                   (into {} (map (fn [[n f]] [n (sci/new-macro-var n f (read-only n*))])) ms)
                                   (into {} (map (fn [n] [n (sci/new-var n (outside n) (read-only n*))]))
                                         (keys builtin-effects)))))
-     (swap! (:env ctx) update :load-fn refusing-load-fn)
+     (install-retired! ctx (concat (keys ms) (keys builtin-effects)))
      (doseq [[s h] effects] (expose-effect! ctx s h))
      ctx)))
 

@@ -189,18 +189,48 @@
      (is (= [] @ran) "no form of the program ran, not even the earlier task")
      (core/release-world! w))))
 
+(defn- retired-data
+  "The ::retired ex-data in the cause chain of evaluating `src` directly
+   in SCI (no pre-scan), or nil."
+  [ctx src]
+  (try (sci/eval-string* ctx src) nil
+       (catch Exception e
+         (some #(when (:retired (ex-data %)) (ex-data %))
+               (take-while some? (iterate ex-cause e))))))
+
 (deftest a-require-of-a-retired-namespace-throws-where-it-runs
-  ;; embedders that evaluate through SCI directly still meet the require
+  ;; embedders that evaluate through SCI directly still meet the retirement
   (checked
    (let [ctx (s/interpreter)]
-     (doseq [src ["(require '[org.replikativ.spindel.spin.cps :refer [spin]])"
-                  "(require '[org.replikativ.spindel.effects.await :as aw])"
-                  "(require 'org.replikativ.spindel.v2.core)"]]
-       (let [e (try (sci/eval-string* ctx src) nil
-                    (catch Exception e
-                      (some #(when (:retired (ex-data %)) (ex-data %))
-                            (take-while some? (iterate ex-cause e)))))]
-         (is (= ::ssci/retired (:type e)) src))))))
+     (doseq [[src use] [["(require '[org.replikativ.spindel.spin.cps :refer [spin]])" #"core/task"]
+                        ["(require '[org.replikativ.spindel.effects.await :as aw])" #"core/await"]
+                        ["(require 'org.replikativ.spindel.v2.core)" #"org\.replikativ\.spindel\.core"]
+                        ["(org.replikativ.spindel.spin.cps/spin 1)" #"core/spin"]
+                        ["(org.replikativ.spindel.v2.core/task 1)" #"org\.replikativ\.spindel\.core/task"]]]
+       (let [e (retired-data ctx src)]
+         (is (= ::ssci/retired (:type e)) src)
+         (is (re-find use (str (:use e))) src))))))
+
+(deftest a-retired-namespace-cannot-be-redefined
+  (checked
+   (let [ctx (s/interpreter)
+         hijack (str "(in-ns (symbol (str \"org.replikativ.spindel.\" \"spin.cps\")))"
+                     "(defmacro spin [& body] `(do ~@body))")]
+     (is (thrown? Exception (sci/eval-string* ctx hijack)) "no new name in a retired namespace")
+     (sci/eval-string* ctx "(in-ns 'user)")
+     (is (= ::ssci/retired (:type (retired-data ctx "(require '[org.replikativ.spindel.spin.cps :refer [spin]])")))
+         "a later require still refuses")
+     (is (= ::ssci/retired (:type (retired-data ctx "(org.replikativ.spindel.spin.cps/spin 1)")))
+         "and so does a qualified call"))))
+
+(deftest the-pre-scan-is-conservative-about-reader-forms
+  ;; names inside reader conditionals, syntax-quote, metadata and #_ count
+  (doseq [src ["#?(:cljs org.replikativ.spindel.spin.cps/spin :clj 1)"
+               "`(org.replikativ.spindel.spin.cps/spin 1)"
+               "^{:tag org.replikativ.spindel.v2.core/task} []"
+               "#_(org.replikativ.spindel.effects.await/await 1) 2"
+               "'(org.replikativ.spindel.v2.core/spin)"]]
+    (is (= ::ssci/retired (:type (try (ssci/check-retired! src) nil (catch Exception e (ex-data e))))) src)))
 
 (deftest check-retired-is-exported-for-stored-programs
   (is (nil? (ssci/check-retired! "(task (await (task 1)))")))
