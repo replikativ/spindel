@@ -30,9 +30,9 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}]
 
  :rows
- [{:id "I1" :title "ownership" :status :proved
+ [{:id "I1" :title "ownership" :status :partial
    :theorems [step-lit-i1-total step-lit-i1-scope-total step-lit-i1-owners-total]
-   :gap "Proved. The §6 wording names what the model reads (docs/readings.md I1-1, I1-2, spec aligned): computation run scopes and run scopes of computation-owned tasks have no parent, detached tasks no owner. The predicate is still wider than the first: it allows parent 0 for any scope kind. Also Z#23 and Z#25."}
+   :gap "§6 I1 (spec aligned, docs/readings.md I1-1, I1-2) names two exceptions the model's predicate does not state: it allows parent 0 for every scope kind (§6: only a computation run's scope and the run scope of a computation-owned task), and owner 0 for every task, without the clause that a detached task only finishes its cleanup. Narrowing the predicate is model work. Also Z#23 and Z#25."}
   {:id "I2" :title "referential integrity" :status :partial
    :theorems [step-well-formed-total i2-live-basis-target step-chain]
    :gap "Edges reference existing rows and current computation runs' members exist; basis validity across raw edits and provisional demotions, and members of task and stale computation runs, are open."}
@@ -50,7 +50,7 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :gap "Proved at the opaque cleanup boundary only; continuations are opaque ids, so placement inside host code is outside the model."}
   {:id "I7" :title "idle shape" :status :partial
    :theorems [step-lit-i7-total step-lit-i7-basis-total i7-idle-not-creditor]
-   :gap "No incoming wait or observe edge on an idle computation is open (incoming dep edges follow from I14)."}
+   :gap "No incoming wait or observe edge on an idle computation is open (incoming dep edges follow from I14), and no predicate states that an idle computation has no prefix candidates (F5)."}
   {:id "I8" :title "closed scopes" :status :partial
    :theorems [step-lit-i8-total]
    :gap "Rests on the model-only guard `cur-closed` (a spawn or creation in a closed current scope is refused); that it never fires (P10) is open."}
@@ -115,4 +115,4 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
   {:id "G5" :title "verification gate (spec §0)" :status :partial
    :theorems [inv-step reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
-   :gap "The gate's wording (spec §0, 2026-12-01) states exactly this table: partial rows I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12; I11b a census gate; T27, the lexical steps and the oracle's allocator skips outside the inductions."}]}
+   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; T27 (well-formedness only), the lexical steps and the oracle's allocator skips outside the inductions."}]}

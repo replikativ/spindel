@@ -20,8 +20,8 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 
 | status | rows |
 |---|---:|
-| proved | 23 |
-| partial | 11 |
+| proved | 22 |
+| partial | 12 |
 | open | 1 |
 | out of scope | 1 |
 | **total** | 36 |
@@ -39,13 +39,13 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 
 | Item | Status | Theorems | Gap |
 |---|---|---|---|
-| I1 ownership | proved | `step-lit-i1-total` (spindel/inv/i1_runs.clj:1648), `step-lit-i1-scope-total` (spindel/inv/i1_scopes.clj:587), `step-lit-i1-owners-total` (spindel/inv/i1_owners.clj:1026) | Proved. The §6 wording names what the model reads (docs/readings.md I1-1, I1-2, spec aligned): computation run scopes and run scopes of computation-owned tasks have no parent, detached tasks no owner. The predicate is still wider than the first: it allows parent 0 for any scope kind. Also Z#23 and Z#25. |
+| I1 ownership | partial | `step-lit-i1-total` (spindel/inv/i1_runs.clj:1648), `step-lit-i1-scope-total` (spindel/inv/i1_scopes.clj:587), `step-lit-i1-owners-total` (spindel/inv/i1_owners.clj:1026) | §6 I1 (spec aligned, docs/readings.md I1-1, I1-2) names two exceptions the model's predicate does not state: it allows parent 0 for every scope kind (§6: only a computation run's scope and the run scope of a computation-owned task), and owner 0 for every task, without the clause that a detached task only finishes its cleanup. Narrowing the predicate is model work. Also Z#23 and Z#25. |
 | I2 referential integrity | partial | `step-well-formed-total` (spindel/inv/base.clj:2152), `i2-live-basis-target` (spindel/inv/base.clj:1874), `step-chain` (spindel/inv/members/step.clj:915) | Edges reference existing rows and current computation runs' members exist; basis validity across raw edits and provisional demotions, and members of task and stale computation runs, are open. |
 | I3 liveness | partial | `step-i3-inv` (spindel/completion/quiet_world.clj:319) | Proved for the roots as modelled, but roots 5 and 6 are vacuous in layer 1: no transition creates a publication or a pending activation, so a row the spec keeps through them is outside the statement (open-questions 3, notes/hardening-2026-12.md item 7). |
 | I4 work is reachable | proved | `reach-i4` (spindel/top.clj:98), `step-i4-p3` (spindel/inv/base.clj:2167), `step-chain-to-i1-runs` (spindel/inv/i1_runs.clj:1625) | None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`. |
 | I5 consumption | proved | `step-i5-wait` (spindel/inv.clj:3983), `step-lit-i5-dep-final-total` (spindel/inv/i5.clj:2212), `step-i5-seen-total` (spindel/inv/base.clj:3121) | None for Item steps. Pending host waits (T22) are the §6 exception to "no wait edge without its activation" (docs/readings.md I5-1, spec aligned). |
 | I6 continuation placement | partial | `sealed-continuation-placement` (spindel/cleanup.clj:84) | Proved at the opaque cleanup boundary only; continuations are opaque ids, so placement inside host code is outside the model. |
-| I7 idle shape | partial | `step-lit-i7-total` (spindel/inv/base.clj:2219), `step-lit-i7-basis-total` (spindel/inv/base.clj:2223), `i7-idle-not-creditor` (spindel/inv/idle.clj:2423) | No incoming wait or observe edge on an idle computation is open (incoming dep edges follow from I14). |
+| I7 idle shape | partial | `step-lit-i7-total` (spindel/inv/base.clj:2219), `step-lit-i7-basis-total` (spindel/inv/base.clj:2223), `i7-idle-not-creditor` (spindel/inv/idle.clj:2423) | No incoming wait or observe edge on an idle computation is open (incoming dep edges follow from I14), and no predicate states that an idle computation has no prefix candidates (F5). |
 | I8 closed scopes | partial | `step-lit-i8-total` (spindel/inv/i8.clj:1990) | Rests on the model-only guard `cur-closed` (a spawn or creation in a closed current scope is refused); that it never fires (P10) is open. |
 | I9 unwinding | proved | `step-i9` (spindel/inv.clj:3941), `step-lit-i9-res-total` (spindel/inv/base.clj:2217) | Item steps; the lexical steps T23–T26 have separate lemmas (`t23-preserves-i9` …) outside the induction. |
 | I10 runs | proved | `step-lit-i10-current-total` (spindel/inv/i10.clj:3651), `alive-run-latest-i10-comp` (spindel/inv/alive_runs.clj:896), `step-lit-i10-task-total` (spindel/inv/base.clj:2214), `step-i10-slice` (spindel/inv.clj:1990) | None for Item steps. |
@@ -74,4 +74,4 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
 | P11 h-mark and h-mem2 are step invariants | proved | `step-h-mark-total` (spindel/inv/marks_step.clj:1658), `step-h-mem2-total` (spindel/inv/members/step.clj:937) | None. |
 | P12 I14 acyclic | proved | `step-i14-total` (spindel/inv/i14.clj:2537) | None. |
 | D0 one slice holder | proved | `reach-d0` (spindel/top.clj:87) | The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items. |
-| G5 verification gate (spec §0) | partial | `inv-step` (spindel/top.clj:56), `reach-inv` (spindel/top.clj:80), `reach-i4` (spindel/top.clj:98), `reach-l1` (spindel/top.clj:124), `sys-reach-inv` (spindel/layer2/top.clj:95), `mv-refinement` (spindel/layer2/mvcc.clj:2626) | The gate's wording (spec §0, 2026-12-01) states exactly this table: partial rows I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12; I11b a census gate; T27, the lexical steps and the oracle's allocator skips outside the inductions. |
+| G5 verification gate (spec §0) | partial | `inv-step` (spindel/top.clj:56), `reach-inv` (spindel/top.clj:80), `reach-i4` (spindel/top.clj:98), `reach-l1` (spindel/top.clj:124), `sys-reach-inv` (spindel/layer2/top.clj:95), `mv-refinement` (spindel/layer2/mvcc.clj:2626) | The gate's wording (spec §0) states this table: partial rows I1, I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; T27 (well-formedness only), the lexical steps and the oracle's allocator skips outside the inductions. |
