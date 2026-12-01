@@ -2846,9 +2846,10 @@
       (nat-fold task-zero-handles (nat-fold comp-zero-handles w (tbl-ids comp-id (:comps w))) (tbl-ids task-id (:tasks w)))
       (tbl-ids source-id (:sources w)))
     (tbl-ids pub-id (:pubs w))))
-;; T21: the host's roots go, the own publications (root 6) and the pending activation (root 5) with them
+;; T21: the host's roots go, the pending activation (root 5) with them; the own publications (root 6) stay until
+;; each is resumed or abandoned (spec T21 revokes observe, pins and pending-activation only)
 (a/defn revoke-roots [w :- World] World
-  (set-pubs (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0) (List.nil PubRow)))
+  (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0))
 (a/defn release-world-raw [w :- World] World
   (run-cascade (zero-handles (revoke-roots w)) (List.cons Job (Job.jclose root-scope-id) (List.nil Job))))
 ;; C1 world completion (T21, Z#67), layer 1 part: the world's unretired runs (the engine's W-RUNS:
@@ -2891,7 +2892,7 @@
   (=> (= (well-formed w) true) (= (well-formed (revoke-roots w)) true))
   (intro h)
   (simp only [revoke-roots])
-  (exact (well-formed-set-pubs _ _ (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h)))))))
+  (exact (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h))))))
 
 (a/theorem well-formed-t21-release-world [w :- World]
   (=> (= (well-formed w) true) (= (well-formed (:world (t21-release-world w))) true))

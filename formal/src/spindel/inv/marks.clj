@@ -1293,8 +1293,7 @@
                (fn [e :- EdgeRow, he :- (= (hk-e hxm (:comps (set-released w true)) e) true)] (hk-dok-host hxm (:comps (set-released w true)) e he))
                (:edges (set-released w true)) r))
   (simp only [revoke-roots])
-  (exact (set-pubs-frame (marks-waiting hxm) (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (marks-waiting hxm w2))) _ _
-           (marks-waiting-set-pending-act hxm _ 0 (marks-waiting-set-pins hxm _ _ (marks-waiting-drop-edges hxm (set-released w true) not-host p h1))))))
+  (exact (marks-waiting-set-pending-act hxm _ 0 (marks-waiting-set-pins hxm _ _ (marks-waiting-drop-edges hxm (set-released w true) not-host p h1)))))
 
 ;; ---- reactivation: comp-react-row on an idle computation (no marked edge on it is justified by waiting)
 (a/theorem marks-waiting-comp-react [hxm :- (List Nat), w :- World, c :- CompRow]

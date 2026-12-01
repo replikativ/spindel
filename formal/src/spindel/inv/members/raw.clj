@@ -109,8 +109,7 @@
                                       (= (current-members-free xm (set-released w true) (:id e)) true))))
   (intros e me hp) (exact (current-members-host-free xm (set-released w true) e e1 h1 me hp))
   (simp only [revoke-roots])
-  (exact (set-pubs-frame (current-members xm) (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (current-members xm w2))) _ _
-           (current-members-set-pending-act xm _ 0 (current-members-set-pins xm _ _ (current-members-drop-edges xm (set-released w true) not-host p fr h1))))))
+  (exact (current-members-set-pending-act xm _ 0 (current-members-set-pins xm _ _ (current-members-drop-edges xm (set-released w true) not-host p fr h1)))))
 (tree/restate! H3 '[well-formed-zero-handles])
 (a/theorem current-members-t21-release-world [xm :- (List Nat), hx :- (List Nat), gx :- (List Nat), gk :- (List Nat), w :- World]
   (=> (= (i10-current-exempt gx gk w) true) (= (marks-waiting hx w) true) (= (edge-kinds w) true) (= (current-members xm w) true)

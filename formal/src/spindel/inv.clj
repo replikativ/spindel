@@ -1655,8 +1655,8 @@
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
   (exact (sl-run-cascade x _ _ (sl-zero-handles x _
-           (Eq.trans (sl-set-pubs x _ _) (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
-             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h))))))))
+           (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
+             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h)))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; Item.inherit: set-pubs and set-pending-act only
@@ -3690,8 +3690,8 @@
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
   (exact (s9-run-cascade _ _ (s9-zero-handles _
-           (Eq.trans (s9-set-pubs _ _) (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
-             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h))))))))
+           (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
+             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h)))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem s9-t-inherit [w :- World, z :- Nat]
