@@ -126,6 +126,64 @@
                 (recur (into todo (remove nil?) (successors x))))))))
     seen))
 
+(defn- row-id [x] (when (row-array? x) (f x rw/ID)))
+
+(defn retention-graph
+  "§3.2 as data, for comparing a Rule R mechanism's own account of who
+   retains what (`retention-violations`): `:succ` maps the ID of every
+   registered row to the IDs of its successors, `:roots` holds the IDs of the
+   §3.1 roots, `:type` each row's type and `:of` each run's body entity."
+  [w]
+  (binding [*reg* (f w rw/W-REG)]
+    (let [reg (rows w)]
+      {:succ (into {} (map (fn [x] [(row-id x) (into #{} (keep row-id) (successors x))])) reg)
+       :roots (into #{} (keep row-id) (roots* w reg))
+       :type (into {} (map (fn [x] [(row-id x) (t x)])) reg)
+       :of (into {} (keep (fn [x] (when (== rw/T-RUN (t x)) [(row-id x) (row-id (canon (f x rw/R-OF)))]))) reg)})))
+
+(defn collapse
+  "Projects a retention graph onto representatives. `keep?` is an ID
+   predicate or a set of row types. `rep` maps an ID to the
+   ID that stands for it (identity by default; `:merge-runs` maps every run
+   to its body entity, which a counting mechanism attributes its references
+   to); `keep?` (on representatives) selects the rows kept, and the others
+   are passed through: u -> v when a §3.2 path leads from u to v whose inner
+   rows are not kept. The roots become a holder of their own, `:root`.
+   Self-edges are dropped."
+  ([g keep?] (collapse g keep? identity))
+  ([{:keys [succ roots of] :as g} keep? rep]
+   (let [rep (if (= rep :merge-runs) #(get of % %) rep)
+         keep? (if (set? keep?) (let [ty (:type g)] #(contains? keep? (ty %))) keep?)
+         ;; successors per representative
+         rsucc (reduce-kv (fn [m u vs] (update m (rep u) (fnil into #{}) (map rep vs))) {} succ)
+         reach (fn [self starts]
+                 (loop [todo (vec starts) seen #{} out #{}]
+                   (if-let [x (peek todo)]
+                     (let [todo (pop todo)]
+                       (cond (seen x) (recur todo seen out)
+                             (keep? x) (recur todo (conj seen x) (cond-> out (not= x self) (conj x)))
+                             :else (recur (into todo (get rsucc x)) (conj seen x) out)))
+                     out)))]
+     (into {:root (reach :root (map rep roots))}
+           (keep (fn [u] (when (keep? u) [u (reach u (get rsucc u))])))
+           (keys rsucc)))))
+
+(defn retention-violations
+  "The edges on which a mechanism's retention relation `claimed` ({holder-id
+   #{retained-id}}, `:root` for the roots) and the §3.2 reference, collapsed
+   with the same `keep?` and `rep` (see `collapse`), disagree, as
+   [holder retained :missing|:extra]. Empty sets and absent holders are
+   equal."
+  ([w claimed keep?] (retention-violations w claimed keep? identity))
+  ([w claimed keep? rep]
+   (let [ref (collapse (retention-graph w) keep? rep)
+         hs (into (set (keys ref)) (keys claimed))]
+     (vec (for [h (sort-by str hs)
+                :let [a (get ref h #{}) b (get claimed h #{})]
+                x (concat (map (fn [x] [h x :missing]) (remove b a))
+                          (map (fn [x] [h x :extra]) (remove a b)))]
+            x)))))
+
 (defn- admitted?
   "§3.4: rows kept without engine reason."
   [row]
