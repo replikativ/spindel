@@ -376,17 +376,21 @@
 
 (def ^:private benign-source
   "Forms with retired names only inside strings, regexes, comments and
-   keywords, joined by reader whitespace (or nothing)."
-  (gen/fmap #(apply str %)
+   keywords, each after reader whitespace, so none merges into the token
+   before it (`x#!...` is one symbol, not a comment)."
+  (gen/fmap #(apply str (apply concat %))
             (gen/vector
-             (gen/one-of [(gen/elements whitespace)
-                          (gen/elements ["x" "(" ")" "[" "]" "{" "}" "1" "-2" "x'y" "@x" "\\a" "\\newline" "\\\""
-                                         "\\\\" "\\;" "x\\\"" "\\u2028"])
-                          (gen/fmap #(str "\"" (escape %) "\"") retired-text)
-                          (gen/fmap #(str "#\"" (escape %) "\"") retired-text)
-                          (gen/fmap #(str ";" (str/replace % #"[\n\r]" "") "\n") retired-text)
-                          (gen/fmap #(str "#!" (str/replace % #"[\n\r]" "") "\r") retired-text)
-                          (gen/elements [(str ":" R) (str ":x'" R) (str ":" R "'") ":org.replikativ.spindel.v2.core"])])
+             (gen/tuple
+              (gen/elements (remove empty? whitespace))
+              (gen/one-of [(gen/elements ["x" "(" ")" "[" "]" "{" "}" "1" "-2" "x'y" "@x" "\\a" "\\newline" "\\\""
+                                          "\\\\" "\\;" "x\\\"" "\\u2028"])
+                           (gen/fmap #(str "\"" (escape %) "\"") retired-text)
+                           ;; `x\"` is `x` and the character `\"`: the string after it is one
+                           (gen/fmap #(str "x\\\"\"" (escape %) "\"") retired-text)
+                           (gen/fmap #(str "#\"" (escape %) "\"") retired-text)
+                           (gen/fmap #(str ";" (str/replace % #"[\n\r]" "") "\n") retired-text)
+                           (gen/fmap #(str "#!" (str/replace % #"[\n\r]" "") "\r") retired-text)
+                           (gen/elements [(str ":" R) (str ":x'" R) (str ":" R "'") ":org.replikativ.spindel.v2.core"])]))
              0 30)))
 
 (defspec the-scanner-skips-strings-comments-and-keywords 3000

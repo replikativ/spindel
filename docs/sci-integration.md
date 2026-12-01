@@ -79,13 +79,12 @@ alias, a qualified call or a value position, with an error that names the
 current spelling (`org.replikativ.spindel.core/task` or `/spin`, `/await`).
 Embedders that evaluate stored programs another way call
 `org.replikativ.spindel.sci/check-retired!` on the source first; it splits
-the source into tokens as the reader does, so it sees every symbol the
-reader can produce and skips strings, comments and keywords, but cannot see
-names built at run time (`read-string`, `load-string`, `(require (symbol
-...))`). It conservatively rejects retired names inside `#_`, unselected
-`#?` branches and quoted data, as a namespaced map's prefix and as a tag.
-Code that
-reaches SCI directly still meets the retirement: `install!` registers the
+the source into tokens as the JVM reader (edamame) does, so it sees every
+symbol that reader can produce and skips strings, comments and keywords, but
+cannot see names built at run time (`read-string`, `load-string`,
+`(require (symbol ...))`). It conservatively rejects retired names inside
+`#_`, unselected `#?` branches and quoted data, as a namespaced map's prefix
+and as a tag. Code that reaches SCI directly still meets the retirement: `install!` registers the
 retired namespaces read-only, so a `require`, `:refer` or `:as` of one and a
 call of one of their names throw with the current spelling, and code cannot
 define them itself. An embedder that later replaces SCI namespaces
