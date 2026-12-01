@@ -1,0 +1,316 @@
+(ns org.replikativ.spindel.tests.retention-cycle-test
+  "Retention cycles through creations that the spec keeps live, and more
+   that it reclaims (§3.2 least `live`, §3.3; basis-cycle-test has the
+   first witnesses). The live ones guard a future cycle mechanism: each is a
+   cycle of reference counts that a root still reaches by a path the counts
+   do not see, so a mechanism that decided liveness from counts alone would
+   demote it. They pass on the engine as built, which never reclaims a
+   cycle. The ^:gap ones are unreachable cycles the engine keeps (the suite
+   excludes :gap).
+
+   Roots that hold a cycle here: an open explicit scope (§3.1 root 4) whose
+   parent is the run scope owning a task that awaits C (scope -> parent,
+   scope -> the task runs it owns); a host wait on a sibling task, whose run
+   scope's parent is that same run scope; a pending publication (root 6) and
+   an unborn instance's pending activation (root 5), which retain the parked
+   run's entity."
+  (:refer-clojure :exclude [await])
+  (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.core :as core :refer [spin task track await await-all with-scope savepoint]]
+            [org.replikativ.spindel.diagnostics :as diag]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.testing.verify :as verify]))
+
+(defn- settle! [w]
+  (dotimes [_ 3] (core/host-call! w (fn [] nil)) (Thread/sleep 20)))
+
+(defn- census [w]
+  (verify/gc-settle! w)
+  (:rows-by-kind (diag/census w)))
+
+(defn- settled-census [w]
+  (loop [n 0 prev nil]
+    (let [c (census w)]
+      (if (or (= c prev) (>= n 20)) c (recur (inc n) c)))))
+
+(defn- outcome
+  "The value of `h`, or the error it failed with."
+  [h]
+  (try (core/value h 2000 ::timeout) (catch Exception e e)))
+
+(defn- id [h] (aget ^objects (core/row-of h) rw/ID))
+
+(defn- live-ids
+  "IDs of the rows in the reference live set (verify/live)."
+  [w]
+  (core/host-call! w #(into #{} (keep (fn [r] (when (instance? (Class/forName "[Ljava.lang.Object;") r)
+                                                (aget ^objects r rw/ID))))
+                            (hs/mkeys (verify/live w)))))
+
+(defn- running? [w h]
+  (core/host-call! w #(let [x (core/row-of h)
+                            r (if (== rw/T-TASK (long (aget ^objects x rw/TYPE)))
+                                (aget ^objects x rw/K-RUN)
+                                (aget ^objects x rw/C-RUN))]
+                        (boolean (and r (not (== rw/ACT-DONE (long (aget ^objects r rw/R-ACT)))))))))
+
+;; ---------------------------------------------------------------------------
+;; Live through scopes
+
+(defn- scope-cycle!
+  "C creates task T1 and awaits it. T1 spawns T3, which awaits C, and then
+   parks on `gate`: `:explicit` inside an open explicit scope, `:sibling`
+   by awaiting a sibling task T4 that awaits the gate. With `:sibling` and
+   `held?` the host awaits T4. C is observed, settled and let go. Returns
+   the handles and the reference live IDs after the letting go."
+  [w shape held?]
+  (binding [core/*world* w]
+    (let [self (atom nil)
+          gate (core/deferred)
+          cells {:t1 (atom nil) :t3 (atom nil) :t4 (atom nil)}
+          c (spin (let [t1 (task (let [t3 (task (await @self))]
+                                   (reset! (:t3 cells) t3)
+                                   (case shape
+                                     :explicit (with-scope (await gate))
+                                     :sibling (let [t4 (task (await gate))]
+                                                (reset! (:t4 cells) t4)
+                                                (await t4)))
+                                   :t1))]
+                    (reset! (:t1 cells) t1)
+                    (await t1)))
+          _ (reset! self c)
+          uc (core/observe! c (fn [_ _]))
+          _ (settle! w)
+          host-wait (when held? (let [p (promise)] (core/value-async @(:t4 cells) (fn [v _] (deliver p v))) p))
+          _ (uc)
+          _ (settle! w)
+          hs (into {:c c :gate gate} (map (fn [[k a]] [k @a])) cells)]
+      (assoc hs :live (live-ids w) :host-wait host-wait
+             ;; T1 is in C's basis, so its row keeps its captures (§5.2), and
+             ;; a re-run of C fills the cells again: emptied before the census,
+             ;; or a row would keep its own handle alive
+             :clear! #(run! (fn [a] (reset! a nil)) (cons self (vals cells)))))))
+
+(deftest a-cycle-under-an-open-explicit-scope-stays-live
+  ;; Witness A of the design review: the open explicit scope is a root; its
+  ;; parent is T1's run scope, which keeps T3's run, whose wait edge keeps C.
+  (let [w (core/world {:verify-rows? true})
+        baseline (settled-census w)]
+    (try
+      (let [{:keys [c t1 t3 gate live clear!]} (scope-cycle! w :explicit false)]
+        (is (every? live (map id [c t1 t3])) "C, T1 and T3 are in live")
+        (is (empty? (core/host-call! w #(verify/violations w))))
+        (is (every? true? (mapv #(running? w %) [c t1 t3])) "nothing is cancelled")
+        (core/deliver! gate :open)
+        (is (= :t1 (core/value c 2000 ::timeout)))
+        ;; T1's completion cancels its unawaited child T3 (Q10)
+        (is (core/cancelled? (outcome t3)))
+        (clear!))
+      (is (= baseline (settled-census w)))
+      (finally (core/release-world! w)))))
+
+(deftest the-reference-graph-shows-the-scope-path
+  ;; verify/retention-graph collapsed onto computations, tasks and scopes
+  ;; (runs merged into their entities, as a counting mechanism attributes
+  ;; references): the open explicit scope is a root, its parent is T1's run
+  ;; scope, which holds T3, and T3 holds C.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [c t1 t3 clear!]} (scope-cycle! w :explicit false)
+            g (core/host-call! w #(verify/retention-graph w))
+            col (verify/collapse g #{rw/T-COMP rw/T-TASK rw/T-SCOPE} :merge-runs)
+            explicit (first (filter #(and (= rw/T-SCOPE (get (:type g) %)) (not= % (first (sort (:roots g)))))
+                                    (:root col)))
+            parent (first (get col explicit))]
+        (is (some? explicit) "an open explicit scope is a root")
+        (is (contains? (get col parent) (id t3)) "its parent scope holds T3")
+        (is (contains? (get col (id t3)) (id c)) "T3 holds C")
+        (is (contains? (get col (id c)) (id t1)) "C holds T1 (basis)")
+        (is (empty? (core/host-call! w #(verify/retention-violations w col #{rw/T-COMP rw/T-TASK rw/T-SCOPE} :merge-runs)))
+            "the reference agrees with itself")
+        (clear!))
+      (finally (core/release-world! w)))))
+
+(deftest a-cycle-under-a-host-awaited-sibling-stays-live
+  ;; The host wait on T4 is a root; T4's run scope has T1's run scope as its
+  ;; parent, which keeps T3's run, whose wait edge keeps C.
+  (let [w (core/world {:verify-rows? true})
+        baseline (settled-census w)]
+    (try
+      (let [{:keys [c t1 t3 t4 gate live host-wait clear!]} (scope-cycle! w :sibling true)]
+        (is (every? live (map id [c t1 t3 t4])) "C, T1, T3 and T4 are in live")
+        (is (every? true? (mapv #(running? w %) [c t1 t3 t4])) "nothing is cancelled")
+        (core/deliver! gate :open)
+        (is (= :open (deref host-wait 2000 ::timeout)))
+        (is (= :t1 (core/value c 2000 ::timeout)))
+        (is (core/cancelled? (outcome t3)) "cancelled with T1's completion (Q10)")
+        (clear!))
+      (is (= baseline (settled-census w)))
+      (finally (core/release-world! w)))))
+
+(deftest ^:gap a-cycle-under-an-unawaited-sibling-is-reclaimed
+  ;; Without the host wait nothing reaches the scopes: C, T1, T3 and T4 are
+  ;; garbage once C is let go (§3.3), so C's run and the tasks are cancelled.
+  ;; Today every run stays parked.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [c t1 t3 t4 live]} (scope-cycle! w :sibling false)]
+        (is (not-any? live (map id [c t1 t3 t4])) "the reference has none of them live")
+        (is (not-any? true? (mapv #(running? w %) [c t1 t3 t4])) "every run is cancelled"))
+      (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; A repeated group member
+
+(defn- duplicate-member!
+  "P tracks x and creates K, whose body spawns a task T that awaits
+   (await-all [K K]) (one wait edge in two member slots) and awaits T, so K
+   and T wait on each other. P awaits K while x is 0 and returns x
+   otherwise. P is observed; the write makes P stop awaiting K but keep
+   creating it. Returns the handles."
+  [w]
+  (binding [core/*world* w]
+    (let [kself (atom nil)
+          t-out (atom nil)
+          x (core/signal 0)
+          p (spin (let [v (iv/get-new (track x))
+                        k (spin (let [t (task (await-all [@kself @kself]))]
+                                  (reset! t-out t)
+                                  (await t)))]
+                    (reset! kself k)
+                    (if (zero? v) (await k) v)))
+          up (core/observe! p (fn [_ _]))]
+      (settle! w)
+      (core/write! x 1)
+      (let [out {:p p :x x :k @kself :t @t-out :stop up}]
+        (reset! t-out nil)
+        out))))
+
+(deftest a-repeated-group-member-stays-live-while-its-creator-is
+  ;; Witness B of the design review: K is in observed P's basis, so K and
+  ;; its task T are live although P no longer awaits K.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [p k t stop]} (duplicate-member! w)
+            live (live-ids w)]
+        (is (= 1 (core/value p 2000 ::timeout)))
+        (is (every? live (map id [p k t])))
+        (is (every? true? (mapv #(running? w %) [k t])) "K and T are not cancelled")
+        (stop))
+      (finally (core/release-world! w)))))
+
+(deftest ^:gap a-repeated-group-member-cycle-is-reclaimed
+  ;; Once P is let go, K and T keep each other (K's basis holds T, T's one
+  ;; shared wait edge holds K) and are garbage (§3.3).
+  (let [w (core/world {:verify-rows? true})
+        baseline (settled-census w)]
+    (try
+      (let [{:keys [p stop]} (duplicate-member! w)]
+        (is (= 1 (core/value p 2000 ::timeout)))
+        (stop))
+      (is (= baseline (settled-census w)) "back to the root-scope census")
+      (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Held by a savepoint
+
+(defn- savepoint-cycle!
+  "C creates task K and awaits it; K spawns T, which awaits C, then parks at
+   a savepoint. The handler keeps the publication. C is observed, settled
+   and let go. Returns the handles and the publication."
+  [w]
+  (let [pub (promise)]
+    (core/install-handlers! w {:sp (fn [p] (deliver pub p))})
+    (binding [core/*world* w]
+      (let [self (atom nil)
+            cells {:k (atom nil) :t (atom nil)}
+            c (spin (let [k (task (let [t (task (await @self))]
+                                    (reset! (:t cells) t)
+                                    [:k (savepoint :sp 0)]))]
+                      (reset! (:k cells) k)
+                      (await k)))
+            _ (reset! self c)
+            uc (core/observe! c (fn [_ _]))]
+        (settle! w)
+        (uc)
+        (settle! w)
+        (reset! self nil)
+        (into {:c c :pub (deref pub 2000 nil)
+               :clear! #(run! (fn [a] (reset! a nil)) (vals cells))}
+              (map (fn [[k a]] [k @a])) cells)))))
+
+(deftest a-cycle-held-by-a-pending-publication-stays-live
+  ;; Witness C of the design review: the publication (root 6) retains K;
+  ;; K's run scope keeps T's run, whose wait edge keeps C. C is observed
+  ;; again before the resume: resumed while nothing else holds it, the run
+  ;; would be garbage (§3.3).
+  (let [w (core/world {:verify-rows? true})
+        baseline (settled-census w)]
+    (try
+      (let [{:keys [c k t pub clear!]} (savepoint-cycle! w)
+            live (live-ids w)]
+        (is (some? pub))
+        (is (every? live (map id [c k t])) "C, K and T are in live")
+        (is (every? true? (mapv #(running? w %) [c k t])) "nothing is cancelled")
+        (let [stop (core/observe! c (fn [_ _]))]
+          (core/resume! pub 1)
+          (is (= [:k 1] (core/value c 2000 ::timeout)) "the parked run continued")
+          (is (core/cancelled? (outcome t)) "cancelled with K's completion (Q10)")
+          (stop))
+        (clear!))
+      (is (= baseline (settled-census w)))
+      (finally (core/release-world! w)))))
+
+(deftest a-cycle-held-by-a-pending-activation-stays-live
+  ;; An unborn instance's pending activation (root 5) retains its copy of K.
+  ;; A host item before activation runs Rule R in the instance; the cycle
+  ;; must survive it. (Activated while nothing else holds it, the copy would
+  ;; be garbage, §3.3.)
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [c k t pub clear!]} (savepoint-cycle! w)
+            inst (core/instantiate pub)
+            s (core/signal inst 0)]
+        (core/write! s 1)                ; a host item in the unborn instance
+        (is (every? (live-ids inst) (map id [c k t])) "C, K and T are in the instance's live")
+        (is (every? true? (mapv #(running? inst (core/in-world inst %)) [c k t])) "nothing is cancelled in the instance")
+        (core/release-world! inst)
+        (is (every? true? (mapv #(running? w %) [c k t])) "the parent's publication is still pending")
+        (let [stop (core/observe! c (fn [_ _]))]
+          (core/resume! pub 1)
+          (is (= [:k 1] (core/value c 2000 ::timeout)))
+          (stop))
+        (clear!))
+      (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Two cycle tasks with finalizers
+
+(deftest ^:gap a-cycle-of-two-tasks-with-finalizers-runs-both
+  ;; C creates two tasks that await C inside a finally region, then parks on
+  ;; a gate. Let go, all three are garbage: C's run and both tasks are
+  ;; cancelled and both finalizers run (cleanup slices in some order, which
+  ;; the generated oracle's :creator-task-cycle checks against the model).
+  (let [w (core/world {:verify-rows? true})
+        baseline (settled-census w)
+        fin (atom #{})]
+    (try
+      (binding [core/*world* w]
+        (let [self (atom nil)
+              gate (core/deferred)
+              x (core/signal 0)
+              c (spin (let [v (iv/get-new (track x))]
+                        (task (try (await @self) (finally (swap! fin conj 1))))
+                        (task (try (await @self) (finally (swap! fin conj 2))))
+                        (await gate)
+                        v))
+              _ (reset! self c)
+              uc (core/observe! c (fn [_ _]))]
+          (settle! w)
+          (uc)
+          (reset! self nil)))
+      (is (= baseline (settled-census w)) "no run, task or row is left")
+      (is (= #{1 2} @fin) "both finalizers ran")
+      (finally (core/release-world! w)))))
