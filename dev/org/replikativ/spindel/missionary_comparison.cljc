@@ -72,7 +72,10 @@
     :chain [(+ n 50)]
     :diamond [(* 5 n) (* 25 n)]
     :fanin [(* 50 n)]
-    :child [(* 2 n)]))
+    :child [(* 2 n)]
+    :list [(+ n (reduce + (map #(+ % 20) (range 50))))]
+    :dom [(let [m (+ 10 (mod n 5))] (+ (* m n) (quot (* m (dec m)) 2)))]
+    :deep [(+ n 200) n]))
 
 (declare measure-updates run-missionary-graph)
 
@@ -104,7 +107,44 @@
       :child (let [root (core/spin (let [n (iv/get-new (core/track source))
                                       child (core/spin (* 2 n))]
                                   (core/await child)))]
-               [root]))))
+               [root])
+      ;; Rule R cost workloads (engine only, spec §10.10). list: a parent that
+      ;; reads the source first, then awaits 50 subtree heads (20-deep chains),
+      ;; so each update cuts and re-awaits 50 edges
+      :list (let [kids (mapv (fn [i] (reduce (fn [prev _] (core/spin (inc (core/await prev))))
+                                             (core/spin i) (range 20)))
+                             (range 50))]
+              [(core/spin (let [t (iv/get-new (core/track source))]
+                            (loop [ks kids total t]
+                              (if-let [k (first ks)]
+                                (recur (next ks) (+ total (core/await k)))
+                                total))))])
+      ;; dom: a component creates 10-14 children that read its value (each
+      ;; child awaits its creator: retention cycles); a renderer created
+      ;; beside it awaits them all. The child count changes with the source,
+      ;; so updates release and create children: genuine losses
+      :dom (let [self (volatile! nil)
+                 parent (core/spin (let [n (iv/get-new (core/track source))]
+                                     {:n n
+                                      :kids (loop [i 0 out []]
+                                              (if (< i (+ 10 (mod n 5)))
+                                                (recur (inc i) (conj out (core/with-key i (core/spin (+ i (:n (core/await @self)))))))
+                                                out))}))
+                 _ (vreset! self parent)
+                 render (core/spin (let [{:keys [kids]} (core/await parent)]
+                                     (loop [ks kids total 0]
+                                       (if-let [k (first ks)]
+                                         (recur (next ks) (+ total (core/await k)))
+                                         total))))]
+             [render])
+      ;; deep: B, the base of a 200-deep chain observed at its top only, is
+      ;; awaited by P on even sources and dropped on odd ones: each drop leaves
+      ;; B's only root path the whole chain
+      :deep (let [b (core/spin (iv/get-new (core/track source)))
+                  top (reduce (fn [prev _] (core/spin (inc (core/await prev)))) b (range 200))
+                  p (core/spin (let [x (iv/get-new (core/track source))]
+                                 (if (even? x) (core/await b) x)))]
+              [top p]))))
 
 (declare setting)
 
@@ -440,6 +480,10 @@
     ((case implementation :spindel run-spindel-particle :missionary-cp run-missionary-particle) n warmup)
     (#{:l0 :task-await} kind)
     ((case implementation :spindel run-spindel-lifecycle :missionary-cp run-missionary-lifecycle) kind n warmup)
+    (#{:list :dom :deep} kind)
+    (if (= implementation :spindel)
+      (run-spindel kind n warmup)
+      (throw (ex-info "Rule R cost workloads run on the engine only" {:kind kind :implementation implementation})))
     (= kind :child)
     ((case implementation
        :spindel run-spindel
