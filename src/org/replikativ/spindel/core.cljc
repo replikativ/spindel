@@ -3752,8 +3752,8 @@
 (defn- cycle-pass!
   "§3.3 for retention cycles (§10.10): searches every candidate of
    W-PURPLE; cancels the alive runs, then demotes the non-idle
-   computations of every set found dead, each in ID order (the model's
-   round: step 1.2, then 1.3, in table order), and queues each dead
+   computations of every set found dead, each newest first (the model's
+   round: step 1.2, then 1.3, in its table order), and queues each dead
    scope's parent once: the scope no longer holds it."
   [w]
   (let [pq (g w rw/W-PURPLE)
@@ -3778,9 +3778,10 @@
                 (let [y (anth visited j)]
                   (hs/mput! memo (g y rw/ID) ::dead)
                   (vswap! dead assoc (g y rw/ID) y))))))))
-    ;; §3.3 step 1.2 before 1.3: a cancelled task is final, so the dep edges
-    ;; on it are gone before a demotion takes its validity from the rest
-    (let [ys (vals @dead)]
+    ;; §3.3 step 1.2 before 1.3, each newest first (the model's table order):
+    ;; a task cancelled while its awaiting computation's run is still parked
+    ;; delivers to it (the edge is consumed) instead of invalidating it
+    (let [ys (vals (rseq @dead))]
       (doseq [y ys]
         (when (== rw/T-RUN (gl y rw/TYPE))
           (let [r (rv w y)] (when (run-alive? r) (cancel! w r ::cancelled)))))
