@@ -126,6 +126,7 @@ workflows:
             - tools/cljstest
             - node-lifetime-gc
             - abi-cljs
+            - formal
       - tools/release:
           context:
             - github-token
