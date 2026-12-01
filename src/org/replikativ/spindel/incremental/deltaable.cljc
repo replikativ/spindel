@@ -173,7 +173,7 @@
       [;; Records: this extension is shadowed. A record implements both
        ;; IRecord and IPersistentMap, and protocol dispatch on the JVM picks
        ;; the IPersistentMap extension below, so a record is wrapped like a
-       ;; plain map (its fields as map entries). Behaviour kept as is.
+       ;; plain map (a DeltaableMap holding the record). Behaviour kept as is.
        clojure.lang.IRecord
        (wrap-deltaable [x] x)
 
