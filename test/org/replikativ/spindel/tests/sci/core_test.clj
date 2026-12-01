@@ -3,7 +3,9 @@
    slices, loop/recur across effects, try/catch/finally across suspensions,
    bindings that span effects, cancellation, scopes. Ports
    sci/{await_boundary,trampoline}_test."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -285,6 +287,17 @@
      (let [w (s/vworld)]
        (is (= 65536 (ssci/eval-string w (s/interpreter) (str "(count \"" big "\")"))))
        (core/release-world! w)))))
+
+(deftest the-sci-namespace-loads-without-reflection
+  ;; a reflective char cast in the scanner cost ~100x on every character
+  (let [src (slurp (io/resource "org/replikativ/spindel/sci.clj"))
+        copy 'org.replikativ.spindel.tests.sci.reflection-copy
+        err (java.io.StringWriter.)]
+    (try
+      (binding [*err* err]
+        (load-string (str/replace-first src "(ns org.replikativ.spindel.sci" (str "(ns " copy))))
+      (finally (remove-ns copy)))
+    (is (not (str/includes? (str err) "Reflection warning")) (str err))))
 
 (def ^:private regex-token
   "The scan the character scanner replaced (strings, comments and character

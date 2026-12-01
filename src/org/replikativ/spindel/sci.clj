@@ -722,9 +722,9 @@
     (loop [j (inc i)]
       (if (>= j n)
         -1
-        (let [c (long (.charAt s j))]
+        (let [c (long (int (.charAt s j)))]
           (cond (== c 34) (inc j)
-                (== c 92) (if (and (< (inc j) n) (not (line-terminator? (long (.charAt s (inc j))))))
+                (== c 92) (if (and (< (inc j) n) (not (line-terminator? (long (int (.charAt s (inc j)))))))
                             (recur (+ j 2))
                             -1)
                 :else (recur (inc j))))))))
@@ -740,7 +740,7 @@
   (let [n (.length s)]
     (loop [i 0]
       (when (< i n)
-        (let [c (long (.charAt s i))]
+        (let [c (long (int (.charAt s i)))]
           (cond
             (== c 34)                       ; a string literal, if closed
             (let [e (string-end s i)]
@@ -748,9 +748,9 @@
 
             (== c 59)                       ; a comment, to the end of the line
             (recur (long (loop [j (inc i)]
-                           (if (and (< j n) (not (== 10 (long (.charAt s j))))) (recur (inc j)) j))))
+                           (if (and (< j n) (not (== 10 (long (int (.charAt s j)))))) (recur (inc j)) j))))
 
-            (and (== c 92) (< (inc i) n) (not (line-terminator? (long (.charAt s (inc i))))))
+            (and (== c 92) (< (inc i) n) (not (line-terminator? (long (int (.charAt s (inc i)))))))
             (recur (long (or (some (fn [^String w]
                                      (when (.startsWith s w (inc i)) (+ i 1 (.length w))))
                                    ["newline" "space" "tab"])
@@ -758,7 +758,7 @@
 
             (token-char? c)                 ; a candidate symbol (a lone backslash too)
             (let [e (long (loop [j (inc i)]
-                            (if (and (< j n) (token-char? (long (.charAt s j)))) (recur (inc j)) j)))]
+                            (if (and (< j n) (token-char? (long (int (.charAt s j))))) (recur (inc j)) j)))]
               (when-not (== c 92) (f (subs s i e)))
               (recur e))
 
