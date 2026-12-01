@@ -175,7 +175,7 @@ operation log has unknown deltas. Transform intervals describe the supplied endp
 A present nil old endpoint is transformed just like any other value. An absent
 baseline skips old-side evaluation.
 
-`org.replikativ.spindel.v2.incremental/swap!` applies an ordinary updater
+`org.replikativ.spindel.incremental/swap-recording-deltas!` applies an ordinary updater
 to a clean shallow wrapper. Only a log descended from the wrapper supplied
 to that invocation is recorded. Plain or unrelated wrapper replacements record unknown deltas.
 

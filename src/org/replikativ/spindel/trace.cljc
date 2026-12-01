@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.trace
-  "Traces of savepoints, and replay,.
+  "Traces of savepoints, and replay.
 
   A *trace* is what a computation did at its savepoints: for every site the
   value it was resumed with, a note, and an *anchor*, the savepoint itself
