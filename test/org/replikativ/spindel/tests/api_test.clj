@@ -1,0 +1,359 @@
+(ns org.replikativ.spindel.tests.api-test
+  "M6 phase A: host calls, world state, refs, atoms (.internal/m6-phase-a-design.md)."
+  (:refer-clojure :exclude [await])
+  (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.core :as core :refer [spin task track await]]
+            [org.replikativ.spindel.testing.verify :as verify]
+            [org.replikativ.spindel.incremental.interval :as iv]))
+
+(def ^:dynamic *divergences* nil)
+
+(defn- vworld []
+  (core/world {:verify? true :hook (verify/checking-hook *divergences*)}))
+
+(defmacro checked [& body]
+  `(binding [*divergences* (atom [])]
+     ~@body
+     (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
+
+(defn- outcome [h]
+  (try [:ok (core/value h 1000 ::timeout)] (catch Exception e [:err (ex-data e)])))
+
+(defn- wait-until [f]
+  (loop [n 0] (cond (f) true (> n 500) false :else (do (Thread/sleep 5) (recur (inc n))))))
+
+;; --- R5 host-call! / send-world!, R7 value guard
+
+(deftest host-call-returns-and-guards
+  (checked
+   (let [w (vworld) other (vworld)]
+     (binding [core/*world* w]
+       (is (= 42 (core/host-call! w (fn [] 42))) "a host item's value")
+       (is (= [:ok :inside] (outcome (task (core/host-call! (core/current-world) (fn [] :inside)))))
+           "inside its own world it runs at once")
+       (is (= :host-call
+              (:spindel/invalid (second (outcome (task (core/host-call! other (fn [] 1)))))))
+           "waiting on another world from a body is refused (B7)")
+       (let [x (core/signal other 0)]
+         (is (= [:ok nil] (outcome (task (core/send-world! other #(core/write! x 7))))))
+         (is (wait-until #(= 7 (core/value x))) "send-world! enqueues and the item runs later"))))))
+
+(deftest value-in-a-callback-is-refused
+  (checked
+   (let [w (vworld) seen (promise)]
+     (binding [core/*world* w]
+       (let [x (core/signal 1)
+             c (spin (* 2 (iv/get-new (track x))))]
+         (core/observe! c (fn [_ _] (deliver seen (try (core/value x) :read (catch Exception e (ex-message e))))))
+         (is (re-find #"processing a world" (str (deref seen 1000 nil)))))))))
+
+;; --- R1 world state and refs
+
+(deftest world-state-forks-by-value
+  (checked
+   (let [w (vworld)]
+     (core/assoc-in-world! w [:room :name] "a")
+     (is (= {:room {:name "a"}} (core/world-state w)))
+     (let [c (core/fork! w)]
+       (core/assoc-in-world! c [:room :name] "b")
+       (is (= "a" (core/get-in-world w [:room :name])) "the parent is unchanged")
+       (is (= "b" (core/get-in-world c [:room :name])) "the child has its own")
+       (core/update-in-world! w [:n] (fnil inc 0))
+       (is (nil? (core/get-in-world c [:n])) "no write propagates after the fork")))))
+
+(deftest world-state-refuses-handles-and-resolves-refs
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [x (core/signal 1)]
+         (is (= :world-state (:spindel/invalid (try (core/assoc-in-world! w [:x] x) nil
+                                                    (catch Exception e (ex-data e))))))
+         (core/assoc-in-world! w [:x] (core/world-ref x))
+         (let [c (core/fork! w)
+               cx (core/resolve-ref c (core/get-in-world c [:x]))]
+           (core/write! cx 2)
+           (is (= 2 (core/value cx)) "the ref resolves to the child's copy")
+           (is (= 1 (core/value (core/resolve-ref w (core/get-in-world w [:x])))) "the parent's is unchanged")))))))
+
+(deftest world-state-in-a-body-acts-on-the-slice-world
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [t (task (core/swap-world! (core/current-world) assoc :from :task) :done)]
+         (is (= [:ok :done] (outcome t)))
+         (is (= :task (core/get-in-world w [:from]))))))))
+
+;; --- R6 atoms
+
+(deftest atoms-have-atom-semantics
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [a (core/atom 0)]
+         (is (= 1 (swap! a inc)))
+         (is (= 11 (swap! a + 10)))
+         (is (= 0 (reset! a 0)))
+         (is (true? (compare-and-set! a 0 5)))
+         (is (false? (compare-and-set! a 0 6)))
+         (is (= [5 6] (swap-vals! a inc)))
+         (is (= 6 @a)))))))
+
+(deftest atoms-are-fork-safe
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [a (core/atom :parent)
+             c (core/fork! w)]
+         (binding [core/*world* c]
+           (reset! a :child)
+           (is (= :child @a)))
+         (is (= :parent @a) "the parent keeps its value")
+         (let [b (core/atom 1)]
+           (binding [core/*world* c]
+             (is (= 1 (:spindel/missing-state-id
+                       (try @b nil (catch Exception e {:spindel/missing-state-id (if (:spindel/missing-state (ex-data e)) 1 0)}))))
+                 "an atom made after the fork has no state in the child"))))))))
+
+(deftest atoms-in-a-forked-body
+  ;; the body copied into a fork acts on the fork's atom value
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [a (core/atom 0)
+             out (promise)
+             gate (core/deferred)
+             t (task (let [[side child] (core/fork)]
+                       (swap! a + (if (= side :child) 100 1))
+                       (when (= side :parent) (deliver out child) (await gate))
+                       @a))
+             child (deref out 1000 nil)]
+         (is (= [:ok 100] (outcome (core/in-world child t))) "the child's copy")
+         (core/deliver! gate :go)
+         (is (= [:ok 1] (outcome t)) "the parent's own"))))))
+
+;; --- R8 signal reset!/swap!, invokable deferreds and mailboxes, semaphore parity
+
+(deftest signals-reset-and-swap
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [x (core/signal 1)
+             c (spin (* 10 (iv/get-new (track x))))
+             seen (atom [])]
+         (core/observe! c (fn [v _] (swap! seen conj v)))
+         (is (= 5 (reset! x 5)))
+         (is (= 6 (swap! x inc)))
+         (is (= 8 (swap! x + 2)))
+         (is (true? (compare-and-set! x 8 9)))
+         (is (false? (compare-and-set! x 8 10)))
+         (is (= 9 @x))
+         (is (= [10 50 60 80 90] @seen) "every write is a T2 with its delivery")
+         (is (= :swap (:spindel/invalid (try (swap! (core/deferred) inc) nil (catch Exception e (ex-data e)))))
+             "swap! is for signals and cells"))))))
+
+(deftest invokable-deferreds-and-mailboxes
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [d (core/deferred) mb (core/mailbox)
+             t (task [(await d) (core/take! mb)])]
+         (is (true? (d :first)) "the first delivery wins")
+         (is (false? (d :second)) "later ones do not")
+         (is (nil? (mb :msg)))
+         (is (= [:ok [:first :msg]] (outcome t))))))))
+
+(deftest semaphores-have-a-maximum
+  ;; Z#62: (semaphore n) starts with n permits and never exceeds n
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [s (core/semaphore 1)]
+         (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
+         (core/sem-release! s)
+         (is (= :over-release (:spindel/invalid (try (core/sem-release! s) nil (catch Exception e (ex-data e)))))
+             "a release at the maximum is refused and throws")
+         (is (= 1 (core/permits s)))
+         (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
+         (is (= :pending (core/value (task (core/acquire! s)) 100 :pending))
+             "only one permit existed, so a third acquire waits"))))))
+
+;; --- R2 external waits
+
+(defn- census [w]
+  (core/host-call! w #(frequencies (map (fn [r] (aget ^objects r org.replikativ.spindel.impl.rows/TYPE))
+                                        (vals (aget ^objects w org.replikativ.spindel.impl.rows/W-REG))))))
+
+(defn- runs-and-res [w]
+  (let [c (census w)]
+    [(get c org.replikativ.spindel.impl.rows/T-RUN 0) (get c org.replikativ.spindel.impl.rows/T-RES 0)]))
+
+(deftest external-completes-from-any-thread
+  (checked
+   (let [w (vworld) cb (promise)]
+     (binding [core/*world* w]
+       (let [t (task (inc (core/external (fn [complete!] (deliver cb complete!) nil))))
+             complete! (deref cb 1000 nil)]
+         @(future (complete! 41))
+         (complete! 99)                                      ; a second completion does nothing
+         (is (= [:ok 42] (outcome t)))
+         (is (wait-until #(= [0 0] (runs-and-res w))) "joined and retired"))))))
+
+(deftest external-errors-and-throws
+  (checked
+   (let [w (vworld) cb (promise)]
+     (binding [core/*world* w]
+       (let [t (task (core/external (fn [complete!] (deliver cb complete!) nil)))]
+         ((deref cb 1000 nil) (ex-info "io failed" {:io true}) true)
+         (is (= [:err {:io true}] (outcome t))))
+       (is (= [:err {:reg true}]
+              (outcome (task (core/external (fn [_] (throw (ex-info "no" {:reg true})))))))
+           "a throwing registration fails the effect")))))
+
+(deftest external-cancel-protocol
+  (checked
+   (let [w (vworld) cancels (atom []) cbs (atom [])]
+     (binding [core/*world* w]
+       (testing ":joined from the cancel fn joins at once"
+         (let [t (task (core/external (fn [c] (swap! cbs conj c) (fn [] (swap! cancels conj :a) :joined))))]
+           (is (wait-until #(= 1 (count @cbs))))
+           (core/cancel-task! t)
+           (is (= [:a] @cancels))
+           (is (wait-until #(= [0 0] (runs-and-res w))) "joined without a completion")
+           ((first @cbs) :late)                              ; a completion after joining does nothing
+           (is (:spindel/cancelled (second (outcome t))))))
+       (testing "otherwise the physical completion joins"
+         (let [t (task (core/external (fn [c] (swap! cbs conj c) (fn [] (swap! cancels conj :b) :in-flight))))]
+           (is (wait-until #(= 2 (count @cbs))))
+           (core/cancel-task! t)
+           (Thread/sleep 20)
+           (is (= [1 1] (runs-and-res w)) "the run waits in cleanup for the in-flight operation")
+           ((second @cbs) :done)
+           (is (wait-until #(= [0 0] (runs-and-res w))) "the completion joined it")))))))
+
+(deftest external-in-a-fork-is-dormant
+  ;; §8.1: an inherited external wait fails with ::forked in the child; the
+  ;; child's copy holds no controller of the parent (F1)
+  (checked
+   (let [w (vworld) cb (promise)]
+     (binding [core/*world* w]
+       (let [t (task (try (core/external (fn [c] (deliver cb c) nil))
+                          (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
+             complete! (deref cb 1000 nil)
+             c (core/fork! w)]
+         (is (= [:ok :forked] (outcome (core/in-world c t))))
+         (complete! :parent-value)
+         (is (= [:ok :parent-value] (outcome t)) "the parent's completion is its own"))))))
+
+;; --- R3 custom effects
+
+(core/defeffect choose [[options] ctx]
+  [:value (first options)])
+
+(core/defeffect fail-with [[msg] _]
+  [:error (ex-info msg {:custom true})])
+
+(core/defeffect later [[v] _]
+  [:external (fn [complete!] (future (complete! v)) nil)])
+
+(core/defeffect ask [[q] _]
+  [:savepoint :ask q])
+
+(core/defeffect where [_ ctx]
+  [:value (select-keys ctx [:effect :site])])
+
+(deftest custom-effects-return-ops
+  (checked
+   (let [w (vworld) pubs (atom [])]
+     (core/install-handlers! w {:ask (fn [p] (swap! pubs conj p))})
+     (binding [core/*world* w]
+       (is (= [:ok :a] (outcome (task (choose [:a :b])))) "[:value v]")
+       (is (= [:err {:custom true}] (outcome (task (fail-with "boom")))) "[:error e]")
+       (is (= [:ok 7] (outcome (task (later 7)))) "[:external f]")
+       (let [t (task (inc (ask 41)))]
+         (is (wait-until #(seq @pubs)))
+         (is (= 41 (:payload (first @pubs))) "[:savepoint site payload]")
+         (core/resume! (first @pubs) 41)
+         (is (= [:ok 42] (outcome t))))
+       (testing "ctx carries the effect and a site stable per call site"
+         (let [f (fn [] (task [(where) (where)]))
+               [[a b]] [(second (outcome (f)))]
+               [[c _]] [(second (outcome (f)))]]
+           (is (= `where (:effect a)))
+           (is (not= (:site a) (:site b)) "two call sites")
+           (is (= (:site a) (:site c)) "the same call site in another run")))))))
+
+(deftest atom-watches-in-host-items-without-an-ambient-binding
+  (checked
+   (let [w (vworld)
+         a (binding [core/*world* w] (core/atom 0))
+         seen (atom [])
+         watch (fn [k ref old new] (swap! seen conj [k (identical? a ref) old new]))]
+     (core/host-call! w
+                      (fn []
+                        (binding [core/*world* nil]
+                          (is (identical? w (core/current-world)))
+                          (is (identical? a (add-watch a :k watch)))
+                          (is (= {:k watch} (.getWatches ^clojure.lang.IRef a))))))
+     (binding [core/*world* w] (swap! a inc))
+     (is (= [[:k true 0 1]] @seen))
+     (core/host-call! w
+                      (fn []
+                        (binding [core/*world* nil]
+                          (is (identical? a (remove-watch a :k)))
+                          (is (empty? (.getWatches ^clojure.lang.IRef a))))))
+     (binding [core/*world* w] (swap! a inc))
+     (is (= 1 (count @seen))))))
+
+(deftest world-neutral-refs-reject-unrelated-families
+  (checked
+   (let [w (vworld) other (vworld) x (core/signal w :root)
+         r (core/world-ref x)]
+     (is (= :lineage (:spindel/invalid
+                      (try (core/resolve-ref other r) nil (catch Exception e (ex-data e))))))
+     (let [child (core/fork! w) cx (core/resolve-ref child r)]
+       (core/write! cx :child)
+       (is (= :child (core/value cx)))
+       (is (= :root (core/value x)))))))
+
+(deftest world-neutral-refs-resolve-only-within-the-lineage
+  (checked
+   (let [w (vworld)
+         _ (core/signal w :root)
+         a (core/fork! w)
+         b (core/fork! w)
+         in-a (core/world-ref (core/signal a :a))
+         lineage-err #(try (core/resolve-ref % in-a) nil (catch Exception e (:spindel/invalid (ex-data e))))]
+     (is (= :lineage (lineage-err w)) "a child's row does not resolve in its parent")
+     (is (= :lineage (lineage-err b)) "nor in a sibling")
+     (is (= :a (core/value (core/resolve-ref a in-a))) "it resolves where it was created")
+     (let [aa (core/fork! a)]
+       (is (= :a (core/value (core/resolve-ref aa in-a))) "and in that world's forks"))
+     (let [late (core/world-ref (core/signal w :late))]
+       (is (= :lineage (try (core/resolve-ref a late) nil (catch Exception e (:spindel/invalid (ex-data e)))))
+           "a parent row created after the fork does not resolve in the child")))))
+
+(deftest atoms-reject-colliding-ids-in-unrelated-families
+  (checked
+   (let [w (vworld) other (vworld)
+         a (binding [core/*world* w] (core/atom :root))
+         b (binding [core/*world* other] (core/atom :other))]
+     (binding [core/*world* other]
+       (doseq [op [#(deref a) #(reset! a :wrong) #(swap! a identity)
+                   #(compare-and-set! a :other :wrong)
+                   #(add-watch a :k (fn [& _])) #(remove-watch a :k)
+                   #(.getWatches ^clojure.lang.IRef a)]]
+         (is (contains? (try (op) {} (catch Exception e (ex-data e))) :spindel/missing-state)))
+       (is (= :other @b)))
+     (binding [core/*world* w] (is (= :root @a))))))
+
+(deftest atom-update-preserves-other-atom-writes
+  (checked
+   (binding [core/*world* (vworld)]
+     (let [a (core/atom 0) b (core/atom 0) created (atom nil)]
+       (swap! a (fn [v]
+                  (swap! b inc)
+                  (reset! created (core/atom :created))
+                  (inc v)))
+       (is (= 1 @a))
+       (is (= 1 @b))
+       (is (= :created @@created))))))

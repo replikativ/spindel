@@ -9,7 +9,7 @@
   :collection-test
   {:target :node-test
    :output-to "target/collections-test.js"
-   :ns-regexp "org.replikativ.spindel.v2.(binding-cljc|lexical-cleanup|await-op-cljs)-test"
+   :ns-regexp "org.replikativ.spindel.tests.(binding-cljc|lexical-cleanup|await-op-cljs)-test"
    :compiler-options {:optimizations :none :elide-asserts false}}
 
   ;; Local test runner: `npx shadow-cljs compile test` (or `watch test`).
@@ -23,27 +23,26 @@
 
   ;; CI build, called by the replikativ/clj-tools@0 orb's tools/build
   ;; (`npx shadow-cljs compile ci`) and then run by tools/cljstest via
-  ;; bin/run-cljstests (release build, checked Node test runs, and GC probe).
+  ;; bin/run-cljstests (release build and a checked Node test run; the
+  ;; Node lifetime GC probe is bin/run-lifetime-gc).
   ;; No :autorun — the test runner is invoked as a separate CI step.
   ;; No :optimizations override — `release` needs a real optimization
   ;; level (defaults to :simple for :node-test). Mirrors superficie.
   ;; `:elide-asserts false` keeps `(assert …)` forms in the test
-  ;; bundle so assertion tests (e.g. partitioned's power-of-2 check)
-  ;; still fire under release-mode optimization.
+  ;; bundle so assertion tests still fire under release-mode optimization.
   :ci
   {:target :node-test
    :output-to "out/ci-tests.js"
    ;; Keep test failures visible within CircleCI's 400 kB step output limit.
    :main org.replikativ.spindel.ci-runner/main
    :ns-regexp "-test$"
-   ;; `:useless-code` off: Closure reports the state machines core.async's `go`
-   ;; generates (spindel's own, konserve's, kabel's) as unreachable code. konserve's
-   ;; builds turn it off for the same reason.
+   ;; `:useless-code` off: Closure reports the state machines of `go`
+   ;; blocks in dependencies as unreachable code.
    :compiler-options {:elide-asserts false
                       :closure-warnings {:useless-code :off}}}
 
   ;; The differential DOM fuzzer and its pinned regressions alone
-  ;; (v2/dom/differential_fuzz_test.cljs), without the rest of the suite:
+  ;; (tests/dom/differential_fuzz_test.cljs), without the rest of the suite:
   ;; `npx shadow-cljs compile dom-fuzz && node target/dom-fuzz.js`.
   :dom-fuzz
   {:target :node-test

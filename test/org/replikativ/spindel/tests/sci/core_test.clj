@@ -1,0 +1,266 @@
+(ns org.replikativ.spindel.tests.sci.core-test
+  "Bodies written in SCI behave as the host macros' (§7): effects across
+   slices, loop/recur across effects, try/catch/finally across suspensions,
+   bindings that span effects, cancellation, scopes. Ports
+   sci/{await_boundary,trampoline}_test."
+  (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.sci :as ssci]
+            [sci.core :as sci]
+            [org.replikativ.spindel.tests.sci.support :as s :refer [checked ev v outcome]]))
+
+(deftest a-task-awaits-across-slices
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)]
+     (is (= 42 (v (ev w ctx "(task (let [a (task 20) b (spin 22)] (+ (await a) (await b))))"))))
+     (is (= [:slept 3] (v (ev w ctx "(task (sleep 2) (let [x (await (task (sleep 1) 3))] [:slept x]))"))))
+     (is (= 7 (ev w ctx "@(task 7)")) "a top-level deref is a host wait")
+     (core/release-world! w))))
+
+(deftest loop-recur-across-effects-trampolines
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)]
+     (is (= 45 (v (ev w ctx "(task (loop [i 0 acc 0] (if (< i 10) (recur (inc i) (+ acc (await (task i)))) acc)))"))))
+     (testing "a long loop over settled debtors resumes in place without growing the stack"
+       (is (= 20000 (v (ev w ctx "(let [one (task 1)]
+                                   (task (loop [i 0 acc 0] (if (< i 20000) (recur (inc i) (+ acc (await one))) acc))))")))))
+     (core/release-world! w))))
+
+(deftest a-throw-after-a-suspension-is-caught
+  ;; the engine's catch-after-resume rule (catch_resume_test) holds for SCI code
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)
+         run (fn [src] (v (ev w ctx (str "(defn boom [t] (throw (ex-info (name t) {:tag t}))) " src))))]
+     (testing "after a sleep, after an await"
+       (is (= [:caught :a] (run "(task (try (sleep 1) (boom :a) (catch Exception e [:caught (:tag (ex-data e))])))")))
+       (is (= [:caught :b] (run "(task (try (await (task 1)) (boom :b) (catch Exception e [:caught (:tag (ex-data e))])))"))))
+     (testing "a computation"
+       (is (= [:caught :c] (run "(spin (try (sleep 1) (boom :c) (catch Exception e [:caught (:tag (ex-data e))])))"))))
+     (testing "a throw after the inner region goes to the outer handler"
+       (is (= [:outer :e] (run "(task (try (do (try (sleep 1) 1 (catch Exception _ :inner)) (sleep 1) (boom :e))
+                                         (catch Exception e [:outer (:tag (ex-data e))])))"))))
+     (testing "finally runs once, on return and on throw"
+       (is (= [:v 1] (ev w ctx "(def fin (atom 0)) [@(task (try (sleep 1) :v (finally (swap! fin inc)))) @fin]")))
+       (is (= [[:failed :f] 1]
+              (ev w ctx "(def fin (atom 0))
+                         [(try @(task (try (sleep 1) (throw (ex-info \"f\" {:tag :f})) (finally (swap! fin inc))))
+                               (catch Exception e [:failed (:tag (ex-data e))]))
+                          @fin]"))))
+     (core/release-world! w))))
+
+(deftest a-finalizer-may-not-suspend
+  ;; B8 holds for SCI code: the try region registered with the run
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)
+         t (ev w ctx "(task (try 1 (finally (sleep 1))))")]
+     (is (= :finalizer (:spindel/invalid (second (outcome t)))))
+     (core/release-world! w))))
+
+(deftest a-binding-spans-effects-on-any-thread
+  ;; B10 for SCI bindings: a run starts from its creator's SCI frame; a
+  ;; `binding` spanning an effect holds after it, whichever thread resumes
+  (checked
+   (let [w (s/vworld)
+         d (binding [core/*world* w] (core/deferred))
+         ctx (s/interpreter {:bindings {'d d}})
+         _ (ev w ctx "(def ^:dynamic *x* :root)")
+         inner (ev w ctx "(task (binding [*x* :inner] (let [a *x*] (await d) [a *x*])))")
+         exits (ev w ctx "(binding [*x* :creator] (task (let [a (binding [*x* :inner] (await d) *x*)] [a *x*])))")]
+     (Thread/sleep 30)
+     (is (= :future @(future (core/deliver! d :go) :future)) "resumed from another thread")
+     (is (= [:inner :inner] (v inner)))
+     (is (= [:inner :creator] (v exits)) "the binding exits to the creator's frame")
+     (is (= :root (ev w ctx "*x*")) "nothing leaks into the interpreter's root")
+     (core/release-world! w))))
+
+(deftest cancelling-an-sci-task-runs-its-finalizers
+  ;; port of sci-await-registers-and-cancels-in-the-owning-spin
+  (checked
+   (let [w (s/vworld)
+         gate (binding [core/*world* w] (core/deferred))
+         ctx (s/interpreter {:bindings {'gate gate}})
+         t (ev w ctx "(def cleaned (atom [])) (task (try (await gate) (finally (swap! cleaned conj :cleaned))))")]
+     (Thread/sleep 20)
+     (core/cancel-task! t)
+     (is (core/cancelled? (try (core/value t 2000 ::timeout) (catch Exception e e))))
+     (is (= [:cleaned] (ev w ctx "@cleaned")) "the SCI finally ran once")
+     (testing "the creating run owns its child tasks"
+       (let [p (ev w ctx "(def child-cleaned (atom 0))
+                          (task (let [c (task (try (await gate) (finally (swap! child-cleaned inc))))]
+                                  (await c)))")]
+         (Thread/sleep 20)
+         (core/cancel-task! p)
+         (is (s/wait-until #(= 1 (ev w ctx "@child-cleaned"))) "cancelling the parent cancels the child")))
+     (core/release-world! w))))
+
+(deftest with-scope-cancels-what-it-still-owns
+  (checked
+   (let [w (s/vworld)
+         gate (binding [core/*world* w] (core/deferred))
+         ctx (s/interpreter {:bindings {'gate gate}})]
+     (is (= :done (ev w ctx "(def n (atom 0))
+                             @(task (with-scope (task (try (await gate) (finally (swap! n inc)))) (sleep 1) :done))")))
+     (is (s/wait-until #(= 1 (ev w ctx "@n"))) "the scope's task was cancelled; its finally ran")
+     (core/release-world! w))))
+
+(deftest a-computation-reruns-from-sci
+  (checked
+   (let [w (s/vworld)
+         x (binding [core/*world* w] (core/signal 1))
+         ctx (s/interpreter {:bindings {'x x}})
+         c (ev w ctx "(spin (* 2 (:new (track x))))")]
+     (is (= 2 (v c)))
+     (binding [core/*world* w] (core/write! x 5))
+     (is (= 10 (v c)))
+     (core/release-world! w))))
+
+(deftest an-aseq-from-sci
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)]
+     (is (= [0 10 20]
+            (v (ev w ctx "(let [k 10
+                                xs (aseq [[n] [0]] (when (< n 3) (sleep 1) [(* k n) [(inc n)]]))]
+                            (task (loop [p xs acc []] (if-let [[x nx] (await p)] (recur nx (conj acc x)) acc))))"))))
+     (core/release-world! w))))
+
+(deftest a-fork-local-task-from-sci
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)
+         t (ev w ctx "(task-with {:fork-local true} (sleep 1000))")]
+     (is (core/fork-local? t))
+     (core/release-world! w))))
+
+(defn- compile-error
+  "The ex-data (and message) of the cause of evaluating `src` (without the
+   prelude) that names a retired spelling, else of the outermost error."
+  [w ctx src]
+  (try (ssci/eval-string w ctx src) nil
+       (catch Exception e
+         (let [chain (take-while some? (iterate ex-cause e))
+               c (or (some #(when (:retired (ex-data %)) %) chain) e)]
+           (assoc (ex-data c) :message (ex-message c))))))
+
+(deftest retired-spellings-fail-with-the-current-name
+  (checked
+   (let [w (s/vworld)]
+     (doseq [[src retired] [["(require '[org.replikativ.spindel.spin.cps :refer [spin]]) (spin (+ 1 2))"
+                             'org.replikativ.spindel.spin.cps]
+                            ["(require '[org.replikativ.spindel.spin.cps :as cps]) (cps/spin 1)"
+                             'org.replikativ.spindel.spin.cps]
+                            ["(org.replikativ.spindel.spin.cps/spin 1)" 'org.replikativ.spindel.spin.cps/spin]
+                            ["(map org.replikativ.spindel.spin.cps/spin [1])" 'org.replikativ.spindel.spin.cps/spin]]]
+       (let [{:keys [type use message] :as e} (compile-error w (s/interpreter) src)]
+         (is (= ::ssci/retired type) src)
+         (is (= retired (:retired e)) src)
+         (is (re-find #"org\.replikativ\.spindel\.core/task" use) src)
+         (is (re-find #"org\.replikativ\.spindel\.core/spin" use) src)
+         (is (re-find #"is retired; use" message) src)))
+     (doseq [src ["(require '[org.replikativ.spindel.effects.await :refer [await]]) (org.replikativ.spindel.core/task (await 1))"
+                  "(org.replikativ.spindel.effects.await/await 1)"]]
+       (let [{:keys [type use]} (compile-error w (s/interpreter) src)]
+         (is (= ::ssci/retired type) src)
+         (is (= "org.replikativ.spindel.core/await" use) src)))
+     (doseq [[src use] [["(require '[org.replikativ.spindel.v2.core :refer [task]]) (task 1)" "org.replikativ.spindel.core"]
+                        ["(org.replikativ.spindel.v2.core/await (org.replikativ.spindel.core/task 1))"
+                         "org.replikativ.spindel.core/await"]]]
+       (let [e (compile-error w (s/interpreter) src)]
+         (is (= ::ssci/retired (:type e)) src)
+         (is (= use (:use e)) src)))
+     (testing "names in strings and keywords are not code"
+       (is (= "org.replikativ.spindel.spin.cps"
+              (ssci/eval-string w (s/interpreter) "(str \"org.replikativ.spindel.spin.cps\")")))
+       (is (= :org.replikativ.spindel.v2.core/x
+              (ssci/eval-string w (s/interpreter) ":org.replikativ.spindel.v2.core/x"))))
+     (testing "the current spelling of the same program runs"
+       (is (= 42 (v (ev w (s/interpreter) "(task (inc (await (task 41))))")))))
+     (core/release-world! w))))
+
+(deftest a-program-naming-a-retired-spelling-does-not-start
+  (checked
+   (let [w (s/vworld) ran (atom [])
+         ctx (s/interpreter {:namespaces {'host {'ran! #(swap! ran conj %)}}} {})]
+     (is (= ::ssci/retired
+            (:type (compile-error w ctx
+                                  (str "(require '[org.replikativ.spindel.core :refer [task]])"
+                                       "(host/ran! :first)"
+                                       "(def t (task (host/ran! :task)))"
+                                       "(org.replikativ.spindel.spin.cps/spin 1)")))))
+     (Thread/sleep 50)
+     (is (= [] @ran) "no form of the program ran, not even the earlier task")
+     (core/release-world! w))))
+
+(defn- retired-data
+  "The ::retired ex-data in the cause chain of evaluating `src` directly
+   in SCI (no pre-scan), or nil."
+  [ctx src]
+  (try (sci/eval-string* ctx src) nil
+       (catch Exception e
+         (some #(when (:retired (ex-data %)) (ex-data %))
+               (take-while some? (iterate ex-cause e))))))
+
+(deftest a-require-of-a-retired-namespace-throws-where-it-runs
+  ;; embedders that evaluate through SCI directly still meet the retirement
+  (checked
+   (let [ctx (s/interpreter)]
+     (doseq [[src use] [["(require '[org.replikativ.spindel.spin.cps :refer [spin]])" #"core/task"]
+                        ["(require '[org.replikativ.spindel.effects.await :as aw])" #"core/await"]
+                        ["(require 'org.replikativ.spindel.v2.core)" #"org\.replikativ\.spindel\.core"]
+                        ["(org.replikativ.spindel.spin.cps/spin 1)" #"core/spin"]
+                        ["(org.replikativ.spindel.v2.core/task 1)" #"org\.replikativ\.spindel\.core/task"]]]
+       (let [e (retired-data ctx src)]
+         (is (= ::ssci/retired (:type e)) src)
+         (is (re-find use (str (:use e))) src))))))
+
+(deftest a-retired-namespace-cannot-be-redefined
+  (checked
+   (let [ctx (s/interpreter)
+         hijack (str "(in-ns (symbol (str \"org.replikativ.spindel.\" \"spin.cps\")))"
+                     "(defmacro spin [& body] `(do ~@body))")]
+     (is (thrown? Exception (sci/eval-string* ctx hijack)) "no new name in a retired namespace")
+     (sci/eval-string* ctx "(in-ns 'user)")
+     (is (= ::ssci/retired (:type (retired-data ctx "(require '[org.replikativ.spindel.spin.cps :refer [spin]])")))
+         "a later require still refuses")
+     (is (= ::ssci/retired (:type (retired-data ctx "(org.replikativ.spindel.spin.cps/spin 1)")))
+         "and so does a qualified call"))))
+
+(deftest the-pre-scan-is-conservative-about-reader-forms
+  ;; names inside reader conditionals, syntax-quote, metadata and #_ count
+  (doseq [src ["#?(:cljs org.replikativ.spindel.spin.cps/spin :clj 1)"
+               "`(org.replikativ.spindel.spin.cps/spin 1)"
+               "^{:tag org.replikativ.spindel.v2.core/task} []"
+               "#_(org.replikativ.spindel.effects.await/await 1) 2"
+               "'(org.replikativ.spindel.v2.core/spin)"]]
+    (is (= ::ssci/retired (:type (try (ssci/check-retired! src) nil (catch Exception e (ex-data e))))) src)))
+
+(deftest check-retired-is-exported-for-stored-programs
+  (is (nil? (ssci/check-retired! "(task (await (task 1)))")))
+  (is (= 'org.replikativ.spindel.v2.core/spin
+         (:retired (try (ssci/check-retired! "(org.replikativ.spindel.v2.core/spin 1)") nil
+                        (catch Exception e (ex-data e)))))))
+
+(deftest old-names-option-is-retired
+  (let [e (try (s/interpreter {} {:old-names :task}) nil (catch Exception e (ex-data e)))]
+    (is (= {:type ::ssci/invalid-options :retired :old-names} e))))
+
+(deftest an-exception-shaped-like-scis-wrapper-is-not-replaced
+  ;; only SCI's own location wrapper is unwrapped; a user exception with the
+  ;; same keys reaches the handler and the task's caller as thrown
+  (checked
+   (let [w (s/vworld) ctx (s/interpreter)
+         src "(ex-info \"mine\" {:type :sci/error :sci.impl/callstack (volatile! nil)} (ex-info \"cause\" {}))"]
+     (is (= "mine" (v (ev w ctx (str "(task (try (sleep 1) (throw " src ") (catch Exception e (ex-message e))))")))))
+     (is (= "mine" (try (v (ev w ctx (str "(task (sleep 1) (throw " src "))")))
+                        (catch Exception e (ex-message e)))))
+     (core/release-world! w))))
+
+(deftest scis-location-wrapper-never-reaches-the-handler
+  ;; resumed inline on the thread that created the context, outside an SCI
+  ;; try, SCI wraps a throw with its location; the handler gets the throw
+  (checked
+   (let [w (s/vworld)
+         d (binding [core/*world* w] (core/deferred))
+         ctx (s/interpreter {:bindings {'d d}})
+         t (ev w ctx "(task (try (await d) (throw (ex-info \"x\" {:tag :x})) (catch Exception e (:tag (ex-data e)))))")]
+     (core/deliver! d 1)
+     (is (= :x (v t)))
+     (core/release-world! w))))

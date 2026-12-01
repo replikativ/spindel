@@ -8,7 +8,7 @@ model) and the plan below. The copier stays in place; nothing in the model depen
 A bundle is `B w = well-formed w && B-rest w`. Its step theorem is obtained by re-elaborating the whole
 `well-formed` proof tree of `step-well-formed` (the lemmas of `edits`, `step`, `rule`, `engine` that mention
 `well-formed`) once per bundle, with `well-formed` replaced by `B` and every callee renamed to its copy
-(`spindel.v2.inv.copier`: `mk-bundle`, `prim!`, `lcopy!`, `override!`, `patch!`; `inv.acts` and
+(`spindel.inv.copier`: `mk-bundle`, `prim!`, `lcopy!`, `override!`, `patch!`; `inv.acts` and
 `progress.casc` have two older copies of the same machinery).
 
 | | count in `formal/src` |
@@ -43,7 +43,7 @@ re-elaboration).
 
 ## Prototype (i10-task, the I10 task-part bundle)
 
-`generic-preservation-proto.clj`, run in a REPL after `(require 'spindel.v2.inv.copier)`:
+`generic-preservation-proto.clj`, run in a REPL after `(require 'spindel.inv.copier)`:
 
 1. i10-task's part of the tree: 156 composite lemmas in the closure of `step-well-formed` (i10-task's 9 overrides and 32
    primitives as stop points). 112 of them have no lemma in their closure that i10-task patches.

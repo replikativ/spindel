@@ -10,8 +10,8 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - spindel-ci-deps-v2-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
-            - spindel-ci-deps-v2-
+            - spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
+            - spindel-ci-deps-
             - deps-{{ checksum "deps.edn" }}
             - deps-
       - run:
@@ -24,7 +24,7 @@ jobs:
             clojure -P -M:cljs
             (cd formal && clojure -P -M:test:oracle)
       - save_cache:
-          key: spindel-ci-deps-v2-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
+          key: spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
           paths:
             - /home/circleci/.m2
             - /home/circleci/.gitlibs
@@ -45,27 +45,23 @@ jobs:
             - .npm
             - replikativ
 
-  v2-lifetime:
+  node-lifetime-gc:
     executor: tools/clojurecli
     steps:
       - attach_workspace:
           at: /home/circleci/
       - run:
-          name: Run v2 JVM acceptance independently of legacy engine tests
-          command: >-
-            clojure -J-Xmx1g -X:test
-            :patterns '["org.replikativ.spindel.v2.*"]'
-            :excludes '[:gap]'
+          name: Verify ownership under real Node garbage collection
+          command: bin/run-lifetime-gc
+
+  abi-cljs:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
       - run:
-          name: Compile v2 Node lifetime acceptance probe
-          command: >-
-            clojure -J-Xmx1g -Sdeps '{:paths ["src" "test-cljs"]}'
-            -M -m cljs.main
-            -co '{:target :nodejs :optimizations :simple :output-dir "target/lifetime-gc/out" :output-to "target/lifetime-gc/main.js"}'
-            -c org.replikativ.spindel.v2.lifetime-gc
-      - run:
-          name: Verify v2 ownership with real Node garbage collection
-          command: node --expose-gc target/lifetime-gc/main.js
+          name: Check the macro ABI of an external CLJS consumer and run it advanced on Node
+          command: bin/run-abi-cljs
 
   formal:
     executor: tools/clojurecli
@@ -105,7 +101,11 @@ workflows:
           context: docker-deploy
           requires:
             - tools/build
-      - v2-lifetime:
+      - abi-cljs:
+          context: docker-deploy
+          requires:
+            - tools/build
+      - node-lifetime-gc:
           context: docker-deploy
           requires:
             - tools/build
@@ -124,7 +124,8 @@ workflows:
             - tools/format
             - tools/unittest
             - tools/cljstest
-            - v2-lifetime
+            - node-lifetime-gc
+            - abi-cljs
       - tools/release:
           context:
             - github-token

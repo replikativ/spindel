@@ -9,3 +9,13 @@ echo
 echo
 
 ./bin/run-cljstests
+
+echo
+echo
+
+./bin/run-lifetime-gc
+
+echo
+echo
+
+./bin/run-abi-cljs

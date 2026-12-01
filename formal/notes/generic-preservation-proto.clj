@@ -2,13 +2,13 @@
 ;; abstract rest part Q and a structure GPrim Q of per-primitive obligations, instantiated for the bundle i10-task.
 ;;
 ;; Not part of the model (nothing loads it). To reproduce, from formal/ in a REPL (clojure -M:repl):
-;;   (require 'spindel.v2.inv.copier)          ; about 3 minutes
+;;   (require 'spindel.inv.copier)          ; about 3 minutes
 ;;   (load-file "notes/generic-preservation-proto.clj")
 ;; It defines GPrim, gq (the generic bundle), the gq-* generic lemmas, pgl : GPrim i10-task-rest, and the chk-*
 ;; restatements of i10-task's copies proved from the generic lemmas, then prints the timings. It uses the copier's
-;; private functions, so it runs inside spindel.v2.inv.copier.
+;; private functions, so it runs inside spindel.inv.copier.
 
-(in-ns 'spindel.v2.inv.copier)
+(in-ns 'spindel.inv.copier)
 
 ;; ---- the source lemmas that mention well-formed (S) and their proof dependencies
 (def S (set (keep (fn [[n g]] (when (statement-mentions-inv? g) n)) @source-theorems)))

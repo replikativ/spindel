@@ -10,14 +10,14 @@
    Node reports wall time; use dev/scripts/profile-reactive.cjs for allocation
    attribution, including collected objects. Profiles include setup and warmup.
 
-   Engines: v2, missionary-cp (m/cp, every kind) and missionary (m/latest,
+   Engines: spindel, missionary-cp (m/cp, every kind) and missionary (m/latest,
    fixed-input reactive kinds only).
    The local Missionary checkout can be substituted with :local/root."
   (:require [clojure.string :as str]
             [missionary.core :as m]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.v2.core :as v2 #?@(:cljs [:include-macros true])]
-            [org.replikativ.spindel.v2.diagnostics :as diag])
+            [org.replikativ.spindel.core :as core #?@(:cljs [:include-macros true])]
+            [org.replikativ.spindel.diagnostics :as diag])
   #?(:clj (:import [com.sun.management ThreadMXBean]
                    [java.lang.management ManagementFactory])))
 
@@ -76,34 +76,34 @@
 
 (declare measure-updates run-missionary-graph)
 
-(defn- v2-graph [kind source]
-  (let [leaf (fn [] (v2/spin (iv/get-new (v2/track source))))]
+(defn- spindel-graph [kind source]
+  (let [leaf (fn [] (core/spin (iv/get-new (core/track source))))]
     (case kind
-      :switch-reactive (let [left (v2/spin (* 2 (iv/get-new (v2/track source))))
-                             right (v2/spin (* 3 (iv/get-new (v2/track source))))]
-                         [(v2/spin (let [n (iv/get-new (v2/track source))]
-                                    (v2/await (if (even? n) left right))))])
-      :switch (let [left (v2/spin 10) right (v2/spin 20)]
-                [(v2/spin (let [n (iv/get-new (v2/track source))]
-                           (+ n (v2/await (if (even? n) left right)))))])
+      :switch-reactive (let [left (core/spin (* 2 (iv/get-new (core/track source))))
+                             right (core/spin (* 3 (iv/get-new (core/track source))))]
+                         [(core/spin (let [n (iv/get-new (core/track source))]
+                                    (core/await (if (even? n) left right))))])
+      :switch (let [left (core/spin 10) right (core/spin 20)]
+                [(core/spin (let [n (iv/get-new (core/track source))]
+                           (+ n (core/await (if (even? n) left right)))))])
       :fanout (mapv (fn [_] (leaf)) (range 100))
-      :chain [(reduce (fn [prev _] (v2/spin (inc (v2/await prev)))) (leaf) (range 50))]
-      :diamond (let [b (v2/spin (* 2 (iv/get-new (v2/track source))))
-                     c (v2/spin (* 3 (iv/get-new (v2/track source))))
-                     d (v2/spin (+ (v2/await b) (v2/await c)))
-                     e (v2/spin (* 2 (v2/await d)))
-                     f (v2/spin (* 3 (v2/await d)))
-                     g (v2/spin (+ (v2/await e) (v2/await f)))]
+      :chain [(reduce (fn [prev _] (core/spin (inc (core/await prev)))) (leaf) (range 50))]
+      :diamond (let [b (core/spin (* 2 (iv/get-new (core/track source))))
+                     c (core/spin (* 3 (iv/get-new (core/track source))))
+                     d (core/spin (+ (core/await b) (core/await c)))
+                     e (core/spin (* 2 (core/await d)))
+                     f (core/spin (* 3 (core/await d)))
+                     g (core/spin (+ (core/await e) (core/await f)))]
                  [d g])
       :fanin (let [children (mapv (fn [_] (leaf)) (range 50))]
-               [(v2/spin (loop [children children total 0]
+               [(core/spin (loop [children children total 0]
                           (if-let [child (first children)]
-                            (recur (next children) (+ total (v2/await child)))
+                            (recur (next children) (+ total (core/await child)))
                             total)))])
       ;; a computation that creates and awaits a fresh owned child per run
-      :child (let [root (v2/spin (let [n (iv/get-new (v2/track source))
-                                      child (v2/spin (* 2 n))]
-                                  (v2/await child)))]
+      :child (let [root (core/spin (let [n (iv/get-new (core/track source))
+                                      child (core/spin (* 2 n))]
+                                  (core/await child)))]
                [root]))))
 
 (declare setting)
@@ -111,7 +111,7 @@
 (def ^:private profile-label (atom "run"))
 
 (defn- verify-rows?
-  "Cleanup verification pass: v2 worlds keep a row registry (diagnostics
+  "Cleanup verification pass: worlds keep a row registry (diagnostics
    census). Slower, so never combined with timing."
   []
   (= "1" (setting "spindel.compare.verify-rows" "SPINDEL_COMPARE_VERIFY_ROWS" "0")))
@@ -127,26 +127,26 @@
     "default" {}
     "none" {:slice-ms nil}))
 
-(defn- v2-world []
-  (v2/world (merge (slice-option) (when (verify-rows?) {:verify-rows? true}))))
+(defn- spindel-world []
+  (core/world (merge (slice-option) (when (verify-rows?) {:verify-rows? true}))))
 
 (defn- settle-census
   "Census after forcing weak-handle drops (JVM) and letting the world
    process them."
   [w]
   #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-              (v2/call-in! w (fn [] nil))
+              (core/host-call! w (fn [] nil))
               (Thread/sleep 20)
-              (v2/call-in! w (fn [] nil)))
+              (core/host-call! w (fn [] nil)))
      :cljs (when-let [gc (aget js/globalThis "gc")] (gc)))
   (let [c (diag/census w)]
     {:rows (reduce + (vals (:rows-by-kind c))) :rows-by-kind (:rows-by-kind c)
      :worlds (:worlds c) :runs (:runs c) :pins (:pins c)}))
 
-(defn- v2-release!
+(defn- spindel-release!
   "Release `w`; in the verification pass report rows left after release."
   [w]
-  (let [left (v2/release-world! w)]
+  (let [left (core/release-world! w)]
     (when (verify-rows?)
       #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20)))
          ;; JS: release work continues in later macrotasks (H2 budget and
@@ -165,32 +165,32 @@
                    (js/setImmediate poll))))
       {:rows-left (left)})))
 
-(defn- run-v2 [kind n warmup]
-  (let [w (v2-world)]
-    (binding [v2/*world* w]
-      (let [source (v2/signal w 0)
-            roots (v2-graph kind source)
+(defn- run-spindel [kind n warmup]
+  (let [w (spindel-world)]
+    (binding [core/*world* w]
+      (let [source (core/signal w 0)
+            roots (spindel-graph kind source)
             values (mapv (fn [_] (volatile! nil)) roots)
             counts (mapv (fn [_] (volatile! 0)) roots)
             failure (volatile! nil)
             cancels (mapv (fn [root value seen]
-                            (v2/observe! root (fn [v err?] (if err? (vreset! failure v) (do (vreset! value v) (vswap! seen inc))))))
+                            (core/observe! root (fn [v err?] (if err? (vreset! failure v) (do (vreset! value v) (vswap! seen inc))))))
                           roots values counts)
             input (volatile! 0)
             census (volatile! nil)
-            measurement (measure-updates #(v2/write! source (vswap! input inc)) warmup n
+            measurement (measure-updates #(core/write! source (vswap! input inc)) warmup n
                                          (when (verify-rows?) #(vreset! census (settle-census w))))
             observed (mapv deref values)
             seen (mapv deref counts)
             expected (expected-values kind (+ n warmup))]
         (when-not (and (nil? @failure) (= expected observed)
                        (= (vec (repeat (count roots) (inc (+ n warmup)))) seen))
-          (throw (ex-info "v2 result mismatch"
+          (throw (ex-info "spindel result mismatch"
                           {:kind kind :expected expected :observed observed :seen seen :error @failure})))
         (let [result (cond-> (assoc measurement :checksum (hash observed) :deliveries (reduce + seen))
                        (verify-rows?) (assoc :census-warm @census :census-measured (settle-census w)))]
           (doseq [c cancels] (c))
-          (merge result (v2-release! w)))))))
+          (merge result (spindel-release! w)))))))
 
 (defn- missionary-child-graph [kind source]
   (case kind
@@ -283,34 +283,34 @@
 (defn- run-missionary-cp [kind n warmup]
   (run-missionary-graph missionary-cp-graph kind n warmup))
 
-(defn- run-v2-lifecycle [kind n warmup]
-  (let [w (v2-world)
+(defn- run-spindel-lifecycle [kind n warmup]
+  (let [w (spindel-world)
         last-value (volatile! nil)
         seen (volatile! 0)
         input (volatile! 0)
         ok (fn [x] (vreset! last-value x) (vswap! seen inc))
         fail (fn [e] (throw e))
         step! (case kind
-                :l0 (fn [] (let [i (vswap! input inc)] (v2/value-async (v2/task i) (fn [v err?] (if err? (fail v) (ok v))))))
+                :l0 (fn [] (let [i (vswap! input inc)] (core/value-async (core/task i) (fn [v err?] (if err? (fail v) (ok v))))))
                 :task-await (fn [] (let [i (vswap! input inc)
-                                         d (v2/deferred w)
-                                         t (v2/task (inc (v2/await d)))]
-                                     (v2/value-async t (fn [v err?] (if err? (fail v) (ok v))))
-                                     (v2/deliver! d i))))
+                                         d (core/deferred w)
+                                         t (core/task (inc (core/await d)))]
+                                     (core/value-async t (fn [v err?] (if err? (fail v) (ok v))))
+                                     (core/deliver! d i))))
         census (volatile! nil)
         ;; *world* is bound once, outside the measured loop (missionary has no
         ;; ambient context to bind). The world barrier is inside the timed
         ;; window: every measured item has been processed when it stops.
-        measurement (binding [v2/*world* w]
+        measurement (binding [core/*world* w]
                       (measure-updates step! warmup n
                                        (when (verify-rows?) #(vreset! census (settle-census w)))
-                                       #?(:clj #(v2/call-in! w (fn [] nil)) :cljs nil)))]
+                                       #?(:clj #(core/host-call! w (fn [] nil)) :cljs nil)))]
     (when-not (and (= (cond-> (+ n warmup) (= kind :task-await) inc) @last-value)
                    (= (+ n warmup) @seen))
-      (throw (ex-info "v2 lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
+      (throw (ex-info "spindel lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
     (merge (cond-> (assoc measurement :checksum (hash @last-value) :deliveries @seen)
              (verify-rows?) (assoc :census-warm @census :census-measured (settle-census w)))
-           #?(:clj (v2-release! w)
+           #?(:clj (spindel-release! w)
               :cljs (if (verify-rows?)
                       ;; JS weak finalizers (T19) only run after the
                       ;; synchronous benchmark returns: re-take the census
@@ -321,13 +321,13 @@
                          (fn []
                            (when gc (gc))
                            (js/setTimeout
-                            (fn [] (prn (merge {:kind kind :implementation :v2 :platform :node
+                            (fn [] (prn (merge {:kind kind :implementation :spindel :platform :node
                                                 :census-after-finalizers (settle-census w)}
-                                               (v2-release! w))))
+                                               (spindel-release! w))))
                             50))
                          50)
                         {:release :deferred})
-                      (v2-release! w))))))
+                      (spindel-release! w))))))
 
 (defn- run-missionary-lifecycle [kind n warmup]
   (let [last-value (volatile! nil)
@@ -347,7 +347,7 @@
       (throw (ex-info "missionary lifecycle mismatch" {:kind kind :observed @last-value :seen @seen})))
     (assoc measurement :checksum (hash @last-value) :deliveries @seen)))
 
-;; Fork / savepoint resume (quickbench particle probe). v2: a task parks on a
+;; Fork / savepoint resume (quickbench particle probe). Spindel: a task parks on a
 ;; savepoint; each update instantiates a fresh frozen fork of its basis,
 ;; activates it with the input, reads the resumed result in the fork and
 ;; releases (retires) the fork. Missionary has no forkable world: the paired
@@ -359,45 +359,45 @@
 
 (def ^:private particle-basis {:site :choose :payload nil :weights (vec (range 16))})
 
-(defn- run-v2-particle [n warmup]
-  (let [w (v2-world)
+(defn- run-spindel-particle [n warmup]
+  (let [w (spindel-world)
         pub (volatile! nil)]
-    (v2/install-handlers! w {:choose (fn [p] (vreset! pub p))})
-    (binding [v2/*world* w]
-      (let [t (v2/task (inc (v2/savepoint :choose nil)))
-            _ #?(:clj (v2/call-in! w (fn [] nil)) :cljs nil)
-            p (or @pub (throw (ex-info "v2 particle: no publication" {})))
+    (core/install-handlers! w {:choose (fn [p] (vreset! pub p))})
+    (binding [core/*world* w]
+      (let [t (core/task (inc (core/savepoint :choose nil)))
+            _ #?(:clj (core/host-call! w (fn [] nil)) :cljs nil)
+            p (or @pub (throw (ex-info "spindel particle: no publication" {})))
             input (volatile! 0)
             seen (volatile! 0)
             bad (volatile! nil)
             step! (fn []
                     (let [i (vswap! input inc)
                           before @seen
-                          c (v2/instantiate p)]
-                      (v2/activate! c i)
-                      (v2/value-async (v2/in-world c t)
+                          c (core/instantiate p)]
+                      (core/activate! c i)
+                      (core/value-async (core/in-world c t)
                                       (fn [v err?]
                                         (if (and (not err?) (= v (inc i)))
                                           (vswap! seen inc)
                                           (vreset! bad [i v err?]))))
                       (when-not (== (inc before) @seen)
                         (vreset! bad (or @bad [i :not-delivered-before-release])))
-                      (v2/release-world! c)))
+                      (core/release-world! c)))
             census (volatile! nil)
             measurement (measure-updates step! warmup n
                                          (when (verify-rows?) #(vreset! census (settle-census w))))
             parent-pending (= :pending @(:state p))
             parent-result (volatile! ::none)
-            unawait (v2/value-async t (fn [v _] (vreset! parent-result v)))]
+            unawait (core/value-async t (fn [v _] (vreset! parent-result v)))]
         (unawait)
         (when-not (and (nil? @bad) (= (+ n warmup) @seen) parent-pending (= ::none @parent-result))
-          (throw (ex-info "v2 particle mismatch" {:bad @bad :seen @seen :parent-pending parent-pending
+          (throw (ex-info "spindel particle mismatch" {:bad @bad :seen @seen :parent-pending parent-pending
                                                   :parent-result @parent-result})))
         (let [result (cond-> (assoc measurement :checksum (hash @input) :deliveries @seen
                                     :isolation {:parent-pending parent-pending})
                        (verify-rows?) (assoc :census-warm @census :census-measured (settle-census w)))]
-          (v2/dispose! p)
-          (merge result (v2-release! w)))))))
+          (core/dispose! p)
+          (merge result (spindel-release! w)))))))
 
 (defn- run-missionary-particle [n warmup]
   (let [basis particle-basis
@@ -437,16 +437,16 @@
                     {:kind kind :implementation implementation})))
   (cond
     (= kind :particle)
-    ((case implementation :v2 run-v2-particle :missionary-cp run-missionary-particle) n warmup)
+    ((case implementation :spindel run-spindel-particle :missionary-cp run-missionary-particle) n warmup)
     (#{:l0 :task-await} kind)
-    ((case implementation :v2 run-v2-lifecycle :missionary-cp run-missionary-lifecycle) kind n warmup)
+    ((case implementation :spindel run-spindel-lifecycle :missionary-cp run-missionary-lifecycle) kind n warmup)
     (= kind :child)
     ((case implementation
-       :v2 run-v2
+       :spindel run-spindel
        :missionary-cp (fn [kind n warmup] (run-missionary-graph missionary-child-graph kind n warmup))) kind n warmup)
     :else
     ((case implementation
-       :v2 run-v2
+       :spindel run-spindel
        :missionary-cp run-missionary-cp
        :missionary run-missionary) kind n warmup)))
 
@@ -462,13 +462,13 @@
         ;; one process per trial: the trial index (offset) fixes AB/BA order
         offset (parse (setting "spindel.compare.trial-offset" "SPINDEL_COMPARE_TRIAL_OFFSET" "0"))
         implementations (mapv keyword (str/split (setting "spindel.compare.engines" "SPINDEL_COMPARE_ENGINES"
-                                                          "v2,missionary-cp") #","))
+                                                          "spindel,missionary-cp") #","))
         kinds (mapv keyword (str/split (setting "spindel.compare.kinds" "SPINDEL_COMPARE_KINDS"
                                                 "fanout,chain,diamond,fanin") #","))]
     #?(:clj (let [^ThreadMXBean bean (ManagementFactory/getThreadMXBean)]
               (.setThreadAllocatedMemoryEnabled bean true)))
     (when (and (some #{:l0 :task-await} kinds) (some #{:missionary} implementations))
-      (throw (ex-info "Lifecycle kinds pair v2 with missionary-cp"
+      (throw (ex-info "Lifecycle kinds pair spindel with missionary-cp"
                       {:kinds kinds :engines implementations})))
     (doseq [kind kinds trial (map #(+ offset %) (range repeats))
             implementation (if (even? trial) implementations (reverse implementations))]

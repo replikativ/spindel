@@ -35,9 +35,9 @@
 
  :aliases
  {:test {:extra-paths ["test" "dev"]
-         ;; v2: every row write checks that the processed world owns the row
+         ;; Every row write checks that the processed world owns the row
          ;; (fork isolation), compiled in only for tests.
-         :jvm-opts ["-Dspindel.v2.check-writes=true"]
+         :jvm-opts ["-Dspindel.check-writes=true"]
          :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}
                       org.replikativ/datahike {:mvn/version "0.8.1910" :exclusions [is.simm/partial-cps]}
                       ;; Isolated logical commit catalogs exercise cross-system
@@ -53,8 +53,8 @@
                       {:mvn/version "0.15.60-replikativ.1"}
                       io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
-         ;; ^:gap tests record known v2 gaps (ported old behaviour not yet on
-         ;; v2, M6); they run on demand, not in the suite
+         ;; ^:gap tests witness known engine gaps awaiting a design decision
+         ;; (tests.basis-cycle-test); they run on demand, not in the suite
          :main-opts ["-m" "cognitect.test-runner" "-e" ":gap"]
          :exec-fn cognitect.test-runner.api/test}
 

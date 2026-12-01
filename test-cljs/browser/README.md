@@ -1,4 +1,4 @@
-# v2 DOM browser acceptance
+# DOM browser acceptance
 
 Run `bin/test-dom-browser` from a checkout with the Clojure CLI, Node 22 or
 newer, and Chromium installed. Set `CHROMIUM=/path/to/chromium` to select

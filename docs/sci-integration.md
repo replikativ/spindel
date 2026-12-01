@@ -67,6 +67,30 @@ bindings and CPS bootstrap. Only `:sci-opts` and `:interrupt-fn` configure this
 surface; the host is responsible for the capabilities it explicitly installs.
 This option alone is not an application permission policy.
 
+## Retired spellings
+
+Programs written against the legacy runtime or the interim engine name its
+retired namespaces: `org.replikativ.spindel.spin.cps/spin`,
+`org.replikativ.spindel.effects.await/await` and any
+`org.replikativ.spindel.v2.core` name. They are not aliases.
+`org.replikativ.spindel.sci/eval-string` pre-scans the whole program and
+rejects it before evaluating any form when it names one, in a require, an
+alias, a qualified call or a value position, with an error that names the
+current spelling (`org.replikativ.spindel.core/task` or `/spin`, `/await`).
+Embedders that evaluate stored programs another way call
+`org.replikativ.spindel.sci/check-retired!` on the source first; it reads
+tokens, so it cannot see names built at run time (`read-string`,
+`load-string`, `(require (symbol ...))`) and conservatively rejects retired
+names inside `#_`, unselected `#?` branches and quoted data. Code that
+reaches SCI directly still meets the retirement: `install!` registers the
+retired namespaces read-only, so a `require`, `:refer` or `:as` of one and a
+call of one of their names throw with the current spelling, and code cannot
+define them itself. An embedder that later replaces SCI namespaces
+wholesale (for example `sci/merge-opts` with its own `:namespaces` for these
+names) removes that guard. A stored program is re-authored with the current
+names. `install!` rejects the retired
+`:old-names` option.
+
 ## Setup
 
 ### Functional API (Recommended for Simple Cases)

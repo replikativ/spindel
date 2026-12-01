@@ -2067,12 +2067,12 @@ debt checks conserve BEFORE obligations plus expected new claim edges and
 propagate unfinished prerequisites backward; they do not call production
 readiness or let a dropped debt justify early completion. The stale-input oracle
 still checks prior packets, physical evidence and surviving allocation holders.
-[Release traces](../test/org/replikativ/spindel/lifetime/release_model_test.cljc)
+[Release traces](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/test/org/replikativ/spindel/lifetime/release_model_test.cljc)
 compare supported actions with map/cell kernel stores;
-[composed traces](../test/org/replikativ/spindel/lifetime/composed_release_test.cljc)
+[composed traces](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/test/org/replikativ/spindel/lifetime/composed_release_test.cljc)
 cover the model's settlement chains and cycles. Kernel comparisons use supported
-checkpoints; custody dispatch and T26–T29 execution are not implemented there. [Native custody](../test/org/replikativ/spindel/engine/native_world_custody_test.cljc)
-and [cyclic CPS cleanup](../test/org/replikativ/spindel/engine/native_custody_cycle_test.cljc)
+checkpoints; custody dispatch and T26–T29 execution are not implemented there. [Native custody](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/test/org/replikativ/spindel/engine/native_world_custody_test.cljc)
+and [cyclic CPS cleanup](https://github.com/replikativ/spindel/blob/archive/legacy-runtime/test/org/replikativ/spindel/engine/native_custody_cycle_test.cljc)
 exercise actual execution and strict audit replay. Coverage includes late
 receipts, transitive self-wait refusal, asynchronous physical return and
 coordinated debt-removal/early-join negative controls. These are finite traces,

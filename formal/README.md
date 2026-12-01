@@ -1,7 +1,7 @@
-# Formal model of the v2 engine
+# Formal model of the engine
 
-A machine-checked model of the engine in `src/org/replikativ/spindel/v2/` and of its specification
-`docs/engine-v2-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
+A machine-checked model of the engine in `src/org/replikativ/spindel/` and of its specification
+`docs/engine-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
 kernel and tactics in Clojure syntax). Every namespace is checked by the ansatz kernel when it loads;
 there is no `sorry`, `admit` or axiom, and only Lean's `Init` is used (no Mathlib). The model is not
 part of the spindel jar (`build.clj` packages `src/` only). The ansatz version is pinned in `deps.edn`.
@@ -13,7 +13,7 @@ part of the spindel jar (`build.clj` packages `src/` only). The ansatz version i
 operation): the item's raw transition (spec §5.1), then Rule R to normalization (§3.3). A refused item
 leaves the world unchanged.
 
-- `inv w` is the single top invariant of a world (`spindel.v2.top`), a conjunction of executable Bool
+- `inv w` is the single top invariant of a world (`spindel.top`), a conjunction of executable Bool
   predicates that together state the invariants of spec §6 (table below).
 - `inv-empty`: the empty world satisfies `inv`.
 - `inv-step`: every item, accepted or refused, keeps `inv`; the only premise is `inv w`.
@@ -30,17 +30,17 @@ leaves the world unchanged.
 
 **A system of worlds (layer 2).** Forks, savepoints (publish, resume, instantiate, activate, abandon),
 release, joins, owned forks, seal and merge, transfer and fork-local retirement are operations on a
-system of cells, each holding one layer-1 world (`spindel.v2.layer2.sys`).
+system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 
 - `sys-reach-inv`: every system reachable from an initial one (`SysReach`: `init` and one constructor
   per operation, 29, each with the guard the engine guarantees as a premise) satisfies `sysinv`
-  (`spindel.v2.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
+  (`spindel.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
   live complete cell is ready (released, no run, every kid done, no marker); every live world is
   quiet-compatible; the host joins are well formed.
 - `sys-reach-rinv` (Z#77, LOC3): in every reachable system, a cell whose fork-local retirement is
   pending has processed no item.
 
-**Physical representation.** `mv-refinement` (`spindel.v2.layer2.mvcc`): in every state of the MVCC
+**Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every state of the MVCC
 row heap reachable by the engine's operations (write, own-copy, create, fork, instance, prune, finish,
 drop, collect), every active world reads every id exactly as the value-copy model has it. So layer 2's
 value copies are a sound abstraction of the way the engine shares rows between forks.
@@ -121,7 +121,7 @@ comes from `chain-start` by `step-rule-r-safe`):
 
 The proofs are not written part by part and edit by edit. The base proof is checked once more over
 an abstract part, and every part's lemmas are that generic proof applied to the part's cells
-(`spindel.v2.pres.part`, `spindel.v2.pres.tree`):
+(`spindel.pres.part`, `spindel.pres.tree`):
 
 - `mk-bundle` declares a bundle and its parameters (an exemption set such as `i8-closed`'s escape list `x8s`, or
   a fixed id that a helper bundle talks about).
@@ -146,17 +146,17 @@ the counts before and after.
 
 **Declarations.** A part is declared through a front end:
 
-- `spindel.v2.pres.frames` states what every primitive edit writes (`writes-<edit>`: the edited world is
+- `spindel.pres.frames` states what every primitive edit writes (`writes-<edit>`: the edited world is
   the input world with only those fields replaced) and, through `defview`, what a part reads
   (`<rest>-frame-<field>`: replacing a field outside the view leaves the part unchanged, by `rfl`).
 - `defpart` (`pres.part`) declares a part's view and the cells that need an argument; every other
   primitive's cell is generated from the two lemmas above (`frame!`). So a part's declaration lists only
   the edits that write what it reads, e.g. `(defpart G1 :reads '[scopes] :cells {...})`.
-- `spindel.v2.pres.exempt` records each exemption form (`defexempt`): its exempt ids and its empty
+- `spindel.pres.exempt` records each exemption form (`defexempt`): its exempt ids and its empty
   instance at commit, with uniform aliases `<part>-exempt-<role>` (`break`, `repair`, `mono`, `loop`,
   `exit`, `transport`) for the lemmas that open and close deferred violations.
 
-- `spindel.v2.pres.tree` checks every composite lemma of the base proof once, over an abstract part Q,
+- `spindel.pres.tree` checks every composite lemma of the base proof once, over an abstract part Q,
   by open recursion: `pres-<x>` proves x for Q from one hypothesis per lemma x's proof calls. An update
   primitive is one hypothesis per row function (a *site*: `run-upd` at `run-wake` is not `run-upd` at
   `run-tick`). `restate!` gives a part its generated lemmas as applications of the generic ones, with
@@ -207,9 +207,9 @@ Kernel names are global; find a name with `grep -rn "(a/theorem NAME \["` (or `a
 
 ## Map of the namespaces
 
-Namespaces are `spindel.v2.<name>` in `src/spindel/v2/<name>.clj` (a `.` in the name is a directory,
+Namespaces are `spindel.<name>` in `src/spindel/<name>.clj` (a `.` in the name is a directory,
 a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chain`, not
-`spindel.v2.inv.members.step/step-chain`, so moving a namespace changes no statement.
+`spindel.inv.members.step/step-chain`, so moving a namespace changes no statement.
 
 | Part | Namespaces | What |
 |------|------------|------|
@@ -225,7 +225,7 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | Physical | `layer2.mvcc` | the MVCC row representation (tokens, versions, copy maps), `mv-refinement` |
 | Utilities | `util` | function update at a Nat key (`fupd`) |
 | Proof layout | `pres.part`, `pres.frames`, `pres.exempt`, `pres.tree` | part definitions: the base proof as data, the bundle record, the primitive cells, `defpart` (part); footprints of the primitive edits and views of the parts (frames); the exemption forms and their uniform names; the generic step tree (`pres-<x>`, `part!`, `restate!`) that gives every part its composite lemmas |
-| Oracle (tests) | `test/spindel/v2/oracle.clj`, `oracle_test.clj`, `oracle/` | replays commit logs recorded from the engine through the model, compares every committed state |
+| Oracle (tests) | `test/spindel/oracle.clj`, `oracle_test.clj`, `oracle/` | replays commit logs recorded from the engine through the model, compares every committed state |
 
 `inv.*`, in load order (each requires the ones before it that it uses):
 
@@ -306,7 +306,7 @@ messages and messages from that time use the old names. Kernel names did not cha
 | `cow` | retired (superseded by `layer2.mvcc`; `fupd` is in `util`) | `mvcc` | `layer2.mvcc` |
 
 Unchanged: `state`, `edits`, `reach`, `retain`, `step`, `rule`, `engine`, `ledger`, `owned`, `inv`,
-`local`, `top`. Test namespaces follow (`spindel.v2.hm13-test` is `spindel.v2.inv.members.await-raw-test`).
+`local`, `top`. Test namespaces follow (`spindel.hm13-test` is `spindel.inv.members.await-raw-test`).
 
 ## Names
 
@@ -449,10 +449,10 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 | I10 runs | `lit-i10-current`, `inv-i10-comp`, `inv-i10-task`, `inv-i10-slice` | `step-lit-i10-current-total` (`inv.i10`), `alive-run-latest-i10-comp` (`inv.alive-runs`), `step-lit-i10-task-total` (`inv.base`), `step-i10-slice` (`inv`) | proved |
 | I11a retention from obligations | `inv-i11a` | `step-i11a-total` (`inv.i11`) | proved for ordinary steps; `lexical-boundary-obligation`, `lexical-head-preserves-i11` and `lexical-exit-preserves-i11` cover the cleanup root and conditional preservation after a boundary update or exit with a failure report |
 | I11b bounded fan-out | none | none | Census and engine regressions bound the basis across completed runs and sixteen interrupted replacements. |
-| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`), `await-cycle-sound`, `raise-layer-bounded`, `raise-old-arc-layer` (`inv.rank`), `current-members-cycle-converged`, `await-cycle-iff`, `await-reachable-debtor-refused` (`inv.members.await-fill`), `raise-fuel-length` (`progress.casc`) | Rank order is preserved. The graph precheck is exact, and such a cycle forces the model's whole T6 step to refuse unchanged. T6 can also refuse on rank-raise exhaustion. The loop receives `1 + #comps × (1 + #edges)` pops after insertion. Each old computation arc raises a static layer bounded by the number of computations. Charging all jobs after the proposed insertion and engine tag equivalence remain open. The oracle requires unchanged allocator, effect index and cursor evidence for the cycle refusal in [sample 44](test/spindel/v2/oracle/log-sample-44-w.edn) and the B8 refusal in [sample 64](test/spindel/v2/oracle/log-sample-64-w.edn). |
+| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`), `await-cycle-sound`, `raise-layer-bounded`, `raise-old-arc-layer` (`inv.rank`), `current-members-cycle-converged`, `await-cycle-iff`, `await-reachable-debtor-refused` (`inv.members.await-fill`), `raise-fuel-length` (`progress.casc`) | Rank order is preserved. The graph precheck is exact, and such a cycle forces the model's whole T6 step to refuse unchanged. T6 can also refuse on rank-raise exhaustion. The loop receives `1 + #comps × (1 + #edges)` pops after insertion. Each old computation arc raises a static layer bounded by the number of computations. Charging all jobs after the proposed insertion and engine tag equivalence remain open. The oracle requires unchanged allocator, effect index and cursor evidence for the cycle refusal in [sample 44](test/spindel/oracle/log-sample-44-w.edn) and the B8 refusal in [sample 64](test/spindel/oracle/log-sample-64-w.edn). |
 | I13 coherence as guards | guard lemmas | `i13-fire-dep-live`, `i13-fire-dep-stale`, `i13-fire-wait-stale`, `i13-complete-stale`, `i13-complete-raw-stale` (`inv`), `t9-computation-wait-live` (`step`) | Explicit T9 coherent-result delivery requires a live computation debtor. T14 sends a separate cancellation notification. |
 | I14 validity acyclic | `vsucc14`, `i14-ordered` | `step-i14-total` (`inv.i14`) | proved |
-| I15 coherence of results | `i15`, `i15-after` ([inv.i15](src/spindel/v2/inv/i15.clj)), `verify/coherence-hook` records producer witnesses for `oracle/replay` | `i15-live-dep-seen`; [`i15-restart-completion-regression`](test/spindel/v2/inv/i15_certificate_test.clj) proves coherence through T12 on the skipped-read trace. `i15-rewired-loser-after-t12` proves the reversed await-any trace coherent. The producer tape retains immutable final deliveries across collection. Only mutable reads require matching edges or validity entries (`i15-final-read-after-t12`, `i15-collected-final-after-t12`). Nested settlement supplies the parked parent's producer tape (`i15-parked-settle-after-t12`). Bare I15 does not constrain an active tape: `i15-t12-empty-tape-pre/post` refute unqualified induction. Universal preservation with a reachable, accurate tape and captured prefixes remains open. | [delivered-read, restart and dirty-demotion regressions](test/spindel/v2/inv/i15_test.clj), [projection checks](test/spindel/v2/oracle/i15_test.clj) including equal-value writes |
+| I15 coherence of results | `i15`, `i15-after` ([inv.i15](src/spindel/inv/i15.clj)), `verify/coherence-hook` records producer witnesses for `oracle/replay` | `i15-live-dep-seen`; [`i15-restart-completion-regression`](test/spindel/inv/i15_certificate_test.clj) proves coherence through T12 on the skipped-read trace. `i15-rewired-loser-after-t12` proves the reversed await-any trace coherent. The producer tape retains immutable final deliveries across collection. Only mutable reads require matching edges or validity entries (`i15-final-read-after-t12`, `i15-collected-final-after-t12`). Nested settlement supplies the parked parent's producer tape (`i15-parked-settle-after-t12`). Bare I15 does not constrain an active tape: `i15-t12-empty-tape-pre/post` refute unqualified induction. Universal preservation with a reachable, accurate tape and captured prefixes remains open. | [delivered-read, restart and dirty-demotion regressions](test/spindel/inv/i15_test.clj), [projection checks](test/spindel/oracle/i15_test.clj) including equal-value writes |
 | I16 / LOC1, run half: a run of a fork-local task has a fork-local run scope | `loc1-run` | `loc1-runs` (`local`) | proved (in every world) |
 | I16 / LOC1, task half: a task owned by a fork-local scope is fork-local | `loc1-task` | `loc1-fresh-task-under-local`, `loc1-unmarked-detach-refused`, `loc1-filter-world`, `loc1-loc2-remove-if-empty` (`local`) | Fresh spawn inherits locality. Detach refuses moving an unmarked task into a local scope. Empty-subtree removal and Rule R filtering preserve LOC1. The other raw and normalization frames remain open. |
 | I16 / LOC2: no fork marker is owned by a fork-local scope | `loc2` | `own-local-refused` (`engine`), `loc2-t-own`, `loc2-filter-world`, `loc1-loc2-remove-if-empty` (`local`) | The `own` item rejects a local owner and preserves LOC2. Empty-subtree removal and Rule R filtering preserve LOC2. The other raw and normalization frames remain open. |
@@ -460,7 +460,7 @@ replayed engine states, no theorem; **open**: neither; **out of scope**: not mod
 | Z#77 `retire-clean` / `retire-quiet` | every run selected at T28 entry is absent from `runs` and `cleanup` after T28, and every surviving fork-local task has a result | `cancel-acts-erases-owned-resource-edges`, `retire-pre-removes-owned-resource`, `retire-quiet-results` (`local`), `cleanup-absent-without-run` (`completion.quiet-world`), `l2-measure-run-cascade-retirement`, `retire-fold-keeps-absence` (`progress.measures`) | Cancellation erases every resource edge whose creditor is an activation of the owner, so preparation removes an owned listed resource under `resource-waiters-owned`. A queued T13 retires a cleanup-ready run and later T28 iterations preserve absence. Whole T28 still needs step preservation of resource ownership and a proof of cleanup readiness after preparation and completion. |
 | Z#69 scope parents acyclic | `scopes-acyclic` | `step-acyc` (`inv.acyclic`) | proved (alongside chain-start; not part of `inv`) |
 | L1 prompt reclamation | — | `step-l1-total`, `step-l1-comp-total`, `step-l1-run-total` (`inv.base`) | proved for accepted steps. P1 discharges live convergence and P2 discharges normalization from `chain-start` for the computation and run cases. |
-| L2 join | measure `mu-f`, bundle `l2-measure`, `retired-after` | `l2-eventually-retires-under-selection`, `l2-retirement-persists`, `l2-retirement-census`, `l2-world-quiet-under-census` (`progress.measures`), `step-t21-released`, `released-trace-suffix`, `l2-world-quiet-after-t21` (`completion.quiet-world`) | T21 supplies the persistent released suffix. Fair cleanup selection retires each done run. An eventual quiet world follows from a finite census covering every later run, eventual completion or disappearance of each census member, and eventual permanent absence of fork markers. The [release regression](test/spindel/v2/oracle_test.clj) checks an adoption task and its child. The outstanding operational proof must derive census coverage, ordinary progress and marker removal from the release and fairness rules. For Z#66, `last-cleanup-slice-retirable` establishes the final retirement predicate; the extended progress measure for suspending cleanup and child acknowledgements remains open. |
+| L2 join | measure `mu-f`, bundle `l2-measure`, `retired-after` | `l2-eventually-retires-under-selection`, `l2-retirement-persists`, `l2-retirement-census`, `l2-world-quiet-under-census` (`progress.measures`), `step-t21-released`, `released-trace-suffix`, `l2-world-quiet-after-t21` (`completion.quiet-world`) | T21 supplies the persistent released suffix. Fair cleanup selection retires each done run. An eventual quiet world follows from a finite census covering every later run, eventual completion or disappearance of each census member, and eventual permanent absence of fork markers. The [release regression](test/spindel/oracle_test.clj) checks an adoption task and its child. The outstanding operational proof must derive census coverage, ordinary progress and marker removal from the release and fairness rules. For Z#66, `last-cleanup-slice-retirable` establishes the final retirement predicate; the extended progress measure for suspending cleanup and child acknowledgements remains open. |
 | L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`), `step-d0-total` (`inv.base`), `reach-d0` (`top`) | at most one run holds the slice in any reachable committed world. Host ingress is outside the model. |
 | L4 no resurrection | `raw-token-ok` | `step-l4` (`engine`) | proved |
 | L5 admission, safety half | `quiescent`, `comp-waiting` | `l5-safety-total` (`inv.members.step`), `derive-run-l-converges` (`reach`), `blocked-converged-all`, `l5-unblocked-member` (`progress.measures`) | The third disjunct is a parked task in the cone that is not blocked. The blocked-set computation converges and every parked vertex outside it has an unfilled non-leaf member outside it. The remaining cycle proof must turn that member into another vertex of a finite wait graph with a successor when the first two alternatives are excluded. |
@@ -511,11 +511,11 @@ dirty cone and `cur-scope`.
 - **Kernel.** Every statement is checked by the ansatz kernel (a port of Lean 4's) when its namespace
   loads. Generated theorems (the tree's) are checked like hand-written ones.
 - **Model against spec.** The model's predicates and transitions are read against
-  `docs/engine-v2-spec.md`; the namespaces' docstrings name the spec items they cover and list the
+  `docs/engine-spec.md`; the namespaces' docstrings name the spec items they cover and list the
   readings where the model differs from the spec's wording (engine.clj's B1-B10, rule.clj's readings,
   inv.clj's predicates).
-- **Model against engine: the oracle.** The engine is not verified. `test/spindel/v2/oracle.clj` replays
-  commit logs recorded from the engine (samples 1-65 in `test/spindel/v2/oracle/`, generated by
+- **Model against engine: the oracle.** The engine is not verified. `test/spindel/oracle.clj` replays
+  commit logs recorded from the engine (samples 1-65 in `test/spindel/oracle/`, generated by
   `oracle/gen/`) through `world-step` and the layer-2 operations, and compares every committed state
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
@@ -528,15 +528,15 @@ dirty cone and `cur-scope`.
 From this directory (ansatz comes from Clojars; the proofs need a large stack, set in the aliases):
 
 ```bash
-clojure -M:test -n spindel.v2.oracle-test          # engine logs against the model
-clojure -M:test -n spindel.v2.top-test             # layer-1 headline; loads all of layer 1
-clojure -M:test -n spindel.v2.layer2.sys-test      # layer 2; loads layer 1 and layer 2
+clojure -M:test -n spindel.oracle-test          # engine logs against the model
+clojure -M:test -n spindel.top-test             # layer-1 headline; loads all of layer 1
+clojure -M:test -n spindel.layer2.sys-test      # layer 2; loads layer 1 and layer 2
 clojure -M:test                                    # everything, tens of minutes
 ```
 
 Loading every namespace (the whole model, kernel-checked) takes about 8 minutes.
 
-New log samples are generated from the engine by `test/spindel/v2/oracle/gen/` (each generator's header
+New log samples are generated from the engine by `test/spindel/oracle/gen/` (each generator's header
 says how to run it).
 
 ## Notes

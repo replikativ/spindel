@@ -19,7 +19,7 @@ fails with a kernel type mismatch:
 
 Lean: `induction h` gives `ih_h : ∀ (y : Nat), motive (y+1) (h y)` (reflexive fields get a
 Pi-typed IH, `Lean.Meta.Tactic.Induction` built from the recursor's minor premise).
-Workaround used in `spindel.v2.reach`: `derive-run-complete` applies `Derive.rec` directly with
+Workaround used in `spindel.reach`: `derive-run-complete` applies `Derive.rec` directly with
 an explicit motive, and its minor premise is a separate lemma (`derive-run-complete-step`).
 
 ## reach: `subst h` with `h : a = b` (both fvars) eliminates `a`; Lean eliminates `b`
@@ -63,7 +63,7 @@ unqualified, because `(Reach.mem …)` also resolves as a class. Workaround used
 `hd : ∀ y, List.Mem y (deps x) → Or (leaf y = true) (Derive … y)` gives "invalid nested inductive
 datatype 'Or', nested inductive datatype parameters cannot contain local variables". Lean 4.33's
 kernel rejects the same declaration with the same message (checked with `lean_run_code`).
-`spindel.v2.reach` uses the equivalent `∀ y, List.Mem y (deps x) → leaf y = false → Derive … y`,
+`spindel.reach` uses the equivalent `∀ y, List.Mem y (deps x) → leaf y = false → Derive … y`,
 which is equivalent because `leaf` is Bool.
 
 ## reach (tier, not a bug): the bundled Init tier lacks most `List.Mem` lemmas
@@ -71,7 +71,7 @@ which is equivalent because `leaf` is Bool.
 `(a/load-init!)` (6325 declarations) has `List.not_mem_nil` and `List.mem_cons` but not
 `List.mem_append`, `List.mem_cons_self`, `List.mem_of_elem_eq_true`/`elem_eq_true_of_mem`,
 `List.mem_filter`, or `List.all_eq_true`. `List.mem_cons` (stated over `∈`) also does not fire
-under `simp` on a raw `List.Mem x (h :: t)`. `spindel.v2.reach` works in Bool (`reach-mem` with
+under `simp` on a raw `List.Mem x (h :: t)`. `spindel.reach` works in Bool (`reach-mem` with
 `reach-mem-iff`, `-cons`, `-app`) and bridges to `List.Mem` only at the `Reach` constructors.
 
 ## state: a structure projection passed as a function value breaks codegen
@@ -89,7 +89,7 @@ projection by its kernel name, which Clojure reads as a class name:
 
 Lean: a projection `GapRow.id` is an ordinary function constant; `List.map GapRow.id xs`
 compiles (the compiler eta-expands / uses the projection's compiled definition). Workaround
-used in `spindel.v2.state`: every table gets a named key function `<p>-id` (`(a/defn edge-id
+used in `spindel.state`: every table gets a named key function `<p>-id` (`(a/defn edge-id
 [r :- EdgeRow] Nat (:id r))`) and the generic table operations take that.
 
 ## state: `simp only [name]` silently ignores an unknown lemma name; `Bool.not_eq_true'` missing
@@ -116,10 +116,10 @@ the bundled Init env (`(a/load-init!)`, 6325 declarations: lookup returns nil), 
 
 Lean 4.33 (checked with `lean_run_code`) reports the same unsolved goal: `simp only` with only
 `[h]` does not close a `true = false` hypothesis. Use `simp [...] at hb` (full simp set) to close
-such branches; spindel.v2.step does this in every refusal lemma.
+such branches; spindel.step does this in every refusal lemma.
 
 Related pitfall (project, not ansatz): all namespaces share ONE kernel env, so two namespaces
-must not declare the same constant name (Lean would reject it too). `spindel.v2.retain` defines
+must not declare the same constant name (Lean would reject it too). `spindel.retain` defines
 `tbl-keep`; the filter edit appended to edits.clj is therefore named `tbl-filter`.
 
 ## retain: compiled structural recursion on a Nat fuel evaluates the recursive call eagerly
@@ -136,13 +136,13 @@ it, so the cost grows like (fuel choose pops):
 ;; (gap-countdown 30 6) 72 ms, (gap-countdown 30 10) 1.6 s, (gap-countdown 30 14) 9.5 s
 ```
 
-`spindel.v2.reach/reach-run` has the same shape: `reach-run 40 succ [1]` on a 12-node chain
+`spindel.reach/reach-run` has the same shape: `reach-run 40 succ [1]` on a 12-node chain
 does not finish in 60 s, so the retention oracle could not run. Lean compiles structural
 recursion to the self-call (the compiler uses the equation-compiled `_unsafe_rec` /
 `implemented_by` body; `Nat.rec` itself is not even compilable, "code generator does not
 support recursor"), so the cost is linear in the pops. List recursion is fine in ansatz (it
 compiles to a self-call). Workaround used: `reach-closure-l` / `reach-run-l` in
-`spindel.v2.reach`, the same worklist with one list cell per unit of fuel, plus
+`spindel.reach`, the same worklist with one list cell per unit of fuel, plus
 `reach-run-l-eq : reach-run-l fuel succ roots = reach-run (List.length fuel) succ roots`, so all
 reach-run theorems transfer. `derive-run` / `derive-loop` have the same Nat-fuel shape.
 
@@ -159,7 +159,7 @@ reach-run theorems transfer. `derive-run` / `derive-loop` have the same Nat-fuel
 ```
 
 Lean: `GapR roots : Nat → Prop` is an ordinary term and `gap_use_pred (GapR roots) x h`
-elaborates. Workaround used in `spindel.v2.retain` (`live-filter-reach`): eta-expand to
+elaborates. Workaround used in `spindel.retain` (`live-filter-reach`): eta-expand to
 `(fn [a :- Nat] (Reach (retain-succ w) (roots w) a))`.
 
 ## retain: `simp` turns `List.append` into `HAppend.hAppend` (not a bug, a recipe)
@@ -167,7 +167,7 @@ elaborates. Workaround used in `spindel.v2.retain` (`live-filter-reach`): eta-ex
 After unfolding a definition written with `(List.append Nat a b)`, `simp` states the goal with
 `HAppend.hAppend` (as Lean's simp normal form `a ++ b`), so a Bool-membership lemma over
 `List.append` no longer fires. Give simp both forms (`reach-mem-append` and
-`reach-mem-app`), as `spindel.v2.reach` already provides.
+`reach-mem-app`), as `spindel.reach` already provides.
 
 ## rule: `rw [h]` does not rewrite under a structure projection, and silently does nothing
 
@@ -186,7 +186,7 @@ goal instead of failing:
 Lean 4.33 (checked with `lean_run_code`): `rw [h]` rewrites `(gapF n).wv` to
 `{ wv := 0, ok := false }.wv` and closes the goal by `rfl`; `kabstract` visits the structure
 argument of `Expr.proj`. With no occurrence Lean fails: "Tactic `rewrite` failed: Did not find
-an occurrence of the pattern". In `spindel.v2.rule` this hid itself in `step-well-formed`
+an occurrence of the pattern". In `spindel.rule` this hid itself in `step-well-formed`
 (`rw [(step-refuse w it ha)]` on `(:world (world-step w it))` made no change). Workaround:
 `(have e := ...)` then `(simp only [e ...])`, or state the lemma about the projection
 (`step-accepted` is stated as `(:world (world-step w it)) = ...` and `rw` with it works).
@@ -203,7 +203,7 @@ an occurrence of the pattern". In `spindel.v2.rule` this hid itself in `step-wel
 
 Lean 4.33: the equation lemmas of a structural definition on Nat are stated at `n + 1`
 (`derive_loop.eq_2`), so `simp only [derive_loop, hf]` rewrites the goal. Workaround used in
-`spindel.v2.reach` (`derive-loop-succ-nil/-cons`): state the lemma at `(Nat.succ n)` and rewrite
+`spindel.reach` (`derive-loop-succ-nil/-cons`): state the lemma at `(Nat.succ n)` and rewrite
 `List.length (u :: t)` to `Nat.succ (List.length t)` with a `have ... (rfl)`.
 
 ## sources: no `by` tactic block in term position
@@ -213,7 +213,7 @@ Lean 4.33: the equation lemmas of a structural definition on Nat are stated at `
 ;; ansatz: Elaboration error: Unknown constant: by
 ```
 
-Lean: `fun x hx => by simp [hx]` elaborates. Workaround used in `spindel.v2.inv.rank`: a named
+Lean: `fun x hx => by simp [hx]` elaborates. Workaround used in `spindel.inv.rank`: a named
 auxiliary lemma (`pend-of-edge`) passed as the function.
 
 ## sources (ergonomics): `case` failures do not show the goal
@@ -224,7 +224,7 @@ the goal. Lean reports the unsolved goal in both forms. (Related to tracker #12.
 
 ## oblig: `(fn [x :- T] (rfl))` as a term argument does not elaborate
 
-Ansatz 0.2.604. `(rfl)` works as a term when its expected type is an equation (spindel.v2.inv.rank
+Ansatz 0.2.604. `(rfl)` works as a term when its expected type is an equation (spindel.inv.rank
 passes it as an argument), but not under a `fn` binder whose body type is `(= (:b (f g)) (:b g))`
 with `f` a concrete row function (definitionally equal sides):
 
@@ -240,7 +240,7 @@ with `f` a concrete row function (definitionally equal sides):
 
 Lean: `gap_rk_use (gapRkSet 3) (fun g => rfl)` elaborates (`rfl` is checked against
 `(gapRkSet 3 g).b = g.b` by `isDefEq`, which unfolds `gapRkSet`). Workaround used in
-`spindel.v2.inv.rank-step`: `(fn [c :- CompRow] (Eq.refl (:rank c)))`.
+`spindel.inv.rank-step`: `(fn [c :- CompRow] (Eq.refl (:rank c)))`.
 
 ## oblig (recipe, with #12): a failed `require` keeps its declarations in the env
 
@@ -262,12 +262,12 @@ Ansatz 0.2.604:
 Lean 4.33 (checked with `lean_run_code`): `example (n : Nat) (h : n < 0) : 1 = 2 := by simp at h`
 succeeds: `Nat.not_lt_zero` is a simp lemma, `h` becomes `False` and the goal closes. The constant
 `Nat.not_lt_zero` is in the bundled env, so the default simp set does not use it. Workaround used in
-spindel.v2.progress.casc (`cascade-empties`, `normalize-loop-ok`): `(simp only [List.length] at hp) (omega)`.
+spindel.progress.casc (`cascade-empties`, `normalize-loop-ok`): `(simp only [List.length] at hp) (omega)`.
 
 ## p4 (recipe): name clashes across namespaces surface as "Type mismatch" in a REPL loader
 
 A loader that skips already-declared constants (REPL iteration) silently reuses a same-named
-constant of another namespace (`id-is` exists in spindel.v2.retain); the first use then fails with
+constant of another namespace (`id-is` exists in spindel.retain); the first use then fails with
 "Elaboration error: Type mismatch in application". A clean load reports "already declared". Check
 new names with `(.lookup env name)` before relying on a skip-loader.
 
@@ -275,7 +275,7 @@ new names with `(.lookup env name)` before relying on a skip-loader.
 
 After `(cases h1 o1) (case' [some a]) (case' [none])`, a second `(cases h2 o2) (case' [some b])` inside the
 `none` goal fails with "too many case variable names": the tag `some` resolves to the outer goal (already
-named). Workaround used in spindel.v2.inv: the block form `(case [none] (cases h2 o2) (case [some b] ...))`,
+named). Workaround used in spindel.inv: the block form `(case [none] (cases h2 o2) (case [some b] ...))`,
 or a helper lemma per level (`sl-drop-*-handle`). Lean 4 also resolves `case tag` to the first goal with that
 tag, so this is a usage pattern, not a divergence.
 
@@ -293,7 +293,7 @@ Ansatz 0.2.604:
 ```
 
 Lean 4.33: `simp only [← h]` rewrites `b` to `a` (the reversed equation), the goal becomes `P a = true` and `exact hp`
-closes it. In spindel.v2.inv.copier (`find-witness`) `simp only [← hf]` with `hf : h = r0` rewrote `h` to `r0`, i.e. the
+closes it. In spindel.inv.copier (`find-witness`) `simp only [← hf]` with `hf : h = r0` rewrote `h` to `r0`, i.e. the
 arrow was dropped. Workaround used: rewrite the hypothesis forward (`simp only [hf] at hp`) or `rw [← h]` on the goal.
 
 ## lit (pitfalls, not gaps)
@@ -361,7 +361,7 @@ scratch script cut the theorem and balanced the parentheses.
 
 ## l5 (pitfalls, not new gaps)
 
-- Tracker #7 again, at runtime in the MODEL: `dirty-run` (spindel.v2.step) still uses the Nat-fuel `reach-run`, so a write
+- Tracker #7 again, at runtime in the MODEL: `dirty-run` (spindel.step) still uses the Nat-fuel `reach-run`, so a write
   in a world with a dozen dep edges takes minutes (a REPL hung on the 12-site settle scenario; the stack showed
   `reach.clj:60` recursing). The fix is released upstream as #403 (pending release); until then keep scenarios small or
   switch `dirty-run` to `reach-run-l`.
@@ -538,7 +538,7 @@ Lean 4.33 (checked with lean_run_code): `cases h.2 with | inl a => exact Or.inr 
 ```
 
 Lean 4.33 (checked with lean_run_code): `example (n : Nat) : ∃ m, m = n := by exact Exists.intro n (Eq.refl n)`
-succeeds (α and p are implicit and unified with the goal). Workaround used in spindel.v2.inv.i14 (`vsucc-mem`,
+succeeds (α and p are implicit and unified with the goal). Workaround used in spindel.inv.i14 (`vsucc-mem`,
 `idle-row-c`): `(apply (Exists.intro x))` then `(exact ..)`.
 
 ## i14 (pitfalls, no new tracker row)
@@ -584,7 +584,7 @@ succeeds (α and p are implicit and unified with the goal). Workaround used in s
   namespace; the next `a/defn` whose body calls it fails to compile ("No such var"). Recipe: intern stub vars for the
   declared defns before loading later forms (REPL only), or rebuild the env.
 - Rebuilding the env in the same JVM: `(reset! ansatz.core/ansatz-env nil)` then `(a/load-init!)` gives a fresh Init env
-  (`load-init!` on an existing env with the same manifest keeps it), then `(require 'spindel.v2.inv.marks-step :reload-all)`
+  (`load-init!` on an existing env with the same manifest keeps it), then `(require 'spindel.inv.marks-step :reload-all)`
   (about 4 minutes) and a snapshot before the new namespace; this avoids giving up a JVM slot.
 - `rw [e1 e2]` where `e2`'s left side is a projection of a structure built by a function (`(:of (current-members-run-key r))`) failed after
   `e1` had exposed the reduced projection `(:of r)` ("Did not find an occurrence"); `(exact (Eq.trans e1 e2))` works.
@@ -630,7 +630,7 @@ succeeds (α and p are implicit and unified with the goal). Workaround used in s
 - REPL vs file: `lcopy-try!` in the REPL registers copies (`current-members-take-now`, `current-members-arm-raw`, ...) that a file load lacks;
   add the `lcopy!` calls to the file and check the namespace standalone (`clojure -M:test -n <ns>-test`).
 
-## mvcc (2026-11-15, ansatz 0.2.634): tactic gaps met while proving spindel.v2.layer2.mvcc
+## mvcc (2026-11-15, ansatz 0.2.634): tactic gaps met while proving spindel.layer2.mvcc
 
 Workarounds are in the proofs; each is a divergence from Lean 4.33.1 to fix in ansatz.
 - `simp only [f] at h` does not apply the `reduceCtorEq` simproc to a hypothesis: `none = some y` or
@@ -648,7 +648,7 @@ Workarounds are in the proofs; each is a divergence from Lean 4.33.1 to fix in a
 ## fork-local (2026-11-18, ansatz 0.2.634): Z#77 model stage
 
 - Another instance of the p3 pitfall (an explicit `_` for a structure argument fixed only by the expected type is
-  not postponed). Minimal shape, in spindel.v2.layer2.sys:
+  not postponed). Minimal shape, in spindel.layer2.sys:
 
   ```clojure
   (a/theorem rinv-off2 [cells :- (=> Nat Cell), k :- Nat, c2 :- Cell]

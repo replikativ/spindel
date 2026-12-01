@@ -168,14 +168,14 @@ and records are values even if they contain every interval key. Their
 direct interval operations return the value as `new`, nil for `old`
 and `deltas`, false for `has-deltas?`, and the original value on commit.
 
-In v2 a source track interval describes changes since the site's last
+A source track interval describes changes since the site's last
 delivery. Source intervals expose `:old-version` and `:version` when
 available. A first read, expired history, or a replacement without an
 operation log has unknown deltas. Transform intervals describe the supplied endpoints.
 A present nil old endpoint is transformed just like any other value. An absent
 baseline skips old-side evaluation.
 
-`org.replikativ.spindel.v2.incremental/swap!` applies an ordinary updater
+`org.replikativ.spindel.incremental/swap-recording-deltas!` applies an ordinary updater
 to a clean shallow wrapper. Only a log descended from the wrapper supplied
 to that invocation is recorded. Plain or unrelated wrapper replacements record unknown deltas.
 

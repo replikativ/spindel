@@ -56,7 +56,7 @@ Files: `dump.clj` (model to EDN), `renames.clj` (map, checks, dry run, `--apply`
 
 Commits on `formal/naming`: rules and tooling, generator edits, the substitution, the exposition,
 then one follow-up that (a) replaces old names written in the possessive in prose (`raw0's`), which
-the lexer had skipped, and (b) fixes the two regexes over names in `test/spindel/v2/pres/tree_test.clj`
+the lexer had skipped, and (b) fixes the two regexes over names in `test/spindel/pres/tree_test.clj`
 (generator edits). With the current `dev/naming`, `renames.clj --apply` on the pre-substitution tree
 gives the substitution commit plus that follow-up in one step (checked: the only difference from the
 branch head is the exposition commit). `bb dev/naming/stale.clj --fix` replaces whatever `stale.clj`

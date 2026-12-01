@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run the v2 DOM acceptance test in Chromium. Node 22+ supplies WebSocket.
+# Run the DOM acceptance test in Chromium. Node 22+ supplies WebSocket.
 # Set CHROMIUM to the executable if it is not named chromium or chromium-browser.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 clojure -J-Xmx1g -Sdeps '{:paths ["src" "test-cljs"]}' -M -m cljs.main \
   -co '{:optimizations :advanced :output-dir "target/dom-browser/out" :output-to "target/dom-browser/main.js"}' \
-  -c org.replikativ.spindel.v2.dom-acceptance
+  -c org.replikativ.spindel.tests.dom-acceptance
 exec node test-cljs/browser/dom.mjs

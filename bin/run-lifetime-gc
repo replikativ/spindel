@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Node lifetime probe: compile the ownership/GC acceptance probe and run it
+# under real Node garbage collection (--expose-gc).
+
+set -o errexit
+set -o pipefail
+
+clojure -J-Xmx1g -Sdeps '{:paths ["src" "test-cljs"]}' -M -m cljs.main \
+  -co '{:target :nodejs :optimizations :simple :output-dir "target/lifetime-gc/out" :output-to "target/lifetime-gc/main.js"}' \
+  -c org.replikativ.spindel.tests.lifetime-gc
+node --expose-gc target/lifetime-gc/main.js

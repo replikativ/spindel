@@ -1,4 +1,4 @@
-# Readable preservation proofs for the v2 model: options and the target layout
+# Readable preservation proofs for the model: options and the target layout
 
 > **Names (2026-11).** The naming pass replaced the kernel names used throughout this note
 > (README.md, "Old kernel names"; the full map is `notes/renames.edn`). The names below were
@@ -475,20 +475,20 @@ is therefore per part and per transition, not global.
 ### 4.1 Namespace tree
 
 ```
-spindel.v2.top                    reach-inv, inv-step, inv (unchanged statements)
-spindel.v2.inv.parts              the parts as a DAG: list, companions, inv-step assembly
+spindel.top                    reach-inv, inv-step, inv (unchanged statements)
+spindel.inv.parts              the parts as a DAG: list, companions, inv-step assembly
                                   (chain-start … chain kept as abbreviations; old step-p3* restated)
-spindel.v2.pres.core              Base, View/Frame, Leaf C Q, Over C Q L, PartProof, defpart
-spindel.v2.pres.frames            per-edit "writes only table T" lemmas; per-table key lemmas
+spindel.pres.core              Base, View/Frame, Leaf C Q, Over C Q L, PartProof, defpart
+spindel.pres.frames            per-edit "writes only table T" lemmas; per-table key lemmas
                                   (run-keys-upd …); default leaf from a view
-spindel.v2.pres.tree.*            the generic step tree, once, over an abstract part:
+spindel.pres.tree.*            the generic step tree, once, over an abstract part:
     .edits   .rule   .cascade   .items   .step
                                   each composite lemma is stated as
                                   Leaf C Q → Over C Q L → Base ∧ C ∧ Q → Q (T …)
                                   and ends with `step-pres`
-spindel.v2.pres.summaries         view summaries of hot composites ((C))
-spindel.v2.inv.<part>             one per invariant part, fixed layout (4.4)
-spindel.v2.inv.members.*          h-mem2 (current-members): same layout; its many stages become sections
+spindel.pres.summaries         view summaries of hot composites ((C))
+spindel.inv.<part>             one per invariant part, fixed layout (4.4)
+spindel.inv.members.*          h-mem2 (current-members): same layout; its many stages become sections
 ```
 
 `inv.copier` survives only until the last bundle is converted (staging, section 5).
@@ -585,7 +585,7 @@ The costs of changes:
 ### 4.5 Worked example 1: `i10-task` (I10, task part)
 
 ```clojure
-(ns spindel.v2.inv.i10-task      ; today: bundle i10-task in inv.copier
+(ns spindel.inv.i10-task      ; today: bundle i10-task in inv.copier
   "I10, task part. In words: (a) every run's `of` is below the allocator; (b) a run R of a task K is
   K.run; (c) a task without a result has an alive run.")
 
@@ -628,7 +628,7 @@ lemmas as today; they move into the table.
 ### 4.6 Worked example 2: `i8-closed` (I8, closed scopes)
 
 ```clojure
-(ns spindel.v2.inv.i8
+(ns spindel.inv.i8
   "I8: a closed scope owns no alive run (of its tasks) and no open source.")
 ;; 2. View: i8-closed-view = run keys, task (id, owner), scope (id, open), source (id, owner, open).  i8-closed-of-view
 ;; 3. Exempt form: i8-closed xs, the ESCAPE LIST: alive runs of tasks owned by closed scopes that are
@@ -720,7 +720,7 @@ structural benefit: no generated theorems, no text rewriting, and about 250 fewe
 
 **What landed.** Three pieces, all front ends that emit the copier calls of before:
 
-- `spindel.v2.pres.frames`: one footprint lemma per primitive edit, `writes-<edit>` (the edited world
+- `spindel.pres.frames`: one footprint lemma per primitive edit, `writes-<edit>` (the edited world
   is the input world with only the written fields replaced; 39 lemmas, `rfl` except the `match`-defined
   edge edits and the checked insert, which go by cases), and `defview`, which states a part's view as
   `<rest>-frame-<field>` for every field the part does not read (`rfl`). `frame-term` composes the two
@@ -731,7 +731,7 @@ structural benefit: no generated theorems, no text rewriting, and about 250 fewe
   step, companions) and 24 more parts whose cells were a plain list of `nil` frames (`i9-res`, `i7-idle`, `marks-on-dep`,
   `refs-not-edges`, `act-runs-alive`, `i5-seen`, `tombs-dormant`, `i10-current-exempt`, `root-scope-reserved`, `i5-dep-final`, `i1-detached-closed`, `comp-facts`, `i14-validity-raw`, `marks-waiting`, `alive-run-latest`, `edge-kinds`, `current-members`, `scope-parents-acyclic`,
   `l2-measure`, `open-scopes-have-runs`, `cleanup-runs-exist`, `host-roots-revoked`, `stays-released`, `task-unheld-scope-absent`).
-- `spindel.v2.pres.exempt`: `defexempt` records a part's exempt form (the ids it holds, its empty
+- `spindel.pres.exempt`: `defexempt` records a part's exempt form (the ids it holds, its empty
   instance at commit) and aliases the lemmas that open and close deferred violations under uniform
   names `<part>-exempt-<role>[-<site>]`. With aliases: `i10-task`, `i8-closed`, `i1-runs-exempt`; recorded without aliases:
   `i5-dep-final`, `i10-current-exempt`, `marks-waiting`, `current-members` (their lemmas do not fall into break/repair one to one; see below).
@@ -781,7 +781,7 @@ counts, load time, the full test suite.
 
 ## 5b. Stage 2: the generic tree, and the rule for stage 3
 
-**What landed** (`spindel.v2.pres.tree`). The composite lemmas the converted parts need are checked once,
+**What landed** (`spindel.pres.tree`). The composite lemmas the converted parts need are checked once,
 over an abstract rest part `Q`:
 
 - `Leaf Q`: one field per primitive edit the tree reaches, in the bare shape (Base and `Q` of the input
@@ -899,7 +899,7 @@ Such a leaf may only be reached through a composite the part overrides.
 part that overrides `cancel-run-local` but takes the default of `job-apply` still needs the break leaf.
 The default of an outer override point has to call the part's proof of the inner one: open recursion.
 
-### The tree now (`spindel.v2.pres.tree`)
+### The tree now (`spindel.pres.tree`)
 
 ```
 pres-x : ∀ Q, x's binders, (S c over Q, for every lemma c that x's proof calls) → S x over Q
@@ -940,7 +940,7 @@ the row function (a site), and what its composites need is a fact from the path.
 | plumbing | overrides of `well-formed-t12-complete`, `well-formed-retire-one`, `well-formed-dispatch-raw`; patches of `well-formed-job-apply`, `well-formed-transition`, `well-formed-t5-start`, `well-formed-t11-dispatch` | none in `i10-task`; in the tree: 7 contexts, 6 passes, 2 sources, shared by every part |
 | generated | 176 copies (`lcopy!`, 15 roots) | 169 restatements, 4 aliases, 2 hand lemmas, 1 restated primitive |
 
-The table (`spindel.v2.inv.i10-task`):
+The table (`spindel.inv.i10-task`):
 
 ```clojure
 (tree/part! GL
@@ -1088,7 +1088,7 @@ generated). Revised in §5d: `i9-res` as estimated; `i8-closed` needs contexts d
 
 ## 5d. Stage 3, continued: `i9-res` on the tree, and why `i8-closed` needs per-part contexts
 
-**Result.** `i9-res` goes through the tree (`spindel.v2.inv.i9-res`): its 4 overrides, 4 patches and the
+**Result.** `i9-res` goes through the tree (`spindel.inv.i9-res`): its 4 overrides, 4 patches and the
 `lcopy!` of `step-well-formed` are gone; its table has 2 site entries and 3 own-proof entries, and all 187
 names the copier generated for it keep their statements (185 restated or aliased, 2 hand lemmas).
 `i8-closed` was not converted: the tree's shared contexts cannot carry it (below), and the change it needs is a
@@ -2019,7 +2019,7 @@ statements of a part's lemmas (`copy-name`, `copy-form`), the front end (`defpar
 the copier (`lcopy!`, `override!`, `patch!`). The tree uses no theorem of `inv.copier` or
 `inv.acts`.
 
-**What.** That machinery is now `spindel.v2.pres.part` (264 lines, moved unchanged;
+**What.** That machinery is now `spindel.pres.part` (264 lines, moved unchanged;
 `inv.copier` 2813 → 2584 lines). The tree requires `pres.part`. No theorem, bundle or function is
 renamed; nothing else moves. The namespaces that call the machinery get one more require line
 (36 files); twelve references to a private var, in seven files, change their namespace.
