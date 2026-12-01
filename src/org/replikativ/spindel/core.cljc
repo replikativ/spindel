@@ -18,8 +18,7 @@
             [org.replikativ.spindel.impl.lifetime :as lt]
             [is.simm.partial-cps.runtime :as pr]
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
-            #?(:clj [org.replikativ.spindel.impl.cps :as ms])
-            #?(:clj [org.replikativ.spindel.impl.free-vars :as free-vars]))
+            #?(:clj [org.replikativ.spindel.impl.cps :as ms]))
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]]
                             [org.replikativ.spindel.core :refer [gated commit! receipt-commit! rv ingress-body]])))
 
@@ -7338,7 +7337,7 @@
        "A cached reactive computation (T3). Inside a body it is created in the
         running computation's basis and adopted by later runs."
        [& body]
-       (let [frees (vec (sort-by str (filter symbol? (free-vars/free-variables-or-all &env (cons 'do body)))))]
+       (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(create-comp! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
      (defmacro with-scope
        "An explicit scope (T16): tasks spawned inside are owned by it and are
@@ -7384,7 +7383,7 @@
      (defmacro task
        "A task (T4): started at once; structured child of the creating run."
        [& body]
-       (let [frees (vec (sort-by str (filter symbol? (free-vars/free-variables-or-all &env (cons 'do body)))))]
+       (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(spawn! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
      (defmacro task-with
        "`task` with options, a map evaluated at run time. `{:fork-local true}`
@@ -7394,7 +7393,7 @@
         Fork-local tasks are refused inside a computation. `:limits` is
         reserved. Omitted or nil limits allow ordinary task admission."
        [opts & body]
-       (let [frees (vec (sort-by str (filter symbol? (free-vars/free-variables-or-all &env (cons 'do body)))))]
+       (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(spawn! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))
      (defmacro body*
        "A body (fn [ok err]) compiled like a spin's, in the enclosing scope."
@@ -7406,6 +7405,6 @@
         may await. Elements are realized on first read, once per world, and
         shared by every reader. Returns the head position."
        [[s init] & body]
-       (let [frees (vec (sort-by str (filter symbol? (free-vars/free-variables-or-all
+       (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all
                                                       &env (list 'fn [s] (cons 'do body))))))]
          `(new-aseq-at ~(site-of &form) ~(inputs-form frees) (fn [~s] (body* ~@body)) ~init)))))
