@@ -106,6 +106,32 @@ Model: `formal/src/spindel/retain.clj:201-202`; `host-cred` includes a wait edge
 Assessment: **sound**. Note that `host-cred` also exempts these edges from "creditor is an activation"
 in `well-formed` (`formal/src/spindel/edits.clj:403-405`). That is the source of reading I5-1.
 
+**R3.1-3. Roots 5 and 6 key on the savepoint resource (branch `formal/savepoint-roots`).**
+Spec: root 5 "the pending activation" and root 6 "a publication with handles whose savepoint edge is armed"
+(`docs/engine-spec.md` §3.1); §3.2 "the savepoint edge's debtor is the parked run's body entity".
+Model: T17 with kind `rk-savepoint` records one of the world's own publications in `World.pubs`, keyed by the
+resource id (`arm-pub`, `formal/src/spindel/engine.clj`). `armed-pub` (root 6) holds while that resource is an
+armed savepoint; root 5 is `pending-act`, the instance's pending savepoint resource. An armed savepoint resource
+retains its owner run (`res-contrib`, `formal/src/spindel/retain.clj`), and the run retains its entity while it
+is alive (`run-contrib`). So both roots reach exactly the entity the engine holds (`savepoint-held?`: its alive
+run owns an armed `:savepoint` resource in `W-ARMED` or named by `W-PENDING-ACT`), the same set verify's
+`savepoint-roots` computes. The host's handle on a publication is not tracked (the engine does not track it
+either; a dropped handle abandons the run as a later item, S7), so own publications have handles 0, are no
+§3.4 admission and are outside `all-ids` (publications are host data, §8.2). T21 clears them with the other
+host roots.
+Assessment: **sound**, matches the engine and verify.
+
+**R3.1-4 (guard). T17 refuses a savepoint arm in a released world** (`arm-allowed`,
+`formal/src/spindel/engine.clj`). The spec states no such refusal. In the engine it cannot happen:
+`savepoint-effect!` arms only through `valid-run` (the run holds the slice and is not `ACT-DONE`) and refuses
+computation bodies; T21 (`release-world*`) closes the root scope, whose cascade sets every task run of the
+subtree to `ACT-DONE` (a body releasing its own world included); creations throw `::released` afterwards
+(`body-released!`); a task outside the root subtree is an orphan, whose run is not alive. So after T21 no
+alive normal task run exists and no savepoint can be armed. The model allows tasks with owner 0 (reading
+I1-2), so its invariants do not exclude the case; the guard keeps the own publications empty once released
+(GK). The oracle's refusal comparison pins it.
+Assessment: **sound** (faithful guard; approved 2026-12-01).
+
 ### §3.2 Retention edges
 
 **R3.2-1 to R3.2-5** (`formal/src/spindel/retain.clj:25-36`, documented):

@@ -595,7 +595,7 @@
   "all-ids order: [prefix field row]"
   '[[scope scopes ScopeRow] [comp comps CompRow] [task tasks TaskRow] [run runs RunRow]
     [source sources SourceRow] [edge edges EdgeRow] [act acts ActRow] [resource res ResRow]
-    [pub pubs PubRow] [fork forks ForkRow]])
+    [fork forks ForkRow]])
 
 (defn- ids-of [[prefix field _]] (list 'tbl-ids (symbol (str prefix "-id")) (list (keyword field) 'w)))
 (defn- app-chain [xs] (reduce (fn [acc x] (list 'nat-app x acc)) (reverse xs)))
@@ -731,7 +731,7 @@
 ;;
 ;; - `tbl-filter` (filter rows), `nat-del`; `tbl-del` is a `tbl-filter` (`tbl-del-filter`).
 ;; - ids-ok: keeping a subset of / deleting rows of one id table (`<p>-filter-ids-ok`,
-;;   `<p>-del-ids-ok`, all tables but forks), id-preserving updates (`<p>-upd-ids-ok`),
+;;   `<p>-del-ids-ok`, all id tables but forks), id-preserving updates (`<p>-upd-ids-ok`),
 ;;   rfl frames for cleanup and pins, `remove-edge-ids-ok`.
 ;; - edges-ref-ok: id-preserving updates of sources/tasks/acts, `source-ins` (monotone).
 ;; - `drop-cred-edges w a` removes every edge whose creditor is a (and zeroes a's pending);
@@ -961,6 +961,9 @@
 (a/theorem ids-ok-cleanup-upd [w :- World, x :- Nat, f :- (=> CleanupRow CleanupRow)]
   (= (ids-ok (cleanup-upd w x f)) (ids-ok w)) (rfl))
 (a/theorem ids-ok-set-pins [w :- World, v :- (List Nat)] (= (ids-ok (set-pins w v)) (ids-ok w)) (rfl))
+;; nor the own publications (keyed by their resource ids, outside `all-ids`)
+(a/theorem pub-upd-ids-ok [w :- World, x :- Nat, f :- (=> PubRow PubRow), hf :- (forall [r :- PubRow] (= (pub-id (f r)) (pub-id r)))]
+  (= (ids-ok (pub-upd w x f)) (ids-ok w)) (rfl))
 
 ;; ---- edges-ref-ok under id-preserving updates of the tables it reads, and under source-ins
 
@@ -1338,6 +1341,11 @@
   (=> (= (well-formed w) true) (= (well-formed (set-pins w v)) true))
   (intro h) (simp only [well-formed pending-exact-set-pins edges-ref-ok-set-pins ids-ok-set-pins])
   (simp only [well-formed] at h) (exact h))
+
+;; own publications (§3.1 root 6) are outside `all-ids` and no other component reads them
+(a/theorem well-formed-set-pubs [w :- World, v :- (List PubRow)]
+  (=> (= (well-formed w) true) (= (well-formed (set-pubs w v)) true))
+  (intro h) (exact h))
 
 (a/theorem well-formed-run-del [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (run-del w x)) true))

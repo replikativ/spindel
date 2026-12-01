@@ -338,7 +338,7 @@
 (a/defn other-has [w :- World, x :- Nat] Bool
   (Bool.or (tbl-has comp-id x (:comps w)) (Bool.or (tbl-has task-id x (:tasks w)) (Bool.or (tbl-has run-id x (:runs w))
   (Bool.or (tbl-has source-id x (:sources w)) (Bool.or (tbl-has edge-id x (:edges w)) (Bool.or (tbl-has act-id x (:acts w))
-  (Bool.or (tbl-has resource-id x (:res w)) (tbl-has pub-id x (:pubs w))))))))))
+  (tbl-has resource-id x (:res w)))))))))
 (a/theorem scope-only [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (scope-has w x) true) (= (other-has w x) false))
   (intros hs hh)
@@ -351,7 +351,6 @@
               (And.left (And.right (And.right (And.right d)))) (And.left (And.right (And.right (And.right (And.right d)))))
               (And.left (And.right (And.right (And.right (And.right (And.right d))))))
               (And.left (And.right (And.right (And.right (And.right (And.right (And.right d)))))))
-              (And.left (And.right (And.right (And.right (And.right (And.right (And.right (And.right d))))))))
               Bool.or_self]))
 
 ;; ---- the quiet hypotheses: released, no run, no fork marker (C1c stage B), quiet-world-inv
@@ -479,7 +478,7 @@
               (gather-off RunRow run-id x (run-contrib w) (:runs w) y (And.left (And.right (And.right o))))
               (gather-off EdgeRow edge-id x edge-contrib (:edges w) y (And.left (And.right (And.right (And.right (And.right o))))))
               (gather-off ActRow act-id x act-contrib (:acts w) y (And.left (And.right (And.right (And.right (And.right (And.right o)))))))
-              (gather-off PubRow pub-id x pub-contrib (:pubs w) y (And.right (And.right (And.right (And.right (And.right (And.right (And.right o))))))))
+              (gather-off ResRow resource-id x res-contrib (:res w) y (And.right (And.right (And.right (And.right (And.right (And.right o)))))))
               Bool.or_false] at hm)
   (exact (gather-prop ScopeRow (id-is scope-id x) (scope-contrib w) (fn [z :- Nat] (= (scope-has w z) true)) (:scopes w)
            (fn [s :- ScopeRow, z :- Nat, m :- (List.Mem s (:scopes w)), p :- (= (id-is scope-id x s) true), hz :- (= (reach-mem z (scope-contrib w s)) true)]
@@ -563,12 +562,11 @@
   (have mem (forall [x :- Nat] (=> (= (other-has w x) true) (= (nat-mem x (all-ids w)) true))))
   (intros x hx) (simp only [other-has Bool.or_eq_true] at hx)
   (simp only [all-ids nat-mem-app nat-mem-ids Bool.or_eq_true])
-  (rcases hx (or a (or b (or c (or d (or e (or f (or g p))))))))
+  (rcases hx (or a (or b (or c (or d (or e (or f g)))))))
   (exact (Or.inr (Or.inl a))) (exact (Or.inr (Or.inr (Or.inl b)))) (exact (Or.inr (Or.inr (Or.inr (Or.inl c)))))
   (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl d)))))) (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl e)))))))
   (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl f))))))))
   (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl g)))))))))
-  (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl p))))))))))
   (have hk (forall [x :- Nat] (=> (= (other-has w x) true) (= (scope-has w x) true))))
   (intros x hx) (exact (kept-scope w x h (mem x hx)))
   (have nope (forall [x :- Nat] (=> (= (other-has w x) true) False)))
@@ -677,7 +675,7 @@
               (gather-off RunRow run-id root-scope-id (run-contrib w) (:runs w) z (And.left (And.right (And.right o))))
               (gather-off EdgeRow edge-id root-scope-id edge-contrib (:edges w) z (And.left (And.right (And.right (And.right (And.right o))))))
               (gather-off ActRow act-id root-scope-id act-contrib (:acts w) z (And.left (And.right (And.right (And.right (And.right (And.right o)))))))
-              (gather-off PubRow pub-id root-scope-id pub-contrib (:pubs w) z (And.right (And.right (And.right (And.right (And.right (And.right (And.right o))))))))
+              (gather-off ResRow resource-id root-scope-id res-contrib (:res w) z (And.right (And.right (And.right (And.right (And.right (And.right o)))))))
               Bool.or_false] at hm)
   (have g := (chain-to-marks-waiting-root-scope-reserved w (And.left qi)))
   (simp only [root-scope-reserved-rest root-scope-reserved-keys-ok Bool.and_eq_true] at g)

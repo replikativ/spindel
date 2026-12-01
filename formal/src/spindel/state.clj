@@ -89,7 +89,9 @@
   ;; ResRow.kind
   rk-timer 0  rk-external 1  rk-offload 2  rk-native 3
   ;; C1 `await-op` (§4.3): a resource of kind op (engine `:op`)
-  rk-op 4)
+  rk-op 4
+  ;; S1 a savepoint (engine `:savepoint`): its own armed instances are §3.1 root 6 (`World.pubs`)
+  rk-savepoint 5)
 
 ;; ---------------------------------------------------------------------------
 ;; Rows (§2)
@@ -281,7 +283,8 @@
 ;; Id allocation: the fresh id is `(:next-id w)`; `bump` advances the allocator.
 (a/defn bump [w :- World] World (set-next-id w (+ (:next-id w) 1)))
 
-;; The global fresh-id space: every row id except cleanup entries (keyed by run id).
+;; The global fresh-id space: every row id except cleanup entries (keyed by run id) and the own
+;; publications (keyed by their savepoint resource's id, §8.2: P is host data).
 (a/defn all-ids [w :- World] (List Nat)
   (nat-app (tbl-ids scope-id (:scopes w))
   (nat-app (tbl-ids comp-id (:comps w))
@@ -291,8 +294,7 @@
   (nat-app (tbl-ids edge-id (:edges w))
   (nat-app (tbl-ids act-id (:acts w))
   (nat-app (tbl-ids resource-id (:res w))
-  (nat-app (tbl-ids pub-id (:pubs w))
-           (tbl-ids fork-id (:forks w))))))))))))
+           (tbl-ids fork-id (:forks w)))))))))))
 
 ;; The empty world (oracle id convention): id 1 is reserved for the world record, the root
 ;; scope is row 2 (kind root, open, parent 0), and the allocator is at 3.

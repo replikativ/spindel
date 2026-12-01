@@ -58,7 +58,7 @@
 ;; model codes (state.clj): 5 = rerun (never created), C0's link/stream are 6/7 (the engine's
 ;; SRC-LINK 5 / SRC-STREAM 6 are mapped through their keywords)
 (def source-kinds [:signal :cell :deferred :mailbox :semaphore :rerun :link :stream])
-(def res-kinds [:timer :external :offload :native :op])
+(def res-kinds [:timer :external :offload :native :op :savepoint])
 
 (defn- index-of [v x] (let [i (.indexOf ^java.util.List v x)] (when (neg? i) (throw (ex-info "unknown code" {:v v :x x}))) i))
 (defn- code-of
@@ -69,8 +69,7 @@
 (def item-codes
   "Keyword payloads of items: the enum sets are disjoint, so one map suffices."
   (merge (zipmap source-kinds (range)) (zipmap res-kinds (range)) (zipmap act-modes (range))
-         ;; a savepoint is an offload-kind resource in the model (layer2/sys.clj `rk-savepoint`)
-         {:none 0 :ok 1 :err 2 :savepoint (.indexOf ^java.util.List res-kinds :offload)}))
+         {:none 0 :ok 1 :err 2}))
 
 (defn- opt0 [x] (when-not (or (nil? x) (zero? x)) x))
 (defn- nil0 [x] (or x 0))
@@ -161,10 +160,13 @@
      :res (tbl (:res w) (fn [z] {:owner (:owner z) :kind (kw-of res-kinds (:kind z)) :at (:at z)
                                  :phase (kw-of res-phases (:phase z))}))
      :cleanup (into (sorted-map) (map (fn [c] [(:run c) {:rows (vec (:rows c))}])) (:cleanup w))
-     :pubs (tbl (:pubs w) (fn [p] {:edge (:edge p) :basis (vec (:basis p)) :handles (:handles p)}))
+     ;; the own publications and the pending activation are the model's W-ARMED savepoints and W-PENDING-ACT,
+     ;; which verify.cljc does not project (`:pubs {}`, `:pending-act nil`); what they retain is compared
+     ;; through the rows (§3.1 roots 5 and 6, docs/readings.md R3.1-3)
+     :pubs {}
      :forks (tbl (:forks w) (fn [f] {:child (:child f) :owner (:owner f)}))
      :pins (into (sorted-map) (frequencies (:pins w)))
-     :pending-act (opt0 (:pending-act w))
+     :pending-act nil
      :released (:released w)
      :close-failures (mapv #(into {} %) (:close-failures w))
      :next-id (:next-id w)}))
@@ -291,7 +293,7 @@
                             :members (mapv (fn [[e i]] (s/->Member e i)) (:members x))
                             :slots (mapv edn->result (:slots x)) :remaining (:remaining x)
                             :cont (nil0 (:cont x)) :spawned []})))
-            :res (rows :res (fn [id z] (s/map->ResRow {:id id :owner (:owner z) :kind (code-of res-kinds (get {:savepoint :offload} (:kind z) (:kind z))) :at (:at z) :phase (code-of res-phases (:phase z))})))
+            :res (rows :res (fn [id z] (s/map->ResRow {:id id :owner (:owner z) :kind (code-of res-kinds (:kind z)) :at (:at z) :phase (code-of res-phases (:phase z))})))
             :cleanup []
             :pubs (rows :pubs (fn [id x] (s/map->PubRow {:id id :edge (:edge x) :basis (vec (:basis x)) :handles (:handles x)})))
             :pins (vec (mapcat (fn [[x n]] (repeat n x)) (sort (:pins p))))
@@ -414,7 +416,7 @@
                                 (dissoc :pull)))
      :edges (rows :edges #(cond-> % (and (:wait-at *deviations*) (not= :dep (:kind %))) (dissoc :at)))
      :acts (rows :acts #(-> % (update :mode (partial kw-of act-modes)) (update :members (comp vec (partial sort-by second)))))
-     :res (rows :res #(-> % (update :kind (fn [k] (let [k (kw-of res-kinds k)] (get {:savepoint :offload} k k)))) (update :phase (partial kw-of res-phases))))
+     :res (rows :res #(-> % (update :kind (partial kw-of res-kinds)) (update :phase (partial kw-of res-phases))))
      :cleanup (into (sorted-set) (keys (:cleanup p)))
      :pubs (rows :pubs identity)
      :forks (rows :forks identity)

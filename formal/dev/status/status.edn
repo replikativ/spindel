@@ -56,7 +56,7 @@ spindel.skip)."
    :gap "Edges reference existing rows and current computation runs' members exist; basis validity across raw edits and provisional demotions, and members of task and stale computation runs, are open."}
   {:id "I3" :title "liveness" :status :partial
    :theorems [step-i3-inv]
-   :gap "Proved for the roots as modelled, but roots 5 and 6 are vacuous in layer 1: no transition creates a publication or a pending activation, so a row the spec keeps through them is outside the statement (open-questions 3, notes/hardening-2026-12.md item 7)."}
+   :gap "Root 6 is live in layer 1: T17 records the world's own savepoints (`arm-pub`), and an armed savepoint retains its parked run's entity (docs/readings.md R3.1-3). Root 5 (a pending activation) is set by layer 2's instance birth, which is not modelled yet (branch formal/savepoint-roots, milestone 2), so in reachable worlds it holds no row."}
   {:id "I4" :title "work is reachable" :status :proved
    :theorems [reach-i4 step-i4-p3 step-chain-to-i1-runs]
    :gap "None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`."}
@@ -80,7 +80,7 @@ spindel.skip)."
    :gap "None for Item steps."}
   {:id "I11a" :title "retention from obligations" :status :partial
    :theorems [step-i11a-total]
-   :gap "Item steps, with `pending-activation` and publications among the obligations only as modelled: roots 5 and 6 are vacuous in layer 1 (see I3). The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}
+   :gap "Item steps. Root 6 is live (see I3); root 5 waits for the instance step. The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}
   {:id "I11b" :title "bounded fan-out" :status :out-of-scope
    :theorems []
    :gap "A census gate by design (spec §12): the row bound is measured, not proved."}

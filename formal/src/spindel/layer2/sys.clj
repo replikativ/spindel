@@ -81,10 +81,8 @@
 (a/defn err-forked [] Nat 1)
 ;; Z#77: the world holds a run of a fork-local task (a fork, fork effect or instance of it retires them first)
 (a/defn has-local [w :- World] Bool (tbl-any (run-of-local w) (:runs w)))
-;; layer 1 arms timers and offloads only (`arm-kind-ok`): a savepoint is an offload-kind resource,
-;; told apart by its publication (`Pub.res`). Any other kind would be refused by T17, and every
-;; statement below about a published savepoint would hold of nothing.
-(a/defn rk-savepoint [] Nat rk-offload)
+;; a savepoint is a resource of kind `rk-savepoint` (spindel.state); T17 records it as one of the
+;; world's own publications (§3.1 root 6, `World.pubs`), and layer 2's `Pub` is the host's publication.
 
 ;; a world of the system: `parent`/`owner` are its fork marker (0 = the root world), `dormant` the
 ;; inherited resources not yet settled; an instance is `unborn` until its `pending` savepoint is fired.

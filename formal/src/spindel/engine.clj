@@ -2418,14 +2418,36 @@
 ;; same lifecycle (arm, then a one-shot completion fire + ack, accepted after release; its cancel leaves the physical
 ;; completion outstanding): admitted too (C1c stage B sample 35, the first external arm in a sample)
 (a/defn arm-kind-ok [kind :- Nat] Bool
-  (Bool.or (Nat.beq kind rk-timer) (Bool.or (Nat.beq kind rk-offload) (Bool.or (Nat.beq kind rk-op) (Nat.beq kind rk-external)))))
+  (Bool.or (Nat.beq kind rk-timer) (Bool.or (Nat.beq kind rk-offload) (Bool.or (Nat.beq kind rk-op) (Bool.or (Nat.beq kind rk-external) (Nat.beq kind rk-savepoint))))))
+;; S1 (savepoint): refused in a released world. A faithful guard: in the engine it cannot happen, T21's
+;; cascade leaves no alive normal task run and computations cannot publish (docs/readings.md R-S1-1)
+(a/defn arm-allowed [w :- World, kind :- Nat] Bool
+  (Bool.and (arm-kind-ok kind) (Bool.not (Bool.and (Nat.beq kind rk-savepoint) (:released w)))))
+;; S1: a savepoint armed in this world is one of its own publications (§3.1 root 6): the row is keyed by the
+;; resource id z, its edge is the wait edge z + 2 (`arm-park`); the host's handle is not tracked (0). Only the
+;; publication list changes, so every other field of the world is the input's by projection.
+(a/defn arm-pub-rows [kind :- Nat, z :- Nat, ps :- (List PubRow)] (List PubRow)
+  (if (Nat.beq kind rk-savepoint) (List.cons PubRow (PubRow.mk z (+ z 2) (List.nil Nat) 0) ps) ps))
+(a/defn arm-pub [w :- World, kind :- Nat, z :- Nat] World (set-pubs w (arm-pub-rows kind z (:pubs w))))
+;; a predicate that does not read the own publications is kept by `set-pubs` and `arm-pub`
+(a/theorem set-pubs-frame [P :- (=> World Bool), hP :- (forall [w :- World, v :- (List PubRow)] (= (P (set-pubs w v)) (P w))),
+                           w :- World, v :- (List PubRow)]
+  (=> (= (P w) true) (= (P (set-pubs w v)) true))
+  (intro h) (rw [hP]) (exact h))
+(a/theorem arm-pub-frame [P :- (=> World Bool), hP :- (forall [w :- World, v :- (List PubRow)] (= (P (set-pubs w v)) (P w))),
+                          w :- World, kind :- Nat, z :- Nat]
+  (=> (= (P w) true) (= (P (arm-pub w kind z)) true))
+  (intro h) (simp only [arm-pub]) (exact (set-pubs-frame P hP w _ h)))
+(a/theorem well-formed-arm-pub [w :- World, kind :- Nat, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (arm-pub w kind z)) true))
+  (intro h) (simp only [arm-pub]) (exact (well-formed-set-pubs w _ h)))
 (a/defn arm-park [w :- World, r :- RunRow, kind :- Nat, k :- Nat] World
   (take-park (arm-raw w r kind) (run-arm (:next-id w) r) (:next-id w) k))
 (a/defn t17-arm [w :- World, st :- Nat, kind :- Nat, k :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind)))
-                 (accept (arm-park w r kind k))
+    (some r) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind)))
+                 (accept (arm-park (arm-pub w kind (:next-id w)) r kind k))
                  (refuse w))))
 
 (a/theorem well-formed-arm-park [w :- World, r :- RunRow, kind :- Nat, k :- Nat]
@@ -2439,16 +2461,17 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
-  (simp only [t17-arm ht hg accept]) (exact (well-formed-arm-park w r kind k h)))
+  (simp only [t17-arm ht hg accept])
+  (exact (well-formed-arm-park (arm-pub w kind (:next-id w)) r kind k (well-formed-arm-pub w kind (:next-id w) h))))
 
 (a/theorem t17-arm-refuse [w :- World, st :- Nat, kind :- Nat, k :- Nat, fresh :- Nat]
   (=> (= (:accepted (t17-arm w st kind k fresh)) false) (= (:world (t17-arm w st kind k fresh)) w))
   (intro ha)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse])
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind))))
   (simp only [t17-arm ht hg refuse])
   (simp [t17-arm ht hg accept] at ha))
 
@@ -2823,8 +2846,9 @@
       (nat-fold task-zero-handles (nat-fold comp-zero-handles w (tbl-ids comp-id (:comps w))) (tbl-ids task-id (:tasks w)))
       (tbl-ids source-id (:sources w)))
     (tbl-ids pub-id (:pubs w))))
+;; T21: the host's roots go, the own publications (root 6) and the pending activation (root 5) with them
 (a/defn revoke-roots [w :- World] World
-  (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0))
+  (set-pubs (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0) (List.nil PubRow)))
 (a/defn release-world-raw [w :- World] World
   (run-cascade (zero-handles (revoke-roots w)) (List.cons Job (Job.jclose root-scope-id) (List.nil Job))))
 ;; C1 world completion (T21, Z#67), layer 1 part: the world's unretired runs (the engine's W-RUNS:
@@ -2867,7 +2891,7 @@
   (=> (= (well-formed w) true) (= (well-formed (revoke-roots w)) true))
   (intro h)
   (simp only [revoke-roots])
-  (exact (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h))))))
+  (exact (well-formed-set-pubs _ _ (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h)))))))
 
 (a/theorem well-formed-t21-release-world [w :- World]
   (=> (= (well-formed w) true) (= (well-formed (:world (t21-release-world w))) true))

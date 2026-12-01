@@ -148,8 +148,6 @@
   (intro h) (simp only [adm-task Bool.and_eq_true] at h) (exact (Nat.eq_of_beq_eq_true (And.left h))))
 (a/theorem adm-source-id [y :- Nat, c :- SourceRow] (=> (= (adm-source y c) true) (= (:id c) y))
   (intro h) (simp only [adm-source Bool.and_eq_true] at h) (exact (Nat.eq_of_beq_eq_true (And.left h))))
-(a/theorem adm-pub-id [y :- Nat, c :- PubRow] (=> (= (adm-pub y c) true) (= (:id c) y))
-  (intro h) (simp only [adm-pub Bool.and_eq_true] at h) (exact (Nat.eq_of_beq_eq_true (And.left h))))
 
 (a/theorem scope-not-admitted [w :- World, s :- ScopeRow]
   (=> (= (well-formed w) true) (List.Mem s (:scopes w)) (= (admitted w (:id s)) false))
@@ -174,12 +172,7 @@
   (have z := (any-id-has SourceRow source-id (adm-source (:id s)) (:id s) (:sources w)
                (fn [c :- SourceRow, hc :- (= (adm-source (:id s) c) true)] (adm-source-id (:id s) c hc)) ha))
   (rw [(And.left (And.right (And.right (And.right d))))] at z) (cases z)
-  (have p0 (= (tbl-any (adm-pub (:id s)) (:pubs w)) false))
-  (cases ha (tbl-any (adm-pub (:id s)) (:pubs w))) (rfl)
-  (have z := (any-id-has PubRow pub-id (adm-pub (:id s)) (:id s) (:pubs w)
-               (fn [c :- PubRow, hc :- (= (adm-pub (:id s) c) true)] (adm-pub-id (:id s) c hc)) ha))
-  (rw [(And.left (And.right (And.right (And.right (And.right (And.right (And.right (And.right d))))))))] at z) (cases z)
-  (simp only [admitted c0 t0 x0 p0 Bool.or_self]))
+  (simp only [admitted c0 t0 x0 Bool.or_self]))
 
 ;; a live scope's parent is live (the parent edge of §3.2)
 (a/theorem live-parent [w :- World, s :- ScopeRow]
