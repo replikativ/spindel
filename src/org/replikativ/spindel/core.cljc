@@ -3774,7 +3774,7 @@
           (cond
             (< i (acount out))
             (let [r (anth out i)]
-              (aset fr 2 (unchecked-inc i))
+              (aset fr 2 #?(:clj (Long/valueOf (unchecked-inc i)) :cljs (inc i)))
               (if (identical? r root)
                 (do (live! stack) true)
                 (let [m (hs/mget memo (g r rw/ID))]
