@@ -469,9 +469,10 @@
 (defn -main
   "Print portable program/schedule pairs for the Node recorder."
   [arg]
-  (let [{:keys [seed offset size samples? pool] n :count}
+  (let [{:keys [seed offset size samples? pool] n :count :as opts}
         (merge {:seed 20261129 :offset 0 :size 4 :count 32} (edn/read-string arg))
-        pool (case pool nil fragments :cycle cycle-fragments :model-gap model-gap-fragments)]
+        pool (or (:fragments opts)
+                 (case pool nil fragments :cycle cycle-fragments :model-gap model-gap-fragments))]
     (prn (vec (if samples?
                 (for [program (cons (z66b-sample)
                                     (for [kind [:cycle :world-close :close-reservation :vanished-key :reshaped-reads
