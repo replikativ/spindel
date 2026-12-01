@@ -163,7 +163,7 @@
 (def ^:const W-RESUME 6)     ; filled activations to resume
 (def ^:const W-DRAINING 7)
 (def ^:const W-RQ 8)         ; rows whose retention count reached 0 (Rule R work)
-(def ^:const W-PINS 9)       ; row -> pin count
+(def ^:const W-PINS 9)       ; row id -> [row pin-count]
 (def ^:const W-REG 10)       ; verify mode: id -> row
 (def ^:const W-LOG 11)       ; verify mode: commit log
 (def ^:const W-CALLBACKS 12) ; host callbacks to run after the drain
