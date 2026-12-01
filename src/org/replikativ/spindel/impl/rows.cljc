@@ -98,10 +98,10 @@
   "A row of `size` fields plus three trailing slots: the ID of the world that
    created it (copies keep it; handle lineage, §8.1), its saved versions, and
    its owner epoch (always the last slot)."
-  ^objects [epoch creator size]
-  (let [a (object-array (+ 3 (long size)))]
-    (aset a (long size) creator)
-    (aset a (+ 2 (long size)) epoch)
+  ^objects [epoch creator ^long size]
+  (let [a (object-array (+ 3 size))]
+    (aset a size creator)
+    (aset a (+ 2 size) epoch)
     a))
 
 (defn creator

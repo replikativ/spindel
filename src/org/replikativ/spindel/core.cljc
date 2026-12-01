@@ -602,6 +602,12 @@
 
 ;; --- fork side --------------------------------------------------------------
 
+(defn- same-id?
+  "Equality of two row or world IDs (boxed longs), without Util.equiv."
+  #?(:clj {:inline (fn [a b] `(.equals ~(with-meta a {:tag 'Object}) ~b))})
+  [a b]
+  #?(:clj (.equals ^Object a b) :cljs (== a b)))
+
 (defn- version-of
   "Row `x`'s state as seen by forks of its owner at ordinal `f`: a clone of
    the live row if it has not changed since, else its saved version. Never
@@ -623,7 +629,7 @@
       (if-let [[a _cut f _tok m] (first l)]
         (if-let [x (get m id)]
           (version-of x f)
-          (if (= owner a) (version-of r f) (recur (rest l))))
+          (if (same-id? owner a) (version-of r f) (recur (rest l))))
         (throw (lineage-ex r))))))
 
 (defn ^:no-doc resolve-row
@@ -632,7 +638,7 @@
    inherited row is copied into this world from the version it sees (§2.4)."
   [w r]
   (let [^objects r r]
-    (if (= (rw/epoch-world (rw/stamp r)) (g w rw/ID))
+    (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       (preserve! w r)
       (if-let [c (get (g w rw/W-FWD) (aget r rw/ID))]
         (if (identical? (rw/stamp c) (g w rw/W-EPOCH)) c (preserve! w c))
@@ -644,28 +650,30 @@
    needs `rv`."
   [w r]
   (let [^objects r r]
-    (if (= (rw/epoch-world (rw/stamp r)) (g w rw/ID))
+    (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       r
       (or (get (g w rw/W-FWD) (aget r rw/ID)) (view w r)))))
+
+(defn- copy-list! [^objects c i]
+  (when-let [l (aget c (int i))] (aset c (int i) (hs/lcopy l))))
 
 (defn- copy-containers!
   "The mutable containers of a copied row are copied too, so neither world
    mutates the other's (design v3 §4). Elements stay basis pointers; readers
    resolve them through rv."
   [^objects c]
-  (let [t (long (aget c rw/TYPE))]
-    (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-RES} t)
+  (let [t (gl c rw/TYPE)]
+    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES))
       (aset c rw/OUTS (hs/lcopy (aget c rw/OUTS)))
       (aset c rw/HREF nil))                     ; handles are per world (design v3 §5)
     (condp == t
-      rw/T-COMP (do (doseq [i [rw/C-INS rw/C-BASIS rw/C-ADOPT rw/C-ADOPT-BASE]]
-                      (when-let [l (aget c i)] (aset c i (hs/lcopy l)))))
-      rw/T-SOURCE (do (when (== rw/SRC-MAILBOX (long (aget c rw/X-KIND)))
-                        (aset c rw/X-VALUE (hs/dcopy (aget c rw/X-VALUE))))
-                      (when (<= rw/SRC-MAILBOX (long (aget c rw/X-KIND)) rw/SRC-SEMAPHORE)
-                        (when-let [q (aget c rw/X-WAITERS)] (aset c rw/X-WAITERS (hs/dcopy q)))))
-      rw/T-RUN (do (doseq [i [rw/R-RES rw/R-SCOPES]]
-                     (when-let [l (aget c i)] (aset c i (hs/lcopy l))))
+      rw/T-COMP (do (copy-list! c rw/C-INS) (copy-list! c rw/C-BASIS) (copy-list! c rw/C-ADOPT) (copy-list! c rw/C-ADOPT-BASE))
+      rw/T-SOURCE (let [kind (gl c rw/X-KIND)]
+                    (when (== rw/SRC-MAILBOX kind)
+                      (aset c rw/X-VALUE (hs/dcopy (aget c rw/X-VALUE))))
+                    (when (<= rw/SRC-MAILBOX kind rw/SRC-SEMAPHORE)
+                      (when-let [q (aget c rw/X-WAITERS)] (aset c rw/X-WAITERS (hs/dcopy q)))))
+      rw/T-RUN (do (copy-list! c rw/R-RES) (copy-list! c rw/R-SCOPES)
                    (when-let [m (aget c rw/R-ORD)] (aset c rw/R-ORD (hs/mcopy m))))
       rw/T-SCOPE (do (aset c rw/S-TASKS (hs/oset-copy (aget c rw/S-TASKS)))
                      (aset c rw/S-CHILDREN (hs/lcopy (aget c rw/S-CHILDREN)))
@@ -1443,8 +1451,8 @@
       (dotimes [i (acount xs)]
         ;; resolve after the weak deref: the reference may name a basis row
         (when-let [x (rv w (hs/deref-weak (anth xs i)))] (close-source! w x))))
-    (let [ts (hs/oset-vals (g s rw/S-TASKS))]
-      (doseq [t ts]
+    (when (pos? (hs/oset-count (g s rw/S-TASKS)))
+      (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
         (when-let [r (rv w (g (rv w t) rw/K-RUN))] (cancel! w r ::cancelled))))
     (let [cs (acopy (g s rw/S-CHILDREN))]
       (dotimes [i (acount cs)] (close-scope! w (rv w (anth cs i)))))
@@ -1522,8 +1530,9 @@
    completion obligations stay until the children complete). Sources still
    close, and scopes are still removed, at retirement (Z#18)."
   [w s reason]
-  (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
-    (when-let [cr (rv w (g (rv w t) rw/K-RUN))] (cancel! w cr reason)))
+  (when (pos? (hs/oset-count (g s rw/S-TASKS)))
+    (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
+      (when-let [cr (rv w (g (rv w t) rw/K-RUN))] (cancel! w cr reason))))
   (release-owned! w (id-of s))
   (let [cs (acopy (g s rw/S-CHILDREN))]
     (dotimes [i (acount cs)]
@@ -1570,8 +1579,8 @@
                   rf (or (g r rw/R-BIND) pf)]
             :cljs [po (aget c 3)])]
     (s! r rw/R-SLICE true)
-    (set-active! r)
-    (aset c 2 #?(:clj (num (inc (long (aget c 2)))) :cljs (inc (aget c 2))))
+    (aset c 1 r)
+    (aset c 2 #?(:clj (Long/valueOf (inc (.longValue ^Long (aget c 2)))) :cljs (inc (aget c 2))))
     #?(:clj (when-not (identical? pf rf) (clojure.lang.Var/resetThreadBindingFrame rf))
        :cljs (let [m (g r rw/R-BIND)]
                (aset c 3 nil)
@@ -1582,7 +1591,7 @@
              (complete! (or (processing-run*) r) t true)))
       (finally
         ;; re-resolve: a fork effect in this slice made `r` a shared basis row
-        (aset c 2 #?(:clj (num (dec (long (aget c 2)))) :cljs (dec (aget c 2))))
+        (aset c 2 #?(:clj (Long/valueOf (dec (.longValue ^Long (aget c 2)))) :cljs (dec (aget c 2))))
         #?(:clj (let [f (thread-frame)]
                   (s! (rv (processing-world*) r) rw/R-BIND f)
                   (when-not (identical? f pf) (clojure.lang.Var/resetThreadBindingFrame pf)))
@@ -1598,11 +1607,11 @@
           ;; (Z#49); T13 retires it within that item, as T12 does (Z#34)
           (if (and (g r rw/R-SLICE) (== rw/ACT-DONE (gl r rw/R-ACT)))
             (do (s! r rw/R-SLICE false)
-                (set-active! prev)
+                (aset c 1 prev)
                 (retire-check! w r)
                 (commit! w [:slice-exit (g r rw/ID)]))
             (do (s! r rw/R-SLICE false)
-                (set-active! prev)
+                (aset c 1 prev)
                 (retire-check! w r))))))))
 
 (defn- ok-k [v] (complete! (processing-run*) v false))
@@ -2367,8 +2376,8 @@
 (defn- notify-blocked!
   "§4.5.6-7: `x` parked. Creditors with a marked edge from it may now be
    eligible, and entities parked on it may now be blocked in turn."
-  [x depth]
-  (if (>= (long depth) 64)
+  [x ^long depth]
+  (if (>= depth 64)
     (notify-blocked-walk! x)
     (let [w (processing-world*)
           outs (g x rw/OUTS)]
@@ -2382,12 +2391,12 @@
             (let [e (peek-row w e0)
                   c (rv w (g e rw/E-CRED))]
               (when (g e rw/E-MARKED) (maybe-schedule! w c))
-              (when (g e rw/E-ACT) (notify-blocked! c (inc (long depth)))))
+              (when (g e rw/E-ACT) (notify-blocked! c (inc depth))))
             (== k rw/EK-WAIT)
             (let [e (peek-row w e0)
                   a (rv w (g e rw/E-CRED))]
               (when (and (some? a) (not (fn? a)) (act? a))
-                (notify-blocked! (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)) (inc (long depth)))))))))))
+                (notify-blocked! (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)) (inc depth))))))))))
 
 (defn- notify-blocked-walk!
   "notify-blocked! from depth 64 on: the same propagation as a worklist,
@@ -2489,7 +2498,7 @@
         (let [x (rv w (g r rw/R-OF))
               at (next-at! r)
               aid (alloc-id! w)
-              n (count ds)
+              n (long (count ds))
               by-debtor (when (> n 1) (hs/imap))
               members (object-array n)
               slots (object-array n)
@@ -2598,6 +2607,52 @@
                       nil))))))))
     (unwind! ek)))
 
+(defn- single-await?
+  "An `await` of one handle by run `r` takes `await-one!`: `r` runs a task."
+  [w r]
+  (and (some? r) (not (comp? (peek-row w (g r rw/R-OF))))))
+
+(defn- await-one!
+  "T6 for `(await h)` in a task run: await-group! of `[h]` in mode `one`,
+   step for step (same id order, same commit items, same fast path and
+   host-stack resumption), without the group's vectors, per-member loops and
+   repeated handle resolution. A task run has no dep edges, cycle check or
+   re-entry continuation, so only await-group!'s task branch applies."
+  [h k ek]
+  (if-let [r (valid-run)]
+    (let [w (processing-world*)
+          x (rv w (g r rw/R-OF))
+          at (next-at! r)
+          aid (alloc-id! w)
+          d (row-of h)]
+      (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
+      (let [e (cond (and (source? d) (not (deferred? d))) nil   ; a task reads a signal once
+                    (settled? d) (do (alloc-id! w) nil)          ; consumed at once (Z#28)
+                    :else (link! w rw/EK-WAIT nil d at))]
+        (if (nil? e)
+          ;; Fast path: the member fills its slot in this commit
+          (let [res (debtor-result d)]
+            (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
+            (continue! res k ek))
+          (let [members (object-array 1)
+                _ (aset members 0 e)
+                a (new-activation! w aid r :one k ek members (object-array 1) 1)]
+            (s! e rw/E-CRED a)
+            (park! r a)
+            (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
+            (notify-blocked! x 0)
+            ;; Demanded debtors run on the host stack (I10).
+            (when-not (act-done? a) (demand! w d))
+            (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
+              (do (s! r rw/R-SLICE true)
+                  (set-active! r)
+                  (commit! w [:schedule (g r rw/ID)])
+                  (continue! (g a rw/A-RESULT) k ek))
+              (do (s! a rw/A-INLINE false)
+                  (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
+                  nil))))))
+    (unwind! ek)))
+
 (declare consume-effect!)
 
 (defn- consuming?
@@ -2625,7 +2680,9 @@
         (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
           (consume-effect! (row-of h) k ek)
           (ek (invalid-op :await "await on a semaphore: use acquire!")))
-        :else (await-group! [h] :one k ek false)))))
+        :else (if (single-await? w (processing-run*))
+                (await-one! h k ek)
+                (await-group! [h] :one k ek false))))))
 
 (defn- group-effect! [ds mode k ek]
   (let [ds (vec ds)
@@ -2708,7 +2765,7 @@
   [x]
   (and #?(:clj (identical? world-array-class (class x)) :cljs (array? x))
        (== (alength ^objects x) (+ rw/W-SIZE 3))
-       (= rw/T-WORLD (g x rw/TYPE))))
+       (== rw/T-WORLD (gl x rw/TYPE))))
 
 (defn- input-kind [x]
   (cond (nil? x) :nil
@@ -2826,7 +2883,7 @@
 (defn- new-handle
   "A fresh handle object for `w`; T19 is enqueued when it is collected. The
    cleaning action holds only the receipt key, a row ID cell and a weak world."
-  ([w row] (new-handle w row (object-array [(id-of w) nil nil])))
+  ([w row] (new-handle w row (doto (object-array 3) (aset 0 (g w rw/ID)))))
   ([w row receipt]
    (let [cell (object-array 3)
          h (Handle. w cell receipt)]
