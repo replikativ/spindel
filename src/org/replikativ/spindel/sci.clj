@@ -700,76 +700,113 @@
   (ex-info (str sym " is retired; use " use)
            {:type ::retired :retired sym :use use}))
 
-(defn- line-terminator?
-  "A character java.util.regex's `.` does not match (no DOTALL)."
-  [^long c]
-  (or (== c 10) (== c 13) (== c 0x85) (== c 0x2028) (== c 0x2029)))
+(defn- char-at
+  "The UTF-16 unit of `s` at `i`."
+  ^long [^String s ^long i]
+  (long (int (.charAt s i))))
 
-(defn- token-char?
-  "A character of a candidate symbol: not whitespace (`\\s`), not a
-   delimiter, quote or reader macro character."
+(defn- whitespace?
+  "Whitespace to the reader (edamame on the JVM): a comma or
+   `Character/isWhitespace`, so also U+000B, U+000C, U+001C–U+001F, U+1680,
+   U+2000–U+2006, U+2008–U+200A, U+2028, U+2029, U+205F and U+3000, but not
+   U+0085 or the no-break spaces."
   [^long c]
-  (not (or (== c 32) (== c 9) (== c 10) (== c 11) (== c 12) (== c 13)
-           (== c 44) (== c 40) (== c 41) (== c 91) (== c 93) (== c 123) (== c 125)
-           (== c 34) (== c 39) (== c 59) (== c 96) (== c 126) (== c 64) (== c 94))))
+  (or (== c 44) (Character/isWhitespace (int c))))
+
+(defn- terminating?
+  "Ends a token (the reader's macro-terminating characters):
+   `\" ; @ ^ ` ~ ( ) [ ] { } \\`."
+  [^long c]
+  (or (== c 34) (== c 59) (== c 64) (== c 94) (== c 96) (== c 126) (== c 92)
+      (== c 40) (== c 41) (== c 91) (== c 93) (== c 123) (== c 125)))
+
+(defn- token-end
+  "The index after the token that continues at `i`: up to whitespace or a
+   terminating character (`number?`: also `' : # %`, which end a number but
+   not a symbol or keyword)."
+  ^long [^String s ^long i number?]
+  (let [n (.length s)]
+    (loop [j i]
+      (if (>= j n)
+        n
+        (let [c (char-at s j)]
+          (if (or (whitespace? c) (terminating? c)
+                  (and number? (or (== c 39) (== c 58) (== c 35) (== c 37))))
+            j
+            (recur (inc j))))))))
+
+(defn- line-end
+  "The index of the line terminator that ends the comment continuing at `i`
+   (`\\n` or `\\r`), or the end of `s`."
+  ^long [^String s ^long i]
+  (let [n (.length s)]
+    (loop [j i]
+      (if (or (>= j n) (== 10 (char-at s j)) (== 13 (char-at s j))) j (recur (inc j))))))
 
 (defn- string-end
-  "The index after the string literal that starts with the `\"` at `i`, or,
-   when it is not closed, `(- -1 p)` for the index `p` its scan stopped at:
-   the end, or a line terminator after a backslash (a backslash escapes any
-   character but a line terminator, which ends the literal unclosed)."
+  "The index after the string (or regex) literal that starts with the `\"`
+   at `i`, or -1 when it is not closed: a backslash escapes the character
+   after it."
   ^long [^String s ^long i]
   (let [n (.length s)]
     (loop [j (inc i)]
       (if (>= j n)
-        (- -1 n)
-        (let [c (long (int (.charAt s j)))]
+        -1
+        (let [c (char-at s j)]
           (cond (== c 34) (inc j)
-                (== c 92) (if (and (< (inc j) n) (not (line-terminator? (long (int (.charAt s (inc j)))))))
-                            (recur (+ j 2))
-                            (- -1 (inc j)))
+                (== c 92) (recur (+ j 2))
                 :else (recur (inc j))))))))
 
+(defn- digit-at? [^String s ^long i]
+  (and (< i (.length s)) (Character/isDigit (int (char-at s i)))))
+
 (defn- scan-symbols!
-  "Calls `(f token)` for each candidate symbol of `source`, in order: the
-   source is split at whitespace and delimiters after skipping string
-   literals (with escapes), `;` comments and character literals
-   (`\\newline`, `\\space`, `\\tab` or one character). A plain character
-   scanner: no regex, no recursion, so the size of a literal does not
-   matter. An unclosed string skips only its quote. Its scan saw every
-   quote before the index it stopped at escaped, so each of those opens an
-   unclosed string too and is not scanned again: the scan stays linear."
+  "Calls `(f token)` for each symbol token of `source`, in order, split as
+   the reader (edamame on the JVM) splits it: at whitespace and terminating
+   characters, so `x\\\"` is the symbol `x` and the character `\\\"`.
+   Skipped: string and regex literals (with escapes), `;` and `#!`
+   comments, character literals (the backslash and the character after
+   it), keywords, numbers, the prefixes `#_`, `#?`, `#=`, `##` and
+   `#:`/`#::` (a namespaced map, whose namespace follows as a symbol token),
+   quote, syntax quote, `~`, `@`, `^` and the delimiters. A plain character
+   scanner: no regex, no recursion. An unclosed string skips only its
+   quote. Once one is unclosed so is every later one (its scan saw each
+   later quote escaped), and none is scanned again: the scan is linear."
   [^String s f]
   (let [n (.length s)]
-    (loop [i 0 unclosed-to 0]
+    (loop [i 0 unclosed n]
       (when (< i n)
-        (let [c (long (int (.charAt s i)))]
+        (let [c (char-at s i)]
           (cond
+            (whitespace? c) (recur (inc i) unclosed)
+
             (== c 34)                       ; a string literal, if closed
-            (if (< i unclosed-to)
-              (recur (inc i) unclosed-to)
-              (let [e (string-end s i)]
-                (if (neg? e) (recur (inc i) (- -1 e)) (recur e unclosed-to))))
+            (let [e (if (< i unclosed) (string-end s i) -1)]
+              (if (neg? e) (recur (inc i) (min i unclosed)) (recur e unclosed)))
 
-            (== c 59)                       ; a comment, to the end of the line
-            (recur (long (loop [j (inc i)]
-                           (if (and (< j n) (not (== 10 (long (int (.charAt s j)))))) (recur (inc j)) j)))
-                   unclosed-to)
+            (== c 59) (recur (line-end s (inc i)) unclosed)
 
-            (and (== c 92) (< (inc i) n) (not (line-terminator? (long (int (.charAt s (inc i)))))))
-            (recur (long (or (some (fn [^String w]
-                                     (when (.startsWith s w (inc i)) (+ i 1 (.length w))))
-                                   ["newline" "space" "tab"])
-                             (+ i 2)))
-                   unclosed-to)
+            (== c 92) (recur (min n (+ i 2)) unclosed) ; a character literal
 
-            (token-char? c)                 ; a candidate symbol (a lone backslash too)
-            (let [e (long (loop [j (inc i)]
-                            (if (and (< j n) (token-char? (long (int (.charAt s j))))) (recur (inc j)) j)))]
-              (when-not (== c 92) (f (subs s i e)))
-              (recur e unclosed-to))
+            (== c 35)                       ; dispatch
+            (let [d (if (< (inc i) n) (char-at s (inc i)) -1)]
+              (cond (== d 33) (recur (line-end s (+ i 2)) unclosed)
+                    (== d 58) (recur (if (and (< (+ i 2) n) (== 58 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
+                                     unclosed)
+                    (or (== d 95) (== d 63) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
+                    :else (recur (inc i) unclosed)))
 
-            :else (recur (inc i) unclosed-to)))))))
+            (== c 58) (recur (token-end s (inc i) false) unclosed) ; a keyword
+
+            (or (Character/isDigit (int c))
+                (and (or (== c 43) (== c 45)) (digit-at? s (inc i))))
+            (recur (token-end s (inc i) true) unclosed) ; a number
+
+            (or (terminating? c) (== c 39)) (recur (inc i) unclosed)
+
+            :else (let [e (token-end s (inc i) false)]
+                    (f (subs s i e))
+                    (recur e unclosed))))))))
 
 (defn check-retired!
   "Rejects `source` (a string of forms) when it names a retired spelling: a
@@ -779,11 +816,14 @@
    returns nil otherwise. `eval-string` calls it; embedders that evaluate
    stored programs another way call it first.
 
-   It reads tokens, not forms: names built at run time (`(require (symbol
-   ...))`, `read-string`, `load-string`) are not seen (the read-only
-   namespaces still refuse them when they run), and it conservatively
-   rejects retired names inside `#_`, unselected `#?` branches and quoted
-   data."
+   It reads tokens as the reader splits them, not forms: every symbol the
+   reader can produce from `source` is seen, names in strings, comments and
+   keywords are not. Names built at run time (`(require (symbol ...))`,
+   `read-string`, `load-string`) are not seen (the read-only namespaces
+   still refuse them when they run). It conservatively rejects retired names
+   inside `#_`, unselected `#?` branches and quoted data, a retired
+   namespace as the prefix of a namespaced map (`#:ns{...}`, also with only
+   keyword keys) and a retired name as a tag (`#ns/name`)."
   [source]
   (scan-symbols! source
                  (fn [^String tok]

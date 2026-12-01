@@ -316,25 +316,112 @@
       (finally (remove-ns copy)))
     (is (not (str/includes? (str err) "Reflection warning")) (str err))))
 
-(def ^:private regex-token
-  "The scan the character scanner replaced (strings, comments and character
-   literals skipped; the rest split at delimiters), for the differential
-   property below: same tokens on inputs small enough for its recursion."
-  #"\"(?:\\.|[^\"\\])*\"|;[^\n]*|\\(?:newline|space|tab|.)|[^\s,()\[\]{}\"';`~@^]+")
+(def ^:private R "org.replikativ.spindel.v2.core/task")
 
-(defn- regex-symbols [src]
-  (vec (remove #(#{\" \; \\} (first %)) (re-seq regex-token src))))
+(def ^:private parse-ctx (sci/init {}))
 
-(defn- scanner-symbols [src]
-  (let [out (volatile! [])]
-    (#'ssci/scan-symbols! src #(vswap! out conj %))
-    @out))
+(defn- read-forms
+  "`[forms complete?]`: the forms SCI reads from `src` up to its first read
+   error (`eval-string` evaluates each form before reading the next), and
+   whether it read to the end."
+  [src]
+  (let [r (sci/reader src)]
+    (loop [forms []]
+      (let [x (try (sci/parse-next parse-ctx r) (catch Exception _ ::error))]
+        (cond (= ::error x) [forms false]
+              (= :sci.core/eof x) [forms true]
+              :else (recur (conj forms x)))))))
 
-(defspec the-scanner-splits-like-the-former-regex 2000
-  (prop/for-all [src (gen/fmap #(apply str %)
-                               (gen/vector (gen/elements ["a" "b" "/" "." ":" " " "\n" "\r" "\t" "," "(" ")" "["
-                                                          "]" "{" "}" "\"" "\\" ";" "'" "`" "~" "@" "^" "#"
-                                                          "newline" "space" "tab" "\u0085" "\u2028"
-                                                          "org.replikativ.spindel.v2.core/task"])
-                                           0 40))]
-                (= (regex-symbols src) (scanner-symbols src))))
+(defn- names-retired?
+  "Whether `form` (metadata included) holds a symbol that is a retired
+   namespace or names something in one."
+  [form]
+  (boolean (or (and (symbol? form) (#'ssci/retired-use form))
+               (some-> (meta form) names-retired?)
+               (and (coll? form) (some names-retired? (if (map? form) (mapcat identity form) form))))))
+
+(defn- rejects? [src]
+  (try (ssci/check-retired! src) false
+       (catch clojure.lang.ExceptionInfo e (= ::ssci/retired (:type (ex-data e))))))
+
+(def ^:private whitespace
+  ["" " " "\n" "\r" "\t" "," "\u000b" "\f" "\u001c" "\u001f" " " " " " " " " "　"])
+
+(def ^:private source-soup
+  (gen/fmap #(apply str %)
+            (gen/vector (gen/elements (into whitespace
+                                            ["a" "x" "/" "." ":" "::" "(" ")" "[" "]" "{" "}" "\"" "\\" ";" "'"
+                                             "`" "~" "@" "^" "#" "#_" "#?" "#:" "#!" "%" "1" "-" "+" "_" "?"
+                                             "=" "newline" "u0041" " " "\u0085" "😀" "\uD83D"
+                                             R "org.replikativ.spindel.v2.core" "org.replikativ.spindel.spin.cps/spin"]))
+                        0 40)))
+
+(defspec the-scanner-sees-every-symbol-the-reader-reads 3000
+  ;; soundness: a retired symbol anywhere in the forms read before the first
+  ;; read error (quoted, as metadata, in a namespaced map) is rejected
+  (prop/for-all [src source-soup]
+                (or (not (some names-retired? (first (read-forms src))))
+                    (rejects? src))))
+
+(def ^:private retired-text
+  "Text holding retired names that a string, comment or keyword may contain."
+  (gen/fmap #(apply str %)
+            (gen/vector (gen/elements (into whitespace [R " " "x\\\"" "\\\\" "\\\"" "😀" "'" "#_"]))
+                        1 6)))
+
+(defn- escape
+  "`s` as the contents of a string literal."
+  [s]
+  (-> s (str/replace "\\" "\\\\") (str/replace "\"" "\\\"")))
+
+(def ^:private benign-source
+  "Forms with retired names only inside strings, regexes, comments and
+   keywords, joined by reader whitespace (or nothing)."
+  (gen/fmap #(apply str %)
+            (gen/vector
+             (gen/one-of [(gen/elements whitespace)
+                          (gen/elements ["x" "(" ")" "[" "]" "{" "}" "1" "-2" "x'y" "@x" "\\a" "\\newline" "\\\""
+                                         "\\\\" "\\;" "x\\\"" "\\u2028"])
+                          (gen/fmap #(str "\"" (escape %) "\"") retired-text)
+                          (gen/fmap #(str "#\"" (escape %) "\"") retired-text)
+                          (gen/fmap #(str ";" (str/replace % #"[\n\r]" "") "\n") retired-text)
+                          (gen/fmap #(str "#!" (str/replace % #"[\n\r]" "") "\r") retired-text)
+                          (gen/elements [(str ":" R) (str ":x'" R) (str ":" R "'") ":org.replikativ.spindel.v2.core"])])
+             0 30)))
+
+(defspec the-scanner-skips-strings-comments-and-keywords 3000
+  ;; no false positive: a source that reads whole and holds no retired
+  ;; symbol, its retired names in strings, comments and keywords, passes
+  (prop/for-all [src benign-source]
+                (let [[forms complete?] (read-forms src)]
+                  (or (not complete?) (some names-retired? forms) (not (rejects? src))))))
+
+(deftest the-scanner-splits-as-the-reader-does
+  ;; the review's probes (rev398): what the reader reads decides, each case
+  ;; also checked against the reader by `names-retired?`
+  (let [ws-between #(str "(do" % R ")")]
+    (doseq [[src rejected?]
+            [[(ws-between " ") true] [(ws-between "\u001c") true] [(ws-between "　") true]
+             [(ws-between " ") true] [(ws-between "\u000b") true] [(ws-between "\f") true]
+             [(ws-between " ") false] [(ws-between "\u0085") false]
+             ;; `x\"` is `x` and the character `\"`, not an unclosed string
+             [(str "(do x\\\" " R " \"\")") true]
+             [(str "(str x\\\" \"" R "\")") false]
+             [(str "(do \\\" " R ")") true] [(str "(do \\; " R ")") true] [(str "(do \\\\ " R ")") true]
+             [(str "(do \\newline " R ")") true] [(str "(do \\u0041 " R ")") true]
+             [(str "(do #\"a\\\"b\" " R ")") true] [(str "(do #\"a\\\\\" " R ")") true]
+             [(str "(" R ")") true] [(str "[" R "]") true] [(str "{" R " 1}") true]
+             [(str "@" R) true] [(str "#'" R) true] [(str "^" R " x") true] [(str "^{:t " R "} x") true]
+             [(str "`(" R ")") true] [(str "`(~" R ")") true] [(str "`(~@" R ")") true]
+             [(str "1'" R) true] [(str R "'") true] [(str "x'" R) false]
+             [(str "#:org.replikativ.spindel.v2.core{task 1}") true]
+             [(str ":" R) false] [(str ":x'" R) false] [(str "\"" R "\"") false] [(str ";" R) false]
+             [(str ";x\r" R) true] [(str "#!" R) false]
+             [(str "(require 'org.replikativ.spindel.v2.core)") true]
+             [(str "(require '[org.replikativ.spindel.v2.core :as c])") true]
+             ;; conservative: discarded, unselected, a namespaced map's
+             ;; prefix with keyword keys, a tag
+             [(str "#_" R " 1") true] [(str "#?(:cljs " R " :clj 1)") true]
+             [(str "#:org.replikativ.spindel.v2.core{:task 1}") true] [(str "#" R " 1") true]]]
+      (is (= rejected? (rejects? src)) (pr-str src))
+      (is (or (rejects? src) (not (some names-retired? (first (read-forms src))))) (pr-str src)))))
