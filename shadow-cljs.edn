@@ -3,11 +3,13 @@
 {:deps {:aliases [:cljs]}
 
  :builds
- {;; Focused compiler/collection integration regressions on node.
+ {;; Focused compiler and effect-scope regressions on node: binding
+  ;; conveyance across suspension, lexical cleanup scopes and operation
+  ;; effects.
   :collection-test
   {:target :node-test
    :output-to "target/collections-test.js"
-   :ns-regexp "org.replikativ.spindel.(spin.hof|engine.cont-cancellation)-test"
+   :ns-regexp "org.replikativ.spindel.v2.(binding-cljc|lexical-cleanup|await-op-cljs)-test"
    :compiler-options {:optimizations :none :elide-asserts false}}
 
   ;; Local test runner: `npx shadow-cljs compile test` (or `watch test`).
@@ -41,65 +43,10 @@
                       :closure-warnings {:useless-code :off}}}
 
   ;; The differential DOM fuzzer and its pinned regressions alone
-  ;; (dom/differential_fuzz*_test.cljs), without the rest of the suite:
+  ;; (v2/dom/differential_fuzz_test.cljs), without the rest of the suite:
   ;; `npx shadow-cljs compile dom-fuzz && node target/dom-fuzz.js`.
-  ;; Knobs (SPINDEL_FUZZ_TRIALS, _SEED, …) are environment variables read
-  ;; at run time — see the test namespace's docstring.
   :dom-fuzz
   {:target :node-test
    :output-to "target/dom-fuzz.js"
    :ns-regexp "differential-fuzz.*-test$"
-   :compiler-options {:optimizations :none}}
-
-  :native-cell-gc
-  {:target :node-script
-   :output-to "out/native-cell-gc.js"
-   :main org.replikativ.spindel.engine.native-cell-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-deferred-gc
-  {:target :node-script
-   :output-to "out/native-deferred-gc.js"
-   :main org.replikativ.spindel.engine.native-deferred-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-operation-gc
-  {:target :node-script
-   :output-to "out/native-operation-gc.js"
-   :main org.replikativ.spindel.engine.native-operation-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-mailbox-gc
-  {:target :node-script
-   :output-to "out/native-mailbox-gc.js"
-   :main org.replikativ.spindel.engine.native-mailbox-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-timer-gc
-  {:target :node-script
-   :output-to "out/native-timer-gc.js"
-   :main org.replikativ.spindel.engine.native-timer-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-release-gc
-  {:target :node-script
-   :output-to "out/native-release-gc.js"
-   :main org.replikativ.spindel.engine.native-release-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-execution-scope-gc
-  {:target :node-script
-   :output-to "out/native-execution-scope-gc.js"
-   :main org.replikativ.spindel.engine.native-execution-scope-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :lib
-  {:target :node-library
-   :output-to "target/spindel.js"
-   :exports {:default org.replikativ.spindel.core}}
-
-  :browser-test
-  {:target :browser-test
-   :test-dir "target/browser-test"
-   :ns-regexp "-test$"
-   :runner-ns shadow.test.browser}}}
+   :compiler-options {:optimizations :none}}}}
