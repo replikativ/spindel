@@ -249,10 +249,10 @@ These are documented in `formal/src/spindel/engine.clj:75-192`.
 closed are refused.**
 - Definition: `formal/src/spindel/engine.clj:2912-2921`.
 - Used at `formal/src/spindel/engine.clj:3584` (`create-source`) and :3599 (`spawn`).
-- Spec T1 and T4 (`docs/engine-spec.md` §5.1 T1, :1224) have no such refusal.
+- Spec T1 and T4 (`docs/engine-spec.md` §5.1, T1 and T4 rows) have no such refusal.
 - Decision: "a reachable-equivalent guard … that keeps I8's proof local" (`formal/src/spindel/engine.clj:2912-2915`).
-- The obligation that the guard never fires is P10, which is open (`formal/README.md` Progress
-  obligations; `docs/engine-spec.md` §11).
+- The obligation that the guard never fires is P10, which is open (`formal/STATUS.md` P10 row;
+  `docs/engine-spec.md` §11).
 - The engine has no such check: it creates the row under `current-scope!` unconditionally
   (`src/org/replikativ/spindel/core.cljc:4021-4023` for sources, :3325-3327 for spawn).
 
@@ -261,7 +261,7 @@ oracle would report an acceptance divergence (`replay`'s `(not= accepted m-acc)`
 engine accepts. See finding F3 for the tripwire, which does not run where the docstrings say it does.
 
 **R-G2. T6 is refused when the I12 rank raise exhausts its budget.**
-README I12 row ("T6 can also refuse on rank-raise exhaustion"). Spec I12 (`docs/engine-spec.md` §6 I12)
+`formal/STATUS.md` I12 row ("T6 can also refuse on rank-raise exhaustion"). Spec I12 (`docs/engine-spec.md` §6 I12)
 names only the `::cycle` refusal.
 Assessment: **needs sign-off**, for the same reason as R-G1. Proving that the budget suffices is open
 (the spec says so). The oracle detects a firing as an acceptance divergence.
@@ -276,7 +276,7 @@ See S2-1. Assessment: **needs sign-off**.
 
 ### Other transition readings
 
-**R-T6-1. "Loser tasks created by R for this await" (T6, `docs/engine-spec.md` §5.1 T6; Z#61, :182-185).**
+**R-T6-1. "Loser tasks created by R for this await" (T6, `docs/engine-spec.md` §5.1 T6; Z#61 in "History and tags").**
 - Model: the losers are the tasks in the item's `mine` list (stored as `spawned`) that are owned by
   `R.scope`, whose run is alive, and on which no edge exists (`loser-task`,
   `formal/src/spindel/engine.clj:2069-2072`; B9, :109-112).
@@ -392,7 +392,7 @@ pending host wait (T22), whose creditor is the host".
   "no dep edge with an idle debtor" part of `i14-ordered`.
 
 Not stated anywhere:
-- incoming wait and observe edges on an idle debtor (acknowledged in the README I7 row);
+- incoming wait and observe edges on an idle debtor (acknowledged in the `formal/STATUS.md` I7 row);
 - empty `prefix-creations`/`prefix-reads`. No predicate in `formal/src/spindel/inv/`, `completion/` or
   `progress/` mentions these fields. `comp-make-idle` clears them
   (`formal/src/spindel/rule.clj:266-270`), but no invariant says so.
@@ -416,7 +416,7 @@ and no open source. A computation the scope owns is neither retained nor cancell
 (`docs/engine-spec.md` §6 I9).
 Assessment: **sound**. The model is stronger. This is consistent because the Z#66 sealed waiter lives
 in the finalizer boundary, not in an activation. It holds for ordinary items only. The lexical items
-have separate lemmas (README I9 row).
+have separate lemmas (`formal/STATUS.md` I9 row).
 
 **I10-1. "Stale and retiring"** is stated through `i10-current` (`formal/src/spindel/inv/i10.clj:78-104`),
 `alive-run-latest` and `inv-i10-task`. The exemption lists `gxz`/`gkz` are empty at the top level.
@@ -432,13 +432,13 @@ Assessment: **sound**. Not re-verified clause by clause.
   ledger is in `formal/src/spindel/world_close.clj`, not in `World`).
 
 Assessment: **sound** for layer 1. Those obligations belong to layer 2 and are not covered by the
-layer-1 I11a. The README I11a row should say so.
+layer-1 I11a; the `formal/STATUS.md` I11a row says so.
 
 **I16-1. LOC1, run half: holds by definition.**
 `scope-local` counts a run's own scope (`formal/src/spindel/engine.clj:755-759`), so `loc1-runs` is
 proved for every world with no premise (`formal/src/spindel/local.clj:74`).
 Assessment: **sound**, and it matches the spec's definition of fork-local scope
-(`docs/engine-spec.md` §1). The README's "proved" status should say "definitional".
+(`docs/engine-spec.md` §1). The `formal/STATUS.md` I16 row lists it among the proved halves; it holds by definition.
 
 **I16-2. "A world with `retire ≠ ⊥` has processed no item"** (`docs/engine-spec.md` §6 I16) is
 `rinv: rpend → world = rworld` (`formal/src/spindel/layer2/sys.clj:2955-2956`). It is proved by
@@ -538,7 +538,7 @@ model decision; F7–F12 are small.
 - **F9 (low).** LOC3 is assumed through `SysReach`'s `hr0` premises; the LOC1 run half holds by definition.
 - **F10 (low).** Two more model-only outcomes: T6 refused on raise exhaustion (R-G2), a reactivation edge
   dropped (B7).
-- **F11 (low).** Stale documentation (the README's "B1-B10").
+- **F11 (low).** Stale documentation (the README's "B1-B10"; fixed).
 - **F12 (low).** `Valid.stamp`/`crank` are pure ghost state (S2-3): no action needed.
 - **F13 (medium, model).** T27 on an idle computation writes the sentinel `Valid 0 0 0 0`
   (`rerun-row`, `formal/src/spindel/rerun.clj`), which breaks the I14 witness: an idle computation whose

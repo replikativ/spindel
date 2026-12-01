@@ -234,8 +234,8 @@ the layer-2 operations and compares every committed state and every refusal.
 
 The status of every §6 invariant and law, P1–P12, D0 and the gate G5 lives in one place,
 [`formal/STATUS.md`](../formal/STATUS.md): one row each, with its theorems (file:line, computed) and
-its gap, checked by the formal suite. In short: I5, I9, I10, I14, I4, L1, L3, L4 and L5's safety half
-are proved for every world reachable by `Item`s; I8 under the model-only guard `cur-closed` (P10
+its gap, checked by the formal suite. In short: I5, I9, I10, I13 (as guard theorems), I14, I4, L1, L3,
+L4 and L5's safety half are proved for every world reachable by `Item`s; I8 under the model-only guard `cur-closed` (P10
 open); I1, I2, I3, I6, I7, I11a, I12, I15 and I16 are partial; I11b is a census gate. The exact
 readings are in [`formal/docs/readings.md`](../formal/docs/readings.md).
 
@@ -348,8 +348,9 @@ The full account is the model's [trust boundary](../formal/README.md#trust-bound
   fires) is open.
 - **Planned behaviour.** Z#66 (asynchronous finalizers, T23–T26, world close and join) is neither
   implemented nor modelled.
-- **Not modelled at all:** host ingress and threads (H1–H4), the host `rerun` (T27), continuations
-  and bodies, deltas.
+- **Not modelled at all:** host ingress and threads (H1–H4), continuations and bodies, deltas. The
+  host `rerun` (T27) is modelled, but only its well-formedness is proved; it becomes an `Item` on the
+  kind-2 branch.
 
 Three gaps concern the re-entry rule in particular:
 
@@ -374,8 +375,8 @@ Three gaps concern the re-entry rule in particular:
    one screen.
 5. [formal/README.md, the reading list](../formal/README.md#reading-list-the-whole-proof-in-14-stops):
    the step proof in 14 stops.
-6. [formal/README.md, the invariant table](../formal/README.md#invariant-table): status per
-   invariant and per progress obligation.
+6. [formal/STATUS.md](../formal/STATUS.md): status per invariant and per progress obligation,
+   with theorems and gaps.
 7. [formal/notes/LAYER2.md](../formal/notes/LAYER2.md), then
    [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj): forks, savepoints and the MVCC
    refinement.

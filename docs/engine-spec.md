@@ -499,8 +499,9 @@ first-class.
     scope (`cur-closed`). That this refusal never fires (P10) is open; the
     oracle checks it at every commit.
   - Partial: I1, whose model predicate allows parent 0 for every scope
-    kind and owner 0 for every task, so it does not state the two
-    exceptions §6 names; I2, I6 and I7; I3 and I11a, because no layer-1
+    kind (§6 exempts only a computation run's scope and the run scope of a
+    computation-owned task) and accepts owner 0 for every task without
+    stating that a detached task only finishes its cleanup; I2, I6 and I7; I3 and I11a, because no layer-1
     transition creates roots 5 and 6 (`pending-activation`, armed
     publications) yet; I12's raise budget and its `::cycle`
     correspondence; I15 (certified traces, not part of `inv`) and I16
@@ -840,8 +841,8 @@ As the last part of every transition, before it commits (§5.1):
 1. **Normalize, to a fixpoint.** Repeat until nothing changes:
    1. recompute `live(W)` using the post-transition basis and edges. At a replacing T11 or current T12 the skipped entries inherited by the ending run have already been released. Other retention reasons still apply;
    2. cancel (T14) every `active` or `parked` run that is not in `live`;
-   3. demote every non-idle computation that is not in `live` and is not a
-      tombstone:
+   3. demote every non-idle computation that is not in `live` and has not
+      already been demoted to a tombstone:
       - its current and stale runs are cancelled;
       - its `dep` edges are removed and its prefix candidate sets are cleared;
       - the tasks in its `basis` are cancelled;
@@ -2136,8 +2137,11 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      (`t9-computation-wait-live`). T14 sends cancellation notifications
      through its own transition.
    - I6 at the sealed waiter and the Z#66 lexical transitions have separate
-     proofs (§11.3). I11b is a census gate. The [formal invariant table](../formal/README.md#invariant-table)
-     records I15's separate certificate model and restart witness.
+     proofs (§11.3). I11b is a census gate. I15's separate certificate model and restart
+     witness are recorded in the I15 row of
+     [`formal/STATUS.md`](../formal/STATUS.md) and its tests
+     (`formal/test/spindel/inv/i15_certificate_test.clj`, `i15_test.clj`,
+     `formal/test/spindel/oracle/i15_test.clj`).
    - The packaged L1 theorems discharge convergence and normalization
      through P1/P2 (`step-l1-total`, `step-l1-comp-total`, `step-l1-run-total`);
      `reach-l1` lifts the first to every reachable world.

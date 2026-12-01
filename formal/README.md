@@ -439,8 +439,8 @@ letter, and the parts had two- and three-letter names; "Old kernel names" above 
 
 The status of every §6 item, P1–P12, D0 and G5, with its theorems (file:line) and its gap, is in
 [`STATUS.md`](STATUS.md), generated from `dev/status/status.edn` and checked by `spindel.status-test`;
-it is the one place that says what is proved. In short: I5, I9, I10, I14, I4, L1, L3, L4 and L5's
-safety half are proved for every world reachable by `Item`s; I8 under the model-only guard
+it is the one place that says what is proved. In short: I5, I9, I10, I13 (as guard theorems), I14,
+I4, L1, L3, L4 and L5's safety half are proved for every world reachable by `Item`s; I8 under the model-only guard
 `cur-closed` (P10 open); I1, I2, I3, I6, I7, I11a, I12, I15 and I16 are partial; I11b is a census
 gate. This table only maps each item to the executable predicates that state it.
 
