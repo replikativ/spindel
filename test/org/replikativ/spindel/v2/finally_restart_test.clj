@@ -7,7 +7,8 @@
    mode-one `await` or a `track` in the middle of the body. The creations
    of the body are kept and adopted (§5.2), so an unchanged child does not
    run again. Without the region the same body re-enters at the fired site
-   (the control cases). foerster's keyed frames rely on this."
+   (the control cases). `rerun!` and group awaits restart either way (the
+   last two tests). foerster's keyed frames rely on this."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.v2.core :as v2 :refer [spin await track]]
@@ -108,14 +109,39 @@
       (is (= 1 @child-runs) "the keyed child was adopted, not run again")
       (finally (stop)))))
 
-(deftest a-rerun-of-a-computation-inside-a-finally-region-restarts-it
-  (let [prefix (atom 0) ext (atom 1)
-        c (spin (try (swap! prefix inc) @ext (finally (no-op))))
-        d (spin (* 2 (await c)))
-        stop (v2/observe! d (fn [_ _]))]
-    (try
-      (reset! ext 5)
-      (v2/rerun! c)
-      (is (= 10 @d))
-      (is (= 2 @prefix))
-      (finally (stop)))))
+(deftest rerun-restarts-from-the-body-with-or-without-a-region
+  ;; not a witness of the region: rerun! (T27) sets restart unconditionally,
+  ;; so both bodies start again from the top
+  (doseq [[label region?] [["inside a finally region" true] ["without one" false]]]
+    (testing label
+      (let [prefix (atom 0) ext (atom 1)
+            c (if region?
+                (spin (try (swap! prefix inc) @ext (finally (no-op))))
+                (spin (swap! prefix inc) @ext))
+            d (spin (* 2 (await c)))
+            stop (v2/observe! d (fn [_ _]))]
+        (try
+          (reset! ext 5)
+          (v2/rerun! c)
+          (is (= 10 @d))
+          (is (= 2 @prefix))
+          (finally (stop)))))))
+
+(deftest await-all-restarts-with-or-without-a-region
+  ;; a group await is never re-entrant (Y#3): the region adds nothing here,
+  ;; it matters for mode-one awaits and tracks (the tests above)
+  (doseq [[label region?] [["inside a finally region" true] ["without one" false]]]
+    (testing label
+      (let [s (v2/signal 1)
+            a (spin (* 10 (iv/get-new (track s))))
+            b (spin :b)
+            prefix (atom 0)
+            c (if region?
+                (spin (try (swap! prefix inc) (v2/await-all [a b]) (finally (no-op))))
+                (spin (swap! prefix inc) (v2/await-all [a b])))
+            stop (v2/observe! c (fn [_ _]))]
+        (try
+          (v2/write! s 2)
+          (is (= [20 :b] @c))
+          (is (= 2 @prefix) "the group await restarted the body")
+          (finally (stop)))))))
