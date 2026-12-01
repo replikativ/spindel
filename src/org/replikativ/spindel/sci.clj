@@ -8,9 +8,11 @@
    `await-op`, `sleep` and `savepoint`. `expose-effect!` adds effects the host
    registered with `core/register-effect!`.
 
-   **Retired spellings** (`retired-spellings`) fail to compile at their own
-   form, with an error naming the current spelling. SCI evaluates top-level
-   forms one at a time, so earlier forms of the same program have run.
+   **Retired spellings** (`retired-spellings`) are rejected with an error
+   that names the current spelling: `eval-string` pre-scans the whole
+   program (`check-retired!`) and evaluates none of its forms, and a
+   `require`, `:refer` or `:as` of a retired namespace throws where it is
+   evaluated (an installed `:load-fn`).
 
    **Expansion.** The macros are host functions run by SCI's macroexpander.
    They take the body apart as the host macros do (`register-finally`, the
@@ -674,21 +676,57 @@
 
 (def ^:no-doc retired-spellings
   "Interpreter spellings retired with the legacy runtime, per namespace:
-   `{retired-name current-spelling}`. A stored program that names one (by
-   refer, alias or qualified call) fails to compile with an error that names
-   the current spelling; the retired names are diagnostics, not aliases.
-   `install!` adds `retired-core-ns` with every name of the body surface."
+   `{retired-name current-spelling}` (`:ns` for the namespace itself). The
+   retired names are diagnostics, not aliases: see `check-retired!`."
   {'org.replikativ.spindel.spin.cps
-   {'spin (str core-ns "/task for a one-shot body or " core-ns "/spin for a reactive computation")}
+   (let [spin (str core-ns "/task for a one-shot body or " core-ns "/spin for a reactive computation")]
+     {:ns spin 'spin spin})
    'org.replikativ.spindel.effects.await
-   {'await (str core-ns "/await")}})
+   {:ns (str core-ns "/await") 'await (str core-ns "/await")}
+   retired-core-ns
+   {:ns (str core-ns)}})
 
-(defn- retired
-  "A macro that refuses the retired spelling `sym` at compile time."
-  [sym use]
-  (fn [& _]
-    (throw (ex-info (str sym " is retired; use " use)
-                    {:type ::retired :retired sym :use use}))))
+(defn- retired-use
+  "The current spelling for the retired symbol `sym` (a namespace or a
+   qualified name in one), or nil."
+  [sym]
+  (if-let [ns-sym (some-> (namespace sym) symbol)]
+    (when-let [names (retired-spellings ns-sym)]
+      (or (names (symbol (name sym)))
+          (str (if (= ns-sym retired-core-ns) (str core-ns "/" (name sym)) (:ns names)))))
+    (:ns (retired-spellings sym))))
+
+(defn- retired-ex [sym use]
+  (ex-info (str sym " is retired; use " use)
+           {:type ::retired :retired sym :use use}))
+
+(def ^:private source-token
+  ;; strings, comments and character literals are skipped; the rest is
+  ;; split at delimiters into candidate symbols
+  #"\"(?:\\.|[^\"\\])*\"|;[^\n]*|\\(?:newline|space|tab|.)|[^\s,()\[\]{}\"';`~@^]+")
+
+(defn check-retired!
+  "Rejects `source` (a string of forms) when it names a retired spelling: a
+   retired namespace (in a require, an alias or a qualified symbol) or a
+   qualified name in one, in any position. Throws `::retired` with the
+   current spelling for the first one, before any form is evaluated;
+   returns nil otherwise. `eval-string` calls it; embedders that evaluate
+   stored programs another way call it first."
+  [source]
+  (doseq [tok (re-seq source-token source)
+          :when (not (#{\" \; \\} (first tok)))
+          :let [sym (symbol tok)]]
+    (when-let [use (and (re-find #"^org\.replikativ\.spindel\." tok) (retired-use sym))]
+      (throw (retired-ex sym use)))))
+
+(defn- refusing-load-fn
+  "An SCI `:load-fn` that refuses retired namespaces (a require, `:refer`
+   or `:as` of one throws there) and delegates the rest to `prev`."
+  [prev]
+  (fn [{:keys [namespace] :as m}]
+    (if-let [use (retired-use namespace)]
+      (throw (retired-ex namespace use))
+      (when prev (prev m)))))
 
 (defn install!
   "Installs the body surface into the forkable SCI context `ctx` (created
@@ -706,9 +744,9 @@
      how many open finally regions were closed without their finalizers).
 
    Code then acts in the world the host binds (`core/*world*`) or, inside a
-   body, in the world of the slice. Retired spellings of the body surface
-   (`retired-spellings`) fail to compile with an error that names the
-   current one."
+   body, in the world of the slice. A `require` of a retired namespace
+   (`retired-spellings`) throws with the current spelling; `eval-string`
+   rejects a program that names one before evaluating any form."
   ([ctx] (install! ctx {}))
   ([ctx {:keys [select effects slice-budget-ms on-abandon] :as opts}]
    (lineage ctx)
@@ -750,16 +788,7 @@
                                   (into {} (map (fn [[n f]] [n (sci/new-macro-var n f (read-only n*))])) ms)
                                   (into {} (map (fn [n] [n (sci/new-var n (outside n) (read-only n*))]))
                                         (keys builtin-effects)))))
-     (doseq [[ns-sym names] (assoc retired-spellings retired-core-ns
-                                   (into {} (map (fn [n] [n (str core-ns "/" n)]))
-                                         (concat (keys ms) (keys builtin-effects))))]
-       (let [n* (read-only-ns ctx ns-sym)]
-         (sci/add-namespace! ctx ns-sym
-                             (into {:obj n*}
-                                   (map (fn [[n use]]
-                                          [n (sci/new-macro-var n (retired (symbol (str ns-sym) (str n)) use)
-                                                                (read-only n*))]))
-                                   names))))
+     (swap! (:env ctx) update :load-fn refusing-load-fn)
      (doseq [[s h] effects] (expose-effect! ctx s h))
      ctx)))
 
@@ -810,7 +839,10 @@
 
 (defn eval-string
   "Evaluates `source` in `ctx` with `core/*world*` bound to `world` (host:
-   top-level work, e.g. an offloaded evaluation)."
+   top-level work, e.g. an offloaded evaluation). A program that names a
+   retired spelling is rejected first (`check-retired!`): none of its forms
+   runs."
   [world ctx source]
+  (check-retired! source)
   (binding [core/*world* world]
     (sci/eval-string* ctx source)))

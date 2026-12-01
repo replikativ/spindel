@@ -72,13 +72,17 @@ This option alone is not an application permission policy.
 Programs written against the legacy runtime or the interim engine name its
 retired namespaces: `org.replikativ.spindel.spin.cps/spin`,
 `org.replikativ.spindel.effects.await/await` and any
-`org.replikativ.spindel.v2.core` name. They are not aliases. A form that names
-one, by refer, alias or qualified call, fails to compile with an error that
-names the current spelling (`org.replikativ.spindel.core/task` or `/spin`,
-`/await`), so nothing in that form runs. SCI evaluates a program's top-level
-forms one at a time: earlier top-level forms have already run when a later
-one is rejected, so a stored program is re-authored with the current names
-rather than run in part. `install!` rejects the retired `:old-names` option.
+`org.replikativ.spindel.v2.core` name. They are not aliases.
+`org.replikativ.spindel.sci/eval-string` pre-scans the whole program and
+rejects it before evaluating any form when it names one, in a require, an
+alias, a qualified call or a value position, with an error that names the
+current spelling (`org.replikativ.spindel.core/task` or `/spin`, `/await`).
+Embedders that evaluate stored programs another way call
+`org.replikativ.spindel.sci/check-retired!` on the source first. Code that
+reaches SCI directly still meets the retirement at the `require`, `:refer`
+or `:as` of a retired namespace, which throws there. A stored program is
+re-authored with the current names. `install!` rejects the retired
+`:old-names` option.
 
 ## Setup
 

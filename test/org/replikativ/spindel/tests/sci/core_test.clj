@@ -6,6 +6,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.sci :as ssci]
+            [sci.core :as sci]
             [org.replikativ.spindel.tests.sci.support :as s :refer [checked ev v outcome]]))
 
 (deftest a-task-awaits-across-slices
@@ -141,34 +142,71 @@
 
 (deftest retired-spellings-fail-with-the-current-name
   (checked
-   (let [w (s/vworld) ran (atom false)]
-     (doseq [src ["(require '[org.replikativ.spindel.spin.cps :refer [spin]]) (spin (+ 1 2))"
-                  "(require '[org.replikativ.spindel.spin.cps :as cps]) (cps/spin 1)"
-                  "(org.replikativ.spindel.spin.cps/spin 1)"]]
-       (let [{:keys [type retired use message]} (compile-error w (s/interpreter) src)]
+   (let [w (s/vworld)]
+     (doseq [[src retired] [["(require '[org.replikativ.spindel.spin.cps :refer [spin]]) (spin (+ 1 2))"
+                             'org.replikativ.spindel.spin.cps]
+                            ["(require '[org.replikativ.spindel.spin.cps :as cps]) (cps/spin 1)"
+                             'org.replikativ.spindel.spin.cps]
+                            ["(org.replikativ.spindel.spin.cps/spin 1)" 'org.replikativ.spindel.spin.cps/spin]
+                            ["(map org.replikativ.spindel.spin.cps/spin [1])" 'org.replikativ.spindel.spin.cps/spin]]]
+       (let [{:keys [type use message] :as e} (compile-error w (s/interpreter) src)]
          (is (= ::ssci/retired type) src)
-         (is (= 'org.replikativ.spindel.spin.cps/spin retired) src)
+         (is (= retired (:retired e)) src)
          (is (re-find #"org\.replikativ\.spindel\.core/task" use) src)
          (is (re-find #"org\.replikativ\.spindel\.core/spin" use) src)
          (is (re-find #"is retired; use" message) src)))
-     (let [{:keys [type retired use]}
-           (compile-error w (s/interpreter)
-                          "(require '[org.replikativ.spindel.effects.await :refer [await]]) (org.replikativ.spindel.core/task (await 1))")]
-       (is (= ::ssci/retired type))
-       (is (= 'org.replikativ.spindel.effects.await/await retired))
-       (is (= "org.replikativ.spindel.core/await" use)))
-     (doseq [src ["(require '[org.replikativ.spindel.v2.core :refer [task]]) (task 1)"
-                  "(org.replikativ.spindel.v2.core/await (org.replikativ.spindel.core/task 1))"]]
+     (doseq [src ["(require '[org.replikativ.spindel.effects.await :refer [await]]) (org.replikativ.spindel.core/task (await 1))"
+                  "(org.replikativ.spindel.effects.await/await 1)"]]
        (let [{:keys [type use]} (compile-error w (s/interpreter) src)]
          (is (= ::ssci/retired type) src)
-         (is (#{"org.replikativ.spindel.core/task" "org.replikativ.spindel.core/await"} use) src)))
-     (testing "the form does not start: nothing in it runs"
-       (compile-error w (s/interpreter {:namespaces {'host {'ran! #(reset! ran true)}}} {})
-                      "(let [] (host/ran!) (org.replikativ.spindel.spin.cps/spin 1))")
-       (is (false? @ran)))
+         (is (= "org.replikativ.spindel.core/await" use) src)))
+     (doseq [[src use] [["(require '[org.replikativ.spindel.v2.core :refer [task]]) (task 1)" "org.replikativ.spindel.core"]
+                        ["(org.replikativ.spindel.v2.core/await (org.replikativ.spindel.core/task 1))"
+                         "org.replikativ.spindel.core/await"]]]
+       (let [e (compile-error w (s/interpreter) src)]
+         (is (= ::ssci/retired (:type e)) src)
+         (is (= use (:use e)) src)))
+     (testing "names in strings and keywords are not code"
+       (is (= "org.replikativ.spindel.spin.cps"
+              (ssci/eval-string w (s/interpreter) "(str \"org.replikativ.spindel.spin.cps\")")))
+       (is (= :org.replikativ.spindel.v2.core/x
+              (ssci/eval-string w (s/interpreter) ":org.replikativ.spindel.v2.core/x"))))
      (testing "the current spelling of the same program runs"
        (is (= 42 (v (ev w (s/interpreter) "(task (inc (await (task 41))))")))))
      (core/release-world! w))))
+
+(deftest a-program-naming-a-retired-spelling-does-not-start
+  (checked
+   (let [w (s/vworld) ran (atom [])
+         ctx (s/interpreter {:namespaces {'host {'ran! #(swap! ran conj %)}}} {})]
+     (is (= ::ssci/retired
+            (:type (compile-error w ctx
+                                  (str "(require '[org.replikativ.spindel.core :refer [task]])"
+                                       "(host/ran! :first)"
+                                       "(def t (task (host/ran! :task)))"
+                                       "(org.replikativ.spindel.spin.cps/spin 1)")))))
+     (Thread/sleep 50)
+     (is (= [] @ran) "no form of the program ran, not even the earlier task")
+     (core/release-world! w))))
+
+(deftest a-require-of-a-retired-namespace-throws-where-it-runs
+  ;; embedders that evaluate through SCI directly still meet the require
+  (checked
+   (let [ctx (s/interpreter)]
+     (doseq [src ["(require '[org.replikativ.spindel.spin.cps :refer [spin]])"
+                  "(require '[org.replikativ.spindel.effects.await :as aw])"
+                  "(require 'org.replikativ.spindel.v2.core)"]]
+       (let [e (try (sci/eval-string* ctx src) nil
+                    (catch Exception e
+                      (some #(when (:retired (ex-data %)) (ex-data %))
+                            (take-while some? (iterate ex-cause e)))))]
+         (is (= ::ssci/retired (:type e)) src))))))
+
+(deftest check-retired-is-exported-for-stored-programs
+  (is (nil? (ssci/check-retired! "(task (await (task 1)))")))
+  (is (= 'org.replikativ.spindel.v2.core/spin
+         (:retired (try (ssci/check-retired! "(org.replikativ.spindel.v2.core/spin 1)") nil
+                        (catch Exception e (ex-data e)))))))
 
 (deftest old-names-option-is-retired
   (let [e (try (s/interpreter {} {:old-names :task}) nil (catch Exception e (ex-data e)))]
