@@ -67,6 +67,19 @@ bindings and CPS bootstrap. Only `:sci-opts` and `:interrupt-fn` configure this
 surface; the host is responsible for the capabilities it explicitly installs.
 This option alone is not an application permission policy.
 
+## Retired spellings
+
+Programs written against the legacy runtime or the interim engine name its
+retired namespaces: `org.replikativ.spindel.spin.cps/spin`,
+`org.replikativ.spindel.effects.await/await` and any
+`org.replikativ.spindel.v2.core` name. They are not aliases. A form that names
+one, by refer, alias or qualified call, fails to compile with an error that
+names the current spelling (`org.replikativ.spindel.core/task` or `/spin`,
+`/await`), so nothing in that form runs. SCI evaluates a program's top-level
+forms one at a time: earlier top-level forms have already run when a later
+one is rejected, so a stored program is re-authored with the current names
+rather than run in part. `install!` rejects the retired `:old-names` option.
+
 ## Setup
 
 ### Functional API (Recommended for Simple Cases)

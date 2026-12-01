@@ -170,8 +170,10 @@
   (wrap-deltaable [x] x)
 
   #?@(:clj
-      [;; Records: pass through unchanged (they may implement custom protocols)
-       ;; IMPORTANT: This must come before IPersistentMap since records implement it
+      [;; Records: this extension is shadowed. A record implements both
+       ;; IRecord and IPersistentMap, and protocol dispatch on the JVM picks
+       ;; the IPersistentMap extension below, so a record is wrapped like a
+       ;; plain map (its fields as map entries). Behaviour kept as is.
        clojure.lang.IRecord
        (wrap-deltaable [x] x)
 

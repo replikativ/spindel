@@ -8,6 +8,10 @@
    `await-op`, `sleep` and `savepoint`. `expose-effect!` adds effects the host
    registered with `core/register-effect!`.
 
+   **Retired spellings** (`retired-spellings`) fail to compile at their own
+   form, with an error naming the current spelling. SCI evaluates top-level
+   forms one at a time, so earlier forms of the same program have run.
+
    **Expansion.** The macros are host functions run by SCI's macroexpander.
    They take the body apart as the host macros do (`register-finally`, the
    captured inputs, the creation site), with SCI's resolution, and invert it
