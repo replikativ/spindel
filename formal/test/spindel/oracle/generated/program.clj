@@ -4,7 +4,7 @@
   (:import [java.util Random]))
 
 (defn- choose [^Random rng xs] (nth xs (.nextInt rng (count xs))))
-(def fragments
+(def ^:private base-fragments
   [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle
    :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
    :redispatch-chain :stale-adoption :stale-result])
@@ -34,6 +34,9 @@
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
                       :nested-cycle :m2-cycle :detach-cycle])
 (def model-gap-fragments [:savepoint-cycle])
+
+;; The default pool includes the cycle fragments.
+(def fragments (into base-fragments cycle-fragments))
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]

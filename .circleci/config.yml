@@ -77,6 +77,12 @@ jobs:
       - run:
           name: Generated engine determinism smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:determinism? true :count 32 :seconds 300}'
+      - run:
+          name: Generated engine oracle smoke, retention-cycle pool
+          command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :count 16 :seconds 300}'
+      - run:
+          name: Generated engine determinism smoke, retention-cycle pool
+          command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :determinism? true :count 16 :seconds 300}'
 
 workflows:
   build-test-and-deploy:
