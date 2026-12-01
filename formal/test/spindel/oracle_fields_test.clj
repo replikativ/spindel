@@ -2,8 +2,9 @@
   "The oracle compares every projected field (open-questions 17). `oracle/diff` used to compare only
   the fields both projections had, so a field one side stopped projecting dropped out of the
   comparison silently. Now both sides must carry exactly `oracle/projected-fields`; only recorded
-  samples older than a field may lack it on the engine side (`oracle/*legacy-absent*`). The live
-  engine (the generated oracle) is held to the full set."
+  samples older than a field may lack it on the engine side, each only the fields listed for it in
+  test/spindel/oracle/legacy-absent.edn (`oracle/*legacy-absent*`, bound per sample by `replay`).
+  The live engine (the generated oracle) is held to the full set."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.java.io :as io]
             [clojure.set :as set]
@@ -27,8 +28,8 @@
 
 (defn- sample-files []
   (->> (file-seq (io/file "test/spindel/oracle"))
-       (filter #(re-find #"^log-.*\.edn$" (.getName ^java.io.File %)))
-       (remove #(re-find #"observations" (.getName ^java.io.File %)))
+       (filter #(re-find #"\.edn$" (.getName ^java.io.File %)))
+       (remove #(re-find #"observations|^legacy-absent\.edn$" (.getName ^java.io.File %)))
        (sort-by str)))
 
 (deftest recorded-engine-fields
@@ -49,9 +50,31 @@
                     extra (set/difference (apply set/union sets) want)
                     missing (set/difference want (apply set/intersection sets))]]
         (is (empty? extra) (str f " " k ": fields the model does not project"))
-        (is (every? #(contains? o/*legacy-absent* [t %]) missing) (str f " " k ": missing " missing)))
+        (is (every? #(contains? (set (get @o/legacy-absent-by-sample f)) [t %]) missing) (str f " " k ": missing " missing)))
       (is (set/subset? (disj (set (keys o/projected-fields)) :pubs) (set (map second (keys found))))
           "a table no sample exercises"))))
+
+(defn legacy-table
+  "{sample-file #{[table field]}}: the projected fields each recorded sample's engine did not
+  project, from the samples themselves (comparison form)."
+  []
+  (binding [o/*deviations* {}]
+    (into (sorted-map)
+          (for [f (sample-files)
+                :let [log (o/read-log (str f))
+                      entries (cond (vector? log) log (map? log) (or (:log log) []) :else [])
+                      miss (set (for [p (keep :proj entries)
+                                      [k fs] (distinct (row-key-sets (o/canon p)))
+                                      :let [t (if (vector? k) (first k) k)]
+                                      x (set/difference (o/projected-fields k) fs)]
+                                  [t x]))]
+                :when (seq miss)]
+            [(.getName ^java.io.File f) miss]))))
+
+(deftest legacy-absent-per-sample
+  (testing "test/spindel/oracle/legacy-absent.edn is exactly what each sample lacks, so a replay of a
+            sample tolerates only its own missing fields"
+    (is (= (legacy-table) (update-vals @o/legacy-absent-by-sample set)))))
 
 (deftest diff-reports-a-field-one-side-lacks
   (let [ps (map o/world->proj (:worlds (o/replay (o/read-log "test/spindel/oracle/log-sample-4.edn") :worlds? true)))
@@ -62,6 +85,7 @@
            (o/diff q p)))
     (testing "a legacy field absent on the engine side is not compared; present, it is"
       (let [[tid _] (first (:tasks p))]
-        (is (empty? (o/diff (update-in p [:tasks tid] dissoc :local) p)))
+        (binding [o/*legacy-absent* #{[:tasks :local]}]
+          (is (empty? (o/diff (update-in p [:tasks tid] dissoc :local) p))))
         (binding [o/*legacy-absent* #{}]
           (is (seq (o/diff (update-in p [:tasks tid] dissoc :local) p))))))))
