@@ -480,9 +480,28 @@ first-class.
   baseline that keeps explicit immutable state and cleanup per branch.
 
 **G5 – verification.**
-- Safety (I1–I13, L1, L4 and the safety half of L5) is a proof gate in
-  ansatz over opaque continuations (§7, §11). §11.3 lists the separate proofs for
-  the modelled Z#66 slice 1 transitions.
+- Safety is a proof gate in ansatz over opaque continuations (§7, §11).
+  `formal/STATUS.md` records the status of every item. The gate covers the
+  transitions modelled as `Item`s of the one-world step and the layer-2
+  operations of `SysReach`: every world reachable by them satisfies the
+  model's invariant `inv`, and every reachable system satisfies `sysinv`.
+  The layer-2 results assume the premises of `SysReach`, which differential
+  testing checks.
+  - Proved for every such world: I1, I4, I5, I9, I10, I14, I12's rank
+    order, I13 as guard theorems of T9 and T12, L1, L4 and the safety half
+    of L5 as §6 states it. I4 and L1 hold in every reachable world through
+    `reach-i4` and `reach-l1`.
+  - I8 is proved for a model that refuses a creation in a closed current
+    scope (`cur-closed`). That this refusal never fires (P10) is open; the
+    oracle checks it at every commit.
+  - Partial: I2, I6 and I7; I3 and I11a, because no layer-1 transition
+    creates roots 5 and 6 (`pending-activation`, armed publications) yet;
+    I12's raise budget and its `::cycle` correspondence. I11b is a census
+    gate (§12), not a proof.
+  - Outside both inductions: the rerun write T27 and the lexical cleanup
+    transitions T23–T26, which have separate per-transition proofs (§11.3),
+    and the allocator skips the oracle's family replay applies between
+    items (ids taken by sibling worlds).
 - Join progress (L2) requires the finite, acyclic, acknowledging cleanup
   assumptions below. Extending the per-run measure lemma for Z#66 is pending.
 - The engine is checked against the ansatz-compiled model by differential
@@ -727,7 +746,8 @@ suffix sites get the same `at` as in the predecessor.
 
 ### 3.1 Roots
 
-1. the world root scope while the world is not released;
+1. the world root scope, also after the world is released: it is never
+   removed (Z#56), and T21 revokes the host's roots instead;
 2. pins;
 3. `observe` edges;
 4. explicit scopes that are open;
@@ -816,6 +836,9 @@ As the last part of every transition, before it commits (§5.1):
         `version` is the debtor version the edge last consumed. An edge that
         never consumed one makes the validity fail (Z#24). Without a result
         it stays `fresh` (Z#2);
+      - otherwise, if it is the body entity of a run that has a cleanup
+        entry, it stays as that entry's tombstone (§3.2): not idle, with no
+        edges and no validity, until the run retires (T13);
       - otherwise it is removed.
 
    4. detach (step 2) every source or task whose owner was removed in this
@@ -836,7 +859,8 @@ As the last part of every transition, before it commits (§5.1):
    `storage`, not in `cleanup`, and not admitted by §3.4.
 
 **Proof shape:** normalization is proved separately, as terminating and
-establishing "no non-done run or non-idle computation outside `live`". The
+establishing "no non-done run, and no non-idle computation other than a
+tombstone, outside `live`". The
 filter in step 3 then gives I3, and L1 follows.
 
 ### 3.4 Rows without engine reason
@@ -1342,14 +1366,14 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 
 | # | Invariant |
 |---|---|
-| I1 | **Ownership:** every non-root scope has an existing parent. Every task, resource and non-detached source has an existing owner, or belongs to a cleanup entry. Every run belongs to an existing entity (possibly a tombstone in a cleanup entry). A detached source is closed. |
+| I1 | **Ownership:** every non-root scope has an existing parent, except a computation run's scope and the run scope of a task owned by a computation, which have none (Z#26). Every resource, non-detached task and non-detached source has an existing owner, or belongs to a cleanup entry. Every run belongs to an existing entity (possibly a tombstone in a cleanup entry). A detached source is closed; a detached task only finishes its cleanup (§3.3 step 2). |
 | I2 | **Referential integrity:** every edge's creditor and debtor exist. Every activation's run and its unfilled member edges exist, and its `dep` members belong to the run's computation. Every `basis` member exists or is idle. Prefix candidate status adds no retention reference. |
 | I3 | **Liveness:** every row is in `live(W)`, in `storage(W)`, in a cleanup entry, or is admitted by §3.4. |
 | I4 | **Work is reachable:** every run with `act ≠ done` is in `live(W)`. Every run with `act = done` that is not retired has a cleanup entry. |
-| I5 | **Consumption:** no `wait` edge exists without its activation. No armed `dep` edge has a final debtor. An `observe` edge's `seen` never exceeds its debtor's version. |
+| I5 | **Consumption:** no `wait` edge exists without its activation, except a pending host wait (T22), whose creditor is the host. No armed `dep` edge has a final debtor. An `observe` edge's `seen` never exceeds its debtor's version. |
 | I6 | **Continuation placement:** engine continuations exist only in activations, in `dep` edges (as re-entry points), in a run's active finalizer boundary/optional sealed cleanup waiter (Z#66), and in its scheduled slice. Host data (publications, §8.2) may hold immutable continuation values; B6 makes them free of engine objects. |
 | I7 | **Idle shape:** an idle computation has no edges, no run, an empty `basis`, no adoption and no prefix candidates. |
-| I8 | **Closed scopes:** a closed scope owns no run with `act ≠ done` and no open source. |
+| I8 | **Closed scopes:** a closed scope owns no task whose run has `act ≠ done`, and no open source. A computation it owns is retained and cancelled by demand only (§3.2, Rule R), so it may keep a run. |
 | I9 | **Unwinding:** a run with `mode = unwinding` has no ordinary activations and no `savepoint` edges. Its ordinary resources are `cancelling` or `fired`. Its sole permitted suspension is an explicit sealed cleanup waiter (Z#66), which grants no ordinary activation or demand. |
 | I10 | **Runs:** a computation has at most one current run, and every other run of it is stale and retiring. A task has exactly one run until it completes. At most one run in the world has `slice = true` (D0). |
 | I11a | **Retention is reachable from obligations (A#4, X#12):** every row is either part of the fixed per-world administrative allowance (the root scope and the world record), or reachable by the edges of §3.2 from an outstanding obligation, a cleanup entry or a §3.4 admission, or a finalizer ref of a reachable run (Z#3). The **obligations** are: open explicit scopes; runs with `act ≠ done`; outstanding resources; open/active finalizer boundaries and pending cleanup waiters (including normal entry); pending world close and owned-child acknowledgements (Z#66 slice 2); `observe` edges; pins; host handles; `pending-activation`. |
@@ -1362,7 +1386,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 
 | # | Temporal law |
 |---|---|
-| L1 | **Prompt reclamation:** if transition `t` removes the last reason of a row `r`, then after `t` the row is removed, demoted, admitted by §3.4, or in a cleanup entry. This is a corollary of I3 and Rule R (A#3). |
+| L1 | **Prompt reclamation:** if transition `t` removes the last reason of a row `r`, then after `t` the row is removed, demoted, admitted by §3.4, in storage (§3.2), or in a cleanup entry. This is a corollary of I3 and Rule R (A#3). |
 | L2 | **Join (W#14, X#11, Z#66), conditional progress.** Each finalizer starts finitely many cleanup joins; declared ownership/join dependencies are acyclic; each physical operation eventually completes and each resource/owned child eventually acknowledges; each slice is finite and runnable slices/ingress receive fair dispatch. Under these assumptions, each wait resumes, each finalizer exits once, and each run retires when its remaining resources acknowledge. World terminal close additionally waits for its owned-child acknowledgements (slice 2). B9 alone does not prove async finalizer termination: arbitrary loops or nonacknowledging adapters can stay pending forever. Such obligations remain observable, with no successful timeout-based join. The extended measure/progress proof is pending (§11). |
 | L3 | **Serial execution (D0):** at most one slice of a world executes at any time, and host ingress never waits for the gate (H1, H2). |
 | L4 | **No resurrection:** an operation with an invalid token (§2) changes nothing. |
@@ -2078,13 +2102,18 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    (`spindel.top`). Proved: `inv-empty`; `inv-step` (every item, accepted
    or refused, keeps `inv`); and `reach-inv` (every world reachable from the
    empty world by steps satisfies `inv`).
-   - Covered by `inv`: I1, I3, I4, I5, I8, I9 (synchronous finalizers), I10,
-     I11a, I12 (the rank order; see I12), I14; L4 (`step-l4`); and the safety
-     half of L5 (`l5-safety-total`).
+   - Covered by `inv`: I1, I5, I9 (synchronous finalizers), I10, I12 (the
+     rank order; see I12), I14, and I4's second half; I3 and I11a for the
+     roots layer 1 creates (roots 5 and 6 never hold a row yet); I8 under
+     the guard below. In every reachable world, `reach-i4` gives I4's first
+     half and `reach-l1` gives L1. Also L4 (`step-l4`) and the safety half
+     of L5 (`l5-safety-total`).
    - Partial: I2 covers member edges of current computation runs.
      Basis references and task or stale computation run members remain open.
-     I7 excludes creditor edges on an idle computation. The oracle checks
-     empty bases and wait or observe edges with an idle debtor.
+     I7: an idle computation has no run, no adoption, no outgoing edges and
+     an empty basis (`step-lit-i7-basis-total`), and no incoming `dep` edge
+     (I14). No incoming wait or observe edge is checked by the oracle only;
+     no prefix candidates is not stated.
    - I13 includes the explicit T9 guard theorem
      (`t9-computation-wait-live`). T14 sends cancellation notifications
      through its own transition.
@@ -2092,7 +2121,8 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      proofs (§11.3). I11b is a census gate. The [formal invariant table](../formal/README.md#invariant-table)
      records I15's separate certificate model and restart witness.
    - The packaged L1 theorems discharge convergence and normalization
-     through P1/P2 (`step-l1-total`, `step-l1-comp-total`, `step-l1-run-total`).
+     through P1/P2 (`step-l1-total`, `step-l1-comp-total`, `step-l1-run-total`);
+     `reach-l1` lifts the first to every reachable world.
    - L2 proves per-run retirement under fair selection of accepted cleanup
      actions. Whole-world release remains open. L3 has a reachable-world
      one-slice bound (`reach-d0`).
