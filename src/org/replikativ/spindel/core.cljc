@@ -1048,12 +1048,13 @@
   (let [o (g x rw/OWNER)]
     (when (and o (not (fn? o)) (not (number? o)) (== rw/T-COMP (gl o rw/TYPE)))
       (let [o (rv w o)
-            l (or (g o rw/C-OWNED) [])
-            ;; dead entries are pruned as the list doubles
-            l (if (and (>= (count l) 16) (zero? (mod (count l) 16)))
-                (filterv hs/deref-weak l)
-                l)]
-        (s! o rw/C-OWNED (conj l (hs/weak x))))))
+            l (conj (or (g o rw/C-OWNED) []) (hs/weak x))]
+        ;; dead entries are pruned when the list doubles (as `own-source!`)
+        (if (> (count l) (long (or (g o rw/C-OWNED-PRUNE) 8)))
+          (let [live (filterv hs/deref-weak l)]
+            (s! o rw/C-OWNED live)
+            (s! o rw/C-OWNED-PRUNE (max 8 (* 2 (count live)))))
+          (s! o rw/C-OWNED l)))))
   (set-creator! x nil)
   (ref-dec! w x))
 
