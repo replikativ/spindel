@@ -257,9 +257,9 @@
    `:verify-rows? true` alone keeps the registry for diagnostics (row counts
    in `diagnostics/census`) without a log, journals or a hook. Forks and
    savepoint instances inherit these modes. A turn ends after `:budget`
-   units (items and slices) or, checked between units, once `:slice-ms`
-   milliseconds have passed (H2; nil: no time slice; default 5 on JS, none
-   on the JVM)."
+   units (ingress items, slices and host callbacks, one unit each) or,
+   checked between units, once `:slice-ms` milliseconds have passed (H2;
+   nil: no time slice; default 5 on JS, none on the JVM)."
   ([] (world {}))
   ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
