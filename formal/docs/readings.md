@@ -146,7 +146,8 @@ cascade does not reach a task owned by a computation's run scope (parent nil), w
 T21 and arm. The model allows tasks with owner 0 (reading I1-2), so its invariants do not exclude the case either;
 the guard states the spec's rule. GK does not depend on it (it states nothing about publications).
 Assessment: **sound** (faithful guard: the engine refuses the arm, spec §8.2 S1, #402; approved 2026-12-01).
-Confirmation by an oracle sample is pending #402's merge; until then the engine test above is the evidence.
+The engine test above is the evidence: the refusal throws in the body before any commit, so the engine's log has
+no `[:arm …]` entry to replay, and an oracle sample of that test could not exercise `arm-allowed`.
 
 ### §3.2 Retention edges
 
