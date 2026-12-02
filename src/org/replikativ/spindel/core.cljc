@@ -2804,7 +2804,7 @@
                :when (and (task? d) s (identical? s (rv w (g d rw/OWNER))))]
            (g d rw/ID)))))
 
-(declare removed?)
+(declare validity-removed?)
 
 (defn- comp-debtors
   "The computation debtors `y` depends on: its live dep edges, or for an
@@ -2817,7 +2817,7 @@
       (if (and (sequential? vs) (some? (g y rw/C-DONE-EPOCH)))
         (into [] (keep (fn [[ref _ _ _ id]] (let [d (or (hs/deref-weak ref) (get (g w rw/W-FWD) id))
                                                   d (when d (peek-row w d))]
-                                              (when (and d (comp? d) (not (removed? w d))) d)))) vs)
+                                              (when (and d (comp? d) (not (validity-removed? w d))) d)))) vs)
         []))
     (let [ins (g y rw/C-INS)]
       (loop [i 0 acc []]
@@ -3837,11 +3837,13 @@
   [d ver at base]
   [(hs/weak d) ver at base (g d rw/ID)])
 
-(defn- removed?
-  "Rule R removed `d` (§3.4), by the per-world rule every mode applies (the
-   verify registry is not consulted): a source without handles or
-   references; a computation that nothing retains and that is doomed, or
-   idle without a handle or a run in cleanup."
+(defn- validity-removed?
+  "Validation of an open world's idle cache (§3.4): Rule R removed debtor
+   `d`, by the per-world rule every mode applies (the verify registry is not
+   consulted): a source without handles or references; a computation that
+   nothing retains and that is doomed, or idle without a handle or a run in
+   cleanup. Not a general existence test: after T21 the registry modes zero
+   source allowances that production keeps, and T21 bars new demand."
   [w d]
   (and (zero? (gl d rw/REFS))
        (cond (source? d) (zero? (gl d rw/HANDLES))
@@ -3855,7 +3857,7 @@
   [w [ref _ _ _ id]]
   (let [d (or (hs/deref-weak ref) (get (g w rw/W-FWD) id))
         d (when d (rv w d))]
-    (when-not (or (nil? d) (removed? w d)) d)))
+    (when-not (or (nil? d) (validity-removed? w d)) d)))
 
 (defn- validate!
   "Idle `c` becomes live with restart edges when every debtor in its
