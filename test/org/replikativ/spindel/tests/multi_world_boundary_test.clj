@@ -1,0 +1,273 @@
+(ns org.replikativ.spindel.tests.multi-world-boundary-test
+  "Witnesses for three multi-world defects found by the independent review
+   of engine-v2 df238a2f (2026-12-03). Each test states the intended
+   behaviour and fails on that head; they are ^:gap (excluded from the
+   suite, run with `clojure -X:test :includes '[:gap]' :nses
+   '[org.replikativ.spindel.tests.multi-world-boundary-test]'`) until the
+   fixes land.
+
+   1. World isolation: world and row IDs are unique only within a family.
+      `merge!` compares the parent's numeric ID, and a watch registered
+      through a handle of another world is keyed by the row's numeric ID.
+   2. Gate order: `merge!` blocks on the child's gate while holding the
+      parent's (lineage order); `transfer!` blocks on the moved child's gate
+      while holding its old owner's (ownership order). A transfer to a
+      newer world makes the two orders opposite. Independently, a host
+      operation from a callback runs another world's queued items in a
+      nested turn, so a queued merge item can block while its thread holds
+      an unrelated gate.
+   3. Fork reclamation: pruning a dead token cell re-lists every surviving
+      version of each listed row, including versions already listed, so
+      the registrations of one row double with each release."
+  (:refer-clojure :exclude [await])
+  (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.impl.rows :as rw])
+  (:import [java.util.concurrent CyclicBarrier TimeUnit TimeoutException]
+           [java.util.concurrent.locks ReentrantLock]
+           [java.lang.management ManagementFactory]))
+
+(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0))
+
+(defn- refusal [f]
+  (try (f) :accepted
+       (catch clojure.lang.ExceptionInfo e (or (:spindel/invalid (ex-data e)) :refused))))
+
+;; ---------------------------------------------------------------------------
+;; 1. World isolation
+
+(deftest ^:gap merge-into-an-unrelated-root-is-refused
+  ;; two unrelated roots both have world ID 1; the child of `p` records
+  ;; parent ID 1, so `u` passed the parent check, wrote `p`'s row under
+  ;; `u`'s gate (restamping it with `u`'s epoch) and ran `p`'s observer
+  ;; on the thread processing `u`
+  (let [p (core/world) u (core/world)
+        seen (atom [])]
+    (binding [core/*world* p]
+      (let [s (core/signal 1)
+            r (row s)
+            _ (core/observe! s (fn [v _] (swap! seen conj [v (identical? (core/processing-world) u)])))
+            child (core/fork! p {:mergeable? true})]
+        (is (= (core/world-id p) (core/world-id u)) "the fixture: colliding world ids")
+        (core/write! (core/in-world child s) 10)
+        (core/seal! child)
+        (is (= :lineage (refusal #(core/merge! u child))) "u is not the child's parent")
+        (is (= 1 (core/value s 1000 ::timeout)) "p's signal is unchanged")
+        (is (not (identical? (rw/stamp r) (aget ^objects u rw/W-EPOCH))) "u did not take p's row")
+        (is (not-any? second @seen) "no callback of p ran under u's gate")
+        (is (true? (core/merge! p child)) "the real parent still merges")
+        (is (= 10 (core/value s 1000 ::timeout)))))))
+
+(defmacro ^:private in-body
+  "The outcome of `form` evaluated in a task body of world `w`."
+  [w form]
+  `(binding [core/*world* ~w]
+     (core/value (task (try ~form :accepted
+                            (catch clojure.lang.ExceptionInfo e#
+                              (or (:spindel/invalid (ex-data e#)) :refused))))
+                 3000 ::timeout)))
+
+(deftest ^:gap a-watch-through-a-foreign-handle-is-refused
+  (testing "another family: the watch was keyed by a colliding row id"
+    (let [a (core/world) b (core/world)
+          seen (atom [])
+          sa (binding [core/*world* a] (core/signal :a0))
+          sb (binding [core/*world* b] (core/signal :b0))]
+      (is (= (aget ^objects (row sa) rw/ID) (aget ^objects (row sb) rw/ID)) "the fixture: colliding row ids")
+      (is (= :lineage (in-body b (add-watch sa ::k (fn [_ _ o n] (swap! seen conj [o n]))))))
+      (core/write! sb :b1)
+      (core/write! sa :a1)
+      (Thread/sleep 100)
+      (is (empty? @seen) "b's own signal is not delivered to a watch on a's handle")))
+  (testing "the same family, a row the world did not inherit"
+    (let [r (core/world)
+          left (core/fork! r)
+          s (binding [core/*world* left] (core/signal 0))
+          right (core/fork! r)]
+      (is (= :lineage (in-body right (core/write! s 1))) "control: writes check lineage")
+      (is (= :lineage (in-body right (add-watch s ::k (fn [& _])))))
+      (is (= :lineage (in-body right (remove-watch s ::k)))))))
+
+;; ---------------------------------------------------------------------------
+;; 2. Gate order
+
+(defn- daemon [f]
+  (let [p (promise)
+        t (Thread. ^Runnable (fn [] (deliver p (try (f) (catch Throwable e e)))))]
+    (.setDaemon t true)
+    (.start t)
+    [t p]))
+
+(deftest ^:gap merge-and-transfer-acquire-gates-in-one-order
+  ;; x is a root-owned fork of r; y is a mergeable fork of x, owned by r.
+  ;; Moving x to y is a valid transfer (y is not x and x does not own y).
+  ;; Then merge!(x, y) holds x's gate and blocks on y's, while
+  ;; transfer!(x, r) (old owner y) holds y's gate and blocks on x's. A
+  ;; barrier in front of every blocking or trying acquisition of one of the two
+  ;; gates made while holding the other one forces the interleaving; once
+  ;; only one party arrives (an ordered implementation), the barrier times
+  ;; out and lets it go.
+  (let [r (core/world)
+        x (core/fork! r)
+        y (core/fork! x {:owner r :mergeable? true})]
+    (is (true? (core/transfer! x y)) "the fixture: x is owned by its own child")
+    (let [gx (aget ^objects x rw/W-LOCK)
+          gy (aget ^objects y rw/W-LOCK)
+          barrier (CyclicBarrier. 2)
+          armed (atom true)
+          arrive! (fn [lk]
+                    ;; only a second-gate acquisition: the thread already holds the other gate
+                    (when (and @armed
+                               (or (and (identical? lk gx) (.isHeldByCurrentThread ^ReentrantLock gy))
+                                   (and (identical? lk gy) (.isHeldByCurrentThread ^ReentrantLock gx))))
+                      (try (.await barrier 2 TimeUnit/SECONDS)
+                           (catch TimeoutException _ nil)
+                           (catch java.util.concurrent.BrokenBarrierException _ nil))))
+          lock! hs/lock!
+          try-lock! hs/try-lock!]
+      (with-redefs [hs/lock! (fn [lk] (arrive! lk) (lock! lk))
+                    hs/try-lock! (fn [lk] (arrive! lk) (try-lock! lk))]
+        (let [[ta merged] (daemon #(core/merge! x y))
+              [tb moved] (daemon #(core/transfer! x r))
+              m (deref merged 6000 ::stuck)
+              t (deref moved 6000 ::stuck)
+              dl (set (some-> (.findDeadlockedThreads (ManagementFactory/getThreadMXBean)) seq))]
+          (reset! armed false)
+          (is (not= ::stuck m) "merge! returned")
+          (is (not= ::stuck t) "transfer! returned")
+          (is (not (or (dl (.getId ^Thread ta)) (dl (.getId ^Thread tb))))
+              (str "JVM-detected deadlock; x's gate " [(.isLocked ^ReentrantLock gx) (.hasQueuedThreads ^ReentrantLock gx)]
+                   ", y's gate " [(.isLocked ^ReentrantLock gy) (.hasQueuedThreads ^ReentrantLock gy)])))))))
+
+(defn- queue-behind-held-gate!
+  "Starts `f` (a host-call! client of `w`) while this thread holds w's gate,
+   so the caller enqueues its item and waits; then releases the gate without
+   a handoff. The item stays queued until the next turn of `w`: the state an
+   asynchronous drainer leaves while it has not started yet."
+  [w f]
+  (let [lk (aget ^objects w rw/W-LOCK)]
+    (hs/lock! lk)
+    (let [r (daemon f)]
+      (loop [n 0]
+        (when (and (hs/mpsc-empty? (aget ^objects w rw/W-INGRESS)) (< n 400))
+          (Thread/sleep 5) (recur (inc n))))
+      (hs/unlock! lk)
+      r)))
+
+(deftest ^:gap merges-in-nested-turns-acquire-gates-in-one-order
+  ;; Without any transfer, across two unrelated families. A host operation
+  ;; from a callback of y runs p's queued items inline on y's thread (a
+  ;; nested turn), and so does a callback of c for q. The queued merge!(p, c)
+  ;; then blocks on c's gate while its thread holds y's, and merge!(q, y)
+  ;; blocks on y's while its thread holds c's.
+  (let [p (core/world) q (core/world)
+        c (core/fork! p {:mergeable? true})
+        y (core/fork! q {:mergeable? true})
+        sp (binding [core/*world* p] (core/signal 0))
+        sq (binding [core/*world* q] (core/signal 0))
+        sc (binding [core/*world* c] (core/signal 0))
+        sy (binding [core/*world* y] (core/signal 0))
+        gc (aget ^objects c rw/W-LOCK)
+        gy (aget ^objects y rw/W-LOCK)
+        barrier (CyclicBarrier. 2)
+        armed (atom true)
+        arrive! (fn [lk]
+                  (when (and @armed (or (identical? lk gc) (identical? lk gy)))
+                    (try (.await barrier 2 TimeUnit/SECONDS)
+                         (catch TimeoutException _ nil)
+                         (catch java.util.concurrent.BrokenBarrierException _ nil))))
+        lock! hs/lock!
+        try-lock! hs/try-lock!]
+    (core/observe! sy (fn [v _] (when (= v 1) (core/write! sp 1))))
+    (core/observe! sc (fn [v _] (when (= v 1) (core/write! sq 1))))
+    (let [[_ merged-p] (queue-behind-held-gate! p #(core/merge! p c))
+          [_ merged-q] (queue-behind-held-gate! q #(core/merge! q y))]
+      (with-redefs [hs/lock! (fn [lk] (arrive! lk) (lock! lk))
+                    hs/try-lock! (fn [lk]
+                                   ;; only the multi-gate acquisitions, not the turns' own entries
+                                   (when (or (.isHeldByCurrentThread ^ReentrantLock gy)
+                                             (.isHeldByCurrentThread ^ReentrantLock gc))
+                                     (arrive! lk))
+                                   (try-lock! lk))]
+        (let [[ta wy] (daemon #(core/write! sy 1))
+              [tb wc] (daemon #(core/write! sc 1))
+              a (deref wy 6000 ::stuck)
+              b (deref wc 6000 ::stuck)
+              dl (set (some-> (.findDeadlockedThreads (ManagementFactory/getThreadMXBean)) seq))]
+          (reset! armed false)
+          (is (not= ::stuck a) "the write in y returned")
+          (is (not= ::stuck b) "the write in c returned")
+          (is (not (or (dl (.getId ^Thread ta)) (dl (.getId ^Thread tb)))) "JVM-detected deadlock")
+          (is (not= ::stuck (deref merged-p 6000 ::stuck)) "merge!(p, c) returned")
+          (is (not= ::stuck (deref merged-q 6000 ::stuck)) "merge!(q, y) returned"))))))
+
+;; ---------------------------------------------------------------------------
+;; 3. Fork reclamation registrations
+
+(defn- cells
+  "Under w's gate: [ordinal state listed-rows] of every token cell w lists."
+  [w]
+  (core/host-call! w #(let [l (aget ^objects w rw/W-TOKENS)]
+                        (vec (for [i (range (if l (.size ^java.util.ArrayList l) 0))
+                                   :let [^objects c (.get ^java.util.ArrayList l (int i))]]
+                               [(aget c 0) (aget c 1) (vec (or (aget c 2) []))])))))
+
+(defn- wait-cells [w n]
+  (loop [k 0]
+    (let [cs (cells w)]
+      (if (or (<= (count cs) n) (> k 400)) cs (do (Thread/sleep 5) (recur (inc k)))))))
+
+(defn- occurrences [cs r]
+  (mapv (fn [[_ _ rows]] (count (filter #(identical? % r) rows))) cs))
+
+(deftest ^:gap overlapping-snapshots-keep-one-registration-per-version
+  ;; production world (no verify registry): nine sibling snapshots of
+  ;; successive values of one signal, released oldest first
+  (let [w (core/world)]
+    (binding [core/*world* w]
+      (let [x (core/signal 0)
+            r (row x)
+            forks (vec (for [i (range 9)] (let [f (core/fork! w)] (core/write! x (inc i)) f)))
+            before (occurrences (cells w) r)
+            trace (vec (for [i (range 7)]
+                         (do (core/release-world! (forks i))
+                             (core/await-complete (forks i) 2000 ::timeout)
+                             (occurrences (wait-cells w (- 9 (inc i))) r))))]
+        (is (= [1 1 1 1 1 1 1 1 1] before) "control: one registration per snapshot before any release")
+        (is (every? #(every? #{1} %) trace)
+            (str "each surviving cell lists the row once; per release: " trace))
+        (is (= [7 8] (mapv #(core/value (core/in-world % x)) (subvec forks 7))) "the snapshots read their values")
+        (run! core/release-world! (subvec forks 7))))))
+
+(deftest ^:gap the-physical-index-is-bounded-by-the-live-versions
+  ;; Σ over the owner's cells of the rows listed is at most Σ over rows of
+  ;; their saved versions (each version is listed on one cell, each cell
+  ;; lists a row once), after every release in a shuffled order and with
+  ;; several rows written between forks
+  (let [w (core/world)
+        rnd (java.util.Random. 42)]
+    (binding [core/*world* w]
+      (let [xs (vec (repeatedly 4 #(core/signal 0)))
+            rows (mapv row xs)
+            n 12
+            forks (vec (for [i (range n)]
+                         (let [f (core/fork! w)]
+                           (doseq [k (range 4) :when (zero? (mod i (inc k)))] (core/write! (xs k) i))
+                           f)))
+            order (let [l (java.util.ArrayList. ^java.util.Collection (range (- n 1)))]
+                    (java.util.Collections/shuffle l rnd) (vec l))
+            violations (atom [])]
+        (doseq [[j i] (map-indexed vector order)]
+          (core/release-world! (forks i))
+          (core/await-complete (forks i) 2000 ::timeout)
+          (let [cs (wait-cells w (- n (inc j)))
+                listed (reduce + (map (fn [[_ _ rs]] (count rs)) cs))
+                dup (some (fn [[_ _ rs]] (not= (count rs) (count (set (map #(System/identityHashCode %) rs))))) cs)
+                vs (core/host-call! w #(reduce + (map (fn [r] (count (rw/versions r))) (distinct (mapcat (fn [[_ _ rs]] rs) cs)))))]
+            (when (or dup (> listed vs)) (swap! violations conj {:released (inc j) :listed listed :versions vs :duplicates? (boolean dup)}))))
+        (is (empty? @violations) (str "index larger than its versions: " (take 3 @violations)))
+        (core/release-world! (forks (- n 1)))
+        (core/await-complete (forks (- n 1)) 2000 ::timeout)
+        (is (empty? (wait-cells w 0)) "every cell went")
+        (is (every? #(empty? (rw/versions %)) rows) "no version is left once every snapshot ended")))))
