@@ -41,7 +41,7 @@
               snapshot (diag/census w)
               row-kinds (:rows-by-kind snapshot)]
           (is (= [worlds 1 watch-index] ((juxt :worlds :pins :watches) snapshot)))
-          (is (= 1 (:runs snapshot) (hs/msize (rw/g w rw/W-RUNS))))
+          (is (= 1 (:runs snapshot) (rw/g w rw/W-RUNS)))
           (is (= 3 (:handles snapshot)))
           (is (= (hs/msize reg) (reduce + (vals row-kinds))))
           (is (= (frequencies (map #(rw/g % rw/TYPE) (hs/mvals reg)))

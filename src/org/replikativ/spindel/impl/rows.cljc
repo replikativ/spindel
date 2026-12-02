@@ -203,7 +203,7 @@
                               ; (`token` keeps those versions); `map` is its copy map at the fork
 (def ^:const W-TOKENS 45)     ; MVCC: the cells of this world's forks' tokens, by ascending ordinal
 ;; C1 world completion (c1-cancellation-joins-design.md W1-W2, R1-R2)
-(def ^:const W-RUNS 46)       ; unretired runs, id -> run (every task and computation run, cleanup included); nil until the first
+(def ^:const W-RUNS 46)       ; unretired runs (every task and computation run, cleanup included)
 (def ^:const W-KIDS 47)       ; child-world obligations: host/kids counter, never inherited
 (def ^:const W-KID-TOKEN 48)  ; host/kid-cell: the owner's token [owner-weak done-flag] and a completed flag
 (def ^:const W-COMPLETE 49)   ; released, no run left, every owned child complete or collected
@@ -228,7 +228,8 @@
 (def ^:const W-CLOSE 67) ; request cut and shared terminal report, fresh in each world
 (def ^:const W-CLOSING-KIDS 68) ; strong until the owner processes this token's acknowledgement
 (def ^:const W-PURPLE 69) ; rows that may have lost their last root path: Rule R's backward search (§10.10)
-(def ^:const W-SIZE 70)
+(def ^:const W-RUN-ROWS 70) ; the unretired runs W-RUNS counts, id -> run (host map, made on first use): T21 enumerates them
+(def ^:const W-SIZE 71)
 
 ;; Scope
 (def ^:const S-PARENT 2)

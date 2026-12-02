@@ -401,10 +401,10 @@
     (doseq [world worlds] (is (true? (core/complete? world))))))
 
 (defn- run-ids
-  "The IDs of `w`'s unretired runs (W-RUNS), read under its gate."
+  "The IDs of `w`'s unretired runs (W-RUN-ROWS), read under its gate."
   [w]
   (let [p (promise)]
-    (core/host! w #(deliver p (set (some-> (rw/g w rw/W-RUNS) hs/mkeys))))
+    (core/host! w #(deliver p (set (some-> (rw/g w rw/W-RUN-ROWS) hs/mkeys))))
     (deref p 2000 ::timeout)))
 
 (deftest forks-and-instances-retire-runs-in-their-own-run-map
@@ -423,7 +423,7 @@
     (is (= 1 (count waiting)))
     (is (= 2 (count parent)))
     (let [c (core/fork! w)]
-      (is (not (identical? (rw/g w rw/W-RUNS) (rw/g c rw/W-RUNS))))
+      (is (not (identical? (rw/g w rw/W-RUN-ROWS) (rw/g c rw/W-RUN-ROWS))))
       (core/deliver! (core/in-world c d) :go)
       (is (= :go (core/value (core/in-world c t) 2000 ::timeout)))
       ;; the parked savepoint run is not held by root 6 in the fork either
@@ -431,7 +431,7 @@
       (is (= parent (run-ids w)) "the parent keeps its runs")
       (core/release-world! c))
     (let [a (core/instantiate p) b (core/instantiate p)]
-      (is (not (identical? (rw/g a rw/W-RUNS) (rw/g b rw/W-RUNS))))
+      (is (not (identical? (rw/g a rw/W-RUN-ROWS) (rw/g b rw/W-RUN-ROWS))))
       (core/activate! a 1)
       (is (= 2 (core/value (core/in-world a sp-task) 2000 ::timeout)))
       (is (wait-until #(= waiting (run-ids a))))

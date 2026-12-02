@@ -296,8 +296,8 @@
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
      (s! w rw/W-META-CLOSED false)
-     (s! w rw/W-COMPLETE false)               ; C1 W1: runs, kids, subscriptions and the
-                                              ; outstanding set are made on first use
+     (s! w rw/W-RUNS 0)                       ; C1 W1; run rows, kids, subscriptions and
+     (s! w rw/W-COMPLETE false)               ; the outstanding set are made on first use
      (when (or verify? verify-rows?)
        (s! w rw/W-REG (hs/lmap)))
      (when verify?
@@ -1398,16 +1398,11 @@
 ;; ---------------------------------------------------------------------------
 ;; Runs and scopes
 
-(defn- run-count
-  "C1 W1: the world's unretired runs (W-RUNS, id -> run, made on first use)."
-  ^long [w]
-  (if-let [m (g w rw/W-RUNS)] (hs/msize m) 0))
-
-(defn- copy-runs
-  "A fork's or instance's own copy of the unretired runs it inherits: the
-   parent keeps changing its map in place."
+(defn- copy-run-rows
+  "A fork's or instance's own copy of the unretired runs it inherits
+   (W-RUN-ROWS): the parent keeps changing its map in place."
   [w]
-  (when-let [m (g w rw/W-RUNS)] (when (pos? (hs/msize m)) (hs/mcopy m))))
+  (when-let [m (g w rw/W-RUN-ROWS)] (when (pos? (hs/msize m)) (hs/mcopy m))))
 
 (defn- new-run! [w x epoch]
   (let [r (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/R-SIZE)]
@@ -1428,8 +1423,9 @@
           (s! x rw/C-RUN r)
           (s! x rw/C-RUNS (inc (gl x rw/C-RUNS))))   ; §3.2: until its retirement
       (s! x rw/K-RUN r))
-    ;; C1 W1: until its retirement; T21 enumerates them (its wind-down)
-    (hs/mput! (or (g w rw/W-RUNS) (let [m (hs/vmap)] (s! w rw/W-RUNS m) m)) (g r rw/ID) r)
+    (s! w rw/W-RUNS (inc (gl w rw/W-RUNS)))     ; C1 W1: until its retirement
+    ;; T21's wind-down enumerates them
+    (hs/mput! (or (g w rw/W-RUN-ROWS) (let [m (hs/vmap)] (s! w rw/W-RUN-ROWS m) m)) (g r rw/ID) r)
     (when (and (task? x) (g x rw/K-LOCAL))      ; Z#77: retired in every fork of `w`
       (s! w rw/W-LOCAL (assoc (g w rw/W-LOCAL) (g r rw/ID) r)))
     (register! w r)))
@@ -1651,7 +1647,8 @@
       (s! s rw/S-HELD false)
       (close-scope! w s))
     (unregister! w r)
-    (hs/mdel! (g w rw/W-RUNS) (g r rw/ID))      ; C1 W1
+    (s! w rw/W-RUNS (dec (gl w rw/W-RUNS)))     ; C1 W1
+    (hs/mdel! (g w rw/W-RUN-ROWS) (g r rw/ID))
     (when (and (task? x) (g x rw/K-LOCAL))      ; Z#77
       (s! w rw/W-LOCAL (not-empty (dissoc (g w rw/W-LOCAL) (g r rw/ID)))))
     (when (task? x) (task-complete! w x))       ; C1c L1: if its run scope is gone
@@ -5341,7 +5338,7 @@
                   [{} 0] (hs/mvals reg)))
         {:keys [worlds watch-index]} (lt/census (g w rw/W-FAMILY) (g w rw/W-WATCHES) nil)]
     {:worlds worlds
-     :runs (run-count w)
+     :runs (gl w rw/W-RUNS)
      :pins (hs/msize (g w rw/W-PINS))
      :watches watch-index
      :handles handles
@@ -6292,7 +6289,7 @@
   ([w retired]
    (assert (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE)) "released world without a close request")
    (when (and (g w rw/W-RELEASED)
-              (or (g w rw/W-UNBORN) (zero? (run-count w)))
+              (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS)))
               (zero? (hs/kids-count (g w rw/W-KIDS)))
               (nil? (g w rw/W-OWNED-N))
               (or (g w rw/W-UNBORN) (nil? (g w rw/W-NORMALIZE)))
@@ -6582,10 +6579,10 @@
    ascending ID (computation runs, the tasks of computations and their
    children). A parked savepoint's run is cancelled as any other: its
    resource joins and the publication ends (`:abandoned`), its basis an
-   anchor until S9. Runs come from W-RUNS; the open explicit scopes from
+   anchor until S9. Runs come from W-RUN-ROWS; the open explicit scopes from
    their runs' R-SCOPES (a retired run's scopes are closed)."
   [w]
-  (let [runs (when-let [m (g w rw/W-RUNS)] (sort-by id-of (map #(rv w %) (hs/mvals m))))
+  (let [runs (when-let [m (g w rw/W-RUN-ROWS)] (sort-by id-of (map #(rv w %) (hs/mvals m))))
         kept (into #{} (comp (filter #(or (== rw/ACT-DONE (gl % rw/R-ACT)) (pos? (long (or (g % rw/R-INFIN) 0)))))
                              (map id-of))
                    runs)
@@ -6865,7 +6862,7 @@
     ;; dormant: this world's armed resources (savepoints among them), plus
     ;; what it still holds dormant itself (a basis is never run, only forked)
      (s! c rw/W-DORMANT (seq (concat (when armed (hs/oset-vals armed)) (g w rw/W-DORMANT))))
-     (s! c rw/W-RUNS (copy-runs w))
+     (s! c rw/W-RUN-ROWS (copy-run-rows w))
     ;; C1: the child inherits every unretired run (W-RUNS, copied) and every
     ;; outstanding resource; the non-armed ones are discharged at its first
     ;; turn (R1); its own completion ledger starts empty (W1, R2)
@@ -6940,7 +6937,7 @@
       (s! c i (hs/lcopy (g b i))))
     (s! c rw/W-PINS (hs/mcopy (g b rw/W-PINS)))
     (s! c rw/W-ROOTS (hs/mcopy (g b rw/W-ROOTS)))
-    (s! c rw/W-RUNS (copy-runs b))
+    (s! c rw/W-RUN-ROWS (copy-run-rows b))
     (s! c rw/W-ARMED nil)
     (s! c rw/W-DORMANT (g b rw/W-DORMANT))
     (s! c rw/W-OUTSTANDING (some-> (g b rw/W-OUTSTANDING) hs/oset-copy))
@@ -7096,7 +7093,7 @@
    could fire and write after a seal)."
   [w]
   (and (zero? (hs/kids-count (g w rw/W-ADMITTING)))   ; checked first: then the queue
-       (zero? (run-count w))
+       (zero? (gl w rw/W-RUNS))
        (zero? (acount (g w rw/W-CLEANUP)))
        (let [o (g w rw/W-OUTSTANDING)] (or (nil? o) (zero? (hs/oset-count o))))
        (not (work-pending? w))))
