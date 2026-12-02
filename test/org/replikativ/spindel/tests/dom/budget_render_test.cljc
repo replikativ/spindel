@@ -46,7 +46,7 @@
                                                                                               (is (= 100 (count (lis m))))
                                                                                               (is (= 2 (render/revision state)) "one commit for the write")
                                                                                               (is (empty? (:waiters @(:rev @state))) "no waiter left")
-                                                                                              (is (core/idle? (:w env)) "nothing stranded: the world is idle")
+                                                                                              (is (fx/idle! env) "nothing stranded: the world is idle")
                                                                                               (unmount!)
                                                                                               #?(:clj ((:settle! env)))
                                                                                               (is (= :unmounted (render/phase state)))
