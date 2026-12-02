@@ -750,9 +750,15 @@
 #?(:clj
    (defn gc-settle!
      "Forces collection so weak handles drop (T19), then waits for the world to
-   process the drops (the census gate, §0)."
+   process the drops (the census gate, §0): until its registry size is the
+   same after two rounds in a row, at most 20 rounds. Under load a handle
+   drop can reach the world well after one collection."
      [w]
-     (dotimes [_ 3] (System/gc) (Thread/sleep 20))
-     (core/host-call! w (fn [] nil))
-     (Thread/sleep 20)
-     (core/host-call! w (fn [] nil))))
+     (let [size #(core/host-call! w (fn [] (some-> (f w rw/W-REG) hs/msize)))]
+       (loop [n 0 prev ::none]
+         (dotimes [_ 3] (System/gc) (Thread/sleep 20))
+         (core/host-call! w (fn [] nil))
+         (Thread/sleep 20)
+         (let [now (size)]
+           (when-not (or (= now prev) (>= n 19))
+             (recur (inc n) now)))))))

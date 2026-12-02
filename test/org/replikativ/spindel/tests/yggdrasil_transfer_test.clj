@@ -191,8 +191,10 @@
         (is (= :open (st f2)) "the parent-ended discard has not run yet")
         (is (= ::ygg/open-children (caught #(ygg/transfer! f1 :owner {}))))
         (is (= :open (st f1)))
-        (run-queued! q)
-        (is (= :discarded (st f2)))
+        ;; f1's world completing does not order its on-complete callbacks
+        ;; (which queue the parent-ended discard) before await-complete's
+        ;; return: another thread may still be running them
+        (is (= :discarded (eventually #(do (run-queued! q) (#{:discarded} (st f2))))))
         (ygg/transfer! f1 :owner {})
         (is (= :transferred (st f1)))
         (ygg/discard! f1 {:owner :owner})
