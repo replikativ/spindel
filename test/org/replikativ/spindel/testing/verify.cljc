@@ -127,7 +127,7 @@
                      (filter #(and (== rw/T-EDGE (t %))
                                    (let [k (long (f % rw/E-KIND))]
                                      (or (== k rw/EK-OBSERVE)
-                                         (and (== k rw/EK-WAIT) (fn? (f % rw/E-CRED))))))
+                                         (and (== k rw/EK-WAIT) (core/host-cred? (f % rw/E-CRED))))))
                              reg))))
 
 (defn- live* [w]
@@ -546,7 +546,7 @@
                  (fn [e] (let [k (long (f e rw/E-KIND))
                                cred (f e rw/E-CRED)]
                            {:kind ([:dep :wait :observe :savepoint] k)
-                            :creditor (if (fn? cred) 0 (id cred))
+                            :creditor (if (core/host-cred? cred) 0 (id cred))
                             :debtor (id (f e rw/E-DEBTOR))
                             :cont (if-let [kk (f e rw/E-CONT)] (intern! w kk) :restart)
                             :at (f e rw/E-AT)
