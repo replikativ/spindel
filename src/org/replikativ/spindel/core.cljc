@@ -1025,10 +1025,16 @@
    err ::closed, Z#53), or a source read at once (signal, cell). Mailboxes
    and semaphores are consumed by their own operations (Z#54)."
   [d]
-  (cond (comp? d) (live? d)
-        (res? d) (== rw/Z-FIRED (gl d rw/Z-PHASE))
-        (final? d) true
-        :else (not (or (task? d) (deferred? d)))))
+  ;; one dispatch by row type and source kind
+  (let [t (gl d rw/TYPE)]
+    (cond (== t rw/T-COMP) (live? d)
+          (== t rw/T-TASK) (boolean (g d rw/K-DONE))
+          (== t rw/T-RES) (== rw/Z-FIRED (gl d rw/Z-PHASE))
+          (== t rw/T-SOURCE) (let [k (gl d rw/X-KIND)]
+                               (if (or (== k rw/SRC-DEFERRED) (== k rw/SRC-LINK))
+                                 (or (pos? (gl d rw/VERSION)) (not (g d rw/X-OPEN)))   ; delivered or closed (D1)
+                                 true))
+          :else true)))
 
 (defn- hot? [row] (pos? (gl row rw/HOT)))
 
