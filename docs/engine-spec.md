@@ -1745,10 +1745,21 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
     re-executes from a changed choice reads that choice as a dependency
     instead: S5's re-entry at the choice's `dep` edge.
   - **Not after T21 (2026-12-01):** no savepoint is armed in a released
-    world. A run the release did not cancel (a task retained by a
-    computation's basis) fails the effect with `::released` in its body,
-    before any state change, as a creation there does; without a handler
-    the effect stays the identity on its payload.
+    world. A run that is still live after T21 (§3.1: one held by an open
+    explicit scope outside the root scope's subtree, root 4, e.g. in a task
+    a computation's basis retains, or by a pending publication, root 6)
+    fails the effect with `::released` in its body, before any state
+    change, as a creation there does; without a handler the effect stays
+    the identity on its payload. A run that is not live after T21 is
+    cancelled by T21's Rule R first and unwinds with a cancellation
+    instead. Only savepoint arms are refused: a timer, offload, op or
+    external still arms after T21, since it completes on its own (formal
+    readings R3.1-4).
+  - **Own publications after T21 (2026-12-01):** a released world's own
+    pending publication stays a root (root 6) until its owner ends it:
+    resuming it (S2, the completion of an outstanding resource),
+    abandoning it (S7) or disposing of it (S9) is still admitted, as close
+    and cleanup operations are (T21).
   - `basis` is a frozen basis of `W` at this commit. It is never run or
     changed, only forked (`instantiate`, `consume`), 2026-11-22:
     - it is unborn (E4) from its construction, before it is published to

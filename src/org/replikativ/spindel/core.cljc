@@ -7054,9 +7054,12 @@
    the handler, holding a frozen basis of the world at this commit; without
    one the effect is the identity on `payload`. The resource has no
    controller: cancelled, it joins at once. No savepoint is armed in a
-   released world (T21): a run the release did not cancel (a task a
-   computation's basis retains) fails the effect with ::released in its
-   body, before any state change, as a creation there throws."
+   released world (T21, §8.2 S1): a run still live after the release (held
+   by an open explicit scope outside the root scope's subtree, or by a
+   pending publication) fails the effect with ::released in its body,
+   before any state change, as a creation there throws. A run that is not
+   live was cancelled by T21's Rule R and unwinds instead. Other resources
+   (timer, offload, op, external) still arm: they complete on their own."
   [site payload k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
