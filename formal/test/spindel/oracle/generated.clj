@@ -1,7 +1,12 @@
 (ns spindel.oracle.generated
   "Engine/model oracle and replay determinism gate (engine-spec §11.4). From formal/:
    clojure -M:oracle '{:seed 20261129 :count 10000}'
-   clojure -M:oracle '{:determinism? true :count 1000}'"
+   clojure -M:oracle '{:determinism? true :count 1000}'
+   clojure -M:oracle '{:pool :cycle :count 32}'
+   `:pool` picks the program generator's fragment pool: :default
+   (`program/fragments`), :cycle (`program/cycle-fragments`) or :model-gap
+   (`program/model-gap-fragments`, expected to diverge until the model
+   carries publications); `:fragments` names fragments directly."
   (:require [clojure.data :as data]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -322,6 +327,11 @@
 
 (defn gate [options]
   (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count} (merge defaults options)
+        pool (or (:fragments options)
+                 (case (:pool options :default)
+                   :default program/fragments
+                   :cycle program/cycle-fragments
+                   :model-gap program/model-gap-fragments))
         start (System/nanoTime)
         deadline (+ start (* seconds 1000000000))
         summary (fn [done stats status]
@@ -340,7 +350,7 @@
         (>= (System/nanoTime) deadline) (summary done stats :time-budget)
         :else
         (let [index (+ offset done)
-              p (program/generate seed index size)
+              p (program/generate seed index size pool)
               ;; Schedules often reach the same model world with the same item.
               ;; Every commit still compares its own projection and acceptance.
               checked-step (memoize oracle/step-checked)

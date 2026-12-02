@@ -167,8 +167,10 @@
                    (max-arg #{:signal} #(if (vector? (first %)) (count (first %)) 0))
                    (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
     {:fork-depth (apply max (vals depths))
-     :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted} (constantly 1)) (max-arg #{:scoped-task} first))
-     :width (max width (max-arg #{:chain-reader :stale-adoption} (constantly 2)))
+     :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted
+                            :creator-task-cycle :scope-cycle :m2-cycle :fg-task :fg-task-acyclic :fg-chain :fg-chain-cycle} (constantly 1))
+                 (max-arg #{:scoped-task} first))
+     :width (max width (max-arg #{:chain-reader :stale-adoption :dup-member} (constantly 2)))
      :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
 
 (defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
@@ -215,6 +217,192 @@
                    outer (spin (await inner))]
                (vreset! target outer)
                (out outer))
+      :creator-cycle
+      (let [s (handle a)
+            self (volatile! nil)
+            cell (volatile! nil)
+            creates? (fn [v] (or (nil? c) (= c v)))
+            h (case b
+                :direct (spin (let [v (iv/get-new (track s))]
+                                (vreset! cell (when (creates? v) (spin [:k (await @self)])))
+                                v))
+                :sibling (spin (let [v (iv/get-new (track s))]
+                                 (vreset! cell (when (creates? v)
+                                                 (let [d (spin (await @self))]
+                                                   (spin [:k (await d)]))))
+                                 v))
+                :nested (spin (let [v (iv/get-new (track s))]
+                                (vreset! cell (when (creates? v)
+                                                (spin (await (spin [:k (await @self)])))))
+                                v))
+                ;; K also awaits a chain only it holds: forward garbage behind
+                ;; the cycle once it is let go
+                :tail (let [d (reduce (fn [p _] (spin (inc (await p)))) (spin 0) (range 3))]
+                        (spin (let [v (iv/get-new (track s))]
+                                (vreset! cell (when (creates? v) (spin (do (await d) [:k (await @self)]))))
+                                v))))]
+        (vreset! self h)
+        (put cell)
+        (out h))
+      :fg-task
+      (let [s (handle a)
+            g (handle b)
+            self (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          _t1 (task (await @self))
+                          t2 (task (await g))]
+                      (await t2)
+                      v))]
+        (vreset! self h)
+        (out h))
+      :fg-task-acyclic
+      (let [s (handle a)
+            g (handle b)
+            h (spin (let [v (iv/get-new (track s))
+                          t2 (task (await g))]
+                      (await t2)
+                      v))]
+        (out h))
+      :fg-chain
+      (let [s (handle a)
+            g (handle b)
+            h (spin (let [v (iv/get-new (track s))
+                          x (task (await g))
+                          d (spin (await x))]
+                      (await d)
+                      v))]
+        (out h))
+      :fg-chain-cycle
+      (let [s (handle a)
+            g (handle b)
+            self (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          _t1 (task (await @self))
+                          x (task (await g))
+                          d (spin (await x))]
+                      (await d)
+                      v))]
+        (vreset! self h)
+        (out h))
+      :creation (out @(get-result a))
+      :cell (out @(get (get-result a) b))
+      ;; C creates K, which awaits C and creates K2, which awaits K: two
+      ;; cycles sharing K
+      :nested-cycle
+      (let [s (handle a)
+            self (volatile! nil)
+            kself (volatile! nil)
+            cells {:k (volatile! nil) :k2 (volatile! nil)}
+            h (spin (let [v (iv/get-new (track s))
+                          k (spin (let [x (await @self)]
+                                    (vreset! (:k2 cells) (spin [:k2 (await @kself)]))
+                                    [:k x]))]
+                      (vreset! kself k)
+                      (vreset! (:k cells) k)
+                      v))]
+        (vreset! self h)
+        (put cells)
+        (out h))
+      ;; T1's tasks: T3 awaits C; T2 (host-awaited, run scope materialized by
+      ;; T4) parks inside a finally region that waits on a cleanup operation,
+      ;; so a cancelled T2's run is done long before it retires
+      :m2-cycle
+      (let [s (handle a)
+            g (handle b)
+            ack (volatile! nil)
+            op (core/cleanup-operation w (@worlds c) (fn [ok err] (vreset! ack [ok err]) nil))
+            self (volatile! nil)
+            t2 (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          t1 (task (let [_t3 (task (await @self))
+                                         x (task (let [_t4 (task :x)]
+                                                   (try (await g) (finally (core/await-finalization op)))))]
+                                     (vreset! t2 x)
+                                     (await g)
+                                     v))]
+                      (await t1)))]
+        (vreset! self h)
+        (put {:t2 t2 :ack ack})
+        (out h))
+      :m2-finish ((first @(:ack (get-result a))) b)
+      ;; T1's tasks: T3 awaits C, T2 (host-awaited) awaits g2; T1 detaches T2
+      ;; to the root scope after g1
+      :detach-cycle
+      (let [s (handle a)
+            [g1 g2 g3] (mapv handle (rest args))
+            self (volatile! nil)
+            t2 (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          t1 (task (let [_t3 (task (await @self))
+                                         x (task (await g2))]
+                                     (vreset! t2 x)
+                                     (await g1)
+                                     (core/detach! x (core/root-scope w))
+                                     (await g3)
+                                     v))]
+                      (await t1)))]
+        (vreset! self h)
+        (put t2)
+        (out h))
+      :creator-task-cycle
+      (let [s (handle a)
+            g (handle b)
+            n (or c 1)
+            fin? (boolean (get args 3))
+            self (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))]
+                      (loop [i 0]
+                        (when (< i n)
+                          (if fin?
+                            (task (try (await @self) (finally nil)))
+                            (task (await @self)))
+                          (recur (inc i))))
+                      (await g)
+                      v))]
+        (vreset! self h)
+        (out h))
+      :scope-cycle
+      (let [s (handle a)
+            g (handle b)
+            self (volatile! nil)
+            t4 (volatile! nil)
+            h (spin (let [v (iv/get-new (track s))
+                          t1 (task (let [_t3 (task (await @self))]
+                                     (if (= :explicit c)
+                                       (core/with-scope (await g))
+                                       (let [x (task (await g))]
+                                         (vreset! t4 x)
+                                         (await x)))
+                                     v))]
+                      (await t1)))]
+        (vreset! self h)
+        (put t4)
+        (out h))
+      :dup-member
+      (let [s (handle a)
+            kself (volatile! nil)]
+        (out (spin (let [v (iv/get-new (track s))
+                         k (spin (let [t (task (await-all [@kself @kself]))]
+                                   (await t)))]
+                     (vreset! kself k)
+                     (if (= v b) (await k) v)))))
+      :savepoint-cycle
+      (let [self (volatile! nil)
+            h (spin (let [k (task (let [_t (task (await @self))]
+                                    [:k (core/savepoint :generated 0)]))]
+                      (await k)))]
+        (vreset! self h)
+        (out h))
+      ;; K2 (spawning T, which awaits C) parks at a savepoint at once; K1 parks
+      ;; at one after `g`, so the world's last publication is K1's
+      :savepoint-cycle2
+      (let [g (handle a)
+            self (volatile! nil)
+            h (spin (let [k1 (task (do (await g) [:k1 (core/savepoint :generated 1)]))
+                          _k2 (task (let [_t (task (await @self))] [:k2 (core/savepoint :generated 2)]))]
+                      (await k1)))]
+        (vreset! self h)
+        (out h))
       :task-owner (let [gate (handle a)
                         child (volatile! nil)]
                     (put child)
@@ -366,8 +554,9 @@
                   ;; Keep that dedicated executor FIFO and pump it between turns.
                   host/metadata-later! (:later! scheduler)
                   host/on-collect! (fn [x _] (aadd! keep-alive x) nil)]
-      (let [root (core/world (merge (select-keys schedule [:inline? :budget :slice-ms])
-                                  {:executor (:executor scheduler) :verify? true :hook hook}))]
+      (let [root (verify/check-rule-r!
+                  (core/world (merge (select-keys schedule [:inline? :budget :slice-ms])
+                                     {:executor (:executor scheduler) :verify? true :hook hook})))]
         (core/install-handlers! root {:generated (fn [p]
                                                  (let [w (:world p)
                                                        label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]
@@ -414,7 +603,11 @@
                                                    (terminals (core/world-id w))
                                                    (zero? (host/kids-count (aget ^objects w row/W-KIDS)))
                                                    (nil? (aget ^objects w row/W-CLOSING-KIDS))
-                                                   (= 1 (host/msize (aget ^objects w row/W-REG))))
+                                                   ;; E4: an instance released unborn is
+                                                   ;; discarded as if dropped; its inherited
+                                                   ;; rows go with the world object
+                                                   (or (aget ^objects w row/W-UNBORN)
+                                                       (= 1 (host/msize (aget ^objects w row/W-REG)))))
                                       (vswap! failures conj {:kind :host :event :final-state :world k
                                                              :observation (get-in obs [:obs k])}))
                                     [k (assoc (get @(:boundaries state) k)

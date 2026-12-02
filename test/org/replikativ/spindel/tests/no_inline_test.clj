@@ -69,7 +69,12 @@
          (let [xs (vec (repeatedly 4 #(core/signal 0)))
                total (spin (loop [i 0 acc 0]
                              (if (< i 4) (recur (inc i) (+ acc (iv/get-new (track (nth xs i))))) acc)))
-               _ (core/observe! total (fn [_ _]))
+               ;; completion is the observer seeing every write; bounds are
+               ;; generous: with Rule R checked at every commit
+               ;; (-Dspindel.verify.rule-r) each of the ~800 commits traces
+               ;; the world, which the 400 retained tasks make O(n) rows
+               all-applied (promise)
+               _ (core/observe! total (fn [v _] (when (= 400 v) (deliver all-applied v))))
                worker (fn [i]
                         (fn []
                           (let [ts (vec (for [n (range 100)]
@@ -77,10 +82,11 @@
                                               (task (record! i) (* 2 (iv/get-new (track (nth xs i))))))))]
                             [(Thread/currentThread) ts])))
                runs (mapv (fn [i] (if (even? i) (new-thread (worker i)) (off-thread (worker i)))) (range 4))
-               results (mapv #(deref % 10000 ::stuck) runs)]
+               results (mapv #(deref % 120000 ::stuck) runs)]
            (is (not-any? #{::stuck} results))
-           (is (= 400 (core/value total 5000 ::timeout)) "every write applied")
-           (doseq [[_ ts] results t ts] (is (pos? (core/value t 5000 ::timeout))))
+           (is (= 400 (deref all-applied 120000 ::timeout)) "every write applied")
+           (is (= 400 (core/value total 5000 ::timeout)))
+           (doseq [[_ ts] results t ts] (is (pos? (core/value t 60000 ::timeout))))
            (let [opted (set (map first (take-nth 2 (rest results))))
                  slices (set (keys ran-on))]
              (is (= 2 (count opted)))

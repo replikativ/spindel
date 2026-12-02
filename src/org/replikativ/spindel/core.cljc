@@ -192,7 +192,7 @@
 
 (def ^:dynamic *world* nil)
 
-(defn- report!
+(defn ^:no-doc report!
   "Reports `t` (`what` failed) on this thread. Never throws: a report is
    never part of a transition (an observer's or an isolated caller's throw
    cannot interrupt the engine through its report)."
@@ -274,6 +274,7 @@
      (s! w rw/W-CLEANUP (alist))
      (s! w rw/W-DRAINING false)
      (s! w rw/W-RQ (alist))
+     (s! w rw/W-PURPLE (alist))
      (s! w rw/W-PINS (hs/vmap))
      (s! w rw/W-CALLBACKS (alist))
      (s! w rw/W-INGRESS (hs/mpsc))
@@ -783,12 +784,28 @@
            (catch #?(:clj Throwable :cljs :default) t (report! "commit observer" t)))))
   nil)
 
+(def ^:no-doc verify-checks
+  "Verify modes only (test builds set it): {:pass (fn [w]) :commit (fn [w
+   item])}, run at the backward search's entry and after every commit of a
+   world with a registry (`:verify?` or `:verify-rows?`; `item` is nil
+   without a log); each throws on a divergence from the reference Rule R."
+  (clojure.core/atom nil))
+
+(defn ^:no-doc reg-commit!
+  "`:verify-rows?` mode, at the end of a transition: the reference Rule R
+   check (`verify-checks`)."
+  [w]
+  (when-let [f (:commit @verify-checks)] (f w nil))
+  nil)
+
 (defn ^:no-doc log-commit!
-  "Verify mode, at the end of a transition: the accepted entry, then the
-   commit observer (`observe-commit!`)."
+  "Verify mode, at the end of a transition: the accepted entry, the
+   reference Rule R check (`verify-checks`), then the commit observer
+   (`observe-commit!`)."
   [w item0]
   (let [item (log-accept! w item0)
         index (dec (acount (g w rw/W-LOG)))]
+    (when-let [f (:commit @verify-checks)] (f w item))
     (observe-commit! w item)
     index))
 
@@ -798,7 +815,8 @@
      [w item]
      `(let [world# ~w]
         (rule-r! world#)
-        (when (some? (g world# rw/W-LOG)) (log-commit! world# ~item)))))
+        (cond (some? (g world# rw/W-LOG)) (log-commit! world# ~item)
+              (some? (g world# rw/W-REG)) (reg-commit! world#)))))
 
 #?(:clj
    (defmacro ^:no-doc commit!
@@ -992,10 +1010,88 @@
 
 (defn- ref-inc! [row] (s! row rw/REFS (inc (gl row rw/REFS))))
 
-(defn- ref-dec! [w row]
-  (let [n (dec (gl row rw/REFS))]
-    (s! row rw/REFS n)
-    (when (zero? n) (aadd! (g w rw/W-RQ) row))))
+(defn- purple!
+  "§10.10: `row` lost a §3.2 retainer and may have lost its last root path;
+   Rule R searches it backward (`cycle-pass!`)."
+  [w row]
+  (when row (aadd! (g w rw/W-PURPLE) row)))
+
+(defn- ref-dec!
+  "One retention reference fewer. At 0 the row is Rule R work (W-RQ); above
+   0 a computation or task may still have lost its last root path through a
+   cycle of references (§10.10), unless `move?`: the same holder took a new
+   reference to it in the same step (a T11 cut moving an edge to a baseline,
+   a re-await moving a baseline back to an edge)."
+  ([w row] (ref-dec! w row false))
+  ([w row move?]
+   (let [n (dec (gl row rw/REFS))]
+     (s! row rw/REFS n)
+     (if (zero? n)
+       (aadd! (g w rw/W-RQ) row)
+       (when (and (not move?) (or (comp? row) (task? row))) (purple! w row))))))
+
+;; Reverse pointers for the backward search (§10.10), written where REFS is
+
+(defn- creator-field ^long [x] (if (comp? x) rw/C-CREATOR rw/K-CREATOR))
+(defn- bases-field ^long [x] (if (comp? x) rw/C-BASES rw/K-BASES))
+
+(defn- set-creator!
+  "`x` entered (`c`) or left (nil) its creator's basis or adoption lists."
+  [x c]
+  (when (or (comp? x) (task? x)) (s! x (creator-field x) c)))
+
+(defn- basis-release!
+  "`x` leaves its creator's basis or adoption lists."
+  [w x]
+  (set-creator! x nil)
+  (ref-dec! w x))
+
+(defn- base-add!
+  "`c` holds an adoption baseline on `x`, a multiset (one holder may hold
+   several): nil, the holder's row (one baseline), or a persistent map
+   holder ID -> [holder count]. Replaced, never mutated: forks share it."
+  [x c]
+  (when (or (comp? x) (task? x))
+    (let [f (bases-field x) v (g x f) id (g c rw/ID)]
+      (s! x f (cond (nil? v) c
+                    (map? v) (assoc v id [(or (first (get v id)) c) (inc (long (or (second (get v id)) 0)))])
+                    (= id (g v rw/ID)) {id [v 2]}
+                    :else {(g v rw/ID) [v 1] id [c 1]})))))
+
+(defn- base-del! [x c]
+  (when (or (comp? x) (task? x))
+    (let [f (bases-field x) v (g x f) id (g c rw/ID)]
+      (cond (nil? v) nil
+            (map? v) (when-let [[h n] (get v id)]
+                       (let [m (if (> (long n) 1) (assoc v id [h (dec (long n))]) (dissoc v id))]
+                         (s! x f (cond (empty? m) nil
+                                       (and (== 1 (count m)) (== 1 (long (second (val (first m))))))
+                                       (first (val (first m)))
+                                       :else m))))
+            (= id (g v rw/ID)) (s! x f nil)))))
+
+(defn- run-ended!
+  "§10.10 T3: a done run no longer holds its run scope (§3.2), which in turn
+   may stop holding its parent (a materialized run scope closes only at
+   retirement); an unmaterialized run scope stands for the task's owner."
+  [w r]
+  ;; references only, read without copying: the pass resolves them
+  (if-let [s (g r rw/R-SROW)]
+    (do (purple! w s) (purple! w (g (peek-row w s) rw/S-PARENT)))
+    (let [x (some->> (g r rw/R-OF) (peek-row w))]
+      (when (task? x)
+        (let [o (g x rw/OWNER)]
+          (when (and o (not (fn? o)) (== rw/T-SCOPE (gl o rw/TYPE))) (purple! w o)))))))
+
+(defn- inherited-savepoints!
+  "§10.10 T6: a fork's `pubs` start empty (§8.1), so the runs parked on the
+   parent's armed savepoints are not held by root 6 in child `c`."
+  [w c zs]
+  ;; the parent's rows read without copying or versioning them
+  (doseq [z zs]
+    (let [z (peek-row w z)]
+      (when (= :savepoint (g z rw/Z-KIND))
+        (when-let [r (g z rw/OWNER)] (aadd! (g c rw/W-PURPLE) (g (peek-row w r) rw/R-OF)))))))
 
 (declare hot-inc! hot-dec!)
 
@@ -1066,21 +1162,23 @@
       (when (zero? p) (pending-zero! w c)))))
 
 (defn- unlink!
-  "Removes an edge. A marked edge discharges its mark (X#1)."
-  [w e]
-  (let [debtor (rv w (g e rw/E-DEBTOR))
-        outs (gm debtor rw/OUTS)
-        i (gl e rw/E-IDX)
-        last-e (rv w (apop! outs))]
-    (when-not (identical? last-e e)
-      (aput! outs i last-e)
-      (s! last-e rw/E-IDX i))
-    (when (demands? w e) (hot-dec! w debtor))
-    (s! e rw/E-ACT nil)
-    (hs/mdel! (roots-map w) (id-of e))
-    (unregister! w e)
-    (unmark! w e)
-    (ref-dec! w debtor)))
+  "Removes an edge. A marked edge discharges its mark (X#1). `move?`: the
+   creditor keeps the debtor by a baseline taken in this step (T11 cut)."
+  ([w e] (unlink! w e false))
+  ([w e move?]
+   (let [debtor (rv w (g e rw/E-DEBTOR))
+         outs (gm debtor rw/OUTS)
+         i (gl e rw/E-IDX)
+         last-e (rv w (apop! outs))]
+     (when-not (identical? last-e e)
+       (aput! outs i last-e)
+       (s! last-e rw/E-IDX i))
+     (when (demands? w e) (hot-dec! w debtor))
+     (s! e rw/E-ACT nil)
+     (hs/mdel! (roots-map w) (id-of e))
+     (unregister! w e)
+     (unmark! w e)
+     (ref-dec! w debtor move?))))
 
 (defn- edge-site [e] [(g e rw/E-AT) (g (g e rw/E-DEBTOR) rw/ID)])
 
@@ -1189,19 +1287,33 @@
 
 (defn- fire-wait!
   "T9 on a wait edge: fills its activation's slot, or resolves the host
-   promise; the edge is consumed (D2)."
-  [w e]
-  (let [cred (rv w (g e rw/E-CRED))
-        d (rv w (g e rw/E-DEBTOR))
-        res (debtor-result d)]
-    (unlink! w e)
-    (if (and (some? cred) (not (fn? cred)) (act? cred))
-      (let [r (rv w (g cred rw/A-RUN))]
-        (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
-                   (== rw/ACT-PARKED (gl r rw/R-ACT)))
-          (slot-fill! w cred e res)))
-      (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
-        (aadd! (g w rw/W-CALLBACKS) [cred res])))))
+   promise; the edge is consumed (D2). `res`: the debtor's result unless
+   given."
+  ([w e] (fire-wait! w e (debtor-result (rv w (g e rw/E-DEBTOR)))))
+  ([w e res]
+   (let [cred (rv w (g e rw/E-CRED))]
+     (unlink! w e)
+     (if (and (some? cred) (not (fn? cred)) (act? cred))
+       (let [r (rv w (g cred rw/A-RUN))]
+         (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
+                    (== rw/ACT-PARKED (gl r rw/R-ACT)))
+           (slot-fill! w cred e res)))
+       (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
+         (aadd! (g w rw/W-CALLBACKS) [cred res]))))))
+
+(defn- comp-run-cancelled!
+  "The debtor side of cancelling `c`'s current run outside `live` (§3.3
+   step 1.2; not a replacement, which has none): its waiters fail with
+   ::cancelled and the armed dep edges on it are invalidated."
+  [w c]
+  (when (pos? (acount (g c rw/OUTS)))
+    (let [outs (acopy (g c rw/OUTS))
+          res [(cancelled-ex ::cancelled) true]]
+      (dotimes [i (acount outs)]
+        (let [e (rv w (anth outs i))
+              k (gl e rw/E-KIND)]
+          (cond (and (== k rw/EK-DEP) (g e rw/E-ARMED)) (invalidate! w e)
+                (== k rw/EK-WAIT) (fire-wait! w e res)))))))
 
 (defn- settle!
   "§4.5.2: `d` became live (or final). Changed out-edges fire before they
@@ -1288,6 +1400,7 @@
             parent (when (and owner (== rw/T-SCOPE (gl owner rw/TYPE))) owner)
             s (new-scope w (g r rw/R-SCOPE) :run parent)]
         (s! s rw/S-HELD true)
+        (s! s rw/S-RUN r)
         (s! r rw/R-SROW s)
         (when (task? x)                     ; C1c: the task completes with this scope
           (s! s rw/S-TASK x)
@@ -1437,6 +1550,13 @@
    sources they own, and releases the forks it owns (F2)."
   [w s]
   (when (g s rw/S-OPEN)
+    ;; §10.10 T2: the scope no longer holds its parent as an open root does.
+    ;; A parent found dead before (a finally region of a cancelled run opened
+    ;; this scope in its cleanup) is searched as new: dead again, it queues
+    ;; its own parent again
+    (let [p (g s rw/S-PARENT)]
+      (when (and p (g (peek-row w p) rw/S-DEAD)) (s! (rv w p) rw/S-DEAD false))
+      (purple! w p))
     (s! s rw/S-OPEN false)
     (when-let [xs (g s rw/S-SOURCES)]
       (s! s rw/S-SOURCES nil)
@@ -1459,10 +1579,11 @@
   "T13, in Z#18 order."
   [w r]
   (let [x (rv w (g r rw/R-OF))]
+    ;; by ID: `r` may be any version of the run (a view, an inherited row)
     (if (comp? x)
-      (do (when (identical? r (rv w (g x rw/C-RUN))) (s! x rw/C-RUN nil))
+      (do (when (some-> (g x rw/C-RUN) id-of (== (id-of r))) (s! x rw/C-RUN nil))
           (s! x rw/C-RUNS (dec (gl x rw/C-RUNS))))
-      (when (identical? r (rv w (g x rw/K-RUN))) (s! x rw/K-RUN nil)))
+      (when (some-> (g x rw/K-RUN) id-of (== (id-of r))) (s! x rw/K-RUN nil)))
     (s! r rw/R-MODE 2)                       ; retired
     (when-let [s (rv w (g r rw/R-SROW))]
       (s! s rw/S-HELD false)
@@ -1541,6 +1662,7 @@
     (doseq [z (vec (g r rw/R-RES))] (cancel-resource! w (rv w z))))
   (when-not (== rw/ACT-DONE (gl r rw/R-ACT))
     (s! r rw/R-ACT rw/ACT-DONE)
+    (run-ended! w r)
     (s! r rw/R-MODE 1)
     ;; Finalizers (T14, B3): a parked run with open finally regions unwinds
     ;; in a cleanup slice through its activation's error continuation. A run
@@ -1611,7 +1733,7 @@
 (defn- release-adopted! [w x]
   ;; §5.2: a task the new run did not re-spawn is cancelled
   (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
-  (ref-dec! w x))
+  (basis-release! w x))
 
 (defn- take-rejected!
   "Z#83: the keyed rows rejected from the kept prefix (C-REJ) leave the
@@ -1674,15 +1796,21 @@
     (doseq [x (vals abk)] (release-adopted! w (rv w x))))
   (when-let [bs (g c rw/C-ADOPT-BASE)]
     (s! c rw/C-ADOPT-BASE nil)
-    (dotimes [i (acount bs)] (ref-dec! w (rv w (g (rv w (anth bs i)) rw/E-DEBTOR))))))
+    (dotimes [i (acount bs)]
+      (let [d (rv w (g (rv w (anth bs i)) rw/E-DEBTOR))]
+        (base-del! d c)
+        (ref-dec! w d)))))
 
 (defn- drop-adoption!
   "Ends the references of an adoption basis `ab` (and its keyed part `abk`)
-   and baselines `bs` the computation no longer holds."
-  [w ab abk bs]
-  (when ab (dotimes [i (acount ab)] (ref-dec! w (rv w (anth ab i)))))
-  (doseq [x (vals abk)] (ref-dec! w (rv w x)))
-  (when bs (dotimes [i (acount bs)] (ref-dec! w (rv w (g (rv w (anth bs i)) rw/E-DEBTOR))))))
+   and baselines `bs` that computation `c` no longer holds."
+  [w c ab abk bs]
+  (when ab (dotimes [i (acount ab)] (basis-release! w (rv w (anth ab i)))))
+  (doseq [x (vals abk)] (basis-release! w (rv w x)))
+  (when bs (dotimes [i (acount bs)]
+             (let [d (rv w (g (rv w (anth bs i)) rw/E-DEBTOR))]
+               (base-del! d c)
+               (ref-dec! w d)))))
 
 (defn- release-ownership!
   "A done task leaves its owner scope once its run has retired: until then the
@@ -1719,6 +1847,7 @@
       (when (and (logging? w) (comp? x))
         (coherence-evidence! w :complete r x [v err?]))
       (s! r rw/R-ACT rw/ACT-DONE)
+      (run-ended! w r)
       (if (comp? x)
         (do
           (when (current? x r)
@@ -1876,11 +2005,16 @@
                 (when (> (acount ins) keep)
                   (let [x (rv w (apop! ins))]
                     (when (has-base? w x)
-                      (ref-inc! (rv w (g x rw/E-DEBTOR)))
+                      (let [d (rv w (g x rw/E-DEBTOR))]
+                        (ref-inc! d)
+                        (base-add! d c))
                       (aadd! bs x))
                     (aadd! gone x))
                   (recur)))
-              (dotimes [i (acount gone)] (unlink! w (anth gone i)))
+              ;; an edge whose debtor took a baseline is a move (§10.10);
+              ;; `has-base?` reads the edge alone, so it answers as above
+              (dotimes [i (acount gone)]
+                (let [e (anth gone i)] (unlink! w e (has-base? w e))))
               (s! c rw/C-ADOPT-BASE bs))))
         (when (and e body? (pos? (acount ins)))
           (s! c rw/C-UNREAD (acount ins)))
@@ -1913,8 +2047,8 @@
                                       (let [x (anth kept i) key (g x rw/KEY)]
                                         (recur (inc i) (assoc kk key x)))
                                       kk))))))
-          (drop-adoption! w old-ab old-abk old-bs)
-          (doseq [x rej] (ref-dec! w (rv w x)))))
+          (drop-adoption! w c old-ab old-abk old-bs)
+          (doseq [x rej] (basis-release! w (rv w x)))))
       ;; A forced restart cut all the old edges above. An empty INS
       ;; after that cut is not evidence of a fresh T5 demand.
       (let [t5? (and initial? (not restart?) (nil? e))
@@ -1992,7 +2126,8 @@
           (if (and (== at (gl x rw/E-AT)) (identical? d (rv w (g x rw/E-DEBTOR))))
             (do (aput! bs i (rv w (anth bs (dec (acount bs)))))
                 (apop! bs)
-                (ref-dec! w d)
+                (base-del! d c)
+                (ref-dec! w d true)       ; a move: the new edge holds d (§10.10)
                 x)
             (recur (inc i))))))))
 
@@ -3226,6 +3361,7 @@
               (let [child (set-origin! (new-comp! w (g c rw/ID) key at inputs body 0) (conj (frame-of c) key) r)]
                 (aadd! (gm c rw/C-BASIS) child)
                 (ref-inc! child)
+                (set-creator! child c)
                 (let [h (handle! w child)]
                   (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
                   h)))))))
@@ -3317,6 +3453,7 @@
                (let [k (set-origin! (new-task! w x key at inputs body 0) (conj (frame-of x) key) r)]
                  (aadd! (gm x rw/C-BASIS) k)
                  (ref-inc! k)
+                 (set-creator! k x)
                  (start-task! w k (thread-frame))
                  (let [h (handle! w k)]
                    (commit! w [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]])
@@ -3432,16 +3569,33 @@
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) by retention counts
 
+(declare pk)
+
 (defn- demote!
-  "§3.3 step 1.3: a computation outside `live`."
+  "§3.3 step 1.3: a computation outside `live`. Inside Rule R the round has
+   cancelled every run outside `live` before (step 1.2, `act-dead!`); the
+   tasks of C's basis that a root still holds are cancelled here, before
+   its edges are removed (the model's `demote`)."
   [w c]
-  (when-let [r (rv w (g c rw/C-RUN))]
-    (cancel! w r ::cancelled)
-    ;; a cancelled run that survives in cleanup must not count as current
-    ;; (I10, Z#42); one that retired at the cancel (§3.3 step 1.2, before
-    ;; this demotion) leaves nothing to make stale
-    (when (and (current? c r) (identical? r (rv w (g c rw/C-RUN))))
-      (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
+  (let [r (rv w (g c rw/C-RUN))
+        ;; Z#42: C.run is current as the demotion starts (the model's
+        ;; demote-cur); a run that retired in step 1.2 left nothing to make
+        ;; stale, one that survives in cleanup must not count as current (I10)
+        cur? (current? c r)]
+    ;; the model's demote-cancels, before the edges go: C's run, then the
+    ;; runs of the tasks in its basis and adoption lists, newest first. A
+    ;; task cancelled here still reaches C through its edge (an
+    ;; invalidation: C's run is cancelled already)
+    (when r (cancel! w r ::cancelled))
+    (let [tasks (fn [acc x]
+                  (let [x (pk w x)]
+                    (if-let [kr (when (task? x) (pk w (g x rw/K-RUN)))] (assoc acc (g kr rw/ID) kr) acc)))
+          krs (as-> (sorted-map-by >) acc
+                (reduce tasks acc (some-> (g c rw/C-BASIS) seq))
+                (reduce tasks acc (some-> (g c rw/C-ADOPT) seq))
+                (reduce tasks acc (vals (g c rw/C-ADOPT-K))))]
+      (doseq [kr (vals krs)] (cancel! w (rv w kr) ::cancelled)))
+    (when cur? (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
   (let [ins (gm c rw/C-INS)
         _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
         validity (loop [acc []]
@@ -3457,9 +3611,8 @@
         (s! c rw/C-BASIS nil)
         (dotimes [i (acount b)]
           (let [x (rv w (anth b i))]
-            (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
             (when (stream? x) (close-source! w x))   ; C0: like its tasks, inside this item
-            (ref-dec! w x))))
+            (basis-release! w x))))
       (release-adoption! w c)
       (doseq [x rej] (release-adopted! w (rv w x))))
     (s! c rw/C-PENDING 0)
@@ -3478,38 +3631,427 @@
                                        (every? (comp some? second) validity))
                                 validity
                                 :invalid)))
-      ;; a run in cleanup keeps it as a tombstone (§3.2); it goes at retirement
-      (when (zero? (gl c rw/C-RUNS)) (unregister! w c)))))
+      ;; a run in cleanup keeps it as a tombstone (§3.2); it goes at retirement.
+      ;; Demoted by the backward search, other garbage may still count it:
+      ;; it goes when the last reference does (§10.10)
+      (when (zero? (gl c rw/C-RUNS))
+        ;; marked either way: a round may meet it queued again
+        (s! c rw/C-DOOMED true)
+        (when (zero? (gl c rw/REFS)) (unregister! w c))))))
+
+(declare savepoint-held?)
+
+(defn- rq-step!
+  "Rule R for a row whose retention count reached 0."
+  [w row]
+  (when (zero? (gl row rw/REFS))
+    (cond
+      (comp? row)
+      (if (g row rw/C-DOOMED)
+        (unregister! w row)
+        (do (when-not (g row rw/C-IDLE) (demote! w row))
+            ;; a run in cleanup keeps its computation as a tombstone (§3.2)
+            (when (and (g row rw/C-IDLE) (zero? (gl row rw/HANDLES)) (zero? (gl row rw/C-RUNS)))
+              (unregister! w row))))
+      (task? row)
+      (do
+        ;; §3.3 step 1.2: a computation's running task outside live
+        ;; (no creation list, edge or host wait retains it) is
+        ;; cancelled; a handle admits only a completed task (§3.4). Roots 5
+        ;; and 6 are not counted: a task parked on a pending savepoint stays
+        (when-not (g row rw/K-DONE)
+          (when-let [kr (rv w (g row rw/K-RUN))]
+            (let [o (rv w (g row rw/OWNER))]
+              (when (and o (comp? o) (not (savepoint-held? w row))) (cancel! w kr ::cancelled)))))
+        ;; a run in cleanup keeps its task as a tombstone; it goes at retirement
+        (when (and (g row rw/K-DONE) (zero? (gl row rw/HANDLES)) (nil? (rv w (g row rw/K-RUN))))
+          (unregister! w row)))
+      (source? row)
+      (when (zero? (gl row rw/HANDLES)) (unregister! w row)))))
+
+;; ---------------------------------------------------------------------------
+;; Rule R (§3.3) for retention cycles: backward search (§10.10)
+;;
+;; Reference counts miss a cycle of references nothing reaches. A row that
+;; lost a §3.2 retainer (W-PURPLE) is searched backward over its retainers
+;; until a root: a search that finds none explored a set closed under
+;; retainers and holding no root, which is outside `live` as a whole. Reads
+;; go through `peek-row` (no copy in a fork); the only writes are the
+;; demotions and cancellations of that set.
+
+(def ^:private root ::root)
+
+#?(:clj (def ^:private objects-class (Class/forName "[Ljava.lang.Object;")))
+
+(defn- pk
+  "Read-only view of a row reference, nil for anything else (a host
+   callback, nil)."
+  [w x]
+  (when #?(:clj (instance? objects-class x) :cljs (array? x)) (peek-row w x)))
+
+(defn- run-alive? [r] (and r (not (== rw/ACT-DONE (gl r rw/R-ACT)))))
+
+(defn- root-edge? [e]
+  (let [k (gl e rw/E-KIND)]
+    (or (== k rw/EK-OBSERVE) (and (== k rw/EK-WAIT) (fn? (g e rw/E-CRED))))))
+
+(defn- pinned? [w x] (some? (hs/mget (g w rw/W-PINS) (g x rw/ID))))
+
+(defn- savepoint-held?
+  "§3.1 roots 5 and 6 on the parked run's entity (the savepoint edge's
+   debtor, §2): its alive run owns an armed savepoint resource of this
+   world's own (W-ARMED), or the pending activation."
+  [w k]
+  (when-let [r (pk w (g k rw/K-RUN))]
+    (when (run-alive? r)
+      (let [armed (g w rw/W-ARMED)
+            pend (g w rw/W-PENDING-ACT)]
+        (when-let [zs (g r rw/R-RES)]
+          (loop [i 0]
+            (when (< i (acount zs))
+              (let [z (pk w (anth zs i))
+                    id (g z rw/ID)]
+                (if (and (= :savepoint (g z rw/Z-KIND)) (== rw/Z-ARMED (gl z rw/Z-PHASE))
+                         (or (and armed (some? (hs/oset-get armed id)))
+                             (and pend (== (long pend) (long id)))))
+                  true
+                  (recur (inc i)))))))))))
+
+(defn- add-edge-retainers!
+  "An edge's own retainers, added to `out`: the search steps over edges."
+  [w e out]
+  (cond
+    (root-edge? e) (aadd! out root)
+    (== rw/EK-DEP (gl e rw/E-KIND))
+    (do (let [c (pk w (g e rw/E-CRED))] (when (and c (not (g c rw/C-IDLE))) (aadd! out c)))
+        (when-let [a (pk w (g e rw/E-ACT))] (aadd! out a)))
+    :else (when-let [a (pk w (g e rw/E-CRED))] (aadd! out a))))
+
+(defn- add-retainers!
+  "Adds the §3.2 retainers of row `x` to `out` (rows, or ::root for a §3.1
+   root), cheap ones first, through reverse pointers; with `inline?` an
+   edge is replaced by its own retainers. A scope's scan of its tasks is
+   `add-scan!`, done last and only when needed."
+  [w x out inline?]
+  (let [t (gl x rw/TYPE)]
+    (cond
+      (or (== t rw/T-COMP) (== t rw/T-TASK))
+      (let [comp (== t rw/T-COMP)
+            cr (pk w (g x (if comp rw/C-CREATOR rw/K-CREATOR)))
+            bs (g x (if comp rw/C-BASES rw/K-BASES))
+            r (pk w (g x (if comp rw/C-RUN rw/K-RUN)))
+            outs (g x rw/OUTS)]
+        (when (or (pinned? w x) (and (not comp) (savepoint-held? w x))) (aadd! out root))
+        (when cr (aadd! out cr))
+        (dotimes [i (acount outs)]
+          (let [e (pk w (anth outs i))] (if inline? (add-edge-retainers! w e out) (aadd! out e))))
+        (cond (nil? bs) nil
+              (map? bs) (doseq [[h] (vals bs)] (aadd! out (pk w h)))
+              :else (aadd! out (pk w bs)))
+        (when (run-alive? r) (aadd! out r)))
+
+      (== t rw/T-RUN)
+      (let [e (pk w (g x rw/R-OF)) id (g x rw/ID)]
+        (when (and (task? e) (= id (some-> (pk w (g e rw/K-RUN)) (g rw/ID)))) (aadd! out e))
+        (when (and (comp? e) (not (g e rw/C-IDLE)) (= id (some-> (pk w (g e rw/C-RUN)) (g rw/ID)))
+                   (or (run-alive? x) (== (gl x rw/R-EPOCH) (gl e rw/C-EPOCH))))
+          (aadd! out e))
+        (when (task? e)
+          (let [o (pk w (g e rw/OWNER))]
+            (when (and o (== rw/T-SCOPE (gl o rw/TYPE)) (some? (hs/oset-get (g o rw/S-TASKS) (g e rw/ID))))
+              (aadd! out o)))))
+
+      (== t rw/T-SCOPE)
+      (let [cs (g x rw/S-CHILDREN)
+            r (pk w (g x rw/S-RUN))]
+        (when (or (= (g x rw/ID) (g (g w rw/W-ROOT) rw/ID))
+                  (and (= :explicit (g x rw/S-KIND)) (g x rw/S-OPEN)))
+          (aadd! out root))
+        (dotimes [i (acount cs)] (aadd! out (pk w (anth cs i))))
+        (when (run-alive? r) (aadd! out r)))
+
+      (== t rw/T-ACT)
+      (let [r (pk w (g x rw/A-RUN))]
+        (when (and (run-alive? r) (= (g x rw/ID) (some-> (pk w (g r rw/R-ACTV)) (g rw/ID)))) (aadd! out r)))
+
+      (== t rw/T-EDGE) (add-edge-retainers! w x out)
+
+      :else nil)))
+
+(defn- add-scan!
+  "A scope's last retainers: the alive task runs whose run scope was never
+   materialized hold it through that scope (the parent rule, Z#26)."
+  [w x out]
+  (when (== rw/T-SCOPE (gl x rw/TYPE))
+    (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
+      (let [k (pk w k) r (pk w (g k rw/K-RUN))]
+        (when (and (run-alive? r) (nil? (g r rw/R-SROW))) (aadd! out r))))))
+
+(defn ^:no-doc retainers
+  "The §3.2 retainers of row `x` (rows, or ::root for a §3.1 root): the
+   reverse of the retention edges, read through reverse pointers. Lemma R
+   of §10.10: exactly the rows that have `x` as a successor; verify mode
+   checks it against `verify/retention-graph`."
+  [w x]
+  (let [out (alist)]
+    (add-retainers! w x out false)
+    (add-scan! w x out)
+    (vec out)))
+
+;; The search memo of a `rule-r!` call: ID -> ::dead in one map, kept for
+;; the call; ID -> ::live | ::busy in another, replaced after each round.
+(defn- memo-new [] (object-array [(hs/lmap) (hs/lmap)]))
+(defn- memo-get [^objects m id] (or (hs/mget (aget m 0) id) (hs/mget (aget m 1) id)))
+(defn- memo-put! [^objects m id v] (hs/mput! (aget m (if (= v ::dead) 0 1)) id v))
+(defn- memo-del! [^objects m id] (hs/mdel! (aget m 1) id))
+
+(defn- search!
+  "Backward search from `x`: true once a root path is found (its rows are
+   live); false when the explored rows, all in `visited`, have none (they
+   are dead). Iterative (chains are deep), stepping over edges; a frame is
+   [row retainers next-index scanned?]. `memo`: ID -> ::live | ::dead |
+   ::busy for this pass."
+  [w memo x visited]
+  (let [stack (alist)
+        live! (fn [stack]
+                ;; the rows on the stack are a root path's
+                (dotimes [i (acount stack)]
+                  (let [^objects fr (anth stack i)] (memo-put! memo (g (aget fr 0) rw/ID) ::live))))
+        enter! (fn [y]
+                 (let [out (alist)]
+                   (add-retainers! w y out true)
+                   (memo-put! memo (g y rw/ID) ::busy)
+                   (aadd! visited y)
+                   (aadd! stack (object-array [y out 0 false]))))]
+    (enter! x)
+    (loop []
+      (if (zero? (acount stack))
+        false
+        (let [^objects fr (anth stack (dec (acount stack)))
+              out (aget fr 1)
+              i (long (aget fr 2))]
+          (cond
+            (< i (acount out))
+            (let [r (anth out i)]
+              (aset fr 2 #?(:clj (Long/valueOf (unchecked-inc i)) :cljs (inc i)))
+              (if (identical? r root)
+                (do (live! stack) true)
+                (let [m (memo-get memo (g r rw/ID))]
+                  (cond
+                    (= m ::live) (do (live! stack) true)
+                    (some? m) (recur)
+                    :else (do (enter! r) (recur))))))
+            (not (aget fr 3))
+            (do (aset fr 3 true) (add-scan! w (aget fr 0) out) (recur))
+            :else (do (apop! stack) (recur))))))))
+
+(defn- live-row?
+  "Whether a root reaches `x`, decided with `memo` (shared by a `rule-r!`
+   call); the rows of a search that found no root are dead: added to `dead`
+   (a volatile sorted map) and to `todo` (optional)."
+  [w memo dead todo x]
+  (let [m (memo-get memo (g x rw/ID))]
+    (cond
+      (= m ::live) true
+      (some? m) false
+      :else
+      (let [visited (alist)]
+        (if (search! w memo x visited)
+          (do ;; rows that failed only on a row of the stack are unknown again
+            (dotimes [j (acount visited)]
+              (let [id (g (anth visited j) rw/ID)]
+                (when (= ::busy (memo-get memo id)) (memo-del! memo id))))
+            true)
+          (do (dotimes [j (acount visited)]
+                (let [y (anth visited j)]
+                  (memo-put! memo (g y rw/ID) ::dead)
+                  (vswap! dead assoc (g y rw/ID) y)
+                  (when todo (aadd! todo y))))
+              false))))))
+
+(defn- add-successors!
+  "Adds the §3.2 successors of row `x` that Rule R may have to act on, or
+   that lead to such rows, to `out` (the forward direction of
+   `add-retainers!`; sources and resources are leaves)."
+  [w x out]
+  (let [t (gl x rw/TYPE)
+        add! (fn [y] (when-let [y (pk w y)] (aadd! out y)))
+        add-all! (fn [l] (when l (dotimes [i (acount l)] (add! (anth l i)))))]
+    (cond
+      (== t rw/T-COMP)
+      (when-not (g x rw/C-IDLE)
+        (when-let [r (pk w (g x rw/C-RUN))]
+          (when (or (run-alive? r) (== (gl r rw/R-EPOCH) (gl x rw/C-EPOCH))) (aadd! out r)))
+        (add-all! (g x rw/C-INS))
+        (add-all! (g x rw/C-BASIS))
+        (add-all! (g x rw/C-ADOPT))
+        (doseq [y (vals (g x rw/C-ADOPT-K))] (add! y))
+        (when-let [l (g x rw/C-ADOPT-BASE)]
+          (dotimes [i (acount l)] (when-let [e (pk w (anth l i))] (add! (g e rw/E-DEBTOR))))))
+
+      (== t rw/T-RUN)
+      (when (run-alive? x)
+        (add! (g x rw/R-OF))
+        (add! (g x rw/R-ACTV))
+        (if-let [sc (g x rw/R-SROW)]
+          (add! sc)
+          (let [k (pk w (g x rw/R-OF))]
+            (when (task? k)
+              (let [o (pk w (g k rw/OWNER))]
+                (when (and o (== rw/T-SCOPE (gl o rw/TYPE))) (aadd! out o)))))))
+
+      (== t rw/T-ACT)
+      (when-let [^objects ms (g x rw/A-MEMBERS)]
+        (dotimes [i (alength ms)]
+          (let [e (pk w (aget ms i))]
+            (when (and e (== rw/EK-WAIT (gl e rw/E-KIND))) (aadd! out e)))))
+
+      (== t rw/T-SCOPE)
+      (do (add! (g x rw/S-PARENT))
+          (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
+            (when-let [k (pk w k)] (add! (g k rw/K-RUN)))))
+
+      (== t rw/T-TASK) (add! (g x rw/K-RUN))
+      (== t rw/T-EDGE) (add! (g x rw/E-DEBTOR))
+      :else nil)))
+
+(defn- searchable? [x]
+  (let [t (gl x rw/TYPE)]
+    (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-RUN) (== t rw/T-SCOPE) (== t rw/T-ACT) (== t rw/T-EDGE))))
+
+(defn- dead-closure!
+  "§3.3: everything outside `live` that the dead rows of `dead` lead to: the
+   forward successors no root reaches (a backward search with `memo`),
+   transitively, added to `dead`."
+  [w memo dead]
+  (let [todo (alist)
+        out (alist)]
+    (doseq [y (vals @dead)] (aadd! todo y))
+    (loop []
+      (when (pos? (acount todo))
+        (aclear! out)
+        (add-successors! w (apop! todo) out)
+        (dotimes [i (acount out)]
+          (let [y (anth out i)]
+            (when (and (searchable? y) (nil? (memo-get memo (g y rw/ID))))
+              (live-row? w memo dead todo y))))
+        (recur)))))
+
+(defn- act-dead!
+  "One §3.3 round on the rows outside `live` (`dead`, by ID): every alive run
+   cancelled (step 1.2), then every non-idle computation demoted (step 1.3),
+   each newest first, the model's table order. A task cancelled while its
+   awaiting computation's run is still parked delivers to it (the edge is
+   consumed); one whose awaiting run is cancelled already invalidates it. A
+   dead scope no longer holds its parent; it stays dead (nothing live reaches
+   it again), so its parent is queued once."
+  [w dead]
+  (let [ys (vals (rseq dead))]
+    (doseq [y ys]
+      (when (and (== rw/T-RUN (gl y rw/TYPE)) (run-alive? (pk w y)))
+        (let [r (rv w y)]
+          (cancel! w r ::cancelled)
+          (let [x (pk w (g r rw/R-OF))]
+            (when (and (comp? x) (== (gl r rw/R-EPOCH) (gl x rw/C-EPOCH)))
+              (comp-run-cancelled! w (rv w x)))))))
+    (doseq [y ys]
+      (when (comp? y)
+        (let [c (pk w y)]
+          (when (and c (not (g c rw/C-IDLE)) (not (g c rw/C-DOOMED)))
+            (demote! w (rv w y))))))
+    (doseq [y ys]
+      (when (and (== rw/T-SCOPE (gl y rw/TYPE)) (not (g (pk w y) rw/S-DEAD)))
+        (let [sc (rv w y)]
+          (s! sc rw/S-DEAD true)
+          (purple! w (g sc rw/S-PARENT)))))))
+
+(defn- cycle-pass!
+  "§3.3 for retention cycles (§10.10): searches every candidate of
+   W-PURPLE; the sets found dead, and what they lead to outside `live`, are
+   one round (`act-dead!`)."
+  [w memo]
+  (let [pq (g w rw/W-PURPLE)
+        cands (acopy pq)
+        dead (volatile! (sorted-map))]
+    (aclear! pq)
+    (when (some? (g w rw/W-REG)) (when-let [f (:pass @verify-checks)] (f w)))
+    (dotimes [i (acount cands)]
+      (let [x (pk w (anth cands i))]
+        (when (and x (nil? (memo-get memo (g x rw/ID)))
+                   (cond (comp? x) (and (pos? (gl x rw/REFS)) (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
+                         ;; a task at count 0 that a savepoint held is searched too
+                         (task? x) (run-alive? (pk w (g x rw/K-RUN)))
+                         :else (== rw/T-SCOPE (gl x rw/TYPE))))
+          (live-row? w memo dead nil x))))
+    (when (seq @dead)
+      (dead-closure! w memo dead)
+      (act-dead! w @dead))))
+
+(defn- forget-live!
+  "After a round: its demotions cancelled tasks that roots held (step 1.3),
+   so `live` may have shrunk; the rows found dead stay dead. O(1): the
+   round's entries live in their own map."
+  [^objects memo]
+  (when memo (aset memo 1 (hs/lmap))))
+
+(defn- rq-seed?
+  "A row at retention count 0 that Rule R acts on (§3.3): a non-idle
+   computation, or a running task of a computation's."
+  [w x]
+  (and (zero? (gl x rw/REFS))
+       (cond (comp? x) (and (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
+             (task? x) (and (not (g x rw/K-DONE))
+                            (run-alive? (pk w (g x rw/K-RUN)))
+                            (some-> (pk w (g x rw/OWNER)) comp?)
+                            ;; roots 5 and 6 are not counted in REFS
+                            (not (savepoint-held? w x)))
+             :else false)))
+
+(defn- rule-r-rounds!
+  "The rounds of `rule-r!` (see there)."
+  [w rq pq]
+  (let [memo (volatile! nil)
+        memo! #(or @memo (vreset! memo (memo-new)))]
+    (loop []
+      (cond
+        (pos? (acount rq))
+        (let [xs (acopy rq)
+              dead (volatile! nil)]
+          (aclear! rq)
+          (dotimes [i (acount xs)]
+            (let [x (pk w (anth xs i))]
+              (when (and x (rq-seed? w x))
+                (let [m (memo!)]
+                  (memo-put! m (g x rw/ID) ::dead)
+                  (vswap! dead (fnil assoc (sorted-map)) (g x rw/ID) x)))))
+          (when @dead
+            (dead-closure! w (memo!) dead)
+            (act-dead! w @dead)
+            (forget-live! @memo))
+          ;; what counts alone decide: unregistering, tombstones (rows queued
+          ;; again by the round come next)
+          (loop [i (dec (acount xs))]
+            (when-not (neg? i)
+              (rq-step! w (rv w (anth xs i)))
+              (recur (dec i))))
+          (recur))
+        (and pq (pos? (acount pq))) (do (cycle-pass! w (memo!)) (forget-live! @memo) (recur))
+        :else nil))))
 
 (defn- rule-r!
-  "Processes rows whose retention count reached 0."
+  "§3.3: rows whose retention count reached 0 (W-RQ), then the rows that may
+   have lost their last root path (W-PURPLE), to a fixpoint. Each queued
+   batch is one round: the rows to act on, with what they lead to outside
+   `live`, all runs cancelled before any computation is demoted. One search
+   memo serves the call: a row found dead stays dead, while a row found
+   live is searched again after each round, whose demotions may cancel
+   tasks that roots held (step 1.3)."
   [w]
-  (let [rq (g w rw/W-RQ)]
-    (loop []
-      (when (pos? (acount rq))
-        (let [row (rv w (apop! rq))]
-          (when (zero? (gl row rw/REFS))
-            (cond
-              (comp? row)
-              (do (when-not (g row rw/C-IDLE) (demote! w row))
-                  ;; a run in cleanup keeps its computation as a tombstone (§3.2)
-                  (when (and (g row rw/C-IDLE) (zero? (gl row rw/HANDLES)) (zero? (gl row rw/C-RUNS)))
-                    (unregister! w row)))
-              (task? row)
-              (do
-                ;; §3.3 step 1.2: a computation's running task outside live
-                ;; (no creation list, edge or host wait retains it) is
-                ;; cancelled; a handle admits only a completed task (§3.4)
-                (when-not (g row rw/K-DONE)
-                  (when-let [kr (rv w (g row rw/K-RUN))]
-                    (let [o (rv w (g row rw/OWNER))]
-                      (when (and o (comp? o)) (cancel! w kr ::cancelled)))))
-                ;; a run in cleanup keeps its task as a tombstone; it goes at retirement
-                (when (and (g row rw/K-DONE) (zero? (gl row rw/HANDLES)) (nil? (rv w (g row rw/K-RUN))))
-                  (unregister! w row)))
-              (source? row)
-              (when (zero? (gl row rw/HANDLES)) (unregister! w row)))))
-        (recur)))))
+  (let [rq (g w rw/W-RQ)
+        pq (g w rw/W-PURPLE)]
+    ;; most commits queue nothing: no allocation then
+    (when (or (pos? (acount rq)) (and pq (pos? (acount pq))))
+      (rule-r-rounds! w rq pq))))
 
 ;; ---------------------------------------------------------------------------
 ;; Drain
@@ -3621,12 +4163,27 @@
 
 (declare activate-dormant! normalize! retire-local!)
 
+(defn- inherited-rule-r!
+  "§8.1 F6: a derived world's first gate entry collects what it inherited
+   outside `live` (the parent's savepoints are not its roots, §10.10 T-c)
+   before its first item, normalization or dormant activation: the model
+   normalizes the world at derivation. After T28, whose commit runs Rule R
+   itself."
+  [w]
+  (when (g w rw/W-RETIRE) (retire-local! w))
+  (when-let [pq (g w rw/W-PURPLE)] (when (pos? (acount pq)) (rule-r! w))))
+
 (defn- first-entry!
   "Z#77: before anything else at a fork's first gate entry, the fork-local
-   runs it inherited are retired (T28, F6)."
-  #?(:clj {:inline (fn [w] `(let [w# ~w] (when (g w# rw/W-RETIRE) (retire-local! w#))))})
+   runs it inherited are retired (T28, F6), and what it inherited outside
+   `live` is collected (`inherited-rule-r!`). Between items both queues
+   are empty."
+  #?(:clj {:inline (fn [w] `(let [w# ~w]
+                              (when (or (g w# rw/W-RETIRE) (some-> (g w# rw/W-PURPLE) acount pos?))
+                                (inherited-rule-r! w#))))})
   [w]
-  (when (g w rw/W-RETIRE) (retire-local! w)))
+  (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
+    (inherited-rule-r! w)))
 
 (defn- run-turn!
   "H2: processes ingress items and internal work up to the budget, or until
@@ -4533,31 +5090,46 @@
   (control-ex "instance not activated: only writes before activate! (S3)" {:spindel/unborn true}))
 
 (defn- calling-frame
-  "Marks the caller of a host operation, so its item can tell whether it runs
-   while that caller is still waiting on it (JVM: the caller's thread)."
+  "Marks the caller of a host operation while it is in the call, so its item
+   can tell whether it runs for a caller still waiting on it, and leave a
+   refusal for it (`shut-roots!`)."
   []
-  #?(:clj (Thread/currentThread) :cljs (volatile! true)))
+  (volatile! #?(:clj (Thread/currentThread) :cljs true)))
 
 (defn- in-calling-frame? [m]
-  #?(:clj (identical? m (Thread/currentThread)) :cljs @m))
+  #?(:clj (identical? @m (Thread/currentThread)) :cljs (true? @m)))
 
-(defn- leave-calling-frame! [m]
-  #?(:clj nil :cljs (vreset! m false)))
+(defn- leave-calling-frame!
+  "Ends the call marked `m`; a refusal its item left stays for `refused!`."
+  [m]
+  (when (in-calling-frame? m) (vreset! m nil))
+  nil)
+
+(defn- refused!
+  "After `leave-calling-frame!`: throws the refusal the item of the call
+   marked `m` left for its caller, if any."
+  [m]
+  (when-let [e @m] (throw e)))
 
 (defn- shut-roots!
   "T21/Z#40/Z#68: a released world takes no new root. Host items are refused
    at ingress, but a cleanup slice may still run host operations of its own
    world (Z#40: write, deliver, post, release, close); an observe or a pin
    from there would add a root after T21 revoked them, and a computation it
-   demands could run after the world completed. The refusal throws to a
-   caller still waiting on the operation (`m`, its calling frame). An item
-   admitted before T21 but processed after it, in a turn another thread
-   drains, is revoked as T21 revokes roots instead (true): its observe
-   callback receives ::released, its pin is dropped. Thrown there, the
-   refusal would reach the draining thread, not the caller."
+   demands could run after the world completed. The refusal reaches a
+   caller still in the operation (`m`, its calling frame): the item leaves
+   it in `m` (`:refused`) and the caller throws it once the item returned
+   (`refused!`). Thrown in the item, it would be lost when the caller's own
+   thread processes the item in a turn, where a throw is isolated. An item
+   admitted before T21 but processed after it, after its caller returned or
+   in a turn another thread drains, is revoked as T21 revokes roots instead
+   (`:revoked`): its observe callback receives ::released, its pin is
+   dropped."
   [w m]
   (when (g w rw/W-RELEASED)
-    (if (in-calling-frame? m) (throw (released-ex)) true)))
+    (if (in-calling-frame? m)
+      (do (vreset! m (released-ex)) :refused)
+      :revoked)))
 
 (defn observe!
   "T8: `cb` receives (value err?) with its newest pending result. Returns an unobserve fn."
@@ -4567,28 +5139,31 @@
         ev (volatile! nil)
         m (calling-frame)]
     (when-not (g w rw/W-RELEASED) (require-body!))
-    (when (g w rw/W-UNBORN) (throw (unborn-ex)))
+    ;; T21 first: a released (E4-discarded) instance refuses with ::released
+    (when (and (g w rw/W-UNBORN) (not (g w rw/W-RELEASED))) (throw (unborn-ex)))
     (admit-change! w)
     (try
       (gated w
-             (cond
-               (shut-roots! w m)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
-               ;; C2: sealed meanwhile (admitted before the seal)
-               (host-sealed? w)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
-               :else
-               (let [d (row-of h)]
-                 (if (stream? d)
-                   ;; a stream is read through its positions (as value-async, C0)
-                   (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-                   (let [e (link! w rw/EK-OBSERVE cb d 0)]
-                     (vreset! ev e)
-                     (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
-                     (deliver-observe! w e)
-                     (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
-                     (demand! w d))))))
+             (case (shut-roots! w m)
+               :refused nil
+               :revoked (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+               (cond
+                 ;; C2: sealed meanwhile (admitted before the seal)
+                 (host-sealed? w)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
+                 :else
+                 (let [d (row-of h)]
+                   (if (stream? d)
+                     ;; a stream is read through its positions (as value-async, C0)
+                     (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                     (let [e (link! w rw/EK-OBSERVE cb d 0)]
+                       (vreset! ev e)
+                       (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
+                       (deliver-observe! w e)
+                       (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
+                       (demand! w d)))))))
       (finally (leave-calling-frame! m)))
+    (refused! m)
     (fn []
       (withdraw!
        (fn []
@@ -4617,7 +5192,8 @@
                  (hs/mput! pins (id-of x) [x (inc n)])
                  (ref-inc! x)
                  (commit! w [:pin (g x rw/ID)]))))
-      (finally (leave-calling-frame! m))))
+      (finally (leave-calling-frame! m)))
+    (refused! m))
   h)
 
 (defn unpin! [h]
@@ -5225,6 +5801,7 @@
             (unregister! w z)))
         (s! r rw/R-RES nil))
       (s! r rw/R-ACT rw/ACT-DONE)
+      (run-ended! w r)
       (s! r rw/R-MODE 1)
       (s! r rw/R-SLICE false)
       (s! r rw/R-INFIN nil)
@@ -5266,6 +5843,9 @@
   [w z res]
   (if (== rw/Z-ARMED (gl z rw/Z-PHASE))
     (let [[v err?] res]
+      ;; §10.10 T4: a savepoint that fires ends roots 5 and 6 for its run's entity
+      (when (= :savepoint (g z rw/Z-KIND))
+        (when-let [r (g z rw/OWNER)] (purple! w (g (peek-row w r) rw/R-OF))))
       (s! z rw/Z-PHASE rw/Z-FIRED)
       (hs/oset-del! (armed-set w) (id-of z))
       (s! z rw/Z-RESULT v)
@@ -5990,6 +6570,11 @@
   []
   (require-body!)
   (let [r (or (processing-run*) (throw (ex-info "with-scope outside a body" {})))
+        ;; a run cancelled during its slice (Rule R inside one of its own
+        ;; commits) opens no root under its dead scopes: the body unwinds as
+        ;; at an effect. Its finally regions, run in cleanup, still may.
+        _ (when (and (== rw/ACT-DONE (gl r rw/R-ACT)) (zero? (long (or (g r rw/R-INFIN) 0))))
+            (throw (cancelled-ex ::cancelled)))
         w (processing-world*)
         p (current-scope! w r)
         s (new-scope w (alloc-id! w) :explicit p)]
@@ -6050,6 +6635,8 @@
                    (s! rs rw/S-PARENT s)
                    (aadd! (gm s rw/S-CHILDREN) rs))
                  (s! k rw/OWNER s)
+                 ;; §10.10 T5: the old owner no longer holds the task's run
+                 (purple! w old)
                  (remove-scope-if-empty! w old)
                  (commit! w [:detach (g k rw/ID) (g s rw/ID)])))))
     h))
@@ -6148,8 +6735,11 @@
     ;; (T28), with what this world has not retired itself (a basis)
      (s! c rw/W-LOCAL nil)
      (s! c rw/W-RETIRE (let [l (g w rw/W-LOCAL)] (if l (cons l (g w rw/W-RETIRE)) (g w rw/W-RETIRE))))
-     (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ]]
+     (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ rw/W-PURPLE]]
        (s! c i (hs/lcopy (g w i))))
+     ;; §3.1 root 6 stays with the parent (`pubs` start empty, §8.1): the
+     ;; runs parked on its savepoints may have lost their last root path here
+     (when armed (inherited-savepoints! w c (hs/oset-vals armed)))
      ;; Resource joins are host-local. The child's first turn acknowledges
      ;; every inherited non-armed resource through W-DISCHARGE. Only
      ;; finalizer slices have work to replay from the parent's cleanup queue.
@@ -6230,7 +6820,7 @@
     (s! c rw/W-WATCHES (lt/index))
     (s! c rw/W-SWEEP-PENDING (hs/flag false))
     (s! c rw/W-META-CLOSED false)
-    (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ]]
+    (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ rw/W-PURPLE]]
       (s! c i (hs/lcopy (g b i))))
     (s! c rw/W-PINS (hs/mcopy (g b rw/W-PINS)))
     (s! c rw/W-ROOTS (hs/mcopy (g b rw/W-ROOTS)))
@@ -7034,7 +7624,13 @@
    savepoint resource and parks on it (T17), and a publication is offered to
    the handler, holding a frozen basis of the world at this commit; without
    one the effect is the identity on `payload`. The resource has no
-   controller: cancelled, it joins at once."
+   controller: cancelled, it joins at once. No savepoint is armed in a
+   released world (T21, §8.2 S1): a run still live after the release (held
+   by an open explicit scope outside the root scope's subtree, or by a
+   pending publication) fails the effect with ::released in its body,
+   before any state change, as a creation there throws. A run that is not
+   live was cancelled by T21's Rule R and unwinds instead. Other resources
+   (timer, offload, op, external) still arm: they complete on their own."
   [site payload k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
@@ -7045,6 +7641,7 @@
                 (nil? h) (k payload)
                 (comp? (rv w (g r rw/R-OF))) (ek (ex-info "savepoint in a computation body is not supported" {}))
                 (> (long (or (aget (ctx) 2) 0)) 1) (ek (ex-info "savepoint in a nested slice is not supported yet" {}))
+                (g w rw/W-RELEASED) (ek (released-ex))
                 :else
                 (arm-and-park! r :savepoint k ek
                                (fn [w z]
@@ -7090,22 +7687,37 @@
   (require-body!)
   (compare-and-set! state expected claimed))
 
+(defn- admit-owner!
+  "Admission of an owner's operation on its world's own publication (S2,
+   S7, S9): refused as any host admission in a shut world (a frozen basis,
+   an unpublished F7 child), but not for a release. T21 keeps a pending
+   publication a root until its owner ends it, so whether its savepoint is
+   still armed is decided in the item, under the gate; a check of the
+   release before the item would race T21 committing meanwhile."
+  [w]
+  (when (and (g w rw/W-SHUT) (not (g w rw/W-RELEASED))) (admit-world! w)))
+
 (defn resume!
-  "S2: continues the publication's savepoint with `v`, at most once."
+  "S2: continues the publication's savepoint with `v`, at most once. In a
+   released world its own pending publication can still be resumed: the
+   savepoint is an outstanding resource, whose completion T21 admits."
   [pub v]
   (require-body!)
   (let [state (:state pub)
         w (publication-world pub false)]
     (when (= :pending @state)
       (when w
-        (gated w
-               (when (= :pending @state)
-                 (let [zid (:act pub)]
-                   (if-let [z (sp-res w zid)]
-                     (do (reset! state :resumed)
-                         (let-go-world! pub)
-                         (sp-fire! w z v))
-                     (refuse! w [:resource-fire zid]))))))))
+        (admit-owner! w)
+        (admit-host-domain! w false)
+        (ingress* w
+                  #(when (= :pending @state)
+                     (let [zid (:act pub)]
+                       (if-let [z (sp-res w zid)]
+                         (do (reset! state :resumed)
+                             (let-go-world! pub)
+                             (sp-fire! w z v))
+                         (refuse! w [:resource-fire zid]))))
+                  false))))
   nil)
 
 (defn- abandon-act!
@@ -7114,7 +7726,7 @@
   [w zid state on-accept]
   (when (= :pending @state)
     ;; S7 is release-like, including when called from a local finalizer.
-    (admit-world! w)
+    (admit-owner! w)
     (dispatch-after! w
                      #(when (= :pending @state)
                         (if-let [z (sp-res w zid)]

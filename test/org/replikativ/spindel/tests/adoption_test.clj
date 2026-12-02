@@ -313,16 +313,29 @@
                       (when (even? v) (task (await never) v))
                       (await never)))
             u (core/observe! c (fn [_ _]))
-            census #(do (verify/gc-settle! w)
-                        (core/host-call! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
-                                                                    (vals (aget ^objects w rw/W-REG)))))))]
+            census1 #(do (verify/gc-settle! w)
+                         (core/host-call! w (fn [] (frequencies (map (fn [r] (aget ^objects r rw/TYPE))
+                                                                     (vals (aget ^objects w rw/W-REG)))))))
+            ;; once it stops changing (bounded): a collection can still be
+            ;; releasing rows after one settle, more so with Rule R's
+            ;; reference checks on (-Dspindel.verify.rule-r)
+            census #(loop [n 0 prev nil]
+                      (let [c (census1)]
+                        (if (or (= c prev) (>= n 20)) c (recur (inc n) c))))]
         (dotimes [i 100] (core/write! s (inc i)))
         (let [before (census)]
           (dotimes [i 10000] (core/write! s (+ 101 i)))
           ;; coalesced writes can leave the previous run's task in the adoption
           ;; basis beside the current one (with its run, activation and wait
           ;; edge): the last two runs, never more
-          (let [after (census)]
+          ;; handle drops (T19) reach the world after the collector found
+          ;; them: under load later than one gc-settle!, so the census is
+          ;; retaken until it is within the bound, at most 10 s
+          (let [deadline (+ (System/currentTimeMillis) 10000)
+                after (loop [c (census)]
+                        (if (or (<= (get c rw/T-TASK 0) 2) (> (System/currentTimeMillis) deadline))
+                          c
+                          (recur (census))))]
             (is (<= (get after rw/T-TASK 0) 2) (str before " -> " after))
             (is (<= (get after rw/T-RUN 0) 3) (str before " -> " after))
             (is (<= (reduce + (vals after)) (+ 4 (reduce + (vals before)))) (str before " -> " after))

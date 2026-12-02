@@ -2,7 +2,8 @@
   "Reference Rule R (§3): `live(W)` by a full trace from the §3.1 roots over
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require #?(:clj [clojure.test :as ct])
+            [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw #?@(:clj [:refer [acount anth aput!]])])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [acount anth aput!]])))
@@ -12,8 +13,10 @@
 
 (defn- rows [w] (hs/mvals (f w rw/W-REG)))
 
+#?(:clj (def ^:private objects-class (Class/forName "[Ljava.lang.Object;")))
+
 (defn- row-array? [x]
-  #?(:clj (instance? (Class/forName "[Ljava.lang.Object;") x)
+  #?(:clj (instance? objects-class x)
      :cljs (array? x)))
 
 (def ^:dynamic *reg* nil)
@@ -33,6 +36,19 @@
           done? (== rw/ACT-DONE (long (f r rw/R-ACT)))]
       (when (or current? (not done?)) r))))
 
+(defn- run-scope-or-parent
+  "§3.2 run -> its run scope -> that scope's parent. The engine materializes
+   a run scope on first use (`run-scope!`); every run has one in the spec and
+   the model, with the task's owner scope as parent (Z#26). An
+   unmaterialized run scope owns nothing, so it stands for its parent: the
+   owner scope of the run's task, or none."
+  [r]
+  (or (f r rw/R-SROW)
+      (let [x (canon (f r rw/R-OF))]
+        (when (== rw/T-TASK (t x))
+          (let [o (canon (f x rw/OWNER))]
+            (when (and (row-array? o) (== rw/T-SCOPE (t o))) o))))))
+
 ;; MVCC: a reference may name another world's live row; its fields are read
 ;; through the world's own row (`canon`), never from the reference itself.
 (defn- successors* [row]
@@ -47,7 +63,7 @@
     rw/T-RUN (when-not (== rw/ACT-DONE (long (f row rw/R-ACT)))
                (concat [(f row rw/R-OF)]
                        (some-> (f row rw/R-ACTV) list)
-                       (some-> (f row rw/R-SROW) list)
+                       (some-> (run-scope-or-parent row) list)
                        (f row rw/R-RES)))
     rw/T-ACT (let [x (canon (f (canon (f row rw/A-RUN)) rw/R-OF))]
                (concat (when (== rw/T-COMP (t x))
@@ -61,6 +77,25 @@
 
 (defn- successors [row] (map canon (successors* row)))
 
+(defn- savepoint-roots
+  "§3.1 roots 5 and 6. A publication whose savepoint edge is armed (root 6)
+   and an unborn instance's `pending-activation` (root 5) retain that edge,
+   and the edge's debtor is the parked run's body entity (§2, savepoint
+   edges). The engine represents the edge as a wait on a savepoint resource
+   owned by the run: this world's own armed ones (`W-ARMED`; a fork's
+   inherited ones are dormant and its `pubs` start empty, §8.1), and the one
+   `W-PENDING-ACT` names (inherited, dormant). A publication's handle is not
+   tracked by the engine: one dropped while pending abandons its run (S7) as
+   a later item, so until then its savepoint stays a root."
+  [w]
+  (let [sp? (fn [z] (and (= :savepoint (f z rw/Z-KIND)) (== rw/Z-ARMED (long (f z rw/Z-PHASE)))))
+        entity (fn [z] (some-> (canon (f z rw/OWNER)) (f rw/R-OF) canon))
+        own (filter sp? (map canon (some-> (f w rw/W-ARMED) hs/oset-vals)))
+        pending (when-some [zid (f w rw/W-PENDING-ACT)]
+                  (filter #(and (== (long zid) (long (f % rw/ID))) (sp? %))
+                          (map canon (concat (some-> (f w rw/W-ARMED) hs/oset-vals) (f w rw/W-DORMANT)))))]
+    (keep entity (concat own pending))))
+
 (declare live*)
 
 (defn live
@@ -69,18 +104,21 @@
   (binding [*reg* (f w rw/W-REG)]
     (live* w)))
 
-(defn- live* [w]
-  (let [reg (rows w)
-        roots (map canon (concat [(f w rw/W-ROOT)]
+(defn- roots* [w reg]
+  (map canon (concat [(f w rw/W-ROOT)]
                       ;; open explicit scopes (§3.1)
-                                 (filter #(and (== rw/T-SCOPE (t %)) (= :explicit (f % rw/S-KIND)) (f % rw/S-OPEN)) reg)
-                                 (map first (vals (f w rw/W-PINS)))
+                     (filter #(and (== rw/T-SCOPE (t %)) (= :explicit (f % rw/S-KIND)) (f % rw/S-OPEN)) reg)
+                     (map first (vals (f w rw/W-PINS)))
+                     (savepoint-roots w)
                       ;; observe edges, and host awaits (pending host promises)
-                                 (filter #(and (== rw/T-EDGE (t %))
-                                               (let [k (long (f % rw/E-KIND))]
-                                                 (or (== k rw/EK-OBSERVE)
-                                                     (and (== k rw/EK-WAIT) (fn? (f % rw/E-CRED))))))
-                                         reg)))
+                     (filter #(and (== rw/T-EDGE (t %))
+                                   (let [k (long (f % rw/E-KIND))]
+                                     (or (== k rw/EK-OBSERVE)
+                                         (and (== k rw/EK-WAIT) (fn? (f % rw/E-CRED))))))
+                             reg))))
+
+(defn- live* [w]
+  (let [roots (roots* w (rows w))
         seen (hs/imap)]
     (loop [todo (vec roots)]
       (when-let [x (peek todo)]
@@ -90,6 +128,178 @@
             (do (hs/mput! seen x true)
                 (recur (into todo (remove nil?) (successors x))))))))
     seen))
+
+(defn- row-id [x] (when (row-array? x) (f x rw/ID)))
+
+(defn retention-graph
+  "§3.2 as data, for comparing a Rule R mechanism's own account of who
+   retains what (`retention-violations`): `:succ` maps the ID of every
+   registered row to the IDs of its successors, `:roots` holds the IDs of the
+   §3.1 roots, `:type` each row's type and `:of` each run's body entity."
+  [w]
+  (binding [*reg* (f w rw/W-REG)]
+    (let [reg (rows w)]
+      {:succ (into {} (map (fn [x] [(row-id x) (into #{} (keep row-id) (successors x))])) reg)
+       :roots (into #{} (keep row-id) (roots* w reg))
+       :type (into {} (map (fn [x] [(row-id x) (t x)])) reg)
+       :of (into {} (keep (fn [x] (when (== rw/T-RUN (t x)) [(row-id x) (row-id (canon (f x rw/R-OF)))]))) reg)})))
+
+(defn collapse
+  "Projects a retention graph onto representatives. `keep?` is an ID
+   predicate or a set of row types. `rep` maps an ID to the
+   ID that stands for it (identity by default; `:merge-runs` maps every run
+   to its body entity, which a counting mechanism attributes its references
+   to); `keep?` (on representatives) selects the rows kept, and the others
+   are passed through: u -> v when a §3.2 path leads from u to v whose inner
+   rows are not kept. The roots become a holder of their own, `:root`.
+   Self-edges are dropped."
+  ([g keep?] (collapse g keep? identity))
+  ([{:keys [succ roots of] :as g} keep? rep]
+   (let [rep (if (= rep :merge-runs) #(get of % %) rep)
+         keep? (if (set? keep?) (let [ty (:type g)] #(contains? keep? (ty %))) keep?)
+         ;; successors per representative
+         rsucc (reduce-kv (fn [m u vs] (update m (rep u) (fnil into #{}) (map rep vs))) {} succ)
+         reach (fn [self starts]
+                 (loop [todo (vec starts) seen #{} out #{}]
+                   (if-let [x (peek todo)]
+                     (let [todo (pop todo)]
+                       (cond (seen x) (recur todo seen out)
+                             (keep? x) (recur todo (conj seen x) (cond-> out (not= x self) (conj x)))
+                             :else (recur (into todo (get rsucc x)) (conj seen x) out)))
+                     out)))]
+     (into {:root (reach :root (map rep roots))}
+           (keep (fn [u] (when (keep? u) [u (reach u (get rsucc u))])))
+           (keys rsucc)))))
+
+(defn retention-violations
+  "The edges on which a mechanism's retention relation `claimed` ({holder-id
+   #{retained-id}}, `:root` for the roots) and the §3.2 reference, collapsed
+   with the same `keep?` and `rep` (see `collapse`), disagree, as
+   [holder retained :missing|:extra]. Empty sets and absent holders are
+   equal."
+  ([w claimed keep?] (retention-violations w claimed keep? identity))
+  ([w claimed keep? rep]
+   (let [ref (collapse (retention-graph w) keep? rep)
+         hs (into (set (keys ref)) (keys claimed))]
+     (vec (for [h (sort-by str hs)
+                :let [a (get ref h #{}) b (get claimed h #{})]
+                x (concat (map (fn [x] [h x :missing]) (remove b a))
+                          (map (fn [x] [h x :extra]) (remove a b)))]
+            x)))))
+
+(declare violations)
+
+(defn- bases-miscounted?
+  "C-/K-BASES counts each holder's baselines on the row: the holder's
+   C-ADOPT-BASE entries whose debtor it is."
+  [x]
+  (let [field (condp == (t x) rw/T-COMP rw/C-BASES rw/T-TASK rw/K-BASES nil)
+        v (when field (f x field))]
+    (when v
+      (let [counts (if (map? v) (into {} (map (fn [[id [_ n]]] [id n])) v) {(row-id v) 1})]
+        (some (fn [[hid n]]
+                (let [h (canon (hs/mget *reg* hid))
+                      held (count (filter #(= (row-id x) (row-id (canon (f (canon %) rw/E-DEBTOR))))
+                                          (when h (f h rw/C-ADOPT-BASE))))]
+                  (not= n held)))
+              counts)))))
+
+(defn retainer-violations
+  "Lemma R of the backward search (spec §10.10): for every computation,
+   task, run, scope, activation and edge of `w`, the engine's retainers
+   (`core/retainers`) are exactly the rows that have it as a §3.2
+   successor, plus :root for a §3.1 root. Returns the differences."
+  [w]
+  (binding [*reg* (f w rw/W-REG)]
+    (let [{:keys [succ roots type]} (retention-graph w)
+          ref (reduce-kv (fn [m u vs] (reduce (fn [m v] (update m v (fnil conj #{}) u)) m vs))
+                         (into {} (map (fn [r] [r #{:root}])) roots)
+                         succ)
+          kinds #{rw/T-COMP rw/T-TASK rw/T-RUN rw/T-SCOPE rw/T-ACT rw/T-EDGE}]
+      (vec (for [x (rows w)
+                 :let [i (row-id x)]
+                 :when (kinds (t x))
+                 :let [rs (remove nil? (core/retainers w x))
+                       claimed (into #{} (map #(if (= % ::core/root) :root (row-id %))) rs)
+                       expected (get ref i #{})]
+                 :when (or (not= claimed expected) (bases-miscounted? x))]
+             {:id i :type (t x) :missing (vec (remove claimed expected)) :extra (vec (remove expected claimed))
+              :bases-miscounted (boolean (bases-miscounted? x))})))))
+
+(defonce ^{:doc "Divergences `check!` found, kept until a test var ends: a throw inside
+   a body's commit becomes that body's error and could pass unnoticed, so
+   every test var also fails on a non-empty list (the :end-test-var report
+   below)."} failures (atom []))
+
+(defn- check! [what w v]
+  (when (seq v)
+    (let [data {:spindel/verify what :world (f w rw/ID) :violations (vec (take 8 v))}]
+      (swap! failures conj data)
+      (throw (ex-info (str "verify: " what) data)))))
+
+(defonce ^:private checked-families (atom #{}))
+
+;; Per test var no family stays checked across tests, and a divergence
+;; recorded by `check!` fails the var it happened in; one raised on a drainer
+;; thread after its var ended fails the next var or, at the latest, its
+;; namespace; one after the last namespace fails the run.
+#?(:clj
+   (do
+     (defonce ^:private report-methods
+       (into {} (map (fn [k] [k (get-method ct/report k)])) [:begin-test-var :end-test-var :end-test-ns :summary]))
+
+     (defn- report-failures! [where]
+       (let [fs @failures]
+         (when (seq fs)
+           (reset! failures [])
+           (ct/do-report {:type :fail
+                          :message (str "verify: Rule R diverged from the reference (verify/check!, " where ")")
+                          :expected [] :actual fs}))))
+
+     (defmethod ct/report :begin-test-var [m]
+       ((report-methods :begin-test-var) m)
+       (reset! checked-families #{}))
+     (defmethod ct/report :end-test-var [m]
+       (report-failures! "in this test")
+       ((report-methods :end-test-var) m))
+     (defmethod ct/report :end-test-ns [m]
+       (report-failures! "after this namespace's tests")
+       ((report-methods :end-test-ns) m))
+     (defmethod ct/report :summary [m]
+       ((report-methods :summary) m)
+       (let [fs @failures]
+         (when (seq fs)
+           (reset! failures [])
+           (throw (ex-info "verify: Rule R diverged from the reference after the last test" {:failures fs})))))))
+
+(def check-all?
+  "JVM property spindel.verify.rule-r: check every world with a registry
+   (`:verify?` or `:verify-rows?`)."
+  #?(:clj (Boolean/getBoolean "spindel.verify.rule-r") :cljs false))
+
+(defn check-rule-r!
+  "Makes Rule R a hard failure in `w`'s family (forks and instances
+   included): after every commit `violations` must be empty, and at every
+   backward search's entry Lemma R must hold (`retainer-violations`); each
+   throws otherwise. `w` needs a registry (`:verify?` or `:verify-rows?`).
+   Returns `w`."
+  [w]
+  (swap! checked-families conj (f w rw/W-FAMILY))
+  w)
+
+(defn- checked? [w]
+  (or check-all? (contains? @checked-families (f w rw/W-FAMILY))))
+
+(reset! core/verify-checks
+        {:commit (fn [w _item]
+                   (when (checked? w)
+                     ;; Rule R ran to its fixpoint inside the commit: nothing
+                     ;; is left for a later gate entry to act on without an item
+                     (check! :queues w (cond-> []
+                                         (pos? (acount (f w rw/W-RQ))) (conj {:queue :rq :n (acount (f w rw/W-RQ))})
+                                         (pos? (acount (f w rw/W-PURPLE))) (conj {:queue :purple :n (acount (f w rw/W-PURPLE))})))
+                     (check! :rule-r w (violations w))))
+         :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))})
 
 (defn- admitted?
   "§3.4: rows kept without engine reason."
