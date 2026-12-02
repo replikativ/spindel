@@ -90,6 +90,15 @@ spindel.skip)."
   {:date "2026-12-02" :commit "9b3dceea" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs, 750 schedules"
    :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "a56abcab" :gate "formal suite (GK's savepoint clause, `savepoint-owner-alive`, layer-2 publications pending / dispose)"
+   :run "`clojure -M:test`: 408 tests, 211,472 assertions; 19,242 kernel-checked theorems"
+   :result "pass, including `spindel.trust-test` (no `sorryAx`, no new axiom; fingerprints re-pinned for quiet-world-inv, sys-resume, sys-abandon, SysReach and the new parts, 32 SysReach constructors) and `spindel.status-test`"}
+  {:date "2026-12-02" :commit "a56abcab" :gate "oracle (spec §0), with the flags `:savepoint-owner-alive` and `:savepoints-revoked`"
+   :run "`clojure -M:oracle '{:seed 20261222 :count 250}'`: 250 programs, 750 schedules (20 `:wind-down`, 1,797 `[:release-world]` commits); savepoint pool `{:pool :savepoint :seed 20261223 :count 250}`: 250 programs, 750 schedules (108 `:wind-down`, 2,826 `[:release-world]` commits); the fragment alone `{:fragments [:wind-down] :seed 20261224 :count 250}`: 250 programs, 750 schedules, 4,452 `[:release-world]` and 3,702 `[:close-scope]` commits; against engine-v2 e98a3a1d"
+   :result "pass: strict replay, every flag including both new ones"}
+  {:date "2026-12-02" :commit "a56abcab" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
