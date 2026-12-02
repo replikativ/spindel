@@ -2074,28 +2074,30 @@
       (s! r rw/R-ACT rw/ACT-DONE)
       (run-ended! w r)
       (if (comp? x)
-        ;; the logged result is the one the computation keeps: an unchanged
-        ;; result (`=`) is logged as the kept one, so the model's comparison
-        ;; of interned values agrees with `=` also for values interned by
-        ;; identity (§11.4)
-        (let [logged (if (current? x r)
-                       (let [changed? (or (nil? (g x rw/C-DONE-EPOCH))
-                                          (not= (boolean err?) (boolean (g x rw/C-ERR)))
-                                          (not= v (g x rw/C-RESULT)))]
-                         (when changed?
-                           (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                           (s! x rw/C-RESULT v)
-                           (s! x rw/C-ERR (boolean err?)))
-                         (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
-                         (release-prefix! w x)
-                         (release-adoption! w x)
-                         (g x rw/C-RESULT))
-                       v)]
+        ;; §11.4: the item carries the raw produced result. When `=` kept
+        ;; the cached result and either value is not trusted (its Nat cannot
+        ;; decide =), host equality is the evidence, stated explicitly as
+        ;; :host-equal; trusted values are left for the model to compare.
+        (let [ev (when (current? x r)
+                   (let [old (g x rw/C-RESULT)
+                         changed? (or (nil? (g x rw/C-DONE-EPOCH))
+                                      (not= (boolean err?) (boolean (g x rw/C-ERR)))
+                                      (not= v old))]
+                     (when changed?
+                       (s! x rw/VERSION (inc (gl x rw/VERSION)))
+                       (s! x rw/C-RESULT v)
+                       (s! x rw/C-ERR (boolean err?)))
+                     (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
+                     (release-prefix! w x)
+                     (release-adoption! w x)
+                     (when (and (not changed?) (logging? w)
+                                (not (and (trusted-value? v) (trusted-value? old))))
+                       :host-equal)))]
           (when (live? x) (settle! w x))
           ;; T12 includes slice exit (the model folds it): retire now if allowed
           (s! r rw/R-SLICE false)
           (retire-check! w r)
-          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:opaque logged]]))
+          (commit! w (cond-> [:complete (g r rw/ID) (if err? 2 1) [:opaque v]] ev (conj ev))))
         (do
           ;; Q10: children not awaited and not detached are cancelled, in the
           ;; whole run-scope subtree (C1 R4)

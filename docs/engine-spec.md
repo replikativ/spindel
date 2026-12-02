@@ -2346,6 +2346,13 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      reported and interrupts no transition (T21 and a fork's publication
      included). The verification harness records its own errors as
      divergences.
+   - A computation's completion item carries the raw produced result. The
+     model compares trusted values itself: interning encodes only exact
+     trusted types (scalars, Clojure's own persistent collections) and
+     canonically, so their IDs are equal iff the values are `=`. Where `=`
+     kept the cached result for a value the IDs cannot compare (interned by
+     identity), the item states the evidence explicitly (`:host-equal`), and
+     replay and the I15 witnesses use the cached value on that evidence only.
    - Scheduling choices are items, so the model refuses inadmissible ones.
      A refusal counts as divergence.
    - After each commit:

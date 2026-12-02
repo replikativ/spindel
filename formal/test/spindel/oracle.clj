@@ -571,11 +571,16 @@
                   k (if (or (nil? cont) (= :restart cont)) 0 cont)
                   fresh (if (and e (not (s/edge-has w e))) e (:next-id w))]
               {:item (item :track rid x k fresh)}))
-   ;; [:complete r tag] without a value (sample 1): the value from the committed entity
-   :complete (fn [{:keys [post]} [rid tag v]]
+   ;; [:complete r tag v ev]: v is the raw produced result. ev = :host-equal is the engine's
+   ;; explicit evidence that host = kept the cached result for a value the interned Nats
+   ;; cannot compare (not trusted, §11.4): the model then sees the cached value. Without ev the
+   ;; model compares the raw value itself. [:complete r tag] without a value (sample 1): the
+   ;; value from the committed entity.
+   :complete (fn [{:keys [post]} [rid tag v ev]]
                (let [x (:of (row-of post :runs rid))
                      res (or (:result (row-of post :comps x)) (:result (row-of post :tasks x)))]
-                 {:item (item :complete rid (item-codes tag) (or v (second res) 0))}))
+                 {:item (item :complete rid (item-codes tag)
+                              (if (or (nil? v) (= :host-equal ev)) (or (second res) 0) v))}))
    ;; [:await r ds mode a]: cont from the committed activation (0 when the fast path removed
    ;; it); `mine` = the task debtors owned by r's scope (the engine's loser rule)
    :await (fn [{:keys [w post]} [rid ds mode aid]]

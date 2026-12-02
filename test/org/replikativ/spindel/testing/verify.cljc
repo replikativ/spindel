@@ -657,8 +657,12 @@
                published (cond-> (select-keys published (keys comps))
                            (and c (= (:epoch produced) (f c rw/C-DONE-EPOCH) (f c rw/C-EPOCH)))
                            (assoc (:creditor produced)
-                                  (assoc produced :completed? (= (subvec item 2)
-                                                                 [1 (intern! w (:value produced))]))))
+                                  (assoc produced
+                                         :completed? (= (subvec item 2 4) [1 (intern! w (:value produced))])
+                                         ;; the item's evidence (§11.4): equal Nats, or
+                                         ;; the engine's explicit :host-equal
+                                         :kept? (or (= :host-equal (get item 4))
+                                                    (= (get item 3) (intern! w (f c rw/C-RESULT)))))))
                journal {:pending (if (= :complete op) (dissoc pending run) pending)
                         :published published}
                witnesses (into {}
@@ -666,8 +670,8 @@
                                      :let [c (comps cid)
                                            v (:value p)
                                            cached (f c rw/C-RESULT)
-                                           equal? (and (:completed? p) (= v cached))]]
-                                 [cid (assoc (dissoc p :value :completed?)
+                                           equal? (and (:completed? p) (:kept? p))]]
+                                 [cid (assoc (dissoc p :value :completed? :kept?)
                                              :result-equal? equal?
                                              :result [:ok (intern! w (if equal? cached v))])]))
                log (f w rw/W-LOG)
@@ -718,6 +722,10 @@
                       {:keys [pending published reads] :as journal} (get @ledger wid)
                       produced (when (= :complete op) (get pending run))
                       c (get comps (:creditor produced))
+                      ;; the item's explicit evidence (§11.4): host = kept the
+                      ;; cached result of a value the Nats cannot compare
+                      produced (cond-> produced
+                                 (and c (= :host-equal (get item 4))) (assoc :result (:result c)))
                       published (cond-> (select-keys published (keys comps))
                                   (and c (= (:epoch produced) (:done-epoch c) (:epoch c)))
                                   (assoc (:creditor produced) produced))

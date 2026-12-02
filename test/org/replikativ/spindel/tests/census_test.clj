@@ -190,23 +190,25 @@
     (is (= 2 (n (core/closed-ex))))
     (is (not= 1 (n (ex-info "user" {:spindel/cancelled true}))) "only the engine's own signal")))
 
-(deftest an-unchanged-result-is-logged-as-the-kept-one
-  ;; a lazy result interns by identity: an equal (=) re-computed result is
-  ;; logged as the kept one, so the model sees the same value (no version)
+(deftest a-completion-logs-its-raw-result-and-explicit-evidence
+  ;; §11.4: the item carries the raw produced result. A lazy result interns by
+  ;; identity, so a re-computed equal (=) result kept by the cutoff is logged
+  ;; with :host-equal; trusted values carry no evidence (the model compares)
   (let [w (core/world {:verify? true}) seen (atom [])]
     (binding [core/*world* w]
       (let [s (core/signal 0)
-            c (spin (track s) (map inc [1 2 3]))]
+            c (spin (track s) (map inc [1 2 3]))
+            k (spin (track s) [1 2 3])]
         (core/observe! c (fn [v _] (swap! seen conj (vec v))))
+        (core/observe! k (fn [_ _]))
         (core/write! s 1)
-        (core/write! s 2)
         (is (= [[2 3 4]] @seen) "unchanged: one delivery")
         (let [log (core/host-call! w #(vec (aget ^objects w org.replikativ.spindel.impl.rows/W-LOG)))
-              results (keep (fn [{:keys [item accepted]}]
-                              (when (and accepted (= :complete (first item))) (nth item 3)))
-                            log)]
-          (is (= 3 (count results)))
-          (is (apply = results)))))))
+              items (keep (fn [{:keys [item accepted]}] (when (and accepted (= :complete (first item))) item)) log)
+              lazy-items (filter #(= 2 (count (filter (fn [x] (= (nth x 1) (nth % 1))) items))) items)]
+          (is (= 4 (count items)))
+          (is (= 1 (count (filter #(= :host-equal (get % 4)) items))) "only the lazy rerun carries evidence")
+          (is (not-any? #(and (= :host-equal (get % 4)) (= (nth % 3) 0)) lazy-items)))))))
 
 (deftest combinator-captures-are-reclaimed
   (doseq [kind [:parallel :race :timeout]]
