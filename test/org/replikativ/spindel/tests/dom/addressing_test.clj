@@ -255,3 +255,17 @@
                                                        [(now h) (addr/current :x)])))]
     (is (= [nil nil] child))
     (is (= [:p 1] outer) "the call's own first read")))
+
+(deftest effectful-attrs-read-the-context-first
+  ;; outside the lexical path the element reads its context before attrs
+  ;; that suspend; effect-free attrs are read first, for the element's :key
+  (let [order (fn [form]
+                (let [syms (filter symbol? (tree-seq coll? seq (binding [*ns* (the-ns 'org.replikativ.spindel.tests.dom.addressing-test)]
+                                                                 (macroexpand-1 form))))]
+                  (mapv #(.indexOf ^java.util.List (vec syms) %)
+                        ['org.replikativ.spindel.impl.dom.addressing/current 'marker])))
+        [read attr] (order '(el/span {:title (await marker)} "x"))
+        [read' attr'] (order '(el/span {:title (str marker)} "x"))]
+    (is (every? #(<= 0 %) [read attr read' attr']))
+    (is (< read attr))
+    (is (< attr' read'))))

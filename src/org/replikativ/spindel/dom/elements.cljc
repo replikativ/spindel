@@ -627,8 +627,11 @@
                  a (gensym "attrs") my (gensym "addr") eff (gensym "eff")
                  cenv (ioc/bind-locals env (into reserved [p s a my eff]))
                  cs (mapv (fn [_] (gensym "child")) children)]
-             `(let [~a ~attrs
-                    ~@(context-bindings env loc p s `(:key ~a))
+             `(let [~@(if (core/effectful? env attrs)
+                        ;; read the context before a suspension in the attrs:
+                        ;; after it, the call has returned
+                        (concat (context-bindings env loc p s) [a attrs])
+                        (concat [a attrs] (context-bindings env loc p s `(:key ~a))))
                     ~my (addr/element-address '~loc ~p ~s)
                     ~eff (if-let [k# (:key ~a)] (addr/keyed-child-address ~my k#) ~my)
                     ~@(mapcat (fn [i c child]
