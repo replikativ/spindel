@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.trace-test
   "Traces and replay (org.replikativ.spindel.trace)."
   (:require [clojure.test :refer [deftest is]]
+            [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
@@ -105,4 +106,57 @@
                #(run-op (trace/replay t :b (trace/keep-policy trace/payload-policy))))]
     (is (= :err k))
     (is (:spindel/released (ex-data e)))
+    ((sp/close! s) identity identity)))
+
+(defmacro ^:private driving
+  "A partial-cps driver that awaits `op`, then goes on into an operation
+   of its own with a loop (its `recur` is a Thunk for the trampoline that
+   runs it). Returns a promise of [:ok v] or [:error e]."
+  [op]
+  `(let [result# (promise)]
+     ((pcps/async
+       (let [outcome# (try [:ok (pcps/await ~op)]
+                           (catch Throwable e# [:error e#]))]
+         (pcps/await (pcps/async
+                      (loop [i# 0]
+                        (when (< i# 2)
+                          (pcps/await (fn [resolve# _#] (resolve# nil)))
+                          (recur (inc i#))))))
+         outcome#))
+      #(deliver result# %) #(deliver result# [:rejected %]))
+     result#))
+
+(deftest a-run-ending-as-it-starts-settles-its-driver
+  ;; the session's root is released after the run's task was created and
+  ;; before start! watches its end: the end is delivered synchronously,
+  ;; inside the driver's trampoline, at a site that returns nothing to it.
+  ;; The continuation must not be dropped (partial-cps: a synchronous
+  ;; completion returns what the continuation returned, or runs it in a
+  ;; trampoline of its own). The program publishes nothing, so no handler
+  ;; on another thread settles the run first.
+  (let [w (core/world) s (sp/open! w)
+        observe! core/observe!
+        armed (atom true)
+        result (with-redefs-fn {#'core/observe! (fn [h cb]
+                                                  (when (compare-and-set! armed true false)
+                                                    (core/release-world! w)
+                                                    (loop [n 0] (when (and (not (core/released? w)) (< n 400))
+                                                                  (Thread/sleep 5) (recur (inc n)))))
+                                                  (observe! h cb))}
+                 #(driving (trace/run s (fn [] (task :done)) trace/payload-policy)))
+        [k e] (deref result 5000 [::timeout])]
+    (is (false? @armed) "the release was injected")
+    (is (= :error k))
+    (is (:spindel/released (ex-data e)))))
+
+(deftest a-replay-failing-as-it-starts-settles-its-driver
+  ;; the replay's policy throws at the replayed site, decided synchronously
+  ;; as the replay starts: the run's failure is delivered inside the
+  ;; driver's trampoline and must not be dropped
+  (let [w (core/world) s (sp/open! w)
+        [_ t] (run-op (trace/run s program trace/payload-policy))
+        result (driving (trace/replay t :b (fn [_ _] (throw (ex-info "policy failed" {})))))
+        [k e] (deref result 5000 [::timeout])]
+    (is (= :error k))
+    (is (= "policy failed" (ex-message e)))
     ((sp/close! s) identity identity)))

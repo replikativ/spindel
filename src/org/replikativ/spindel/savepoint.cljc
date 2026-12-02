@@ -25,7 +25,8 @@
    Addresses: `(savepoint site payload)` in a task body publishes at
    `[frame key]` (§8.2 addresses), or at `(:id opts)` with
    `(savepoint site payload opts)`."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.hash :as h]))
 
@@ -205,8 +206,12 @@
    `trace` do): one refused after such an effect gets the abandoned end as
    well. A ::released refusal is recognised also as the cause of what the
    handler threw; while `w` is released, a refusal from another released
-   world the handler read is taken for `w`'s. Any other throw of a handler
-   is reported, not raised: it would reach the host thread delivering."
+   world the handler read is taken for `w`'s. A handler refused because
+   `w` was released after the session gave it back (`release-world!`,
+   `abandon`, `close!`) is dropped silently, as an end that finds `w` given
+   back and released before its handler runs: that end is nobody's
+   business any more. Any other throw of a handler is reported, not
+   raised: it would reach the host thread delivering."
   [s w hs0 site payload]
   (when-not (and (released? w) (given-back? s w))
     (let [hs (handlers-now w hs0)
@@ -216,11 +221,29 @@
       (try (deliver! site payload)
            (catch #?(:clj Throwable :cljs :default) e
              (let [refusal (released-refusal e)]
-               (if (and refusal (not= abandoned-site site) (released? w) (not (given-back? s w)))
+               (cond
+                 (and refusal (released? w) (given-back? s w)) nil
+                 (and refusal (not= abandoned-site site) (released? w))
                  (try (deliver! abandoned-site refusal)
                       (catch #?(:clj Throwable :cljs :default) e2
-                        (core/report! (str "savepoint " abandoned-site " handler") e2)))
-                 (core/report! (str "savepoint " site " handler") e))))))))
+                        (when-not (and (released-refusal e2) (given-back? s w))
+                          (core/report! (str "savepoint " abandoned-site " handler") e2))))
+                 :else (core/report! (str "savepoint " site " handler") e))))))))
+
+(defn- complete-now
+  "Runs `(f)`, a completion delivered synchronously at a site that returns
+   nothing to its caller (`start!`, `resume`): its continuations run in a
+   trampoline of their own and a Thunk one returns is forced here, so
+   nothing a partial-cps caller continues in is dropped (a cps-fn that
+   completes on the calling thread must return what the continuation
+   returned, or run it to its end). The cost is one trampoline level per
+   synchronous failure completed this way. That stays tiny in practice:
+   each level needs a release that lands between the task's creation and
+   its end watch (a release before `start!` makes the creation throw
+   instead, which the caller sees at once)."
+  [f]
+  (binding [pcps/*in-trampoline* false]
+    (pcps/invoke-continuation f)))
 
 (defn- watch-end!
   "Delivers the terminal event of the session's task as `w` sees it, once,
@@ -240,7 +263,7 @@
                                              v))))]
     (try (core/observe! t (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (if (:spindel/released (ex-data e)) (f [e true]) (throw e))))))
+           (if (:spindel/released (ex-data e)) (complete-now #(f [e true])) (throw e))))))
 
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint
@@ -305,6 +328,12 @@
         hs (handlers-now root nil)
         t (binding [core/*world* root] (f))]
     (reset! (:task s) t)
+    ;; With the root released meanwhile, this delivers its end at once and
+    ;; the driver's continuation runs here (`complete-now`), before the
+    ;; waiting worlds below are drained. Harmless: the task is known from
+    ;; the line above, so a fork the continuation resumes watches its own
+    ;; end directly (`watch-world-end!`), and a fork resumed while the task
+    ;; was being created is in `:waiting` and is watched below.
     (watch-end! (assoc s :task t) root hs)
     ;; worlds that started continuing it while it was being created
     (doseq [[w hs] (first (reset-vals! (:waiting s) nil))] (watch-end! (assoc s :task t) w hs))
