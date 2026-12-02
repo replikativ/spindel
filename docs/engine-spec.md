@@ -1753,8 +1753,10 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
     the identity on its payload. A run that is not live after T21 is
     cancelled by T21's Rule R first and unwinds with a cancellation
     instead. Only savepoint arms are refused: a timer, offload, op or
-    external still arms after T21, since it completes on its own (formal
-    readings R3.1-4).
+    external still arms after T21, since it completes on its own. The
+    formal model states this as T17's `arm-allowed` guard (reading R3.1-4
+    in `formal/docs/readings.md` once the savepoint-roots model lands);
+    the engine test is `savepoint_test/no-savepoint-is-armed-in-a-released-world`.
   - **Own publications after T21 (2026-12-01):** a released world's own
     pending publication stays a root (root 6) until its owner ends it:
     resuming it (S2, the completion of an outstanding resource),

@@ -324,7 +324,11 @@
 (defn- instance-state
   "The initial state of an instance: its `seed` and `handlers` merged over
    the inherited ones. The handler table it makes is kept in `made` (a
-   volatile), for the end of an instance released before it is resumed."
+   volatile), for the end of an instance released before it is resumed.
+   That write is its one side effect: `instantiate` and `consume` document
+   an `init-state` as pure because it runs while the instance is private
+   (under the committing gate for `consume`) and must not reach the
+   engine; a write to a volatile of the caller's reaches nothing else."
   [seed handlers made]
   (fn [state]
     (let [state (cond-> (assoc-in state [:savepoint/seed] seed)
