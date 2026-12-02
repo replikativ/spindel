@@ -269,6 +269,38 @@
          (when-let [^Runnable f (peek @queued)]
            (swap! queued pop) (.run f) (recur)))))))
 
+(deftest a-pending-world-ref-resolves-to-a-handle-bound-at-creation
+  ;; S5: the ref is resolved before its creating item runs. The alias is
+  ;; bound when the item commits, as the creation's own handle is; a world
+  ;; that existed before the creation can never inherit the row, so the
+  ;; pending ref fails lineage there (and so does an unbound handle's in-world)
+  (let [queued (atom clojure.lang.PersistentQueue/EMPTY)
+        executor (reify java.util.concurrent.Executor
+                   (execute [_ f] (swap! queued conj f)))
+        drain! #(loop []
+                  (when-let [^Runnable f (peek @queued)]
+                    (swap! queued pop) (.run f) (recur)))
+        w (core/world {:executor executor})
+        sibling (core/fork! w)
+        lineage? (fn [f] (= :lineage (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))
+        h (core/no-inline (binding [core/*world* w] (core/signal :value)))
+        r (core/world-ref h)
+        alias (core/resolve-ref w r)
+        alias' (core/in-world w h)]
+    (is (nil? (core/row-of h)) "the creating item is still queued")
+    (is (lineage? #(core/resolve-ref sibling r)) "a world older than the row never inherits it")
+    (is (lineage? #(core/in-world sibling h)))
+    (drain!)
+    (is (some? (core/row-of h)))
+    (is (identical? (core/row-of h) (core/row-of alias)) "the resolved alias is bound")
+    (is (identical? (core/row-of h) (core/row-of alias')) "and so is the in-world alias")
+    (is (= :value (core/value alias)))
+    (core/write! alias :written)
+    (is (= :written (core/value h) (core/value alias')))
+    (core/release-world! sibling)
+    (core/release-world! w)
+    (drain!)))
+
 (deftest source-alias-recreation-keeps-one-logical-allowance
   (controlled
    (fn [{:keys [collect! drain!]}]

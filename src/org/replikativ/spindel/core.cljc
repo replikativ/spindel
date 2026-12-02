@@ -3132,19 +3132,38 @@
   [w]
   (new-handle w nil))
 
-(defn- bind-handle!
-  "The creating item commits. Cold pending world-refs receive only the row,
-   never the Handle's source token or foreign-world ownership metadata."
+(defn- bind-alias!
+  "An alias handle resolved from a pending ref (`resolve-ref`) receives the
+   row when its creating item commits, as `new-handle` binds an alias of a
+   bound row: the row, its drop id and its source token in its world."
   [h row]
   (let [cell (.-cell ^Handle h)]
     (aset ^objects cell 0 row)
     (when-let [id-cell (:drop-id (aget ^objects cell 2))]
       (aset ^objects id-cell 0 (when-not (watchable-source? row) (g row rw/ID))))
+    (attach-watch-token! (.-w ^Handle h) cell row)))
+
+(defn- bind-handle!
+  "The creating item commits. Cold pending world-refs receive only the row,
+   never the Handle's source token or foreign-world ownership metadata; the
+   aliases resolved from them meanwhile are bound after it (S5)."
+  [h row]
+  (let [cell (.-cell ^Handle h)
+        aliases (volatile! nil)]
+    (aset ^objects cell 0 row)
+    (when-let [id-cell (:drop-id (aget ^objects cell 2))]
+      (aset ^objects id-cell 0 (when-not (watchable-source? row) (g row rw/ID))))
     (when (:ref-cells (aget ^objects cell 2))
       (lt/locked #(let [m (aget ^objects cell 2)]
-                    (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
+                    (doseq [^objects ref-cell (:ref-cells m)]
+                      (aset ref-cell 0 row)
+                      (when (< 1 (alength ref-cell))
+                        (vswap! aliases into (aget ref-cell 1))
+                        (aset ref-cell 1 nil)))
                     (aset ^objects cell 2 (dissoc m :ref-cells)))))
-    (attach-watch-token! (.-w ^Handle h) cell row))
+    (attach-watch-token! (.-w ^Handle h) cell row)
+    (doseq [a @aliases]
+      (when-let [alias (hs/deref-weak a)] (bind-alias! alias row))))
   (s! row rw/HREF (href (.-w ^Handle h) h)))
 
 (defn- inherited-id?
@@ -5627,7 +5646,9 @@
   (try
     (let [cell (.-cell ^Handle h)
           row (aget ^objects cell 0)
-          ref-cell (object-array [row])]
+          ;; a pending ref has a second slot: the aliases resolved from it
+          ;; before the row is bound (weakly; `bind-handle!` binds them)
+          ref-cell (if row (object-array [row]) (object-array 2))]
       (when-not row
         ;; The creating item may still be queued. Publish the pending ref
         ;; before rechecking row publication, closing bind-vs-ref races without
@@ -5650,21 +5671,42 @@
   []
   (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
 
+(defn- pending-alias
+  "S5: a handle in `w` of the row a pending ref names (its creating item has
+   not committed). Only the creating world will have that row: every other
+   world of the family exists already, so it can never inherit it (a fork's
+   cut precedes the row's ID, an ancestor never inherits). There the alias
+   is unbound, like the creation's own handle (H2), and is bound when the
+   item commits (`bind-handle!`)."
+  [w ^objects ref-cell receipt]
+  (when-not (= (aget ^objects receipt 0) (g w rw/ID)) (throw (lineage-ex nil)))
+  (let [h (new-handle w nil receipt)
+        ;; recheck under the monitor `bind-handle!` publishes the row under
+        row (lt/locked #(or (aget ref-cell 0)
+                            (do (aset ref-cell 1 (conj (or (aget ref-cell 1) []) (hs/weak h))) nil)))]
+    (when row (bind-alias! h row))
+    h))
+
 (defn resolve-ref
   "The handle of `r`'s row in `w` (default: the current world). The row must
    be in `w`'s lineage (created by `w` or inherited from an ancestor before
    its fork), as for `in-world`: a row created in a child, or in a sibling
-   after the fork, does not resolve elsewhere."
+   after the fork, does not resolve elsewhere. A ref to a row whose creating
+   item has not committed yet (`world-ref` of an unbound handle) resolves
+   only in the creating world, to a handle that is bound when the item
+   commits, as the creation's own handle is; elsewhere it fails lineage."
   ([r] (resolve-ref (current-world) r))
   ([w r]
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
    (when-not (identical? (g w rw/W-FAMILY) (.-family ^Ref r))
      (throw (ex-info "resolve-ref: the reference belongs to an unrelated world" {:spindel/invalid :lineage})))
-   (let [x (aget ^objects (.-cell ^Ref r) 0)]
-     ;; a ref to a row whose creation is still queued binds later (world-ref)
-     (when (and x (not (inherited? w x))) (throw (lineage-ex x)))
-     (new-handle w x (.-receipt ^Ref r)))))
+   (let [cell (.-cell ^Ref r)
+         x (aget ^objects cell 0)]
+     (if x
+       (do (when-not (inherited? w x) (throw (lineage-ex x)))
+           (new-handle w x (.-receipt ^Ref r)))
+       (pending-alias w cell (.-receipt ^Ref r))))))
 
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f
@@ -6985,9 +7027,11 @@
   (require-handle :in-world h)
   (when-not (identical? (g w rw/W-FAMILY) (g (.-w ^Handle h) rw/W-FAMILY))
     (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
-  (let [x (aget ^objects (.-cell ^Handle h) 0)]
-    (when-not (inherited? w x) (throw (lineage-ex x)))
-    (new-handle w x (.-receipt ^Handle h))))
+  (if-let [x (aget ^objects (.-cell ^Handle h) 0)]
+    (do (when-not (inherited? w x) (throw (lineage-ex x)))
+        (new-handle w x (.-receipt ^Handle h)))
+    ;; its creating item has not committed: as `resolve-ref` of its ref (S5)
+    (resolve-ref w (world-ref h))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry
