@@ -265,16 +265,21 @@ row's versions whenever it saves a new one.
 
 ## 5. Handles and handle lineage
 
-A `Handle` holds its world, a three-slot cell (the row, the canonical
-source capsule (§7), handle metadata) and a drop receipt. A row has at most
-one live handle object, referenced from `HREF` weakly (strongly only on a
-host without weak references). The handle holds its world, and a row is
-shared with the world's forks and bases (§3), so a strong reference would
-let every fork or basis that reaches the row keep the world (see "No world
-in a row" below). In a production world, where nothing observes a handle's
-collection, a handle collected while its row lives is made again by the
-next lookup under the same count, without a `:handle-new` item: the
-count is what it was when the row held its handle strongly.
+A `Handle` holds its world's anchor (`W-ANCHOR`, `[world family]`, one per
+world, shared by all its handles), a three-slot cell (the row, the canonical
+source capsule (§7), handle metadata) and a drop receipt. A released world's
+completion clears the anchor's world (joins are accepted until then): every
+host operation through a handle of a released world fails with `::released`
+(`on-joined` on a completed one calls back at once), and a handle kept by a
+row, a body or a snapshot no longer reaches the world. A row has at most one live handle object,
+referenced from `HREF`:
+
+- strongly, in production worlds, for computations, tasks, deferreds,
+  mailboxes and other non-watchable sources: nothing depends on observing
+  the handle's collection, and the host GC frees the row together with its
+  handle;
+- weakly, for signals and cells, and for every row in a world with the
+  verification registry.
 
 T19 on collection is wired only where the engine keeps rows that have no
 engine reason, that is, in a world with the verification registry. For a
@@ -295,31 +300,37 @@ receipt records, per world, the ordinal at which its handle was dropped
 for others). A fork inherits the drop only if it precedes the fork's cut
 (`dropped-at-cut?`).
 
-**No world in a row.** No engine- or layer-placed reference to a world
-lives in a row. Rows are shared along a family (copy-on-write, basis
-pointers, a basis's copied lists and root maps), so a row that reaches its
-world lets any fork or basis that reaches the row, a savepoint publication
-held as an anchor among them, keep the whole world (spec §8.2: a
-publication pins only its basis pages). Hence: a row holds its handle
-weakly; a resource's controller is cleared at its acknowledgement and
-dropped from saved versions, and a savepoint's holds the publication's
-cell weakly; a host edge's callback (an observe, a host await) lives in its
-world's `W-HOST-CBS`, keyed by edge id and never inherited (Z#45), the edge
-row holding only a marker; and a run's binding frame, captured from host
-code, drops `*world*` (inside a body, `current-world` is the slice's world;
-on ClojureScript `*world*` was never conveyed). Host data stored in a
-world, in its state, in a value a computation returned, or in what a body
-captures, is the host's: it is part of every snapshot of the world, and
-whatever it references lives as long as any of them.
+**No world in a row.** A held snapshot never keeps a released world alive:
+release is how a world is freed. Rows are shared along a family
+(copy-on-write, basis pointers, a basis's copied lists and root maps), so a
+fork or a basis, a savepoint publication held as an anchor among them,
+reaches its parent's rows. No engine- or layer-placed reference to a world
+lives in a row, and those the host places there end at release:
+
+- a handle reaches its world only through the world's anchor, which the
+  released world's completion clears; a handle cached in a row (`HREF`) or captured by a body (its
+  closure, its inputs, a continuation) then reaches nothing;
+- a host edge's callback (an observe, a host await) lives in its world's
+  `W-HOST-CBS`, keyed by edge id and never inherited (Z#45); the edge row
+  holds only a marker;
+- a run's binding frame captured from host code drops `*world*` (inside a
+  body, `current-world` is the slice's world; on ClojureScript `*world*` was
+  never conveyed);
+- a resource's controller is cleared at its acknowledgement and dropped from
+  saved versions; a savepoint's holds the publication's cell weakly.
 
 One engine edge is bounded rather than cut: a fork (a basis among them)
 inherits the resources armed at its cut as dormant, holding the parent's own
 resource rows, whose controllers (an op's, a timer's, an offload's or an
 external operation's) close over the parent world. The edge ends when the
 parent acknowledges the resource (T15 clears its controller), and the
-parent's release cancels whatever is still armed, so it never outlives the
-parent's armed work. A handle a body captures (in its closure, its inputs or
-a continuation) is host data in this sense: the handle holds its world.
+parent's release cancels whatever is still armed.
+
+The exception is a world dropped without being released: its anchor still
+names it, so a snapshot holding one of its handles keeps it. Other host
+data stored in a world (its state, a value a computation returned) is the
+host's: it is part of every snapshot of the world, and whatever it
+references lives as long as any of them.
 
 ## 6. World state and atoms
 

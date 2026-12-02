@@ -332,6 +332,7 @@
      (s! w rw/W-STATE {})
      (s! w rw/W-ATOMS {})
      (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []) :close-events (clojure.core/atom []))))
+     (s! w rw/W-ANCHOR (object-array [w (g w rw/W-FAMILY)]))
      (s! w rw/W-WATCHES (lt/index))
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
@@ -2982,7 +2983,10 @@
 ;; detached receipt key, which carries no reference to either world or row.
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [w ^objects cell receipt]
+(deftype Handle [^objects anchor ^objects cell receipt]
+  ;; anchor: its world's W-ANCHOR, [world family], shared by all the world's
+  ;; handles; the released world's completion clears the world, so a handle a row, a body or a snapshot
+  ;; keeps does not keep a released world (no world in a row)
   ;; @h is the host read (B7 outside bodies). On a signal or cell, reset! and
   ;; swap! write it; invoking a deferred delivers it (true when this call won),
   ;; invoking a mailbox posts to it (M6 R8).
@@ -3016,6 +3020,21 @@
              (-add-watch [this k f] (handle-watch! this k f) this)
              (-remove-watch [this k] (handle-unwatch! this k) this)
              (-notify-watches [_ _ _] nil)]))
+
+(defn ^:no-doc anchor-world
+  "The world of handle `h`, or nil once it was released (T21)."
+  [^Handle h]
+  (aget ^objects (.-anchor h) 0))
+
+(defn- handle-family [^Handle h] (aget ^objects (.-anchor h) 1))
+
+(declare released-ex)
+
+(defn- handle-world
+  "The world a host operation through `h` acts on: refused with ::released
+   once the world was released."
+  [h]
+  (or (anchor-world h) (throw (released-ex))))
 
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
@@ -3147,7 +3166,7 @@
   ([w row] (new-handle w row (doto (object-array 3) (aset 0 (g w rw/ID)))))
   ([w row receipt]
    (let [cell (object-array 3)
-         h (Handle. w cell receipt)]
+         h (Handle. (g w rw/W-ANCHOR) cell receipt)]
      (aset cell 0 row)
      (attach-watch-token! w cell row)
      ;; T19 on collection matters only where the engine keeps rows that have no
@@ -3169,14 +3188,7 @@
       (let [h (new-handle w row)
             again? (some? (g row rw/HREF))
             acquire? (if again?
-                       (cond
-                         (watchable-source? row) (zero? (gl row rw/HANDLES))
-                         ;; production: the collected handle's count was never
-                         ;; given back (no T19 without a registry), so the new
-                         ;; object takes it over, as before when the row held
-                         ;; its handle strongly
-                         (nil? (g w rw/W-REG)) false
-                         :else true)
+                       (or (not (watchable-source? row)) (zero? (gl row rw/HANDLES)))
                        ;; no handle object yet: a new row (0), or a fork's copy (its inherited count)
                        (zero? (gl row rw/HANDLES)))]
         ;; Source aliases share one logical allowance, owned by their token.
@@ -3187,15 +3199,17 @@
         h)))
 
 (defn- href
-  "How a row holds its live handle: weakly. A handle holds its world, and a
-   row is shared with the world's forks (basis pointers, a publication's
-   basis): no row holds a world (no engine- or layer-placed reference to a
-   world in a row). In verify mode collection drives T19 (Cleaner); in
-   production a handle collected while its row lives is made again by
-   `handle!` under the same count. Strongly only on a host without weak
-   references."
-  [_w h]
-  (or (hs/weak h) h))
+  "How a row holds its live handle: weakly in verify mode, where collection
+   drives T19 (Cleaner), strongly otherwise, where nothing depends on it and
+   the host GC frees row and handle together. A strong one does not let a
+   fork or basis that reaches the row keep the world: the handle reaches its
+   world only through the world's anchor, which its completion after
+   release clears."
+  [w h]
+  (if (or (some? (g w rw/W-REG))
+          (watchable-source? (aget ^objects (.-cell ^Handle h) 0)))
+    (hs/weak h)
+    h))
 
 (defn- top-handle
   "A handle returned before its creating item commits (H1)."
@@ -3214,8 +3228,8 @@
       (lt/locked #(let [m (aget ^objects cell 2)]
                     (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
                     (aset ^objects cell 2 (dissoc m :ref-cells)))))
-    (attach-watch-token! (.-w ^Handle h) cell row))
-  (s! row rw/HREF (href (.-w ^Handle h) h)))
+    (attach-watch-token! (anchor-world h) cell row))
+  (s! row rw/HREF (href (anchor-world h) h)))
 
 (defn- inherited-id?
   "Whether an entity was created here or in an ancestor before the fork cut.
@@ -3303,10 +3317,10 @@
 
 (defn- handle-row [w h]
   (if (instance? Handle h)
-    (let [home (.-w ^Handle h)
+    (let [home (anchor-world h)
           x (aget ^objects (.-cell ^Handle h) 0)]
       (when (and w (not (identical? w home))
-                 (not (and x (identical? (g w rw/W-FAMILY) (g home rw/W-FAMILY))
+                 (not (and x (identical? (g w rw/W-FAMILY) (handle-family h))
                            (inherited? w x))))
         (throw (lineage-ex x)))
       x)
@@ -4819,7 +4833,7 @@
   [h]
   (if (and (processing-run*) (processing-world*))
     (processing-world*)
-    (if (instance? Handle h) (.-w ^Handle h) (processing-world*))))
+    (if (instance? Handle h) (handle-world h) (processing-world*))))
 
 ;; ---------------------------------------------------------------------------
 ;; Host API
@@ -5700,7 +5714,7 @@
                         (aset ^objects ref-cell 0 row)
                         (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
                                                       (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs)))))))))
-      (Ref. ref-cell (g (.-w ^Handle h) rw/W-FAMILY) (.-receipt ^Handle h)))
+      (Ref. ref-cell (handle-family h) (.-receipt ^Handle h)))
     (finally (hs/fence! h))))
 
 (defn ref? [x] (instance? Ref x))
@@ -5774,7 +5788,7 @@
   (let [cell (.-cell ^Handle h) row (aget ^objects cell 0)]
     (when-not (watchable-source? row)
       (throw (invalid-op :watch "watches are supported on signals and cells")))
-    (if (identical? w (.-w ^Handle h))
+    (if (identical? w (anchor-world h))
       (aget ^objects cell 1)
       (let [owner (lt/locked
                    #(or (:foreign-owner (aget ^objects cell 2))
@@ -6531,6 +6545,10 @@
 (defn- complete-host-joins! [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
+    ;; released and complete: its handles no longer reach it, so a snapshot
+    ;; that keeps one (a basis, a body's capture, a cached handle) keeps no
+    ;; released world. Not at T21 itself: joins are accepted until completion
+    (aset ^objects (g w rw/W-ANCHOR) 0 nil)
     (when-let [subs (g w rw/W-COMPLETE-SUBS)]
       (s! w rw/W-COMPLETE-SUBS nil)
       (dotimes [i (acount subs)]
@@ -6766,6 +6784,8 @@
             (if (= ::timeout r) (do (withdraw) timeout-val) true))
           @p)))))
 
+(declare on-joined*)
+
 (defn on-joined
   "C1c: calls `(cb)` once, after the gate, when task `h` is complete: done,
    its run retired, and everything its run scope owned gone (its child tasks
@@ -6776,6 +6796,12 @@
   [h cb]
   (require-body!)
   (admit-kind! h :join)
+  (if (and (not (processing-run*)) (instance? Handle h) (nil? (anchor-world h)))
+    ;; its world completed (and let go of its handles): every task in it is
+    (do (cb) (fn [] nil))
+    (on-joined* h cb)))
+
+(defn- on-joined* [h cb]
   (let [w (world-of h)
         live (hs/flag true)]
     (dispatch-after! w (fn []
@@ -7040,7 +7066,7 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world h)
-  (when-not (identical? (g w rw/W-FAMILY) (g (.-w ^Handle h) rw/W-FAMILY))
+  (when-not (identical? (g w rw/W-FAMILY) (handle-family h))
     (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
     (when-not (inherited? w x) (throw (lineage-ex x)))
@@ -7105,6 +7131,7 @@
      (s! c rw/W-DRAINING false)
      (s! c rw/W-CALLBACKS (alist))
      (s! c rw/W-HOST-CBS nil)                 ; Z#45: the parent's host's
+     (s! c rw/W-ANCHOR (object-array [c (g c rw/W-FAMILY)]))   ; handles are per world
      (s! c rw/W-OBS-DELIVERIES nil)
      (s! c rw/W-CALLBACK-DUE false)
     ;; lifecycle state is the world's own, never inherited (spec §8.1 D3)
@@ -7198,6 +7225,7 @@
     (s! c rw/W-DRAINING false)
     (s! c rw/W-CALLBACKS (alist))
     (s! c rw/W-HOST-CBS nil)
+    (s! c rw/W-ANCHOR (object-array [c (g c rw/W-FAMILY)]))
     (s! c rw/W-OBS-DELIVERIES nil)
     (s! c rw/W-CALLBACK-DUE false)
     (s! c rw/W-OWNED nil)

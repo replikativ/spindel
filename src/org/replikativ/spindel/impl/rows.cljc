@@ -230,7 +230,8 @@
 (def ^:const W-PURPLE 69) ; rows that may have lost their last root path: Rule R's backward search (§10.10)
 (def ^:const W-RUN-ROWS 70) ; the unretired runs W-RUNS counts, id -> run (host map, made on first use): T21 enumerates them
 (def ^:const W-HOST-CBS 71) ; host callbacks of the host edges this world made, edge id -> fn (host map, made on first use; never inherited, Z#45)
-(def ^:const W-SIZE 72)
+(def ^:const W-ANCHOR 72) ; [world family]: what this world's handles reach it through; its completion after release clears the world (no world in a row)
+(def ^:const W-SIZE 73)
 
 ;; Scope
 (def ^:const S-PARENT 2)
