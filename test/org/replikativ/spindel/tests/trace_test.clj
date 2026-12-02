@@ -1,10 +1,13 @@
 (ns org.replikativ.spindel.tests.trace-test
   "Traces and replay (org.replikativ.spindel.trace)."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
+
+(use-fixtures :each modes/both-modes)
 
 (defn- run-op [op]
   (let [p (promise)]
@@ -159,4 +162,19 @@
         [k e] (deref result 5000 [::timeout])]
     (is (= :error k))
     (is (= "policy failed" (ex-message e)))
+    ((sp/close! s) identity identity)))
+
+(deftest a-run-cancelled-before-its-decision-ends-with-its-own-end
+  ;; the policy cancels the parked site's task before it decides: the
+  ;; decision's resume does nothing, and the run ends with its own
+  ;; cancellation, not a ::not-pending refusal
+  (let [w (core/world) s (sp/open! w) child (atom nil)
+        policy (fn [_ _] (core/cancel-task! @child) {:value 1})
+        [k e] (run-op (trace/run s #(task (let [c (task (sp/savepoint :choose 1))]
+                                            (reset! child c)
+                                            (core/await c)))
+                                 policy))]
+    (is (= :err k))
+    (is (core/cancelled? e) (pr-str e))
+    (is (not= ::sp/not-pending (:type (ex-data e))))
     ((sp/close! s) identity identity)))

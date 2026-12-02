@@ -296,8 +296,8 @@
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
      (s! w rw/W-META-CLOSED false)
-     (s! w rw/W-RUNS 0)                       ; C1 W1; kids, subscriptions and the
-     (s! w rw/W-COMPLETE false)               ; outstanding set are made on first use
+     (s! w rw/W-RUNS 0)                       ; C1 W1; run rows, kids, subscriptions and
+     (s! w rw/W-COMPLETE false)               ; the outstanding set are made on first use
      (when (or verify? verify-rows?)
        (s! w rw/W-REG (hs/lmap)))
      (when verify?
@@ -1049,10 +1049,41 @@
   (when (or (comp? x) (task? x)) (s! x (creator-field x) c)))
 
 (defn- basis-release!
-  "`x` leaves its creator's basis or adoption lists."
+  "`x` leaves its creator's basis or adoption lists. A computation that
+   still owns it records it (weakly), to detach it if the computation is
+   removed while `x` survives (§3.3 step 2)."
   [w x]
+  (let [o (g x rw/OWNER)]
+    (when (and o (not (fn? o)) (not (number? o)) (== rw/T-COMP (gl o rw/TYPE)))
+      (let [o (rv w o)
+            l (conj (or (g o rw/C-OWNED) []) (hs/weak x))]
+        ;; dead entries are pruned when the list doubles (as `own-source!`)
+        (if (> (count l) (long (or (g o rw/C-OWNED-PRUNE) 8)))
+          (let [live (filterv hs/deref-weak l)]
+            (s! o rw/C-OWNED live)
+            (s! o rw/C-OWNED-PRUNE (max 8 (* 2 (count live)))))
+          (s! o rw/C-OWNED l)))))
   (set-creator! x nil)
   (ref-dec! w x))
+
+(declare close-source!)
+
+(defn- remove-comp!
+  "§3.3 step 3 for a computation, then step 2 for what it owned (W#6, X#5,
+   Z#23, Z#25): every task, source or computation it still owns that
+   survives gets owner := none, without being cancelled; a detached source
+   is closed."
+  [w c]
+  (unregister! w c)
+  (when-let [l (g c rw/C-OWNED)]
+    (s! c rw/C-OWNED nil)
+    (doseq [ref l]
+      (when-let [x0 (hs/deref-weak ref)]
+        (let [x (rv w x0)
+              o (g x rw/OWNER)]
+          (when (and o (not (fn? o)) (not (number? o)) (== (id-of o) (id-of c)))
+            (s! x rw/OWNER nil)
+            (when (== rw/T-SOURCE (gl x rw/TYPE)) (close-source! w x))))))))
 
 (defn- base-add!
   "`c` holds an adoption baseline on `x`, a multiset (one holder may hold
@@ -1375,6 +1406,12 @@
 ;; ---------------------------------------------------------------------------
 ;; Runs and scopes
 
+(defn- copy-run-rows
+  "A fork's or instance's own copy of the unretired runs it inherits
+   (W-RUN-ROWS): the parent keeps changing its map in place."
+  [w]
+  (when-let [m (g w rw/W-RUN-ROWS)] (when (pos? (hs/msize m)) (hs/mcopy m))))
+
 (defn- new-run! [w x epoch]
   (let [r (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/R-SIZE)]
     (s! r rw/TYPE rw/T-RUN)
@@ -1395,6 +1432,8 @@
           (s! x rw/C-RUNS (inc (gl x rw/C-RUNS))))   ; §3.2: until its retirement
       (s! x rw/K-RUN r))
     (s! w rw/W-RUNS (inc (gl w rw/W-RUNS)))     ; C1 W1: until its retirement
+    ;; T21's wind-down enumerates them
+    (hs/mput! (or (g w rw/W-RUN-ROWS) (let [m (hs/vmap)] (s! w rw/W-RUN-ROWS m) m)) (g r rw/ID) r)
     (when (and (task? x) (g x rw/K-LOCAL))      ; Z#77: retired in every fork of `w`
       (s! w rw/W-LOCAL (assoc (g w rw/W-LOCAL) (g r rw/ID) r)))
     (register! w r)))
@@ -1555,34 +1594,53 @@
 
 (defn- close-scope!
   "T16: cancels the work owned by the subtree, closes its scopes and the
-   sources they own, and releases the forks it owns (F2)."
-  [w s]
-  (when (g s rw/S-OPEN)
+   sources they own, and releases the forks it owns (F2). With `cleanup`
+   (T21's wind-down), {:done? :keep?}, predicates on runs: a run already
+   cancelled (in cleanup) is not cancelled again, and the run scopes of runs in
+   cleanup or executing a finally clause, with the scopes below them, stay
+   open (Z#56/Z#66: their finalizers' waits and writes go on)."
+  ([w s] (close-scope! w s nil))
+  ([w s cleanup]
+   (when (g s rw/S-OPEN)
     ;; §10.10 T2: the scope no longer holds its parent as an open root does.
     ;; A parent found dead before (a finally region of a cancelled run opened
     ;; this scope in its cleanup) is searched as new: dead again, it queues
     ;; its own parent again
-    (let [p (g s rw/S-PARENT)]
-      (when (and p (g (peek-row w p) rw/S-DEAD)) (s! (rv w p) rw/S-DEAD false))
-      (purple! w p))
-    (s! s rw/S-OPEN false)
-    (when-let [xs (g s rw/S-SOURCES)]
-      (s! s rw/S-SOURCES nil)
-      (dotimes [i (acount xs)]
+     (let [p (g s rw/S-PARENT)]
+       (when (and p (g (peek-row w p) rw/S-DEAD)) (s! (rv w p) rw/S-DEAD false))
+       (purple! w p))
+     (s! s rw/S-OPEN false)
+     (when-let [xs (g s rw/S-SOURCES)]
+       (s! s rw/S-SOURCES nil)
+       (dotimes [i (acount xs)]
         ;; resolve after the weak deref: the reference may name a basis row
-        (when-let [x (rv w (hs/deref-weak (anth xs i)))] (close-source! w x))))
-    (when (pos? (hs/oset-count (g s rw/S-TASKS)))
-      (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
-        (when-let [r (rv w (g (rv w t) rw/K-RUN))] (cancel! w r ::cancelled))))
-    (when (pos? (acount (g s rw/S-CHILDREN)))
-      (let [cs (acopy (g s rw/S-CHILDREN))]
-        (dotimes [i (acount cs)] (close-scope! w (rv w (anth cs i))))))
-    (release-owned! w (id-of s)))
-  (remove-scope-if-empty! w s))
+         (when-let [x (rv w (hs/deref-weak (anth xs i)))] (close-source! w x))))
+     (when (pos? (hs/oset-count (g s rw/S-TASKS)))
+       (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
+         (when-let [r (rv w (g (rv w t) rw/K-RUN))]
+           (when-not (and cleanup ((:done? cleanup) r)) (cancel! w r ::cancelled)))))
+     (when (pos? (acount (g s rw/S-CHILDREN)))
+       (let [cs (acopy (g s rw/S-CHILDREN))]
+         (dotimes [i (acount cs)]
+           (let [c (rv w (anth cs i))]
+             (when-not (and cleanup (= :run (g c rw/S-KIND))
+                            (when-let [r (rv w (g c rw/S-RUN))] ((:keep? cleanup) r)))
+               (close-scope! w c cleanup))))))
+     (release-owned! w (id-of s)))
+   (remove-scope-if-empty! w s)))
 
 (declare release-ownership!)
 
 (declare maybe-complete!)
+
+(defn- handle-held?
+  "Whether the host's handles keep computation `c` (§3.4: idle, not
+   removed). Not from T21's wind-down on (it closes the root scope, which
+   nothing else closes): T21 revoked the host admissions. Verify mode also
+   zeroes the counts (its registry finds them); production cannot find a
+   computation that is idle already then (G1, as T19)."
+  [w c]
+  (and (pos? (gl c rw/HANDLES)) (g (peek-row w (g w rw/W-ROOT)) rw/S-OPEN)))
 
 (defn- retire!
   "T13, in Z#18 order."
@@ -1599,6 +1657,7 @@
       (close-scope! w s))
     (unregister! w r)
     (s! w rw/W-RUNS (dec (gl w rw/W-RUNS)))     ; C1 W1
+    (hs/mdel! (g w rw/W-RUN-ROWS) (g r rw/ID))
     (when (and (task? x) (g x rw/K-LOCAL))      ; Z#77
       (s! w rw/W-LOCAL (not-empty (dissoc (g w rw/W-LOCAL) (g r rw/ID)))))
     (when (task? x) (task-complete! w x))       ; C1c L1: if its run scope is gone
@@ -1607,7 +1666,7 @@
     ;; a task kept only as this run's tombstone goes now
     (when (and (task? x) (zero? (gl x rw/REFS)) (zero? (gl x rw/HANDLES))) (aadd! (g w rw/W-RQ) x))
     ;; a computation kept only as this run's tombstone (§3.2) goes now
-    (when (and (comp? x) (zero? (gl x rw/REFS)) (zero? (gl x rw/HANDLES))) (aadd! (g w rw/W-RQ) x))
+    (when (and (comp? x) (zero? (gl x rw/REFS)) (not (handle-held? w x))) (aadd! (g w rw/W-RQ) x))
     ;; last: a complete world implies every task in it is complete (C1c)
     (maybe-complete! w (g r rw/ID))))
 
@@ -3687,7 +3746,7 @@
       (release-adoption! w c)
       (doseq [x rej] (release-adopted! w (rv w x))))
     (s! c rw/C-PENDING 0)
-    (if (or (some? (g c rw/C-DONE-EPOCH)) (pos? (gl c rw/HANDLES)))
+    (if (or (some? (g c rw/C-DONE-EPOCH)) (handle-held? w c))
       (do (s! c rw/C-IDLE true)
           ;; §3.4: an idle computation keeps no run; each of its runs still
           ;; in cleanup keeps it as a tombstone (§3.2, C-RUNS) until it retires
@@ -3708,7 +3767,7 @@
       (when (zero? (gl c rw/C-RUNS))
         ;; marked either way: a round may meet it queued again
         (s! c rw/C-DOOMED true)
-        (when (zero? (gl c rw/REFS)) (unregister! w c))))))
+        (when (zero? (gl c rw/REFS)) (remove-comp! w c))))))
 
 (declare savepoint-held?)
 
@@ -3719,11 +3778,11 @@
     (cond
       (comp? row)
       (if (g row rw/C-DOOMED)
-        (unregister! w row)
+        (remove-comp! w row)
         (do (when-not (g row rw/C-IDLE) (demote! w row))
             ;; a run in cleanup keeps its computation as a tombstone (§3.2)
-            (when (and (g row rw/C-IDLE) (zero? (gl row rw/HANDLES)) (zero? (gl row rw/C-RUNS)))
-              (unregister! w row))))
+            (when (and (g row rw/C-IDLE) (not (handle-held? w row)) (zero? (gl row rw/C-RUNS)))
+              (remove-comp! w row))))
       (task? row)
       (do
         ;; §3.3 step 1.2: a computation's running task outside live
@@ -6101,6 +6160,13 @@
           ;; controller; it joins at once and never touches that controller
           joined? (or (take-dormant! w z)
                       (cond (nil? ctl) true
+                            ;; a savepoint whose run is cancelled (T14: abandoned, a
+                            ;; scope closed, T21): its publication is no longer
+                            ;; pending; its basis stays an anchor until S9
+                            (:publication ctl) (let [[state ^objects cell] (:publication ctl)]
+                                                 (when (compare-and-set! state :pending :abandoned)
+                                                   (aset cell 0 nil))
+                                                 true)
                             (hs/timer? ctl) (hs/unschedule! ctl)
                             (:external ctl) (external-cancel! ctl)
                             (:op ctl) (op-cancel! (:op ctl))
@@ -6689,6 +6755,52 @@
   (when-not (g w rw/W-CLOSE) (throw (ex-info "T21 requires a close request" {})))
   (s! w rw/W-RELEASED true))
 
+(defn- scope-run
+  "The run whose scope `s` is or lies under: the run of the nearest run
+   scope on its parent chain, or nil (the root scope's subtree above any
+   run)."
+  [w s]
+  (loop [x s]
+    (cond (nil? x) nil
+          (= :run (g x rw/S-KIND)) (rv w (g x rw/S-RUN))
+          :else (recur (rv w (g x rw/S-PARENT))))))
+
+(defn- wind-down!
+  "T21's wind-down (2026-12-01, option C): every open explicit scope closes
+   and every run is cancelled, except what is already cleanup when it
+   starts: a run cancelled earlier (unwinding) is not cancelled again, and
+   the scopes of a done run or of one executing a finally clause stay
+   open, so their finalizers' cleanup waits and writes go on (Z#56/Z#66);
+   they close at its retirement. A run executing a finally clause is
+   cancelled (T14 keeps its executing boundary), and so is a run that
+   completed but holds an unfinished operation (T14 cancels the operation,
+   C1). In order: the root scope (T16); then every other open explicit
+   scope, in ascending ID; then (T14) every run not cancelled yet, in
+   ascending ID (computation runs, the tasks of computations and their
+   children). A parked savepoint's run is cancelled as any other: its
+   resource joins and the publication ends (`:abandoned`), its basis an
+   anchor until S9. Runs come from W-RUN-ROWS; the open explicit scopes from
+   their runs' R-SCOPES (a retired run's scopes are closed)."
+  [w]
+  (let [runs (when-let [m (g w rw/W-RUN-ROWS)] (sort-by id-of (map #(rv w %) (hs/mvals m))))
+        kept (into #{} (comp (filter #(or (== rw/ACT-DONE (gl % rw/R-ACT)) (pos? (long (or (g % rw/R-INFIN) 0)))))
+                             (map id-of))
+                   runs)
+        ;; cancelled: before the wind-down or by it (T14 sets mode 1 once)
+        cleanup {:done? #(== 1 (gl (rv w %) rw/R-MODE)) :keep? #(contains? kept (id-of %))}
+        scopes (->> runs
+                    (mapcat (fn [r] (when-let [ss (g r rw/R-SCOPES)]
+                                      (map #(rv w (anth ss %)) (range (acount ss))))))
+                    (sort-by id-of))]
+    (close-scope! w (rv w (g w rw/W-ROOT)) cleanup)
+    (doseq [sc scopes]
+      (when (and (g sc rw/S-OPEN) (= :explicit (g sc rw/S-KIND))
+                 (not (when-let [r (scope-run w sc)] ((:keep? cleanup) r))))
+        (close-scope! w sc cleanup)))
+    (doseq [r runs]
+      (when-not ((:done? cleanup) r)
+        (cancel! w (rv w r) ::cancelled)))))
+
 (defn- release-world*
   "T21 inside `w`'s gate. Also the owner-close release of a fork (F2)."
   [w]
@@ -6726,7 +6838,7 @@
           (when (pos? (hs/msize pins))
             (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
             (hs/mclear! pins)))
-        (close-scope! w (rv w (g w rw/W-ROOT)))
+        (wind-down! w)
       ;; host admissions are revoked: released handles hold no row (T21)
         (when-let [reg (g w rw/W-REG)]
           (doseq [x0 (vec (hs/mvals reg))]
@@ -6951,6 +7063,7 @@
     ;; dormant: this world's armed resources (savepoints among them), plus
     ;; what it still holds dormant itself (a basis is never run, only forked)
      (s! c rw/W-DORMANT (seq (concat (when armed (hs/oset-vals armed)) (g w rw/W-DORMANT))))
+     (s! c rw/W-RUN-ROWS (copy-run-rows w))
     ;; C1: the child inherits every unretired run (W-RUNS, copied) and every
     ;; outstanding resource; the non-armed ones are discharged at its first
     ;; turn (R1); its own completion ledger starts empty (W1, R2)
@@ -7025,6 +7138,7 @@
       (s! c i (hs/lcopy (g b i))))
     (s! c rw/W-PINS (hs/mcopy (g b rw/W-PINS)))
     (s! c rw/W-ROOTS (hs/mcopy (g b rw/W-ROOTS)))
+    (s! c rw/W-RUN-ROWS (copy-run-rows b))
     (s! c rw/W-ARMED nil)
     (s! c rw/W-DORMANT (g b rw/W-DORMANT))
     (s! c rw/W-OUTSTANDING (some-> (g b rw/W-OUTSTANDING) hs/oset-copy))
@@ -7825,13 +7939,13 @@
    savepoint resource and parks on it (T17), and a publication is offered to
    the handler, holding a frozen basis of the world at this commit; without
    one the effect is the identity on `payload`. The resource has no
-   controller: cancelled, it joins at once. No savepoint is armed in a
-   released world (T21, §8.2 S1): a run still live after the release (held
-   by an open explicit scope outside the root scope's subtree, or by a
-   pending publication) fails the effect with ::released in its body,
-   before any state change, as a creation there throws. A run that is not
-   live was cancelled by T21's Rule R and unwinds instead. Other resources
-   (timer, offload, op, external) still arm: they complete on their own."
+   controller: cancelled, it joins at once, and its publication is no
+   longer pending (:abandoned; the basis stays an anchor). No savepoint is
+   armed in a released world (T21, §8.2 S1): the release cancels every run
+   that is not already in cleanup, and a finalizer cannot publish (B8); as
+   a guard, the effect fails with ::released in the body before any state
+   change, as a creation there throws. Other resources (timer, offload, op,
+   external) of a cleanup run still arm: they complete on their own."
   [site payload k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
@@ -7859,6 +7973,10 @@
                                        _ (publish-world! basis)
                                        pub (publication w (id-of z) site payload basis
                                                         (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
+                                   ;; the publication ends with its run (its state, its
+                                   ;; strong world reference); only this world's copy
+                                   ;; holds it (F1), set after the basis was cut
+                                   (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub) (.-cell ^Publication pub)]})
                            ;; the parent's own copy of the run keeps no slice (it is parked)
                                    (set-active! (rv w r))
                                    (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]]))))))
@@ -7894,17 +8012,20 @@
 (defn- admit-owner!
   "Admission of an owner's operation on its world's own publication (S2,
    S7, S9): refused as any host admission in a shut world (a frozen basis,
-   an unpublished F7 child), but not for a release. T21 keeps a pending
-   publication a root until its owner ends it, so whether its savepoint is
-   still armed is decided in the item, under the gate; a check of the
-   release before the item would race T21 committing meanwhile."
+   an unpublished F7 child), but not for a release. Whether its savepoint
+   is still armed is decided in the item, under the gate: after T21 it is
+   not (T21 cancelled its run), and the operation changes nothing instead
+   of throwing; a check of the release before the item would race T21
+   committing meanwhile."
   [w]
   (when (and (g w rw/W-SHUT) (not (g w rw/W-RELEASED))) (admit-world! w)))
 
 (defn resume!
-  "S2: continues the publication's savepoint with `v`, at most once. In a
-   released world its own pending publication can still be resumed: the
-   savepoint is an outstanding resource, whose completion T21 admits."
+  "S2: continues the publication's savepoint with `v`, at most once. After
+   its world's release it does nothing and returns nil: T21 cancelled the
+   run and ended the publication (`:abandoned`). A resume racing the
+   release is admitted and finds the savepoint gone in its item, which
+   changes nothing (a refused log entry); it does not throw."
   [pub v]
   (require-body!)
   (let [state (:state pub)
@@ -7989,6 +8110,8 @@
            act (:act pub)]
        (publish-instance! (instance-world* b act owner st) b act owner)))))
 
+(declare consume-pending)
+
 (defn consume
   "S8: continues the run suspended at the publication only in `k` new
    instances (owned by `owner`, default the publication's world), never in
@@ -7998,51 +8121,67 @@
    holds no other resource (S6). `init-of` and the `init-state` functions
    it returns must be pure. They set each instance's initial state under
    the committing gate and cannot re-enter the engine. Returns the
-   instances, unborn."
+   instances, unborn.
+
+   An ended publication (`:abandoned`: abandoned by its owner, or its run
+   cancelled, by its world's release T21 among others) has no continuation
+   left to consume, but its basis survives until S9: S8 is then `k`
+   instantiations of it (S3), owned by `owner` (default the publication's
+   world, whose release discards an instance at activation, F2)."
   ([pub k] (consume pub k nil nil))
   ([pub k owner] (consume pub k owner nil))
   ([pub k owner init-of]
    (require-body!)
-   (let [w (or (publication-world pub false) (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
-         owner (require-world :consume (or owner w))
-         act (:act pub)
-         state (:state pub)]
-     (host-call!
-      w
-      (fn []
-        (let [z (sp-res w act)
-              run (when z (g z rw/OWNER))
-              basis (:basis pub)]
-          (cond
-            (or (nil? z) (nil? basis) (not= :pending @state))
-            (do (refuse! w [:consume act])
-                (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
-            (:fork-local pub)
-            (do (refuse! w [:consume act])
-                (throw (invalid-op :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
-            (> (acount (g (peek-row w run) rw/R-RES)) 1)
-            (do (refuse! w [:consume act])
-                (throw (ex-info "consume: the run holds resources besides its savepoint (S6)"
-                                {:spindel/invalid :consume})))
-            :else
-            (do
-              (require-instance-family! basis owner)
+   (let [w0 (publication-world pub false)]
+     (if (and (= :abandoned @(:state pub)) (:basis pub))
+       (let [owner (or owner w0 (throw (ex-info "consume: the publication's world is gone; name an owner"
+                                                {:spindel/invalid :owner})))]
+         (mapv (fn [i] (instantiate pub owner (when init-of (init-of i)))) (range k)))
+       (consume-pending pub k owner init-of w0)))))
+
+(defn- consume-pending
+  "S8 of a pending publication (`consume`); `w0` its world."
+  [pub k owner init-of w0]
+  (let [w (or w0 (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
+        owner (require-world :consume (or owner w))
+        act (:act pub)
+        state (:state pub)]
+    (host-call!
+     w
+     (fn []
+       (let [z (sp-res w act)
+             run (when z (g z rw/OWNER))
+             basis (:basis pub)]
+         (cond
+           (or (nil? z) (nil? basis) (not= :pending @state))
+           (do (refuse! w [:consume act])
+               (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
+           (:fork-local pub)
+           (do (refuse! w [:consume act])
+               (throw (invalid-op :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
+           (> (acount (g (peek-row w run) rw/R-RES)) 1)
+           (do (refuse! w [:consume act])
+               (throw (ex-info "consume: the run holds resources besides its savepoint (S6)"
+                               {:spindel/invalid :consume})))
+           :else
+           (do
+             (require-instance-family! basis owner)
               ;; Evaluate all initializers before allocating the first instance.
-              (let [initial (g basis rw/W-STATE)
-                    indices (range k)
-                    states (if init-of
-                             (with-instance-initializer
-                               (fn [indices]
-                                 (mapv (fn [i] (if-let [init (init-of i)] (init initial) initial)) indices))
-                               indices)
-                             (mapv (constantly initial) indices))
-                    instances (mapv #(instance-world* basis act owner %) states)]
-                (reset! state :consumed)
-                (s! (rv w run) rw/R-FINS nil)    ; the continuation lives on in the instances only
-                (commit! w [:consume act k])
-                (let-go-world! pub)
-                (doseq [child instances] (publish-instance! child basis act owner))
-                instances)))))))))
+             (let [initial (g basis rw/W-STATE)
+                   indices (range k)
+                   states (if init-of
+                            (with-instance-initializer
+                              (fn [indices]
+                                (mapv (fn [i] (if-let [init (init-of i)] (init initial) initial)) indices))
+                              indices)
+                            (mapv (constantly initial) indices))
+                   instances (mapv #(instance-world* basis act owner %) states)]
+               (reset! state :consumed)
+               (s! (rv w run) rw/R-FINS nil)    ; the continuation lives on in the instances only
+               (commit! w [:consume act k])
+               (let-go-world! pub)
+               (doseq [child instances] (publish-instance! child basis act owner))
+               instances))))))))
 
 (defn dispose!
   "S9: ends a publication used as an anchor. A pending one is abandoned

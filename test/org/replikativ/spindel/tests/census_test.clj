@@ -31,7 +31,13 @@
         (dotimes [i 10] (core/post! mb i))
         (reset! before (total (census w)))
         (dotimes [i n] (core/post! mb i))
-        (let [after (total (census w))]
+        ;; a handle drop (T19) can reach the world after one settle under
+        ;; load: retaken until within the bound, at most 10 s
+        (let [deadline (+ (System/currentTimeMillis) 10000)
+              after (loop [a (total (census w))]
+                      (if (or (<= a (+ @before 2)) (> (System/currentTimeMillis) deadline))
+                        a
+                        (recur (total (census w)))))]
           (is (<= after (+ @before 2)) (str "rows grew from " @before " to " after)))
         (core/post! mb :stop)
         (is (= (* 2 (+ (reduce + (range 10)) (reduce + (range n)))) (core/value done 5000 ::timeout)))))))

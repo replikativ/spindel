@@ -277,9 +277,15 @@ irreversible effect; refused after one, its effects stand and the abandoned
 end follows. The refusal is recognised also as the cause of what the handler
 throws, and, while the world is released, a refusal from another released
 world the handler read counts as its own. Any other throw of a terminal
-handler is reported, not raised. A world's own pending publication stays a
-root after the release until its owner resumes, abandons or disposes of it,
-which the release still admits. A terminal savepoint has no continuation. This is
+handler is reported, not raised. A release cancels every run of the world
+that is not already in cleanup, those parked at savepoints included. A
+parked run can also be cancelled without a release: its parent task or
+scope is cancelled, or nothing retains it. Either way the savepoint is no
+longer pending, resuming or abandoning it does nothing (it does not throw),
+copying it makes instances of its basis, and its basis stays an anchor to
+fork, instantiate or copy from until it is disposed. The run reports its
+own end (abandoned). A savepoint that was resumed, copied or consumed is
+spent: using it again throws `::not-pending`. A terminal savepoint has no continuation. This is
 Anglican's `result` checkpoint, and it is what lets one handler drive a
 computation from its first site to its last in any number of worlds without
 a second notification channel.

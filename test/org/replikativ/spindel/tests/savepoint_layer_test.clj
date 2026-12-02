@@ -1,9 +1,12 @@
 (ns org.replikativ.spindel.tests.savepoint-layer-test
   "The savepoint session layer (org.replikativ.spindel.savepoint)."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
+
+(use-fixtures :each modes/both-modes)
 
 (defn- wait-until [f]
   (loop [n 0] (cond (f) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n))))))
@@ -140,6 +143,46 @@
      (let [closed (promise)]
        ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:err %]))
        (is (= [:ok nil] (deref closed 1000 ::timeout)) "closing over a released root")))))
+
+(deftest a-savepoint-a-cancelled-parent-ended-is-a-no-op
+  ;; not a release: the parked run's parent is cancelled (T14 reaches its
+  ;; run scope), so its publication ends `:abandoned`. Resuming or abandoning
+  ;; it does nothing (no ::not-pending); its basis stays an anchor
+  (let [w (core/world) pending (atom nil) [es hs] (ends)
+        s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})
+        t (sp/start! s #(task (core/await (task (sp/savepoint :choose nil)))))]
+    (is (wait-until #(some? @pending)))
+    (core/cancel-task! t)
+    (is (wait-until #(not (sp/pending? @pending))))
+    (is (nil? (sp/resume @pending 1)))
+    (is (nil? (sp/abandon @pending)))
+    (is (sp/anchor? @pending))
+    (is (wait-until #(seq @es)))
+    (is (= [[:abandoned w]] @es))
+    (sp/dispose @pending)
+    ((sp/close! s) identity identity)))
+
+(deftest copying-an-ended-savepoint-instantiates-its-basis
+  ;; S8 on an ended publication (abandoned, S7, its world not released):
+  ;; no continuation is left, so copy and consume instantiate its basis
+  (let [w (core/world) pending (atom nil) [es hs] (ends)
+        s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+    (sp/start! s #(task (* 2 (sp/savepoint :choose nil))))
+    (is (wait-until #(some? @pending)))
+    (let [p @pending]
+      (sp/abandon p)
+      (is (wait-until #(not (sp/pending? p))))
+      (is (not (core/released? w)))
+      (let [[a b] (sp/copy p 2)]
+        (sp/resume a 5)
+        (sp/resume b 6)
+        (is (wait-until #(= #{10 12} (set (keep (fn [[k v]] (when (= :result k) v)) @es)))) (str @es)))
+      (let [cs (core/consume (::sp/pub p) 1)]
+        (is (= 1 (count cs)))
+        (is (every? #(core/world? %) cs))
+        (doseq [c cs] (core/release-world! c)))
+      (sp/dispose p))
+    ((sp/close! s) identity identity)))
 
 (deftest a-run-in-a-released-root-rejects
   ;; a trace run waiting at a savepoint settles when its root is released
@@ -389,3 +432,24 @@
        (Thread/sleep 100))
      (is (not (.contains (str err) "handler failed")) (str err))
      (is (empty? @es)))))
+
+(deftest a-released-roots-savepoint-is-ended-and-copied-from-its-basis
+  ;; option C: T21 cancels the run parked at the root's savepoint; the
+  ;; savepoint is no longer pending, resuming or abandoning it does nothing
+  ;; (no throw), and copying it makes instances of its surviving basis
+  (no-uncaught
+   (let [owner (core/world)
+         w (core/fork! owner)
+         pending (atom nil) [es hs] (ends)
+         s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+     (sp/start! s #(task (inc (sp/savepoint :choose 1))))
+     (is (wait-until #(some? @pending)))
+     (let [p @pending]
+       (core/release-world! w)
+       (is (wait-until #(not (sp/pending? p))) "no longer pending")
+       (is (nil? (sp/resume p 7)))
+       (is (nil? (sp/abandon p)))
+       (is (sp/anchor? p) "its basis stays an anchor")
+       (is (true? (core/await-complete w 2000 ::timeout))))
+     ((sp/close! s) identity identity)
+     (core/release-world! owner))))
