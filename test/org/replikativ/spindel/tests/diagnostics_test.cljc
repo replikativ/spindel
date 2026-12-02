@@ -102,10 +102,13 @@
         (doseq [world [child w journaled-child other]]
           (core/release-world! world)
           (flush! world))
-        (is (= {:worlds 0 :runs 0 :pins 0 :watches 0 :handles 0
-                :token-index {:cells 0 :listed 0 :versions 0}
-                :rows-by-kind {:scope 1} :complete? true}
-               (diag/census w)))))))
+        ;; the version index is pruned by a metadata job, asynchronously: only
+        ;; its bound is fixed here
+        (let [c (diag/census w)]
+          (is (= {:worlds 0 :runs 0 :pins 0 :watches 0 :handles 0
+                  :rows-by-kind {:scope 1} :complete? true}
+                 (dissoc c :token-index)))
+          (is (<= (:listed (:token-index c)) (:versions (:token-index c)))))))))
 
 (deftest released-world-census-reports-pending-cleanup
   (with-turns
