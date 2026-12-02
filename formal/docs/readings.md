@@ -282,7 +282,7 @@ The other shape, T13 removing the task from every entry's rows (`cleanup-drop` a
 entry is created would need a second filter at the snapshot; (2) it adds a cleanup edit to `retire-run`, so every
 per-invariant lemma of `t13-retire-with-subtree`/`clear-comp-run` and the generated tree's sites would need a case
 for it, while the stored rows are read only by Rule R's keep set (and I11a's obligations through it). The filter
-changes three proofs (`cleanup-in-filter`, `crows-in-ok` and the definitions' fingerprints) and no transition.
+changes two proofs (`cleanup-in-filter`, `crows-in-ok`) and no transition.
 Assessment: **sound** (matches the engine on samples 91 and 92; K's owner, the remaining difference there, is an
 engine bug fixed in spindel#405).
 
