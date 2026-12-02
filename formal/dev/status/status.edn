@@ -118,6 +118,15 @@ checks, gate ordering and physical slot assignment are outside its conclusions."
   {:date "2026-12-02" :commit "3acf80a0" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
    :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "fe255833" :gate "formal suite (#413 review: owner is a world, admission tests, consecutive-id reading)"
+   :run "`clojure -M:test`: 414 tests, 211,573 assertions; 19,282 kernel-checked theorems"
+   :result "pass, including `spindel.trust-test` (only `pubs-publish` re-pinned) and the new admission tests (`sysreach-allocation-premises`, `publish-index-admission`, `fork-target-admission`, `fork-owner-is-a-world`)"}
+  {:date "2026-12-02" :commit "fe255833" :gate "oracle (spec §0)"
+   :run "`clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 275 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 322 s; at load 20-27"
+   :result "pass: strict replay"}
+  {:date "2026-12-02" :commit "fe255833" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
