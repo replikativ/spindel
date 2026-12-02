@@ -16,28 +16,35 @@
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.rows :as rw]))
 
-(def ^:private guards
-  "The fast-path guards; each refuses its fast path when it returns false.
+#?(:clj (def ^:private guards
+          "The fast-path guards; each refuses its fast path when it returns false.
    `quiet-after-item?` (T2) and `start-next?` (T1) are called only by
    `turn-after-item!`; `single-await?` (T3) only by `await-effect!`."
-  [#'core/quiet-after-item? #'core/start-next? #'core/single-await?])
+          [#'core/quiet-after-item? #'core/start-next? #'core/single-await?]))
+
+(defn- wrap-guard
+  "Guard `orig` named `k`, counting admissions into `hits`, or refusing."
+  [mode hits k orig]
+  (fn [& args]
+    (if (= mode :refuse)
+      false
+      (let [r (apply orig args)]
+        (when r (swap! hits update k (fnil inc 0)))
+        r))))
 
 (defn- counting
   "Runs `f` with every guard wrapped: `mode` :count records how often each
    admitted its fast path; :refuse makes every guard refuse."
   [mode f]
   (let [hits (atom {})]
-    (with-redefs-fn
-      (into {} (map (fn [v]
-                      (let [orig @v k (keyword (:name (meta v)))]
-                        [v (fn [& args]
-                             (if (= mode :refuse)
-                               false
-                               (let [r (apply orig args)]
-                                 (when r (swap! hits update k (fnil inc 0)))
-                                 r)))])))
-            guards)
-      (fn [] [(f) @hits]))))
+    #?(:clj (with-redefs-fn
+              (into {} (map (fn [v] [v (wrap-guard mode hits (keyword (:name (meta v))) @v)])) guards)
+              (fn [] [(f) @hits]))
+       :cljs (let [q core/quiet-after-item? sn core/start-next? sa core/single-await?]
+               (with-redefs [core/quiet-after-item? (wrap-guard mode hits :quiet-after-item? q)
+                             core/start-next? (wrap-guard mode hits :start-next? sn)
+                             core/single-await? (wrap-guard mode hits :single-await? sa)]
+                 [(f) @hits])))))
 
 #?(:clj
    (defn- manual-executor
@@ -47,6 +54,15 @@
      (let [q (java.util.concurrent.LinkedBlockingQueue.)]
        [(reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
         (fn drain! [] (loop [] (when-let [^Runnable r (.poll q)] (.run r) (recur))))])))
+
+(defn- blocking
+  "`(f)`, a host call that waits for its item (fork!), while this thread
+   keeps draining the manual executor: the item may have been handed to the
+   drainer when another thread (metadata maintenance) held the gate."
+  [drain! f]
+  #?(:clj (let [fut (future (f))]
+            (loop [] (drain!) (if (realized? fut) @fut (do (Thread/sleep 1) (recur)))))
+     :cljs (f)))
 
 (defn- context
   "What a host callback observes about where it runs (H3, B7)."
@@ -107,28 +123,28 @@
               t (task (try (await d) (finally (swap! fin conj [:cleanup i]))))]
           (swap! keep conj d t)
           (drain!)
-          (core/host-call! w (fn []
-                               (core/cancel-task! t)
-                               (deliver-to w (task (swap! fin conj [:start-after-cleanup i]) i) [:after-cleanup i]))))
+          (core/host! w (fn []
+                          (core/cancel-task! t)
+                          (deliver-to w (task (swap! fin conj [:start-after-cleanup i]) i) [:after-cleanup i]))))
         (drain!)
         ;; one item sends an item and spawns: the sent item runs first
-        (core/host-call! w (fn []
-                             (core/send-world! w #(swap! fin conj [:sent i]))
-                             (deliver-to w (task (swap! fin conj [:started i]) i) [:after-send i])))
+        (core/host! w (fn []
+                        (core/send-world! w #(swap! fin conj [:sent i]))
+                        (deliver-to w (task (swap! fin conj [:started i]) i) [:after-send i])))
         (drain!)
         ;; one item sends an item and queues a callback: the sent item runs first
         (let [done (task [:done i])]
           (drain!)
-          (core/host-call! w (fn []
-                               (core/send-world! w #(swap! out conj [:sent-before-callback i]))
-                               (deliver-to w done [:callback-after-send i]))))
+          (core/host! w (fn []
+                          (core/send-world! w #(swap! out conj [:sent-before-callback i]))
+                          (deliver-to w done [:callback-after-send i]))))
         (drain!))
       ;; a fork's first turn activates its inherited external wait (::forked)
       ;; before anything else, here before a callback-only turn
       (let [ext (task (core/external (fn [_] (fn [] :joined))))
             done (task :done)
             _ (drain!)
-            f (core/fork! w)]
+            f (blocking drain! #(core/fork! w))]
         (swap! keep conj ext done)
         (swap! worlds conj f)
         (deliver-to f (core/in-world f ext) [:inherited-external])
@@ -153,7 +169,7 @@
             local (core/task-with {:fork-local true} (await d))
             plain (task (inc (await d)))
             _ (drain!)
-            f (core/fork! w)]
+            f (blocking drain! #(core/fork! w))]
         (swap! keep conj d local plain)
         (swap! worlds conj f)
         (deliver-to f (core/in-world f local) [:fork-local])
@@ -215,30 +231,28 @@
 #?(:clj
    (deftest a-foreign-reservation-during-release-keeps-the-world-incomplete
      ;; review of #397 (a B1 fast path, since removed, completed the owner
-     ;; with this reservation in flight): another thread forks with this
-     ;; world as owner right before its close request; the release must not
-     ;; complete it before the child acknowledges
-     (let [[ex drain!] (manual-executor)
-           w (core/world {:verify? true :executor ex})
+     ;; with this reservation in flight: its terminal event carried debt 1
+     ;; and came before the child's acknowledgement): another thread forks
+     ;; with this world as owner right before its close request
+     (let [w (core/world {:verify? true})
            o (core/fork! w)
            orig @#'core/request-close!
            child (atom nil)]
-       (drain!)
        (with-redefs [core/request-close! (fn [x origin]
                                            (when (and (identical? x o) (nil? @child))
                                              (reset! child @(future (core/fork! w {:owner o}))))
                                            (orig x origin))]
          (core/release-world! o))
        (is (some? @child))
-       (is (not (core/complete? o)) "not complete while the child it accepted runs")
-       (drain!)
-       (is (core/complete? @child))
-       (is (core/complete? o) "complete once the child acknowledged")
+       (is (core/await-complete @child 5000 false))
+       (is (core/await-complete o 5000 false) "complete once the child acknowledged")
        (let [oid (aget ^objects o rw/ID)
              evs @(:close-events (aget ^objects w rw/W-FAMILY))
+             terminal (first (filter #(and (= :terminal (first %)) (= oid (second %))) evs))
              idx (fn [pred] (first (keep-indexed (fn [i e] (when (pred e) i)) evs)))]
+         (is (some #(and (= :reserve (first %)) (= oid (second %))) evs) "the child was accepted by o")
+         (is (= 0 (nth terminal 3)) "o completed with no child debt")
          (is (< (idx #(and (= :ack (first %)) (= oid (second %))))
                 (idx #(and (= :terminal (first %)) (= oid (second %)))))
              "the terminal event follows the child's acknowledgement"))
-       (core/release-world! w)
-       (drain!))))
+       (core/release-world! w))))
