@@ -85,7 +85,10 @@
 (deftype Token [^long ordinal cell])
 (defn token [o cell] (Token. o cell))
 (defn token-cell [^Token t] (.-cell t))
-(defn token-dead? [^Token t] (= :dead (aget ^objects (.-cell t) 1)))
+(defn token-dead?
+  "Ended: :dead (its owner's prune is queued) or :pruned."
+  [^Token t]
+  (let [st (aget ^objects (.-cell t) 1)] (or (= :dead st) (= :pruned st))))
 (defn token-share! [^Token t]
   (let [^objects c (.-cell t)] (when (= :live (aget c 1)) (aset c 1 :shared))) nil)
 (defn token-finish!

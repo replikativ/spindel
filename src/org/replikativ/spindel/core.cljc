@@ -504,13 +504,13 @@
   "The newest cell of `w` other than `c` with an ordinal in [a, b] that is
    not pruned yet: live, or ended with its prune still queued. A version
    handed to it is pruned by that cell's own prune at the latest."
-  [w c ^long a ^long b]
+  [w c a b]
   (when-let [l (g w rw/W-TOKENS)]
-    (when (<= a b)
-      (loop [i (dec (first-at-least l (inc b)))]
+    (when (<= (long a) (long b))
+      (loop [i (dec (first-at-least l (inc (long b))))]
         (when (>= i 0)
           (let [c2 (anth l i)]
-            (when (>= (cell-ordinal c2) a)
+            (when (>= (cell-ordinal c2) (long a))
               (if (or (identical? c2 c) (= :pruned (aget ^objects c2 1)))
                 (recur (dec i))
                 c2))))))))

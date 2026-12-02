@@ -16,6 +16,7 @@
       (let [w (core/world {:inline? false})
             ran? (atom false)
             initial {:worlds 1 :runs 0 :pins 0 :watches 0 :handles nil
+                     :token-index {:cells 0 :listed 0 :versions 0}
                      :rows-by-kind nil :complete? false}]
         (core/send-world! w #(reset! ran? true))
         (is (= initial (diag/census w)))
@@ -81,7 +82,9 @@
                                         #(try (diag/census child)
                                               (catch #?(:clj Exception :cljs :default) e
                                                 (:spindel/invalid (ex-data e)))))))
-        (is (= (assoc (diag/census w) :watches 0) (diag/census child)))
+        ;; the version index is the owner's own: w lists the child's cell
+        (is (= (assoc (diag/census w) :watches 0 :token-index {:cells 0 :listed 0 :versions 0})
+               (diag/census child)))
         (is (= 2 (:worlds (diag/census w))))
         (is (= 1 (:handles (diag/census child))))
         (let [child-source (core/signal child 1)]
@@ -100,6 +103,7 @@
           (core/release-world! world)
           (flush! world))
         (is (= {:worlds 0 :runs 0 :pins 0 :watches 0 :handles 0
+                :token-index {:cells 0 :listed 0 :versions 0}
                 :rows-by-kind {:scope 1} :complete? true}
                (diag/census w)))))))
 
