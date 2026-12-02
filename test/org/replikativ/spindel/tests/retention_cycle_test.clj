@@ -433,10 +433,76 @@
           (finally (core/release-world! w)))))))
 
 ;; ---------------------------------------------------------------------------
-;; Demotion cancels the tasks a root holds before the edges go
+;; Derived worlds collect inherited garbage first (§8.1 F6)
 
 (defn- comp-field [w h field]
   (core/host-call! w #(aget ^objects (core/row-of h) field)))
+
+(deftest a-fork-collects-inherited-garbage-before-its-first-item
+  ;; The parent's pending publication alone holds C, K and T; a fork does not
+  ;; inherit publications (§8.1), so there they are garbage. The fork
+  ;; collects them at its first gate entry: its first item, observing C,
+  ;; finds C demoted and K and T cancelled, and re-runs C.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [c k t pub clear!]} (savepoint-cycle! w)
+            f (core/fork! w)
+            stop (core/observe! (core/in-world f c) (fn [_ _]))]
+        (settle! f)
+        (is (every? false? (mapv #(running? f (core/in-world f %)) [k t])) "K and T are done")
+        (is (every? core/cancelled? (mapv #(outcome (core/in-world f %)) [k t]))
+            "cancelled as garbage before the observe, not failed later by the dormant savepoint")
+        (is (every? true? (mapv #(running? w %) [c k t])) "the parent keeps them")
+        (stop)
+        (core/release-world! f)
+        (let [stop (core/observe! c (fn [_ _]))]
+          (core/resume! pub 1)
+          (is (= [:k 1] (core/value c 2000 ::timeout)))
+          (stop))
+        (clear!))
+      (finally (core/release-world! w)))))
+
+(defn- two-savepoint-cycle!
+  "C creates K1 (awaits `g`, then parks at savepoint 1) and K2 (spawns T,
+   which awaits C, then parks at savepoint 2) and awaits K1. C is observed,
+   let go, and `g` delivered: K1's publication is the last."
+  [w]
+  (let [pubs (atom [])]
+    (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
+    (binding [core/*world* w]
+      (let [self (atom nil)
+            g (core/deferred)
+            c (spin (let [k1 (task (do (await g) [:k1 (savepoint :sp 1)]))
+                          _k2 (task (let [_t (task (await @self))] [:k2 (savepoint :sp 2)]))]
+                      (await k1)))
+            _ (reset! self c)
+            uc (core/observe! c (fn [_ _]))]
+        (settle! w)
+        (uc)
+        (core/deliver! g 0)
+        (settle! w)
+        (reset! self nil)
+        {:c c :pub (last @pubs)}))))
+
+(deftest an-instance-collects-its-garbage-before-its-activation
+  ;; K1's instance holds K1 (its pending activation, root 5) but not K2, T or
+  ;; C. They go at the instance's first gate entry, before the activation
+  ;; resumes K1. Demoting C cancels K1 (in C's basis) first, whose
+  ;; cancellation reaches C's dep edge: C's run is cancelled already, so it
+  ;; invalidates C (the model's demote; the epoch steps once).
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [c pub]} (two-savepoint-cycle! w)
+            e0 (comp-field w c rw/C-EPOCH)
+            inst (core/instantiate pub)
+            ci (core/in-world inst c)]
+        (core/activate! inst 5)
+        (settle! inst)
+        (is (true? (comp-field inst ci rw/C-IDLE)) "C was demoted before K1 resumed")
+        (is (nil? (comp-field inst ci rw/C-RESULT)) "C's run never saw K1's value")
+        (is (= (inc e0) (comp-field inst ci rw/C-EPOCH)) "K1's cancellation invalidated C")
+        (core/release-world! inst))
+      (finally (core/release-world! w)))))
 
 (deftest demoting-cancels-a-held-basis-task-before-the-edges-go
   ;; The same demotion in a root world: K is observed (a root holds it), C

@@ -33,6 +33,12 @@
 ;;   :savepoint-cycle     held by a pending publication (root 6) or an unborn
 ;;                        instance's pending activation (root 5); a second
 ;;                        pending savepoint that an instance does not hold
+;;   :savepoint-cycle-fork  a cycle held only by the pending publication; a
+;;                        host fork's first item observes C, which the fork
+;;                        collected before it (§8.1 F6)
+;;   :savepoint-cycle-instance  the second shape's instance is activated
+;;                        first: C, K2 and T, garbage there, are collected
+;;                        before K1 resumes
 ;; :savepoint-cycle stays out of the default pool: the model's layer 1 has no
 ;; publications, so it demotes what the spec's root 6 keeps (a documented
 ;; model gap). Pools: the gate's `:pool` option (:default, :cycle,
@@ -40,7 +46,7 @@
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
                       :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic
                       :fg-chain :fg-chain-cycle])
-(def model-gap-fragments [:savepoint-cycle])
+(def model-gap-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance])
 
 ;; The default pool includes the cycle fragments.
 (def fragments (into base-fragments cycle-fragments))
@@ -411,6 +417,43 @@
       ;; while nothing else holds the cycle, the run would be garbage, §3.3.)
       ;; The second shape parks two tasks: K2 (whose task awaits C) first, K1
       ;; after `g`; the instance of K1's publication holds K1 only (T-c).
+      ;; a host fork of a world whose pending publication alone holds C, K
+      ;; and T: the fork collects them at its first gate entry, before its
+      ;; first item (here observing C) can re-root them
+      :savepoint-cycle-fork
+      (let [c (add :savepoint-cycle [] [])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            p (add :publication [c] [c parked])
+            u (add :unobserve [oc] [oc p])
+            settled (add :fence [] [u])
+            f (add :fork [] [settled])
+            seen (emit! instructions f :observe [c] [f])
+            checked (emit! instructions f :fence [] [seen])
+            again (add :observe [c] [c checked])
+            r (add :resume [p x] [p again])
+            done (read! c [:k x] r)]
+        (add :unobserve [again] [again done]))
+
+      ;; the second shape's instance (K1's publication) is activated first:
+      ;; C, K2 and T are garbage there and go before K1 resumes
+      :savepoint-cycle-instance
+      (let [g (add :deferred [] [])
+            c (add :savepoint-cycle2 [g] [g])
+            oc (add :observe [c] [c])
+            parked (add :fence [] [oc])
+            u (add :unobserve [oc] [oc parked])
+            d (add :deliver [g x] [g u])
+            both (add :fence [] [d])
+            p (add :publication [c] [c both])
+            i (add :instantiate [p] [p])
+            act (emit! instructions i :activate [y] [])
+            gone (emit! instructions i :release-world [] [act])
+            again (add :observe [c] [c gone])
+            r (add :resume [p y] [p again])
+            done (read! c [:k1 y] r)]
+        (add :unobserve [again] [again done]))
+
       :savepoint-cycle
       (if (.nextBoolean rng)
         (let [g (add :deferred [] [])

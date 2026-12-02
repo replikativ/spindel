@@ -1605,6 +1605,12 @@ instance (it runs nothing, so E4 holds). A child that is never entered is
 collected or completed without it. Retiring at copy time instead would cost
 `O(|L|)` under the parent's gate on every fork; no operation can observe the
 difference, since every access to `W′`'s rows goes through its gate.
+What `W′` inherited outside its own `live` (root 6 stays with `W`, so the
+runs parked on `W`'s pending publications may be garbage in `W′`, §10.10)
+is collected at the same first gate entry, after T28 and before the first
+ingress item, normalization or dormant activation: `W′`'s first item never
+re-roots inherited garbage, as a derivation normalized at once would
+not.
 
 **Inherited work (R#18, R#21, W#8):**
 - **Fork-local runs (Z#77)** are not inherited as work: T28 retires them

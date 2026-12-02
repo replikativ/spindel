@@ -4133,12 +4133,27 @@
 
 (declare activate-dormant! normalize! retire-local!)
 
+(defn- inherited-rule-r!
+  "§8.1 F6: a derived world's first gate entry collects what it inherited
+   outside `live` (the parent's savepoints are not its roots, §10.10 T-c)
+   before its first item, normalization or dormant activation: the model
+   normalizes the world at derivation. After T28, whose commit runs Rule R
+   itself."
+  [w]
+  (when (g w rw/W-RETIRE) (retire-local! w))
+  (when-let [pq (g w rw/W-PURPLE)] (when (pos? (acount pq)) (rule-r! w))))
+
 (defn- first-entry!
   "Z#77: before anything else at a fork's first gate entry, the fork-local
-   runs it inherited are retired (T28, F6)."
-  #?(:clj {:inline (fn [w] `(let [w# ~w] (when (g w# rw/W-RETIRE) (retire-local! w#))))})
+   runs it inherited are retired (T28, F6), and what it inherited outside
+   `live` is collected (`inherited-rule-r!`). Between items both queues
+   are empty."
+  #?(:clj {:inline (fn [w] `(let [w# ~w]
+                              (when (or (g w# rw/W-RETIRE) (some-> (g w# rw/W-PURPLE) acount pos?))
+                                (inherited-rule-r! w#))))})
   [w]
-  (when (g w rw/W-RETIRE) (retire-local! w)))
+  (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
+    (inherited-rule-r! w)))
 
 (defn- run-turn!
   "H2: processes ingress items and internal work up to the budget, or until
