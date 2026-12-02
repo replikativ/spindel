@@ -1558,7 +1558,7 @@
   (=> (= (marks-waiting hxm w) true) (= (i10-current-exempt gxz gkz w) true) (= (edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-close-scope w s))) true))
   (intros hk hg he h)
   (cases hc (scope-explicit-at w s))
-  (case [false] (simp only [t-close-scope hc refuse]) (exact h))
+  (case [false] (simp only [t-close-scope hc close-absent-world]) (exact h))
   (case [true] (simp only [t-close-scope hc]) (exact (current-members-t16-close-scope xm hxm gxz gkz w s hk hg he h))))
 (a/theorem current-members-t15-resource-ack [xm :- (List Nat), hxm :- (List Nat), gxz :- (List Nat), gkz :- (List Nat), w :- World, z :- Nat]
   (=> (= (marks-waiting hxm w) true) (= (i10-current-exempt gxz gkz w) true) (= (edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (:world (t15-resource-ack w z))) true))
