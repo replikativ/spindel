@@ -75,3 +75,18 @@
         (deref a 2000 nil)
         (loop [n 0] (when-let [r (.poll held)] (.run ^Runnable r) (when (< n 10) (recur (inc n)))))
         (is (= [:b :a] @order))))))
+
+(deftest a-queued-inline-item-throws-to-its-own-caller
+  ;; H2/Z#78: behind queued ingress the caller's item is enqueued and the
+  ;; caller runs the turn; its own item's throw (and value) still belong to
+  ;; that caller
+  (let [held (java.util.concurrent.LinkedBlockingQueue.)
+        w (core/world {:executor (reify java.util.concurrent.Executor (execute [_ r] (.add held r)))})
+        events (atom [])]
+    (core/send-world! w #(swap! events conj :first))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"same caller"
+                          (core/host! w (fn [] (swap! events conj :second)
+                                          (throw (ex-info "same caller" {}))))))
+    (is (= [:first :second] @events))
+    (core/send-world! w #(swap! events conj :third))
+    (is (= :value (core/host! w (fn [] :value))) "and its value")))

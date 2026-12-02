@@ -4733,6 +4733,28 @@
           ;; a failed handoff skips none of the others
           :else (isolated! "handoff" #(handoff! x)))))))
 
+(defn- own-item
+  "H2 (Z#78): the caller's queued item `f`. Run on the calling thread while
+   that call is open (`st` is :open), its value or throw is recorded for
+   `own-result!`; run by another thread, or after the call returned, it
+   throws as any queued item (reported by the processing thread)."
+  [f st]
+  (let [#?@(:clj [caller (Thread/currentThread)])]
+    (fn []
+      (if (and (identical? :open @st) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
+        (try (let [v (f)] (vreset! st [:ok v]) v)
+             (catch #?(:clj Throwable :cljs :default) t (vreset! st [:err t]) nil))
+        (f)))))
+
+(defn- own-result!
+  "Closes the call's record: the value of the caller's own item when it ran
+   within the call, its throw rethrown; nil otherwise."
+  [st]
+  (let [o @st]
+    (vreset! st nil)
+    (when (vector? o)
+      (if (identical? :err (nth o 0)) (throw (nth o 1)) (nth o 1)))))
+
 (defn- process-held!
   "H2 for the holder of `w`'s gate `lk`: a bounded turn, then the gate is
    released and the world handed off."
@@ -4951,12 +4973,18 @@
                               ;; the gate meanwhile relies on this handoff (H2)
                               (handoff! ~w')))]
                 ~v)
-              (do (hs/mpsc-add! (ingress ~w') ~f')
-                  (process-held! ~w' ~lk)
-                  nil))
+              (let [st# (volatile! :open)]
+                (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                (process-held! ~w' ~lk)
+                (own-result! st#)))
+            ~inline
+            (let [st# (volatile! :open)]
+              (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+              (process! ~w')
+              (own-result! st#))
             :else
             (do (hs/mpsc-add! (ingress ~w') ~f')
-                (if ~inline (process! ~w') (handoff! ~w'))
+                (handoff! ~w')
                 nil))))))
 
 (defn- ingress* [w f admit?]
