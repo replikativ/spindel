@@ -152,6 +152,21 @@
             (is (true? (core/await-joined t 5000 ::timeout))))))
       (finally (.shutdownNow pool)))))
 
+(deftest retirement-keeps-an-interrupt-the-controller-did-not-send
+  ;; a direct executor runs an uncancelled offload on an interrupted caller:
+  ;; the caller's own interrupt survives the offload's retirement
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
+        w (core/world)]
+    (binding [core/*world* w]
+      (let [caller (Thread/currentThread)]
+        (try
+          (.interrupt caller)
+          (let [t (task (offload (fn [] :ran) {:pool inline}))]
+            (is (.isInterrupted caller) "still interrupted after the offload retired")
+            (Thread/interrupted)
+            (is (= :ran (core/value t 2000 ::timeout))))
+          (finally (Thread/interrupted)))))))
+
 (deftest offload-runs-outside-the-gate-on-an-inline-executor
   ;; §4.3: offload runs outside every world. An executor that runs it in the
   ;; caller (as :pool, or as the world's executor) is submitted after the

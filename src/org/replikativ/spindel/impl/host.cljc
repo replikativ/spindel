@@ -366,10 +366,11 @@
 ;; JVM: one monitor serializes the start claim with the publication of the
 ;; running thread, the interrupt and the retirement. A cancellation between
 ;; the claim and the publication cannot miss the thread, and one that read
-;; the thread interrupts it before the worker retires; the worker clears its
-;; interrupt status while retiring, so it never reaches the pool's next job.
+;; the thread interrupts it before the worker retires; the worker clears the
+;; interrupt this controller sent while retiring, so it never reaches the
+;; pool's next job, and leaves an interrupt it did not send.
 
-(defn offload-ctl [] #?(:clj {:cell (object-array [:new nil])}   ; [state thread]
+(defn offload-ctl [] #?(:clj {:cell (object-array [:new nil false])}   ; [state thread interrupted?]
                         :cljs {:state (array 0)}))
 
 (defn ctl-start!
@@ -385,13 +386,14 @@
 
 (defn ctl-finish!
   "The function returned: the worker retires from the controller and clears
-   an interrupt meant for it."
+   an interrupt this controller sent it. An interrupt it did not send (the
+   caller's own, under a direct executor) stays."
   [{:keys [cell]}]
   #?(:clj (let [^objects c cell]
             (locking c
               (aset c 0 :done)
               (aset c 1 nil)
-              (Thread/interrupted)))
+              (when (aget c 2) (Thread/interrupted))))
      :cljs nil)
   nil)
 
@@ -403,7 +405,7 @@
             (locking c
               (case (aget c 0)
                 :new (do (aset c 0 :cancelled) true)
-                :running (do (.interrupt ^Thread (aget c 1)) false)
+                :running (do (aset c 2 true) (.interrupt ^Thread (aget c 1)) false)
                 false)))
      :cljs (if (zero? (aget state 0)) (do (aset state 0 2) true) false)))
 
