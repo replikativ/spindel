@@ -18,7 +18,8 @@
   world's own publications, §3.1 root 6; S2 resume = T18 fire + T15 acknowledge; S7 abandon = T14 cancel of its
   run). A publication records the savepoint's resource and a frozen basis (the world at the publishing
   commit). A derived world (fork, fork effect, instance) starts with the layer-1 item `inherit` (`inherit-world`:
-  no own publication, the pending activation, Rule R). `instantiate` makes an unborn cell from the basis, its
+  no own publication, the pending activation, Rule R); when its world holds runs of fork-local tasks, `inherit`
+  waits for its first entry and follows T28 there (`derive-world`, `retire-cell`; spec §8.1 F6). `instantiate` makes an unborn cell from the basis, its
   pending activation the savepoint's resource (root 5); `activate` fires its pending savepoint, ends the pending
   activation and settles the other inherited resources.
 
@@ -26,9 +27,9 @@
     F5      sinv-put (generic), sinv-step, sinv-fork, sinv-wake, sinv-drop, sinv-resume,
             sinv-instantiate, sinv-activate, sinv-init; pinv-publish, pinv-abandon
     frames  step-frame, fork-frame, fork-effect-frame, instantiate-frame
-    copies  fork-copy (the child of a born cell starts from the parent's world after `inherit`),
-            instantiate-copy and instantiate-indep (every instance of a publication starts from its basis
-            after `inherit` of the savepoint)
+    copies  fork-copy (the child of a born cell starts from the parent's world, derived: `derive-world`),
+            instantiate-copy and instantiate-indep (every instance of a publication starts from its basis,
+            derived with the savepoint as its pending activation)
     guard   fork-refused, fork-effect-refused (a fork of an unborn cell changes nothing)
     S4      activate-born, activate-once (a second activation changes nothing)
     merge   sinv-merge, merge-frame, merge-refused (a refused merge changes nothing), merge-unchanged
@@ -296,8 +297,26 @@
   (simp [raw then-cancel-losers host-guarded-transition host-item-refused host-item transition t-inherit hr refuse])
   (simp only [inherit-world (step-refuse w (Item.inherit z) ha) refuse]))
 
+;; §8.1 F6 (Z#77): a derived world that holds runs of fork-local tasks retires them at its first entry (T28) and
+;; only then collects what only the parent's roots held (`retire-cell`: `[:retire-local]`, then `inherit`); its
+;; world at creation is the base unchanged. Any other derived world starts with `inherit` at once.
+(a/defn derive-world [w :- World, z :- Nat] World (if (has-local w) w (inherit-world w z)))
+(a/theorem inv-derive-world [w :- World, z :- Nat] (=> (= (inv w) true) (= (inv (derive-world w z)) true))
+  (intro h) (cases hl (has-local w))
+  (case [true] (simp only [derive-world hl]) (exact h))
+  (case [false] (simp only [derive-world hl]) (exact (inv-inherit-world w z h))))
+(a/theorem quiet-world-inv-derive-world [w :- World, z :- Nat]
+  (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (derive-world w z)) true))
+  (intro h) (cases hl (has-local w))
+  (case [true] (simp only [derive-world hl]) (exact h))
+  (case [false] (simp only [derive-world hl]) (exact (quiet-world-inv-inherit-world w z h))))
+(a/theorem derive-world-released [w :- World, z :- Nat] (=> (= (:released w) true) (= (derive-world w z) w))
+  (intro hr) (cases hl (has-local w))
+  (case [true] (simp only [derive-world hl]))
+  (case [false] (simp only [derive-world hl (inherit-world-released w z hr)])))
+
 (a/defn fork-cell [c :- Cell, k :- Nat, owner :- Nat, mergeable :- Bool] Cell
-  (Cell.mk (inherit-world (:world c) 0) true k owner (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (inherit-world (:world c) 0)) (inherit-world (:world c) 0) mergeable))
+  (Cell.mk (derive-world (:world c) 0) true k owner (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (:world c)) (derive-world (:world c) 0) mergeable))
 
 (a/defn sys-fork [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool] (=> Nat Cell)
   (if (:unborn (cells k)) cells (fupd cells m (fork-cell (cells k) k owner mergeable))))
@@ -315,7 +334,7 @@
   (case [false] (simp only [sys-fork hu fupd (nbeq-ne j m hne)])))
 
 (a/theorem fork-copy [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool]
-  (=> (= (:unborn (cells k)) false) (= (:world (sys-fork cells k m owner mergeable m)) (inherit-world (:world (cells k)) 0)))
+  (=> (= (:unborn (cells k)) false) (= (:world (sys-fork cells k m owner mergeable m)) (derive-world (:world (cells k)) 0)))
   (intro hu)
   (simp only [sys-fork hu fupd-same fork-cell]))
 
@@ -323,7 +342,7 @@
   (=> (= (:unborn (cells k)) false)
       (And (= (:mergeable (sys-fork cells k m owner true m)) true)
         (And (= (:parent (sys-fork cells k m owner true m)) k)
-             (= (:rworld (sys-fork cells k m owner true m)) (inherit-world (:world (cells k)) 0)))))
+             (= (:rworld (sys-fork cells k m owner true m)) (derive-world (:world (cells k)) 0)))))
   (intro h)
   (simp only [sys-fork h fupd-same fork-cell])
   (exact (And.intro True.intro (And.intro True.intro True.intro))))
@@ -337,7 +356,7 @@
     (have hc (=> (= (:live (fork-cell (cells k) k owner mergeable)) true) (= (inv (:world (fork-cell (cells k) k owner mergeable))) true)))
     (intro hl)
     (simp only [fork-cell])
-    (exact (inv-inherit-world _ 0 (sinv-live-inv cells k hs hlk)))
+    (exact (inv-derive-world _ 0 (sinv-live-inv cells k hs hlk)))
     (simp only [sys-fork hu])
     (exact (sinv-put cells m (fork-cell (cells k) k owner mergeable) hs hc))))
 
@@ -622,11 +641,11 @@
   (simp only [fork-effect-world])
   (exact (inv-fire-ack _ (:next-id w) res-ok v (inv-step w (Item.arm st rk-offload kont (:next-id w)) h))))
 
-;; the child's world: the fork effect's items, then the derived world's first state (`inherit-world`)
-(a/defn fork-effect-child [w :- World, st :- Nat, kont :- Nat, v :- Nat] World (inherit-world (fork-effect-world w st kont v) 0))
+;; the child's world: the fork effect's items, then the derived world's state (`derive-world`)
+(a/defn fork-effect-child [w :- World, st :- Nat, kont :- Nat, v :- Nat] World (derive-world (fork-effect-world w st kont v) 0))
 (a/defn fork-effect-cell [c :- Cell, k :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat] Cell
   (Cell.mk (fork-effect-child (:world c) st kont v) true k owner
-           (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (fork-effect-child (:world c) st kont v)) (fork-effect-child (:world c) st kont v) false))
+           (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (fork-effect-world (:world c) st kont v)) (fork-effect-child (:world c) st kont v) false))
 
 (a/defn sys-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> Nat Cell)
@@ -655,7 +674,7 @@
                  (= (inv (:world (fork-effect-cell (cells k) k owner st kont v))) true)))
     (intro hl)
     (simp only [fork-effect-cell fork-effect-child])
-    (exact (inv-inherit-world _ 0 (inv-fork-effect-world (:world (cells k)) st kont v (sinv-live-inv cells k hs hlk))))
+    (exact (inv-derive-world _ 0 (inv-fork-effect-world (:world (cells k)) st kont v (sinv-live-inv cells k hs hlk))))
     (simp only [sys-fork-effect hu])
     (exact (sinv-put cells m (fork-effect-cell (cells k) k owner st kont v) hs hc))))
 
@@ -716,10 +735,10 @@
 ;; L7 (S3): instantiate. A new unborn cell m from the publication's basis; its pending
 ;; activation is the savepoint's resource.
 
-;; the instance's world: the basis's derived first state, its pending activation the savepoint's resource (root 5)
-(a/defn inst-world [b :- Pub] World (inherit-world (:basis b) (:res b)))
+;; the instance's world: the basis, derived (`derive-world`), its pending activation the savepoint's resource (root 5)
+(a/defn inst-world [b :- Pub] World (derive-world (:basis b) (:res b)))
 (a/defn inst-cell [b :- Pub, owner :- Nat] Cell
-  (Cell.mk (inst-world b) true (:cell b) owner (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (inst-world b)) (inst-world b) false))
+  (Cell.mk (inst-world b) true (:cell b) owner (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false))
 
 (a/defn sys-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat] (=> Nat Cell)
   (fupd cells m (inst-cell (pubs p) owner)))
@@ -746,7 +765,7 @@
   (have hc (=> (= (:live (inst-cell (pubs p) owner)) true) (= (inv (:world (inst-cell (pubs p) owner))) true)))
   (intro hl)
   (simp only [inst-cell inst-world])
-  (exact (inv-inherit-world _ _ (hp p hlp)))
+  (exact (inv-derive-world _ _ (hp p hlp)))
   (simp only [sys-instantiate])
   (exact (sinv-put cells m (inst-cell (pubs p) owner) hs hc)))
 
@@ -758,7 +777,8 @@
 
 ;; the pending activation ends with its fire (the engine clears W-PENDING-ACT as it fires): `inherit 0` after
 ;; fire-ack, while the savepoint no longer retains its run either way; an unborn instance runs nothing, so it
-;; has published nothing of its own (the own publications are empty since `inst-world`)
+;; has published nothing of its own (the own publications are empty since `inst-world`, or since its retirement's
+;; `inherit` when it held fork-local runs: activation waits for `rpend` to clear)
 (a/defn act-world [c :- Cell, v :- Nat] World (wake-all (inherit-world (fire-ack (:world c) (:pending c) res-ok v) 0) (:dormant c)))
 (a/defn act-cell [c :- Cell, v :- Nat] Cell
   (Cell.mk (act-world c v) (:live c) (:parent c) (:owner c)
@@ -1848,7 +1868,7 @@
     (apply (qsinv-put cells m (fork-cell (cells k) k owner mergeable) hq))
     (intro hl)
     (have c := (cq-born (cells k) (qsinv-live cells k hq hlk) hu))
-    (simp only [cq fork-cell (quiet-world-inv-inherit-world _ 0 c) Bool.false_and Bool.false_or])))
+    (simp only [cq fork-cell (quiet-world-inv-derive-world _ 0 c) Bool.false_and Bool.false_or])))
 (a/theorem qsinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> (qsinv cells) (= (:live (cells k)) true) (qsinv (sys-fork-effect cells k m owner st kont v)))
   (intros hq hlk)
@@ -1860,7 +1880,7 @@
     (intro hl)
     (have c := (cq-born (cells k) (qsinv-live cells k hq hlk) hu))
     (simp only [cq fork-effect-cell fork-effect-child Bool.false_and Bool.false_or])
-    (exact (quiet-world-inv-inherit-world _ 0 (quiet-world-inv-fork-effect-world (:world (cells k)) st kont v c)))))
+    (exact (quiet-world-inv-derive-world _ 0 (quiet-world-inv-fork-effect-world (:world (cells k)) st kont v c)))))
 (a/theorem qsinv-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (qsinv cells) (qpinv pubs) (= (:live (pubs p)) true) (qsinv (sys-instantiate cells pubs p m owner)))
   (intros hq hp hlp)
@@ -1872,8 +1892,8 @@
   (cases hr (:released (:basis (pubs p))))
   (case [false]
     (simp only [hr Bool.false_or] at hb)
-    (simp only [cq inst-cell inst-world (quiet-world-inv-inherit-world _ _ hb) Bool.or_true]))
-  (case [true] (simp only [cq inst-cell inst-world (inherit-world-released _ _ hr) hr Bool.true_and Bool.true_or])))
+    (simp only [cq inst-cell inst-world (quiet-world-inv-derive-world _ _ hb) Bool.or_true]))
+  (case [true] (simp only [cq inst-cell inst-world (derive-world-released _ _ hr) hr Bool.true_and Bool.true_or])))
 (a/theorem qpinv-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat, fresh :- Nat]
   (=> (sinv cells) (qsinv cells) (= (:live (cells k)) true) (qpinv pubs) (qpinv (pubs-publish cells pubs k p st kont fresh)))
   (intros hs hq hlk hp)
@@ -2885,8 +2905,10 @@
 ;; Z#77 fork-local tasks, layer 2 (`fork-local-design.md` §3, §7; spec F6, T28)
 ;; ===========================================================================
 ;; A fork, fork effect or instance of a world that holds runs of fork-local tasks starts with `rpend` (`has-local`
-;; of its world, the engine's W-RETIRE), and `rworld`, its world at creation. `sys-retire` is its first entry: the
-;; layer-1 item `[:retire-local v]` (T28), then `rpend` is clear. Every operation that enters a cell's gate (an
+;; of its world, the engine's W-RETIRE), and `rworld`, its world at creation: that world unchanged (`derive-world`).
+;; `sys-retire` is its first entry (spec §8.1 F6): the layer-1 item `[:retire-local v]` (T28), then `inherit` with
+;; its pending activation (0 for a fork; the derived world's collection follows the retirement), then `rpend` is
+;; clear. Every operation that enters a cell's gate (an
 ;; item, wake, own/owned-done/drain, publish/resume/abandon, activate, release of an unborn instance, merge on
 ;; both sides, seal and unseal, a host fork) requires `rpend` clear: those are premises of `SysReach`
 ;; (spindel.layer2.top), as the other guards the model leaves to the caller; a drop and an idle release (collection,
@@ -2896,8 +2918,10 @@
 ;; fork-local run (`sys-fork-effect-g`), `instantiate` of a publication whose run is fork-local (`sys-instantiate-g`;
 ;; `consume` is not a layer-2 operation of this model). In-place resume (S2) stays allowed (Q5).
 
+(a/defn retire-world [sealed :- Bool, w :- World, v :- Nat, z :- Nat] World
+  (inherit-world (cstep sealed w (Item.retire-local v)) z))
 (a/defn retire-cell [c :- Cell, v :- Nat] Cell
-  (Cell.mk (cstep (:sealed c) (:world c) (Item.retire-local v)) (:live c) (:parent c) (:owner c) (:dormant c)
+  (Cell.mk (retire-world (:sealed c) (:world c) v (:pending c)) (:live c) (:parent c) (:owner c) (:dormant c)
            (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) false (:rworld c) (:mergeable c)))
 (a/defn sys-retire [cells :- (=> Nat Cell), k :- Nat, v :- Nat] (=> Nat Cell)
   (if (:rpend (cells k)) (fupd cells k (retire-cell (cells k) v)) cells))
@@ -2912,10 +2936,28 @@
   (cases hr (:rpend (cells k)))
   (case [false] (simp only [sys-retire hr]))
   (case [true] (simp only [sys-retire hr fupd (nbeq-ne j k hne)])))
-;; the retirement is the layer-1 item in the cell's world
+;; the retirement is the layer-1 item in the cell's world, then `inherit` with the cell's pending activation
 (a/theorem retire-is-step [cells :- (=> Nat Cell), k :- Nat, v :- Nat]
-  (=> (= (:rpend (cells k)) true) (= (:world (sys-retire cells k v k)) (:world (sys-step cells k (Item.retire-local v) k))))
-  (intro hr) (simp only [sys-retire hr sys-step fupd-same retire-cell cell-step]))
+  (=> (= (:rpend (cells k)) true)
+      (= (:world (sys-retire cells k v k)) (inherit-world (:world (sys-step cells k (Item.retire-local v) k)) (:pending (cells k)))))
+  (intro hr) (simp only [sys-retire hr sys-step fupd-same retire-cell retire-world cell-step]))
+
+(a/theorem inv-retire-world [sealed :- Bool, w :- World, v :- Nat, z :- Nat]
+  (=> (= (inv w) true) (= (inv (retire-world sealed w v z)) true))
+  (intro h) (simp only [retire-world]) (exact (inv-inherit-world _ z (inv-cstep sealed w (Item.retire-local v) h))))
+(a/theorem rel-retire-world [sealed :- Bool, w :- World, v :- Nat, z :- Nat]
+  (=> (= (chain-to-marks-waiting w) true) (= (:released w) true) (= (:released (retire-world sealed w v z)) true))
+  (intros h hr) (simp only [retire-world inherit-world])
+  (exact (rel-step _ (Item.inherit z) (chain-to-marks-waiting-cstep sealed w (Item.retire-local v) h)
+           (rel-cstep sealed w (Item.retire-local v) h hr))))
+(a/theorem qid-retire-world [sealed :- Bool, w :- World, v :- Nat, z :- Nat]
+  (=> (= (qh w) true) (= (retire-world sealed w v z) w))
+  (intro h) (simp only [retire-world inherit-world]) (rw [(qid-cstep sealed w (Item.retire-local v) h)])
+  (exact (quiet-step w (Item.inherit z) h)))
+(a/theorem quiet-world-inv-retire-world [sealed :- Bool, w :- World, v :- Nat, z :- Nat]
+  (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (retire-world sealed w v z)) true))
+  (intro h) (simp only [retire-world])
+  (exact (quiet-world-inv-inherit-world _ z (quiet-world-inv-cstep sealed w (Item.retire-local v) h))))
 
 (a/theorem sinv-retire [cells :- (=> Nat Cell), k :- Nat, v :- Nat] (=> (sinv cells) (sinv (sys-retire cells k v)))
   (intro hs)
@@ -2924,7 +2966,7 @@
   (case [true]
     (have hc (=> (= (:live (retire-cell (cells k) v)) true) (= (inv (:world (retire-cell (cells k) v))) true)))
     (intro hl) (simp only [retire-cell] at hl) (simp only [retire-cell])
-    (exact (inv-cstep (:sealed (cells k)) (:world (cells k)) (Item.retire-local v) (sinv-live-inv cells k hs hl)))
+    (exact (inv-retire-world (:sealed (cells k)) (:world (cells k)) v (:pending (cells k)) (sinv-live-inv cells k hs hl)))
     (simp only [sys-retire hr])
     (exact (sinv-put cells k (retire-cell (cells k) v) hs hc))))
 (a/theorem cinv-retire-q [cells :- (=> Nat Cell), k :- Nat, v :- Nat]
@@ -2937,8 +2979,8 @@
     (exact (cinv-world-q cells k (retire-cell (cells k) v) hc (rfl) (rfl) (rfl) (rfl)
              (fn [hl :- (= (:live (cells k)) true)]
                (wqc-of (cells k) _ (qsinv-live cells k hq hl)
-                 (rel-cstep (:sealed (cells k)) (:world (cells k)) (Item.retire-local v) (sinv-live cells k hs hl))
-                 (fn [h :- (= (qh (:world (cells k))) true)] (qid-cstep (:sealed (cells k)) (:world (cells k)) (Item.retire-local v) h))))))))
+                 (rel-retire-world (:sealed (cells k)) (:world (cells k)) v (:pending (cells k)) (sinv-live cells k hs hl))
+                 (fn [h :- (= (qh (:world (cells k))) true)] (qid-retire-world (:sealed (cells k)) (:world (cells k)) v (:pending (cells k)) h))))))))
 (a/theorem qsinv-retire [cells :- (=> Nat Cell), k :- Nat, v :- Nat]
   (=> (sinv cells) (qsinv cells) (qsinv (sys-retire cells k v)))
   (intros hs hq)
@@ -2949,8 +2991,8 @@
     (apply (qsinv-put cells k (retire-cell (cells k) v) hq))
     (intro hl) (simp only [retire-cell] at hl)
     (exact (cq-trans (cells k) (retire-cell (cells k) v) (rfl)
-             (fn [r :- (= (:released (:world (cells k))) true)] (rel-cstep (:sealed (cells k)) (:world (cells k)) (Item.retire-local v) (sinv-live cells k hs hl) r))
-             (fn [q :- (= (quiet-world-inv (:world (cells k))) true)] (quiet-world-inv-cstep (:sealed (cells k)) (:world (cells k)) (Item.retire-local v) q)) (qsinv-live cells k hq hl)))))
+             (fn [r :- (= (:released (:world (cells k))) true)] (rel-retire-world (:sealed (cells k)) (:world (cells k)) v (:pending (cells k)) (sinv-live cells k hs hl) r))
+             (fn [q :- (= (quiet-world-inv (:world (cells k))) true)] (quiet-world-inv-retire-world (:sealed (cells k)) (:world (cells k)) v (:pending (cells k)) q)) (qsinv-live cells k hq hl)))))
 (a/theorem jinv-retire [cells :- (=> Nat Cell), k :- Nat, v :- Nat] (=> (jinv cells) (jinv (sys-retire cells k v)))
   (intro h)
   (cases hr (:rpend (cells k)))
@@ -3252,10 +3294,10 @@
   (=> (Not (= j k)) (= (sys-lexical-step cells k it j) (cells j)))
   (intro h) (simp only [sys-lexical-step fupd (nbeq-ne j k h)]))
 
-;; the child's runs and their lexical descriptors are those of the parent's world after the derived world's first
-;; state (`inherit-world`: Rule R may demote what only the parent's own publications held)
+;; the child's runs and their lexical descriptors are those of the parent's world, derived (`derive-world`: its
+;; `inherit` may demote what only the parent's own publications held)
 (a/theorem fork-inherits-lexical-descriptors [c :- Cell, k :- Nat, owner :- Nat, mergeable :- Bool, rid :- Nat]
-  (= (run-find (:world (fork-cell c k owner mergeable)) rid) (run-find (inherit-world (:world c) 0) rid))
+  (= (run-find (:world (fork-cell c k owner mergeable)) rid) (run-find (derive-world (:world c) 0) rid))
   (rfl))
 
 ;; At a drained family checkpoint use the C1 readiness predicate for local

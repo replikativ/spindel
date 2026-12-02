@@ -142,11 +142,18 @@ Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint frag
 as samples 88-90 with T21 meeting a pending publication. Both projections carry root 6 (`:armed-pubs`: the own
 publications whose savepoint is armed, the engine's `W-ARMED`) and root 5 (`:pending-activation`, while it names an
 armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed.
-T28 (`[:retire-local]`, Z#77): the engine retires a derived world's fork-local runs first and then collects; the
-model's `inherit` collects at birth, before the child's `[:retire-local]`. They disagree when what only the parent's
-publication held waits on a fork-local task (sample 91: the collected computation's validity is its dep edges in
-the engine, the sentinel in the model, because the engine delivers `::forked` before the collection). Pinned as a
-known gap (`oracle_test/savepoint-root-sample-91-known-gaps`) pending a decision on the order.
+T28 (`[:retire-local]`, Z#77, §8.1 F6): the engine retires a derived world's fork-local runs first and then collects
+what only the parent's publication held, in one commit. The model follows that order (decided 2026-12-02, branch
+`formal/sample-91`): when the base holds runs of fork-local tasks (`has-local`), `derive-world`
+(`formal/src/spindel/layer2/sys.clj`) leaves it unchanged, and the cell's first entry `sys-retire` (`retire-cell`,
+`retire-world`) applies `[:retire-local]` and then `inherit z` (z is the cell's pending activation: 0 for a fork,
+the savepoint's resource for an instance, which is still unborn then: activation waits for `rpend` to clear).
+Every other derived world starts with `inherit` at once, as before. The order matters when what only the parent's
+publication held waits on a fork-local task (sample 91: the engine delivers `::forked` to the collected
+computation's parked run before collecting it, so its validity is its dep edges, #{}; collecting first gave the
+sentinel). The oracle replays the derived world's first commit as the two model items (`replay`'s `:first-items`,
+`first-commit-items`, `derive-world` in `formal/test/spindel/oracle.clj`); sample 91's child and the fork-local
+samples 51-60 replay strictly.
 Assessment: **sound**, matches the engine and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world, and in a computation run** (`arm-allowed`,

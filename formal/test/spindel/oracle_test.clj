@@ -1652,18 +1652,19 @@
     (is (= [:create-source-top :release-world] (map first (item "89" "w23")))
         "89: the unborn instance creates a signal, then is released")))
 
-;; Known gaps, pinned so that a fix shows (reported 2026-12-02; see docs/readings.md R3.1-3):
-;; - child, T28 order: the engine retires the fork-local L first (its waiter C's run consumes ::forked) and then
-;;   collects C, so C keeps its dep edges as validity (#{}); the model's `inherit` collects C first, while it is
-;;   parked on L, so C's validity is the sentinel (:invalid).
+;; Sample 91 (decided 2026-12-02, docs/readings.md R3.1-3):
+;; - child: replays strictly. The engine retires the fork-local L first (its waiter C's run consumes ::forked) and
+;;   then collects C, so C keeps its dep edges as validity (#{}); the model's `retire-cell` does the same (T28, then
+;;   `inherit`, spec §8.1 F6), the oracle replays the first commit as `[:retire-local]` then `[:inherit 0]`.
+;; Known gap, pinned so that a fix shows (reported 2026-12-02):
 ;; - root, after T21: C's run fails (L is cancelled with the root scope), C is collected and K, its task, unwinds
 ;;   with its savepoint cancelling; the engine leaves K's owner at C's id and drops T (K's run scope's task),
 ;;   the model detaches K and keeps T in the cleanup of K's run.
 (deftest savepoint-root-sample-91-known-gaps
-  (let [fam (o/replay-family (savepoint-root-spec "91") :strict? true)
+  (let [spec (savepoint-root-spec "91")
+        fam (o/replay-family spec :strict? true)
         divs (fn [k] (mapv (fn [d] [(:commit d) (first (:item d)) (set (map (juxt :table :id :field) (:diffs d)))])
                            (:divergences (:res (fam k)))))]
-    (is (= [[0 :retire-local #{[:comps 10 :validity]}] [1 :write #{[:comps 10 :validity]}]
-            [2 :resource-ack #{[:comps 10 :validity]}]]
-           (divs :child)))
+    (is (= [(count (:log (:child spec))) 0 0] ((juxt :checked :n-divergences :resyncs) (:res (:child fam)))))
+    (is (= [] (divs :child)))
     (is (= [[20 :complete #{[:scopes 16 :open] [:tasks 14 :owner] [:tasks 19 :row]}]] (divs :root)))))
