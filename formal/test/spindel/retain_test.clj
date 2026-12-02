@@ -103,8 +103,14 @@
 (defn ref-keep [w]
   (let [lv (ref-live w)
         fin-refs (fn [run] (mapcat :refs (:finalizers run)))
+        ;; §3.2/Z#56: of an entry's stored rows (scopes, tasks and sources: `rows-of-sub`), those that still name a
+        ;; scope, a source, or a task with no result or with its run (`held-rows`); a done task whose run retired
+        ;; has left its owner scope
+        held? (fn [y] (or (first-row w :scopes y) (first-row w :sources y)
+                          (when-let [t (first-row w :tasks y)]
+                            (or (= s/res-none (:tag (:result t))) (not (zero? (:run t)))))))
         cl (set (for [c (:cleanup w)
-                      x (concat [(:run c)] (:rows c)
+                      x (concat [(:run c)] (filter held? (:rows c))
                                 (when-let [run (first-row w :runs (:run c))]
                                   (concat [(:scope run) (:of run)] (:resources run) (fin-refs run))))
                       y (cons x (ref-ancestors w x))]
@@ -214,6 +220,25 @@
     (testing "not live: idle comps, the cancelled run and its rows, finalizer ref"
       (is (not-any? lv [16 17 18 19 20 21 27 28 34])))
     (is (= lv (set (filter #(r/in-live w1 %) (range 40)))))))
+
+;; §3.2 cleanup table, Z#56 (docs/readings.md R3-S3): an entry's stored rows retain a task only while it has no
+;; result or still has its run; a done task whose run retired has left its owner scope (sample 92's T)
+(deftest cleanup-rows-drop-retired-tasks
+  (let [w (world {:scopes [(scope 1 0 s/scope-root true) (scope 20 1 s/scope-run false)]
+                  :tasks [(task 40 20 0 okres 0)      ; done, run retired: not retained by the entry
+                          (task 41 20 0 nores 0)      ; no result yet (not a reachable shape, kept by the rule)
+                          (task 42 20 43 okres 0)     ; done, run 43 not retired
+                          (task 44 20 0 okres 1)]     ; done, run retired: kept by its handle only
+                  :runs [(run-row {:id 18 :of 19 :scope 20 :act s/act-done})
+                         (run-row {:id 43 :of 42 :scope 0 :act s/act-done})]
+                  :cleanup [(s/->CleanupRow 18 [20 40 41 42 44]) (s/->CleanupRow 43 [])]})
+        cl (set (r/cleanup-rows w))
+        w' (r/rule-r-filter w)]
+    (is (= #{20 41 42} (set/intersection cl #{20 40 41 42 44})) "the stored rows the entry still holds")
+    (is (same-world? (ref-filter w) w'))
+    (is (= #{1 20 41 42 43 44 18} (set/intersection (ids w') #{1 18 20 40 41 42 43 44}))
+        "task 40 is collected; 44 stays by its handle (§3.4), not by the entry")
+    (is (= w' (r/rule-r-filter w')) "idempotent")))
 
 (deftest small-world-filter
   (let [w' (r/rule-r-filter w1)]

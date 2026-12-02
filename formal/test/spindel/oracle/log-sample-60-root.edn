@@ -2,7 +2,6 @@
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 4,
    :sources
@@ -13,8 +12,10 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks {},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
@@ -29,7 +30,6 @@
   {:scopes
    {6 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 7,
    :sources
@@ -40,7 +40,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -49,13 +49,16 @@
      :result nil,
      :handles 1,
      :local true}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 0,
      :stamp 5,
      :mode :normal,
@@ -64,7 +67,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 4}},
+     :of 4,
+     :finalizer nil}},
    :acts {},
    :edges {},
    :cleanup {}}}
@@ -74,7 +78,6 @@
   {:scopes
    {6 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 7,
    :sources
@@ -85,7 +88,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -94,13 +97,16 @@
      :result nil,
      :handles 1,
      :local true}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 0,
      :stamp 5,
      :mode :normal,
@@ -109,17 +115,17 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 4}},
+     :of 4,
+     :finalizer nil}},
    :acts {},
    :edges {},
    :cleanup {}}}
- {:item [:finally-enter 5],
+ {:item [:finally-enter 5 1],
   :accepted true,
   :proj
   {:scopes
    {6 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 7,
    :sources
@@ -130,7 +136,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -139,22 +145,26 @@
      :result nil,
      :handles 1,
      :local true}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :active,
-     :finalizers [0],
+     :finalizers [1],
      :slice true,
      :resources [],
-     :of 4}},
+     :of 4,
+     :finalizer nil}},
    :acts {},
    :edges {},
    :cleanup {}}}
@@ -164,7 +174,6 @@
   {:scopes
    {6 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 9,
    :sources
@@ -175,7 +184,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -184,22 +193,26 @@
      :result nil,
      :handles 1,
      :local true}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :parked,
-     :finalizers [0],
+     :finalizers [1],
      :slice false,
      :resources [],
-     :of 4}},
+     :of 4,
+     :finalizer nil}},
    :acts
    {7
     {:run 5,
@@ -227,7 +240,6 @@
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 12,
    :sources
@@ -238,7 +250,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -254,24 +266,29 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :parked,
-     :finalizers [0],
+     :finalizers [1],
      :slice false,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -280,7 +297,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {7
     {:run 5,
@@ -308,7 +326,6 @@
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 12,
    :sources
@@ -319,7 +336,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -335,24 +352,29 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :parked,
-     :finalizers [0],
+     :finalizers [1],
      :slice false,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 0,
+    {:cleanup-wait nil,
+     :effect-index 0,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -361,7 +383,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {7
     {:run 5,
@@ -389,7 +412,6 @@
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 14,
    :sources
@@ -400,7 +422,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -416,24 +438,29 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :parked,
-     :finalizers [0],
+     :finalizers [1],
      :slice false,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -442,7 +469,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {7
     {:run 5,
@@ -487,7 +515,6 @@
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -498,7 +525,7 @@
      :version 0,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -514,24 +541,29 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :parked,
-     :finalizers [0],
+     :finalizers [1],
      :slice false,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -540,7 +572,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {7
     {:run 5,
@@ -585,7 +618,6 @@
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -596,7 +628,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -612,24 +644,29 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :active,
-     :finalizers [0],
+     :finalizers [1],
      :slice false,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -638,7 +675,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {12
     {:run 10,
@@ -666,7 +704,6 @@
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -677,7 +714,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -693,24 +730,29 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
      :scope 6,
      :act :active,
-     :finalizers [0],
+     :finalizers [1],
      :slice true,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -719,7 +761,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {12
     {:run 10,
@@ -740,14 +783,13 @@
      :at 0,
      :debtor 4}},
    :cleanup {}}}
- {:item [:finally-exit 5],
+ {:item [:finalizer-enter 5 1 1 [14 []] 15 16],
   :accepted true,
   :proj
   {:scopes
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -758,7 +800,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -774,13 +816,16 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
@@ -789,9 +834,16 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer
+     {:region 1,
+      :outcome [:ok 14],
+      :prior [],
+      :success 15,
+      :failure 16}},
     10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -800,7 +852,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {12
     {:run 10,
@@ -821,14 +874,13 @@
      :at 0,
      :debtor 4}},
    :cleanup {}}}
- {:item [:finally-leave 5],
+ {:item [:finalizer-exit 5 1 1 0 :returned 15 [14 []] false 4],
   :accepted true,
   :proj
   {:scopes
    {6 {:parent 2, :kind :run, :open true},
     11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -839,7 +891,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -855,13 +907,16 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {5
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 5,
      :mode :normal,
@@ -870,9 +925,11 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 4},
+     :of 4,
+     :finalizer nil},
     10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -881,7 +938,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts
    {12
     {:run 10,
@@ -901,14 +959,19 @@
      :kind :wait,
      :at 0,
      :debtor 4}},
-   :cleanup {}}}
+   :cleanup {}},
+  :handoff [15 false false [14 []]],
+  :request-events
+  [[:reserve 1 14 1 :local 8]
+   [:request 14]
+   [:terminal 14 5 0 nil]
+   [:ack 1 0 :done 0]]}
  {:item [:complete 5 1 14],
   :accepted true,
   :proj
   {:scopes
    {11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -919,7 +982,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -935,13 +998,16 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -950,7 +1016,8 @@
      :finalizers [],
      :slice false,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts {},
    :edges {},
    :cleanup {}}}
@@ -960,7 +1027,6 @@
   {:scopes
    {11 {:parent 2, :kind :run, :open true},
     2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -971,7 +1037,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -987,13 +1053,16 @@
      :result nil,
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
    :res {},
    :runs
    {10
-    {:effect-index 1,
+    {:cleanup-wait nil,
+     :effect-index 1,
      :epoch 0,
      :stamp 10,
      :mode :normal,
@@ -1002,7 +1071,8 @@
      :finalizers [],
      :slice true,
      :resources [],
-     :of 9}},
+     :of 9,
+     :finalizer nil}},
    :acts {},
    :edges {},
    :cleanup {}}}
@@ -1010,7 +1080,6 @@
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources
@@ -1021,7 +1090,7 @@
      :version 1,
      :open true,
      :handles 1}},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks
    {4
     {:owner 2,
@@ -1037,6 +1106,8 @@
      :result [:ok 14],
      :handles 1,
      :local false}},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released false,
    :forks {},
@@ -1049,12 +1120,13 @@
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open false}},
-   :pubs {},
    :pins {},
    :next-id 15,
    :sources {},
-   :pending-act nil,
+   :pending-activation nil,
    :tasks {},
+   :armed-pubs #{},
+   :close-failures [],
    :comps {},
    :released true,
    :forks {},

@@ -691,15 +691,55 @@
   [w z]
   (:world (en/world-step w (item :inherit z))))
 
-(defn fork-child
-  "The child's world of `[:fork r c]`, from the parent's world before the fork commit:
-  {:world :accepted}. The fork effect's items, then `inherit` (layer 2's `fork-effect-child`)."
+(defn derive-world
+  "A derived world's state at creation (layer 2's `derive-world`): `w` unchanged when it holds runs of fork-local
+  tasks (`sys/has-local`: its first entry is `[:retire-local]`, and `inherit` follows in that commit, spec §8.1
+  F6), else `inherit` at once."
+  [w z]
+  (if (sys/has-local w) w (inherit w z)))
+
+(defn first-commit-items
+  "The model items that follow the first commit's item of a derived world made from `base` (layer 2's
+  `retire-cell`: T28, then `inherit`): `[[:inherit z]]` when `base` holds fork-local runs, else none."
+  [base z]
+  (when (sys/has-local base) [(item :inherit z)]))
+
+(defn- gate-entry?
+  "A log entry made inside the world's gate: every committed item (accepted or refused). A derived world that is
+  never entered (spec F6) has an empty log and no first gate entry."
+  [e]
+  (vector? (:item e)))
+
+(defn t28-first?
+  "The log's first gate entry is T28 `[:retire-local]`."
+  [log]
+  (let [e (first log)] (and (gate-entry? e) (= :retire-local (first (:item e))))))
+
+(defn t28-flag
+  "Spec §8.1 F6 at a derived world's first gate entry: `:t28-missing` when the model expects T28 (its base holds
+  fork-local runs, `first-items`) and the first gate entry is another item; `:t28-unexpected` when the first gate
+  entry is T28 but the model's base holds none (`derived?` without `first-items`). nil when they agree or the
+  world was never entered (empty log)."
+  [log first-items derived?]
+  (when (gate-entry? (first log))
+    (cond (and (seq first-items) (not (t28-first? log))) :t28-missing
+          (and derived? (empty? first-items) (t28-first? log)) :t28-unexpected)))
+
+(defn fork-effect
+  "The world of `[:fork r c]`'s child before it is derived, from the parent's world before the fork commit:
+  {:world :accepted}. The fork effect's items (layer 2's `fork-effect-world`)."
   [w-pre r]
   (let [z (:next-id w-pre)
         st (:stamp (s/run-find w-pre r))
         steps (reductions (fn [o it] (en/world-step (:world o) it)) {:world w-pre :accepted true}
                           [(item :arm st s/rk-offload 0 z) (item :resource-fire z 1 0) (item :resource-ack z)])]
-    {:world (inherit (:world (last steps)) 0) :accepted (every? :accepted steps)}))
+    {:world (:world (last steps)) :accepted (every? :accepted steps)}))
+
+(defn fork-child
+  "The child's world of `[:fork r c]`, from the parent's world before the fork commit:
+  {:world :accepted}. The fork effect's items, then `derive-world` (layer 2's `fork-effect-child`)."
+  [w-pre r]
+  (update (fork-effect w-pre r) :world derive-world 0))
 
 (defn skip-to
   "`w` with its allocator raised to `n` (`spindel.skip/skip-ids`: iterated `bump`, which keeps
@@ -1020,12 +1060,17 @@
   :next-id, the acting run's :effect-index and :cursor in both snapshots),
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
-  layer-2 `cstep` does). Returns the summary map."
-  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from
+  layer-2 `cstep` does), :first-items (model items applied after the first commit's `[:retire-local]` within that
+  commit: a derived world's `[:inherit z]`, `first-commit-items`), :derived? (the log is of a derived world: with
+  :first-items its first gate entry must be T28, without them it must not be; either mismatch is a divergence at
+  commit 0, flagged `t28-flag`). Returns the summary map."
+  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from first-items derived?
                  i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? {} pending-deviations)
             *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
+        t28-at-0 (t28-first? log)
+        t28 (when (zero? from) (t28-flag log first-items derived?))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
                     (let [previous (if (pos? from)
                                      (:proj (last (filter :proj (take from log))))
@@ -1066,6 +1111,10 @@
                                                      (assoc :class :real :refusal-state issues)
                                                      (update :failed-flags (fnil conj []) :refusal-state))))
                             by-i (:refusal-state-issues acc))
+            by-i (cond-> by-i
+                   t28 (update 0 #(-> (or % {:commit 0 :item (:item (first log))})
+                                      (assoc :class :real :t28 t28)
+                                      (update :failed-flags (fnil conj []) t28))))
             divs (vals by-i)]
         (assoc (dissoc acc :operations :model-coherence :refusal-state-issues) :divergences
                (mapv (fn [d]
@@ -1191,13 +1240,18 @@
                      (if (and sealed-from (>= i sealed-from) (sys/seal-shut true w0 main))
                        {:world w0 :accepted false}
                        (checked-step w0 main)))
-                w1 (if s1 (:world s1) w0)
+                ;; a derived world's first commit: T28, then `inherit` (layer 2's `retire-cell`)
+                s2 (when (and s1 (= i from 0) (seq first-items) t28-at-0)
+                     (reduce (fn [o it] (let [o2 (checked-step (:world o) it)]
+                                          (assoc o2 :failed-flags (into (:failed-flags o) (:failed-flags o2)))))
+                             {:world (:world s1) :failed-flags []} first-items))
+                w1 (cond s2 (:world s2) s1 (:world s1) :else w0)
                 m-acc (if main (:accepted s1) true)
                 issues (refusal-state-issues w0 refusal-state? entry)
                 acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
                 ds (if proj (diff proj (world->proj w1)) [])
                 dq (when (seq ds) (diff (world->proj (resync proj)) (world->proj w1)))
-                ff (vec (concat (:failed-flags s0) (:failed-flags s1)))
+                ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))
                 div? (or (not= accepted m-acc) (seq ds) (seq ff) (and s0 (not (:accepted s0))))
                 acc (cond-> (keep (update (update acc (if main :checked :markers) inc)
                                           :skipped-ids + (- (:next-id w0) n0)) w1)
@@ -1206,7 +1260,7 @@
                       (seq ex) (update :implicit-exits (fnil + 0) (count ex))
                       wf (update :implicit-finally inc)
                       div? (update :divergences conj
-                                   {:commit i :item item :model-items (vec (remove nil? [pre main])) :implicit-finally (boolean wf)
+                                   {:commit i :item item :model-items (into (vec (remove nil? [pre main])) (when s2 first-items)) :implicit-finally (boolean wf)
                                     :accepted {:engine accepted :model m-acc}
                                     :implicit-schedule-refused (boolean (and s0 (not (:accepted s0))))
                                     :failed-flags ff :n-diffs (count ds) :diffs (vec (take max-diffs ds))
@@ -1272,15 +1326,18 @@
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
       (let [{:keys [log at kind refusal-state?] parent :from} (spec k)
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
-            init (case kind
+            ;; a derived world (layer 2's fork-cell / fork-effect-cell / inst-cell, `derive-world`) starts with
+            ;; `inherit`, z the instance's pending activation, the savepoint's resource (the arm's last field), 0 for
+            ;; a fork; when its base holds fork-local runs, its first commit is T28 and `inherit` follows in it
+            base (case kind
                    :root s/empty-world
-                   ;; a derived world starts with `inherit` (layer 2's fork-cell / inst-cell): z is the
-                   ;; instance's pending activation, the savepoint's resource (the arm's last field)
-                   :fork-host (inherit (pw (inc at)) 0)
-                   :instance (inherit (pw (inc at)) (peek (:item (nth (:log (spec parent)) at))))
-                   :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
+                   (:fork-host :instance) (pw (inc at))
+                   :fork (:world (fork-effect (pw at) (second (:item (nth (:log (spec parent)) at))))))
+            z (if (= kind :instance) (peek (:item (nth (:log (spec parent)) at))) 0)
+            init (if (= kind :root) base (derive-world base z))
             world-id (ids k)
             res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
+                        :first-items (when-not (= kind :root) (first-commit-items base z)) :derived? (not= kind :root)
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state? :i15? i15?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step :close-events close-events

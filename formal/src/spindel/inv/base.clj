@@ -2003,7 +2003,7 @@
       (have rr := (tbl-all-mem RunRow (rrow-ok (:edges w) (:next-id w)) r (:runs w) hr (tbl-find-mem RunRow run-id (:run hd) r (:runs w) hf)))
       (simp only [rrow-ok] at rr) (exact rr))
     (have b (= (tbl-all (ref-ok-k (:edges w) (:next-id w)) (cleanup-base w hd)) true))
-    (simp only [cleanup-base tbl-all tbl-all-append (And.left c1) (And.right c1) o Bool.and_self])
+    (simp only [cleanup-base tbl-all tbl-all-append (And.left c1) (held-rows-all w _ (:rows hd) (And.right c1)) o Bool.and_self])
     (have aa := (anc-all-ok w (cleanup-base w hd) hsc))
     (simp only [cleanup-rows-in cleanup-contrib anc-close tbl-all-append b aa (ih hr (And.right hc) hsc) Bool.and_self])))
 
