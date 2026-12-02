@@ -297,6 +297,21 @@
                  (is (= [[(:addr vn) 0] [(:addr vn) 0]] @seen))
                  (done)))))))
 
+(deftest for-items-are-placed-by-position
+  (in-world
+   (fn [done]
+     (let [seen (atom [])
+           c (spin (el/div (el/b "x")
+                           (for [x [0 1] :let [y (inc x)]] (probe-ctx seen y))
+                           (let [n 2] (for [x (range n)] (el/i x)))))]
+       (then c (fn [vn]
+                 (let [a (:addr vn)]
+                   (is (= [[a [1 0]] [a [1 1]]] @seen) "a component in a for runs at its item's slot")
+                   (is (= ["1" "2"] (subvec (mapv :content (:children vn)) 1 3)))
+                   (is (= 2 (count (into #{} (map :addr) (subvec (:children vn) 3)))) "the items have distinct addresses")
+                   (is (= [:i :i] (mapv :tag (subvec (:children vn) 3)))))
+                 (done)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; The compile-time warning (D6, and sol P2-P4)
 
@@ -306,7 +321,7 @@
                          [:try (warnings-of (fn [m] (spin (el/div (try (await m) (card "t") (catch #?(:clj Exception :cljs :default) _ nil))))))]
                          [:loop (warnings-of (fn [m] (spin (el/div (loop [i 0] (if (< i 2) (do (await m) (recur (inc i))) (card i)))))))]
                          [:lazy (warnings-of (fn [] (spin (el/div (map card ["x"])))))]
-                         [:for (warnings-of (fn [] (spin (el/div (for [x ["x"]] (card x))))))]
+                         [:for (warnings-of (fn [] (spin (el/div (vec (for [x ["x"]] (card x)))))))]
                          [:task (warnings-of (fn [] (spin (el/div (let [t (task (card "x"))] nil)))))]
                          [:nested-spin (warnings-of (fn [] (spin (el/div (cond true (spin (card "x")))))))]]]
       (is (str/includes? out ":org.replikativ.spindel.dom.elements/unaddressed-call") (str label " " out))
@@ -317,6 +332,8 @@
                          [:let (warnings-of (fn [m] (spin (el/div (let [u (await m) node (card u)] node) (card (await m))))))]
                          [:do (warnings-of (fn [m s] (spin (el/div (do (await m) (reset! s (card "x")) @s)))))]
                          [:eager (warnings-of (fn [] (spin (el/div (mapv card ["x"])))))]
+                         [:for (warnings-of (fn [] (spin (el/div (for [x ["x"]] (card x))))))]
+                         [:when-for (warnings-of (fn [] (spin (el/div (when true (for [x ["x"]] (card x)))))))]
                          [:plain (warnings-of (fn [m] (spin (el/div (case (await m) :a (el/span "plain") nil)))))]
                          [:spin (warnings-of (fn [] (spin (el/div (spin (card "x"))))))]
                          [:component (warnings-of (fn [] (el/component (card "x"))))]]]

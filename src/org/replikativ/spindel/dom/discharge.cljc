@@ -107,7 +107,8 @@
 
 ;; Track addresses claimed during the current render pass. If two different
 ;; vnodes try to claim the same :addr we have an addressing collision —
-;; classic symptom is `(for [x xs] (vnode-fn x))` instead of `ifor-each`,
+;; classic symptom is a sequence the element macros cannot place by position
+;; (`(mapv card xs)`, a helper that returns a `for`) instead of `ifor-each`,
 ;; where siblings share source-loc + parent-addr + slot-index. The collision
 ;; silently corrupts the DOM (later child deltas resolve to whichever vnode
 ;; won set-element! last), so we error loudly when it happens.

@@ -33,14 +33,20 @@
     literals left in place; then the call), `let`/`let*` (destructuring lowered first; every initializer and
     body form), `do`, `if`, `when`/`when-not` (every form). DOM macros see
     the locals; an inline `spin`'s body is treated too.
+  - A `for`, as the form or in one of these shapes (also effect-free),
+    places its items by position: item j runs at slot `[s j]`, `s` the
+    slot the `for` is in, its body treated like a child. A `for` has no
+    keys, so an item is identified by its index; use `ifor-each` for
+    identity that follows the items.
 
   Unsupported, with the compile-time warning ::unaddressed-call at the
   form's location:
   - a possible component call in any other effectful form after a
     suspension (`loop`, `case`, `cond`, `condp`, `try`, a threading macro,
     any other macro);
-  - a lazy sequence of component calls (`map`, `for`, ...): it is realized
-    later, outside the context; use an eager form (`mapv`, `into []`);
+  - a lazy sequence of component calls (`map`, a `for` the rules do not
+    reach, ...): it is realized later, outside the context; use a `for` in
+    a supported shape or an eager form (`mapv`, `into []`);
   - a computation or task created in a position the rules do not reach
     (or a task anywhere) whose body calls a plain component.
   Recognized and placed: a helper function called directly in a supported
@@ -380,19 +386,70 @@
            `(let [~@(mapcat (fn [t a] (when t [t (treat env loc a)])) ts args)]
               ~(finish-as env' loc call shape)))))
 
+     (defn- positional-for?
+       "Whether `form` is a `for` (two operands) whose items `treat` places
+        by position."
+       [env form]
+       (and (seq? form) (symbol? (first form)) (= 3 (count form))
+            (= :for (seq-macro env form))))
+
+     (defn- positional-in?
+       "Whether `form` is such a `for` or holds one in the shapes `treat`
+        takes apart (`let`/`let*`, `do`, `if`, `when`/`when-not`)."
+       [env form]
+       (and (seq? form) (symbol? (first form))
+            (let [h (first form)]
+              (cond
+                (ms/local? env h) false
+                (positional-for? env form) true
+                (ms/special? env h) (and (contains? '#{let* do if} h)
+                                         (boolean (some #(positional-in? env %) (rest form))))
+                :else (and (contains? '#{clojure.core/let cljs.core/let clojure.core/when cljs.core/when
+                                         clojure.core/when-not cljs.core/when-not}
+                                      (ms/head-name env h))
+                           (boolean (some #(positional-in? env %) (rest form))))))))
+
+     (defn- for-locals
+       "The locals the bindings of a `for` introduce, its `:let`s included."
+       [bindings]
+       (mapcat (fn [[b x]]
+                 (cond (= :let b) (mapcat (comp ioc/binding-symbols first) (partition 2 x))
+                       (keyword? b) nil
+                       :else (ioc/binding-symbols b)))
+               (partition 2 bindings)))
+
+     (defn- positional-for
+       "A `for` the DOM context reaches: item `j` of it is placed at slot
+        `[s j]`, `s` the slot the `for` is in, so equal elements of
+        different items get different addresses (a `for` has no keys: its
+        items are identified by position). The body is treated like a
+        child, also a plain component it calls is placed at its item."
+       [env loc [h bindings body :as form]]
+       (when (lazy-call-in? env (list h bindings nil))
+         (warn! loc form "a lazy sequence of component calls is realized later; use an eager form (mapv, into [])"))
+       (let [ienv (ioc/bind-locals env (for-locals bindings))
+             body (if (core/effectful? ienv body) body (treat ienv loc body))
+             [s j item] (map gensym '[slot j item])]
+         `(let [~s ~'__dom-slot]
+            (map-indexed (fn [~j ~item] (~item [~s ~j]))
+                         ~(with-meta (list h bindings `(fn [~'__dom-slot] ~body)) (meta form))))))
+
      (defn ^:no-doc treat
        "A form in a position whose value or effects the DOM context must
         reach (§2.5), in `env` where the reserved locals are bound. Macro
         time; used by the DOM macros of other namespaces (`ifor-each`)."
        [env loc form]
        (cond
+         (positional-for? env form)
+         (positional-for env loc form)
+
          (ms/body-of env form)
          (if (= 'org.replikativ.spindel.core/spin (ms/head-name env (first form)))
            ;; an inline computation: its body is treated too, it captures the locals
            (with-meta (apply list (first form) (map #(treat env loc %) (rest form))) (meta form))
            (finish env loc form))
 
-         (not (or (core/effectful? env form) (deferred-call-in? env form)))
+         (not (or (core/effectful? env form) (deferred-call-in? env form) (positional-in? env form)))
          (finish env loc form)
 
          (not (and (seq? form) (symbol? (first form))))
