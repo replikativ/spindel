@@ -198,7 +198,7 @@
         (swap! worlds conj f)
         (deliver-to f (core/in-world f local) [:fork-local])
         (deliver-to f (core/in-world f plain) [:fork-plain])
-        (core/deliver! (core/in-world f d) 41)
+        (let [fd (core/in-world f d)] (swap! keep conj fd) (core/deliver! fd 41))
         (drain!)
         (core/deliver! d 1)
         (drain!))
