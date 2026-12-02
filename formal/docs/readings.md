@@ -122,9 +122,11 @@ armed savepoint; root 5 is `pending-act`, the instance's pending savepoint resou
 retains its owner run (`res-contrib`, `formal/src/spindel/retain.clj`), and the run retains its entity while it
 is alive (`run-contrib`). So both roots reach exactly the entity the engine holds (`savepoint-held?`: its alive
 run owns an armed `:savepoint` resource in `W-ARMED` or named by `W-PENDING-ACT`), the same set verify's
-`savepoint-roots` computes. The host's handle on a publication is not tracked (the engine does not track it
-either; a dropped handle abandons the run as a later item, S7), so own publications have handles 0, are no
-§3.4 admission and are outside `all-ids` (publications are host data, §8.2). T21 abandons the pending activation
+`savepoint-roots` computes. Only a task run arms a savepoint (T17's `arm-allowed`, §8.2 S1 "Where"; the engine's
+`savepoint-effect!` refuses a computation body), so the owner run `res-contrib` retains is a task's, as in
+`savepoint-held?`. T17 inserts the row with handles 0; the host's handle count on it (`new-pub-handle`) is
+bookkeeping no retention reads: roots key on the armed resource, own publications are no §3.4 admission and are
+outside `all-ids` (publications are host data, §8.2). T21 abandons the pending activation
 (root 5) with the host's roots, but keeps the own publications: the spec's T21 row revokes observe callbacks, pins
 and `pending-activation` only, and the engine's `release-world*` keeps `W-ARMED`. So a pending publication stays a
 root after T21 until it is resumed or abandoned (decided 2026-12-01; the model cleared them before, which the
@@ -136,12 +138,21 @@ activation is z (the instance's savepoint resource, 0 for a fork); Rule R follow
 The engine runs that pass at the child's first gate entry, before its first item (§8.1 F6, spindel#396).
 Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint fragments (`:savepoint-cycle`,
 `:savepoint-cycle-fork`, `:savepoint-cycle-instance`, now in its default pool) and the three fidelity fixtures
-(a fork whose first item observes C; an instance's demotion epoch; a release with a pending publication).
-Roots 5 and 6 are closed.
+(a fork whose first item observes C; an instance's demotion epoch; a release with a pending publication), recorded
+as samples 88-90 with T21 meeting a pending publication. Both projections carry root 6 (`:armed-pubs`: the own
+publications whose savepoint is armed, the engine's `W-ARMED`) and root 5 (`:pending-activation`, while it names an
+armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed.
+T28 (`[:retire-local]`, Z#77): the engine retires a derived world's fork-local runs first and then collects; the
+model's `inherit` collects at birth, before the child's `[:retire-local]`. They disagree when what only the parent's
+publication held waits on a fork-local task (sample 91: the collected computation's validity is its dep edges in
+the engine, the sentinel in the model, because the engine delivers `::forked` before the collection). Pinned as a
+known gap (`oracle_test/savepoint-root-sample-91-known-gaps`) pending a decision on the order.
 Assessment: **sound**, matches the engine and verify.
 
-**R3.1-4 (guard). T17 refuses a savepoint arm in a released world** (`arm-allowed`,
-`formal/src/spindel/engine.clj`). Spec §8.2 S1: "Not after T21 (2026-12-01): no savepoint is armed in a released
+**R3.1-4 (guard). T17 refuses a savepoint arm in a released world, and in a computation run** (`arm-allowed`,
+`formal/src/spindel/engine.clj`). The second is §8.2 S1 "Where": the engine's `savepoint-effect!` refuses a
+computation body before any state change (`core.cljc`, "savepoint in a computation body is not supported"), so
+a model refusal is its counterpart. Spec §8.2 S1: "Not after T21 (2026-12-01): no savepoint is armed in a released
 world". The engine refuses it: `savepoint-effect!` fails with `::released` in a released world and changes nothing
 (spindel#402, `fix/release-settles-waiters` dda08554; engine test
 `savepoint_test/no-savepoint-is-armed-in-a-released-world`). Before #402 the arm was reachable: T21's root-scope
