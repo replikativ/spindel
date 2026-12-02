@@ -637,6 +637,7 @@
       (let [{:keys [pub fins]} (e4-world! w)]
         (let [inst (core/instantiate pub)]
           (core/discard! inst)
+          (is (true? (core/await-complete inst 5000 ::timeout)) "the discarded instance completed")
           (settle! w)
           (is (= [] @fins) "discarded unborn: no finalizer ran"))
         (let [inst (core/instantiate pub)]

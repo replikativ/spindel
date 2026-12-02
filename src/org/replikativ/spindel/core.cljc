@@ -3798,6 +3798,13 @@
     (add-scan! w x out)
     (vec out)))
 
+;; The search memo of a `rule-r!` call: ID -> ::dead in one map, kept for
+;; the call; ID -> ::live | ::busy in another, replaced after each round.
+(defn- memo-new [] (object-array [(hs/lmap) (hs/lmap)]))
+(defn- memo-get [^objects m id] (or (hs/mget (aget m 0) id) (hs/mget (aget m 1) id)))
+(defn- memo-put! [^objects m id v] (hs/mput! (aget m (if (= v ::dead) 0 1)) id v))
+(defn- memo-del! [^objects m id] (hs/mdel! (aget m 1) id))
+
 (defn- search!
   "Backward search from `x`: true once a root path is found (its rows are
    live); false when the explored rows, all in `visited`, have none (they
@@ -3809,11 +3816,11 @@
         live! (fn [stack]
                 ;; the rows on the stack are a root path's
                 (dotimes [i (acount stack)]
-                  (let [^objects fr (anth stack i)] (hs/mput! memo (g (aget fr 0) rw/ID) ::live))))
+                  (let [^objects fr (anth stack i)] (memo-put! memo (g (aget fr 0) rw/ID) ::live))))
         enter! (fn [y]
                  (let [out (alist)]
                    (add-retainers! w y out true)
-                   (hs/mput! memo (g y rw/ID) ::busy)
+                   (memo-put! memo (g y rw/ID) ::busy)
                    (aadd! visited y)
                    (aadd! stack (object-array [y out 0 false]))))]
     (enter! x)
@@ -3829,7 +3836,7 @@
               (aset fr 2 #?(:clj (Long/valueOf (unchecked-inc i)) :cljs (inc i)))
               (if (identical? r root)
                 (do (live! stack) true)
-                (let [m (hs/mget memo (g r rw/ID))]
+                (let [m (memo-get memo (g r rw/ID))]
                   (cond
                     (= m ::live) (do (live! stack) true)
                     (some? m) (recur)
@@ -3843,7 +3850,7 @@
    call); the rows of a search that found no root are dead: added to `dead`
    (a volatile sorted map) and to `todo` (optional)."
   [w memo dead todo x]
-  (let [m (hs/mget memo (g x rw/ID))]
+  (let [m (memo-get memo (g x rw/ID))]
     (cond
       (= m ::live) true
       (some? m) false
@@ -3853,11 +3860,11 @@
           (do ;; rows that failed only on a row of the stack are unknown again
             (dotimes [j (acount visited)]
               (let [id (g (anth visited j) rw/ID)]
-                (when (= ::busy (hs/mget memo id)) (hs/mdel! memo id))))
+                (when (= ::busy (memo-get memo id)) (memo-del! memo id))))
             true)
           (do (dotimes [j (acount visited)]
                 (let [y (anth visited j)]
-                  (hs/mput! memo (g y rw/ID) ::dead)
+                  (memo-put! memo (g y rw/ID) ::dead)
                   (vswap! dead assoc (g y rw/ID) y)
                   (when todo (aadd! todo y))))
               false))))))
@@ -3926,7 +3933,7 @@
         (add-successors! w (apop! todo) out)
         (dotimes [i (acount out)]
           (let [y (anth out i)]
-            (when (and (searchable? y) (nil? (hs/mget memo (g y rw/ID))))
+            (when (and (searchable? y) (nil? (memo-get memo (g y rw/ID))))
               (live-row? w memo dead todo y))))
         (recur)))))
 
@@ -3970,7 +3977,7 @@
     (when (some? (g w rw/W-REG)) (when-let [f (:pass @verify-checks)] (f w)))
     (dotimes [i (acount cands)]
       (let [x (pk w (anth cands i))]
-        (when (and x (nil? (hs/mget memo (g x rw/ID)))
+        (when (and x (nil? (memo-get memo (g x rw/ID)))
                    (cond (comp? x) (and (pos? (gl x rw/REFS)) (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
                          ;; a task at count 0 that a savepoint held is searched too
                          (task? x) (run-alive? (pk w (g x rw/K-RUN)))
@@ -3982,11 +3989,10 @@
 
 (defn- forget-live!
   "After a round: its demotions cancelled tasks that roots held (step 1.3),
-   so `live` may have shrunk; the rows found dead stay dead."
-  [memo]
-  (when memo
-    (doseq [k (hs/mkeys memo)]
-      (when-not (= ::dead (hs/mget memo k)) (hs/mdel! memo k)))))
+   so `live` may have shrunk; the rows found dead stay dead. O(1): the
+   round's entries live in their own map."
+  [^objects memo]
+  (when memo (aset memo 1 (hs/lmap))))
 
 (defn- rq-seed?
   "A row at retention count 0 that Rule R acts on (§3.3): a non-idle
@@ -4005,7 +4011,7 @@
   "The rounds of `rule-r!` (see there)."
   [w rq pq]
   (let [memo (volatile! nil)
-        memo! #(or @memo (vreset! memo (hs/lmap)))]
+        memo! #(or @memo (vreset! memo (memo-new)))]
     (loop []
       (cond
         (pos? (acount rq))
@@ -4016,7 +4022,7 @@
             (let [x (pk w (anth xs i))]
               (when (and x (rq-seed? w x))
                 (let [m (memo!)]
-                  (hs/mput! m (g x rw/ID) ::dead)
+                  (memo-put! m (g x rw/ID) ::dead)
                   (vswap! dead (fnil assoc (sorted-map)) (g x rw/ID) x)))))
           (when @dead
             (dead-closure! w (memo!) dead)
