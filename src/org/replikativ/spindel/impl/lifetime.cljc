@@ -49,14 +49,16 @@
 
 (defn source-token!
   "Share the canonical source capsule. Attach it to the Handle cell BEFORE
-   publishing its weak entry. No row resolution or world gate is needed."
+   publishing its weak entry. No row resolution or world gate is needed.
+   `death` (optional) makes the capsule's collection action; it is called
+   only for a capsule that has none yet."
   ([idx id cell] (source-token! idx id cell nil))
-  ([idx id ^objects cell on-death]
+  ([idx id ^objects cell death]
    (locked #(if-let [c (some-> (hs/mget idx id) hs/deref-weak)]
               (do (aset cell 1 c)
-                  (when on-death (compare-and-set! (:death c) nil on-death))
+                  (when (and death (nil? @(:death c))) (reset! (:death c) (death)))
                   c)
-              (let [[c wc] (capsule idx id on-death)]
+              (let [[c wc] (capsule idx id (when death (death)))]
                 (aset cell 1 c)
                 (hs/mput! idx id wc)
                 c)))))

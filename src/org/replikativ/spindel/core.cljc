@@ -3243,13 +3243,15 @@
 
 (defn- attach-watch-token! [w cell row]
   (when (watchable-source? row)
-    (let [on-death (let [ww (hs/weak w) wr (hs/weak row) id (g row rw/ID)]
-                     (fn []
-                       (when-let [w (hs/deref-weak ww)]
-                         (hs/metadata-later! #(source-token-drop! w wr id)))))]
+    ;; made only for a new capsule: an alias of a live one allocates nothing more
+    (let [death (fn []
+                  (let [ww (hs/weak w) wr (hs/weak row) id (g row rw/ID)]
+                    (fn []
+                      (when-let [w (hs/deref-weak ww)]
+                        (hs/metadata-later! #(source-token-drop! w wr id))))))]
       ;; Source aliases share one existing logical handle allowance. Its GC
       ;; drop follows the canonical token, not whichever alias dies first.
-      (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell on-death))))
+      (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell death))))
 
 (defn- drop-ordinal [^objects receipt world-id world-key]
   (if (= (aget receipt 0) world-id)
