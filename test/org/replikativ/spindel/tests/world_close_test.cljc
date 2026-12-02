@@ -1,11 +1,20 @@
 (ns org.replikativ.spindel.tests.world-close-test
-  (:require #?(:clj [clojure.test :refer [deftest is]]
+  (:require #?(:clj [clojure.test :refer [deftest is use-fixtures]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            #?(:clj [org.replikativ.spindel.testing.modes :as modes])
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.core :as v :refer [task]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]))
+
+#?(:clj (use-fixtures :each modes/both-modes))
+
+(defn- verify?
+  "False in the production pass (JVM: testing.modes): the close journal is
+   kept in verify mode only."
+  []
+  #?(:clj (modes/verify?) :cljs true))
 
 (deftest close-waits-for-descendant-and-shares-terminal-report
   (with-turns
@@ -235,8 +244,9 @@
           (is (= [] (let [seen (atom nil)]
                       (v/observe-close! (v/close-world! w target) #(reset! seen %))
                       @seen)) (name path))
-          (let [events @(:close-events (rw/g w rw/W-FAMILY))]
-            (is (= [:request :terminal] (mapv first (filter #(= id (second %)) events))) (name path)))
+          (when (verify?)
+            (let [events @(:close-events (rw/g w rw/W-FAMILY))]
+              (is (= [:request :terminal] (mapv first (filter #(= id (second %)) events))) (name path))))
           (is (zero? (host/kids-count (rw/g w rw/W-KIDS))) (name path))
           (is (nil? (rw/g w rw/W-CLOSING-KIDS)) (name path)))))))
 
@@ -308,12 +318,13 @@
         (is (true? @abandoned))
         (is (v/complete? instance))
         (is (pos? (host/kids-count (rw/g instance rw/W-KIDS))))
-        (is (not (physical? @journal)))
+        (when (verify?) (is (not (physical? @journal))))
         (@ack nil)
-        (flush! journal physical?)
+        (when (verify?) (flush! journal physical?))
         (flush! joined some?)
+        (flush! physical some?)
         (is (= [] @physical @joined))
-        (is (physical? @journal))
+        (when (verify?) (is (physical? @journal)))
         (is (zero? (host/kids-count (rw/g instance rw/W-KIDS))))
         (v/dispose! @publication)
         (v/release-world! w)

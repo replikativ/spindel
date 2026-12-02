@@ -1,11 +1,14 @@
 (ns org.replikativ.spindel.tests.savepoint-test
   "§8.2 savepoints: publish, in-place resume, instantiate/activate, abandon."
   (:refer-clojure :exclude [await])
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [org.replikativ.spindel.core :as core :refer [spin task track await with-scope]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
+
+(use-fixtures :each modes/both-modes)
 
 (def ^:dynamic *divergences* nil)
 
@@ -110,14 +113,15 @@
             child-task (core/in-world instance t)]
         (core/cancel-task! child-task)
         (let [pending (aget ^objects instance rw/W-PENDING-ACT)
-              projection (verify/projection instance)]
+              projection (when (modes/verify?) (verify/projection instance))]
           (is (some? pending))
           (core/activate! instance :too-late)
           (is (true? (aget ^objects instance rw/W-UNBORN)))
           (is (= pending (aget ^objects instance rw/W-PENDING-ACT)))
-          (is (= projection (verify/projection instance)))
-          (is (= [:resource-fire pending] (:item (peek (verify/log instance)))))
-          (is (false? (:accepted (peek (verify/log instance))))))
+          (when (modes/verify?)
+            (is (= projection (verify/projection instance)))
+            (is (= [:resource-fire pending] (:item (peek (verify/log instance)))))
+            (is (false? (:accepted (peek (verify/log instance)))))))
         (core/release-world! instance)))
     (core/release-world! w)))
 
@@ -220,10 +224,11 @@
     (is (wait-until-true #(= 3 (count @log))) (str @log))
     (is (= [:t3-awaiting [:released true] :unwound] @log)
         "cancelled by T21: the savepoint unwinds, nothing after it runs")
-    (let [items (map :item (verify/log w))
-          after (rest (drop-while #(not= :release-world (first %)) items))]
-      (is (some #(= :release-world (first %)) items))
-      (is (not-any? #(= :arm (first %)) after) "nothing is armed after the release"))
+    (when (modes/verify?)
+      (let [items (map :item (verify/log w))
+            after (rest (drop-while #(not= :release-world (first %)) items))]
+        (is (some #(= :release-world (first %)) items))
+        (is (not-any? #(= :arm (first %)) after) "nothing is armed after the release")))
     (is (true? (core/await-complete w 2000 ::timeout)))
     (is (zero? @published) "the handler never sees a publication")))
 
@@ -417,8 +422,34 @@
     (is (wait-until-true #(some #{:wrote} @log)) (str @log))
     (is (true? (core/await-complete w 2000 ::timeout)))
     ;; the log is read once the world is complete (nothing appends to it)
-    (is (not-any? #(and (= :write (first (:item %))) (false? (:accepted %))) (verify/log w))
-        "the scope's source was still open: the write was not refused")))
+    (when (modes/verify?)
+      (is (not-any? #(and (= :write (first (:item %))) (false? (:accepted %))) (verify/log w))
+          "the scope's source was still open: the write was not refused"))))
+
+(deftest a-finalizer-at-the-release-runs-to-completion-and-its-children-are-cancelled
+  ;; T21 cancels a run executing a finally clause like any other (T14): its
+  ;; waiting finalizer runs to completion, and the task in its run scope is
+  ;; cancelled with that scope's subtree (C1 R4)
+  (let [w (core/world {:slice-ms 0})
+        child (core/fork! w)
+        ack (atom nil)
+        op (core/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
+        log (atom [])]
+    (binding [core/*world* w]
+      (task (let [_c (task (try (await (core/deferred))
+                                (finally (swap! log conj :child-cancelled))))]
+              (try (swap! log conj :running)
+                   (finally
+                     (core/await-finalization op)
+                     (swap! log conj :finalizer-done))))))
+    (is (wait-until-true #(some? @ack)) "the finalizer waits")
+    (is (= [:running] @log))
+    (core/release-world! w)
+    (is (wait-until-true #(some #{:child-cancelled} @log)) (str @log))
+    (is (false? (core/complete? w)) "the finalizer is still waiting")
+    (@ack nil)
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    (is (= [:running :child-cancelled :finalizer-done] @log))))
 
 (deftest a-forks-inherited-parked-run-is-cancelled-with-the-fork
   ;; Q4: a fork inherits a run parked at its parent's savepoint (dormant

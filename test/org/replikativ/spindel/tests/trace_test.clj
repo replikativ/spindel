@@ -1,10 +1,13 @@
 (ns org.replikativ.spindel.tests.trace-test
   "Traces and replay (org.replikativ.spindel.trace)."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
+
+(use-fixtures :each modes/both-modes)
 
 (defn- run-op [op]
   (let [p (promise)]

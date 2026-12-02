@@ -4,12 +4,15 @@
    whose host work ignores interruption) and every world it owns is complete
    or was collected."
   (:refer-clojure :exclude [await])
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [org.replikativ.spindel.core :as core :refer [spin task await track]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.incremental.interval :as iv]))
+
+(use-fixtures :each modes/both-modes)
 
 (def ^:dynamic *divergences* nil)
 
@@ -385,7 +388,7 @@
     (try
       (doseq [world worlds] (core/host! world (fn [] nil)))
       (loop [] (when-let [r (.poll queue)] (.run ^Runnable r) (recur)))
-      (is (= (zipmap (map core/world-id worlds) (repeat 1)) @acks))
+      (when (modes/verify?) (is (= (zipmap (map core/world-id worlds) (repeat 1)) @acks)))
       (finally (doseq [world worlds] (core/release-world! world))))
     ;; a handoff after the release (another thread's turn under load) lands
     ;; on this manual executor: keep running it while waiting
@@ -396,3 +399,45 @@
           (Thread/sleep 5)
           (recur))))
     (doseq [world worlds] (is (true? (core/complete? world))))))
+
+(defn- run-ids
+  "The IDs of `w`'s unretired runs (W-RUNS), read under its gate."
+  [w]
+  (let [p (promise)]
+    (core/host! w #(deliver p (set (some-> (rw/g w rw/W-RUNS) hs/mkeys))))
+    (deref p 2000 ::timeout)))
+
+(deftest forks-and-instances-retire-runs-in-their-own-run-map
+  ;; C1 W1: a fork or instance copies its parent's unretired runs; retiring
+  ;; an inherited run in the copy never touches the parent's (or a sibling's)
+  (let [w (core/world {:slice-ms 0})
+        d (core/deferred w)
+        pub (promise)
+        _ (core/install-handlers! w {:choose #(deliver pub %)})
+        t (binding [core/*world* w] (task (core/await d)))
+        waiting (run-ids w)
+        sp-task (binding [core/*world* w] (task (inc (core/savepoint :choose nil))))
+        p (deref pub 2000 nil)
+        parent (run-ids w)]
+    (is (some? p))
+    (is (= 1 (count waiting)))
+    (is (= 2 (count parent)))
+    (let [c (core/fork! w)]
+      (is (not (identical? (rw/g w rw/W-RUNS) (rw/g c rw/W-RUNS))))
+      (core/deliver! (core/in-world c d) :go)
+      (is (= :go (core/value (core/in-world c t) 2000 ::timeout)))
+      ;; the parked savepoint run is not held by root 6 in the fork either
+      (is (wait-until #(empty? (run-ids c))))
+      (is (= parent (run-ids w)) "the parent keeps its runs")
+      (core/release-world! c))
+    (let [a (core/instantiate p) b (core/instantiate p)]
+      (is (not (identical? (rw/g a rw/W-RUNS) (rw/g b rw/W-RUNS))))
+      (core/activate! a 1)
+      (is (= 2 (core/value (core/in-world a sp-task) 2000 ::timeout)))
+      (is (wait-until #(= waiting (run-ids a))))
+      (is (= parent (run-ids w)))
+      (is (= parent (run-ids b)) "a sibling instance keeps its inherited runs")
+      (core/release-world! a)
+      (core/release-world! b))
+    (core/release-world! w)
+    (is (true? (core/await-complete w 2000 ::timeout)))))

@@ -1,9 +1,12 @@
 (ns org.replikativ.spindel.tests.savepoint-layer-test
   "The savepoint session layer (org.replikativ.spindel.savepoint)."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
+
+(use-fixtures :each modes/both-modes)
 
 (defn- wait-until [f]
   (loop [n 0] (cond (f) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n))))))

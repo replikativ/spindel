@@ -296,8 +296,8 @@
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
      (s! w rw/W-META-CLOSED false)
-     (s! w rw/W-RUNS 0)                       ; C1 W1; kids, subscriptions and the
-     (s! w rw/W-COMPLETE false)               ; outstanding set are made on first use
+     (s! w rw/W-COMPLETE false)               ; C1 W1: runs, kids, subscriptions and the
+                                              ; outstanding set are made on first use
      (when (or verify? verify-rows?)
        (s! w rw/W-REG (hs/lmap)))
      (when verify?
@@ -1398,6 +1398,17 @@
 ;; ---------------------------------------------------------------------------
 ;; Runs and scopes
 
+(defn- run-count
+  "C1 W1: the world's unretired runs (W-RUNS, id -> run, made on first use)."
+  ^long [w]
+  (if-let [m (g w rw/W-RUNS)] (hs/msize m) 0))
+
+(defn- copy-runs
+  "A fork's or instance's own copy of the unretired runs it inherits: the
+   parent keeps changing its map in place."
+  [w]
+  (when-let [m (g w rw/W-RUNS)] (when (pos? (hs/msize m)) (hs/mcopy m))))
+
 (defn- new-run! [w x epoch]
   (let [r (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/R-SIZE)]
     (s! r rw/TYPE rw/T-RUN)
@@ -1417,7 +1428,8 @@
           (s! x rw/C-RUN r)
           (s! x rw/C-RUNS (inc (gl x rw/C-RUNS))))   ; §3.2: until its retirement
       (s! x rw/K-RUN r))
-    (s! w rw/W-RUNS (inc (gl w rw/W-RUNS)))     ; C1 W1: until its retirement
+    ;; C1 W1: until its retirement; T21 enumerates them (its wind-down)
+    (hs/mput! (or (g w rw/W-RUNS) (let [m (hs/vmap)] (s! w rw/W-RUNS m) m)) (g r rw/ID) r)
     (when (and (task? x) (g x rw/K-LOCAL))      ; Z#77: retired in every fork of `w`
       (s! w rw/W-LOCAL (assoc (g w rw/W-LOCAL) (g r rw/ID) r)))
     (register! w r)))
@@ -1616,6 +1628,15 @@
 
 (declare maybe-complete!)
 
+(defn- handle-held?
+  "Whether the host's handles keep computation `c` (§3.4: idle, not
+   removed). Not from T21's wind-down on (it closes the root scope, which
+   nothing else closes): T21 revoked the host admissions. Verify mode also
+   zeroes the counts (its registry finds them); production cannot find a
+   computation that is idle already then (G1, as T19)."
+  [w c]
+  (and (pos? (gl c rw/HANDLES)) (g (peek-row w (g w rw/W-ROOT)) rw/S-OPEN)))
+
 (defn- retire!
   "T13, in Z#18 order."
   [w r]
@@ -1630,7 +1651,7 @@
       (s! s rw/S-HELD false)
       (close-scope! w s))
     (unregister! w r)
-    (s! w rw/W-RUNS (dec (gl w rw/W-RUNS)))     ; C1 W1
+    (hs/mdel! (g w rw/W-RUNS) (g r rw/ID))      ; C1 W1
     (when (and (task? x) (g x rw/K-LOCAL))      ; Z#77
       (s! w rw/W-LOCAL (not-empty (dissoc (g w rw/W-LOCAL) (g r rw/ID)))))
     (when (task? x) (task-complete! w x))       ; C1c L1: if its run scope is gone
@@ -1639,7 +1660,7 @@
     ;; a task kept only as this run's tombstone goes now
     (when (and (task? x) (zero? (gl x rw/REFS)) (zero? (gl x rw/HANDLES))) (aadd! (g w rw/W-RQ) x))
     ;; a computation kept only as this run's tombstone (§3.2) goes now
-    (when (and (comp? x) (zero? (gl x rw/REFS)) (zero? (gl x rw/HANDLES))) (aadd! (g w rw/W-RQ) x))
+    (when (and (comp? x) (zero? (gl x rw/REFS)) (not (handle-held? w x))) (aadd! (g w rw/W-RQ) x))
     ;; last: a complete world implies every task in it is complete (C1c)
     (maybe-complete! w (g r rw/ID))))
 
@@ -3657,7 +3678,7 @@
       (release-adoption! w c)
       (doseq [x rej] (release-adopted! w (rv w x))))
     (s! c rw/C-PENDING 0)
-    (if (or (some? (g c rw/C-DONE-EPOCH)) (pos? (gl c rw/HANDLES)))
+    (if (or (some? (g c rw/C-DONE-EPOCH)) (handle-held? w c))
       (do (s! c rw/C-IDLE true)
           ;; §3.4: an idle computation keeps no run; each of its runs still
           ;; in cleanup keeps it as a tombstone (§3.2, C-RUNS) until it retires
@@ -3692,7 +3713,7 @@
         (remove-comp! w row)
         (do (when-not (g row rw/C-IDLE) (demote! w row))
             ;; a run in cleanup keeps its computation as a tombstone (§3.2)
-            (when (and (g row rw/C-IDLE) (zero? (gl row rw/HANDLES)) (zero? (gl row rw/C-RUNS)))
+            (when (and (g row rw/C-IDLE) (not (handle-held? w row)) (zero? (gl row rw/C-RUNS)))
               (remove-comp! w row))))
       (task? row)
       (do
@@ -5320,7 +5341,7 @@
                   [{} 0] (hs/mvals reg)))
         {:keys [worlds watch-index]} (lt/census (g w rw/W-FAMILY) (g w rw/W-WATCHES) nil)]
     {:worlds worlds
-     :runs (gl w rw/W-RUNS)
+     :runs (run-count w)
      :pins (hs/msize (g w rw/W-PINS))
      :watches watch-index
      :handles handles
@@ -6271,7 +6292,7 @@
   ([w retired]
    (assert (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE)) "released world without a close request")
    (when (and (g w rw/W-RELEASED)
-              (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS)))
+              (or (g w rw/W-UNBORN) (zero? (run-count w)))
               (zero? (hs/kids-count (g w rw/W-KIDS)))
               (nil? (g w rw/W-OWNED-N))
               (or (g w rw/W-UNBORN) (nil? (g w rw/W-NORMALIZE)))
@@ -6549,28 +6570,31 @@
 
 (defn- wind-down!
   "T21's wind-down (2026-12-01, option C): every open explicit scope closes
-   and every run is cancelled, except the runs already in cleanup when it
-   starts (done, or executing a finally clause): they are not cancelled
-   again, and their scopes stay open, so their finalizers' cleanup waits
-   and writes go on (Z#56/Z#66). In order: the root scope (T16); then every
-   other open explicit scope, in ascending ID, unless it belongs to a run
-   in cleanup; then (T14) every run not yet done, in ascending ID
-   (computation runs, the tasks of computations and their children).
-   A parked savepoint's run is cancelled as any other: its resource joins
-   and the publication ends (`:abandoned`), its basis an anchor until S9."
+   and every run is cancelled, except what is already cleanup when it
+   starts: a done run (cancelled earlier, unwinding) is not cancelled
+   again, and the scopes of a done run or of one executing a finally
+   clause stay open, so their finalizers' cleanup waits and writes go on
+   (Z#56/Z#66); they close at its retirement. A run in a finally clause is
+   cancelled (T14 keeps its executing boundary). In order: the root scope
+   (T16); then every other open explicit scope, in ascending ID; then
+   (T14) every run not yet done, in ascending ID (computation runs, the
+   tasks of computations and their children). A parked savepoint's run is
+   cancelled as any other: its resource joins and the publication ends
+   (`:abandoned`), its basis an anchor until S9. Runs come from W-RUNS;
+   the open explicit scopes from their runs' R-SCOPES (a retired run's
+   scopes are closed)."
   [w]
-  (let [rows (when-let [reg (g w rw/W-REG)] (vec (hs/mvals reg)))
-        by-id (fn [t] (->> rows
-                           (filter #(== t (gl % rw/TYPE)))
-                           (map #(rv w %))
-                           (sort-by id-of)))
-        runs (by-id rw/T-RUN)
+  (let [runs (when-let [m (g w rw/W-RUNS)] (sort-by id-of (map #(rv w %) (hs/mvals m))))
         ids (fn [pred] (into #{} (comp (filter pred) (map id-of)) runs))
         done (ids #(== rw/ACT-DONE (gl % rw/R-ACT)))
         kept (into done (ids #(pos? (long (or (g % rw/R-INFIN) 0)))))
-        cleanup {:done? #(contains? done (id-of %)) :keep? #(contains? kept (id-of %))}]
+        cleanup {:done? #(contains? done (id-of %)) :keep? #(contains? kept (id-of %))}
+        scopes (->> runs
+                    (mapcat (fn [r] (when-let [ss (g r rw/R-SCOPES)]
+                                      (map #(rv w (anth ss %)) (range (acount ss))))))
+                    (sort-by id-of))]
     (close-scope! w (rv w (g w rw/W-ROOT)) cleanup)
-    (doseq [sc (by-id rw/T-SCOPE)]
+    (doseq [sc scopes]
       (when (and (g sc rw/S-OPEN) (= :explicit (g sc rw/S-KIND))
                  (not (when-let [r (scope-run w sc)] ((:keep? cleanup) r))))
         (close-scope! w sc cleanup)))
@@ -6839,6 +6863,7 @@
     ;; dormant: this world's armed resources (savepoints among them), plus
     ;; what it still holds dormant itself (a basis is never run, only forked)
      (s! c rw/W-DORMANT (seq (concat (when armed (hs/oset-vals armed)) (g w rw/W-DORMANT))))
+     (s! c rw/W-RUNS (copy-runs w))
     ;; C1: the child inherits every unretired run (W-RUNS, copied) and every
     ;; outstanding resource; the non-armed ones are discharged at its first
     ;; turn (R1); its own completion ledger starts empty (W1, R2)
@@ -6913,6 +6938,7 @@
       (s! c i (hs/lcopy (g b i))))
     (s! c rw/W-PINS (hs/mcopy (g b rw/W-PINS)))
     (s! c rw/W-ROOTS (hs/mcopy (g b rw/W-ROOTS)))
+    (s! c rw/W-RUNS (copy-runs b))
     (s! c rw/W-ARMED nil)
     (s! c rw/W-DORMANT (g b rw/W-DORMANT))
     (s! c rw/W-OUTSTANDING (some-> (g b rw/W-OUTSTANDING) hs/oset-copy))
@@ -7068,7 +7094,7 @@
    could fire and write after a seal)."
   [w]
   (and (zero? (hs/kids-count (g w rw/W-ADMITTING)))   ; checked first: then the queue
-       (zero? (gl w rw/W-RUNS))
+       (zero? (run-count w))
        (zero? (acount (g w rw/W-CLEANUP)))
        (let [o (g w rw/W-OUTSTANDING)] (or (nil? o) (zero? (hs/oset-count o))))
        (not (work-pending? w))))
