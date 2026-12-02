@@ -6921,11 +6921,22 @@
             roots (g w rw/W-ROOTS)]
         (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
-            (let [cb (rv w (g e rw/E-CRED))]
+            (let [cb (rv w (g e rw/E-CRED))
+                  observe? (== rw/EK-OBSERVE (gl e rw/E-KIND))
+                  id (id-of e)]
               (unlink! w e)
               ;; Z#45: an inherited root's callback is the parent's host's
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
-                (aadd! (g w rw/W-CALLBACKS) [cb [(or @ex (vreset! ex (released-ex))) true]])))))
+                (let [res [(or @ex (vreset! ex (released-ex))) true]]
+                  (if observe?
+                    ;; H3: an observe registration keeps only its newest
+                    ;; pending delivery, at its original place: ::released
+                    ;; replaces a value still pending
+                    (let [pending (g w rw/W-OBS-DELIVERIES)]
+                      (when-not (contains? pending id)
+                        (aadd! (g w rw/W-CALLBACKS) [cb nil id]))
+                      (s! w rw/W-OBS-DELIVERIES (assoc pending id res)))
+                    (aadd! (g w rw/W-CALLBACKS) [cb res])))))))
         (let [pins (g w rw/W-PINS)]
           (when (pos? (hs/msize pins))
             (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))

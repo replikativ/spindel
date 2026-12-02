@@ -375,3 +375,18 @@
                                  (core/observe! c (fn [v _] (swap! log conj [:observed v])))))
              (is (= [:ok :done] (outcome (task (write! ref) (swap! log conj :writer-continues) :done))))
              (is (= [:watch :writer-continues :c-runs [:observed 1]] @log)))))))))
+
+(deftest release-replaces-a-pending-observe-delivery
+  ;; H3/T21: an observe registration keeps only its newest pending delivery.
+  ;; A write and the release in one host item leave the written value
+  ;; pending; ::released replaces it in the same slot (one call, not two).
+  (checked
+   (let [w (vworld) seen (atom [])]
+     (binding [core/*world* w]
+       (let [s (core/signal 0)
+             quiet (core/signal 0)]
+         (core/observe! s (fn [v err?] (swap! seen conj [:s (if err? (ex-data v) v)])))
+         (core/observe! quiet (fn [v err?] (swap! seen conj [:quiet (if err? (ex-data v) v)])))
+         (core/host! w (fn [] (core/write! s 1) (core/release-world! w)))
+         (is (= [[:s 0] [:quiet 0] [:s {:spindel/released true}] [:quiet {:spindel/released true}]]
+                @seen)))))))
