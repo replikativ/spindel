@@ -415,9 +415,10 @@
     (is (false? (core/complete? w)) "the finalizer is still waiting")
     (@ack nil)
     (is (wait-until-true #(some #{:wrote} @log)) (str @log))
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    ;; the log is read once the world is complete (nothing appends to it)
     (is (not-any? #(and (= :write (first (:item %))) (false? (:accepted %))) (verify/log w))
-        "the scope's source was still open: the write was not refused")
-    (is (true? (core/await-complete w 2000 ::timeout)))))
+        "the scope's source was still open: the write was not refused")))
 
 (deftest a-forks-inherited-parked-run-is-cancelled-with-the-fork
   ;; Q4: a fork inherits a run parked at its parent's savepoint (dormant
