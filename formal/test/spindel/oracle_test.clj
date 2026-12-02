@@ -1645,9 +1645,9 @@
                :divergences last :accepted)))))
 
 ;; §3.1 roots 5 and 6 (docs/readings.md R3.1-3; gen/samples-savepoint-roots.clj). 88-90 are the generated oracle's
-;; fidelity fixtures, recorded without disposing of the pending publications before the final release, so the
-;; engine's T21 meets a pending publication (the driver disposes of them otherwise); 91 is T28 (`[:retire-local]`)
-;; in a fork whose parent's publication holds a cycle. Both projections carry `:armed-pubs` (root 6) and
+;; fidelity fixtures, recorded against engine-v2 e98a3a1d (spindel#405, T21's wind-down): the engine's T21 meets a
+;; pending publication and cancels its parked run; 91 is T28 (`[:retire-local]`) in a fork whose parent's
+;; publication holds a cycle. Both projections carry `:armed-pubs` (root 6) and
 ;; `:pending-activation` (root 5), compared by o/diff.
 (defn- savepoint-root-spec [n]
   (let [fam (edn/read-string (slurp (str dir "log-sample-" n "-family.edn")))
@@ -1669,8 +1669,11 @@
                 (mapcat #(proj % "root") ["88" "89" "90" "91"]))
         "every recorded projection carries roots 6 and 5")
     (is (= :observe (first (first (item "88" "w6")))) "88: the fork's first item observes C")
-    (is (= :release-world (first (peek (item "90" "root")))) "90: the root is released last")
-    (is (seq (:armed-pubs (last (proj "90" "root")))) "90: T21 keeps the pending publication armed (root 6)")
+    (is (= [:release-world :resource-ack] (map first (take-last 2 (item "90" "root"))))
+        "90: the root is released last, then the cancelled savepoint is acknowledged")
+    (is (seq (:armed-pubs (last (butlast (butlast (proj "90" "root")))))) "90: the publication is armed before T21 (root 6)")
+    (is (empty? (:armed-pubs (last (butlast (proj "90" "root")))))
+        "90: T21's wind-down cancels the parked run, so its savepoint is no longer armed (root 6 empty)")
     (is (= :retire-local (first (first (item "91" "child")))) "91: the fork's first item is T28")
     (is (seq (:armed-pubs (:proj (nth (log "91-root") (:at (:child (savepoint-root-spec "91")))))))
         "91: the parent's publication is pending at the fork")
@@ -1683,30 +1686,30 @@
 ;;   `inherit`, spec §8.1 F6), the oracle replays the first commit as `[:retire-local]` then `[:inherit 0]`.
 ;; - root, after T21: C's run fails (L is cancelled with the root scope), C is collected and K, its task, unwinds
 ;;   with its savepoint cancelling. T's run retires, so K's run's cleanup entry no longer retains T (Z#56,
-;;   `held-rows`), and T's row goes in both. Known gap, pinned so that a fix shows: the engine leaves K's owner at
-;;   C's id (§3.3 step 2 says owner := ⊥), the model detaches K; the engine fix is spindel#405.
-(deftest savepoint-root-sample-91-known-gaps
+;;   `held-rows`), and T's row goes in both. K's owner: both detach it (§3.3 step 2, owner := ⊥; the engine since
+;;   spindel#405, which the pin of the known gap used to show), so the root replays strictly too.
+(deftest savepoint-root-sample-91
   (let [spec (savepoint-root-spec "91")
         fam (o/replay-family spec :strict? true)
         divs (fn [k] (mapv (fn [d] [(:commit d) (first (:item d)) (set (map (juxt :table :id :field) (:diffs d)))])
                            (:divergences (:res (fam k)))))]
     (is (= [(count (:log (:child spec))) 0 0] ((juxt :checked :n-divergences :resyncs) (:res (:child fam)))))
     (is (= [] (divs :child)))
-    (is (= [[20 :complete #{[:tasks 14 :owner]}]] (divs :root)))))
+    (is (= [(count (:log (:root spec))) 0 0] ((juxt :checked :n-divergences :resyncs) (:res (:root fam)))))
+    (is (= [] (divs :root)))))
 
 ;; §3.2 cleanup table, Z#56 (gen/samples-cleanup-rows.clj, docs/readings.md R3-S3): 92 is sample 91's root shape with
 ;; a timer in place of the savepoint and no fork-local task. At T21 T's run retires while K's run unwinds on its
 ;; cancelling timer: K's run's cleanup entry stored T, but a done task with no run is not among the rows an entry
-;; retains (`held-rows`), so T's row goes in the release commit, as in the engine. Pinned: K's owner (engine C's id,
-;; model detached), the engine bug of sample 91 (spindel#405).
+;; retains (`held-rows`), so T's row goes in the release commit, as in the engine. K's owner is detached in both
+;; (spindel#405), so the sample replays strictly.
 (deftest cleanup-rows-sample-92
   (let [l (log "92-w")
         r (o/replay l :strict? true :family? true :worlds? true)
         at (first (keep-indexed (fn [i e] (when (= :release-world (first (:item e))) i)) l))
         w (nth (:worlds r) at)]
     (is (= [:release-world :resource-ack] (map (comp first :item) (drop at l))) "92: the timer is acknowledged after T21")
-    (is (= [[at :release-world #{[:tasks 13 :owner]}]]
-           (mapv (fn [d] [(:commit d) (first (:item d)) (set (map (juxt :table :id :field) (:diffs d)))]) (:divergences r))))
+    (is (= [] (:divergences r)) "92: strict replay")
     (is (some? (get-in (nth l (dec at)) [:proj :tasks 18])) "92: T exists before the release")
     (is (nil? (get-in (nth l at) [:proj :tasks 18])) "92: T's row goes with its run")
     (is (= [14] (mapv :run (:cleanup w))) "92: K's run keeps its cleanup entry")

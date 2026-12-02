@@ -127,11 +127,13 @@ run owns an armed `:savepoint` resource in `W-ARMED` or named by `W-PENDING-ACT`
 `savepoint-held?`. T17 inserts the row with handles 0; the host's handle count on it (`new-pub-handle`) is
 bookkeeping no retention reads: roots key on the armed resource, own publications are no §3.4 admission and are
 outside `all-ids` (publications are host data, §8.2). T21 abandons the pending activation
-(root 5) with the host's roots, but keeps the own publications: the spec's T21 row revokes observe callbacks, pins
-and `pending-activation` only, and the engine's `release-world*` keeps `W-ARMED`. So a pending publication stays a
-root after T21 until it is resumed or abandoned (decided 2026-12-01; the model cleared them before, which the
-fidelity replay against the engine of spindel#396 showed). GK (`host-roots-revoked-pending-rest`) states, once
-released, no pending activation, no pin and no host-creditor edge, and nothing about publications.
+(root 5) with the host's roots and keeps the own publication rows (the spec's T21 row revokes observe callbacks,
+pins and `pending-activation`; the engine's `release-world*` keeps `W-ARMED`), but since spindel#405 its wind-down
+cancels every run, the parked run of a pending publication included: its savepoint resource goes to cancelling,
+so `armed-pub` is false and root 6 is empty after T21 (`release-world-raw`, `formal/src/spindel/engine.clj`;
+samples 88 and 90, regenerated against engine-v2 e98a3a1d, replay it strictly; before #405 the engine kept the
+parked run and its savepoint armed, decided 2026-12-01). GK (`host-roots-revoked-pending-rest`) states, once
+released, no pending activation, no pin and no host-creditor edge.
 A derived world (fork, fork effect, instance) starts with `Item.inherit z` (`t-inherit`): its own publications
 start empty (§8.1; the parent's savepoints are dormant there, root 6 stays with the parent) and its pending
 activation is z (the instance's savepoint resource, 0 for a fork); Rule R follows at once, as after every item.
@@ -141,7 +143,8 @@ Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint frag
 (a fork whose first item observes C; an instance's demotion epoch; a release with a pending publication), recorded
 as samples 88-90 with T21 meeting a pending publication. Both projections carry root 6 (`:armed-pubs`: the own
 publications whose savepoint is armed, the engine's `W-ARMED`) and root 5 (`:pending-activation`, while it names an
-armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed.
+armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed. Sample 91's root replays
+strictly since #405 (both detach K, §3.3 step 2; the pin of that known gap is a strict-replay assertion now).
 T28 (`[:retire-local]`, Z#77, §8.1 F6): the engine retires a derived world's fork-local runs first and then collects
 what only the parent's publication held, in one commit. The model follows that order (decided 2026-12-02, branch
 `formal/sample-91`): when the base holds runs of fork-local tasks (`has-local`), `derive-world`
@@ -169,12 +172,25 @@ a model refusal is its counterpart. Spec §8.2 S1: "Not after T21 (2026-12-01): 
 world". The engine refuses it: `savepoint-effect!` fails with `::released` in a released world and changes nothing
 (spindel#402, `fix/release-settles-waiters` dda08554; engine test
 `savepoint_test/no-savepoint-is-armed-in-a-released-world`). Before #402 the arm was reachable: T21's root-scope
-cascade does not reach a task owned by a computation's run scope (parent nil), whose run could stay alive after
-T21 and arm. The model allows tasks with owner 0 (reading I1-2), so its invariants do not exclude the case either;
-the guard states the spec's rule. GK does not depend on it (it states nothing about publications).
+cascade did not reach a task owned by a computation's run scope (parent nil), whose run could stay alive after
+T21 and arm. Since #405 T21's wind-down cancels every run, so no normal run (T17 needs one, `run-normal`) survives
+T21 and a released world spawns none (spawns and creations are refused once released, `create-in-scope-refused`):
+the released half of the guard is unreachable after T21 in the model as in the engine. The guard stays as the
+spec's rule. GK does not depend on it.
 Assessment: **sound** (faithful guard: the engine refuses the arm, spec §8.2 S1, #402; approved 2026-12-01).
 The engine test above is the evidence: the refusal throws in the body before any commit, so the engine's log has
 no `[:arm …]` entry to replay, and an oracle sample of that test could not exercise `arm-allowed`.
+
+**R3.1-5. A `with-scope`'s close after T21 finds its scope gone** (`close-absent`, `t-close-scope`,
+`formal/src/spindel/engine.clj`). T21's wind-down (spindel#405) closes every open explicit scope outside the kept
+region (the run scopes of runs that are done or in a `finally`, and the explicit scopes below them) and removes
+it once its subtree is empty. A run that was parked inside such a `with-scope` unwinds after T21 and reaches the
+end of the block: the engine's `close-scope-fx!` accepts the `[:close-scope s]` and changes nothing. The model
+accepts `t-close-scope` on an absent scope row as a no-op (`close-absent`) and refuses it only on an existing scope
+that is not explicit, as before. Spec T16 removes a scope row once its subtree is empty and says nothing of a
+later close; the engine's acceptance is the counterpart. Found by the generated fragment `:wind-down` (seed
+20261221, program 0, before the change).
+Assessment: **sound** (matches the engine; approved 2026-12-02).
 
 ### §3.2 Retention edges
 
@@ -519,9 +535,19 @@ Assessment: **sound**. The model is stronger. This is consistent because the Z#6
 in the finalizer boundary, not in an activation. It holds for ordinary items only. The lexical items
 have separate lemmas (`formal/STATUS.md` I9 row).
 
-**I10-1. "Stale and retiring"** is stated through `i10-current` (`formal/src/spindel/inv/i10.clj:78-104`),
+**I10-1. "Stale and retiring"** is stated through `i10-current` (`formal/src/spindel/inv/i10.clj`),
 `alive-run-latest` and `inv-i10-task`. The exemption lists `gxz`/`gkz` are empty at the top level.
 Assessment: **sound**. Not re-verified clause by clause.
+
+**I10-2. E2 allows a wound-down current run.** `i10-current`'s E2 (`cur-fin`), a model strengthening of §6 I10
+(a computation's current run is alive, or C's result is of its epoch), has the further disjunct `wu`: the run is
+unwinding and the world is released. T21's wind-down (spindel#405) cancels every run, a computation's current
+run included; when that run has a `finally` region or an unacknowledged resource it stays in cleanup until T13,
+and Rule R does not demote C (the cleanup entry keeps it live), so C.run names a cancelled run with C.done-epoch <
+C.epoch, as the engine's C-RUN does. Before release no cancel reaches a current computation run of a kept
+computation (the cascade's job condition `ncw`; it is `ncr = ncw or released` now). The spec and the engine are
+unchanged (decided 2026-12-02).
+Assessment: **sound**: §6 I10 does not state E2; the exemption is as narrow as the wind-down needs.
 
 **I11a-1. Obligations.**
 - Model: `obligations` = runs with open finalizers, open explicit scopes, alive runs, every resource,
@@ -560,6 +586,13 @@ Assessment: **spec aligned**. L1 now lists "in storage (§3.2)" among the outcom
 **L5-1. The third disjunct of the safety half** ("a parked task in the cone that is not blocked",
 `l5-safety-total`, `formal/src/spindel/inv/members/step.clj:926-928`).
 Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md` §6 L5).
+
+**L5-2. L5's safety half is stated for unreleased worlds.** `l5-safety-total` (and the `l5-*` lemmas that derive
+`h-cur` from `i10-current`) take `(:released w) = false`. Spec §6 L5: "In a released world L5 is vacuous: T21's
+wind-down leaves no run with `act ≠ done`". The spec quantifies over demanded computations, and a released world
+demands none; the model quantifies over every waiting computation, which after T21 includes one whose current run
+was cancelled and is still in cleanup (I10-2), so the premise states the spec's vacuity explicitly.
+Assessment: **spec aligned** (decided 2026-12-02).
 
 ---
 

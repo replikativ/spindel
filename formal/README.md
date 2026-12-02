@@ -25,9 +25,10 @@ leaves the world unchanged.
   `next-id` jumps past the ids its siblings take).
 - `reach-inv`: every world reachable from the empty world by steps and skips (`WorldReach`) satisfies
   `inv`.
-- `l5-safety-total` (L5, safety half): in a world satisfying the invariant where no slice can run, a
-  demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
-  run, or a parked task that is not blocked.
+- `l5-safety-total` (L5, safety half): in an unreleased world satisfying the invariant where no slice can
+  run, a demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
+  run, or a parked task that is not blocked. In a released world L5 is vacuous (spec §6 L5; docs/readings.md
+  L5-2).
 - `step-l4` (L4): an item with an invalid token changes nothing.
 - `reentrant-cont-needs-no-finalizer` (§2, re-entrant sites): a dependency edge is given a cont other
   than restart only by a run that holds no finalizer entry and no resource (and, at an await, only in
