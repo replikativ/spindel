@@ -4533,6 +4533,18 @@
           ;; a failed handoff skips none of the others
           :else (isolated! "handoff" #(handoff! x)))))))
 
+(defn- process-held!
+  "H2 for the holder of `w`'s gate `lk`: a bounded turn, then the gate is
+   released and the world handed off."
+  [w lk]
+  (let [prev (enter-world! w)]
+    (try (run-turn! w)
+         (finally (let [cs (take-after! w)]
+                    (hs/unlock! lk) (leave-world! prev) (run-after! cs))
+                  ;; also on a throw: a drainer that lost the gate relies
+                  ;; on this handoff
+                  (handoff! w)))))
+
 (defn- process!
   "H2: try the gate; the winner runs a bounded turn, then hands off. The
    loser returns at once: the holder hands off after releasing the gate, and
@@ -4540,13 +4552,7 @@
   [w]
   (let [lk (g w rw/W-LOCK)]
     (when (hs/try-lock! lk)
-      (let [prev (enter-world! w)]
-        (try (run-turn! w)
-             (finally (let [cs (take-after! w)]
-                        (hs/unlock! lk) (leave-world! prev) (run-after! cs))
-                      ;; also on a throw: a drainer that lost the gate relies
-                      ;; on this handoff
-                      (handoff! w)))))))
+      (process-held! w lk))))
 
 (defn- work-pending? [w]
   (or (not (hs/mpsc-empty? (ingress w)))
@@ -4724,24 +4730,30 @@
                              (~f')
                              (let [~prev (enter-world! ~w')]
                                (try (first-entry! ~w') (~f') (finally (leave-world! ~prev)))))
-            ;; Fast path: nothing queued and the gate is free, so running the
-            ;; item now keeps FIFO order without an ingress node.
-            (and ~inline (hs/mpsc-empty? (ingress ~w')) (hs/try-lock! ~lk))
-            (let [~prev (enter-world! ~w')
-                  ~v (try (s! ~w' rw/W-DRAINING true)
-                          (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                            (turn-after-item! ~w')
-                            ~v)
-                          (finally
-                            (let [~l (g ~w' rw/W-AFTER)]
-                              (if (zero? (acount ~l))
-                                (do (hs/unlock! ~lk) (leave-world! ~prev))
-                                (let [~cs (take-after! ~w')]
-                                  (hs/unlock! ~lk) (leave-world! ~prev) (run-after! ~cs))))
-                            ;; also when the item throws: a drainer that lost
-                            ;; the gate meanwhile relies on this handoff (H2)
-                            (handoff! ~w')))]
-              ~v)
+            ;; Fast path: the gate is free and, checked under it, nothing is
+            ;; queued, so running the item now keeps FIFO order without an
+            ;; ingress node. Queued items precede it (H1): it is enqueued
+            ;; behind them and this thread runs the ordinary turn.
+            (and ~inline (hs/try-lock! ~lk))
+            (if (hs/mpsc-empty? (ingress ~w'))
+              (let [~prev (enter-world! ~w')
+                    ~v (try (s! ~w' rw/W-DRAINING true)
+                            (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                              (turn-after-item! ~w')
+                              ~v)
+                            (finally
+                              (let [~l (g ~w' rw/W-AFTER)]
+                                (if (zero? (acount ~l))
+                                  (do (hs/unlock! ~lk) (leave-world! ~prev))
+                                  (let [~cs (take-after! ~w')]
+                                    (hs/unlock! ~lk) (leave-world! ~prev) (run-after! ~cs))))
+                              ;; also when the item throws: a drainer that lost
+                              ;; the gate meanwhile relies on this handoff (H2)
+                              (handoff! ~w')))]
+                ~v)
+              (do (hs/mpsc-add! (ingress ~w') ~f')
+                  (process-held! ~w' ~lk)
+                  nil))
             :else
             (do (hs/mpsc-add! (ingress ~w') ~f')
                 (if ~inline (process! ~w') (handoff! ~w'))
