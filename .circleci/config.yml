@@ -54,6 +54,15 @@ jobs:
           name: Verify ownership under real Node garbage collection
           command: bin/run-lifetime-gc
 
+  unittest-rule-r:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - run:
+          name: JVM tests with Rule R checked against the reference live set at every commit
+          command: clojure -J-Dspindel.verify.rule-r=true -M:test
+
   abi-cljs:
     executor: tools/clojurecli
     steps:
@@ -77,6 +86,12 @@ jobs:
       - run:
           name: Generated engine replay determinism smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:determinism? true :count 32 :seconds 300}'
+      - run:
+          name: Generated engine oracle smoke, retention-cycle pool
+          command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :count 16 :seconds 300}'
+      - run:
+          name: Generated engine determinism smoke, retention-cycle pool
+          command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :determinism? true :count 16 :seconds 300}'
 
 workflows:
   build-test-and-deploy:
@@ -98,6 +113,10 @@ workflows:
           requires:
             - tools/build
       - tools/cljstest:
+          context: docker-deploy
+          requires:
+            - tools/build
+      - unittest-rule-r:
           context: docker-deploy
           requires:
             - tools/build
@@ -123,6 +142,7 @@ workflows:
           requires:
             - tools/format
             - tools/unittest
+            - unittest-rule-r
             - tools/cljstest
             - node-lifetime-gc
             - abi-cljs

@@ -1606,6 +1606,12 @@ instance (it runs nothing, so E4 holds). A child that is never entered is
 collected or completed without it. Retiring at copy time instead would cost
 `O(|L|)` under the parent's gate on every fork; no operation can observe the
 difference, since every access to `W′`'s rows goes through its gate.
+What `W′` inherited outside its own `live` (root 6 stays with `W`, so the
+runs parked on `W`'s pending publications may be garbage in `W′`, §10.10)
+is collected at the same first gate entry, after T28 and before the first
+ingress item, normalization or dormant activation: `W′`'s first item never
+re-roots inherited garbage, as a derivation normalized at once would
+not.
 
 **Inherited work (R#18, R#21, W#8):**
 - **Fork-local runs (Z#77)** are not inherited as work: T28 retires them
@@ -2029,13 +2035,60 @@ cases.
       row whose count reaches 0 is queued (`W-RQ`) and processed before the
       transition commits (demotion, cancellation of an unretained running
       task, unregistration);
-    - ranks make `dep` edges alone acyclic, but `basis` plus a `dep` back-edge
-      (a creation that awaits its creator) can close a retention cycle;
-    - the implementation has no cycle tracer: reclamation is the reference
-      count alone.
+    - ranks make `dep` edges alone acyclic, but every retention cycle passes
+      through a creation (a computation's basis or adoption lists, or a
+      scope owning tasks), so counts alone never reclaim one, for example a
+      creation that awaits its creator;
+    - **backward search** decides the rest. A row that may have lost its
+      last root path is queued (`W-PURPLE`) and, once `W-RQ` is empty,
+      searched backward over its §3.2 retainers until a root (§3.1). A
+      search that finds one proves its path live; one that finds none has
+      explored a set closed under retainers that holds no root, which is
+      therefore outside `live` as a whole. Each batch of `W-RQ` rows (the
+      non-idle computations and a computation's running tasks at count 0)
+      and each set of dead sets a pass finds is one round of §3.3: the
+      rows outside `live` they lead to are added (a forward walk over
+      §3.2 successors, each searched backward), then every alive run of
+      the round is cancelled (step 1.2; a current computation run's
+      waiters fail with `::cancelled` and the armed dep edges on it are
+      invalidated, the model's debtor side) and only then every non-idle
+      computation demoted (step 1.3), each newest first, the model's table
+      order. A demotion still cancels the tasks of its basis that a root
+      holds. Each dead scope queues its parent once. One search memo
+      serves a whole `rule-r!` call for the rows found dead, which stay
+      dead; the rows found live are forgotten after each round, since that
+      round's demotions may cancel tasks that roots held and so shrink
+      `live`. The two queues alternate to a fixpoint inside the
+      transition. The search is iterative and reads rows without copying
+      them in a fork;
+    - the retainers come from reverse pointers, one per §3.2 in-edge: the
+      edges on a debtor (`OUTS`) and their creditors, a creation's creator
+      (set while it is in the creator's basis or adoption lists), the
+      holders of adoption baselines on a row (a persistent multiset), a run
+      scope's run, a scope's children, the runs of a scope's tasks, an
+      activation's run, and root markers (pins, observe edges and host
+      waits, the root scope, open explicit scopes, and for roots 5 and 6 the
+      entity of a run parked on this world's own armed savepoint or on the
+      pending activation). Verify mode checks them against the §3.2
+      reference at every search (Lemma R);
+    - a row is queued when it loses a retainer: a reference count decremented
+      to a nonzero value (not a *move*, where the same holder takes the
+      reference over in the same step: a T11 cut turning an edge into a
+      baseline, a re-await consuming it); a scope that closes (its parent);
+      a run that ends (its run scope and that scope's parent, or its task's
+      owner scope when the run scope was never materialized); a savepoint
+      that fires (the parked run's entity); `detach` (the old owner scope);
+      a fork (the entities of the runs parked on the parent's armed
+      savepoints, root 6 staying with the parent); a dead scope (its
+      parent);
+    - a computation the search demotes while other dead rows still count
+      it, and that has nothing to keep it, is removed when its count reaches
+      0 (`W-RQ`), not before.
 
     The proof obligation is that the removed set equals the complement of
-    `live ∪ cleanup ∪ §3.4`.
+    `live ∪ cleanup ∪ §3.4`. The search's part rests on the reverse
+    pointers being exactly §3.2 reversed and on every loss of a retainer
+    queuing its row.
 11. **Per-row MVCC versions** with owner epochs (§8.1, Representation):
     the owner saves a row's state as a version before its first change after
     a fork that can still read it, and a fork copies what it writes into its
