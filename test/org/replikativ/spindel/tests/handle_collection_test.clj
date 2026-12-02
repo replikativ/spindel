@@ -216,3 +216,25 @@
     (is (nil? (hs/deref-weak world)))
     (is (nil? (action)))))
 
+(deftest ^:gap a-body-tracking-a-released-handle-links-no-removed-row
+  ;; Review codex-1203 core #8, residual (handle side, awaiting a design
+  ;; decision): T19 by hand drops the signal's last allowance and Rule R
+  ;; removes it (no handle, no reference), but a body still closes over the
+  ;; handle object. A run that tracks it must not link a dep edge to the
+  ;; removed row. Today `row-of` hands the removed row to the effect and the
+  ;; run relinks it (a Rule R divergence in verify mode). Run on demand
+  ;; (`-i :gap`).
+  (doseq [opts [{} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
+            seen (atom [])]
+        (binding [core/*world* w]
+          (let [s (core/signal 7)
+                _ (core/release! s)          ; T19: Rule R removes s
+                c (spin (core/track s) :read)]
+            (core/observe! c (fn [v err?] (swap! seen conj [v err?])))
+            (is (= 1 (count @seen)) "the run settles")
+            (is (true? (second (first @seen))) "the read through a released handle fails")
+            (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
+        (core/release-world! w)))))
