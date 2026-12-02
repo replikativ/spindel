@@ -13,7 +13,7 @@
         h (with-redefs [hs/on-collect!
                         (fn [x action]
                           (if (and (instance? org.replikativ.spindel.core.Handle x)
-                                   (identical? w (.-w ^org.replikativ.spindel.core.Handle x))
+                                   (identical? w (core/anchor-world x))
                                    (identical? thread (Thread/currentThread)))
                             (swap! actions conj [(hs/weak x) action])
                             (register x action)))]
@@ -215,3 +215,4 @@
         (Thread/sleep 20)))
     (is (nil? (hs/deref-weak world)))
     (is (nil? (action)))))
+

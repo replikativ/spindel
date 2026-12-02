@@ -55,7 +55,7 @@
   (let [w (s/vworld) ctx (s/interpreter)
         h (ev w ctx "(def h (task 7)) h")]
     (is (core/handle? h))
-    (doseq [src ["(.-w h)" "(.w h)" "(.-cell h)"]]
+    (doseq [src ["(.-w h)" "(.w h)" "(.-anchor h)" "(.-cell h)"]]
       (is (thrown-with-msg? Exception #"not allowed|Unable to resolve" (ev w ctx src)) src))
     (doseq [src ["(clojure.lang.Var/getThreadBindings)" "(.getClassLoader (class 1))"
                  "(-> \"x\" .getClass .getClassLoader (.loadClass \"java.lang.Runtime\"))"]]
