@@ -151,3 +151,88 @@
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
        (is (empty? (fx/leftovers env state)))))))
+
+(defn- rows [ts] (mapv (fn [t] (el/span {:class "c"} t)) ts))
+
+(deftest eager-component-calls-are-placed-by-order
+  (fx/each-world
+   (fn [env]
+     (let [texts (core/signal ["a"])
+           root (spin
+                 (let [ts (iv/get-new (track texts))]
+                   (el/div
+                    (el/p {:class "mapv"} (mapv chip ts))
+                    (el/p {:class "into"} (into [] (map chip) ts))
+                    (el/p {:class "helper"} (rows ts))
+                    (el/p {:class "do"} (do (chip "h") (chip (str (count ts))))))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)
+           expected (fn [ts] [[:div {}
+                               (into [:p {:class "mapv"}] (spans ts))
+                               (into [:p {:class "into"}] (spans ts))
+                               (into [:p {:class "helper"}] (spans ts))
+                               [:p {:class "do"} [:span {:class "c"} (str (count ts))]]]])
+           addrs (fn [] (mapv #(mapv :addr (:children %)) (:children (render/committed state))))
+           first-span (fn [] (-> (mock/children discharge :container) first
+                                 (->> (mock/children discharge)) first
+                                 (->> (mock/children discharge)) first))]
+       (is (= (expected ["a"]) (mock/dom discharge :container)))
+       (doseq [ts steps]
+         (let [before (first-span)
+               before-addrs (addrs)]
+           (fx/write! env texts ts)
+           (is (= (expected ts) (mock/dom discharge :container)) (str "after " ts))
+           (when (and before (seq ts))
+             (is (= before (first-span)) (str "the first root is patched in place, after " ts))
+             (is (= (mapv first (pop before-addrs)) (mapv first (pop (addrs))))
+                 (str "a rerun reads the same contexts, after " ts)))))
+       (is (empty? (fx/violations)) "the roots of one eager call have distinct addresses")
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))
+
+(defn- keyed-chip [t] (el/span {:class "c" :key t} t))
+
+(deftest eager-keyed-roots-keep-their-addresses-in-any-order
+  (fx/each-world
+   (fn [env]
+     (let [texts (core/signal ["a" "b"])
+           root (spin (let [ts (iv/get-new (track texts))]
+                        (el/div (el/p (mapv keyed-chip ts)))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)
+           by-key (atom {})
+           record! (fn [] (doseq [c (-> (render/committed state) :children first :children)]
+                            (swap! by-key update (:key c) (fnil conj #{}) (:addr c))))]
+       (record!)
+       (doseq [ts [["b"] ["b" "a"] ["c" "a" "b"] ["a"] []]]
+         (fx/write! env texts ts)
+         (is (= [[:div {} (into [:p {}] (spans ts))]] (mock/dom discharge :container)) (str "after " ts))
+         (record!))
+       (is (every? #(= 1 (count %)) (vals @by-key)) "a keyed root's address follows its key, not its order")
+       (is (empty? (fx/violations)))
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))
+
+(defn- awaiting-chip [d t]
+  (el/component (let [v (core/await d)] (el/span {:class "c"} (str t v)))))
+
+(deftest eager-components-resume-at-their-place
+  (fx/each-world
+   (fn [env]
+     (let [texts (core/signal ["a" "b"])
+           d (core/deferred)
+           root (spin (let [ts (iv/get-new (track texts))]
+                        (el/div (el/p (core/await-all (mapv #(awaiting-chip d %) ts))))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)
+           expected (fn [ts] [[:div {} (into [:p {}] (map (fn [t] [:span {:class "c"} (str t "!")])) ts)]])]
+       (core/deliver! d "!")
+       (fx/settle! env)
+       (is (= (expected ["a" "b"]) (mock/dom discharge :container))
+           "each component resumes at the context it was created with")
+       (doseq [ts [["c" "b"] ["c" "b" "e"] ["c"] []]]
+         (fx/write! env texts ts)
+         (is (= (expected ts) (mock/dom discharge :container)) (str "after " ts)))
+       (is (empty? (fx/violations)))
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))

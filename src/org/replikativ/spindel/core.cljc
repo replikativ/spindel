@@ -3217,6 +3217,12 @@
       (try (f) (finally (s! r rw/R-KEY prev))))
     (f)))
 
+(defn ^:no-doc active-keys
+  "The keys of the active `with-key` forms of the running run, outermost
+   first, or nil (also outside a body)."
+  []
+  (when-let [r (processing-run*)] (g r rw/R-KEY)))
+
 (defn- frame-of
   "§8.2 addresses: the creation keys of the entities that created `x`, and
    of `x` itself; [] for an entity the host created."

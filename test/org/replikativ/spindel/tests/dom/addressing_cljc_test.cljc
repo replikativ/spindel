@@ -139,6 +139,23 @@
     (is (= [[:q 1] [:p 3]]
            (addr/call-with-context :p 3 (fn [] [(addr/call-with-context :q 1 addr/current) (addr/current)]))))))
 
+(deftest repeated-reads-of-one-site-are-counted-per-call
+  (let [reads (fn [] (addr/call-with-context :p 3 (fn [] [(addr/current :a) (addr/current :a) (addr/current :b)
+                                                          (addr/current :a) (addr/current) (addr/current)])))]
+    (is (= [[:p 3] [:p [3 1]] [:p 3] [:p [3 2]] [:p 3] [:p 3]] (reads))
+        "the first read of a site keeps the slot, the n-th is [slot n]; no site is not counted")
+    (is (= (reads) (reads)) "each call counts afresh: a re-evaluation reads the same contexts")
+    (is (= [[:p 3] [:q 1] [:q 1] [:p [3 1]]]
+           (addr/call-with-context :p 3 (fn [] [(addr/current :a)
+                                                (addr/call-with-context :q 1 #(addr/current :a))
+                                                (addr/call-with-context :q 1 #(addr/current :a))
+                                                (addr/current :a)])))
+        "a nested call has its own counts")
+    (is (= [[:p 3] [:p 3] [:p [3 1]] [:p 3]]
+           (addr/call-with-context :p 3 (fn [] [(addr/current :a [nil 1]) (addr/current :a [nil 2])
+                                                (addr/current :a [nil 1]) (addr/current :a)])))
+        "reads under different keys are counted apart")))
+
 (defn- probe
   "A plain component: records its context during the call and, from a
    future or a timer started in the call, after it."
@@ -343,6 +360,7 @@
                          [:let (warnings-of (fn [m] (spin (el/div (let [u (await m) node (card u)] node) (card (await m))))))]
                          [:do (warnings-of (fn [m s] (spin (el/div (do (await m) (reset! s (card "x")) @s)))))]
                          [:eager (warnings-of (fn [] (spin (el/div (mapv card ["x"])))))]
+                         [:transducer (warnings-of (fn [] (spin (el/div (into [] (map card) ["x"])))))]
                          [:for (warnings-of (fn [] (spin (el/div (for [x ["x"]] (card x))))))]
                          [:case-after-await (warnings-of (fn [m] (spin (el/div (case (await m) :a (card "a") nil)))))]
                          [:cond-after-await (warnings-of (fn [m] (spin (el/div (let [v (await m)] (cond (= v :a) (card "a")))))))]

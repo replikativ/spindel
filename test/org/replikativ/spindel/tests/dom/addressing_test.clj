@@ -161,7 +161,8 @@
                 (el/div (spawner kept)))
         _ (now c)
         [fields live values] (now @kept)]
-    (is (= #{:parent :slot :live} fields) "the record has no other field")
+    (is (= #{:parent :slot :live :reads} fields) "the record has no other field")
+    (is (nil? @(get (zipmap [:parent :slot :live :reads] values) :reads)) "its read counts are dropped")
     (is (nil? live) "its token is dead")
     (is (not-any? #(identical? @run %) values) "and it holds no run")))
 

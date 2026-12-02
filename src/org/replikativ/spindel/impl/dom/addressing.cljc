@@ -14,7 +14,15 @@
     reads `current`. The context is valid only on the calling thread and
     only until the call returns: it holds a lifetime token, never a run, so
     a binding frame conveyed to a future, a deferred callback or a child
-    computation retains only a small dead record."
+    computation retains only a small dead record. Within one call, the
+    repeated reads of one source location are counted: the first reads
+    the context's slot, the n-th `[slot n]`, so a component call that
+    builds several roots of one call site (`(mapv card xs)`) places them by
+    order. Reads under different `with-key` keys or element `:key`s are
+    counted apart, so keyed roots keep their places in any order. Each
+    call counts afresh, so reruns read the same contexts.
+    The lexical path has no counter: a continuation resumed in a fork
+    would share it."
   (:require [org.replikativ.spindel.impl.hash :as h]
             #?(:clj [clojure.string :as str])
             #?(:clj [replikativ.logging :as log])))
@@ -50,7 +58,7 @@
 ;; ---------------------------------------------------------------------------
 ;; The synchronous context
 
-(defrecord Ctx [parent slot live])
+(defrecord Ctx [parent slot live reads])
 
 (def ^:dynamic *context*
   "The synchronous context of a plain component call (a Ctx), or nil."
@@ -58,11 +66,14 @@
 
 (defn ^:no-doc call-with-context
   "Calls `(f)` with the synchronous context `parent`, `slot`: `current`
-   returns them on this thread until `f` returns."
+   returns them on this thread until `f` returns. Each call starts its
+   read counts afresh, so a rerun or a re-evaluation of the call reads
+   the same contexts in the same order."
   [parent slot f]
   (let [live (volatile! #?(:clj (Thread/currentThread) :cljs true))]
-    (try (binding [*context* (->Ctx parent slot live)] (f))
-         (finally (vreset! live nil)))))
+    (let [reads (volatile! {})]
+      (try (binding [*context* (->Ctx parent slot live reads)] (f))
+           (finally (vreset! live nil) (vreset! reads nil))))))
 
 #?(:clj (def ^:private diagnose?
           "Development builds (assertions on) report a context read outside its call."
@@ -83,15 +94,25 @@
 (defn ^:no-doc current
   "[parent slot] of the synchronous context, or [nil nil] at the root or
    when the context's call has returned or runs on another thread. `site`
-   names the reading element for the JVM diagnostic."
-  ([] (current nil))
-  ([site]
+   names the reading element (its source location); it is also the JVM
+   diagnostic's. The n-th read (from 0) of one site and `scope` (the
+   reader's keys, or nil) within one call reads slot `[slot n]` from the
+   second on: the roots of one call site built repeatedly by one component
+   call, `(mapv card xs)`, get different addresses by their order, keyed
+   ones are told apart by their keys, and a single read keeps `slot`."
+  ([] (current nil nil))
+  ([site] (current site nil))
+  ([site scope]
    (let [c *context*]
      (if (nil? c)
        [nil nil]
        (let [o @(:live c)]
          (if (and (some? o) #?(:clj (identical? o (Thread/currentThread)) :cljs true))
-           [(:parent c) (:slot c)]
+           (let [reads (:reads c)
+                 at (if (some? scope) [site scope] site)
+                 n (if (some? site) (get @reads at 0) 0)]
+             (when (some? site) (vswap! reads assoc at (inc n)))
+             [(:parent c) (if (zero? n) (:slot c) [(:slot c) n])])
            (do #?(:clj (diagnose! site))
                [nil nil])))))))
 

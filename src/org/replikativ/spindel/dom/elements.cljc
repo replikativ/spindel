@@ -42,10 +42,15 @@
     its line and column, its body treated like a child. A `for` has no
     keys, so an item is identified by its index; use `ifor-each` for
     identity that follows the items.
-  Several elements of one source location in one slot share an address,
-  and the commit keeps only one of them (an ::addr-collision): place a
-  list with a `for` in a supported shape, `ifor-each`, or a `:key` on
-  each item.
+  - Plain components called repeatedly by one effect-free form, which
+    runs under one `call-with-context`: the n-th root of one source
+    location it reads gets slot `[s n]` (the first keeps `s`), so
+    `(mapv card xs)`, `(into [] (map card) xs)` and a helper that eagerly
+    builds several roots place them by order.
+  Several elements of one source location in one slot otherwise share an
+  address, and the commit keeps only one of them (an ::addr-collision):
+  place a list with a `for` in a supported shape, an eager form, or
+  `ifor-each`, or put a `:key` on each item.
 
   Unsupported, with the compile-time warning ::unaddressed-call at the
   form's location:
@@ -54,7 +59,8 @@
     macro);
   - a lazy sequence of component calls (`map`, a `for` the rules do not
     reach, ...): it is realized later, outside the context; use a `for`
-    in a supported shape, `ifor-each`, or a `:key` on each item;
+    in a supported shape, an eager form (`mapv`, `into []`) or
+    `ifor-each`;
   - a computation or task created in a position the rules do not reach
     (or a task anywhere) whose body calls a plain component.
   Recognized and placed: a helper function called directly in a supported
@@ -159,6 +165,15 @@
   "A text node."
   [content]
   (vnode/make-text-vnode content))
+
+(defn ^:no-doc read-scope
+  "What a read of the synchronous context is counted under besides its
+   site: the active `with-key` keys and the reading element's `:key` `k`,
+   or nil for neither. Keyed reads of one site are told apart by their
+   keys, not by their order."
+  [k]
+  (let [ks (core/active-keys)]
+    (when (or ks (some? k)) [ks k])))
 
 (def ^:private placed-constants (atom {}))
 
@@ -306,7 +321,9 @@
                                 (let [h (first x) q (ms/head-name env h)]
                                   (cond (dom-macro? env h) :org.replikativ.spindel.impl.cps/skip
                                         (= :for (seq-macro env x)) (indirect-call? env x)
-                                        (and (core-name? q) (contains? lazy-names (symbol (name q))))
+                                        ;; a transducer, `(map f)`, is not a sequence
+                                        (and (core-name? q) (contains? lazy-names (symbol (name q)))
+                                             (or (< 2 (count x)) (= "repeatedly" (name q))))
                                         (indirect-call? env x)))))))
 
      (defn- deferred-call-in?
@@ -323,7 +340,7 @@
 
      (def ^:private lazy-advice
        (str "a lazy sequence of component calls is realized later; place a list with a `for` "
-            "in a child position (by position), `ifor-each` or a `:key` on each item"))
+            "in a child position, an eager form (mapv, into []) or `ifor-each`"))
 
      (defn- wrap [form]
        `(addr/call-with-context ~'__dom-parent ~'__dom-slot (fn [] ~form)))
@@ -531,13 +548,14 @@
                  :else (hoist env loc form)))))))
 
      (defn ^:no-doc context-bindings
-       "Bindings of `p` and `s` to the current DOM context in `env`. Macro
-        time."
-       [env loc p s]
-       (if (addr/lexical-context? env)
-         [p '__dom-parent s '__dom-slot]
-         (let [c (gensym "context")]
-           [c `(addr/current '~loc) p `(nth ~c 0) s `(nth ~c 1)])))
+       "Bindings of `p` and `s` to the current DOM context in `env`; `k` the
+        form of the reading element's key, or nil. Macro time."
+       ([env loc p s] (context-bindings env loc p s nil))
+       ([env loc p s k]
+        (if (addr/lexical-context? env)
+          [p '__dom-parent s '__dom-slot]
+          (let [c (gensym "context")]
+            [c `(addr/current '~loc (read-scope ~k)) p `(nth ~c 0) s `(nth ~c 1)]))))
 
      (defn ^:no-doc source-loc
        "The location of `form`: its canonical source path (the same on every
@@ -608,15 +626,15 @@
        (let [loc (source-loc env form)
              p (gensym "parent") s (gensym "slot")]
          (if-let [tree (constant-tree env tag args loc)]
-           `(let [~@(context-bindings env loc p s)]
+           `(let [~@(context-bindings env loc p s (let [k (:key (nth tree 3))] (when (some? k) `'~k)))]
               (hoisted-element ~(str (hash/content-hash (pr-str tree))) ~p ~s
                                (fn [] ~(emit-constant tree p s))))
            (let [[attrs children] (element-args args)
                  a (gensym "attrs") my (gensym "addr") eff (gensym "eff")
                  cenv (ioc/bind-locals env (into reserved [p s a my eff]))
                  cs (mapv (fn [_] (gensym "child")) children)]
-             `(let [~@(context-bindings env loc p s)
-                    ~a ~attrs
+             `(let [~a ~attrs
+                    ~@(context-bindings env loc p s `(:key ~a))
                     ~my (addr/element-address '~loc ~p ~s)
                     ~eff (if-let [k# (:key ~a)] (addr/keyed-child-address ~my k#) ~my)
                     ~@(mapcat (fn [i c child]
@@ -679,7 +697,7 @@
        (if (addr/lexical-context? &env)
          `(addr/call-with-context ~'__dom-parent ~'__dom-slot (fn [] ~@body))
          (let [c (gensym "context")]
-           `(let [~c (addr/current '~loc)]
+           `(let [~c (addr/current '~loc (read-scope nil))]
               (addr/call-with-context (nth ~c 0) (nth ~c 1) (fn [] ~@body))))))))
 
 #?(:clj
@@ -696,5 +714,5 @@
            spin-form (with-meta `(core/spin ~@(map #(treat env loc %) body)) (meta &form))]
        (if (addr/lexical-context? &env)
          spin-form
-         `(let [[~'__dom-parent ~'__dom-slot] (addr/current '~loc)]
+         `(let [[~'__dom-parent ~'__dom-slot] (addr/current '~loc (read-scope nil))]
             ~spin-form)))))
