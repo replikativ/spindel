@@ -13,7 +13,7 @@
   '[reach-frame reach-frame-roots reach-closure-frame reach-run-frame reach-closure-l-eq reach-run-l-eq
     reach-mem-nat-mem keep-find-in keep-find-out guard-keep gather-keep gather-mem scan-keep scan-mem
     any-keep-id keep-keep keep-all-ids gather-id-keep tbl-find-mem
-    fw-scopes fw-runs fw-cleanup succ-of-scope succ-of-run succ-of-pub
+    fw-scopes fw-runs fw-cleanup succ-of-scope succ-of-run succ-of-res
     scope-contrib-agree run-contrib-agree comp-contrib-agree succ-filter-agree roots-filter
     in-live-iff live-filter-reach in-live-filter cleanup-filter storage-filter admitted-filter
     rule-r-filter-eq keep-of-live keep-filter all-ids-filter filter-filter
@@ -34,6 +34,7 @@
 (defn- rows-with [w k x] (filter #(= (:id %) x) (get w k)))
 (defn- first-row [w k x] (first (rows-with w k x)))
 (defn- alive? [run] (not= (:act run) s/act-done))
+(defn- armed-savepoint? [z] (and (= (:kind z) s/rk-savepoint) (= (:phase z) s/rp-armed)))
 
 (defn ref-succ [w x]
   (concat
@@ -67,7 +68,10 @@
      y)
    (for [ac (rows-with w :acts x) y (:members ac)] (:edge y))
    (for [e (rows-with w :edges x) y (nz (:debtor e))] y)
-   (for [p (rows-with w :pubs x) y (nz (:edge p))] y)))
+   ;; an armed savepoint resource retains its owner run (§3.1 roots 5 and 6 reach the parked run's entity)
+   (for [z (rows-with w :res x)
+         :when (armed-savepoint? z)
+         y (nz (:owner z))] y)))
 
 (defn ref-roots [w]
   (concat (for [sc (:scopes w) :when (= (:kind sc) s/scope-root)] (:id sc))   ; Z#56: also once released
@@ -76,9 +80,9 @@
                                        (and (= (:kind e) s/ek-wait) (= 0 (:creditor e))))] (:id e))
           (for [sc (:scopes w) :when (and (= (:kind sc) s/scope-explicit) (:open sc))] (:id sc))
           (nz (:pending-act w))
+          ;; root 6: an own publication whose savepoint resource is armed
           (for [p (:pubs w)
-                :when (and (pos? (:handles p)) (not= 0 (:edge p))
-                           (some-> (first-row w :edges (:edge p)) :phase (= s/ph-armed)))]
+                :when (some-> (first-row w :res (:id p)) armed-savepoint?)]
             (:id p))))
 
 (defn ref-live [w]
@@ -113,8 +117,7 @@
                   y))
         adm (set (concat (for [c (:comps w) :when (and (or (:idle c) (zero? (:done-epoch c))) (pos? (:handles c)))] (:id c))
                          (for [x (:sources w) :when (pos? (:handles x))] (:id x))
-                         (for [t (:tasks w) :when (and (not= s/res-none (:tag (:result t))) (pos? (:handles t)))] (:id t))
-                         (for [p (:pubs w) :when (pos? (:handles p))] (:id p))))]
+                         (for [t (:tasks w) :when (and (not= s/res-none (:tag (:result t))) (pos? (:handles t)))] (:id t))))]
     (set/union lv cl st adm)))
 
 (def tables [:scopes :comps :tasks :runs :sources :edges :acts :res :pubs :forks])
@@ -175,7 +178,7 @@
     :edges [(edge 8 s/ek-wait 7 9)                ; parked run 5 waits on source 9
             (edge 12 s/ek-dep 10 13)              ; comp 10 tracks source 13
             (edge 15 s/ek-observe 0 10)           ; host observes comp 10: a root
-            (edge 30 s/ek-savepoint 31 22)]       ; publication 29's armed edge (activation 31 gone)
+            (edge 30 s/ek-savepoint 31 22)]       ; a savepoint edge whose activation 31 is gone
     :sources [(source 9 6 0) (source 13 1 0) (source 27 1 1) (source 28 1 0) (source 34 1 0)]
     :comps [(comp-row {:id 10 :owner 1 :run 11 :epoch 1 :done-epoch 1 :result okres
                        :basis [(s/->Created 14 0)]})
@@ -184,9 +187,10 @@
             (comp-row {:id 17 :idle true :done-epoch 1 :result okres :handles 0})
             (comp-row {:id 22 :run 23 :epoch 2 :done-epoch 1 :result okres})
             (comp-row {:id 25 :run 26 :epoch 2 :done-epoch 2 :result okres})]
-    :res [(s/->ResRow 21 18 s/rk-timer 0 s/rp-cancelling)]
+    :res [(s/->ResRow 21 18 s/rk-timer 0 s/rp-cancelling)
+          (s/->ResRow 29 23 s/rk-savepoint 0 s/rp-armed)]   ; an own armed savepoint of run 23
     :cleanup [(s/->CleanupRow 18 [20])]
-    :pubs [(s/->PubRow 29 30 [] 1)]
+    :pubs [(s/->PubRow 29 0 [] 0)]
     :forks [(s/->ForkRow 33 0 2)]
     :pins [22 25]}))
 
@@ -204,8 +208,9 @@
     (testing "stale runs: retained only while the computation needs a run"
       (is (lv 23))
       (is (not (lv 26))))
-    (testing "fork marker of a live scope; the armed publication's edge"
-      (is (every? lv [33 29 30])))
+    (testing "fork marker of a live scope; the armed savepoint (root 6)"
+      (is (every? lv [33 29]))
+      (is (not (lv 30)) "a savepoint edge whose activation is gone"))
     (testing "not live: idle comps, the cancelled run and its rows, finalizer ref"
       (is (not-any? lv [16 17 18 19 20 21 27 28 34])))
     (is (= lv (set (filter #(r/in-live w1 %) (range 40)))))))
@@ -213,8 +218,8 @@
 (deftest small-world-filter
   (let [w' (r/rule-r-filter w1)]
     (is (same-world? (ref-filter w1) w'))
-    (is (= (set/difference (ids w1) #{3 17 26 28}) (ids w'))
-        "removed: closed scope, idle comp at handles 0, settled comp's stale run, unreferenced source at 0")
+    (is (= (set/difference (ids w1) #{3 17 26 28 30}) (ids w'))
+        "removed: closed scope, idle comp at handles 0, settled comp's stale run, unreferenced source at 0, orphan edge")
     (testing "kept without being live"
       (is (every? (ids w') [16 27]) "admitted (§3.4)")
       (is (every? (ids w') [18 19 20 21]) "cleanup entry: run, rows, body entity, resources")
@@ -253,10 +258,11 @@
     :acts [(act 43 41 [44]) (act 73 72 [74])]
     :edges [(edge 44 s/ek-wait 43 45)
             (edge 74 s/ek-savepoint 73 70)]
+    :res [(s/->ResRow 75 72 s/rk-savepoint 0 s/rp-armed)]   ; the publisher's own armed savepoint
     :comps [(comp-row {:id 60 :owner 42 :handles 1})                    ; fresh, held by a handle
             (comp-row {:id 61 :owner 42 :handles 0})                    ; fresh, no handle
             (comp-row {:id 62 :owner 42 :done-epoch 1 :result okres :handles 1})] ; settled, undemanded
-    :pubs [(s/->PubRow 75 74 [] 1)]}))
+    :pubs [(s/->PubRow 75 0 [] 0)]}))
 
 (deftest loop-task-children
   (let [lv (live-set w2) w' (r/rule-r-filter w2)]
@@ -279,19 +285,18 @@
 
 (deftest armed-publication-keeps-publisher
   (let [lv (live-set w2)]
-    (is (contains? (set (r/roots w2)) 75) "Z#4: handles > 0 and an armed edge")
-    (is (every? lv [75 74 70 72 73]) "publication -> edge -> debtor (the publisher) -> its run")
-    (testing "fired edge: not a root; the publication is only admitted"
-      (let [w (update w2 :edges (fn [es] (map #(if (= 74 (:id %)) (assoc % :phase s/ph-fired) %) es)))
+    (is (contains? (set (r/roots w2)) 75) "root 6: an own armed savepoint")
+    (is (every? lv [75 70 72 73 74]) "savepoint -> its owner run -> the publisher, its activation and savepoint edge")
+    (testing "fired savepoint: not a root, nothing keeps the detached publisher"
+      (let [w (update w2 :res (fn [zs] (map #(assoc % :phase s/rp-fired) zs)))
             lv (live-set w) w' (r/rule-r-filter w)]
         (is (= (ref-live w) lv))
         (is (not (contains? (set (r/roots w)) 75)))
         (is (not-any? lv [75 74 70 72 73]))
-        (is (contains? (ids w') 75))
         (is (not (contains? (ids w') 72)))
         (is (same-world? (ref-filter w) w'))))
-    (testing "no handle: not a root"
-      (let [w (assoc w2 :pubs [(s/->PubRow 75 74 [] 0)])]
+    (testing "no own publication (an inherited savepoint): not a root"
+      (let [w (assoc w2 :pubs [])]
         (is (not (contains? (set (r/roots w)) 75)))
         (is (not ((live-set w) 72)))))))
 
@@ -305,7 +310,8 @@
         pickb (fn [] (zero? (.nextInt rng 2)))
         some-ids (fn [] (vec (repeatedly (.nextInt rng 3) pick)))
         rows (group-by first (for [id (range 1 (inc n))] [(.nextInt rng 10) id]))
-        ids-of (fn [k] (map second (get rows k)))]
+        ids-of (fn [k] (map second (get rows k)))
+        rshuffle (fn [xs] (let [l (java.util.ArrayList. ^java.util.Collection (vec xs))] (java.util.Collections/shuffle l rng) (vec l)))]
     (world
      {:scopes (for [id (ids-of 0)] (scope id (pick0) (.nextInt rng 3) (pickb)))
       :comps (for [id (ids-of 1)]
@@ -323,10 +329,11 @@
       :sources (for [id (ids-of 4)] (source id (pick0) (.nextInt rng 2)))
       :edges (for [id (ids-of 5)] (assoc (edge id (.nextInt rng 4) (pick0) (pick0)) :phase (.nextInt rng 2)))
       :acts (for [id (ids-of 6)] (act id (pick0) (some-ids)))
-      :res (for [id (ids-of 7)] (s/->ResRow id (pick0) s/rk-timer 0 s/rp-armed))
-      :pubs (for [id (ids-of 8)] (s/->PubRow id (pick0) [] (.nextInt rng 2)))
+      :res (for [id (ids-of 7)] (s/->ResRow id (pick0) (if (pickb) s/rk-savepoint s/rk-timer) 0 (.nextInt rng 3)))
+      ;; own publications, keyed by resource ids (some by ids of other rows)
+      :pubs (for [id (concat (take 2 (rshuffle (ids-of 7))) (take 1 (ids-of 8)))] (s/->PubRow id 0 [] 0))
       :forks (for [id (ids-of 9)] (s/->ForkRow id 0 (pick0)))
-      :cleanup (for [run (take (.nextInt rng 2) (shuffle (ids-of 3)))] (s/->CleanupRow run (some-ids)))
+      :cleanup (for [run (take (.nextInt rng 2) (rshuffle (ids-of 3)))] (s/->CleanupRow run (some-ids)))
       :pins (some-ids)
       :pending-act (pick0)
       :released (zero? (.nextInt rng 5))

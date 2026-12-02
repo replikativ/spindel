@@ -103,6 +103,7 @@
 ;; the allocator and the scalar fields
 (defwrites well-formed-bump bump [w :- World] (bump w) [next-id])
 (defwrites well-formed-set-pins set-pins [w :- World, v :- (List Nat)] (set-pins w v) [pins])
+(defwrites well-formed-set-pubs set-pubs [w :- World, v :- (List PubRow)] (set-pubs w v) [pubs])
 (defwrites well-formed-set-pending-act set-pending-act [w :- World, v :- Nat] (set-pending-act w v) [pending-act])
 (defwrites well-formed-set-released set-released [w :- World, v :- Bool] (set-released w v) [released])
 

@@ -9,6 +9,7 @@
             [spindel.state :as s]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
+            [spindel.retain :as retain]
             [spindel.layer2.top]))
 
 (def theorems
@@ -55,8 +56,8 @@
 ;; The invariant theorems hold of refused transitions too (a refusal changes nothing), so the
 ;; compiled model is run: a published savepoint parks its run on an armed resource, a resume
 ;; (or an instance's activation) makes the run active outside its slice, and the child of a fork
-;; effect starts with its run resumed. `arm` admits timers and offloads only: another kind for a
-;; savepoint is refused, which would make every savepoint statement empty.
+;; effect starts with its run resumed. `arm` admits the savepoint kind, so the savepoint statements are not
+;; empty; another kind layer 1 does not arm is refused.
 (deftest savepoint-and-fork-effect-are-not-refused
   (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
         w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
@@ -70,7 +71,9 @@
     (is (true? (:accepted p)) "publish is accepted")
     (is (false? (:accepted (en/world-step w1 (it :arm (:stamp r) s/rk-native 0 z)))) "a resource kind layer 1 does not arm is refused")
     (is (= [s/act-parked false [z]] (run w2)) "the run is parked on the savepoint")
-    (is (= [[z s/rk-offload s/rp-armed]] (map (juxt :id :kind :phase) (:res w2))))
+    (is (= [[z s/rk-savepoint s/rp-armed]] (map (juxt :id :kind :phase) (:res w2))))
+    (is (= [z] (map :id (:pubs w2))) "an own publication, keyed by the savepoint resource (§3.1 root 6)")
+    (is (some #{z} (retain/roots w2)) "and a root while armed")
     (let [w3 (sys/fire-ack w2 z s/res-ok 7)]
       (is (= [s/act-active false nil] (run w3)) "resumed: active, outside its slice")
       (is (empty? (:res w3))) (is (empty? (:acts w3)))

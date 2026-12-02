@@ -20,8 +20,9 @@
     task K       K.run (nz)
     act A        the edges of A.members (Z#7: members are (edge, slot index) pairs)
     edge E       E.debtor (nz)
-    pub P        P.edge (nz), unconditionally (Z#4)
-    source, resource, fork marker: none
+    pub P        none: an own publication is a root (keyed by its savepoint resource), not a retainer
+    resource Z   Z.owner (nz) while Z is an armed savepoint (§3.1 roots 5 and 6 reach the parked run)
+    source, other resources, fork marker: none
   Readings:
     1. Z#1: `C.run` is the latest run; needs-run iff done-epoch /= epoch and (C.run = none
        or C.run is not current). The current run and the re-entry predecessor are both
@@ -39,8 +40,10 @@
   removed; T21 revokes the host's roots below); pins (Z#16: a multiset, a pinned id
   occurs count times); observe edges and host-wait edges (root 7, Z#27: `is-observe` is
   `host-cred`, kind wait with creditor 0 included); open explicit
-  scopes; pending-activation (nz); publications with handles > 0 whose edge (/= 0) exists
-  and is armed (root 6, Z#4).
+  scopes; pending-activation (nz, root 5: the instance's pending savepoint resource, set by `Item.inherit`);
+  the world's own publications whose savepoint resource is armed (`armed-pub`, root 6, Z#4: keyed by the
+  resource id, inserted by T17 with kind `rk-savepoint`; the host's handle on a publication plays no part).
+  Both reach the parked run's entity through the resource's `res-contrib`.
 
   `live w` = `reach-run-l (live-fuel-list w) (retain-succ w) (roots w)`, the list-fuel
   worklist (= reach-run at the list's length, reach-run-l-eq); the fuel is 1 + |roots| + the
@@ -59,7 +62,8 @@
   §3.4 `admitted w y` (Z#2, Z#5): a computation with handles > 0 that is idle or fresh
   (done-epoch = none) (policy: keep while handles > 0; it must go at 0, may go earlier, we
   never drop by policy); every source with handles > 0; a completed task (result tag /=
-  none) with handles > 0; a publication with handles > 0. Field trimming (an idle
+  none) with handles > 0. Own publications are host data outside `all-ids` (§8.2) and admit nothing. Field
+  trimming (an idle
   computation keeps only some fields) is not modelled.
 
   `keep-fn w y` = in-live | cleanup-rows | admitted | storage (I3 of v1.5.1: live ∪ storage
@@ -184,7 +188,11 @@
 (a/defn task-contrib [t :- TaskRow] (List Nat) (nz (:run t)))
 (a/defn act-contrib [x :- ActRow] (List Nat) (member-edges (:members x)))
 (a/defn edge-contrib [e :- EdgeRow] (List Nat) (nz (:debtor e)))
-(a/defn pub-contrib [p :- PubRow] (List Nat) (nz (:edge p)))
+;; §3.1 roots 5 and 6 reach the parked run's entity through its savepoint: an armed savepoint resource
+;; retains its owner run (engine `savepoint-held?`, verify `savepoint-roots`), which retains its entity while
+;; alive (`run-contrib`)
+(a/defn res-held [z :- ResRow] Bool (Bool.and (Nat.beq (:kind z) rk-savepoint) (Nat.beq (:phase z) rp-armed)))
+(a/defn res-contrib [z :- ResRow] (List Nat) (if (res-held z) (nz (:owner z)) (List.nil Nat)))
 
 (a/defn retain-succ [w :- World, x :- Nat] (List Nat)
   (List.append Nat (tbl-gather (id-is scope-id x) (scope-contrib w) (:scopes w))
@@ -193,7 +201,7 @@
   (List.append Nat (tbl-gather (id-is run-id x) (run-contrib w) (:runs w))
   (List.append Nat (tbl-gather (id-is act-id x) act-contrib (:acts w))
   (List.append Nat (tbl-gather (id-is edge-id x) edge-contrib (:edges w))
-                   (tbl-gather (id-is pub-id x) pub-contrib (:pubs w)))))))))
+                   (tbl-gather (id-is resource-id x) res-contrib (:res w)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; §3.1 roots, live
@@ -203,10 +211,9 @@
 ;; observe edges and pending host-wait edges (root 7, Z#27): the edges whose creditor is the host
 (a/defn is-observe [e :- EdgeRow] Bool (host-cred e))
 (a/defn edge-armed [e :- EdgeRow] Bool (Nat.beq (:phase e) ph-armed))
-;; root 6 (Z#4): handles > 0 and its edge (/= 0) exists and is armed
-(a/defn armed-pub [w :- World, p :- PubRow] Bool
-  (Bool.and (Nat.blt 0 (:handles p))
-            (Bool.and (Bool.not (Nat.beq (:edge p) 0)) (opt-test edge-armed (edge-find w (:edge p))))))
+;; root 6 (Z#4), for the world's own publications: the savepoint resource keyed by the row is an armed
+;; savepoint (engine `savepoint-held?`: own = W-ARMED; the host's handle is not tracked, verify `savepoint-roots`)
+(a/defn armed-pub [w :- World, p :- PubRow] Bool (opt-test res-held (resource-find w (:id p))))
 
 (a/defn roots [w :- World] (List Nat)
   (List.append Nat (tbl-scan scope-id is-root-scope (:scopes w))
@@ -289,14 +296,10 @@
 (a/defn adm-task [y :- Nat, t :- TaskRow] Bool
   (Bool.and (Nat.beq (:id t) y)
             (Bool.and (Bool.not (Nat.beq (:tag (:result t)) res-none)) (Nat.blt 0 (:handles t)))))
-(a/defn adm-pub [y :- Nat, p :- PubRow] Bool
-  (Bool.and (Nat.beq (:id p) y) (Nat.blt 0 (:handles p))))
-
 (a/defn admitted [w :- World, y :- Nat] Bool
   (Bool.or (tbl-any (adm-comp y) (:comps w))
   (Bool.or (tbl-any (adm-source y) (:sources w))
-  (Bool.or (tbl-any (adm-task y) (:tasks w))
-           (tbl-any (adm-pub y) (:pubs w))))))
+           (tbl-any (adm-task y) (:tasks w)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Rule R step 3: the filter
@@ -552,7 +555,7 @@
 (defsucc-of run RunRow runs run-id (run-contrib w))
 (defsucc-of act ActRow acts act-id act-contrib)
 (defsucc-of edge EdgeRow edges edge-id edge-contrib)
-(defsucc-of pub PubRow pubs pub-id pub-contrib)
+(defsucc-of res ResRow res resource-id res-contrib)
 
 
 ;; ---------------------------------------------------------------------------
@@ -719,10 +722,10 @@
   (have g6 (= (tbl-gather (id-is edge-id x) edge-contrib (tbl-keep K edge-id (:edges w)))
               (tbl-gather (id-is edge-id x) edge-contrib (:edges w))))
   (apply (gather-id-keep EdgeRow K edge-id x edge-contrib edge-contrib (:edges w) hkx)) (intro r hr he) (rfl)
-  (have g7 (= (tbl-gather (id-is pub-id x) pub-contrib (tbl-keep K pub-id (:pubs w)))
-              (tbl-gather (id-is pub-id x) pub-contrib (:pubs w))))
-  (apply (gather-id-keep PubRow K pub-id x pub-contrib pub-contrib (:pubs w) hkx)) (intro r hr he) (rfl)
-  (simp [retain-succ fw-scopes fw-comps fw-tasks fw-runs fw-acts fw-edges fw-pubs g1 g2 g3 g4 g5 g6 g7]))
+  (have g8 (= (tbl-gather (id-is resource-id x) res-contrib (tbl-keep K resource-id (:res w)))
+              (tbl-gather (id-is resource-id x) res-contrib (:res w))))
+  (apply (gather-id-keep ResRow K resource-id x res-contrib res-contrib (:res w) hkx)) (intro r hr he) (rfl)
+  (simp [retain-succ fw-scopes fw-comps fw-tasks fw-runs fw-acts fw-edges fw-res g1 g2 g3 g4 g5 g6 g8]))
 
 (a/theorem roots-filter [w :- World, K :- (=> Nat Bool)]
   (=> (forall [y :- Nat] (=> (= (reach-mem y (roots w)) true) (= (K y) true)))
@@ -745,24 +748,9 @@
   (intro r hm hp) (apply hr)
   (simp [roots reach-mem-append reach-mem-app (scan-mem PubRow pub-id (armed-pub w) r (:pubs w) hm hp)])
   (intro r hm hk)
-  (cases hh (Nat.blt 0 (:handles r)))
-  (case [false] (simp [armed-pub hh]))
-  (case [true]
-    (cases hz (Nat.beq (:edge r) 0))
-    (case [true] (simp [armed-pub hh hz]))
-    (case [false]
-      (have hg (= (opt-test edge-armed (tbl-find edge-id (:edge r) (tbl-keep K edge-id (:edges w))))
-                  (opt-test edge-armed (tbl-find edge-id (:edge r) (:edges w)))))
-      (apply guard-keep)
-      (intro hot)
-      (have hp (= (armed-pub w r) true))
-      (simp [armed-pub edge-find hh hz hot])
-      (have hroot (= (reach-mem (pub-id r) (roots w)) true))
-      (simp [roots reach-mem-append reach-mem-app (scan-mem PubRow pub-id (armed-pub w) r (:pubs w) hm hp)])
-      (have he (= (reach-mem (:edge r) (pub-contrib r)) true))
-      (simp [pub-contrib nz hz reach-mem-cons Nat.beq_refl])
-      (exact (hs (pub-id r) hroot (:edge r) (succ-of-pub w r (:edge r) hm he)))
-      (simp [armed-pub edge-find fw-edges hh hz hg])))
+  (have hg (= (opt-test res-held (tbl-find resource-id (:id r) (tbl-keep K resource-id (:res w)))) (opt-test res-held (tbl-find resource-id (:id r) (:res w)))))
+  (apply guard-keep) (intro hot) (exact hk)
+  (simp [armed-pub resource-find fw-res hg])
   (have h1 (= (tbl-scan scope-id is-root-scope (tbl-keep K scope-id (:scopes w))) (tbl-scan scope-id is-root-scope (:scopes w))))
   (apply scan-keep)
   (intro r hm hp) (apply hr)
@@ -1024,9 +1012,7 @@
   (have a3 := (any-keep-id TaskRow K task-id (adm-task y) y (:tasks w)
                 (fn [r :- TaskRow, h :- (= (adm-task y r) true)]
                   (adm-id y (:id r) (Bool.and (Bool.not (Nat.beq (:tag (:result r)) res-none)) (Nat.blt 0 (:handles r))) h))))
-  (have a4 := (any-keep-id PubRow K pub-id (adm-pub y) y (:pubs w)
-                (fn [r :- PubRow, h :- (= (adm-pub y r) true)] (adm-id y (:id r) (Nat.blt 0 (:handles r)) h))))
-  (simp only [admitted fw-comps fw-sources fw-tasks fw-pubs a1 a2 a3 a4])
+  (simp only [admitted fw-comps fw-sources fw-tasks a1 a2 a3])
   (cases hk (K y))
   (all_goals (simp)))
 
@@ -1168,7 +1154,6 @@
   (have p6 := (or-false-parts _ _ (And.right p5)))
   (have p7 := (or-false-parts _ _ (And.right p6)))
   (have p8 := (or-false-parts _ _ (And.right p7)))
-  (have p9 := (or-false-parts _ _ (And.right p8)))
   (simp only [retain-succ
               (gather-absent ScopeRow scope-id (scope-contrib w) x (:scopes w) (And.left p1))
               (gather-absent CompRow comp-id (comp-contrib w) x (:comps w) (And.left p2))
@@ -1176,7 +1161,7 @@
               (gather-absent RunRow run-id (run-contrib w) x (:runs w) (And.left p4))
               (gather-absent EdgeRow edge-id edge-contrib x (:edges w) (And.left p6))
               (gather-absent ActRow act-id act-contrib x (:acts w) (And.left p7))
-              (gather-absent PubRow pub-id pub-contrib x (:pubs w) (And.left p9))]))
+              (gather-absent ResRow resource-id res-contrib x (:res w) (And.left p8))]))
 
 (a/theorem succ-all-length [w :- World, us :- (List Nat)]
   (= (List.length (succ-all w us)) (unseen-cost (retain-succ w) (List.nil Nat) us))

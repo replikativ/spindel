@@ -2409,13 +2409,7 @@
         (have m := (any-has-id TaskRow task-id (adm-task (:id e)) (:id e)
                      (fn [c :- TaskRow, hc :- (= (adm-task (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:tasks w) a3))
         (exact (False.elim (not-both (edge-id e) _ _ u2 m (mem-app-r _ _ _ (mem-app-r _ _ _ (mem-app-l _ _ _ he)))))))
-      (case [false]
-        (cases a4 (tbl-any (adm-pub (:id e)) (:pubs w)))
-        (case [true]
-          (have m := (any-has-id PubRow pub-id (adm-pub (:id e)) (:id e)
-                       (fn [c :- PubRow, hc :- (= (adm-pub (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:pubs w) a4))
-          (exact (False.elim (not-both (edge-id e) _ _ u5 he (mem-app-r _ _ _ (mem-app-r _ _ _ (mem-app-l _ _ _ m)))))))
-        (case [false] (simp only [admitted a1 a2 a3 a4 Bool.or_self]))))))
+      (case [false] (simp only [admitted a1 a2 a3 Bool.or_self])))))
 
 (a/theorem p3-parts [w :- World]
   (=> (= (p3-refs w) true)

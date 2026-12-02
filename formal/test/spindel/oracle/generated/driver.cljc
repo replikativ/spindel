@@ -520,6 +520,8 @@
         failures (volatile! [])
         trace (volatile! [])
         worlds (volatile! {:root nil})
+        ;; every publication the handler saw, in order (`:publications` keeps each world's last one)
+        all-publications (volatile! [])
         state {:worlds worlds :trace trace :handles (volatile! {}) :publications (volatile! {})
                :results (volatile! {}) :boundaries (volatile! {:root {:kind :root}})}
         hook (verify/delivery-coherence-hook
@@ -560,6 +562,7 @@
         (core/install-handlers! root {:generated (fn [p]
                                                  (let [w (:world p)
                                                        label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]
+                                                   (vswap! all-publications conj p)
                                                    (vswap! (:publications state) assoc label p)))})
         (vreset! worlds {:root root})
         (try
@@ -590,6 +593,13 @@
         (drain! scheduler)
         (let [settled (checkpoint @worlds :settled)
               ids (handle-ids @(:handles state))
+              ;; a pending publication stays a root after T21 (§3.1 root 6) until its owner ends it, so the
+              ;; host disposes of the ones still pending (S9: abandoned first, S7) before it releases the worlds;
+              ;; `:keep-publications?` (recorded samples 88-90) releases with them pending
+              _ (when-not (:keep-publications? schedule)
+                  (doseq [p @all-publications]
+                    (when-let [w (:world p)] (core/host! w (fn [] (core/dispose! p))))))
+              _ (drain! scheduler)
               _ (doseq [[_ w] (sort-by (comp - core/world-id val) @worlds)]
                   (core/release-world! w))
               _ (drain! scheduler)

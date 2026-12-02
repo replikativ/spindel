@@ -646,11 +646,12 @@
   (intros hc h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
   (have hn (= (run-normal r) true)) (simp only [Bool.and_eq_true] at hg) (exact (And.left (And.right hg)))
   (simp only [t17-arm ht hg accept])
-  (exact (l2-measure-arm-park mux mf mz mg w r kind k (l2-measure-un-alive mux mf mz mg w r (And.left (tok-facts w st r ht)) (normal-not-done r hn) h) h)))
+  (have h2 := (arm-pub-frame (l2-measure mux mf mz mg) (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (l2-measure mux mf mz mg w2))) w kind (:next-id w) h))
+  (exact (l2-measure-arm-park mux mf mz mg (arm-pub w kind (:next-id w)) r kind k (l2-measure-un-alive mux mf mz mg (arm-pub w kind (:next-id w)) r (And.left (tok-facts w st r ht)) (normal-not-done r hn) h2) h2)))
 
 ;; the scheduling choice (an alive run) and finalize (a cleanup-ready run) give the slice
 (a/theorem l2-measure-t-schedule [mux :- Nat, mf :- Nat, mz :- Nat, mg :- Nat, w :- World, rid :- Nat]

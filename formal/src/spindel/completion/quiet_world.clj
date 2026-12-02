@@ -338,7 +338,7 @@
 (a/defn other-has [w :- World, x :- Nat] Bool
   (Bool.or (tbl-has comp-id x (:comps w)) (Bool.or (tbl-has task-id x (:tasks w)) (Bool.or (tbl-has run-id x (:runs w))
   (Bool.or (tbl-has source-id x (:sources w)) (Bool.or (tbl-has edge-id x (:edges w)) (Bool.or (tbl-has act-id x (:acts w))
-  (Bool.or (tbl-has resource-id x (:res w)) (tbl-has pub-id x (:pubs w))))))))))
+  (tbl-has resource-id x (:res w)))))))))
 (a/theorem scope-only [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (scope-has w x) true) (= (other-has w x) false))
   (intros hs hh)
@@ -351,7 +351,6 @@
               (And.left (And.right (And.right (And.right d)))) (And.left (And.right (And.right (And.right (And.right d)))))
               (And.left (And.right (And.right (And.right (And.right (And.right d))))))
               (And.left (And.right (And.right (And.right (And.right (And.right (And.right d)))))))
-              (And.left (And.right (And.right (And.right (And.right (And.right (And.right (And.right d))))))))
               Bool.or_self]))
 
 ;; ---- the quiet hypotheses: released, no run, no fork marker (C1c stage B), quiet-world-inv
@@ -381,17 +380,17 @@
 
 (a/theorem k-parts [w :- World]
   (=> (= (host-roots-revoked-rest w) true) (= (:released w) true)
-      (And (= (:pending-act w) 0) (And (= (:pubs w) (List.nil PubRow))
-       (And (= (:pins w) (List.nil Nat)) (And (= (tbl-all not-host (:edges w)) true) (= (hz-all w) true))))))
+      (And (= (:pending-act w) 0)
+       (And (= (:pins w) (List.nil Nat)) (And (= (tbl-all not-host (:edges w)) true) (= (hz-all w) true)))))
   (intros h hr)
   (have k0 := (host-roots-revoked-rest-k0 w h)) (have g := (host-roots-revoked-rest-gh w h))
   (simp only [host-roots-revoked-pending-rest hr Bool.not_true Bool.false_or Bool.and_eq_true] at k0)
   (simp only [host-roots-revoked-handles-rest hr Bool.not_true Bool.false_or] at g)
   (have ep (= (:pins w) (List.nil Nat)))
-  (have pe := (And.left (And.right (And.right k0))))
+  (have pe := (And.left (And.right k0)))
   (cases hp (:pins w)) (case [nil] (rfl)) (case [cons a t] (rw [hp] at pe) (simp [nats-empty] at pe))
-  (exact (And.intro (Nat.eq_of_beq_eq_true (And.left k0)) (And.intro (pa-all _ (And.left (And.right k0)))
-           (And.intro ep (And.intro (And.right (And.right (And.right k0))) g))))))
+  (exact (And.intro (Nat.eq_of_beq_eq_true (And.left k0))
+           (And.intro ep (And.intro (And.right (And.right k0)) g)))))
 
 (a/theorem cleanup-nil [w :- World] (=> (= (cleanup-runs-exist-rest w) true) (= (:runs w) (List.nil RunRow)) (= (:cleanup w) (List.nil CleanupRow)))
   (intros h hn)
@@ -400,6 +399,23 @@
   (case [cons c t] (rw [hc] at h) (simp [tbl-all cl-run tbl-has] at h)))
 
 ;; ---- roots: scopes only
+;; no run, so no resource (I1: a resource's owner run exists), so no own publication is armed (root 6)
+(a/theorem quiet-res-nil [w :- World] (=> (= (qh w) true) (= (:res w) (List.nil ResRow)))
+  (intro h)
+  (have q := (qh-parts w h))
+  (have qi := (quiet-world-inv-parts w (And.left q)))
+  (have l := (lit-i1-runs-of w (chain-to-marks-waiting-i1-runs w (And.left qi))))
+  (simp only [lit-i1-runs Bool.and_eq_true] at l)
+  (have a := (And.left l))
+  (cases hr (:res w)) (case [nil] (rfl))
+  (case [cons z t] (rw [hr] at a) (simp [tbl-all res-owner-ok run-has tbl-has (And.right (And.right q))] at a)))
+(a/theorem quiet-no-armed-pub [w :- World, y :- Nat]
+  (=> (= (qh w) true) (= (reach-mem y (tbl-scan pub-id (armed-pub w) (:pubs w))) false))
+  (intro h)
+  (cases hb (reach-mem y (tbl-scan pub-id (armed-pub w) (:pubs w)))) (rfl)
+  (apply (False.elim (scan-prop PubRow pub-id (armed-pub w) (fn [z :- Nat] False) (:pubs w) _ y hb)))
+  (intros p mp pp)
+  (simp [armed-pub resource-find tbl-find (quiet-res-nil w h) opt-test] at pp))
 (a/theorem scan-scope [w :- World, p :- (=> ScopeRow Bool), y :- Nat]
   (=> (= (reach-mem y (tbl-scan scope-id p (:scopes w))) true) (= (scope-has w y) true))
   (intro h) (have m := (scan-ids-mem ScopeRow scope-id p y (:scopes w) h)) (rw [nat-mem-ids] at m) (exact m))
@@ -413,9 +429,9 @@
   (cases hb (reach-mem y (tbl-scan edge-id is-observe (:edges w)))) (rfl)
   (apply (False.elim (scan-prop EdgeRow edge-id is-observe (fn [z :- Nat] False) (:edges w) _ y hb)))
   (intros e me pe)
-  (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right (And.right k)))) me))
+  (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right k))) me))
   (simp only [is-observe] at pe) (simp [not-host pe] at t)
-  (simp only [roots reach-mem-append (And.left (And.right (And.right k))) (And.left k) (And.left (And.right k)) ne
+  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne
               nz Nat.beq_refl tbl-scan reach-mem Bool.or_false Bool.false_or] at hm)
   (cases hm1 (reach-mem y (tbl-scan scope-id is-root-scope (:scopes w))))
   (case [true] (exact (scan-scope w is-root-scope y hm1)))
@@ -479,7 +495,7 @@
               (gather-off RunRow run-id x (run-contrib w) (:runs w) y (And.left (And.right (And.right o))))
               (gather-off EdgeRow edge-id x edge-contrib (:edges w) y (And.left (And.right (And.right (And.right (And.right o))))))
               (gather-off ActRow act-id x act-contrib (:acts w) y (And.left (And.right (And.right (And.right (And.right (And.right o)))))))
-              (gather-off PubRow pub-id x pub-contrib (:pubs w) y (And.right (And.right (And.right (And.right (And.right (And.right (And.right o))))))))
+              (gather-off ResRow resource-id x res-contrib (:res w) y (And.right (And.right (And.right (And.right (And.right (And.right o)))))))
               Bool.or_false] at hm)
   (exact (gather-prop ScopeRow (id-is scope-id x) (scope-contrib w) (fn [z :- Nat] (= (scope-has w z) true)) (:scopes w)
            (fn [s :- ScopeRow, z :- Nat, m :- (List.Mem s (:scopes w)), p :- (= (id-is scope-id x s) true), hz :- (= (reach-mem z (scope-contrib w s)) true)]
@@ -513,29 +529,30 @@
   (have q := (qh-parts w h))
   (have qi := (quiet-world-inv-parts w (And.left q)))
   (have k := (k-parts w (And.left (And.right qi)) (And.left (And.right q))))
-  (have hz := (And.right (And.right (And.right (And.right k)))))
+  (have hz := (And.right (And.right (And.right k))))
   (simp only [hz-all Bool.and_eq_true] at hz)
   (have cn := (cleanup-nil w (And.left (And.right (And.right qi))) (And.right (And.right q))))
   (have a1 := (any-none CompRow h0-c (adm-comp y) (:comps w) (adm-comp-h0 y) (And.left hz)))
   (have a2 := (any-none TaskRow h0-t (adm-task y) (:tasks w) (adm-task-h0 y) (And.left (And.right hz))))
   (have a3 := (any-none SourceRow h0-s (adm-source y) (:sources w) (adm-source-h0 y) (And.right (And.right hz))))
   (have rn := (And.right (And.right q)))
-  (have pn := (And.left (And.right k)))
   (simp only [keep-fn keep-with Bool.or_eq_true] at hk)
   (cases hk)
   (case [inl a] (exact (reach-scope w y h (Iff.mp (in-live-iff w y (live-converged-all w)) a))))
   (case [inr b]
     (have ef := (qh-forks w h))
-    (simp [cleanup-rows cn cleanup-rows-in admitted a1 a2 a3 pn tbl-any storage storage-with storage-gather storage-seeds
+    (simp [cleanup-rows cn cleanup-rows-in admitted a1 a2 a3 tbl-any storage storage-with storage-gather storage-seeds
            ef fork-keep rn tbl-gather anc-close anc-all reach-mem] at b)))
 
 ;; Theorem (closure): a quiet world with quiet-world-inv holds only scopes: no computation (tombstones
-;; included), task, run, source, edge, activation, resource, cleanup entry, publication or fork marker
+;; included), task, run, source, edge, activation, resource, cleanup entry or fork marker. It says nothing about
+;; the world's own publications: they are host data outside `all-ids` (so outside I3's statement), and with no
+;; resource left none of them is armed, so none is a root (`quiet-no-armed-pub`)
 (a/defn only-scopes [w :- World] Prop
   (And (= (:comps w) (List.nil CompRow)) (And (= (:tasks w) (List.nil TaskRow)) (And (= (:runs w) (List.nil RunRow))
   (And (= (:sources w) (List.nil SourceRow)) (And (= (:edges w) (List.nil EdgeRow)) (And (= (:acts w) (List.nil ActRow))
   (And (= (:res w) (List.nil ResRow)) (And (= (:cleanup w) (List.nil CleanupRow))
-  (And (= (:pubs w) (List.nil PubRow)) (= (:forks w) (List.nil ForkRow))))))))))))
+  (= (:forks w) (List.nil ForkRow)))))))))))
 
 (a/theorem tbl-empty [A :- Type, idf :- (=> A Nat), xs :- (List A)]
   (=> (forall [x :- Nat] (=> (= (tbl-has idf x xs) true) False)) (= xs (List.nil A)))
@@ -563,12 +580,11 @@
   (have mem (forall [x :- Nat] (=> (= (other-has w x) true) (= (nat-mem x (all-ids w)) true))))
   (intros x hx) (simp only [other-has Bool.or_eq_true] at hx)
   (simp only [all-ids nat-mem-app nat-mem-ids Bool.or_eq_true])
-  (rcases hx (or a (or b (or c (or d (or e (or f (or g p))))))))
+  (rcases hx (or a (or b (or c (or d (or e (or f g)))))))
   (exact (Or.inr (Or.inl a))) (exact (Or.inr (Or.inr (Or.inl b)))) (exact (Or.inr (Or.inr (Or.inr (Or.inl c)))))
   (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl d)))))) (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl e)))))))
   (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl f))))))))
   (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl g)))))))))
-  (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl p))))))))))
   (have hk (forall [x :- Nat] (=> (= (other-has w x) true) (= (scope-has w x) true))))
   (intros x hx) (exact (kept-scope w x h (mem x hx)))
   (have nope (forall [x :- Nat] (=> (= (other-has w x) true) False)))
@@ -588,7 +604,7 @@
   (apply (tbl-empty ResRow resource-id (:res w))) (intros x hx) (apply (nope x)) (simp only [other-has hx Bool.true_or Bool.or_true])
   (have cn := (cleanup-nil w (And.left (And.right (And.right qi))) (And.right (And.right q))))
   (exact (And.intro c1 (And.intro c2 (And.intro (And.right (And.right q)) (And.intro c4 (And.intro c5 (And.intro c6
-           (And.intro c7 (And.intro cn (And.intro (And.left (And.right k)) ef)))))))))))
+           (And.intro c7 (And.intro cn ef))))))))))
 
 ;; root-ok: a root-kind scope is scope 2 with parent 0
 (a/theorem root-id-2 [s :- ScopeRow] (=> (= (root-ok (root-scope-reserved-scope-key s)) true) (= (is-root-scope s) true) (= (:id s) root-scope-id))
@@ -645,9 +661,9 @@
   (cases hb (reach-mem y (tbl-scan edge-id is-observe (:edges w)))) (rfl)
   (apply (False.elim (scan-prop EdgeRow edge-id is-observe (fn [z :- Nat] False) (:edges w) _ y hb)))
   (intros e me pe)
-  (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right (And.right k)))) me))
+  (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right k))) me))
   (simp only [is-observe] at pe) (simp [not-host pe] at t)
-  (simp only [roots reach-mem-append (And.left (And.right (And.right k))) (And.left k) (And.left (And.right k)) ne
+  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne
               nz Nat.beq_refl tbl-scan reach-mem Bool.or_false Bool.false_or] at hm)
   (have g := (chain-to-marks-waiting-root-scope-reserved w (And.left qi)))
   (simp only [root-scope-reserved-rest root-scope-reserved-keys-ok Bool.and_eq_true] at g)
@@ -677,7 +693,7 @@
               (gather-off RunRow run-id root-scope-id (run-contrib w) (:runs w) z (And.left (And.right (And.right o))))
               (gather-off EdgeRow edge-id root-scope-id edge-contrib (:edges w) z (And.left (And.right (And.right (And.right (And.right o))))))
               (gather-off ActRow act-id root-scope-id act-contrib (:acts w) z (And.left (And.right (And.right (And.right (And.right (And.right o)))))))
-              (gather-off PubRow pub-id root-scope-id pub-contrib (:pubs w) z (And.right (And.right (And.right (And.right (And.right (And.right (And.right o))))))))
+              (gather-off ResRow resource-id root-scope-id res-contrib (:res w) z (And.right (And.right (And.right (And.right (And.right (And.right o)))))))
               Bool.or_false] at hm)
   (have g := (chain-to-marks-waiting-root-scope-reserved w (And.left qi)))
   (simp only [root-scope-reserved-rest root-scope-reserved-keys-ok Bool.and_eq_true] at g)
@@ -694,20 +710,19 @@
   (have q := (qh-parts w h))
   (have qi := (quiet-world-inv-parts w (And.left q)))
   (have k := (k-parts w (And.left (And.right qi)) (And.left (And.right q))))
-  (have hz := (And.right (And.right (And.right (And.right k)))))
+  (have hz := (And.right (And.right (And.right k))))
   (simp only [hz-all Bool.and_eq_true] at hz)
   (have cn := (cleanup-nil w (And.left (And.right (And.right qi))) (And.right (And.right q))))
   (have a1 := (any-none CompRow h0-c (adm-comp y) (:comps w) (adm-comp-h0 y) (And.left hz)))
   (have a2 := (any-none TaskRow h0-t (adm-task y) (:tasks w) (adm-task-h0 y) (And.left (And.right hz))))
   (have a3 := (any-none SourceRow h0-s (adm-source y) (:sources w) (adm-source-h0 y) (And.right (And.right hz))))
   (have rn := (And.right (And.right q)))
-  (have pn := (And.left (And.right k)))
   (simp only [keep-fn keep-with Bool.or_eq_true] at hk)
   (cases hk)
   (case [inl a] (exact (Iff.mp (in-live-iff w y (live-converged-all w)) a)))
   (case [inr b]
     (have ef := (qh-forks w h))
-    (simp [cleanup-rows cn cleanup-rows-in admitted a1 a2 a3 pn tbl-any storage storage-with storage-gather storage-seeds
+    (simp [cleanup-rows cn cleanup-rows-in admitted a1 a2 a3 tbl-any storage storage-with storage-gather storage-seeds
            ef fork-keep rn tbl-gather anc-close anc-all reach-mem] at b)))
 ;; live is the root scope
 (a/theorem live-root [w :- World, y :- Nat]
@@ -770,7 +785,7 @@
                     t12-complete t-schedule t-take t-finalize t-open-scope t-finally-enter t-finally-exit t-finally-leave t-slice-exit
                     t21-release-world tok-run run-find comp-find edge-find resource-find resource-has source-find rn cn en zn sn hr
                     tbl-find tbl-has refuse in-cleanup arm-refused await-refused take-refused complete-refused fins-open opt-test
-                    t-own own-ok t-owned-done t-drain t28-retire-local t-reject t27-rerun fn0 tbl-any]))
+                    t-own own-ok t-owned-done t-drain t28-retire-local t-reject t27-rerun t-inherit fn0 tbl-any]))
   (all_goals (cases hh)))
 
 ;; Theorem (refusal): in a quiet world with quiet-world-inv every item is refused (host items by host-item-refused: no

@@ -54,6 +54,24 @@ spindel.skip)."
   {:date "2026-12-01" :commit "57bd653d" :gate "oracle (spec §0)"
    :run "`clojure -M:oracle '{:seed 20261204 :count 250}'`: 250 programs, 198 `[:rerun c]` commits, at load about 22"
    :result "pass"}
+  {:date "2026-12-01" :commit "3feb14ce" :gate "formal suite (roots 5 and 6, `Item.inherit`, merged with #396)"
+   :run "`clojure -M:test`: 400 tests, 211,715 assertions; 18,362 kernel-checked theorems"
+   :result "pass, including the fingerprints re-pinned for `Item.inherit`, the derived-world cells and T21/GK"}
+  {:date "2026-12-01" :commit "3feb14ce" :gate "oracle (spec §0), savepoint fragments in the default pool"
+   :run "`clojure -M:oracle '{:seed 20261210 :count 250}'`: 250 programs; 54 savepoint fragments (`:savepoint-cycle` 15, `-fork` 21, `-instance` 18); and the three alone (`{:pool :model-gap :count 96 :seed 20261209}`, now `:savepoint`, at 77841054): 96 programs, 288 schedules, against engine-v2 9a2cd9b8"
+   :result "pass: strict replay"}
+  {:date "2026-12-01" :commit "3feb14ce" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "20e1c832" :gate "formal suite (review of #404: task-run guard, projected roots 5 and 6, samples 88-91)"
+   :run "`clojure -M:test`: 403 tests, 211,827 assertions; 18,362 kernel-checked theorems"
+   :result "pass; sample 91's two known gaps pinned (`savepoint-root-sample-91-known-gaps`)"}
+  {:date "2026-12-02" :commit "20e1c832" :gate "oracle (spec §0), roots 5 and 6 projected"
+   :run "`clojure -M:oracle '{:seed 20261211 :count 250}'`: 250 programs against engine-v2 9a2cd9b8"
+   :result "pass: strict replay"}
+  {:date "2026-12-02" :commit "20e1c832" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
@@ -65,9 +83,9 @@ spindel.skip)."
   {:id "I2" :title "referential integrity" :status :partial
    :theorems [step-well-formed-total step-chain-start i2-live-basis-target i2-live-basis-after-comp-del i2-live-basis-after-filter i2-member-edge-after-filter step-chain]
    :gap "Edges reference existing rows. Both bases of an awake live computation point into live; an existing member of those bases survives deletion of a computation outside live and Rule R filtering; the filter keeps existing member edges of every activation in a normalized world. Open: basis validity across raw edits and provisional demotions, and member existence across raw and normalize for task and stale computation runs."}
-  {:id "I3" :title "liveness" :status :partial
+  {:id "I3" :title "liveness" :status :proved
    :theorems [step-i3-inv]
-   :gap "Proved for the roots as modelled, but roots 5 and 6 are vacuous in layer 1: no transition creates a publication or a pending activation, so a row the spec keeps through them is outside the statement (open-questions 3, notes/hardening-2026-12.md item 7)."}
+   :gap "None for Item steps. Roots 5 and 6 are live in layer 1: T17 records the world's own publications (`arm-pub`), which stay roots after T21 until resumed or abandoned; a derived world (fork, fork effect, instance) starts with `Item.inherit` (no own publication, the instance's pending activation); an armed savepoint retains its parked run's entity (docs/readings.md R3.1-3). The oracle's savepoint fragments, in its default pool, and samples 88-90 replay them strictly against the engine, both projections carrying roots 5 and 6; the order of T28 and a derived world's collection differs (sample 91, a known gap, readings R3.1-3). Known weakness: own publications are outside `all-ids`, so I3 and the quiet-world closure (`quiet-rows`) say nothing about publication rows; that a publication id is never a scope id is not proved (a new invariant part)."}
   {:id "I4" :title "work is reachable" :status :proved
    :theorems [reach-i4 step-i4-p3 step-chain-to-i1-runs]
    :gap "None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`."}
@@ -91,7 +109,7 @@ spindel.skip)."
    :gap "None for Item steps."}
   {:id "I11a" :title "retention from obligations" :status :partial
    :theorems [step-i11a-total]
-   :gap "Item steps, with `pending-activation` and publications among the obligations only as modelled: roots 5 and 6 are vacuous in layer 1 (see I3). The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}
+   :gap "Item steps, roots 5 and 6 included (see I3). The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}
   {:id "I11b" :title "bounded fan-out" :status :out-of-scope
    :theorems []
    :gap "A census gate by design (spec §12): the row bound is measured, not proved."}
@@ -150,4 +168,4 @@ spindel.skip)."
    :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
   {:id "G5" :title "verification gate (spec §0)" :status :partial
    :theorems [inv-step inv-bump reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
-   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2)."}]}
+   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I11a, I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2)."}]}

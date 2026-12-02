@@ -43,7 +43,7 @@ Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
 Assessment: **spec aligned**. G5 now states what the gate proves, per `formal/STATUS.md`: what is
 proved for every world reachable by `Item`s (I4's first half and L1 through `reach-i4`/`reach-l1`, for
 layer-1 worlds only, since `sysinv` carries only `inv`), I8 under the `cur-closed` guard, the partial
-items (I1 as the model states it, I2, I6, I7, I3 and I11a while roots 5 and 6 are vacuous, I12's
+items (I1 as the model states it, I2, I6, I7, I11a's lexical and world-close parts, I12's
 budget, I15, I16), I11b as a census gate, and what lies outside the inductions (T23–T26; T27 is an `Item`
 and the allocator skips are reachability steps since formal/kind2-proofs). §11 item 2 says the same.
 
@@ -112,6 +112,56 @@ Model: `formal/src/spindel/retain.clj:201-202`; `host-cred` includes a wait edge
 (`formal/src/spindel/state.clj:212-213`). This matches root 7 (`docs/engine-spec.md` §3.1).
 Assessment: **sound**. Note that `host-cred` also exempts these edges from "creditor is an activation"
 in `well-formed` (`formal/src/spindel/edits.clj:403-405`). That is the source of reading I5-1.
+
+**R3.1-3. Roots 5 and 6 key on the savepoint resource (branch `formal/savepoint-roots`).**
+Spec: root 5 "the pending activation" and root 6 "a publication with handles whose savepoint edge is armed"
+(`docs/engine-spec.md` §3.1); §3.2 "the savepoint edge's debtor is the parked run's body entity".
+Model: T17 with kind `rk-savepoint` records one of the world's own publications in `World.pubs`, keyed by the
+resource id (`arm-pub`, `formal/src/spindel/engine.clj`). `armed-pub` (root 6) holds while that resource is an
+armed savepoint; root 5 is `pending-act`, the instance's pending savepoint resource. An armed savepoint resource
+retains its owner run (`res-contrib`, `formal/src/spindel/retain.clj`), and the run retains its entity while it
+is alive (`run-contrib`). So both roots reach exactly the entity the engine holds (`savepoint-held?`: its alive
+run owns an armed `:savepoint` resource in `W-ARMED` or named by `W-PENDING-ACT`), the same set verify's
+`savepoint-roots` computes. Only a task run arms a savepoint (T17's `arm-allowed`, §8.2 S1 "Where"; the engine's
+`savepoint-effect!` refuses a computation body), so the owner run `res-contrib` retains is a task's, as in
+`savepoint-held?`. T17 inserts the row with handles 0; the host's handle count on it (`new-pub-handle`) is
+bookkeeping no retention reads: roots key on the armed resource, own publications are no §3.4 admission and are
+outside `all-ids` (publications are host data, §8.2). T21 abandons the pending activation
+(root 5) with the host's roots, but keeps the own publications: the spec's T21 row revokes observe callbacks, pins
+and `pending-activation` only, and the engine's `release-world*` keeps `W-ARMED`. So a pending publication stays a
+root after T21 until it is resumed or abandoned (decided 2026-12-01; the model cleared them before, which the
+fidelity replay against the engine of spindel#396 showed). GK (`host-roots-revoked-pending-rest`) states, once
+released, no pending activation, no pin and no host-creditor edge, and nothing about publications.
+A derived world (fork, fork effect, instance) starts with `Item.inherit z` (`t-inherit`): its own publications
+start empty (§8.1; the parent's savepoints are dormant there, root 6 stays with the parent) and its pending
+activation is z (the instance's savepoint resource, 0 for a fork); Rule R follows at once, as after every item.
+The engine runs that pass at the child's first gate entry, before its first item (§8.1 F6, spindel#396).
+Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint fragments (`:savepoint-cycle`,
+`:savepoint-cycle-fork`, `:savepoint-cycle-instance`, now in its default pool) and the three fidelity fixtures
+(a fork whose first item observes C; an instance's demotion epoch; a release with a pending publication), recorded
+as samples 88-90 with T21 meeting a pending publication. Both projections carry root 6 (`:armed-pubs`: the own
+publications whose savepoint is armed, the engine's `W-ARMED`) and root 5 (`:pending-activation`, while it names an
+armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed.
+T28 (`[:retire-local]`, Z#77): the engine retires a derived world's fork-local runs first and then collects; the
+model's `inherit` collects at birth, before the child's `[:retire-local]`. They disagree when what only the parent's
+publication held waits on a fork-local task (sample 91: the collected computation's validity is its dep edges in
+the engine, the sentinel in the model, because the engine delivers `::forked` before the collection). Pinned as a
+known gap (`oracle_test/savepoint-root-sample-91-known-gaps`) pending a decision on the order.
+Assessment: **sound**, matches the engine and verify.
+
+**R3.1-4 (guard). T17 refuses a savepoint arm in a released world, and in a computation run** (`arm-allowed`,
+`formal/src/spindel/engine.clj`). The second is §8.2 S1 "Where": the engine's `savepoint-effect!` refuses a
+computation body before any state change (`core.cljc`, "savepoint in a computation body is not supported"), so
+a model refusal is its counterpart. Spec §8.2 S1: "Not after T21 (2026-12-01): no savepoint is armed in a released
+world". The engine refuses it: `savepoint-effect!` fails with `::released` in a released world and changes nothing
+(spindel#402, `fix/release-settles-waiters` dda08554; engine test
+`savepoint_test/no-savepoint-is-armed-in-a-released-world`). Before #402 the arm was reachable: T21's root-scope
+cascade does not reach a task owned by a computation's run scope (parent nil), whose run could stay alive after
+T21 and arm. The model allows tasks with owner 0 (reading I1-2), so its invariants do not exclude the case either;
+the guard states the spec's rule. GK does not depend on it (it states nothing about publications).
+Assessment: **sound** (faithful guard: the engine refuses the arm, spec §8.2 S1, #402; approved 2026-12-01).
+The engine test above is the evidence: the refusal throws in the body before any commit, so the engine's log has
+no `[:arm …]` entry to replay, and an oracle sample of that test could not exercise `arm-allowed`.
 
 ### §3.2 Retention edges
 
@@ -318,8 +368,9 @@ The oracle compares owners, so a disagreement would show as a divergence. Fuel s
 "TODO").
 Assessment: **sound, dead branch**. No layer-1 transition creates an edge of kind `ek-savepoint`
 (the constant is used only by `fire-savepoint-todo`'s dispatch and `sp-edge-of`): layer 1 represents
-a savepoint as an offload-kind resource with a wait edge (`rk-savepoint`,
-`formal/src/spindel/layer2/sys.clj:87`). The TODO should say so; see also roots 5 and 6 (open-questions 3).
+a savepoint as a resource of its own kind with a wait edge (`rk-savepoint`, `formal/src/spindel/state.clj`).
+The TODO should say so. Roots 5 and 6 key on the savepoint resource
+instead (R3.1-3).
 
 **R-T2-1. Deltas are not modelled (A#1). Rerun sources are implicit, not created by T1**
 (`formal/src/spindel/step.clj:137-141`).

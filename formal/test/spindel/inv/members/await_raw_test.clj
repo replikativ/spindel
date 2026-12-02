@@ -99,7 +99,8 @@
    (drain ids) false
    (retire-local v) false
    (reject st x) false
-   (rerun c) true)),
+   (rerun c) true
+   (inherit z) false)),
  loser-task
  (a/defn
   loser-task

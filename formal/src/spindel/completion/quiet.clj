@@ -4,8 +4,9 @@
 
     stays-released rb w   well-formed w and (b -> released w): the bundle copy of every well-formed lemma of the step
                (`step-stays-released`), so released stays released (`step-released`).
-    host-roots-revoked w       well-formed w and K (`host-roots-revoked-rest` = `host-roots-revoked-pending-rest` and `host-roots-revoked-handles-rest`): pending-act = 0, no publication
-               row, and once released no pin and no host-creditor edge (`host-roots-revoked-pending-rest`) and every computation,
+    host-roots-revoked w       well-formed w and K (`host-roots-revoked-rest` = `host-roots-revoked-pending-rest` and `host-roots-revoked-handles-rest`): once
+               released, pending-act = 0, no pin and no host-creditor edge (`host-roots-revoked-pending-rest`; the own
+               publications stay roots until resumed or abandoned) and every computation,
                task and source has handle count 0 (`host-roots-revoked-handles-rest`, `hz-all`); `step-k`, `k-empty`. On the
                generic tree; its table (`tree/part! GK`) says where the base proof is not enough: where
                an edge is inserted (track, reactivation, await, take: no host root, `host-free`; T8,
@@ -119,16 +120,17 @@
   (exact g2))
 
 ;; ===========================================================================
-;; Part B. K: no pending activation, no publication, and once released no pin and no host-creditor
-;; edge (the roots T21 revokes stay revoked: T8, T22 and pin are refused by transition once released)
+;; Part B. K: once released no pending activation, no pin and no host-creditor edge (the roots T21 revokes stay
+;; revoked: T8, T22 and pin are refused by transition once released). The own publications (root 6) are not among
+;; them: a pending publication stays a root after T21 until it is resumed or abandoned.
 ;; ===========================================================================
 
-(a/defn pub-absent [p :- PubRow] Bool false)
 (a/defn host-free [w :- World, e :- EdgeRow] Bool (Bool.or (Bool.not (:released w)) (not-host e)))
+;; §3.1 root 5 (a pending activation) is a live root before release; T21 abandons it with the host's roots, so the
+;; facts hold once released
 (a/defn host-roots-revoked-pending-rest [w :- World] Bool
-  (Bool.and (Nat.beq (:pending-act w) 0)
-   (Bool.and (tbl-all pub-absent (:pubs w))
-    (Bool.or (Bool.not (:released w)) (Bool.and (nats-empty (:pins w)) (tbl-all not-host (:edges w)))))))
+  (Bool.or (Bool.not (:released w))
+   (Bool.and (Nat.beq (:pending-act w) 0) (Bool.and (nats-empty (:pins w)) (tbl-all not-host (:edges w))))))
 ;; C1 quiet half, step (1): once released, every computation, task and source has handle count 0
 ;; (T21 zeroes them; transition refuses handle-new and every creation once released, Q8)
 (a/defn h0-c [c :- CompRow] Bool (Nat.beq (:handles c) 0))
@@ -154,19 +156,16 @@
 ;; the rest part from the fields it reads
 (a/theorem host-roots-revoked-pending-rest-mono [w :- World, w2 :- World]
   (=> (= (:pending-act w2) (:pending-act w)) (= (:released w2) (:released w)) (= (:pins w2) (:pins w))
-      (=> (= (tbl-all pub-absent (:pubs w)) true) (= (tbl-all pub-absent (:pubs w2)) true))
       (=> (= (tbl-all not-host (:edges w)) true) (= (tbl-all not-host (:edges w2)) true))
       (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest w2) true))
-  (intros e1 e2 e3 hp he h)
-  (simp only [host-roots-revoked-pending-rest Bool.and_eq_true] at h)
-  (have p2 := (hp (And.left (And.right h))))
-  (have r := (And.right (And.right h)))
-  (simp only [host-roots-revoked-pending-rest e1 e2 e3 p2 (And.left h) Bool.true_and])
+  (intros e1 e2 e3 he h)
+  (simp only [host-roots-revoked-pending-rest e1 e2 e3])
   (cases hr (:released w))
   (case [false] (simp only [Bool.not_false Bool.true_or]))
   (case [true]
-    (simp only [hr Bool.not_true Bool.false_or Bool.and_eq_true] at r)
-    (simp only [Bool.not_true Bool.false_or (And.left r) (he (And.right r)) Bool.and_self])))
+    (simp only [host-roots-revoked-pending-rest hr Bool.not_true Bool.false_or Bool.and_eq_true] at h)
+    (simp only [Bool.not_true Bool.false_or (And.left h) (And.left (And.right h))
+                (he (And.right (And.right h))) Bool.and_self])))
 
 (a/theorem nh-upd [x :- Nat, f :- (=> EdgeRow EdgeRow),
                    hk :- (forall [e :- EdgeRow] (= (:kind (f e)) (:kind e))),
@@ -175,8 +174,6 @@
   (have hf (forall [e :- EdgeRow] (= (not-host (f e)) (not-host e))))
   (intro e) (simp only [not-host host-cred (hk e) (hc e)])
   (exact (tbl-all-upd-same EdgeRow edge-id x f not-host hf es)))
-(a/theorem pa-all [ps :- (List PubRow)] (=> (= (tbl-all pub-absent ps) true) (= ps (List.nil PubRow)))
-  (intro h) (cases ps) (case [nil] (rfl)) (case [cons p t] (simp [tbl-all pub-absent] at h)))
 
 (a/theorem host-roots-revoked-pending-rest-edge-upd [w :- World, x :- Nat, f :- (=> EdgeRow EdgeRow),
                              hk :- (forall [e :- EdgeRow] (= (:kind (f e)) (:kind e))),
@@ -184,7 +181,7 @@
   (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (edge-upd w x f)) true))
   (intro h)
   (have e (= (:edges (edge-upd w x f)) (tbl-upd edge-id x f (:edges w)))) (rfl)
-  (exact (host-roots-revoked-pending-rest-mono w (edge-upd w x f) (rfl) (rfl) (rfl) (fn [q :- (= (tbl-all pub-absent (:pubs w)) true)] q)
+  (exact (host-roots-revoked-pending-rest-mono w (edge-upd w x f) (rfl) (rfl) (rfl)
            (fn [q :- (= (tbl-all not-host (:edges w)) true)] (Eq.trans (congrArg (tbl-all not-host) e) (Eq.trans (nh-upd x f hk hc (:edges w)) q))) h)))
 (a/theorem host-roots-revoked-pending-rest-mark-edge [w :- World, x :- Nat] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (mark-edge w x)) true))
   (intro h)
@@ -205,7 +202,7 @@
 (a/theorem host-roots-revoked-pending-rest-edge-del [w :- World, x :- Nat] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (edge-del w x)) true))
   (intro h)
   (have e (= (:edges (edge-del w x)) (tbl-del edge-id x (:edges w)))) (rfl)
-  (exact (host-roots-revoked-pending-rest-mono w (edge-del w x) (rfl) (rfl) (rfl) (fn [q :- (= (tbl-all pub-absent (:pubs w)) true)] q)
+  (exact (host-roots-revoked-pending-rest-mono w (edge-del w x) (rfl) (rfl) (rfl)
            (fn [q :- (= (tbl-all not-host (:edges w)) true)]
              (Eq.trans (congrArg (tbl-all not-host) e)
                (tbl-all-del EdgeRow edge-id x not-host not-host (fn [r :- EdgeRow, a1 :- (= (not-host r) true), a2 :- (= (Nat.beq (edge-id r) x) false)] a1) (:edges w) q))) h)))
@@ -217,27 +214,22 @@
     (all_goals (simp only [remove-edge hf hm]))
     (all_goals (exact (host-roots-revoked-pending-rest-edge-del w x h)))))
 (a/theorem host-roots-revoked-pending-rest-filter-edges [w :- World, w2 :- World, p :- (=> EdgeRow Bool)]
-  (=> (= (:pending-act w2) (:pending-act w)) (= (:released w2) (:released w)) (= (:pins w2) (:pins w)) (= (:pubs w2) (:pubs w))
+  (=> (= (:pending-act w2) (:pending-act w)) (= (:released w2) (:released w)) (= (:pins w2) (:pins w))
       (= (:edges w2) (tbl-filter p (:edges w))) (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest w2) true))
-  (intros e1 e2 e3 e4 e5 h)
-  (exact (host-roots-revoked-pending-rest-mono w w2 e1 e2 e3 (fn [q :- (= (tbl-all pub-absent (:pubs w)) true)] (Eq.trans (congrArg (tbl-all pub-absent) e4) q))
+  (intros e1 e2 e3 e5 h)
+  (exact (host-roots-revoked-pending-rest-mono w w2 e1 e2 e3
            (fn [q :- (= (tbl-all not-host (:edges w)) true)] (Eq.trans (congrArg (tbl-all not-host) e5) (tbl-all-filter EdgeRow not-host p (:edges w) q))) h)))
 (a/theorem host-roots-revoked-pending-rest-drop-cred [w :- World, a :- Nat] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (drop-cred-edges w a)) true))
-  (intro h) (exact (host-roots-revoked-pending-rest-filter-edges w (drop-cred-edges w a) (cred-ne a) (rfl) (rfl) (rfl) (rfl) (rfl) h)))
+  (intro h) (exact (host-roots-revoked-pending-rest-filter-edges w (drop-cred-edges w a) (cred-ne a) (rfl) (rfl) (rfl) (rfl) h)))
 (a/theorem host-roots-revoked-pending-rest-drop-edges [w :- World, p :- (=> EdgeRow Bool)] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (drop-edges w p)) true))
-  (intro h) (exact (host-roots-revoked-pending-rest-filter-edges w (drop-edges w p) p (rfl) (rfl) (rfl) (rfl) (rfl) h)))
+  (intro h) (exact (host-roots-revoked-pending-rest-filter-edges w (drop-edges w p) p (rfl) (rfl) (rfl) (rfl) h)))
 (a/theorem host-roots-revoked-pending-rest-filter [w :- World, K :- (=> Nat Bool)] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (filter-world K w)) true))
   (intro h)
   (exact (host-roots-revoked-pending-rest-mono w (filter-world K w) (rfl) (rfl) (rfl)
-           (fn [q :- (= (tbl-all pub-absent (:pubs w)) true)] (tbl-all-keep-same PubRow K pub-id pub-absent (:pubs w) q))
            (fn [q :- (= (tbl-all not-host (:edges w)) true)] (tbl-all-keep-same EdgeRow K edge-id not-host (:edges w) q)) h)))
 (a/theorem host-roots-revoked-pending-rest-pub-upd [w :- World, x :- Nat, f :- (=> PubRow PubRow)] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (pub-upd w x f)) true))
   (intro h)
-  (have e (= (:pubs (pub-upd w x f)) (tbl-upd pub-id x f (:pubs w)))) (rfl)
-  (exact (host-roots-revoked-pending-rest-mono w (pub-upd w x f) (rfl) (rfl) (rfl)
-           (fn [q :- (= (tbl-all pub-absent (:pubs w)) true)]
-             (Eq.trans (congrArg (tbl-all pub-absent) e) (Eq.trans (tbl-all-upd-same PubRow pub-id x f pub-absent (fn [p :- PubRow] (rfl)) (:pubs w)) q)))
-           (fn [q :- (= (tbl-all not-host (:edges w)) true)] q) h)))
+  (exact (host-roots-revoked-pending-rest-mono w (pub-upd w x f) (rfl) (rfl) (rfl) (fn [q :- (= (tbl-all not-host (:edges w)) true)] q) h)))
 ;; a new edge that is not a host root, or the world is not released
 (a/theorem host-free-rel [w :- World, e :- EdgeRow] (=> (= (host-free w e) true) (= (:released w) true) (= (not-host e) true))
   (intros hf hr) (simp only [host-free hr Bool.not_true Bool.false_or] at hf) (exact hf))
@@ -246,25 +238,22 @@
   (intros h1 h2) (simp only [tbl-all h1 h2 Bool.and_self]))
 (a/theorem host-roots-revoked-pending-rest-mono-rel [w :- World, w2 :- World]
   (=> (= (:pending-act w2) (:pending-act w)) (= (:released w2) (:released w)) (= (:pins w2) (:pins w))
-      (=> (= (tbl-all pub-absent (:pubs w)) true) (= (tbl-all pub-absent (:pubs w2)) true))
       (=> (= (:released w) true) (= (tbl-all not-host (:edges w)) true) (= (tbl-all not-host (:edges w2)) true))
       (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest w2) true))
-  (intros e1 e2 e3 hp he h)
-  (simp only [host-roots-revoked-pending-rest Bool.and_eq_true] at h)
-  (have p2 := (hp (And.left (And.right h))))
-  (have r := (And.right (And.right h)))
-  (simp only [host-roots-revoked-pending-rest e1 e2 e3 p2 (And.left h) Bool.true_and])
+  (intros e1 e2 e3 he h)
+  (simp only [host-roots-revoked-pending-rest e1 e2 e3])
   (cases hr (:released w))
   (case [false] (simp only [Bool.not_false Bool.true_or]))
   (case [true]
-    (simp only [hr Bool.not_true Bool.false_or Bool.and_eq_true] at r)
-    (simp only [Bool.not_true Bool.false_or (And.left r) (he hr (And.right r)) Bool.and_self])))
+    (simp only [host-roots-revoked-pending-rest hr Bool.not_true Bool.false_or Bool.and_eq_true] at h)
+    (simp only [Bool.not_true Bool.false_or (And.left h) (And.left (And.right h))
+                (he hr (And.right (And.right h))) Bool.and_self])))
 ;; a new edge that is not a host root, or the world is not released
 (a/theorem host-roots-revoked-pending-rest-insert [w :- World, e :- EdgeRow] (=> (= (host-free w e) true) (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (insert-edge-fresh w e)) true))
   (intros hf h)
   (have e1 (= (:edges (insert-edge-fresh w e)) (List.cons EdgeRow (edge-set-marked false (edge-set-id (:next-id w) e)) (:edges w)))) (rfl)
   (have nh (= (not-host (edge-set-marked false (edge-set-id (:next-id w) e))) (not-host e))) (rfl)
-  (exact (host-roots-revoked-pending-rest-mono-rel w (insert-edge-fresh w e) (rfl) (rfl) (rfl) (fn [q :- (= (tbl-all pub-absent (:pubs w)) true)] q)
+  (exact (host-roots-revoked-pending-rest-mono-rel w (insert-edge-fresh w e) (rfl) (rfl) (rfl)
            (fn [hr :- (= (:released w) true), q :- (= (tbl-all not-host (:edges w)) true)]
              (Eq.trans (congrArg (tbl-all not-host) e1) (nh-cons _ _ (Eq.trans nh (host-free-rel w e hf hr)) q)))
            h)))
@@ -438,8 +427,6 @@
   (intro h) (apply host-roots-revoked-rest-mk) (exact (host-roots-revoked-pending-rest-drop-edges w p (host-roots-revoked-rest-k0 w h))) (exact (gh-drop-edges w p (host-roots-revoked-rest-gh w h))))
 (a/theorem host-roots-revoked-rest-filter [w :- World, K :- (=> Nat Bool)] (=> (= (host-roots-revoked-rest w) true) (= (host-roots-revoked-rest (filter-world K w)) true))
   (intro h) (apply host-roots-revoked-rest-mk) (exact (host-roots-revoked-pending-rest-filter w K (host-roots-revoked-rest-k0 w h))) (exact (gh-filter w K (host-roots-revoked-rest-gh w h))))
-(a/theorem host-roots-revoked-rest-pub-upd [w :- World, x :- Nat, f :- (=> PubRow PubRow)] (=> (= (host-roots-revoked-rest w) true) (= (host-roots-revoked-rest (pub-upd w x f)) true))
-  (intro h) (apply host-roots-revoked-rest-mk) (exact (host-roots-revoked-pending-rest-pub-upd w x f (host-roots-revoked-rest-k0 w h))) (exact (Eq.trans (rfl) (host-roots-revoked-rest-gh w h))))
 (a/theorem host-roots-revoked-rest-insert [w :- World, e :- EdgeRow] (=> (= (host-free w e) true) (= (host-roots-revoked-rest w) true) (= (host-roots-revoked-rest (insert-edge-fresh w e)) true))
   (intros hf h) (apply host-roots-revoked-rest-mk) (exact (host-roots-revoked-pending-rest-insert w e hf (host-roots-revoked-rest-k0 w h))) (exact (Eq.trans (rfl) (host-roots-revoked-rest-gh w h))))
 (a/theorem host-roots-revoked-insert-edge-fresh [w :- World, e :- EdgeRow]
@@ -487,7 +474,7 @@
 (swap! (:renames GK) assoc 'well-formed-parts 'host-roots-revoked-parts
        'well-formed-insert-edge-fresh 'host-roots-revoked-insert-edge-fresh 'well-formed-insert-edge-checked 'host-roots-revoked-insert-edge-checked)
 
-(defpart GK :reads '[comps edges pending-act pins pubs released sources tasks])
+(defpart GK :reads '[comps edges pending-act pins released sources tasks])
 (prim! GK 'well-formed-edge-upd '(host-roots-revoked-rest-edge-upd w x f hk hc R))
 (prim! GK 'well-formed-mark-edge '(host-roots-revoked-rest-mark-edge w x R))
 (prim! GK 'well-formed-unmark-edge '(host-roots-revoked-rest-unmark-edge w x R))
@@ -496,7 +483,6 @@
 (prim! GK 'well-formed-drop-act '(host-roots-revoked-rest-drop-act w a R))
 (prim! GK 'well-formed-drop-edges '(host-roots-revoked-rest-drop-edges w p R))
 (prim! GK 'well-formed-filter-world '(host-roots-revoked-rest-filter w K R))
-(prim! GK 'well-formed-pub-upd '(host-roots-revoked-rest-pub-upd w x f R))
 (prim! GK 'well-formed-comp-del-unref '(host-roots-revoked-rest-comp-del w x R))
 
 ;; row edits: a zero count stays zero (default: the count is copied); handle-new's h1 only while not released
@@ -580,7 +566,8 @@
           well-formed-t21-release-world host-roots-revoked-t21-release-world
           well-formed-serve-or        host-roots-revoked-serve-or
           well-formed-await-wire      host-roots-revoked-await-wire
-          well-formed-await-raw       host-roots-revoked-await-raw}
+          well-formed-await-raw       host-roots-revoked-await-raw
+          well-formed-t-inherit       host-roots-revoked-t-inherit}
   ;; ---- sites: the row edits that set a handle count; the creations (their cells take the guard first)
   :sites (merge gk-row-sites
                 (tree/row-sites 'well-formed-comp-ins-fresh (constantly true) (fn [F] (list 'host-roots-revoked-comp-ins-fresh 'w F 'h2 'h0 'h1 'h3)))
@@ -652,27 +639,21 @@
 ;; pin and unpin
 (a/theorem gk0-set-pins-cons [w :- World, x :- Nat] (=> (= (world-released w) false) (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (set-pins w (List.cons Nat x (:pins w)))) true))
   (intros hr h) (simp only [world-released] at hr)
-  (simp only [host-roots-revoked-pending-rest Bool.and_eq_true] at h)
   (have hr2 (= (:released (set-pins w (List.cons Nat x (:pins w)))) false)) (exact hr)
-  (simp only [host-roots-revoked-pending-rest hr2 Bool.not_false Bool.or_true Bool.and_true])
-  (simp only [Bool.and_eq_true]) (exact (And.intro (And.left h) (And.intro (And.left (And.right h)) True.intro))))
+  (simp only [host-roots-revoked-pending-rest hr2 Bool.not_false Bool.true_or]))
 (a/theorem nat-del1-empty [x :- Nat, xs :- (List Nat)] (=> (= (nats-empty xs) true) (= (nats-empty (nat-del1 x xs)) true))
   (intro h) (cases xs) (case [nil] (simp only [nat-del1 nats-empty])) (case [cons y t] (simp [nats-empty] at h)))
 (a/theorem gk0-set-pins-del [w :- World, x :- Nat] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (set-pins w (nat-del1 x (:pins w)))) true))
   (intro h)
-  (simp only [host-roots-revoked-pending-rest Bool.and_eq_true] at h)
-  (have r := (And.right (And.right h)))
-  (change (= (Bool.and (Nat.beq (:pending-act w) 0)
-               (Bool.and (tbl-all pub-absent (:pubs w))
-                 (Bool.or (Bool.not (:released w))
-                   (Bool.and (nats-empty (nat-del1 x (:pins w))) (tbl-all not-host (:edges w)))))) true))
+  (change (= (Bool.or (Bool.not (:released w))
+               (Bool.and (Nat.beq (:pending-act w) 0)
+                 (Bool.and (nats-empty (nat-del1 x (:pins w))) (tbl-all not-host (:edges w))))) true))
   (cases hr (:released w))
-  (case [false]
-    (simp only [hr (And.left h) (And.left (And.right h)) Bool.not_false Bool.true_or Bool.and_self]))
+  (case [false] (simp only [Bool.not_false Bool.true_or]))
   (case [true]
-    (simp only [hr Bool.not_true Bool.false_or Bool.and_eq_true] at r)
-    (have pins := (nat-del1-empty x (:pins w) (And.left r)))
-    (simp only [hr pins (And.left h) (And.left (And.right h)) (And.right r)
+    (simp only [host-roots-revoked-pending-rest hr Bool.not_true Bool.false_or Bool.and_eq_true] at h)
+    (have pins := (nat-del1-empty x (:pins w) (And.left (And.right h))))
+    (simp only [pins (And.left h) (And.right (And.right h))
                 Bool.not_true Bool.false_or Bool.and_self])))
 
 (a/theorem host-roots-revoked-set-pins-cons [w :- World, x :- Nat] (=> (= (world-released w) false) (= (host-roots-revoked-rest w) true) (= (host-roots-revoked-rest (set-pins w (List.cons Nat x (:pins w)))) true))
@@ -686,6 +667,19 @@
   (simp only [t20-pin hg refuse]) (exact h)
   (simp only [t20-pin hg accept])
   (exact (host-roots-revoked-intro _ (well-formed-set-pins w (List.cons Nat x (:pins w)) (host-roots-revoked-well-formed w h)) (host-roots-revoked-set-pins-cons w x hr0 (host-roots-revoked-rest-of w h)))))
+;; Item.inherit: only while not released, which the facts do not constrain
+(a/theorem host-roots-revoked-t-inherit [w :- World, z :- Nat]
+  (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (case [false]
+    (simp only [t-inherit hr accept])
+    (have e (= (:released (inherit-raw w z)) false)) (exact hr)
+    (have p (= (host-roots-revoked-pending-rest (inherit-raw w z)) true))
+    (simp only [host-roots-revoked-pending-rest e Bool.not_false Bool.true_or])
+    (exact (host-roots-revoked-intro _ (well-formed-inherit-raw w z (host-roots-revoked-well-formed w h))
+             (host-roots-revoked-rest-open _ e p))))
+  (case [true] (simp only [t-inherit hr refuse]) (exact h)))
 (a/theorem host-roots-revoked-t20-unpin [w :- World, x :- Nat]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t20-unpin w x))) true))
   (intro h)
@@ -696,13 +690,11 @@
 ;; T21 revokes the roots: no pin, no host-creditor edge, no pending activation
 (a/theorem host-roots-revoked-pending-rest-revoke [w :- World] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (revoke-roots w)) true))
   (intro h)
-  (simp only [host-roots-revoked-pending-rest Bool.and_eq_true] at h)
   (have e1 (= (:edges (revoke-roots w)) (tbl-filter not-host (:edges w)))) (rfl)
-  (have e2 (= (:pubs (revoke-roots w)) (:pubs w))) (rfl)
   (have e3 (= (:released (revoke-roots w)) true)) (rfl)
   (have e4 (= (:pins (revoke-roots w)) (List.nil Nat))) (rfl)
   (have e5 (= (:pending-act (revoke-roots w)) 0)) (rfl)
-  (simp only [host-roots-revoked-pending-rest e1 e2 e3 e4 e5 (And.left (And.right h)) (tbl-all-filter-self EdgeRow not-host (:edges w))
+  (simp only [host-roots-revoked-pending-rest e1 e3 e4 e5 tbl-all (tbl-all-filter-self EdgeRow not-host (:edges w))
               nats-empty Nat.beq_refl Bool.not_true Bool.false_or Bool.and_self]))
 ;; ---- T21: revoke, then zero every handle (the fold over the comp/task/source/pub ids)
 (a/defn h0-or-c [ys :- (List Nat), c :- CompRow] Bool (Bool.or (h0-c c) (nat-mem (comp-id c) ys)))

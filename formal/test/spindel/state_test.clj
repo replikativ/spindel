@@ -23,7 +23,7 @@
     ids-ok-empty ids-unique-edges ids-ok-edges
     scope-ins-fresh-ids-ok comp-ins-fresh-ids-ok task-ins-fresh-ids-ok run-ins-fresh-ids-ok
     source-ins-fresh-ids-ok edge-ins-fresh-ids-ok act-ins-fresh-ids-ok resource-ins-fresh-ids-ok
-    pub-ins-fresh-ids-ok fork-ins-fresh-ids-ok insert-edge-fresh-ids-ok
+    fork-ins-fresh-ids-ok insert-edge-fresh-ids-ok
     mark-edge-ids-ok unmark-edge-ids-ok
     well-formed-empty well-formed-mark-edge well-formed-unmark-edge well-formed-insert-edge-fresh])
 

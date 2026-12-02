@@ -51,7 +51,7 @@
                     missing (set/difference want (apply set/intersection sets))]]
         (is (empty? extra) (str f " " k ": fields the model does not project"))
         (is (every? #(contains? (set (get @o/legacy-absent-by-sample f)) [t %]) missing) (str f " " k ": missing " missing)))
-      (is (set/subset? (disj (set (keys o/projected-fields)) :pubs) (set (map second (keys found))))
+      (is (set/subset? (set (keys o/projected-fields)) (set (map second (keys found))))
           "a table no sample exercises"))))
 
 (defn legacy-table
