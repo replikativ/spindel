@@ -160,13 +160,14 @@
      :res (tbl (:res w) (fn [z] {:owner (:owner z) :kind (kw-of res-kinds (:kind z)) :at (:at z)
                                  :phase (kw-of res-phases (:phase z))}))
      :cleanup (into (sorted-map) (map (fn [c] [(:run c) {:rows (vec (:rows c))}])) (:cleanup w))
-     ;; the own publications and the pending activation are the model's W-ARMED savepoints and W-PENDING-ACT,
-     ;; which verify.cljc does not project (`:pubs {}`, `:pending-act nil`); what they retain is compared
-     ;; through the rows (§3.1 roots 5 and 6, docs/readings.md R3.1-3)
-     :pubs {}
+     ;; §3.1 roots 6 and 5 by resource id (docs/readings.md R3.1-3), as verify.cljc projects W-ARMED and
+     ;; W-PENDING-ACT: the own publications whose savepoint is armed, and the pending activation while it names
+     ;; an armed savepoint (the engine clears it as the instance is activated)
+     :armed-pubs (into (sorted-set) (map :id) (filter #(rt/armed-pub w %) (:pubs w)))
      :forks (tbl (:forks w) (fn [f] {:child (:child f) :owner (:owner f)}))
      :pins (into (sorted-map) (frequencies (:pins w)))
-     :pending-act nil
+     :pending-activation (let [z (:pending-act w)]
+                           (when (and (pos? z) (some-> (s/resource-find w z) rt/res-held)) z))
      :released (:released w)
      :close-failures (mapv #(into {} %) (:close-failures w))
      :next-id (:next-id w)}))
@@ -297,10 +298,11 @@
                             :cont (nil0 (:cont x)) :spawned []})))
             :res (rows :res (fn [id z] (s/map->ResRow {:id id :owner (:owner z) :kind (code-of res-kinds (:kind z)) :at (:at z) :phase (code-of res-phases (:phase z))})))
             :cleanup []
-            :pubs (rows :pubs (fn [id x] (s/map->PubRow {:id id :edge (:edge x) :basis (vec (:basis x)) :handles (:handles x)})))
+            ;; root 6: an own publication per armed savepoint (its edge is the wait edge, `arm-pub-rows`)
+            :pubs (mapv (fn [z] (s/->PubRow z (+ z 2) [] 0)) (:armed-pubs p))
             :pins (vec (mapcat (fn [[x n]] (repeat n x)) (sort (:pins p))))
             :forks (rows :forks (fn [id x] (s/map->ForkRow {:id id :child (:child x) :owner (:owner x)})))
-            :pending-act (nil0 (:pending-act p))
+            :pending-act (nil0 (:pending-activation p))
             :released (boolean (:released p))
             :close-failures (mapv cleanup/map->CloseFailure (:close-failures p))
             :next-id (:next-id p)})
@@ -420,10 +422,8 @@
      :acts (rows :acts #(-> % (update :mode (partial kw-of act-modes)) (update :members (comp vec (partial sort-by second)))))
      :res (rows :res #(-> % (update :kind (partial kw-of res-kinds)) (update :phase (partial kw-of res-phases))))
      :cleanup (into (sorted-set) (keys (:cleanup p)))
-     :pubs (rows :pubs identity)
      :forks (rows :forks identity)
      :pins (into (sorted-map) (remove (comp zero? val)) (:pins p))
-     :pending-act (:pending-act p)
      :released (boolean (:released p))
      :close-failures (vec (:close-failures p))
      :next-id (:next-id p)}))
@@ -431,7 +431,7 @@
 ;; C1c stage B: the fork markers (the model's W-OWNED-N / W-NORMALIZE) are not compared row by row: the engine keeps
 ;; counts, not rows, and projects `:forks {}`. The sidecar's `:owned`/`:normalize` are compared instead
 ;; (check-observations).
-(def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res :pubs])
+(def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res])
 
 (def projected-fields
   "The fields a row carries, per table, in both projections (`world->proj` and the engine's
@@ -451,8 +451,7 @@
      [:sources :stream] (into source #{:tail})
      :edges #{:kind :creditor :debtor :cont :at :phase :marked :seen :baseline}
      :acts #{:run :mode :members :slots :remaining :cont}
-     :res #{:owner :kind :at :phase}
-     :pubs #{:edge :basis :handles}}))
+     :res #{:owner :kind :at :phase}}))
 
 (defn row-fields-key
   "The `projected-fields` key of a row of table `t` (sources: by kind when it adds fields)."
@@ -499,9 +498,14 @@
                             {:table t :id id :field f :engine (if ek? (get er f) ::absent)
                              :model (if mk? (get mr f) ::absent)}))]
         d)
-      (for [t [:cleanup :pins :pending-act :released :next-id :close-failures]
+      (for [t [:cleanup :pins :released :next-id :close-failures]
             :when (not= (get e t) (get m t))]
-        {:table t :id nil :field t :engine (get e t) :model (get m t)})))))
+        {:table t :id nil :field t :engine (get e t) :model (get m t)})
+      ;; §3.1 roots 6 and 5 (`world->proj`): compared when the engine projects them (samples recorded before
+      ;; 2026-12-01 do not)
+      (for [t [:armed-pubs :pending-activation]
+            :when (and (contains? ep t) (not= (get ep t) (get mp t)))]
+        {:table t :id nil :field t :engine (get ep t) :model (get mp t)})))))
 
 ;; ===========================================================================
 ;; Items: the model's constructor table, read from the kernel
