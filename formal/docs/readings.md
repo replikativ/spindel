@@ -152,8 +152,14 @@ Every other derived world starts with `inherit` at once, as before. The order ma
 publication held waits on a fork-local task (sample 91: the engine delivers `::forked` to the collected
 computation's parked run before collecting it, so its validity is its dep edges, #{}; collecting first gave the
 sentinel). The oracle replays the derived world's first commit as the two model items (`replay`'s `:first-items`,
-`first-commit-items`, `derive-world` in `formal/test/spindel/oracle.clj`); sample 91's child and the fork-local
-samples 51-60 replay strictly.
+`first-commit-items`, `derive-world` in `formal/test/spindel/oracle.clj`; a mismatch at the first gate entry is a
+divergence, `t28-flag`, and a derived world never entered has an empty log). Sample 91's child and the fork-local
+samples 51-60 (regenerated against engine-v2 c6cf776d) replay strictly; 51-60 do not separate the two orders (none parks a
+computation that only the parent's roots hold on a fork-local task; review of spindel#407), so the discriminating
+checks are sample 91 and the generator fragment `:savepoint-cycle-local` (default and savepoint
+pools: sample 91's shape under random schedules, through a host fork or an instance released unborn or activated),
+which diverges at the derived world's `[:retire-local]` commit when the oracle collects at derivation (seed
+20261214, program 2).
 Assessment: **sound**, matches the engine and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world, and in a computation run** (`arm-allowed`,
