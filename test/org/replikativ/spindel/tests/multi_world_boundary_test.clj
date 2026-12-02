@@ -435,30 +435,35 @@
 
 (deftest code-under-both-gates-of-a-merge-only-tries-a-gate
   ;; A watch fired by merge!(p, c)'s write runs while its thread holds p's
-  ;; and c's gates. A merge!(p, x) there must not wait for x's gate: a
-  ;; concurrent top-level merge!(x, c) holds x and waits for c.
-  (let [p (core/world)
+  ;; and c's gates. A merge!(p, x) there (x between p and c in the gate
+  ;; order) must not wait for x's gate: a concurrent transfer of c away from
+  ;; its owner x holds x (first in its order) and waits for c.
+  (let [r (core/world)
+        p (core/fork! r)
         s (binding [core/*world* p] (core/signal 1))
         x (core/fork! p {:mergeable? true})
-        c (core/fork! p {:mergeable? true})
+        c (core/fork! p {:mergeable? true :owner x})
         gc (aget ^objects c rw/W-LOCK)
         t2 (promise)
-        inner (promise)]
+        inner (promise)
+        queued (promise)]
     (core/write! (core/in-world c s) 10)
     (core/seal! c)
     (add-watch s ::w (fn [_ _ _ n]
                        (when (= n 10)
-                         (daemon #(deliver t2 (try (core/merge! x c) (catch Throwable e e))))
+                         (daemon #(deliver t2 (try (core/transfer! c r) (catch Throwable e e))))
                          (loop [k 0]
                            (when (and (not (.hasQueuedThreads ^ReentrantLock gc)) (< k 400))
                              (Thread/sleep 5) (recur (inc k))))
+                         (deliver queued (.hasQueuedThreads ^ReentrantLock gc))
                          (deliver inner (try (core/merge! p x) (catch Throwable e e))))))
     (let [[_ outer] (daemon #(core/merge! p c))
           m (deref outer 6000 ::stuck)
           dl (.findDeadlockedThreads (ManagementFactory/getThreadMXBean))]
+      (is (true? (deref queued 100 false)) "the fixture: the transfer holds x and waits for c")
       (is (true? m) "the outer merge returned")
       (is (false? (deref inner 2000 ::stuck)) "the merge under both gates refused: x's gate was held")
-      (is (boolean? (deref t2 6000 ::stuck)) "the concurrent merge returned")
+      (is (boolean? (deref t2 6000 ::stuck)) "the transfer returned")
       (is (nil? dl) "no JVM-detected deadlock"))
     (remove-watch s ::w)))
 
