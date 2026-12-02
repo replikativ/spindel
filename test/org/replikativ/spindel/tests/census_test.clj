@@ -134,6 +134,54 @@
     (is (every? #(nil? (.get ^java.lang.ref.WeakReference %)) refs))
     (is (= {:scope 1} (census w)))))
 
+(deftype ^:private Loud []
+  Object
+  (hashCode [_] (throw (ex-info "hashCode called" {})))
+  (equals [_ _] (throw (ex-info "equals called" {}))))
+
+(defrecord ^:private Holder [xs])
+
+(deftest verification-logs-payloads-without-touching-them
+  ;; §11.4: production, rows-only and verify worlds accept the same writes
+  ;; and deliver the same watch calls. The log interns arbitrary payloads by
+  ;; identity (no hashCode, equals or forcing) and encodes structure only
+  ;; for scalars and persistent collections.
+  (let [payloads {:throwing-lazy #(lazy-seq (throw (ex-info "forced" {})))
+                  :infinite-lazy #(iterate inc 0)
+                  :loud-type #(->Loud)
+                  :record-with-lazy #(->Holder (lazy-seq (throw (ex-info "forced" {}))))
+                  :vector-of-lazy #(vector 1 (lazy-seq (throw (ex-info "forced" {}))))}
+        run (fn [opts mk]
+              (let [w (core/world opts) watched (atom 0)]
+                (binding [core/*world* w]
+                  (let [s (core/signal 0) p (mk)]
+                    (add-watch s :w (fn [_ _ _ _] (swap! watched inc)))
+                    [(try (core/write! s p) :accepted (catch Exception e [:threw (ex-message e)]))
+                     @watched
+                     (identical? p (core/value s 1000 ::timeout))]))))]
+    (doseq [[label mk] payloads]
+      (testing (name label)
+        (is (= [[:accepted 1 true] [:accepted 1 true] [:accepted 1 true]]
+               (mapv #(run % mk) [{} {:verify-rows? true} {:verify? true}])))))))
+
+(deftest an-unchanged-result-is-logged-as-the-kept-one
+  ;; a lazy result interns by identity: an equal (=) re-computed result is
+  ;; logged as the kept one, so the model sees the same value (no version)
+  (let [w (core/world {:verify? true}) seen (atom [])]
+    (binding [core/*world* w]
+      (let [s (core/signal 0)
+            c (spin (track s) (map inc [1 2 3]))]
+        (core/observe! c (fn [v _] (swap! seen conj (vec v))))
+        (core/write! s 1)
+        (core/write! s 2)
+        (is (= [[2 3 4]] @seen) "unchanged: one delivery")
+        (let [log (core/host-call! w #(vec (aget ^objects w org.replikativ.spindel.impl.rows/W-LOG)))
+              results (keep (fn [{:keys [item accepted]}]
+                              (when (and accepted (= :complete (first item))) (nth item 3)))
+                            log)]
+          (is (= 3 (count results)))
+          (is (apply = results)))))))
+
 (deftest combinator-captures-are-reclaimed
   (doseq [kind [:parallel :race :timeout]]
     (testing (name kind)

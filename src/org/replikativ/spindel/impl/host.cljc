@@ -23,6 +23,52 @@
   #?(:clj (mapv (fn [^java.util.Map$Entry e] [(.getKey e) (.getValue e)]) (.entrySet ^java.util.Map m))
      :cljs (mapv vec (es6-iterator-seq (.entries m)))))
 
+;; A weak identity map: keys are held weakly and compared by identity, so a
+;; lookup never calls a key's own hashCode or equals (user code). JVM: a
+;; WeakHashMap compares by equals; here the key is wrapped in a weak
+;; reference carrying the identity hash, and collected keys are purged on the
+;; next access. JS: a WeakMap is one.
+#?(:clj
+   (deftype WeakId [^java.lang.ref.WeakReference ref ^int h]
+     Object
+     (hashCode [_] h)
+     (equals [this o]
+       (or (identical? this o)
+           (and (instance? WeakId o)
+                (let [x (.get ref)]
+                  (and (some? x) (identical? x (.get ^java.lang.ref.WeakReference (.-ref ^WeakId o))))))))))
+
+#?(:clj (deftype WeakIdMap [^java.util.HashMap m ^java.util.IdentityHashMap keys ^java.lang.ref.ReferenceQueue q]))
+
+(defn weak-id-map []
+  #?(:clj (WeakIdMap. (java.util.HashMap.) (java.util.IdentityHashMap.) (java.lang.ref.ReferenceQueue.))
+     :cljs (js/WeakMap.)))
+
+#?(:clj
+   (defn- wid-purge! [^WeakIdMap wm]
+     (loop []
+       (when-let [r (.poll ^java.lang.ref.ReferenceQueue (.-q wm))]
+         (when-let [k (.remove ^java.util.IdentityHashMap (.-keys wm) r)]
+           (.remove ^java.util.HashMap (.-m wm) k))
+         (recur)))))
+
+(defn wid-get
+  "The value for the object `x` (not nil) in weak identity map `wm`."
+  [wm x]
+  #?(:clj (let [^WeakIdMap wm wm]
+            (wid-purge! wm)
+            (.get ^java.util.HashMap (.-m wm) (WeakId. (java.lang.ref.WeakReference. x) (System/identityHashCode x))))
+     :cljs (.get wm x)))
+
+(defn wid-put! [wm x v]
+  #?(:clj (let [^WeakIdMap wm wm
+                r (java.lang.ref.WeakReference. x (.-q wm))
+                k (WeakId. r (System/identityHashCode x))]
+            (.put ^java.util.IdentityHashMap (.-keys wm) r k)
+            (.put ^java.util.HashMap (.-m wm) k v))
+     :cljs (.set wm x v))
+  nil)
+
 ;; ---------------------------------------------------------------------------
 ;; Lists (ArrayList / array): the operations rows.cljc's macros do not cover
 

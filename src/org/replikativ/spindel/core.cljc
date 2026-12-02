@@ -305,8 +305,8 @@
      (when verify?
        (s! w rw/W-LOG (alist))
        (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)   ; reserved: 1 ::cancelled, 2 ::closed
-                                      [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (java.util.WeakHashMap.) n])
-                            :cljs [(volatile! {::cancelled 1 ::closed 2}) (js/WeakMap.) (volatile! 2)]))
+                                      [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (hs/weak-id-map) n])
+                            :cljs [(volatile! {::cancelled 1 ::closed 2}) (hs/weak-id-map) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
      (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0))
@@ -727,9 +727,26 @@
 
 (defn ^:no-doc logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
-(defn- by-identity? [x]
-  (not (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)
-           (and (coll? x) (not (record? x))))))
+(defn- scalar? [x]
+  (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)))
+
+#?(:clj (def ^:private ^Class empty-list-class (class ())))   ; package-private
+
+(defn- inert-coll?
+  "A collection whose structure is finite and realized, and whose traversal
+   runs no user code: the persistent vectors, maps, sets and lists. Lazy and
+   other seqs, records and user types are interned by identity (§11.4: the
+   log never forces or hashes a payload production leaves alone)."
+  [x]
+  #?(:clj (or (instance? clojure.lang.APersistentVector x)
+              (instance? clojure.lang.APersistentMap x)
+              (instance? clojure.lang.APersistentSet x)
+              (instance? clojure.lang.PersistentList x)
+              (.isInstance empty-list-class x))
+     :cljs (or (instance? PersistentVector x) (instance? MapEntry x) (instance? Subvec x)
+               (instance? PersistentArrayMap x) (instance? PersistentHashMap x) (instance? PersistentTreeMap x)
+               (instance? PersistentHashSet x) (instance? PersistentTreeSet x)
+               (instance? List x) (instance? EmptyList x))))
 
 (declare intern-opaque!)
 
@@ -737,32 +754,28 @@
   ;; Keep only shape and interned members, including when a collection's
   ;; metadata retains an identity object. Lists and vectors compare equally.
   (cond
+    (scalar? x) x
     (map? x) [:map (into {} (map (fn [[k v]] [(intern-opaque! w k) (intern-opaque! w v)])) x)]
     (set? x) [:set (into #{} (map #(intern-opaque! w %) x))]
-    (coll? x) [:seq (mapv #(intern-opaque! w %) x)]
-    :else x))
+    :else [:seq (mapv #(intern-opaque! w %) x)]))
 
 (defn ^:no-doc intern-opaque!
-  "Verify mode: the Nat for an opaque value. Collections intern structurally
-   by their members' Nats. Identity objects are held weakly."
+  "Verify mode: the Nat for an opaque value. Scalars and inert collections
+   intern structurally, a collection by its members' Nats. Every other value
+   interns by identity, held weakly, without calling its hashCode or equals."
   [w x]
   (if (nil? x)
     0
     (let [x (cond (cancelled? x) ::cancelled
                   (:spindel/closed (ex-data x)) ::closed
                   :else x)
-          identity? (by-identity? x)
-          k (if identity? x (structural-key w x))]
-      #?(:clj (let [[^java.util.Map strong ^java.util.Map weak ^longs n] (g w rw/W-INTERN)
-                    ^java.util.Map m (if identity? weak strong)]
-                (or (.get m k)
-                    (let [v (aset n 0 (inc (aget n 0)))] (.put m k v) v)))
-         :cljs (let [[strong weak n] (g w rw/W-INTERN)]
-                 (if identity?
-                   (or (.get weak k)
-                       (let [v (vswap! n inc)] (.set weak k v) v))
-                   (or (get @strong k)
-                       (let [v (vswap! n inc)] (vswap! strong assoc k v) v))))))))
+          [strong weak n] (g w rw/W-INTERN)
+          next! #?(:clj #(let [^longs n n] (aset n 0 (inc (aget n 0)))) :cljs #(vswap! n inc))]
+      (if (or (scalar? x) (inert-coll? x))
+        (let [k (structural-key w x)]
+          #?(:clj (or (.get ^java.util.Map strong k) (let [v (next!)] (.put ^java.util.Map strong k v) v))
+             :cljs (or (get @strong k) (let [v (next!)] (vswap! strong assoc k v) v))))
+        (or (hs/wid-get weak x) (let [v (next!)] (hs/wid-put! weak x v) v))))))
 
 (defn- coherence-evidence! [w event & args]
   (when-let [hook (::coherence (meta (g w rw/W-HOOK)))]
@@ -1925,23 +1938,28 @@
       (s! r rw/R-ACT rw/ACT-DONE)
       (run-ended! w r)
       (if (comp? x)
-        (do
-          (when (current? x r)
-            (let [changed? (or (nil? (g x rw/C-DONE-EPOCH))
-                               (not= (boolean err?) (boolean (g x rw/C-ERR)))
-                               (not= v (g x rw/C-RESULT)))]
-              (when changed?
-                (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                (s! x rw/C-RESULT v)
-                (s! x rw/C-ERR (boolean err?)))
-              (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
-              (release-prefix! w x)
-              (release-adoption! w x)))
+        ;; the logged result is the one the computation keeps: an unchanged
+        ;; result (`=`) is logged as the kept one, so the model's comparison
+        ;; of interned values agrees with `=` also for values interned by
+        ;; identity (§11.4)
+        (let [logged (if (current? x r)
+                       (let [changed? (or (nil? (g x rw/C-DONE-EPOCH))
+                                          (not= (boolean err?) (boolean (g x rw/C-ERR)))
+                                          (not= v (g x rw/C-RESULT)))]
+                         (when changed?
+                           (s! x rw/VERSION (inc (gl x rw/VERSION)))
+                           (s! x rw/C-RESULT v)
+                           (s! x rw/C-ERR (boolean err?)))
+                         (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
+                         (release-prefix! w x)
+                         (release-adoption! w x)
+                         (g x rw/C-RESULT))
+                       v)]
           (when (live? x) (settle! w x))
           ;; T12 includes slice exit (the model folds it): retire now if allowed
           (s! r rw/R-SLICE false)
           (retire-check! w r)
-          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:opaque v]]))
+          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:opaque logged]]))
         (do
           ;; Q10: children not awaited and not detached are cancelled, in the
           ;; whole run-scope subtree (C1 R4)
