@@ -156,3 +156,45 @@
                                  2000 ::timeout))))
             (core/release-world! w)
             (is (true? (core/await-complete w 2000 ::timeout)))))
+
+(defn- collected? [^java.lang.ref.WeakReference r]
+  (loop [n 0]
+    (System/gc)
+    (Thread/sleep 20)
+    (cond (nil? (.get r)) true (>= n 50) false :else (recur (inc n)))))
+
+(defn- op-with-hook-across-a-fork!
+  "A task parks on an await-op whose start registers a cancel hook closing
+   over a payload; a fork is cut while it is parked, then the op completes.
+   Returns [world fork weak-payload]. Plain threads: a pool thread keeps the
+   start's `*op-ctl*` binding, so the probe would retain the payload itself.
+   Its own frame, so no stack slot of the caller keeps the payload."
+  [opts]
+  (let [w (core/world opts)
+        go (promise)
+        started (promise)
+        payload (atom nil)
+        t (binding [core/*world* w]
+            (task (await-op (fn [res _]
+                              (let [p (byte-array 1000)]
+                                (reset! payload (java.lang.ref.WeakReference. p))
+                                (core/on-cancel! (fn [] (alength p))))
+                              (deliver started true)
+                              (.start (Thread. (fn [] (deref go 5000 nil) (res :ok))))))))]
+    (deref started 2000 nil)
+    (let [f (core/fork! w)]
+      (deliver go true)
+      (is (= :ok (core/value t 2000 ::timeout)))
+      [w f @payload])))
+
+(deftest a-joined-ops-hooks-are-not-kept-by-a-live-fork
+  ;; T15 clears the resource's controller: the fork's token cell keeps the
+  ;; owner's resource row (it saved a version for the fork), and through a
+  ;; controller left in place the unrun hook and what it closes over
+  (doseq [opts [{} {:verify? true}]]
+    (testing (if (:verify? opts) "verify mode" "production mode")
+      (let [[w f r] (op-with-hook-across-a-fork! opts)]
+        (is (collected? r) "the hook's payload is freed while world and fork live")
+        (is (not (or (core/released? w) (core/released? f))))
+        (core/release-world! f)
+        (core/release-world! w)))))

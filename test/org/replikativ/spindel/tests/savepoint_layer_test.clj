@@ -458,11 +458,12 @@
   "SMC-shaped: `n` particles park at each of `k` savepoints of a run started
    in session `s`; each step copies the resampled ones (S8), abandons the
    others (S7) and gives every parked world back. Returns weak references
-   to every publication's basis. Its own frame, so no stack slot of the
-   caller keeps a savepoint."
+   to every publication's basis and to every world given back. Its own
+   frame, so no stack slot of the caller keeps a savepoint."
   [s n k seed]
   (let [rnd (java.util.Random. seed)
         bases (atom [])
+        given (atom [])
         weak-basis #(java.lang.ref.WeakReference. (:basis (::sp/pub %)))
         take-n (fn [m] (vec (repeatedly m #(.poll ^java.util.concurrent.BlockingQueue (::parked s)
                                                   20 java.util.concurrent.TimeUnit/SECONDS))))]
@@ -479,28 +480,85 @@
         (doseq [[i x] (map-indexed vector xs)]
           (when-not (contains? counts i) (sp/abandon x))
           (swap! bases conj (weak-basis x))
+          (swap! given conj (java.lang.ref.WeakReference. (:savepoint/world x)))
           (sp/release-world! (::session s) (:savepoint/world x)))
         (doseq [c copies] (sp/resume c 1))))
-    @bases))
+    {:bases @bases :given @given}))
 
-(deftest an-smc-churn-retains-no-basis
-  ;; Every publication is spent, so no basis survives while the root lives
-  ;; (#405's savepoint controller kept about 63% of them)
+(defn- live-refs [refs]
+  (vec (keep-indexed (fn [i ^java.lang.ref.WeakReference r] (when (.get r) i)) refs)))
+
+(defn- settle-live
+  "The indices of `refs` still live after collecting until none is, at most
+   50 rounds: a given-back world's release and the abandonments are
+   processed asynchronously."
+  [refs]
+  (loop [i 0]
+    (System/gc)
+    (Thread/sleep 20)
+    (let [l (live-refs refs)] (if (or (empty? l) (>= i 50)) l (recur (inc i))))))
+
+(deftest an-smc-churn-retains-no-basis-and-no-given-back-world
+  ;; Every publication is spent and every parked world given back, so
+  ;; neither a basis nor a given-back world nor its fork count survives
+  ;; while the root lives
+  ;; (#405's savepoint controller kept about 63% of the bases; the session's
+  ;; fork indices, keyed by the world, kept every copied world)
   (let [n 60 k 6
         root (core/world)
         parked (java.util.concurrent.LinkedBlockingQueue.)
         done (java.util.concurrent.atomic.AtomicLong.)
         s (sp/open! root {:handlers {:s (fn [x] (.put parked x))
                                      sp/result-site (fn [_] (.incrementAndGet done))}})
-        bases (smc-churn! {::session s ::parked parked} n k 405)
-        live #(vec (keep-indexed (fn [i ^java.lang.ref.WeakReference r] (when (.get r) i)) bases))]
+        {:keys [bases given]} (smc-churn! {::session s ::parked parked} n k 405)]
     (is (wait-until #(= n (.get done))))
     (is (= (inc (* n (dec k))) (count bases)))
-    (let [l (loop [i 0]
-              (System/gc)
-              (Thread/sleep 20)
-              (let [l (live)] (if (or (empty? l) (>= i 50)) l (recur (inc i)))))]
-      (is (empty? l) (str "retained bases: " l)))
+    (is (= (* n (dec k)) (count given)))
+    (let [l (settle-live bases)] (is (empty? l) (str "retained bases: " l)))
+    (let [l (settle-live given)] (is (empty? l) (str "retained given-back worlds: " l)))
+    ;; the session's fork counts go with their worlds: only the root's stays
+    (let [rid (core/world-id root)
+          others #(count (remove (fn [[wid]] (= wid rid)) (keys @(:fork-indices s))))
+          left (loop [i 0]
+                 (System/gc)
+                 (Thread/sleep 20)
+                 (let [c (others)] (if (or (zero? c) (>= i 50)) c (recur (inc i)))))]
+      (is (zero? left) (str left " fork counts of collected worlds are kept"))
+      (is (= 1 (count @(:fork-indices s))) "the root's copy count stays"))
     (is (not (core/released? root)))
     ((sp/close! s) identity identity)
     (core/release-world! root)))
+
+(defn- fork-the-instance-then-drop-it!
+  "Copies the root's savepoint `x` (explicit id) once, forks that copy
+   before it runs, gives the fork back and resumes the copy. Returns the
+   fork's seed and the copy's address and seq; keeps no savepoint."
+  [s x]
+  (let [[c] (sp/copy x 1)
+        f (sp/fork c)
+        seed (sp/seed (:savepoint/world f))]
+    (sp/abandon f)
+    (sp/release-world! s (:savepoint/world f))
+    (sp/resume c 1)
+    [seed (:savepoint/address c) (:savepoint/seq c)]))
+
+(deftest a-worlds-fork-count-outlives-the-publications-that-shared-it
+  ;; With an explicit id, a copy's own publication at that id gets the seq
+  ;; of the savepoint it was copied from: both count their forks under one
+  ;; key, but hold different publications. The count lives with the world,
+  ;; so once the first publication is collected, forking the second one
+  ;; still does not repeat the first one's fork seed
+  (let [root (core/world)
+        parked (java.util.concurrent.LinkedBlockingQueue.)
+        take! #(.poll parked 5 java.util.concurrent.TimeUnit/SECONDS)
+        s (sp/open! root {:seed 7 :handlers {:s (fn [x] (.put parked x))}})]
+    (sp/start! s #(task (do (sp/savepoint :s 0 {:id :a}) (sp/savepoint :s 0 {:id :a}))))
+    (let [[seed0 address seq] (fork-the-instance-then-drop-it! s (take!))
+          y (take!)]
+      (is (= [address seq] [(:savepoint/address y) (:savepoint/seq y)]) "one key")
+      (dotimes [_ 10] (System/gc) (Thread/sleep 20))
+      (let [f (sp/fork y)]
+        (is (not= seed0 (sp/seed (:savepoint/world f))) "no seed repeats")
+        (sp/abandon f))
+      (sp/abandon y))
+    ((sp/close! s) identity identity)))

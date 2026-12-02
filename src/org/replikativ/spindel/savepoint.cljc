@@ -379,12 +379,24 @@
 
 (defn- next-seed!
   "The seed of the next instance of `sp`: derived from `sp`'s seed, its
-   address and how many instances of it the session made before."
+   address and how many instances of it the session made before. Keyed by
+   the world's id (unique in the session's family), not the world: the
+   session's count must not keep a given-back world alive. The count goes
+   when the world is collected: every savepoint with its key holds the
+   world (`:savepoint/world`), and only the live world can make another
+   one (its publication, or its instance savepoint), so no seed repeats.
+   The publication would not do: a world's own publication and the
+   savepoint it was made as an instance of share a key when they share an
+   address (an explicit id) and a seq, and hold different publications."
   [s sp]
   (core/require-body!)
-  (let [k [(:savepoint/world sp) (:savepoint/address sp) (:savepoint/seq sp)]
-        index (dec (get (swap! (:fork-indices s) update k (fnil inc 0)) k))]
-    (derive-seed (::seed sp) (:savepoint/address sp) index)))
+  (let [w (:savepoint/world sp)
+        fi (:fork-indices s)
+        k [(core/world-id w) (:savepoint/address sp) (:savepoint/seq sp)]
+        [before after] (swap-vals! fi update k (fnil inc 0))]
+    ;; the action holds the counts and the key, never the world
+    (when-not (contains? before k) (hs/on-collect! w #(swap! fi dissoc k)))
+    (derive-seed (::seed sp) (:savepoint/address sp) (dec (get after k)))))
 
 (defn- instance-sp
   "`sp` as its instance `w` sees it: forking it again derives from `w`'s
