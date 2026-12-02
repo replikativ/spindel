@@ -291,7 +291,14 @@
   (or check-all? (contains? @checked-families (f w rw/W-FAMILY))))
 
 (reset! core/verify-checks
-        {:commit (fn [w _item] (when (checked? w) (check! :rule-r w (violations w))))
+        {:commit (fn [w _item]
+                   (when (checked? w)
+                     ;; Rule R ran to its fixpoint inside the commit: nothing
+                     ;; is left for a later gate entry to act on without an item
+                     (check! :queues w (cond-> []
+                                         (pos? (acount (f w rw/W-RQ))) (conj {:queue :rq :n (acount (f w rw/W-RQ))})
+                                         (pos? (acount (f w rw/W-PURPLE))) (conj {:queue :purple :n (acount (f w rw/W-PURPLE))})))
+                     (check! :rule-r w (violations w))))
          :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))})
 
 (defn- admitted?

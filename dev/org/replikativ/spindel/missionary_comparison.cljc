@@ -75,7 +75,9 @@
     :child [(* 2 n)]
     :list [(+ n (reduce + (map #(+ % 20) (range 50))))]
     :dom [(let [m (+ 10 (mod n 5))] (+ (* m n) (quot (* m (dec m)) 2)))]
-    :deep [(+ n 200) n]))
+    :deep [(+ n 200) n]
+    :deep-release-100 [(+ n 100) n]
+    :deep-release-1000 [(+ n 1000) n]))
 
 (declare measure-updates run-missionary-graph)
 
@@ -144,7 +146,18 @@
                   top (reduce (fn [prev _] (core/spin (inc (core/await prev)))) b (range 200))
                   p (core/spin (let [x (iv/get-new (core/track source))]
                                  (if (even? x) (core/await b) x)))]
-              [top p]))))
+              [top p])
+      ;; deep-release: the same chain (100 or 1000 deep) observed at its top
+      ;; only; on even sources P creates X, which awaits B, and awaits X; on
+      ;; odd ones X is released at count 0 (a Rule R round whose forward walk
+      ;; searches B back up the chain)
+      (:deep-release-100 :deep-release-1000)
+      (let [depth (if (= kind :deep-release-100) 100 1000)
+            b (core/spin (iv/get-new (core/track source)))
+            top (reduce (fn [prev _] (core/spin (inc (core/await prev)))) b (range depth))
+            p (core/spin (let [x (iv/get-new (core/track source))]
+                           (if (even? x) (core/await (core/spin (core/await b))) x)))]
+        [top p]))))
 
 (declare setting)
 
@@ -480,7 +493,7 @@
     ((case implementation :spindel run-spindel-particle :missionary-cp run-missionary-particle) n warmup)
     (#{:l0 :task-await} kind)
     ((case implementation :spindel run-spindel-lifecycle :missionary-cp run-missionary-lifecycle) kind n warmup)
-    (#{:list :dom :deep} kind)
+    (#{:list :dom :deep :deep-release-100 :deep-release-1000} kind)
     (if (= implementation :spindel)
       (run-spindel kind n warmup)
       (throw (ex-info "Rule R cost workloads run on the engine only" {:kind kind :implementation implementation})))
