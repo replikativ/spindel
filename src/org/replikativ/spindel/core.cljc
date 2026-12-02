@@ -1309,23 +1309,31 @@
 
 (declare resume-at-fill!)
 
+(defn- fill-slot! [a ^objects ms ^objects sl i res]
+  (aset ms i nil)
+  (aset sl i res)
+  (s! a rw/A-REMAINING (dec (gl a rw/A-REMAINING)))
+  ;; any: the first fill wins; all: the first err ends it (Z#61)
+  (when (and (nil? (g a rw/A-WINNER))
+             (or (= :any (g a rw/A-MODE)) (and (= :all (g a rw/A-MODE)) (nth res 1))))
+    (s! a rw/A-WINNER i)))
+
 (defn- slot-fill!
-  "Fills every slot whose member is `e` (Z#7). A complete activation that is
-   not on the host stack is queued for resumption."
+  "Fills every slot whose member is `e` (Z#7): the slot its E-SLOT names
+   when it is a member there, else every slot holding it (a repeated
+   operand). A complete activation that is not on the host stack is queued
+   for resumption."
   [w a e res]
   (when-not (act-done? a)
     (let [^objects ms (gm a rw/A-MEMBERS)
           ^objects sl (gm a rw/A-SLOTS)
-          n (alength ms)]
-      (dotimes [i n]
-        (when (identical? e (rv w (aget ms i)))
-          (aset ms i nil)
-          (aset sl i res)
-          (s! a rw/A-REMAINING (dec (gl a rw/A-REMAINING)))
-          ;; any: the first fill wins; all: the first err ends it (Z#61)
-          (when (and (nil? (g a rw/A-WINNER))
-                     (or (= :any (g a rw/A-MODE)) (and (= :all (g a rw/A-MODE)) (nth res 1))))
-            (s! a rw/A-WINNER i))))
+          n (alength ms)
+          j (g e rw/E-SLOT)]
+      (if (and (some? j) (< -1 (long j) n) (identical? e (rv w (aget ms (long j)))))
+        (fill-slot! a ms sl (long j) res)
+        (dotimes [i n]
+          (when (identical? e (rv w (aget ms i)))
+            (fill-slot! a ms sl i res))))
       (when (act-done? a) (resume-at-fill! w a)))))
 
 (defn- fire-dep!
@@ -2764,9 +2772,12 @@
                 (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
                 :else (aset members i (link! w rw/EK-WAIT nil d at)))
               ;; Edge-less reads retain their per-slot T6 allocation behaviour.
-              (when (and by-debtor (nil? prev))
-                (when-let [edge (aget members i)]
-                  (hs/mput! by-debtor d edge)))))
+              (when-let [edge (aget members i)]
+                ;; slot-fill! finds a member's slot by its edge
+                (if prev
+                  (s! edge rw/E-SLOT -1)
+                  (do (s! edge rw/E-SLOT i)
+                      (when by-debtor (hs/mput! by-debtor d edge)))))))
       ;; Fast path: settled members fill their slots in this commit.
           (let [remaining (volatile! n)
                 winner (volatile! nil)
