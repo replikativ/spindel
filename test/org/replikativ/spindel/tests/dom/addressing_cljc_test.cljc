@@ -142,19 +142,19 @@
 (deftest repeated-reads-of-one-site-are-counted-per-call
   (let [reads (fn [] (addr/call-with-context :p 3 (fn [] [(addr/current :a) (addr/current :a) (addr/current :b)
                                                           (addr/current :a) (addr/current) (addr/current)])))]
-    (is (= [[:p 3] [:p (addr/sub-slot 3 1)] [:p 3] [:p (addr/sub-slot 3 2)] [:p 3] [:p 3]] (reads))
+    (is (= [[:p 3] [:p (addr/sub-slot 3 [nil 1])] [:p 3] [:p (addr/sub-slot 3 [nil 2])] [:p 3] [:p 3]] (reads))
         "the first read of a site keeps the slot, the n-th is [slot n]; no site is not counted")
     (is (= (reads) (reads)) "each call counts afresh: a re-evaluation reads the same contexts")
-    (is (= [[:p 3] [:q 1] [:q 1] [:p (addr/sub-slot 3 1)]]
+    (is (= [[:p 3] [:q 1] [:q 1] [:p (addr/sub-slot 3 [nil 1])]]
            (addr/call-with-context :p 3 (fn [] [(addr/current :a)
                                                 (addr/call-with-context :q 1 #(addr/current :a))
                                                 (addr/call-with-context :q 1 #(addr/current :a))
                                                 (addr/current :a)])))
         "a nested call has its own counts")
-    (is (= [[:p 3] [:p 3] [:p (addr/sub-slot 3 1)] [:p 3]]
-           (addr/call-with-context :p 3 (fn [] [(addr/current :a [nil 1]) (addr/current :a [nil 2])
-                                                (addr/current :a [nil 1]) (addr/current :a)])))
-        "reads under different keys are counted apart")))
+    (is (= [[:p 3] [:p 3] [:p (addr/sub-slot 3 [nil 1])] [:p 3]]
+           (addr/call-with-context :p 3 (fn [] [(addr/current :a 1) (addr/current :a 2)
+                                                (addr/current :a 1) (addr/current :a)])))
+        "reads of elements with different keys are counted apart")))
 
 (defn- probe
   "A plain component: records its context during the call and, from a

@@ -213,6 +213,33 @@
        (fx/unmount! env ctl)
        (is (empty? (fx/leftovers env state)))))))
 
+(defn- keyed-components [ks]
+  (mapv #(core/with-key % (el/component (el/li (str %)))) ks))
+
+(deftest components-under-with-key-keep-their-places
+  (fx/each-world
+   (fn [env]
+     (let [ids (core/signal [1 2])
+           root (spin (let [ks (iv/get-new (track ids))]
+                        (el/div (el/ul (core/await-all (keyed-components ks))))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)
+           by-text (atom {})
+           record! (fn [] (let [lis (-> (render/committed state) :children first :children)]
+                            (is (= (count lis) (count (into #{} (map :addr) lis))) "distinct addresses")
+                            (doseq [li lis]
+                              (swap! by-text update (get-in li [:children 0 :content]) (fnil conj #{}) (:addr li)))))]
+       (record!)
+       (doseq [ks [[2 1] [2 3 1] [1] [3 1 2]]]
+         (fx/write! env ids ks)
+         (is (= [[:div {} (into [:ul {}] (map (fn [k] [:li {} (str k)])) ks)]] (mock/dom discharge :container))
+             (str "after " ks))
+         (record!))
+       (is (every? #(= 1 (count %)) (vals @by-text)) "a keyed component keeps its address in any order")
+       (is (empty? (fx/violations)))
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))
+
 (deftest computations-in-placed-items-are-adopted
   ;; an item's slot is a scalar, so a computation that captures it is
   ;; adopted when the parent reruns: no rerun for an unchanged item

@@ -161,8 +161,8 @@
                 (el/div (spawner kept)))
         _ (now c)
         [fields live values] (now @kept)]
-    (is (= #{:parent :slot :live :reads} fields) "the record has no other field")
-    (is (nil? @(get (zipmap [:parent :slot :live :reads] values) :reads)) "its read counts are dropped")
+    (is (= #{:parent :slot :live :run :keys :reads} fields) "the record has no other field")
+    (is (nil? @(get (zipmap [:parent :slot :live :run :keys :reads] values) :reads)) "its read counts are dropped")
     (is (nil? live) "its token is dead")
     (is (not-any? #(identical? @run %) values) "and it holds no run")))
 
@@ -242,3 +242,16 @@
       (is (= ["b2" "b3" "a1" "a2"] (texts (now c))))
       (is (= {[:a 1] 1 [:a 2] 1 [:b 2] 1 [:b 3] 1} @runs) "no reruns")
       (u))))
+
+;; ---------------------------------------------------------------------------
+;; The synchronous context's read counts (review of #406)
+
+(deftest a-child-body-run-inside-the-call-reads-no-context
+  ;; a blocking host read inside a component call runs the child's body on
+  ;; this thread before the call returns: it is another run and neither
+  ;; reads the context nor counts on the call
+  (let [[child outer] (addr/call-with-context :p 1
+                                              (fn [] (let [h (spin (addr/current :x))]
+                                                       [(now h) (addr/current :x)])))]
+    (is (= [nil nil] child))
+    (is (= [:p 1] outer) "the call's own first read")))

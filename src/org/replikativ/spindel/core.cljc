@@ -3223,6 +3223,11 @@
   []
   (when-let [r (processing-run*)] (g r rw/R-KEY)))
 
+(defn ^:no-doc run-id
+  "The id of the run this thread is processing, or nil."
+  []
+  (when-let [r (processing-run*)] (g r rw/ID)))
+
 (defn- frame-of
   "§8.2 addresses: the creation keys of the entities that created `x`, and
    of `x` itself; [] for an entity the host created."

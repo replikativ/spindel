@@ -39,14 +39,16 @@
   - A `for`, as the form or in one of these shapes (also effect-free, a
     `let` initializer included), places its items by position: item j
     runs at slot `(sub-slot s [site j])`, `s` the slot the `for` is in
-    and `site` its line and column, its body treated like a child. A `for` has no
-    keys, so an item is identified by its index; use `ifor-each` for
-    identity that follows the items.
+    and `site` its line and column, its body treated like a child. A
+    `for` has no keys, so an item is identified by its index; use
+    `ifor-each` for identity that follows the items.
   - Plain components called repeatedly by one effect-free form, which
     runs under one `call-with-context`: the n-th root of one source
     location it reads gets a sub-slot of `s` by n (the first keeps `s`), so
     `(mapv card xs)`, `(into [] (map card) xs)` and a helper that eagerly
-    builds several roots place them by order.
+    builds several roots place them by order. A root read under
+    `with-key` keys entered within the call gets a sub-slot by those keys
+    instead, the same in any order.
   Several elements of one source location in one slot otherwise share an
   address, and the commit keeps only one of them (an ::addr-collision):
   place a list with a `for` in a supported shape, an eager form, or
@@ -165,15 +167,6 @@
   "A text node."
   [content]
   (vnode/make-text-vnode content))
-
-(defn ^:no-doc read-scope
-  "What a read of the synchronous context is counted under besides its
-   site: the active `with-key` keys and the reading element's `:key` `k`,
-   or nil for neither. Keyed reads of one site are told apart by their
-   keys, not by their order."
-  [k]
-  (let [ks (core/active-keys)]
-    (when (or ks (some? k)) [ks k])))
 
 (def ^:private placed-constants (atom {}))
 
@@ -486,9 +479,10 @@
      (defn- positional-for
        "A `for` the DOM context reaches: item `j` of it is placed at slot
         `(sub-slot s [site j])`, `s` the slot the `for` is in and `site`
-        its line and column, so equal elements of different items, also of two `for`s in
-        one slot, get different addresses (a `for` has no keys: its items
-        are identified by position). The body is treated like a child, also
+        its line and column, so equal elements
+        of different items, also of two `for`s in one slot, get different
+        addresses (a `for` has no keys: its items are identified by
+        position). The body is treated like a child, also
         a plain component it calls is placed at its item."
        [env loc [h bindings body :as form]]
        (when (lazy-call-in? env (list h bindings nil))
@@ -555,7 +549,7 @@
         (if (addr/lexical-context? env)
           [p '__dom-parent s '__dom-slot]
           (let [c (gensym "context")]
-            [c `(addr/current '~loc (read-scope ~k)) p `(nth ~c 0) s `(nth ~c 1)]))))
+            [c `(addr/current '~loc ~k) p `(nth ~c 0) s `(nth ~c 1)]))))
 
      (defn ^:no-doc source-loc
        "The location of `form`: its canonical source path (the same on every
@@ -697,7 +691,7 @@
        (if (addr/lexical-context? &env)
          `(addr/call-with-context ~'__dom-parent ~'__dom-slot (fn [] ~@body))
          (let [c (gensym "context")]
-           `(let [~c (addr/current '~loc (read-scope nil))]
+           `(let [~c (addr/current '~loc)]
               (addr/call-with-context (nth ~c 0) (nth ~c 1) (fn [] ~@body))))))))
 
 #?(:clj
@@ -714,5 +708,5 @@
            spin-form (with-meta `(core/spin ~@(map #(treat env loc %) body)) (meta &form))]
        (if (addr/lexical-context? &env)
          spin-form
-         `(let [[~'__dom-parent ~'__dom-slot] (addr/current '~loc (read-scope nil))]
+         `(let [[~'__dom-parent ~'__dom-slot] (addr/current '~loc)]
             ~spin-form)))))

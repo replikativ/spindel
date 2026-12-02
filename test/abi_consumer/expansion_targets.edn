@@ -34,7 +34,6 @@
         org.replikativ.spindel.core/with-key*
         org.replikativ.spindel.dom.elements/build-element
         org.replikativ.spindel.dom.elements/hoisted-element
-        org.replikativ.spindel.dom.elements/read-scope
         org.replikativ.spindel.dom.foreign/foreign-ref
         org.replikativ.spindel.dom.foreign/with-attrs
         org.replikativ.spindel.dom.router/link-click
