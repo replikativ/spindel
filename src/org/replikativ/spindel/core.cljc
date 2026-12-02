@@ -898,13 +898,16 @@
         :else false))
 
 (defn- settled?
-  "A debtor whose result can be consumed now."
+  "A debtor whose result can be consumed now (T6's fast path, T22, observe):
+   a live computation, a fired resource, a final debtor (D1: a completed
+   task, a delivered deferred, a closed source: one without a value gives
+   err ::closed, Z#53), or a source read at once (signal, cell). Mailboxes
+   and semaphores are consumed by their own operations (Z#54)."
   [d]
   (cond (comp? d) (live? d)
-        (task? d) (boolean (g d rw/K-DONE))
-        (deferred? d) (pos? (gl d rw/VERSION))
         (res? d) (== rw/Z-FIRED (gl d rw/Z-PHASE))
-        :else true))
+        (final? d) true
+        :else (not (or (task? d) (deferred? d)))))
 
 (defn- hot? [row] (pos? (gl row rw/HOT)))
 
