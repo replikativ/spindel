@@ -48,11 +48,19 @@ system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
   quiet-compatible; the host joins are well formed.
 - `sys-reach-rinv` (Z#77, LOC3): in every reachable system, a cell whose fork-local retirement is
   pending has processed no item.
+- `sys-reach-fresh`: in every reachable system a cell or publication index is allocated at most once (the
+  ghost flag `used`; `SysReach`'s fork, fork effect, instance and publish take an index never used), and
+  cell index 0 is reserved (never live, its own parent), so `parent = 0` means a root world.
+
+`sys-reach-inv` is a property of single-family systems in a global id space: it says nothing about
+identity, ordering or physical indexes across interacting worlds.
 
 **Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every state of the MVCC
 row heap reachable by the engine's operations (write, own-copy, create, fork, instance, prune, finish,
-drop, collect), every active world reads every id exactly as the value-copy model has it. So layer 2's
-value copies are a sound abstraction of the way the engine shares rows between forks.
+drop, collect), every active world reads every id exactly as the value-copy model has it. These are
+MVCC's own ghost value-copy tables. Relating them to layer 2's cells and publication bases needs the
+representation relation of `spindel.layer2.mvcc-refinement`, whose preservation is open (see "Layer 2"
+below).
 
 ## How the step proof works
 

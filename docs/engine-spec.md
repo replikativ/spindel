@@ -2264,17 +2264,36 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
    **Layer 2** (`spindel.layer2.top`): `SysReach` (the systems reachable from
    an initial one by the operations of `spindel.layer2.sys`, each with the
-   premises its theorems take, e.g. a fresh id for fork, fork effect and
-   instance) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
+   premises its theorems take, e.g. a fresh id and a never-allocated cell
+   index for fork, fork effect and instance, a never-used publication index
+   for publish) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
    - every live world and every live publication's basis satisfies `inv`;
    - completion soundness: a live complete cell is released, has no run,
      every kid is done and no marker remains;
    - every live world is quiet-compatible;
    - host joins are well formed.
 
-   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC family
-   state reachable from the initial one, every active world reads each id as
-   the value-copy model of layer 2 has it.
+   `sys-reach-fresh` adds that a cell or publication index is allocated at
+   most once and that cell index 0 is reserved, so `parent = 0` means a root
+   world. `sys-reach-inv` is a property of single-family systems in a global
+   id space: it says nothing about identity, ordering or physical indexes
+   across interacting worlds.
+
+   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC state
+   reachable by `MReach` (whose premises are assumptions on the engine, not
+   derived from `SysReach`), every active physical world reads each id of its
+   ghost domain exactly as the ghost value-copy tables (`dom`/`tab`) of that
+   state have it. `spindel.layer2.mvcc-refinement` relates those tables to
+   layer 2 through a representation relation `mv-system-rep` (active
+   incomplete cells and live publication bases to physical slots). Given the
+   relation, `mv-related-cell-read` and `mv-related-publication-read` give
+   read correspondence. The relation holds for the empty world and is kept by
+   a physical fork copy, by pruning, and by the drop or ready completion of an
+   unshared slot. Its preservation by row edits, own-copy, creation, row
+   collection, release, publication, instantiation, merge and transfer (a
+   simulation between `SysReach` and `MReach`) is open, so no theorem yet says
+   that the engine's MVCC representation of a reachable layer-2 system reads
+   as that system.
 
 3. **Join.** The pre-Z#66 L2 argument uses the measure lemma on `μ(R)`
    and well-foundedness of ℕ × ℕ. That argument does not cover suspended

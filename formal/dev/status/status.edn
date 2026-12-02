@@ -13,7 +13,8 @@ Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) a
 The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constructor premises are assumptions about the
 engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
-spindel.skip)."
+spindel.skip). `sys-reach-inv` is a property of single-family systems in a global id space: it says
+nothing about identity, ordering or physical indexes across interacting worlds."
 
  :generated [step-i12-ranks]
 
@@ -204,4 +205,4 @@ spindel.skip)."
    :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
   {:id "G5" :title "verification gate (spec §0)" :status :partial
    :theorems [inv-step inv-bump reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
-   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I11a, I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2)."}]}
+   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I11a, I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2). `mv-refinement` relates physical reads to MVCC's ghost tables only; correspondence with layer-2 cells and publication bases assumes `mv-system-rep`, whose preservation (the `SysReach`/`MReach` simulation) is open."}]}
