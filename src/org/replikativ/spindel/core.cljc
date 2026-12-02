@@ -797,54 +797,90 @@
 
 (defn ^:no-doc logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
-(defn- scalar? [x]
-  (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)))
+#?(:clj (def ^:private control-ex-class (class (control-ex "" {}))))
 
-#?(:clj (def ^:private ^Class empty-list-class (class ())))   ; package-private
-
-(defn- inert-coll?
-  "A collection whose structure is finite and realized, and whose traversal
-   runs no user code: the persistent vectors, maps, sets and lists. Lazy and
-   other seqs, records and user types are interned by identity (§11.4: the
-   log never forces or hashes a payload production leaves alone)."
+(defn- control-key
+  "The engine-owned representation of a control signal the engine made
+   (cancelled, closed), else nil. Only the engine's own exception type is
+   read: a payload's ex-data is user code."
   [x]
-  #?(:clj (or (instance? clojure.lang.APersistentVector x)
-              (instance? clojure.lang.APersistentMap x)
-              (instance? clojure.lang.APersistentSet x)
-              (instance? clojure.lang.PersistentList x)
-              (.isInstance empty-list-class x))
-     :cljs (or (instance? PersistentVector x) (instance? MapEntry x) (instance? Subvec x)
-               (instance? PersistentArrayMap x) (instance? PersistentHashMap x) (instance? PersistentTreeMap x)
-               (instance? PersistentHashSet x) (instance? PersistentTreeSet x)
-               (instance? List x) (instance? EmptyList x))))
+  (when #?(:clj (identical? control-ex-class (class x))
+           :cljs (identical? ExceptionInfo (type x)))
+    (let [data #?(:clj (.getData ^clojure.lang.ExceptionInfo x) :cljs (.-data x))]
+      (cond (:spindel/cancelled data) ::cancelled
+            (:spindel/closed data) ::closed))))
+
+#?(:clj
+   (def ^:private trusted-colls
+     "Clojure's own persistent collection classes, exact (no subclass): their
+      traversal runs no user code and their structure is finite and realized."
+     #{clojure.lang.PersistentVector clojure.lang.MapEntry
+       clojure.lang.PersistentArrayMap clojure.lang.PersistentHashMap clojure.lang.PersistentTreeMap
+       clojure.lang.PersistentHashSet clojure.lang.PersistentTreeSet
+       clojure.lang.PersistentList (class ())}))
+
+(defn- scalar-key
+  "Verify mode: the structural key of a trusted scalar, canonical so that two
+   keys are equal iff the values are `=` (JVM: integer types and floating
+   types each compare by value, -0.0 = 0.0, BigDecimal by compareTo); nil for
+   a value that is not a trusted scalar, or a NaN (never `=` to another NaN:
+   interned by identity)."
+  [x]
+  #?(:clj (let [c (class x)]
+            (cond (or (identical? c String) (identical? c clojure.lang.Keyword) (identical? c clojure.lang.Symbol)
+                      (identical? c Boolean) (identical? c Character) (identical? c clojure.lang.Ratio))
+                  x
+                  (identical? c Long) x
+                  (or (identical? c Integer) (identical? c Short) (identical? c Byte)) (long x)
+                  (or (identical? c clojure.lang.BigInt) (identical? c java.math.BigInteger))
+                  (let [b (biginteger x)] (if (< (.bitLength b) 64) (.longValue b) (bigint b)))
+                  (or (identical? c Double) (identical? c Float))
+                  (let [d (double x)] (cond (Double/isNaN d) nil (== d 0.0) 0.0 :else d))
+                  (identical? c java.math.BigDecimal) (.stripTrailingZeros ^java.math.BigDecimal x)
+                  :else nil))
+     :cljs (when (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x)) x)))
+
+(defn- trusted-coll? [x]
+  #?(:clj (contains? trusted-colls (class x))
+     :cljs (let [t (type x)]
+             (or (identical? t PersistentVector) (identical? t MapEntry)
+                 (identical? t PersistentArrayMap) (identical? t PersistentHashMap) (identical? t PersistentTreeMap)
+                 (identical? t PersistentHashSet) (identical? t PersistentTreeSet)
+                 (identical? t List) (identical? t EmptyList)))))
 
 (declare intern-opaque!)
 
-(defn- structural-key [w x]
+(defn- coll-key [w x]
   ;; Keep only shape and interned members, including when a collection's
   ;; metadata retains an identity object. Lists and vectors compare equally.
   (cond
-    (scalar? x) x
     (map? x) [:map (into {} (map (fn [[k v]] [(intern-opaque! w k) (intern-opaque! w v)])) x)]
     (set? x) [:set (into #{} (map #(intern-opaque! w %) x))]
     :else [:seq (mapv #(intern-opaque! w %) x)]))
 
+(defn ^:no-doc trusted-value?
+  "Verify mode: whether `x` interns structurally (its Nat decides `=`): nil,
+   a trusted scalar, an engine control signal, or a trusted collection."
+  [x]
+  (or (nil? x) (some? (scalar-key x)) (some? (control-key x)) (trusted-coll? x)))
+
 (defn ^:no-doc intern-opaque!
-  "Verify mode: the Nat for an opaque value. Scalars and inert collections
-   intern structurally, a collection by its members' Nats. Every other value
-   interns by identity, held weakly, without calling its hashCode or equals."
+  "Verify mode: the Nat for an opaque value. Trusted scalars and Clojure's
+   own persistent collections (exact types) intern structurally, a
+   collection by its members' Nats; engine control signals by their kind.
+   Every other value, subclasses included, interns by identity, held weakly:
+   no user code runs (§11.4)."
   [w x]
   (if (nil? x)
     0
-    (let [x (cond (cancelled? x) ::cancelled
-                  (:spindel/closed (ex-data x)) ::closed
-                  :else x)
-          [strong weak n] (g w rw/W-INTERN)
-          next! #?(:clj #(let [^longs n n] (aset n 0 (inc (aget n 0)))) :cljs #(vswap! n inc))]
-      (if (or (scalar? x) (inert-coll? x))
-        (let [k (structural-key w x)]
-          #?(:clj (or (.get ^java.util.Map strong k) (let [v (next!)] (.put ^java.util.Map strong k v) v))
-             :cljs (or (get @strong k) (let [v (next!)] (vswap! strong assoc k v) v))))
+    (let [[strong weak n] (g w rw/W-INTERN)
+          next! #?(:clj #(let [^longs n n] (aset n 0 (inc (aget n 0)))) :cljs #(vswap! n inc))
+          ;; scalar-key may be false (a Boolean): test with some?
+          k (let [sk (scalar-key x)]
+              (if (some? sk) sk (or (control-key x) (when (trusted-coll? x) (coll-key w x)))))]
+      (if (some? k)
+        #?(:clj (or (.get ^java.util.Map strong k) (let [v (next!)] (.put ^java.util.Map strong k v) v))
+           :cljs (or (get @strong k) (let [v (next!)] (vswap! strong assoc k v) v)))
         (or (hs/wid-get weak x) (let [v (next!)] (hs/wid-put! weak x v) v))))))
 
 (defn- coherence-evidence! [w event & args]

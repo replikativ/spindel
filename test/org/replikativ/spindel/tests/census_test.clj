@@ -150,7 +150,15 @@
                   :infinite-lazy #(iterate inc 0)
                   :loud-type #(->Loud)
                   :record-with-lazy #(->Holder (lazy-seq (throw (ex-info "forced" {}))))
-                  :vector-of-lazy #(vector 1 (lazy-seq (throw (ex-info "forced" {}))))}
+                  :vector-of-lazy #(vector 1 (lazy-seq (throw (ex-info "forced" {}))))
+                  ;; subclasses of trusted types and user exception types
+                  :loud-number #(proxy [Number] []
+                                  (intValue [] 0) (longValue [] 0) (floatValue [] 0.0) (doubleValue [] 0.0)
+                                  (hashCode [] (throw (ex-info "hashCode called" {}))))
+                  :loud-vector-subclass #(proxy [clojure.lang.APersistentVector] []
+                                           (count [] (throw (ex-info "count called" {}))))
+                  :loud-ex-data #(reify clojure.lang.IExceptionInfo
+                                   (getData [_] (throw (ex-info "getData called" {}))))}
         run (fn [opts mk]
               (let [w (core/world opts) watched (atom 0)]
                 (binding [core/*world* w]
@@ -163,6 +171,24 @@
       (testing (name label)
         (is (= [[:accepted 1 true] [:accepted 1 true] [:accepted 1 true]]
                (mapv #(run % mk) [{} {:verify-rows? true} {:verify? true}])))))))
+
+(deftest structural-interning-agrees-with-equality
+  ;; §11.4: a trusted value's Nat decides =, so the model can check result
+  ;; equality itself
+  (let [w (core/world {:verify? true})
+        n #(core/host-call! w (fn [] (core/intern-opaque! w %)))]
+    (is (= (n 1) (n (int 1)) (n 1N) (n (biginteger 1))))
+    (is (= (n 0.0) (n -0.0) (n (float 0.0))))
+    (is (= (n 1.0M) (n 1.00M)))
+    (is (not= (n 1) (n 1.0)))
+    (is (not= (n (Double. Double/NaN)) (n (Double. Double/NaN))) "NaN is never = another NaN")
+    (let [nan (Double. Double/NaN)] (is (= (n nan) (n nan)) "an identical NaN is ="))
+    (is (= (n [1 2]) (n '(1 2))))
+    (is (= (n {:a [1]}) (n (sorted-map :a [1]))))
+    (is (= (n false) (n false)))
+    (is (= 1 (n (core/cancelled-ex :x))))
+    (is (= 2 (n (core/closed-ex))))
+    (is (not= 1 (n (ex-info "user" {:spindel/cancelled true}))) "only the engine's own signal")))
 
 (deftest an-unchanged-result-is-logged-as-the-kept-one
   ;; a lazy result interns by identity: an equal (=) re-computed result is
