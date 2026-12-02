@@ -1454,8 +1454,9 @@
     (when (pos? (hs/oset-count (g s rw/S-TASKS)))
       (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
         (when-let [r (rv w (g (rv w t) rw/K-RUN))] (cancel! w r ::cancelled))))
-    (let [cs (acopy (g s rw/S-CHILDREN))]
-      (dotimes [i (acount cs)] (close-scope! w (rv w (anth cs i)))))
+    (when (pos? (acount (g s rw/S-CHILDREN)))
+      (let [cs (acopy (g s rw/S-CHILDREN))]
+        (dotimes [i (acount cs)] (close-scope! w (rv w (anth cs i))))))
     (release-owned! w (id-of s)))
   (remove-scope-if-empty! w s))
 
@@ -2765,7 +2766,9 @@
   [x]
   (and #?(:clj (identical? world-array-class (class x)) :cljs (array? x))
        (== (alength ^objects x) (+ rw/W-SIZE 3))
-       (== rw/T-WORLD (gl x rw/TYPE))))
+       (let [t (g x rw/TYPE)]
+         #?(:clj (and (instance? Long t) (== rw/T-WORLD (.longValue ^Long t)))
+            :cljs (= rw/T-WORLD t)))))
 
 (defn- input-kind [x]
   (cond (nil? x) :nil
@@ -3748,6 +3751,7 @@
    by a turn that was cut short (W-CALLBACK-DUE)."
   [w]
   (and (not (g w rw/W-CALLBACK-DUE))
+       (not (g w rw/W-UNBORN))
        (zero? (acount (g w rw/W-START)))
        (zero? (acount (g w rw/W-RESUME)))
        (zero? (acount (g w rw/W-READY)))
@@ -3808,11 +3812,15 @@
        ;; the last unit is reserved for delivery, and the clock ends a turn
        ;; between units: both are run-turn!'s
        (<= n 1) (run-turn-from! w n delivered? t0)
-       (and (pos? slice) (< n budget) (>= (- (hs/now) (long t0)) slice)) (end-turn! w (not delivered?))
+       (and (pos? slice) (< n budget) (>= (- (hs/now) #?(:clj (long t0) :cljs t0)) slice)) (end-turn! w (not delivered?))
        (start-next? w)
        (do (s! w rw/W-DRAINING true)
            (try (start! w (pop-first! w (g w rw/W-START)))
                 (rule-r! w)
+                (catch #?(:clj Throwable :cljs :default) t
+                  ;; the turn ends here, as run-turn-from!'s finally ends it
+                  (finish-metadata! w) (maybe-finish-token! w)
+                  (throw t))
                 (finally (s! w rw/W-DRAINING false)))
            (recur w (dec n) delivered? t0))
        (quiet-after-item? w)
@@ -5785,6 +5793,13 @@
       (when (hs/flag-cas! live true false)
         (isolated! "close observer" #(notify report))))))
 
+(defn- owner-path
+  "The ids of `w` and its close owners (§9 request path): `w`, its owner,
+   the owner's owner, ..., built without lazy sequences."
+  [w]
+  (loop [x w acc (transient [])]
+    (if x (recur (close-owner x) (conj! acc (id-of x))) (persistent! acc))))
+
 (defn- maybe-complete!
   "Publish physical closure once local cleanup and every accepted child have
    retired. An unborn world's host joins may have been abandoned already.
@@ -5802,7 +5817,7 @@
      (when (logging? w)
        (close-event! w [:terminal (id-of w) (acount (g w rw/W-LOG))
                         (hs/kids-count (g w rw/W-KIDS)) retired]))
-     (let [report (world-close-failures w)
+     (let [report (if (g w rw/W-CLOSE-FAILURES) (world-close-failures w) [])
            state (lt/with-ownership
                    (g w rw/W-FAMILY)
                    #(with-close-lock
@@ -5811,7 +5826,7 @@
                         (let [request (g w rw/W-CLOSE)]
                           (s! w rw/W-CLOSE
                               (assoc request :outcome report
-                                     :path (mapv id-of (take-while some? (iterate close-owner w)))
+                                     :path (owner-path w)
                                      :cut (when (logging? w) (count @(:owner-events (g w rw/W-FAMILY))))))
                           (s! w rw/W-PUB-WORLD nil)
                           (:result request)))))]
@@ -6020,8 +6035,6 @@
             (if (= ::timeout r) (do (withdraw) timeout-val) true))
           @p)))))
 
-(declare quiet-after-item? empty-release! close-owner)
-
 (defn release-world!
   "T21: revokes the roots (observe callbacks and host waits receive
    ::released, pins are dropped), closes the root scope, and lets Rule R
@@ -6031,8 +6044,7 @@
   (require-world :release-world w)
   ;; idempotent: releasing a released world does nothing (old discard). Not
   ;; an admission: a release racing another one finds it done under the gate
-  (when-not (empty-release! w)
-    (request-close! w nil))
+  (request-close! w nil)
   ;; the root scope is the administrative allowance (I11a): not a row left
   (fn [] (when-let [reg (g w rw/W-REG)] (dec (hs/msize reg)))))
 
@@ -6044,18 +6056,6 @@
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (ex-info "T21 requires a close request" {})))
   (s! w rw/W-RELEASED true))
-
-(defn- revoke-handles!
-  "T21: host admissions are revoked: released handles hold no row (verify
-   registry only; production rows go with their handles)."
-  [w]
-  (when-let [reg (g w rw/W-REG)]
-    (doseq [x0 (vec (hs/mvals reg))]
-      (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x0 rw/TYPE)) (pos? (gl x0 rw/HANDLES)))
-        ;; a fork's own copy: an inherited basis row is shared with its parent
-        (let [x (rv w x0)]
-          (s! x rw/HANDLES 0)
-          (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x)))))))
 
 (defn- release-world*
   "T21 inside `w`'s gate. Also the owner-close release of a fork (F2)."
@@ -6083,7 +6083,7 @@
       ;; receives it (most released forks have none; the error is costly on JS)
       (let [ex (volatile! nil)
             roots (g w rw/W-ROOTS)]
-        (doseq [e (map #(rv w %) (hs/mvals roots))]
+        (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
             (let [cb (rv w (g e rw/E-CRED))]
               (unlink! w e)
@@ -6091,10 +6091,18 @@
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
                 (aadd! (g w rw/W-CALLBACKS) [cb [(or @ex (vreset! ex (released-ex))) true]])))))
         (let [pins (g w rw/W-PINS)]
-          (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
-          (hs/mclear! pins))
+          (when (pos? (hs/msize pins))
+            (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
+            (hs/mclear! pins)))
         (close-scope! w (rv w (g w rw/W-ROOT)))
-        (revoke-handles! w)
+      ;; host admissions are revoked: released handles hold no row (T21)
+        (when-let [reg (g w rw/W-REG)]
+          (doseq [x0 (vec (hs/mvals reg))]
+            (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x0 rw/TYPE)) (pos? (gl x0 rw/HANDLES)))
+              ;; a fork's own copy: an inherited basis row is shared with its parent
+              (let [x (rv w x0)]
+                (s! x rw/HANDLES 0)
+                (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))))))
         (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
           ;; the observer runs once the transition is complete (released)
           (mark-released! w)
@@ -6124,114 +6132,6 @@
     (s! w rw/W-ATOMS {})
     (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))
     (lt/unregister-world! (g w rw/W-FAMILY) (g w rw/ID))))
-
-(defn- empty-world?
-  "B1, under `w`'s gate: T21 on `w` would only close an empty root scope and
-   complete at once. No run is unretired, nothing is owned (child worlds,
-   counted forks, tasks or scopes of the root scope), no root or pin
-   is left to revoke, no resource is outstanding, no finalizer waits or
-   failed, nobody subscribed to its completion or a task join, and no work,
-   ingress or callback is pending (the turn after T21 would be empty)."
-  [w]
-  (let [root (peek-row w (g w rw/W-ROOT))   ; a fork's root scope is an inherited row until copied
-        o (g w rw/W-OUTSTANDING)
-        a (g w rw/W-ARMED)]
-    (and (not (g w rw/W-RELEASED))
-         (not (g w rw/W-UNBORN))
-         (nil? (g w rw/W-SHUT))
-         (zero? (gl w rw/W-RUNS))
-         (zero? (hs/kids-count (g w rw/W-KIDS)))
-         (let [m (g w rw/W-OWNED)] (or (nil? m) (zero? (hs/msize m))))
-         (nil? (g w rw/W-OWNED-N))
-         (nil? (g w rw/W-CLOSING-KIDS))
-         (zero? (hs/msize (g w rw/W-ROOTS)))
-         (zero? (hs/msize (g w rw/W-PINS)))
-         (or (nil? o) (zero? (hs/oset-count o)))
-         (or (nil? a) (zero? (hs/oset-count a)))
-         (nil? (g w rw/W-WAITING-FINALIZERS))
-         (nil? (g w rw/W-CLOSE-FAILURES))
-         (nil? (g w rw/W-COMPLETE-SUBS))
-         (nil? (g w rw/W-JOIN-SUBS))
-         (g root rw/S-OPEN)
-         (zero? (hs/oset-count (g root rw/S-TASKS)))
-         (zero? (acount (g root rw/S-CHILDREN)))
-         (zero? (acount (g w rw/W-CALLBACKS)))
-         (zero? (acount (g w rw/W-AFTER)))
-         (quiet-after-item? w))))
-
-(defn- owner-path
-  "The ids of `w` and its close owners (§9 request path), as maybe-complete!
-   records them."
-  [w]
-  (loop [x w acc (transient [])]
-    (if x (recur (close-owner x) (conj! acc (id-of x))) (persistent! acc))))
-
-(defn- empty-release!
-  "B1: T21 of an empty world (`empty-world?`) by a host thread that holds no
-   gate, inline. The same transition as request-close! + release-world* +
-   maybe-complete! + the turn after it, without the generic steps that are
-   no-ops for an empty world: the close request, the root scope closing
-   (its sources closed, as close-scope! closes them), T21, completion with
-   the report [] (path, cut), the turn after the item, then after the gate
-   the outcome's publication and the owner's acknowledgement. Verify mode logs the same close events and
-   commit entry, in the same order. False (nothing changed) when `w` is not
-   empty, its gate is busy, or the caller is in a gate: the ordinary release
-   then runs."
-  [w]
-  (let [lk (g w rw/W-LOCK)]
-    (when (and (not (holding-gate?))
-               #?(:clj (and (g w rw/W-INLINE) (inline-turns?)) :cljs (g w rw/W-INLINE))
-               (hs/mpsc-empty? (ingress w))
-               (hs/try-lock! lk))
-      (let [prev (enter-world! w)
-            result (clojure.core/atom {})
-            done (try
-                   (first-entry! w)
-                   (when (and (empty-world? w)
-                              ;; the request, terminal at once: no other request raced it
-                              (with-close-lock
-                                w
-                                (fn []
-                                  (when (nil? (g w rw/W-CLOSE))
-                                    (when (logging? w) (close-event! w [:request (id-of w)]))
-                                    (s! w rw/W-CLOSE {:path nil :cut nil :result result})
-                                    true))))
-                     (when-let [^objects h (g w rw/W-HOLDER)]
-                       (aset h 0 nil)
-                       (hs/flag-set! (aget h 2) true))
-                     (let [root (rv w (g w rw/W-ROOT))]
-                       (s! root rw/S-OPEN false)
-                       (when-let [xs (g root rw/S-SOURCES)]
-                         (s! root rw/S-SOURCES nil)
-                         (dotimes [i (acount xs)]
-                           (when-let [x (rv w (hs/deref-weak (anth xs i)))] (close-source! w x)))))
-                     (revoke-handles! w)
-                     (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
-                       (mark-released! w)
-                       (observe-commit! w item))
-                     ;; maybe-complete!: released, nothing left; report []
-                     (when (logging? w)
-                       (close-event! w [:terminal (id-of w) (acount (g w rw/W-LOG))
-                                        (hs/kids-count (g w rw/W-KIDS)) nil]))
-                     (lt/with-ownership
-                       (g w rw/W-FAMILY)
-                       #(with-close-lock
-                          w
-                          (fn []
-                            (s! w rw/W-CLOSE
-                                (assoc (g w rw/W-CLOSE) :outcome [] :path (owner-path w)
-                                       :cut (when (logging? w) (count @(:owner-events (g w rw/W-FAMILY))))))
-                            (s! w rw/W-PUB-WORLD nil))))
-                     (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))]
-                       (aadd! (g w rw/W-AFTER) #(publish-close-outcome! result [] owner-token)))
-                     (s! w rw/W-COMPLETE true)
-                     (turn-after-item! w)
-                     true)
-                   (finally
-                     (let [cs (take-after! w)]
-                       (hs/unlock! lk) (leave-world! prev) (run-after! cs))
-                     (handoff! w)))]
-        done))))
 
 (defn ^:no-doc open-scope!
   "T16 open: an explicit scope, child of the run's current scope, a root
