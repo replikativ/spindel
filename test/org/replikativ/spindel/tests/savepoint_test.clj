@@ -654,3 +654,42 @@
           (is (true? (core/await-complete inst 2000 ::timeout)))
           (is (= expected (callback-ops ti)))
           (core/release-world! w))))))
+
+(defn- copy-outliving-its-origin-world!
+  "Root `r`; `p` forked from it creates a signal and a computation that
+   tracks it; `a`, forked from `p` but owned by `r` (so it outlives `p`),
+   copies both rows: each copy holds the row it came from in `p` as its
+   origin (S1). Then `p` is released. Returns [a, a's handles, a's copies,
+   weak reference to p]. Its own frame, so no stack slot keeps `p`."
+  [r]
+  (let [p (core/fork! r)
+        [s c] (binding [core/*world* p]
+                (let [s (core/signal 1)
+                      c (spin (* 10 (iv/get-new (track s))))]
+                  (core/observe! c (fn [_ _]))
+                  [s c]))
+        a (core/fork! p {:owner r})
+        as (core/in-world a s)
+        ac (core/in-world a c)]
+    (core/observe! ac (fn [_ _]))
+    (core/write! as 2)
+    (is (= 20 (core/value ac 2000 ::timeout)))
+    (let [copies (core/host-call! a #(mapv core/row-of [as ac]))]
+      (is (every? #(not (identical? % (rw/origin %))) copies) "a holds its own copies")
+      (core/release-world! p)
+      (is (true? (core/await-complete p 2000 ::timeout)))
+      [a [as ac] copies (java.lang.ref.WeakReference. p)])))
+
+(deftest a-fork-copys-origin-keeps-no-released-world
+  ;; S1 (option A): a fork's copy keeps the creator's row (its origin)
+  ;; strongly; held, never read. The origin is a row, and no engine-placed
+  ;; reference leads from a row to a world (#411): the released creator is
+  ;; freed while the copy, its origin and the fork's handles live.
+  (let [r (vworld)
+        [a hs copies wp] (copy-outliving-its-origin-world! r)]
+    (is (collected? wp) "the released origin world is freed")
+    (is (every? #(some? (rw/origin %)) copies) "the origins are still held")
+    (core/write! (first hs) 3)
+    (is (= 30 (core/value (second hs) 2000 ::timeout)) "the fork keeps working")
+    (core/release-world! a)
+    (core/release-world! r)))

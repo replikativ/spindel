@@ -1550,7 +1550,9 @@ The child `W′` gets:
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
-  with `:spindel/invalid :lineage`. A T19 receipt is local to its world and
+  with `:spindel/invalid :lineage`. A handle names the creator's row,
+  whichever world's image it was made from (F1), so it rebinds into every
+  world that inherited the row. A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
   records. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the
@@ -1654,7 +1656,11 @@ not.
 **Fork rules:**
 - **F1:** `W′` holds no reference to `W`'s live context: only ids, its
   lineage (tokens, copy maps); it reads `W`'s rows through
-  clones and versions, never the live row.
+  clones and versions, never the live row. A live copy keeps its origin row
+  (the creator's own row it was copied from, not its world) alive: held,
+  never read, so a handle of the copy names the creator's row and every
+  world that inherited the row resolves its own image from it (S1 of the
+  2026-12-03 review).
 - **F2 (R#20, W#10):** marker `M` is removed when `W′` is released. `W′` is
   released when:
   - `M`'s owner scope closes (T21 closes every open explicit scope that does
@@ -1685,7 +1691,9 @@ not.
   retire independently of the parent's pending physical operation (Z#66).
 - **F5:** the layer-1 invariants hold in every world. Physical storage is
   bounded by Σ over live worlds of their own rows and copies, plus the
-  versions that live forks and anchors (publications) can read.
+  versions that live forks and anchors (publications) can read, plus the
+  origin rows of live copies (a live copy keeps its origin row, not its
+  world, alive, F1).
 - **F7 – host fork birth (2026-11-22).** A host fork (between slices) with
   its default owner, `W`'s root scope:
   - **Initial state.** The initial application state of `W′` is

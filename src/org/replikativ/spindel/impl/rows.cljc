@@ -96,18 +96,40 @@
 
 (defn new-row
   "A row of `size` fields plus three trailing slots: the ID of the world that
-   created it (copies keep it; handle lineage, §8.1), its saved versions, and
-   its owner epoch (always the last slot)."
+   created it (a fork's copy holds its origin row there instead; handle
+   lineage, §8.1), its saved versions, and its owner epoch (always the last
+   slot)."
   ^objects [epoch creator ^long size]
   (let [a (object-array (+ 3 size))]
     (aset a size creator)
     (aset a (+ 2 size) epoch)
     a))
 
+#?(:clj (def ^:private ^Class objects-class (class (object-array 0))))
+
+(defn- row? [x]
+  #?(:clj (instance? objects-class x) :cljs (array? x)))
+
+(defn origin
+  "The creator's own row for row `a`: `a` itself when the creating world
+   made it, else (a fork's copy, or an image of one) the row it was copied
+   from in its creator. Held, never read: every world that inherited the row
+   resolves its own image from it (§8.1, F1)."
+  ^objects [^objects a]
+  (let [c (aget a (- (alength a) 3))]
+    (if (row? c) c a)))
+
+(defn set-origin!
+  "Fork copy `c` of row `r` (the reference it was resolved from) keeps the
+   creator's own row: its creator slot points there."
+  [^objects c ^objects r]
+  (aset c (- (alength c) 3) (origin r)))
+
 (defn creator
   "The ID of the world that created row `a` (nil for a world row)."
   [^objects a]
-  (aget a (- (alength a) 3)))
+  (let [c (aget a (- (alength a) 3))]
+    (if (row? c) (aget ^objects c (- (alength ^objects c) 3)) c)))
 
 (defn stamp
   "The owner epoch of row `a`."

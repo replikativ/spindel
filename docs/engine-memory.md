@@ -128,8 +128,10 @@ through `HREF`), so edge code does not depend on the debtor's kind.
 
 `new-row` appends three slots after the fields:
 
-1. the ID of the world that created the row (`creator`; copies keep it),
-   used for handle lineage (§5);
+1. the ID of the world that created the row (`creator`), used for handle
+   lineage (§5). A fork's copy holds its *origin* there instead, the
+   creator's own row it was copied from (`rw/origin`; `rw/creator` reads the
+   ID through it);
 2. the row's saved MVCC versions (`versions`, §3);
 3. the owner epoch (`stamp`, always the last slot).
 
@@ -222,7 +224,9 @@ can read the row, nothing is saved.
    ordinal. It never returns the live row (F1). A missing version throws
    (`MVCC: no version for a live fork`).
 
-`own-copy!` then stamps the copy with the child's epoch, gives it its own
+`own-copy!` then stamps the copy with the child's epoch, points its creator
+slot at its origin (the creator's own row; a live copy keeps its origin row,
+not its world, alive: held, never read, and no row reaches a world), gives it its own
 mutable containers (`copy-containers!`), clears the handle slot `HREF`,
 drops a foreign `Z-CTL`, records the copy in `W-FWD` and, for a mergeable
 fork, records the source's fork-time basis in `W-MBASE`. `peek-row` gives a
@@ -290,7 +294,10 @@ their canonical source capsule; its collection action drops the allowance
 
 Handles are per world. A copied row has no handle object (`HREF` is
 cleared); the fork's first handle for it takes over the inherited handle
-count instead of adding one.
+count instead of adding one. Such a handle holds the copy (the fork's fast
+path); used from another world (`in-world`, `resolve-ref`, `world-ref`, an
+operation in another world's slice), it names the copy's origin, from which
+each world that inherited the row resolves its own image.
 
 **Lineage check.** A world may reach a row only if it created the row, or
 if an ancestor created it below the cut of the fork that leads to the world

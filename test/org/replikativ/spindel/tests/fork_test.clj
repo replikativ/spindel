@@ -383,37 +383,44 @@
          (core/release-world! child)))
      (core/release-world! w))))
 
-(deftest ^:gap a-readopted-handle-rebinds-into-the-creator-and-a-sibling
-  ;; S1 (review 2026-12-03, awaiting a design decision): the fork's rerun
-  ;; readopts the inherited child and returns a handle whose row is the
-  ;; fork's own copy. The row was created by the root, so the root and an
-  ;; untouched sibling (which inherited it) must reach it through that handle
-  ;; too, each with its own image. Today the copy's owner (the fork) is
-  ;; outside their lineage and the read fails :lineage. Run on demand
-  ;; (`-i :gap`).
-  (let [w (core/world)]
-    (binding [core/*world* w]
-      (let [s (core/signal 0)
-            box (atom nil)
-            c (spin (let [v (iv/get-new (track s))]
-                      (if (< v 2)
-                        (let [a (spin 1)]
-                          (reset! box a)
-                          (+ v (await a)))
-                        v)))
-            _ (core/observe! c (fn [_ _]))
-            _ (is (= 1 (core/value c 1000 ::timeout)))
-            sibling (core/fork! w)
-            child (core/fork! w)
-            cc (core/in-world child c)
-            _ (core/observe! cc (fn [_ _]))]
-        (core/write! (core/in-world child s) 1)
-        (is (= 2 (core/value cc 1000 ::timeout)))
-        (let [a-child @box]
-          (is (= 1 (core/value a-child 1000 ::timeout)))
-          (is (= 1 (core/value (core/in-world w a-child) 1000 ::timeout)) "the creator reaches its row")
-          (is (= 1 (core/value (core/in-world sibling a-child) 1000 ::timeout)) "so does an untouched sibling")
-          (is (= 1 (core/value (core/resolve-ref w (core/world-ref a-child)) 1000 ::timeout)) "and a ref of it"))
-        (core/release-world! child)
-        (core/release-world! sibling)))
-    (core/release-world! w)))
+(deftest a-readopted-handle-rebinds-into-the-creator-and-a-sibling
+  ;; S1: the fork's rerun readopts the inherited child and returns a handle
+  ;; whose row is the fork's own copy. The row was created by the root, so
+  ;; the root and an untouched sibling (which inherited it) reach it through
+  ;; that handle too, each with its own image: the copy keeps the creator's
+  ;; row as its origin. Both modes.
+  (doseq [opts [{} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [w (core/world opts)]
+        (binding [core/*world* w]
+          (let [s (core/signal 0)
+                box (atom nil)
+                c (spin (let [v (iv/get-new (track s))]
+                          (if (< v 2)
+                            (let [a (spin 1)]
+                              (reset! box a)
+                              (+ v (await a)))
+                            v)))
+                _ (core/observe! c (fn [_ _]))
+                _ (is (= 1 (core/value c 1000 ::timeout)))
+                sibling (core/fork! w)
+                child (core/fork! w)
+                cc (core/in-world child c)
+                _ (core/observe! cc (fn [_ _]))]
+            (core/write! (core/in-world child s) 1)
+            (is (= 2 (core/value cc 1000 ::timeout)))
+            (let [a-child @box
+                  copy (core/host-call! child #(core/row-of a-child))]
+              (is (= 1 (core/value a-child 1000 ::timeout)))
+              (is (not (identical? copy (rw/origin copy))) "the fork holds its own copy")
+              (is (identical? (rw/origin copy) (core/host-call! w #(core/row-of (core/in-world w a-child))))
+                  "whose origin is the root's own row")
+              (is (= 1 (core/value (core/in-world w a-child) 1000 ::timeout)) "the creator reaches its row")
+              (is (= 1 (core/value (core/in-world sibling a-child) 1000 ::timeout)) "so does an untouched sibling")
+              (is (= 1 (core/value (core/resolve-ref w (core/world-ref a-child)) 1000 ::timeout)) "and a ref of it")
+              (let [grandchild (core/fork! child)]
+                (is (= 1 (core/value (core/in-world grandchild a-child) 1000 ::timeout)) "and the fork's own fork")
+                (core/release-world! grandchild)))
+            (core/release-world! child)
+            (core/release-world! sibling)))
+        (core/release-world! w)))))

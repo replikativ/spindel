@@ -758,12 +758,15 @@
 
 (defn- own-copy!
   "Copies version `v` of the inherited row `r` into world `w`: stamps the
-   epoch, copies its containers, records it in the copy map (and the verify
-   registry)."
+   epoch, keeps the creator's own row as its origin (S1: a handle of the copy
+   rebinds into any world that inherited the row; held, never read, and no
+   world is reachable through it), copies its containers, records it in the
+   copy map (and the verify registry)."
   [w ^objects r ^objects v]
   (let [fresh? (identical? fresh-mark (rw/versions v))
         c (if fresh? v (aclone v))]
     (aset c (unchecked-dec-int (alength c)) (aget ^objects w rw/W-EPOCH))
+    (rw/set-origin! c r)
     (rw/set-versions! c nil)
     (when-not fresh? (copy-containers! c))
     ;; F1: a resource's physical controller (timer, thread, external
@@ -3372,15 +3375,26 @@
   (ex-info "the row belongs to a world outside this world's lineage"
            {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
 
+(defn- row-in
+  "The row a handle of `w` holds for `x`: `x` when `w` owns it (its own
+   creation or copy, the fast path), else the creator's own row, which every
+   world that inherited it resolves to its own image (S1)."
+  [w ^objects x]
+  (if (same-id? (rw/epoch-world (rw/stamp x)) (g w rw/ID)) x (rw/origin x)))
+
 (defn- handle-row [w h]
   (if (instance? Handle h)
     (let [home (anchor-world h)
           x (aget ^objects (.-cell ^Handle h) 0)]
-      (when (and w (not (identical? w home))
-                 (not (and x (identical? (g w rw/W-FAMILY) (handle-family h))
-                           (inherited? w x))))
-        (throw (lineage-ex x)))
-      x)
+      (if (and w x (not (identical? w home)))
+        (do (when-not (and (identical? (g w rw/W-FAMILY) (handle-family h))
+                           (inherited? w x))
+              (throw (lineage-ex x)))
+            ;; S1: another world resolves its own image from the creator's row
+            (rw/origin x))
+        (do (when (and w (nil? x) (not (identical? w home)))
+              (throw (lineage-ex x)))
+            x)))
     h))
 
 (defn- row-view-of
@@ -5769,8 +5783,9 @@
     (let [cell (.-cell ^Handle h)
           row (aget ^objects cell 0)
           ;; a pending ref has a second slot: the aliases resolved from it
-          ;; before the row is bound (weakly; `bind-handle!` binds them)
-          ref-cell (if row (object-array [row]) (object-array 2))]
+          ;; before the row is bound (weakly; `bind-handle!` binds them).
+          ;; A bound one names the creator's row (S1), not a fork's copy
+          ref-cell (if row (object-array [(rw/origin row)]) (object-array 2))]
       (when-not row
         ;; The creating item may still be queued. Publish the pending ref
         ;; before rechecking row publication, closing bind-vs-ref races without
@@ -5827,7 +5842,7 @@
          x (aget ^objects cell 0)]
      (if x
        (do (when-not (inherited? w x) (throw (lineage-ex x)))
-           (new-handle w x (.-receipt ^Ref r)))
+           (new-handle w (row-in w x) (.-receipt ^Ref r)))
        (pending-alias w cell (.-receipt ^Ref r))))))
 
 (defn- handle-swap!
@@ -7163,7 +7178,7 @@
     (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
   (if-let [x (aget ^objects (.-cell ^Handle h) 0)]
     (do (when-not (inherited? w x) (throw (lineage-ex x)))
-        (new-handle w x (.-receipt ^Handle h)))
+        (new-handle w (row-in w x) (.-receipt ^Handle h)))
     ;; its creating item has not committed: as `resolve-ref` of its ref (S5)
     (resolve-ref w (world-ref h))))
 
