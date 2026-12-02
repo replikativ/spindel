@@ -6,7 +6,6 @@
             [org.replikativ.spindel.core :as core :refer [spin task track await with-scope]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
-            [org.replikativ.spindel.combinators :as comb]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (use-fixtures :each modes/both-modes)
@@ -594,20 +593,64 @@
     (is (true? (core/await-complete w 2000 ::timeout)))
     (is (nil? (core/anchor-world t)) "the handle no longer reaches its world")
     (doseq [[op f] [[:deref #(deref t)] [:value #(core/value t 100 ::timeout)]
-                    [:read-signal #(deref s)] [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
+                    [:value-async #(core/value-async t (fn [_ _]))] [:read-signal #(deref s)]
+                    [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
                     [:post! #(core/post! mb 1)] [:observe! #(core/observe! t (fn [_ _]))]
                     [:cancel-task! #(core/cancel-task! t)]]]
-      (is (:spindel/released (try (f) nil (catch Exception e (ex-data e)))) (name op)))
-    (testing "value-async refuses through its callback, after the caller returns"
-      (doseq [[op reg] [[:value-async core/value-async]]]
-        (let [got (promise)
-              withdraw (reg t (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))]
-          (is (fn? withdraw) (name op))
-          (is (= [true true] (deref got 2000 ::timeout)) (name op))))
-      (let [joined (promise)]
-        (core/on-joined t #(deliver joined true))
-        (is (true? (deref joined 2000 ::timeout)) "on-joined: every task of a completed world is")))
-    (testing "demand! reaches its on-error"
-      (let [err (promise)]
-        (comb/demand! t {:on-error #(deliver err %) :on-success #(deliver err [:success %])})
-        (is (:spindel/released (ex-data (deref err 2000 nil))))))))
+      (is (:spindel/released (try (f) nil (catch Exception e (ex-data e)))) (name op)))))
+
+(defn- answer
+  "How a callback operation `f` (taking the callback) answers on the host:
+   [:threw :released], or [:returned [thread what]] with the thread the
+   callback ran on relative to the caller."
+  [f]
+  (let [p (promise) caller (Thread/currentThread)
+        cb (fn [& args]
+             (deliver p [(if (identical? caller (Thread/currentThread)) :same-thread :other-thread)
+                         (let [[v err?] args]
+                           (cond (nil? args) :called
+                                 (and err? (:spindel/released (ex-data v))) :released-err
+                                 :else [:value v]))]))]
+    (try (f cb)
+         [:returned (deref p 1500 :no-callback)]
+         (catch clojure.lang.ExceptionInfo e
+           [:threw (if (:spindel/released (ex-data e)) :released (ex-data e))]))))
+
+(defn- callback-ops [t]
+  {:observe! (answer #(core/observe! t %))
+   :value-async (answer #(core/value-async t %))
+   :on-joined (answer #(core/on-joined t (fn [] (%))))})
+
+(deftest a-released-worlds-callback-operations-answer-as-before-the-anchor
+  ;; pins df238a2f's answers (#411 review round 2): from host code, observe!
+  ;; and value-async throw ::released at once; on-joined calls back on the
+  ;; caller's thread; whether the world completed (its anchor cleared) or
+  ;; not, and for a released unborn instance
+  (let [expected {:observe! [:threw :released]
+                  :value-async [:threw :released]
+                  :on-joined [:returned [:same-thread :called]]}]
+    (testing "released, complete"
+      (let [w (vworld) t (binding [core/*world* w] (task 42))]
+        (is (= 42 (core/value t 2000 ::timeout)))
+        (core/release-world! w)
+        (is (true? (core/await-complete w 2000 ::timeout)))
+        (is (= expected (callback-ops t)))))
+    (testing "released, not complete (an op that never settles holds the cleanup)"
+      (let [w (vworld)
+            t (binding [core/*world* w] (task 42))]
+        (binding [core/*world* w] (task (core/await-op (fn [_ _] nil))))
+        (is (= 42 (core/value t 2000 ::timeout)))
+        (Thread/sleep 50)
+        (core/release-world! w)
+        (is (= ::timeout (core/await-complete w 300 ::timeout)))
+        (is (= expected (callback-ops t)))))
+    (testing "an unborn instance, released"
+      (let [w (vworld) pub (promise)]
+        (core/install-handlers! w {:s #(deliver pub %)})
+        (let [t (binding [core/*world* w] (task (core/savepoint :s 1)))
+              inst (core/instantiate (deref pub 2000 nil))
+              ti (core/in-world inst t)]
+          (core/release-world! inst)
+          (is (true? (core/await-complete inst 2000 ::timeout)))
+          (is (= expected (callback-ops ti)))
+          (core/release-world! w))))))

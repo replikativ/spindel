@@ -3065,20 +3065,12 @@
   [h]
   (or (anchor-world h) (throw (released-ex))))
 
-(declare isolated!)
-
 (defn- let-go-handle?
   "Whether `h` is a handle of a released world that completed (its anchor
    cleared), used outside a body."
   [h]
   (and (instance? Handle h) (nil? (anchor-world h))
        (not (and (processing-run*) (processing-world*)))))
-
-(defn- callback-later!
-  "Calls `(f)` once, after the caller's gate, as a host callback is."
-  [what f]
-  (let [once (hs/flag false)]
-    (hs/execute-surely! (hs/executor) #(when (hs/flag-cas! once false true) (isolated! what f)))))
 
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
@@ -5995,20 +5987,11 @@
                      (lt/clean-atom-on-collection! a family request-atom-sweep!)
                      a))))
 
-(declare value-async*)
-
 (defn value-async
   "T22/H3: demands `h` through a host wait edge and calls `(cb v err?)` once
    it settles. Returns a fn that withdraws the wait (host-unawait)."
   [h cb]
   (require-handle :value-async h)
-  (if (let-go-handle? h)
-    ;; its world completed after release: refused through the callback, as
-    ;; while it was releasing
-    (do (callback-later! "host callback" #(cb (released-ex) true)) (fn [] nil))
-    (value-async* h cb)))
-
-(defn- value-async* [h cb]
   (let [w (world-of h)
         ev (volatile! nil)]
     ;; T21 already refuses this root with ::released through its callback.
@@ -6851,7 +6834,7 @@
   (admit-kind! h :join)
   (if (let-go-handle? h)
     ;; its world completed (and let go of its handles): every task in it is
-    (do (callback-later! "join callback" cb) (fn [] nil))
+    (do (cb) (fn [] nil))
     (on-joined* h cb)))
 
 (defn- on-joined* [h cb]
