@@ -387,4 +387,12 @@
       (loop [] (when-let [r (.poll queue)] (.run ^Runnable r) (recur)))
       (is (= (zipmap (map core/world-id worlds) (repeat 1)) @acks))
       (finally (doseq [world worlds] (core/release-world! world))))
-    (doseq [world worlds] (is (true? (core/await-complete world 2000 ::timeout))))))
+    ;; a handoff after the release (another thread's turn under load) lands
+    ;; on this manual executor: keep running it while waiting
+    (let [deadline (+ (System/currentTimeMillis) 5000)]
+      (loop []
+        (loop [] (when-let [r (.poll queue)] (.run ^Runnable r) (recur)))
+        (when (and (not (every? core/complete? worlds)) (< (System/currentTimeMillis) deadline))
+          (Thread/sleep 5)
+          (recur))))
+    (doseq [world worlds] (is (true? (core/complete? world))))))
