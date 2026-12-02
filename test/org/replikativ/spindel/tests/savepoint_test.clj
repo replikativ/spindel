@@ -517,33 +517,140 @@
 
 (defn- park-and-release!
   "A world whose run parks at a savepoint, released while its publication
-   is held: returns [publication, weak reference to the world]. Its own
-   frame, so no stack slot of the caller keeps the world."
+   is held: returns [publication, weak reference to the world]. The host
+   bound the world around the creation, dropped the task's handle and
+   observes the task with a callback closing over the world: each was a
+   path from the basis back to the world (the run's frame, the row's
+   handle, the observe edge). Its own frame, so no stack slot of the caller
+   keeps the world."
   []
   (let [w (vworld)
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
-    (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+    (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))]
+      (core/observe! t (fn [_ _] (some? w))))
     (let [p (deref published 2000 nil)]
       (core/release-world! w)
       (is (wait-until-true #(= :abandoned @(:state p))))
       (is (true? (core/await-complete w 2000 ::timeout)))
       [p (java.lang.ref.WeakReference. w)])))
 
-(deftest a-released-worlds-held-publication-lets-go-of-its-world
+(deftest a-released-world-is-freed-while-its-publication-and-basis-are-held
   ;; T21 cancels the parked run and ends the publication: the controller
   ;; finds the held publication's cell and drops its strong world reference
-  ;; (#405). The basis, an anchor, still pins the world (its inherited rows
-  ;; and the parked run's frame reach it) until it is disposed; then the
-  ;; held publication keeps nothing of the world
+  ;; (#405). The basis, an anchor the publication still holds, reaches the
+  ;; world's rows but no row reaches the world: the world is collected
   (let [[p ww] (park-and-release!)
         cell ^objects (.-cell ^org.replikativ.spindel.core.Publication p)
         let-go? (nil? (aget cell 0))
-        ended? (= :abandoned @(:state p))
-        anchor? (some? (:basis p))]
+        ended? (= :abandoned @(:state p))]
     (is let-go? "the cancellation dropped the strong world reference")
     (is ended?)
-    (is anchor? "the publication keeps its basis")
-    (core/dispose! p)
-    (is (collected? ww) "the released world is freed, its publication still held")
-    (is (some? p))))
+    (is (collected? ww) "the released world is freed, its publication and basis held")
+    (let [anchor? (some? (:basis p))]
+      (is anchor? "the publication keeps its basis"))
+    (core/dispose! p)))
+
+(defn- park-with-captured-handles!
+  "A world whose bodies capture handles the host made (tasks awaiting a
+   deferred and a mailbox, an observed computation, an aseq), cut by a
+   savepoint while they are in flight, then released. Returns
+   [publication, weak reference to the world]; the publication keeps the
+   basis, which reaches the rows holding those captures."
+  []
+  (let [w (vworld)
+        published (promise)]
+    (core/install-handlers! w {:s #(deliver published %)})
+    (binding [core/*world* w]
+      (let [d (core/deferred) d2 (core/deferred) mb (core/mailbox)
+            xs (core/aseq [n 0] (await d2) [n (inc n)])
+            c (spin (await d))]
+        (task (await d))
+        (task (core/take! mb))
+        (task (await xs))
+        (core/observe! c (fn [_ _]))
+        (task (core/savepoint :s 0))))
+    (let [p (deref published 2000 nil)]
+      (core/release-world! w)
+      (is (true? (core/await-complete w 2000 ::timeout)))
+      [p (java.lang.ref.WeakReference. w)])))
+
+(deftest a-basis-holding-captured-handles-keeps-no-released-world
+  ;; the basis reaches rows whose bodies, inputs and continuations hold the
+  ;; world's handles; a handle reaches its world only through the world's
+  ;; anchor, which T21 clears
+  (let [[p ww] (park-with-captured-handles!)]
+    (is (collected? ww) "the released world is freed, the basis held")
+    (let [anchor? (some? (:basis p))]
+      (is anchor?))
+    (core/dispose! p)))
+
+(deftest a-released-worlds-handles-refuse-every-host-operation
+  (let [w (vworld)
+        [t s d mb] (binding [core/*world* w] [(task 42) (core/signal 1) (core/deferred) (core/mailbox)])]
+    (is (= 42 (core/value t 2000 ::timeout)))
+    (core/release-world! w)
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    (is (nil? (core/anchor-world t)) "the handle no longer reaches its world")
+    (doseq [[op f] [[:deref #(deref t)] [:value #(core/value t 100 ::timeout)]
+                    [:value-async #(core/value-async t (fn [_ _]))] [:read-signal #(deref s)]
+                    [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
+                    [:post! #(core/post! mb 1)] [:observe! #(core/observe! t (fn [_ _]))]
+                    [:cancel-task! #(core/cancel-task! t)]]]
+      (is (:spindel/released (try (f) nil (catch Exception e (ex-data e)))) (name op)))))
+
+(defn- answer
+  "How a callback operation `f` (taking the callback) answers on the host:
+   [:threw :released], or [:returned [thread what]] with the thread the
+   callback ran on relative to the caller."
+  [f]
+  (let [p (promise) caller (Thread/currentThread)
+        cb (fn [& args]
+             (deliver p [(if (identical? caller (Thread/currentThread)) :same-thread :other-thread)
+                         (let [[v err?] args]
+                           (cond (nil? args) :called
+                                 (and err? (:spindel/released (ex-data v))) :released-err
+                                 :else [:value v]))]))]
+    (try (f cb)
+         [:returned (deref p 1500 :no-callback)]
+         (catch clojure.lang.ExceptionInfo e
+           [:threw (if (:spindel/released (ex-data e)) :released (ex-data e))]))))
+
+(defn- callback-ops [t]
+  {:observe! (answer #(core/observe! t %))
+   :value-async (answer #(core/value-async t %))
+   :on-joined (answer #(core/on-joined t (fn [] (%))))})
+
+(deftest a-released-worlds-callback-operations-answer-as-before-the-anchor
+  ;; pins df238a2f's answers (#411 review round 2): from host code, observe!
+  ;; and value-async throw ::released at once; on-joined calls back on the
+  ;; caller's thread; whether the world completed (its anchor cleared) or
+  ;; not, and for a released unborn instance
+  (let [expected {:observe! [:threw :released]
+                  :value-async [:threw :released]
+                  :on-joined [:returned [:same-thread :called]]}]
+    (testing "released, complete"
+      (let [w (vworld) t (binding [core/*world* w] (task 42))]
+        (is (= 42 (core/value t 2000 ::timeout)))
+        (core/release-world! w)
+        (is (true? (core/await-complete w 2000 ::timeout)))
+        (is (= expected (callback-ops t)))))
+    (testing "released, not complete (an op that never settles holds the cleanup)"
+      (let [w (vworld)
+            t (binding [core/*world* w] (task 42))]
+        (binding [core/*world* w] (task (core/await-op (fn [_ _] nil))))
+        (is (= 42 (core/value t 2000 ::timeout)))
+        (Thread/sleep 50)
+        (core/release-world! w)
+        (is (= ::timeout (core/await-complete w 300 ::timeout)))
+        (is (= expected (callback-ops t)))))
+    (testing "an unborn instance, released"
+      (let [w (vworld) pub (promise)]
+        (core/install-handlers! w {:s #(deliver pub %)})
+        (let [t (binding [core/*world* w] (task (core/savepoint :s 1)))
+              inst (core/instantiate (deref pub 2000 nil))
+              ti (core/in-world inst t)]
+          (core/release-world! inst)
+          (is (true? (core/await-complete inst 2000 ::timeout)))
+          (is (= expected (callback-ops ti)))
+          (core/release-world! w))))))

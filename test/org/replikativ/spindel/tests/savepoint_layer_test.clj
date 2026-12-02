@@ -562,3 +562,36 @@
         (sp/abandon f))
       (sp/abandon y))
     ((sp/close! s) identity identity)))
+
+(defn- give-back-at-the-second-savepoint!
+  "A copy of the root's first savepoint runs to its second and third
+   savepoints (its end watch registered before those bases were cut); the
+   third's basis is kept, the copy is resumed and given back. Returns
+   [basis, weak reference to the copy's world]."
+  [s parked]
+  (let [take! #(.poll ^java.util.concurrent.BlockingQueue parked 20 java.util.concurrent.TimeUnit/SECONDS)
+        [c] (sp/copy (take!) 1)]
+    (sp/resume c 1)
+    (let [x1 (take!)
+          _ (sp/resume x1 1)
+          x2 (take!)
+          w (:savepoint/world x2)
+          basis (:basis (::sp/pub x2))]
+      (sp/resume x2 1)
+      (sp/release-world! s w)
+      [basis (java.lang.ref.WeakReference. w)])))
+
+(deftest a-given-back-world-is-freed-while-a-basis-of-it-is-held
+  ;; A basis reaches its world's rows (copied lists, basis pointers): no row
+  ;; may reach the world. The session's end watch (an observe edge whose
+  ;; callback closes over the world and the session) is kept outside the
+  ;; edge row, so the held basis does not keep the given-back world
+  (let [root (core/world)
+        parked (java.util.concurrent.LinkedBlockingQueue.)
+        s (sp/open! root {:handlers {:s (fn [x] (.put parked x))}})]
+    (sp/start! s #(task (loop [i 0 acc 0] (if (= i 3) acc (recur (inc i) (+ acc (sp/savepoint :s i)))))))
+    (let [[basis ww] (give-back-at-the-second-savepoint! s parked)]
+      (is (empty? (settle-live [ww])) "the given-back world is freed")
+      (is (some? basis)))
+    ((sp/close! s) identity identity)
+    (core/release-world! root)))
