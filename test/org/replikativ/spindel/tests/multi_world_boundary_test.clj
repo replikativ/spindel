@@ -2,9 +2,7 @@
   "Witnesses for three multi-world defects found by the independent review
    of engine-v2 df238a2f (2026-12-03). Each test states the intended
    behaviour and fails on that head; they are ^:gap (excluded from the
-   suite, run with `clojure -X:test :includes '[:gap]' :nses
-   '[org.replikativ.spindel.tests.multi-world-boundary-test]'`) until the
-   fixes land.
+   suite) until their fixes landed; all of them now run in the suite.
 
    1. World isolation: world and row IDs are unique only within a family.
       `merge!` compares the parent's numeric ID, and a watch registered
@@ -100,7 +98,7 @@
     (.start t)
     [t p]))
 
-(deftest ^:gap merge-and-transfer-acquire-gates-in-one-order
+(deftest merge-and-transfer-acquire-gates-in-one-order
   ;; x is a root-owned fork of r; y is a mergeable fork of x, owned by r.
   ;; Moving x to y is a valid transfer (y is not x and x does not own y).
   ;; Then merge!(x, y) holds x's gate and blocks on y's, while
@@ -156,7 +154,7 @@
       (hs/unlock! lk)
       r)))
 
-(deftest ^:gap merges-in-nested-turns-acquire-gates-in-one-order
+(deftest merges-in-nested-turns-acquire-gates-in-one-order
   ;; Without any transfer, across two unrelated families. A host operation
   ;; from a callback of y runs p's queued items inline on y's thread (a
   ;; nested turn), and so does a callback of c for q. The queued merge!(p, c)
@@ -339,3 +337,96 @@
         (run! core/release-world! (subvec forks (- n 2)))
         (is (eventually #(= 0 (:cells (:token-index (diag/census w))))) "every cell went")
         (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))))))))
+
+;; ---------------------------------------------------------------------------
+;; B3: merge admission
+
+(deftest a-merged-child-takes-no-change-between-decision-and-close
+  ;; Force an unseal and a write of the child at the merge's close request,
+  ;; after the decision and the adoption. Before, merge! had let go of the
+  ;; child's gate after the decision: the write committed and merge! still
+  ;; returned true with the older value adopted. Now the gate is held through
+  ;; the close request, and a world with a close requested refuses the unseal.
+  (let [p (core/world)]
+    (binding [core/*world* p]
+      (let [s (core/signal 1)
+            child (core/fork! p {:mergeable? true})
+            cs (core/in-world child s)
+            gp (aget ^objects p rw/W-LOCK)
+            interloper (atom nil)
+            request-close! @#'core/request-close!]
+        (core/write! cs 10)
+        (core/seal! child)
+        (let [m (with-redefs-fn
+                  {#'core/request-close!
+                   (fn [target origin]
+                     (when (and (identical? target child) (.isHeldByCurrentThread ^ReentrantLock gp)
+                                (nil? @interloper))
+                       (let [[_ r] (daemon #(try (core/unseal! child) (core/write! cs 99) :written
+                                                 (catch clojure.lang.ExceptionInfo e
+                                                   (if (:spindel/released (ex-data e)) :refused (throw e)))))]
+                         (reset! interloper r)
+                         ;; give it the time to commit, if it can
+                         (deref r 300 nil)))
+                     (request-close! target origin))}
+                  #(core/merge! p child))]
+          (is (true? m))
+          (is (some? @interloper) "the interleaving was forced")
+          (is (= :refused (deref @interloper 2000 ::stuck)) "no unseal or write of the child after the merge decided")
+          (is (= 10 (core/value s 1000 ::timeout)) "the parent adopted the child's final value"))))))
+
+(deftest a-merge-into-a-released-parent-is-refused
+  ;; in a host item of p: release-world!(p) requests the close (T21 is
+  ;; queued), then merge!(p, c) runs on the held-gate path. The child is
+  ;; owned by the family root, so p's release does not close it.
+  (let [r (core/world)
+        p (core/fork! r)]
+    (binding [core/*world* p]
+      (let [s (core/signal 1)
+            c (core/fork! p {:mergeable? true :owner r})]
+        (core/write! (core/in-world c s) 10)
+        (core/seal! c)
+        (is (false? (core/host-call! p #(do (core/release-world! p) (core/merge! p c)))))
+        (is (not (core/released? c)) "the child was not closed")
+        (is (= 10 (core/value (core/in-world c s) 1000 ::timeout)) "the child keeps its change")))))
+
+;; ---------------------------------------------------------------------------
+;; Randomized: merges, transfers and nested entries together
+
+(deftest random-two-world-operations-never-deadlock
+  (let [rnd (java.util.Random. 7)
+        roots (vec (repeatedly 2 core/world))
+        sigs (mapv #(binding [core/*world* %] (core/signal 0)) roots)
+        ;; per family: root-owned forks to transfer, one signal each
+        forks (vec (for [r roots] (vec (repeatedly 4 #(core/fork! r)))))
+        fsigs (vec (for [[i fs] (map-indexed vector forks)] (mapv #(core/in-world % (sigs i)) fs)))
+        failures (atom [])
+        ok? (fn [e] (and (instance? clojure.lang.ExceptionInfo e)
+                         (some #(contains? (ex-data e) %) [:spindel/released :spindel/sealed :spindel/invalid])))
+        guarded (fn [f] (try (f) (catch Throwable e (when-not (ok? e) (swap! failures conj e)))))]
+    ;; nested entries: a callback of each fork writes into a fork of the other family
+    (doseq [i [0 1] j (range 4)]
+      (let [target ((fsigs (- 1 i)) j)]
+        (core/observe! ((fsigs i) j) (fn [v _] (guarded #(core/write! target v))))))
+    (let [workers (vec (for [t (range 4)]
+                         (let [seed (.nextLong rnd)]
+                           (daemon
+                            (fn []
+                              (let [r (java.util.Random. seed)]
+                                (dotimes [k 150]
+                                  (let [i (.nextInt r 2) a (.nextInt r 4) b (.nextInt r 4)
+                                        fa ((forks i) a) fb ((forks i) b)]
+                                    (case (.nextInt r 4)
+                                      0 (guarded #(core/write! ((fsigs i) a) (+ (* 1000 t) k)))
+                                      1 (guarded #(core/transfer! fa fb))
+                                      2 (guarded #(core/transfer! fa (roots i)))
+                                      3 (guarded #(let [c (core/fork! fa {:mergeable? true :owner (roots i)})]
+                                                    (core/write! (core/in-world c ((fsigs i) a)) k)
+                                                    (core/seal! c)
+                                                    (core/merge! fa c))))))
+                                :done))))))
+          results (mapv (fn [[_ p]] (deref p 60000 ::stuck)) workers)
+          dl (.findDeadlockedThreads (ManagementFactory/getThreadMXBean))]
+      (is (every? #{:done} results) (str "workers: " results))
+      (is (nil? dl) "no JVM-detected deadlock")
+      (is (empty? @failures) (str "unexpected failures: " (take 3 @failures))))))

@@ -323,7 +323,10 @@
      (core/deliver! d 1)
      (done! c w))))
 
-(deftest a-never-entered-mergeable-fork-merges
+(deftest a-mergeable-fork-merges-once-its-inherited-local-run-is-retired
+  ;; the child is entered by the write and the seal before merge! (T28 runs
+  ;; there), so this covers the retirement before the merge, not a raw
+  ;; two-world entry of a never-entered child
   (checked
    (let [w (vworld)
          sig (binding [core/*world* w] (core/signal 0))

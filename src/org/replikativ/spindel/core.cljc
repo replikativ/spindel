@@ -34,7 +34,8 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ctx-cell (doto (object-array 4) (aset 2 0))))
+   ;; slot 4: the outermost world this thread entered (nested entries below it)
+   :cljs (def ctx-cell (doto (object-array 5) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -44,7 +45,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 4)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 5)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -80,13 +81,23 @@
   [] (aget (ctx) 0))
 
 (defn- enter-world!
-  "Makes `w` the processed world; returns the previous one for `leave-world!`."
-  #?(:clj {:inline (fn [w] `(let [w# ~w c# (ctx) prev# (aget c# 0)] (aset c# 0 w#) prev#))})
+  "Makes `w` the processed world; returns the previous one for `leave-world!`.
+   The first entry also records `w` as the thread's outermost world."
+  #?(:clj {:inline (fn [w] `(let [w# ~w c# (ctx) prev# (aget c# 0)]
+                              (aset c# 0 w#)
+                              (when (nil? prev#) (aset c# 4 w#))
+                              prev#))})
   [w]
-  (let [c (ctx) prev (aget c 0)] (aset c 0 w) prev))
+  (let [c (ctx) prev (aget c 0)] (aset c 0 w) (when (nil? prev) (aset c 4 w)) prev))
 
-(defn- leave-world! #?(:clj {:inline (fn [prev] `(let [p# ~prev] (aset (ctx) 0 p#)))})
-  [prev] (aset (ctx) 0 prev))
+(defn- leave-world! #?(:clj {:inline (fn [prev] `(let [p# ~prev c# (ctx)] (aset c# 0 p#) (when (nil? p#) (aset c# 4 nil))))})
+  [prev] (let [c (ctx)] (aset c 0 prev) (when (nil? prev) (aset c 4 nil))))
+
+(defn- nested-entry?
+  "Whether this thread processes its current world inside another world's
+   entry (a host operation from that world's callback or item)."
+  []
+  (let [c (ctx)] (not (identical? (aget c 4) (aget c 0)))))
 
 ;; test builds (rows/check-writes?): s! checks rows against this epoch
 (vreset! rw/processed-epoch (fn [] (when-let [w (processing-world*)] (aget ^objects w rw/W-EPOCH))))
@@ -4585,17 +4596,22 @@
 (defn- process!
   "H2: try the gate; the winner runs a bounded turn, then hands off. The
    loser returns at once: the holder hands off after releasing the gate, and
-   sees the loser's item (both are sequentially consistent accesses)."
+   sees the loser's item (both are sequentially consistent accesses).
+   A thread inside another world's gate runs no turn of `w` (H2: queued
+   items, two-world ones included, run only at top level): `w` is handed
+   off after that gate."
   [w]
   (let [lk (g w rw/W-LOCK)]
-    (when (hs/try-lock! lk)
-      (let [prev (enter-world! w)]
-        (try (run-turn! w)
-             (finally (let [cs (take-after! w)]
-                        (hs/unlock! lk) (leave-world! prev) (run-after! cs))
+    (if (and (holding-gate?) (not (identical? w (processing-world*))))
+      (aadd! (g (processing-world*) rw/W-AFTER) w)
+      (when (hs/try-lock! lk)
+        (let [prev (enter-world! w)]
+          (try (run-turn! w)
+               (finally (let [cs (take-after! w)]
+                          (hs/unlock! lk) (leave-world! prev) (run-after! cs))
                       ;; also on a throw: a drainer that lost the gate relies
                       ;; on this handoff
-                      (handoff! w)))))))
+                        (handoff! w))))))))
 
 (defn- work-pending? [w]
   (or (not (hs/mpsc-empty? (ingress w)))
@@ -4779,7 +4795,11 @@
             (let [~prev (enter-world! ~w')
                   ~v (try (s! ~w' rw/W-DRAINING true)
                           (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                            (turn-after-item! ~w')
+                            ;; a nested entry runs only its own item: the rest
+                            ;; of the turn is the drainer's, after the outer gate
+                            (if (nil? ~prev)
+                              (turn-after-item! ~w')
+                              (aadd! (g ~prev rw/W-AFTER) ~w'))
                             ~v)
                           (finally
                             (let [~l (g ~w' rw/W-AFTER)]
@@ -7382,7 +7402,8 @@
                     ;; also when the caller stopped waiting for the reply (D)
                     (aadd! (g w rw/W-AFTER) c)
                     c)))]
-         (handoff! c)
+         ;; no handoff here: from inside a host item of `w` this call returns
+         ;; under its gate, and W-AFTER above hands `c` off after it (S4)
          c)))))
 
 (defn- quiescent*
@@ -7397,6 +7418,40 @@
        (not (work-pending? w))))
 
 (defn- refuse-merge [_ident _base _parent-value _child-value] ::refuse)
+
+;; --- Two-world items (H2, B7) ------------------------------------------------
+;; merge! and transfer! decide under the gates of two worlds of one family.
+;; The item is issued on the world first in the gate order (family creation
+;; sequence, then world ID) and, at top level, waits for the other gate:
+;; every gate wait goes up the order, so no cycle of waits can form. A
+;; thread in a nested entry (inside another world's gate) only tries: its
+;; outer gate could be above the second one. Queued items never run nested
+;; (`process!`), so only a direct call from a nested entry can try and miss.
+
+(defn- gate-before?
+  "The total order of gates of two-world items: family creation sequence,
+   then world ID (unique within a family)."
+  [a b]
+  (let [fa (long (:seq (g a rw/W-FAMILY))) fb (long (:seq (g b rw/W-FAMILY)))]
+    (or (< fa fb) (and (== fa fb) (< (id-of a) (id-of b))))))
+
+(defn- second-gate!
+  "Under the gate of `lo`, the world being processed: takes `hi`'s gate for a
+   two-world item; true when held. Waits only at top level, and only up the
+   gate order."
+  [lo hi]
+  (when-not (gate-before? lo hi)
+    (throw (ex-info "two-world item against the gate order" {:spindel/invalid :gate-order})))
+  (let [lk (g hi rw/W-LOCK)]
+    (if (nested-entry?) (hs/try-lock! lk) (do (hs/lock! lk) true))))
+
+(defn- merge-target-live?
+  "B3: a merge adopts into a live parent: not released, not shut, no close
+   requested (T21 may still be queued after a request in the same item), and
+   not sealed (its writes are host writes, which its seal refuses)."
+  [parent]
+  (not (or (g parent rw/W-RELEASED) (g parent rw/W-SHUT) (g parent rw/W-CLOSE)
+           (hs/flag? (g parent rw/W-SEALED)))))
 
 (defn- merge-entries
   "L12 under both gates: [[parent-row value] ...] for every inherited source
@@ -7456,25 +7511,32 @@
    ;; another family is misuse; another world of the family a refusal (L12)
    (require-family! :merge parent child)
    (let [resolve (or (:resolve opts) refuse-merge)]
+     ;; the parent is first in the gate order: the child is its fork
      (host-call!
       parent
       (fn []
         (let [lk (g child rw/W-LOCK)]
-          (if (or (processing-run*) (identical? parent child) (hs/held? lk) (hs/flag? (g parent rw/W-SEALED)))
+          (if (or (processing-run*) (identical? parent child) (hs/held? lk)
+                  (not (merge-target-live? parent))
+                  ;; a nested entry that misses the child's gate refuses
+                  (not (second-gate! parent child)))
             false
-            ;; deadlock-free: a holder of the child's gate never waits for another
-            ;; gate (B7), and metadata jobs only try
-            (do (hs/lock! lk)
-                (let [es (try (merge-entries parent child resolve)
-                              (finally (hs/unlock! lk) (handoff! child)))]
-                  (if-not es
-                    false
-                    (do (doseq [[basis v] es]
-                          (let [x (rv parent basis)
-                                ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
-                            (write-row! parent x ref v)))
-                        (request-close! child nil)
-                        true)))))))))))
+            ;; the child's gate is held through the decision, the adoption
+            ;; and the close request (B3): no unseal, write or admission of
+            ;; the child commits in between
+            (try
+              (if-let [es (merge-entries parent child resolve)]
+                (do (doseq [[basis v] es]
+                      (let [x (rv parent basis)
+                            ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
+                        (write-row! parent x ref v)))
+                    (request-close! child nil)
+                    true)
+                false)
+              (finally
+                (hs/unlock! lk)
+                ;; the child's queued work runs after the parent's gate (S4)
+                (aadd! (g parent rw/W-AFTER) child))))))))))
 
 (defn seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -7489,7 +7551,7 @@
   "C2: lifts `seal!`. A diff or preflight read before is stale: reseal and
    reread. Refused (::released) in a released world, a merged one included."
   [w]
-  (host-call-for! :unseal w #(do (when (g w rw/W-RELEASED) (throw (released-ex)))
+  (host-call-for! :unseal w #(do (when (or (g w rw/W-RELEASED) (g w rw/W-CLOSE)) (throw (released-ex)))
                                  (hs/flag-set! (g w rw/W-SEALED) false)
                                  nil)))
 
@@ -7846,13 +7908,15 @@
                    (if (:spindel/released (ex-data e)) nil (throw e))))]
         (if-not t2
           false
-          (let [moved (try
+          (let [[lo hi] (if (gate-before? old child) [old child] [child old])
+                moved (try
+                        ;; issued on the world first in the gate order (H2)
                         (transfer-call!
-                         old #(when-not % (kid-done! t2 :rollback))
+                         lo #(when-not % (kid-done! t2 :rollback))
                          (fn []
-                           (let [lk (g child rw/W-LOCK)]
-                             (when-not (or (processing-run*) (hs/held? lk))
-                               (hs/lock! lk)
+                           (let [lk (g hi rw/W-LOCK)]
+                             (when (and (not (or (processing-run*) (hs/held? lk)))
+                                        (second-gate! lo hi))
                                (try
                                  (let [^objects h (g child rw/W-HOLDER)]
                                    (when (and (not (g old rw/W-COMPLETE))
@@ -7868,9 +7932,10 @@
                                      ;; queued after, FIFO); scheduled after this gate (E3)
                                      (hs/mpsc-add! (g new-owner rw/W-INGRESS)
                                                    #(hold-child! new-owner (rv new-owner (g new-owner rw/W-ROOT)) child false))
-                                     (aadd! (g old rw/W-AFTER) new-owner)
+                                     (aadd! (g lo rw/W-AFTER) new-owner)
                                      true))
-                                 (finally (hs/unlock! lk) (handoff! child)))))))
+                                 ;; the other world's queued work runs after lo's gate (S4)
+                                 (finally (hs/unlock! lk) (aadd! (g lo rw/W-AFTER) hi)))))))
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e
                           (if (:spindel/released (ex-data e)) false (throw e))))]
