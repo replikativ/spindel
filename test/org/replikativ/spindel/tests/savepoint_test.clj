@@ -507,8 +507,43 @@
               :cancelled (let [state (:state @held)]
                            (core/cancel-task! t)
                            (is (wait-until-true #(= :abandoned @state)))
-                           (is (some? (:basis @held)) "an anchor while the handle is held")
+                           ;; a boolean: the report must not hold the basis
+                           (let [anchor? (some? (:basis @held))]
+                             (is anchor? "an anchor while the handle is held"))
                            (reset! held nil)))
             (is (collected? @basis) "the basis is freed")
             (is (not (core/released? w)) "its world lives on")))
         (core/release-world! w)))))
+
+(defn- park-and-release!
+  "A world whose run parks at a savepoint, released while its publication
+   is held: returns [publication, weak reference to the world]. Its own
+   frame, so no stack slot of the caller keeps the world."
+  []
+  (let [w (vworld)
+        published (promise)]
+    (core/install-handlers! w {:s #(deliver published %)})
+    (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+    (let [p (deref published 2000 nil)]
+      (core/release-world! w)
+      (is (wait-until-true #(= :abandoned @(:state p))))
+      (is (true? (core/await-complete w 2000 ::timeout)))
+      [p (java.lang.ref.WeakReference. w)])))
+
+(deftest a-released-worlds-held-publication-lets-go-of-its-world
+  ;; T21 cancels the parked run and ends the publication: the controller
+  ;; finds the held publication's cell and drops its strong world reference
+  ;; (#405). The basis, an anchor, still pins the world (its inherited rows
+  ;; and the parked run's frame reach it) until it is disposed; then the
+  ;; held publication keeps nothing of the world
+  (let [[p ww] (park-and-release!)
+        cell ^objects (.-cell ^org.replikativ.spindel.core.Publication p)
+        let-go? (nil? (aget cell 0))
+        ended? (= :abandoned @(:state p))
+        anchor? (some? (:basis p))]
+    (is let-go? "the cancellation dropped the strong world reference")
+    (is ended?)
+    (is anchor? "the publication keeps its basis")
+    (core/dispose! p)
+    (is (collected? ww) "the released world is freed, its publication still held")
+    (is (some? p))))
