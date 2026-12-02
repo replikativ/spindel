@@ -432,3 +432,50 @@
       (is (nil? dl) "no JVM-detected deadlock")
       (is (empty? @failures) (str "unexpected failures: " (take 3 @failures)))
       (run! core/release-world! roots))))
+
+(deftest code-under-both-gates-of-a-merge-only-tries-a-gate
+  ;; A watch fired by merge!(p, c)'s write runs while its thread holds p's
+  ;; and c's gates. A merge!(p, x) there must not wait for x's gate: a
+  ;; concurrent top-level merge!(x, c) holds x and waits for c.
+  (let [p (core/world)
+        s (binding [core/*world* p] (core/signal 1))
+        x (core/fork! p {:mergeable? true})
+        c (core/fork! p {:mergeable? true})
+        gc (aget ^objects c rw/W-LOCK)
+        t2 (promise)
+        inner (promise)]
+    (core/write! (core/in-world c s) 10)
+    (core/seal! c)
+    (add-watch s ::w (fn [_ _ _ n]
+                       (when (= n 10)
+                         (daemon #(deliver t2 (try (core/merge! x c) (catch Throwable e e))))
+                         (loop [k 0]
+                           (when (and (not (.hasQueuedThreads ^ReentrantLock gc)) (< k 400))
+                             (Thread/sleep 5) (recur (inc k))))
+                         (deliver inner (try (core/merge! p x) (catch Throwable e e))))))
+    (let [[_ outer] (daemon #(core/merge! p c))
+          m (deref outer 6000 ::stuck)
+          dl (.findDeadlockedThreads (ManagementFactory/getThreadMXBean))]
+      (is (true? m) "the outer merge returned")
+      (is (false? (deref inner 2000 ::stuck)) "the merge under both gates refused: x's gate was held")
+      (is (boolean? (deref t2 6000 ::stuck)) "the concurrent merge returned")
+      (is (nil? dl) "no JVM-detected deadlock"))
+    (remove-watch s ::w)))
+
+(deftest releasing-many-forks-prunes-in-near-linear-time
+  ;; each released fork's cell leaves the owner's index without a scan of
+  ;; all cells (review of #415: N=4000 took two minutes)
+  (let [run (fn [n]
+              (let [w (core/world)
+                    _ (binding [core/*world* w] (core/signal 0))
+                    forks (vec (for [_ (range n)] (core/fork! w)))
+                    t0 (System/nanoTime)]
+                (run! core/release-world! forks)
+                (loop [k 0]
+                  (when (and (pos? (:cells (:token-index (diag/census w)))) (< k 6000))
+                    (Thread/sleep 5) (recur (inc k))))
+                [(:cells (:token-index (diag/census w))) (/ (- (System/nanoTime) t0) 1e6)]))]
+    (run 300)
+    (let [[left ms] (run 2000)]
+      (is (zero? left) "every cell was pruned")
+      (is (< ms 10000) (str "2000 releases took " (long ms) " ms")))))

@@ -35,7 +35,8 @@
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
    ;; slot 4: the outermost world this thread entered (nested entries below it)
-   :cljs (def ctx-cell (doto (object-array 5) (aset 2 0))))
+   ;; slot 5: second gates of two-world items this thread holds (count or nil)
+   :cljs (def ctx-cell (doto (object-array 6) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -45,7 +46,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 5)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 6)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -95,9 +96,11 @@
 
 (defn- nested-entry?
   "Whether this thread processes its current world inside another world's
-   entry (a host operation from that world's callback or item)."
+   entry (a host operation from that world's callback or item), or holds the
+   second gate of a two-world item (code run under both gates: a resolver, a
+   watch fired by the merge's writes)."
   []
-  (let [c (ctx)] (not (identical? (aget c 4) (aget c 0)))))
+  (let [c (ctx)] (or (not (identical? (aget c 4) (aget c 0))) (some? (aget c 5)))))
 
 ;; test builds (rows/check-writes?): s! checks rows against this epoch
 (vreset! rw/processed-epoch (fn [] (when-let [w (processing-world*)] (aget ^objects w rw/W-EPOCH))))
@@ -620,11 +623,12 @@
                            (rw/set-versions! r (not-empty (cond-> (or others []) succ (conj cover))))
                            succ))]
           (list-row! succ r)))))
+  ;; this cell leaves the owner's list: found by its ordinal (the list is
+  ;; sorted, ordinals are unique), so a prune is not a scan of all cells
   (when-let [l (g w rw/W-TOKENS)]
-    (loop [i (dec (acount l))]
-      (when-not (neg? i)
-        (when (= :pruned (aget ^objects (anth l i) 1)) (hs/remove-at! l i))
-        (recur (dec i))))))
+    (let [i (first-at-least l (cell-ordinal c))]
+      (when (and (< i (acount l)) (identical? c (anth l i)))
+        (hs/remove-at! l i)))))
 
 (defn- prune-later!
   "Prunes cell `c` of `w` under its gate, on the metadata thread: never an
@@ -5729,7 +5733,8 @@
 
 (defn- token-index
   "The owner-side MVCC index (§8.1 token end): its fork cells, the rows they
-   list and the versions those rows hold. `:listed` is at most `:versions`."
+   list and the versions those rows hold. `:listed` is at most `:versions`
+   plus the entries of ended cells whose prune is still queued."
   [w]
   (let [l (g w rw/W-TOKENS)
         cells (if l (acount l) 0)
@@ -5739,7 +5744,7 @@
                    (let [^objects c (anth l i)
                          m (aget c 2)]
                      (when m (doseq [r (hs/mkeys m)] (hs/mput! rows r true)))
-                     (recur (inc i) (+ n (if m (hs/msize m) 0))))
+                     (recur (inc i) (+ n (long (if m (hs/msize m) 0)))))
                    n))]
     {:cells cells
      :listed listed
@@ -7572,8 +7577,18 @@
   [lo hi]
   (when-not (gate-before? lo hi)
     (throw (ex-info "two-world item against the gate order" {:spindel/invalid :gate-order})))
-  (let [lk (g hi rw/W-LOCK)]
-    (if (nested-entry?) (hs/try-lock! lk) (do (hs/lock! lk) true))))
+  (let [lk (g hi rw/W-LOCK)
+        held? (if (nested-entry?) (hs/try-lock! lk) (do (hs/lock! lk) true))]
+    (when held?
+      (let [c (ctx) n (aget c 5)] (aset c 5 (num (if n (inc (long n)) 1)))))
+    held?))
+
+(defn- release-second-gate!
+  "Releases the second gate `second-gate!` took."
+  [hi]
+  (let [c (ctx) n (long (aget c 5))]
+    (aset c 5 (when (> n 1) (num (dec n)))))
+  (hs/unlock! (g hi rw/W-LOCK)))
 
 (defn- two-world-call!
   "Runs `(f)` as an item of `lo`, the world first in the gate order of a
@@ -7670,6 +7685,8 @@
         (let [lk (g child rw/W-LOCK)]
           (if (or (processing-run*) (identical? parent child) (hs/held? lk)
                   (not (merge-target-live? parent))
+                  ;; a non-parent is a refusal, whatever its place in the order
+                  (not (lineage-parent? parent child))
                   ;; a nested entry that misses the child's gate refuses
                   (not (second-gate! parent child)))
             false
@@ -7686,7 +7703,7 @@
                     true)
                 false)
               (finally
-                (hs/unlock! lk)
+                (release-second-gate! child)
                 ;; the child's queued work runs after the parent's gate (S4)
                 (aadd! (g parent rw/W-AFTER) child))))))))))
 
@@ -7701,7 +7718,8 @@
 
 (defn unseal!
   "C2: lifts `seal!`. A diff or preflight read before is stale: reseal and
-   reread. Refused (::released) in a released world, a merged one included."
+   reread. Refused (::released) in a released world, a merged one included,
+   and once a close of the world is requested (merge! requests one)."
   [w]
   (host-call-for! :unseal w #(do (when (or (g w rw/W-RELEASED) (g w rw/W-CLOSE)) (throw (released-ex)))
                                  (hs/flag-set! (g w rw/W-SEALED) false)
@@ -8088,7 +8106,7 @@
                                      (aadd! (g lo rw/W-AFTER) new-owner)
                                      true))
                                  ;; the other world's queued work runs after lo's gate (S4)
-                                 (finally (hs/unlock! lk) (aadd! (g lo rw/W-AFTER) hi))))))
+                                 (finally (release-second-gate! hi) (aadd! (g lo rw/W-AFTER) hi))))))
                          true)
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e

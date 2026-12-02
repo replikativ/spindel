@@ -153,7 +153,13 @@
         (check-isolated label run :lineage before-l before-r hl hr wrong))
       (testing "two-world host operations within the family"
         (doseq [[label run expected]
-                [[:merge!-non-parent #(let [c (core/fork! left {:mergeable? true})]
+                [[:merge!-non-parent-above-the-child
+                  #(let [c (core/fork! left {:mergeable? true})
+                         above (core/fork! r)]      ; after c: first in the gate order is c
+                     (core/write! (core/in-world c (:s hl)) :merged)
+                     (core/seal! c)
+                     (core/merge! above c)) false]
+                 [:merge!-non-parent #(let [c (core/fork! left {:mergeable? true})]
                                         (core/write! (core/in-world c (:s hl)) :merged)
                                         (core/seal! c)
                                         (core/merge! right c)) false]

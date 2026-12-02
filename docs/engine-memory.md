@@ -273,9 +273,11 @@ row's other versions stay listed on their own cells; versions no live fork
 reads are dropped. A pruned cell leaves `W-TOKENS`; an ended cell whose prune
 is queued stays until then, so it can still be chosen. `preserve!` also
 prunes a row's versions whenever it saves a new one. The diagnostics census
-reports the index as `:token-index` (`{:cells :listed :versions}`, `:listed`
-never above `:versions`) in every world. Together with the version pruning,
-this bounds the index by the versions live forks can read, as F5 requires
+reports the index as `:token-index` (`{:cells :listed :versions}`) in every
+world; `:listed` exceeds `:versions` at most by stale entries of ended cells
+whose prune is still queued (a version they listed can already be gone).
+Together with the version pruning, this bounds the index by the versions live
+forks can read plus the entries of cells whose prune is queued, as F5 requires
 (2026-12-03; before, a dying cell relisted every surviving version of each
 row, so overlapping snapshots doubled the registrations at each release).
 

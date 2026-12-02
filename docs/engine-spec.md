@@ -1721,7 +1721,9 @@ not.
   bounded by Σ over live worlds of their own rows and copies, plus the
   versions that live forks and anchors (publications) can read. The owner's version index (its forks'
   token cells and the rows they list) holds at most one entry per saved
-  version, so it is within this bound (engine-memory §4; met 2026-12-03).
+  version, plus stale entries of ended forks whose prune is still queued
+  (bounded by those forks' listings), so it is within this bound once the
+  queued prunes ran (engine-memory §4; met 2026-12-03).
 - **F7 – host fork birth (2026-11-22).** A host fork (between slices) with
   its default owner, `W`'s root scope:
   - **Initial state.** The initial application state of `W′` is
