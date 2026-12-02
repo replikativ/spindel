@@ -51,7 +51,7 @@
   "Share the canonical source capsule. Attach it to the Handle cell BEFORE
    publishing its weak entry. No row resolution or world gate is needed."
   ([idx id cell] (source-token! idx id cell nil))
-  ([idx id cell on-death]
+  ([idx id ^objects cell on-death]
    (locked #(if-let [c (some-> (hs/mget idx id) hs/deref-weak)]
               (do (aset cell 1 c)
                   (when on-death (compare-and-set! (:death c) nil on-death))
