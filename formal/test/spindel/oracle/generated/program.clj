@@ -53,7 +53,16 @@
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
                       :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic
                       :fg-chain :fg-chain-cycle])
-(def savepoint-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance :savepoint-cycle-local])
+;;   :wind-down           T21's wind-down (spec T21, option C): a host fork F is released (an
+;;                        instruction) holding a task executing a finally clause inside an
+;;                        explicit scope (its cleanup wait finishes after T21: the run is cancelled
+;;                        keeping its boundary, its run scope and that scope stay open), C's task
+;;                        parked inside an explicit scope (closed by the second phase: its nearest
+;;                        run is a computation-owned task's) and a run parked at a savepoint whose
+;;                        publication is still pending (cancelled: root 6 empties); the savepoint
+;;                        cycle is optionally let go first, so only the publication holds it.
+(def savepoint-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance :savepoint-cycle-local
+                          :wind-down])
 
 ;; The default pool includes the cycle and savepoint fragments.
 (def fragments (into (into base-fragments cycle-fragments) savepoint-fragments))
@@ -466,6 +475,24 @@
             r (add :resume [p y] [p dl])
             done (read! c [x [:k y]] r)]
         (add :unobserve [again] [again done]))
+
+      ;; a host fork F holds all three and is released by an instruction; the cleanup wait finishes after
+      ;; T21, so F's finalizer completes and F completes
+      :wind-down
+      (let [f (add :fork [] [])
+            in (fn [op args needs] (emit! instructions f op args (conj (set needs) f)))
+            target (in :fork [] [])
+            fin (in :scoped-cleanup-task [target x] [target])
+            g (in :deferred [] [])
+            c (in :comp-scope [g] [g])
+            oc (in :observe [c] [c])
+            k (in :savepoint-cycle [] [])
+            ok (in :observe [k] [k])
+            parked (in :fence [] [oc ok fin])
+            p (in :publication [k] [k parked])
+            let-go (if (.nextBoolean rng) (in :unobserve [ok] [ok p]) p)
+            released (in :release-world [] [let-go])]
+        (add :finish-cleanup [fin y] [fin released]))
 
       ;; the second shape's instance (K1's publication) is activated first:
       ;; C, K2 and T are garbage there and go before K1 resumes
