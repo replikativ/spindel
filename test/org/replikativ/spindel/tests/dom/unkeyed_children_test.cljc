@@ -213,6 +213,33 @@
        (fx/unmount! env ctl)
        (is (empty? (fx/leftovers env state)))))))
 
+(deftest computations-in-placed-items-are-adopted
+  ;; an item's slot is a scalar, so a computation that captures it is
+  ;; adopted when the parent reruns: no rerun for an unchanged item
+  (fx/each-world
+   (fn [env]
+     (let [xs (core/signal [1 2])
+           tick (core/signal 0)
+           runs (atom {})
+           root (spin (let [v (iv/get-new (track xs))
+                            t (iv/get-new (track tick))]
+                        (el/div {:data-t t}
+                                (el/ul (let [hs (for [x v] (spin (swap! runs update [:for x] (fnil inc 0))
+                                                                 (el/li (str x))))]
+                                         (core/await-all (vec hs))))
+                                (el/ol (core/await-all (mapv #(core/with-key % (el/component (swap! runs update [:key %] (fnil inc 0))
+                                                                                             (el/li (str %))))
+                                                             v))))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)]
+       (fx/write! env tick 1)
+       (fx/write! env tick 2)
+       (is (= {[:for 1] 1 [:for 2] 1 [:key 1] 1 [:key 2] 1} @runs) "adopted, not rerun")
+       (is (= [[:div {:data-t 2} [:ul {} [:li {} "1"] [:li {} "2"]] [:ol {} [:li {} "1"] [:li {} "2"]]]]
+              (mock/dom discharge :container)))
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))
+
 (defn- awaiting-chip [d t]
   (el/component (let [v (core/await d)] (el/span {:class "c"} (str t v)))))
 

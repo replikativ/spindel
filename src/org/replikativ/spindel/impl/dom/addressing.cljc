@@ -16,7 +16,7 @@
     a binding frame conveyed to a future, a deferred callback or a child
     computation retains only a small dead record. Within one call, the
     repeated reads of one source location are counted: the first reads
-    the context's slot, the n-th `[slot n]`, so a component call that
+    the context's slot, the n-th a sub-slot by n (`sub-slot`), so a component call that
     builds several roots of one call site (`(mapv card xs)`) places them by
     order. Reads under different `with-key` keys or element `:key`s are
     counted apart, so keyed roots keep their places in any order. Each
@@ -38,6 +38,13 @@
    position."
   [parent k]
   (keyword (str "keyed-" (h/content-hash [parent :keyed k]))))
+
+(defn ^:no-doc sub-slot
+  "A slot under `slot` told apart by `x` (an item index, a read count):
+   a string, compared by value where a computation captures it (a
+   capture is compared by identity or as a scalar)."
+  [slot x]
+  (str "slot-" (h/content-hash [slot x])))
 
 (defn ^:no-doc check-keys!
   "Throws unless the item keys `ks` of a keyed list are distinct and
@@ -96,8 +103,8 @@
    when the context's call has returned or runs on another thread. `site`
    names the reading element (its source location); it is also the JVM
    diagnostic's. The n-th read (from 0) of one site and `scope` (the
-   reader's keys, or nil) within one call reads slot `[slot n]` from the
-   second on: the roots of one call site built repeatedly by one component
+   reader's keys, or nil) within one call reads `(sub-slot slot n)` from
+   the second on: the roots of one call site built repeatedly by one component
    call, `(mapv card xs)`, get different addresses by their order, keyed
    ones are told apart by their keys, and a single read keeps `slot`."
   ([] (current nil nil))
@@ -112,7 +119,7 @@
                  at (if (some? scope) [site scope] site)
                  n (if (some? site) (get @reads at 0) 0)]
              (when (some? site) (vswap! reads assoc at (inc n)))
-             [(:parent c) (if (zero? n) (:slot c) [(:slot c) n])])
+             [(:parent c) (if (zero? n) (:slot c) (sub-slot (:slot c) n))])
            (do #?(:clj (diagnose! site))
                [nil nil])))))))
 

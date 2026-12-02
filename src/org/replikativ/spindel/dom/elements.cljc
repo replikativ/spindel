@@ -38,13 +38,13 @@
     step into the shapes above.
   - A `for`, as the form or in one of these shapes (also effect-free, a
     `let` initializer included), places its items by position: item j
-    runs at slot `[s site j]`, `s` the slot the `for` is in and `site`
-    its line and column, its body treated like a child. A `for` has no
+    runs at slot `(sub-slot s [site j])`, `s` the slot the `for` is in
+    and `site` its line and column, its body treated like a child. A `for` has no
     keys, so an item is identified by its index; use `ifor-each` for
     identity that follows the items.
   - Plain components called repeatedly by one effect-free form, which
     runs under one `call-with-context`: the n-th root of one source
-    location it reads gets slot `[s n]` (the first keeps `s`), so
+    location it reads gets a sub-slot of `s` by n (the first keeps `s`), so
     `(mapv card xs)`, `(into [] (map card) xs)` and a helper that eagerly
     builds several roots place them by order.
   Several elements of one source location in one slot otherwise share an
@@ -485,8 +485,8 @@
 
      (defn- positional-for
        "A `for` the DOM context reaches: item `j` of it is placed at slot
-        `[s site j]`, `s` the slot the `for` is in and `site` its line and
-        column, so equal elements of different items, also of two `for`s in
+        `(sub-slot s [site j])`, `s` the slot the `for` is in and `site`
+        its line and column, so equal elements of different items, also of two `for`s in
         one slot, get different addresses (a `for` has no keys: its items
         are identified by position). The body is treated like a child, also
         a plain component it calls is placed at its item."
@@ -498,7 +498,7 @@
              site [(:line (meta form)) (:column (meta form))]
              [s j item] (map gensym '[slot j item])]
          `(let [~s ~'__dom-slot]
-            (map-indexed (fn [~j ~item] (~item [~s ~site ~j]))
+            (map-indexed (fn [~j ~item] (~item (addr/sub-slot ~s [~site ~j])))
                          ~(with-meta (list h bindings `(fn [~'__dom-slot] ~body)) (meta form))))))
 
      (defn ^:no-doc treat

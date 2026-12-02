@@ -142,16 +142,16 @@
 (deftest repeated-reads-of-one-site-are-counted-per-call
   (let [reads (fn [] (addr/call-with-context :p 3 (fn [] [(addr/current :a) (addr/current :a) (addr/current :b)
                                                           (addr/current :a) (addr/current) (addr/current)])))]
-    (is (= [[:p 3] [:p [3 1]] [:p 3] [:p [3 2]] [:p 3] [:p 3]] (reads))
+    (is (= [[:p 3] [:p (addr/sub-slot 3 1)] [:p 3] [:p (addr/sub-slot 3 2)] [:p 3] [:p 3]] (reads))
         "the first read of a site keeps the slot, the n-th is [slot n]; no site is not counted")
     (is (= (reads) (reads)) "each call counts afresh: a re-evaluation reads the same contexts")
-    (is (= [[:p 3] [:q 1] [:q 1] [:p [3 1]]]
+    (is (= [[:p 3] [:q 1] [:q 1] [:p (addr/sub-slot 3 1)]]
            (addr/call-with-context :p 3 (fn [] [(addr/current :a)
                                                 (addr/call-with-context :q 1 #(addr/current :a))
                                                 (addr/call-with-context :q 1 #(addr/current :a))
                                                 (addr/current :a)])))
         "a nested call has its own counts")
-    (is (= [[:p 3] [:p 3] [:p [3 1]] [:p 3]]
+    (is (= [[:p 3] [:p 3] [:p (addr/sub-slot 3 1)] [:p 3]]
            (addr/call-with-context :p 3 (fn [] [(addr/current :a [nil 1]) (addr/current :a [nil 2])
                                                 (addr/current :a [nil 1]) (addr/current :a)])))
         "reads under different keys are counted apart")))
@@ -326,12 +326,11 @@
                              (concat a b))))]
        (then c (fn [vn]
                  (let [a (:addr vn)
-                       [[p0 [s0 site0 j0]] [p1 [s1 site1 j1]] :as ctxs] @seen
+                       [[p0 s0] [p1 s1] :as ctxs] @seen
                        kids (:children vn)]
                    (is (= 2 (count ctxs)))
                    (is (= [a a] [p0 p1]) "a component in a for runs under the for's parent")
-                   (is (= [1 1 0 1] [s0 s1 j0 j1]) "at its item's slot, by index")
-                   (is (= site0 site1))
+                   (is (and (string? s0) (string? s1) (not= s0 s1)) "at its item's own slot, a scalar")
                    (is (= ["1" "2"] (mapv :content (subvec kids 1 3))))
                    (is (= [:i :i] (mapv :tag (subvec kids 3 5))))
                    (is (= 2 (count (into #{} (map :addr) (subvec kids 3 5)))) "the items have distinct addresses")
