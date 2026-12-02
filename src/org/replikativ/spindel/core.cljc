@@ -203,6 +203,8 @@
                   top (doto (.getDeclaredField c "TOP") (.setAccessible true))]
               [ctor bindings (.get top nil)]))))
 
+#?(:clj (def ^:private host-frame-cache (volatile! nil)))   ; [weak source frame, weak stripping]
+
 (defn- host-frame
   "The frame a creation by host code starts from: the thread's, without
    `*world*`. The run's frame lives in its row, which the world's forks and
@@ -216,8 +218,18 @@
   #?(:clj (let [f (thread-frame)]
             (if (nil? (.getThreadBinding ^clojure.lang.Var #'*world*))
               f
-              (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access]
-                (.newInstance ctor (object-array [(dissoc (.get bf f) #'*world*) top])))))
+              ;; creations in a loop under one binding see one frame: the last
+              ;; stripping is reused (both held weakly: the source names a world,
+              ;; and the cache must not keep the host's bindings)
+              (let [^objects c @host-frame-cache
+                    hit (when (and c (identical? f (.get ^java.lang.ref.WeakReference (aget c 0))))
+                          (.get ^java.lang.ref.WeakReference (aget c 1)))]
+                (or hit
+                    (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
+                          stripped (.newInstance ctor (object-array [(dissoc (.get bf f) #'*world*) top]))]
+                      (vreset! host-frame-cache (object-array [(java.lang.ref.WeakReference. f)
+                                                               (java.lang.ref.WeakReference. stripped)]))
+                      stripped)))))
      :cljs (thread-frame)))
 
 (defn ^:no-doc report!
