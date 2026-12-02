@@ -350,7 +350,9 @@
                         ;; enqueues its item and processes it in a turn
                         (when (and (identical? x w) (compare-and-set! armed true false))
                           (core/release-world! w)
-                          (is (core/released? w))
+                          ;; another thread may hold the gate (a handoff
+                          ;; under load): wait for the release's commit
+                          (is (wait-until #(core/released? w)))
                           (hs/mpsc-add! (aget ^objects w rw/W-INGRESS) (fn [] nil))))}
                      #(try (case op
                              :observe (core/observe! s (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))
