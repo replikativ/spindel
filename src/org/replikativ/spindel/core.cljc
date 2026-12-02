@@ -1019,11 +1019,15 @@
         :else false))
 
 (defn- settled?
-  "A debtor whose result can be consumed now (T6's fast path, T22, observe):
-   a live computation, a fired resource, a final debtor (D1: a completed
-   task, a delivered deferred, a closed source: one without a value gives
-   err ::closed, Z#53), or a source read at once (signal, cell). Mailboxes
-   and semaphores are consumed by their own operations (Z#54)."
+  "A debtor whose result can be consumed now. Await readiness (T6's fast
+   path, T22): a live computation, a fired resource, a final debtor (D1: a
+   completed task, a delivered deferred, a closed source: one without a
+   value gives err ::closed, Z#53), or a source read at once (signal, cell).
+   Await never reaches an open mailbox or semaphore: they are consumed by
+   their own operations and T22 refuses them (Z#54). Observation (T8) uses
+   the same predicate, so an observer of an open mailbox or semaphore is
+   delivered at once with the source's raw value (its queue, its permit
+   count); that observer contract is not specified yet."
   [d]
   ;; one dispatch by row type and source kind
   (let [t (gl d rw/TYPE)]
