@@ -732,7 +732,7 @@
                    (run-boundary-id b held index) (fn [r :- RunRow] (Eq.refl (:scope r))) hr))
   (have hkeys := (i10-current-exempt-run-upd (List.nil Nat) (List.nil Nat) w rid
                    (run-boundary b held index) (run-boundary-id b held index)
-                   (fn [r :- RunRow] (Eq.refl (i10-current-run-key r))) hc))
+                   (fn [b :- Bool, r :- RunRow] (Eq.refl (i10-current-run-key b r))) hc))
   (apply i11a-of)
   (exact (root-scope-reserved-rule-r _ hroot hs))
   (exact (i10-current-exempt-rule-r (List.nil Nat) (List.nil Nat) _ ha ht hkeys hs))
@@ -828,7 +828,7 @@
   (exact (act-runs-alive-acts-alive _ (And.left (And.right (And.right (And.right pp))))))
   (exact (And.right (And.right (And.right (And.right pp)))))
   (exact (i10-current-exempt-run-upd (List.nil Nat) (List.nil Nat) w rid run-fin-pop run-fin-pop-id
-           (fn [r :- RunRow] (Eq.refl (i10-current-run-key r))) hc))
+           (fn [b :- Bool, r :- RunRow] (Eq.refl (i10-current-run-key b r))) hc))
   (exact safe)
   (exact (rule-r-i3-step _ (live-converged-all _) (live-converged-all _))))
 

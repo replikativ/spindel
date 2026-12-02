@@ -825,7 +825,8 @@
     (simp only [stays-released-rest zero-handles-rel revoke-roots set-released Bool.or_true])
     (have closing (= (stays-released true (release-world-raw w)) true))
     (simp only [release-world-raw])
-    (exact (stays-released-run-cascade true _ _ zero))
+    (exact (stays-released-run-cascade true _ _ (stays-released-wind-close true w _
+             (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ zero))))
     (have basic := (host-guarded-transition-non-host w Item.release-world (rfl)))
     (have accepted (= (:accepted (raw w Item.release-world)) true))
     (simp only [raw basic transition t21-release-world released then-cancel-losers accept])

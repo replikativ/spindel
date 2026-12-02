@@ -2871,9 +2871,9 @@
 ;; folds the closes before the cancels and takes the scopes and runs in table order; the engine cancels the
 ;; tasks a closing scope owns at once and goes by ascending ID. The final state is the same (the oracle replays
 ;; it: fragment `:wind-down`, samples 88-92).
-(a/defn run-kept [r :- RunRow] Bool (Bool.or (Bool.not (run-alive r)) (run-in-finally r)))
+(a/defn wind-kept [r :- RunRow] Bool (Bool.or (Bool.not (run-alive r)) (run-in-finally r)))
 (a/defn run-scope-id [r :- RunRow] Nat (:scope r))
-(a/defn kept-scopes [w :- World] (List Nat) (tbl-scan run-scope-id run-kept (:runs w)))
+(a/defn kept-scopes [w :- World] (List Nat) (tbl-scan run-scope-id wind-kept (:runs w)))
 ;; a subtree that does not enter the scopes in `keep`
 (a/defn parent-keep [x :- Nat, keep :- (List Nat), s :- ScopeRow] Bool
   (Bool.and (Nat.beq (:parent s) x) (Bool.not (reach-mem (:id s) keep))))

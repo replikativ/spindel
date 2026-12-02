@@ -102,7 +102,8 @@
 (defn check-step [w item w2 tag]
   (is (true? (pr/slice-holder-ok w2)) (str "slice-holder-ok " tag " " (pr-str item)))
   (is (mu-ok? w w2) (str "mu non-increase " tag " " (pr-str item)))
-  (when (pr/quiescent w2)
+  ;; L5 and its state facts in unreleased worlds (in a released world L5 is vacuous, spec §6 L5)
+  (when (and (pr/quiescent w2) (not (:released w2)))
     (swap! l5-stats update :quiescent inc)
     (is (true? (pr/h-cur w2)) (str "h-cur " tag))
     (is (true? (pr/h-mark w2)) (str "h-mark " tag))

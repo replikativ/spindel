@@ -924,15 +924,15 @@
 ;; Theorem (L5 safety, unconditional): in a chain world a quiescent waiting computation has a blocked dependency,
 ;; an eligible one or an unblocked task -- no honest hypothesis (h-mark and h-mem2 are invariants)
 (a/theorem l5-safety-total [w :- World, c0 :- Nat, c :- CompRow]
-  (=> (= (chain w) true) (= (quiescent w) true) (= (comp-find w c0) (Option.some CompRow c)) (= (comp-waiting c) true)
+  (=> (= (chain w) true) (= (:released w) false) (= (quiescent w) true) (= (comp-find w c0) (Option.some CompRow c)) (= (comp-waiting c) true)
       (none-blocked w c0) (none-eligible w c0) (tasks-blocked w c0) False)
-  (intros h hq hf hw nb ne tb)
+  (intros h hrel hq hf hw nb ne tb)
   (have p := (chain-parts w h))
   (have hl := (chain-to-edge-kinds-prev w (And.left p)))
   (have pj := (chain-to-comp-facts-parts w (And.left (chain-to-i14-ordered-parts w (And.left (chain-to-marks-waiting-parts w hl))))))
   (have pc := (chain-to-i8-closed-ctx w (And.left pj)))
   (have h3c (= (chain-to-i10-current w) true)) (simp only [chain-to-i10-current (And.left pc) (And.right pc) Bool.and_self])
-  (exact (current-members-l5-safety w c0 c h3c (And.right pj) (And.right p) hq (chain-to-marks-waiting-h-mark w hl) hf hw nb ne tb)))
+  (exact (current-members-l5-safety w c0 c h3c (And.right pj) (And.right p) hrel hq (chain-to-marks-waiting-h-mark w hl) hf hw nb ne tb)))
 ;; the literal h-mem2 of progress/l5.clj, after every step
 (a/theorem step-h-mem2-total [w :- World, it :- Item] (=> (= (chain w) true) (= (h-mem2 (:world (world-step w it))) true))
   (intro h)

@@ -35,8 +35,8 @@
     merge   sinv-merge, merge-frame, merge-refused (a refused merge changes nothing), merge-unchanged
             (a child that wrote no inherited source merges to the same parent)
     release sinv-idle-release, drop-step-comm (dropping a world commutes with every step elsewhere)
-    C1      sinv-accept, sinv-complete, sinv-release-unborn (top-inv-release-unborn: inv reads no
-            `released`), complete-latch. Completion soundness `cinv` (a live complete cell is
+    C1      sinv-accept, sinv-complete, sinv-release-unborn (inv-release-unborn, spindel.top: only I10's E2
+            reads `released`, and setting it only weakens E2), complete-latch. Completion soundness `cinv` (a live complete cell is
             ready: released and: unborn, or no run and every accepted child complete or
             collected): cinv-none, and kept by accept, complete, release-unborn, activate, drop,
             idle-release unconditionally; by fork, fork-effect, instantiate for an id no cell has
@@ -1447,10 +1447,8 @@
   (=> (forall [k :- Nat] (= (:complete (cells k)) false)) (cinv cells))
   (intro h) (simp only [cinv]) (intros k hl hk) (rw [(h k)] at hk) (cases hk))
 
-;; ---- E4: the release of an unborn instance keeps the system invariant. `chain-to-marks-waiting` reads no `released`
-;; flag (it is checked definitionally: every bundle of chain-to-marks-waiting is a function of the other tables).
-(a/theorem chain-to-marks-waiting-release-unborn [w :- World] (= (chain-to-marks-waiting (release-unborn w)) (chain-to-marks-waiting w)) (rfl))
-(a/theorem top-inv-release-unborn [w :- World] (= (inv (release-unborn w)) (inv w)) (rfl))
+;; ---- E4: the release of an unborn instance keeps the system invariant (`inv-release-unborn`, spindel.top: only I10's
+;; E2 reads the `released` flag, and setting it only weakens E2).
 
 (a/theorem sinv-release-unborn [cells :- (=> Nat Cell), k :- Nat]
   (=> (sinv cells) (sinv (sys-release-unborn cells k)))
@@ -1462,8 +1460,8 @@
     (have hc (=> (= (:live (release-unborn-cell (cells k))) true) (= (inv (:world (release-unborn-cell (cells k)))) true)))
     (intro hl)
     (simp only [release-unborn-cell] at hl)
-    (simp only [release-unborn-cell top-inv-release-unborn])
-    (exact (sinv-live-inv cells k hs hl))
+    (simp only [release-unborn-cell])
+    (exact (inv-release-unborn _ (sinv-live-inv cells k hs hl)))
     (exact (sinv-put cells k (release-unborn-cell (cells k)) hs hc))))
 
 ;; ---------------------------------------------------------------------------

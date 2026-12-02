@@ -15,7 +15,7 @@
                decrements, `-open` for handle-new's h1 under the guard), at the creations (handles 1,
                only while not released: the fact `world-released w = false` comes from transition's guards and
                is forwarded down to the creation) and at T21 (`host-roots-revoked-t21-release-world`: revoke, then
-               `zero-handles-hz`).
+               `zero-handles-hz`, then the wind-down's resource cancels, closes and cancel cascade).
 
   Both parts are restated from the generic step tree (spindel.pres.tree); the bundle record and
   the primitive cells are spindel.inv.copier's (`mk-bundle`, `prim!`)."
@@ -716,14 +716,16 @@
   (simp only [host-roots-revoked-handles-rest hr (zero-handles-hz (revoke-roots w)) Bool.or_true])
   (exact (host-roots-revoked-intro _ (well-formed-zero-handles _ (well-formed-revoke-roots w (host-roots-revoked-well-formed w h))) (host-roots-revoked-rest-mk _ k0 g))))
 
-;; T21 (`t21-release-world`): revoke, zero the handles, close the root scope
-(tree/restate! GK '[well-formed-run-cascade])
+;; T21 (`t21-release-world`): revoke, zero the handles, then the wind-down (`wind-start`'s resource cancels,
+;; `wind-close`'s closes, the cancel cascade)
+(tree/restate! GK '[well-formed-run-cascade well-formed-wind-close well-formed-done-res-cancel well-formed-nat-fold])
 (a/theorem host-roots-revoked-t21-release-world [w :- World]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
-  (exact (host-roots-revoked-run-cascade _ _ (host-roots-revoked-zero-revoke w h)))
+  (exact (host-roots-revoked-run-cascade _ _ (host-roots-revoked-wind-close w _
+           (host-roots-revoked-nat-fold done-res-cancel host-roots-revoked-done-res-cancel (tbl-ids run-id (:runs w)) _ (host-roots-revoked-zero-revoke w h)))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; serve-or's `keep` row edit keeps a zero count (its callers: enqueue, permit)

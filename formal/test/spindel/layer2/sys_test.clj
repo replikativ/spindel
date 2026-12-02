@@ -47,7 +47,7 @@
     sinv-unseal cinv-unseal qsinv-unseal jinv-unseal merge-seal-same
     ;; correctness stage 1: layer 2 on the top invariant `inv` (spindel.top), the system reachability
     inv-cstep inv-fire-ack inv-wake-one inv-wake-all inv-fork-effect-world inv-items-run inv-merge-world
-    top-inv-release-unborn sinv-live-inv sysinv-mk sys-reach-inv])
+    sinv-live-inv sysinv-mk sys-reach-inv])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]

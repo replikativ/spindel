@@ -1327,6 +1327,106 @@
 (a/theorem i8-closed-run-cascade-acts-parked [x8s :- (List Nat), w :- World, js :- (List Job)]
   (=> (= (acts-parked w) true) (= (i8-closed x8s w) true) (= (i8-closed x8s (run-cascade w js)) true))
   (intros hga h) (exact (i8-closed-cascade-done x8s w js (cascade-done-acts-parked w js hga) h)))
+;; ---- T21's wind-down: the closes leave every alive run of a closed task in the escape list, which is then all
+;; run ids, the cascade's cancel jobs (`i8-closed-t21-release-world`, an own proof of the tree)
+(a/theorem i8-closed-run-cascade-esc [x8s :- (List Nat), w :- World, js :- (List Job)]
+  (=> (= (acts-parked w) true) (= (i8-closed (List.append Nat x8s (cj js)) w) true) (= (i8-closed x8s (run-cascade w js)) true))
+  (intros hga h)
+  (have c := (i8-closed-cascade x8s (cascade-fuel w js) w js h))
+  (have d := (jobs-nil (:rest (cascade-run w js)) (cascade-done-acts-parked w js hga)))
+  (have d2 (= (:rest (cascade (cascade-fuel w js) w js)) (List.nil Job))) (exact d)
+  (rw [d2] at c)
+  (exact (i8-closed-esc-mono _ x8s _ (fn [x :- Nat, q :- (= (reach-mem x (List.append Nat x8s (cj (List.nil Job)))) true)] (esc-done x x8s q)) c)))
+(a/theorem scan-in-ids [p :- (=> RunRow Bool), x :- Nat, rs :- (List RunRow)]
+  (=> (= (reach-mem x (tbl-scan run-id p rs)) true) (= (reach-mem x (tbl-ids run-id rs)) true))
+  (induction rs)
+  (case [nil] (intro h) (simp [tbl-scan reach-mem] at h))
+  (case [cons hd t ih]
+    (intro h)
+    (cases hp (p hd))
+    (case [false] (simp only [tbl-scan hp] at h) (simp only [tbl-ids reach-mem-cons (ih h) Bool.or_true]))
+    (case [true]
+      (simp only [tbl-scan hp reach-mem-cons Bool.or_eq_true] at h)
+      (simp only [tbl-ids reach-mem-cons Bool.or_eq_true])
+      (cases h)
+      (case [inl a] (exact (Or.inl a)))
+      (case [inr b] (exact (Or.inr (ih b)))))))
+(a/theorem close-scope-keep-run-ids [keep :- (List Nat), w :- World, s :- Nat] (= (run-ids (close-scope-keep keep w s)) (run-ids w))
+  (cases hs (scope-has w s))
+  (case [false] (simp only [close-scope-keep hs]))
+  (case [true]
+    (simp only [close-scope-keep hs t16-close-with-subtree])
+    (have e := (remove-if-empty-runs (close-local w (scope-subtree-keep w s keep)) (scope-subtree-keep w s keep)))
+    (simp only [runs-of] at e)
+    (simp only [run-ids e])
+    (exact (round-facts-close-local w _))))
+(a/theorem esc-owned-ids [x8s :- (List Nat), w :- World, sub :- (List Nat), x :- Nat]
+  (=> (= (reach-mem x (List.append Nat (List.append Nat x8s (run-ids w)) (owned-runs w sub))) true) (= (reach-mem x (List.append Nat x8s (run-ids w))) true))
+  (intro q)
+  (simp only [reach-mem-append Bool.or_eq_true] at q)
+  (simp only [reach-mem-append Bool.or_eq_true])
+  (cases q)
+  (case [inl a] (exact a))
+  (case [inr b] (exact (Or.inr (scan-in-ids (run-owned-by w sub) x (:runs w) b)))))
+(a/theorem i8-closed-close-scope-keep-ids [x8s :- (List Nat), keep :- (List Nat), w :- World, s :- Nat]
+  (=> (= (i8-closed (List.append Nat x8s (run-ids w)) w) true)
+      (= (i8-closed (List.append Nat x8s (run-ids (close-scope-keep keep w s))) (close-scope-keep keep w s)) true))
+  (intro h)
+  (rw [close-scope-keep-run-ids])
+  (cases hs (scope-has w s))
+  (case [false] (simp only [close-scope-keep hs]) (exact h))
+  (case [true]
+    (simp only [close-scope-keep hs t16-close-with-subtree])
+    (have c := (i8-closed-close-local _ w (scope-subtree-keep w s keep) h))
+    (have c2 := (i8-closed-esc-mono _ (List.append Nat x8s (run-ids w)) _ (fn [x :- Nat] (esc-owned-ids x8s w (scope-subtree-keep w s keep) x)) c))
+    (exact (i8-closed-remove-if-empty-x _ _ _ c2))))
+(a/theorem i8-closed-wind-fold [x8s :- (List Nat), keep :- (List Nat), ss :- (List Nat)]
+  (forall [w :- World] (=> (= (i8-closed (List.append Nat x8s (run-ids w)) w) true)
+                           (= (i8-closed (List.append Nat x8s (run-ids w)) (nat-fold (close-scope-keep keep) w ss)) true)))
+  (induction ss)
+  (case [nil] (intros w h) (simp only [nat-fold]) (exact h))
+  (case [cons s t ih]
+    (intros w h) (simp only [nat-fold])
+    (have g := (ih _ (i8-closed-close-scope-keep-ids x8s keep w s h)))
+    (rw [close-scope-keep-run-ids] at g) (exact g)))
+(a/theorem done-res-cancel-run-ids [w :- World, rid :- Nat] (= (run-ids (done-res-cancel w rid)) (run-ids w))
+  (cases hf (run-find w rid))
+  (case [none] (simp only [done-res-cancel hf]))
+  (case [some r]
+    (cases hd (run-done-normal r))
+    (case [false] (simp only [done-res-cancel hf hd]))
+    (case [true] (simp only [done-res-cancel hf hd cancel-res run-ids (runs-cancel-fold (:resources r) w)]))))
+(a/theorem zero-handles-run-ids [w :- World] (= (run-ids (zero-handles w)) (run-ids w))
+  (simp only [zero-handles])
+  (rw [(nat-fold-frame (List Nat) run-ids pub-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
+       (nat-fold-frame (List Nat) run-ids source-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
+       (nat-fold-frame (List Nat) run-ids task-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
+       (nat-fold-frame (List Nat) run-ids comp-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)]))
+(a/theorem wind-start-run-ids [w :- World] (= (run-ids (wind-start w)) (tbl-ids run-id (:runs w)))
+  (simp only [wind-start])
+  (rw [(nat-fold-frame (List Nat) run-ids done-res-cancel done-res-cancel-run-ids _ _) zero-handles-run-ids]))
+(tree/restate! G8 '[well-formed-wind-start])
+(a/theorem esc-left [x :- Nat, a :- (List Nat), b :- (List Nat)] (=> (= (reach-mem x a) true) (= (reach-mem x (List.append Nat a b)) true))
+  (intro q) (simp only [reach-mem-append q Bool.true_or]))
+(a/theorem esc-wind [x8s :- (List Nat), w :- World, x :- Nat]
+  (=> (= (reach-mem x (List.append Nat x8s (tbl-ids run-id (:runs w)))) true)
+      (= (reach-mem x (List.append Nat x8s (cj (cancel-jobs (tbl-ids run-id (:runs w)))))) true))
+  (intro q) (simp only [reach-mem-append cj-cancel-jobs] at q) (simp only [reach-mem-append cj-cancel-jobs]) (exact q))
+(a/theorem i8-closed-t21-release-world [x8s :- (List Nat), w :- World]
+  (=> (= (acts-parked w) true) (= (i8-closed x8s w) true) (= (i8-closed x8s (:world (t21-release-world w))) true))
+  (intros hga h)
+  (cases hr (:released w))
+  (case [true] (simp only [t21-release-world hr refuse]) (exact h))
+  (case [false]
+    (simp only [t21-release-world hr accept release-world-raw])
+    (have g1 := (i8-closed-wind-start x8s w h))
+    (have g2 := (i8-closed-esc-mono x8s (List.append Nat x8s (run-ids (wind-start w))) _ (fn [x :- Nat] (esc-left x x8s (run-ids (wind-start w)))) g1))
+    (have g3 (= (i8-closed (List.append Nat x8s (run-ids (wind-start w))) (wind-close w (wind-start w))) true))
+    (simp only [wind-close]) (exact (i8-closed-wind-fold x8s _ _ _ g2))
+    (rw [wind-start-run-ids] at g3)
+    (have g4 := (i8-closed-esc-mono _ _ _ (fn [x :- Nat] (esc-wind x8s w x)) g3))
+    (exact (i8-closed-run-cascade-esc x8s _ _ (acts-parked-wind-close w _ (acts-parked-wind-start w hga)) g4))))
+
 ;; ---- i8-closed's exempt form, uniform names (spindel.pres.exempt): the escape list x8s holds the
 ;; deferred violations of I8; `inv` uses i8-closed [] (chain-to-i8-closed)
 (exempt/defexempt 'i8-closed
@@ -1601,7 +1701,8 @@
           well-formed-stream-rows      i8-closed-stream-rows        ; a stream (open owner) and its first link (the root scope)
           well-formed-start-raw        i8-closed-start-raw          ; T5: a computation's run (not a task)
           well-formed-new-run-of       i8-closed-new-run-of-comp    ; T11: same
-          well-formed-t28-retire-local   i8-closed-t28-retire-local}    ; T13: i8-closed and acts-parked together through the retire fold
+          well-formed-t28-retire-local   i8-closed-t28-retire-local     ; T13: i8-closed and acts-parked together through the retire fold
+          well-formed-t21-release-world  i8-closed-t21-release-world}   ; T21: the wind-down's closes escape every run, the cascade cancels them
   ;; ---- sites: the row functions that change i8-closed's keys
   :sites '{[well-formed-run-upd run-wake]            (i8-closed-run-upd x8s w x run-wake hf run-wake-run-key h0)          ; resume: key kept, by lemma
            [well-formed-run-upd run-complete-row]    (i8-closed-run-kill x8s w x run-complete-row hf                  ; T12: the run dies
@@ -1708,7 +1809,6 @@
           ;; acts-parked to the cascades, carried by acts-parked's own lemmas
           well-formed-t15-resource-ack         {well-formed-run-cascade [(acts-parked-ack-raw w z (:owner zr) hu hga)]}
           well-formed-t-slice-exit     {well-formed-run-cascade [(acts-parked-run-upd-free w rid run-fin-pop-end run-fin-pop-end-id (slice-exit-free w rid r hf hg hga) hga)]}
-          well-formed-t21-release-world  {well-formed-run-cascade [(acts-parked-zero-handles _ (acts-parked-revoke-roots w hga))]}
           well-formed-t12-complete              {well-formed-complete-raw [(acts-parked-free-of-tok w st r hga ht) hga]}
           well-formed-complete-raw     {well-formed-run-cascade [(acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hn hga)))]}
           well-formed-retire-one       {well-formed-complete-raw [(retire-r1-noact w r r1 rid hf hf1) (acts-parked-retire-pre w r hga)]
