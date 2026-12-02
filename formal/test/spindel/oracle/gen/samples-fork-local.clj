@@ -57,8 +57,7 @@
     (hs/lock! lk)
     (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
 
-(defn- validity [v]
-  (if (sequential? v) (mapv (fn [[d ver]] [(f d rw/ID) ver]) v) v))
+(defn- validity [v] (verify/validity-projection v))
 
 (defn- obs
   "The world's observations. `seen` (an atom {world-id {id row}}) keeps every task and scope row

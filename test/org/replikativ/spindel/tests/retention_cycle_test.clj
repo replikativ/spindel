@@ -700,3 +700,17 @@
             (is (= [7 :gone] @seen))
             (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
         (core/release-world! w)))))
+
+(deftest validity-projection-reads-the-entry-shape
+  ;; the verify projection and the oracle fixture generators read a
+  ;; validity entry [weak-ref version at baseline debtor-id] by its ID
+  (let [w (core/world {:verify? true})]
+    (binding [core/*world* w]
+      (let [s (core/signal 7)
+            c (spin (iv/get-new (track s)))
+            un (core/observe! c (fn [_ _]))]
+        (un)
+        (let [[sid v] (core/host-call! w #(vector (aget ^objects (core/row-of s) rw/ID)
+                                                  (aget ^objects (core/row-of c) rw/C-VALIDITY)))]
+          (is (= [[sid 0]] (verify/validity-projection v))))))
+    (core/release-world! w)))

@@ -448,6 +448,12 @@
 ;; ---------------------------------------------------------------------------
 ;; Projection of the engine state to the §2 tables (oracle input, §11.4)
 
+(defn validity-projection
+  "An idle computation's C-VALIDITY as [debtor-id version] pairs (the entry
+   is [weak-ref version at baseline debtor-id]), or :invalid / nil as stored."
+  [v]
+  (if (sequential? v) (mapv (fn [[_ ver _ _ debtor-id]] [debtor-id ver]) v) v))
+
 (defn- intern! [w x] (core/intern-opaque! w x))
 
 (defn- id [row] (when row (f row rw/ID)))
@@ -494,8 +500,7 @@
                           :started (boolean (f c rw/C-STARTED)) :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)
                           :result (result w c) :idle (f c rw/C-IDLE)
-                          :validity (let [v (f c rw/C-VALIDITY)]
-                                      (if (sequential? v) (mapv (fn [[_ ver _ _ debtor-id]] [debtor-id ver]) v) v))
+                          :validity (validity-projection (f c rw/C-VALIDITY))
                           :basis (mapv (fn [x] [(id x) (f x rw/AT)]) (basis-rows c))
                           :adoption (when (or (f c rw/C-ADOPT) (f c rw/C-ADOPT-K) (f c rw/C-REJ) (f c rw/C-ADOPT-BASE))
                                       ;; the adoption basis: the positional list, the keyed map's rows
