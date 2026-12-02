@@ -348,12 +348,22 @@
                 :when (not (admitted? row))]
             {:type (t row) :id (f row rw/ID)
              :idle (when (== rw/T-COMP (t row)) (f row rw/C-IDLE))}))
-     ;; the reverse: a row the reference retains that the engine removed
-     (let [reg (f w rw/W-REG)]
-       (for [row (hs/mkeys lv)
-             :when (row-array? row)
-             :when (not (hs/mget reg (f row rw/ID)))]
-         {:type (t row) :id (f row rw/ID) :removed true})))))
+     (concat
+      ;; the reverse: a row the reference retains that the engine removed
+      (let [reg (f w rw/W-REG)]
+        (for [row (hs/mkeys lv)
+              :when (row-array? row)
+              :when (not (hs/mget reg (f row rw/ID)))]
+          {:type (t row) :id (f row rw/ID) :removed true}))
+      ;; §3.3 step 2 (W#6, X#5, Z#23, Z#25): a surviving task, source or
+      ;; computation never names a removed computation as its owner (I1)
+      (let [reg (f w rw/W-REG)]
+        (for [row (rows w)
+              :when (#{rw/T-TASK rw/T-SOURCE rw/T-COMP} (t row))
+              :let [o (f row rw/OWNER)]
+              :when (and (row-array? o) (== rw/T-COMP (t o)))
+              :when (not (hs/mget reg (f o rw/ID)))]
+          {:type (t row) :id (f row rw/ID) :dangling-owner (f o rw/ID)}))))))
 
 (defn- basis-rows
   "C's basis as the model sees it: without the rows its run rejected (Z#83),

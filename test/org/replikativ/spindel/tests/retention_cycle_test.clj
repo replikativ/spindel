@@ -646,3 +646,28 @@
           (is (= [:t] @fins) "activated: T's finally ran in the instance")
           (core/release-world! inst)))
       (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Detach after removal (§3.3 step 2 after step 3; W#6, X#5, Z#23, Z#25)
+
+(deftest a-removed-computations-surviving-task-is-detached
+  ;; C awaits lt (a root-scope task waiting on a deferred), then its basis
+  ;; task K (on a long timer). Rule R removes C (the release; or its last
+  ;; observer let go) while K's run still unwinds (its timer cancelling
+  ;; until acknowledged): K must not keep the removed C as its owner (I1).
+  ;; Sample 92a of the formal triage; verify flags a dangling owner.
+  (doseq [variant [:release :unobserve]]
+    (testing (name variant)
+      (let [acc (atom [])
+            w (core/world {:verify? true :hook (verify/checking-hook acc)})
+            [d lt] (binding [core/*world* w] (let [d (core/deferred)] [d (task (await d))]))
+            c (binding [core/*world* w]
+                (spin (let [k (task (core/sleep 100000) :k)]
+                        [(await lt) (await k)])))
+            stop (core/observe! c (fn [_ _]))]
+        (settle! w)
+        (when (= variant :unobserve) (stop) (settle! w))
+        (core/release-world! w)
+        (is (true? (core/await-complete w 2000 ::timeout)))
+        (is (empty? @acc) (str (vec (take 3 @acc))))
+        (is (some? d))))))

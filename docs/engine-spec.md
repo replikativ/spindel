@@ -2093,6 +2093,12 @@ cases.
       a fork (the entities of the runs parked on the parent's armed
       savepoints, root 6 staying with the parent); a dead scope (its
       parent);
+    - detach after removal (§3.3 step 2, 2026-12-02): a computation
+      records, weakly, the rows it still owns once they leave its basis or
+      adoption lists; removing it gives each one that survives `owner :=
+      none` (a source is also closed), wherever Rule R removes it (T21 or
+      any other pass). Verify mode flags a surviving row whose owner is a
+      removed computation;
     - a computation the search demotes while other dead rows still count
       it, and that has nothing to keep it, is removed when its count reaches
       0 (`W-RQ`), not before.

@@ -289,7 +289,8 @@
 (def ^:const C-CREATOR 38)  ; the computation whose basis or adoption lists hold this row, while they do (reverse pointer, §10.10)
 (def ^:const C-BASES 39)    ; holders of adoption baselines on this row: nil, the holder row (one baseline), or a persistent map holder ID -> [holder count]
 (def ^:const C-DOOMED 40)   ; demoted by Rule R with nothing to keep: removed (when REFS reaches 0)
-(def ^:const C-SIZE 41)
+(def ^:const C-OWNED 41)    ; weak refs to rows it still owns after they left its lists (a persistent vector): detached when it is removed (§3.3 step 2)
+(def ^:const C-SIZE 42)
 
 ;; Task
 (def ^:const K-BODY 12)

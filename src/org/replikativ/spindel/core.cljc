@@ -1041,10 +1041,40 @@
   (when (or (comp? x) (task? x)) (s! x (creator-field x) c)))
 
 (defn- basis-release!
-  "`x` leaves its creator's basis or adoption lists."
+  "`x` leaves its creator's basis or adoption lists. A computation that
+   still owns it records it (weakly), to detach it if the computation is
+   removed while `x` survives (§3.3 step 2)."
   [w x]
+  (let [o (g x rw/OWNER)]
+    (when (and o (not (fn? o)) (not (number? o)) (== rw/T-COMP (gl o rw/TYPE)))
+      (let [o (rv w o)
+            l (or (g o rw/C-OWNED) [])
+            ;; dead entries are pruned as the list doubles
+            l (if (and (>= (count l) 16) (zero? (mod (count l) 16)))
+                (filterv hs/deref-weak l)
+                l)]
+        (s! o rw/C-OWNED (conj l (hs/weak x))))))
   (set-creator! x nil)
   (ref-dec! w x))
+
+(declare close-source!)
+
+(defn- remove-comp!
+  "§3.3 step 3 for a computation, then step 2 for what it owned (W#6, X#5,
+   Z#23, Z#25): every task, source or computation it still owns that
+   survives gets owner := none, without being cancelled; a detached source
+   is closed."
+  [w c]
+  (unregister! w c)
+  (when-let [l (g c rw/C-OWNED)]
+    (s! c rw/C-OWNED nil)
+    (doseq [ref l]
+      (when-let [x0 (hs/deref-weak ref)]
+        (let [x (rv w x0)
+              o (g x rw/OWNER)]
+          (when (and o (not (fn? o)) (not (number? o)) (== (id-of o) (id-of c)))
+            (s! x rw/OWNER nil)
+            (when (== rw/T-SOURCE (gl x rw/TYPE)) (close-source! w x))))))))
 
 (defn- base-add!
   "`c` holds an adoption baseline on `x`, a multiset (one holder may hold
@@ -3647,7 +3677,7 @@
       (when (zero? (gl c rw/C-RUNS))
         ;; marked either way: a round may meet it queued again
         (s! c rw/C-DOOMED true)
-        (when (zero? (gl c rw/REFS)) (unregister! w c))))))
+        (when (zero? (gl c rw/REFS)) (remove-comp! w c))))))
 
 (declare savepoint-held?)
 
@@ -3658,11 +3688,11 @@
     (cond
       (comp? row)
       (if (g row rw/C-DOOMED)
-        (unregister! w row)
+        (remove-comp! w row)
         (do (when-not (g row rw/C-IDLE) (demote! w row))
             ;; a run in cleanup keeps its computation as a tombstone (§3.2)
             (when (and (g row rw/C-IDLE) (zero? (gl row rw/HANDLES)) (zero? (gl row rw/C-RUNS)))
-              (unregister! w row))))
+              (remove-comp! w row))))
       (task? row)
       (do
         ;; §3.3 step 1.2: a computation's running task outside live
