@@ -185,15 +185,28 @@
   (or @(:closing? s)
       (and (not (identical? w (:root s))) (not (contains? @(:worlds s) w)))))
 
+(defn- released-refusal
+  "The ::released refusal `e` carries, itself or as one of its causes (a
+   handler may wrap what it caught), or nil."
+  [e]
+  (some #(when (:spindel/released (ex-data %)) %) (take-while some? (iterate ex-cause e))))
+
 (defn- dispatch-terminal!
   "Delivers the end of `w`'s computation to its handler for `site`. A world
    released before its end was delivered (T21: host waits receive
    ::released) ends with the handlers it had when its end was watched,
-   unless the session gave it back itself. A result or error handler
-   refused because `w` was released meanwhile (it read the world after its
-   owner gave it back) has not received the end: the end is delivered
-   abandoned, with that refusal, so a release reaches the handlers however
-   close to the end it lands."
+   unless the session gave it back itself.
+
+   A result or error handler refused because `w` was released meanwhile
+   (it read the world after its owner gave it back) has not received the
+   end: the end is delivered abandoned, with that refusal, so a release
+   reaches the handlers however close to the end it lands. This holds for
+   handlers that read `w` before any irreversible effect (the handlers of
+   `trace` do): one refused after such an effect gets the abandoned end as
+   well. A ::released refusal is recognised also as the cause of what the
+   handler threw; while `w` is released, a refusal from another released
+   world the handler read is taken for `w`'s. Any other throw of a handler
+   is reported, not raised: it would reach the host thread delivering."
   [s w hs0 site payload]
   (when-not (and (released? w) (given-back? s w))
     (let [hs (handlers-now w hs0)
@@ -202,18 +215,19 @@
                        (h {:savepoint/site site :savepoint/payload payload :savepoint/world w :savepoint/terminal? true})))]
       (try (deliver! site payload)
            (catch #?(:clj Throwable :cljs :default) e
-             (when (and (not= abandoned-site site) (:spindel/released (ex-data e))
-                        (released? w) (not (given-back? s w)))
-               (try (deliver! abandoned-site e)
-                    (catch #?(:clj Throwable :cljs :default) _ nil))))))))
+             (let [refusal (released-refusal e)]
+               (if (and refusal (not= abandoned-site site) (released? w) (not (given-back? s w)))
+                 (try (deliver! abandoned-site refusal)
+                      (catch #?(:clj Throwable :cljs :default) e2
+                        (core/report! (str "savepoint " abandoned-site " handler") e2)))
+                 (core/report! (str "savepoint " site " handler") e))))))))
 
 (defn- watch-end!
   "Delivers the terminal event of the session's task as `w` sees it, once,
    as host code (`off-world`). `hs0` is `w`'s handler table while it was
    alive. A world released before it ends, or before its end is watched,
-   ends abandoned with ::released: also an instance released while still
-   unborn (its owner's release discards it, E4), which refuses the observe
-   as unactivated."
+   ends abandoned with ::released (an instance released while unborn too:
+   the engine refuses its observe with ::released, T21)."
   [s w hs0]
   (let [t (core/in-world w (:task s))
         done (atom false)
@@ -226,9 +240,7 @@
                                              v))))]
     (try (core/observe! t (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (cond (:spindel/released (ex-data e)) (f [e true])
-                 (core/released? w) (f [(core/released-ex) true])
-                 :else (throw e))))))
+           (if (:spindel/released (ex-data e)) (f [e true]) (throw e))))))
 
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint
@@ -252,7 +264,10 @@
 
 (defn install-handlers!
   "Merges `table` ({site (fn [sp])}) into `w`'s handlers; a nil handler
-   removes its entry. Forks inherit them."
+   removes its entry. Forks inherit them. A result or error handler reads
+   its world before any irreversible effect: refused by a release of the
+   world (::released), it has not received the end, which the abandoned
+   handler then receives (`dispatch-terminal!`)."
   [w table]
   (core/update-in-world! w [:savepoint/handlers] merge-handlers table)
   w)
@@ -264,7 +279,8 @@
     (some? (or (get hs site) (get hs :default)))))
 
 (defn open!
-  "Opens a session rooted at `w`. Options: `:handlers` {site handler},
+  "Opens a session rooted at `w`. Options: `:handlers` {site handler}
+   (see `install-handlers!` for what a terminal handler may assume),
    `:seed` (default: a random uuid). The caller must `close!` it."
   ([w] (open! w nil))
   ([w {:keys [handlers seed]}]
@@ -307,11 +323,14 @@
 
 (defn- instance-state
   "The initial state of an instance: its `seed` and `handlers` merged over
-   the inherited ones."
-  [seed handlers]
+   the inherited ones. The handler table it makes is kept in `made` (a
+   volatile), for the end of an instance released before it is resumed."
+  [seed handlers made]
   (fn [state]
-    (cond-> (assoc-in state [:savepoint/seed] seed)
-      handlers (update :savepoint/handlers merge-handlers handlers))))
+    (let [state (cond-> (assoc-in state [:savepoint/seed] seed)
+                  handlers (update :savepoint/handlers merge-handlers handlers))]
+      (vreset! made (:savepoint/handlers state))
+      state)))
 
 (defn- next-seed!
   "The seed of the next instance of `sp`: derived from `sp`'s seed, its
@@ -324,9 +343,12 @@
 
 (defn- instance-sp
   "`sp` as its instance `w` sees it: forking it again derives from `w`'s
-   seed, so a chain of forks never repeats a seed."
-  [sp w seed]
-  (assoc sp :savepoint/world w ::seed seed ::instance (atom :unborn)))
+   seed, so a chain of forks never repeats a seed. Keeps `w`'s handler
+   table as made (`instance-state`), for the end of an instance released
+   before it is resumed (its state is gone with it)."
+  [sp w seed made]
+  (assoc sp :savepoint/world w ::seed seed ::instance (atom :unborn)
+         ::handlers @made))
 
 (defn anchor?
   "Whether `sp` can still be forked: its publication keeps its basis (it was
@@ -348,9 +370,10 @@
                (throw (ex-info "Cannot fork a disposed savepoint"
                                {:type ::not-pending :operation :fork :savepoint/address (:savepoint/address sp)})))
          seed (or child-seed (next-seed! s sp))
-         w (core/instantiate pub (:root s) (instance-state seed handlers))]
+         made (volatile! nil)
+         w (core/instantiate pub (:root s) (instance-state seed handlers made))]
      (swap! (:worlds s) conj w)
-     (instance-sp sp w seed))))
+     (instance-sp sp w seed made))))
 
 (defn copy
   "`k` copies of the pending `sp`, consuming it (S8): its computation
@@ -361,8 +384,9 @@
         _ (when (instance-sp? sp)
             (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
         seeds (vec (repeatedly k #(next-seed! s sp)))
-        ws (core/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil)))]
-    (mapv (fn [w seed] (swap! (:worlds s) conj w) (instance-sp sp w seed)) ws seeds)))
+        made (vec (repeatedly k #(volatile! nil)))
+        ws (core/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil (nth made i))))]
+    (mapv (fn [w seed m] (swap! (:worlds s) conj w) (instance-sp sp w seed m)) ws seeds made)))
 
 (defn resume
   "Continues the computation suspended at `sp`, in `sp`'s world, with `v`.
@@ -375,13 +399,14 @@
     (if (instance-sp? sp)
       (when (core/claim-body-state! (::instance sp) :unborn :born)
         (let [w (:savepoint/world sp)
-              hs (handlers-now w nil)]
-          (core/activate! w v)
+              hs (handlers-now w (::handlers sp))]
           ;; observable once born (an unborn world takes only writes): a
           ;; host item after the activation, which may still be queued
           ;; behind other items of `w` when its gate is busy. A world
-          ;; released meanwhile still ends (abandoned, ::released).
-          (try (core/host! w (fn [] (watch-world-end! s w hs)))
+          ;; released before (refusing the activation) or meanwhile still
+          ;; ends (abandoned, ::released).
+          (try (core/activate! w v)
+               (core/host! w (fn [] (watch-world-end! s w hs)))
                (catch #?(:clj Throwable :cljs :default) e
                  (if (:spindel/released (ex-data e)) (watch-world-end! s w hs) (throw e))))))
       (core/resume! pub v))

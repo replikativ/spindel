@@ -192,7 +192,7 @@
 
 (def ^:dynamic *world* nil)
 
-(defn- report!
+(defn ^:no-doc report!
   "Reports `t` (`what` failed) on this thread. Never throws: a report is
    never part of a transition (an observer's or an isolated caller's throw
    cannot interrupt the engine through its report)."
@@ -4582,7 +4582,8 @@
         ev (volatile! nil)
         m (calling-frame)]
     (when-not (g w rw/W-RELEASED) (require-body!))
-    (when (g w rw/W-UNBORN) (throw (unborn-ex)))
+    ;; T21 first: a released (E4-discarded) instance refuses with ::released
+    (when (and (g w rw/W-UNBORN) (not (g w rw/W-RELEASED))) (throw (unborn-ex)))
     (admit-change! w)
     (try
       (gated w
