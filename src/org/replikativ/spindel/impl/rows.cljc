@@ -229,7 +229,8 @@
 (def ^:const W-CLOSING-KIDS 68) ; strong until the owner processes this token's acknowledgement
 (def ^:const W-PURPLE 69) ; rows that may have lost their last root path: Rule R's backward search (§10.10)
 (def ^:const W-RUN-ROWS 70) ; the unretired runs W-RUNS counts, id -> run (host map, made on first use): T21 enumerates them
-(def ^:const W-SIZE 71)
+(def ^:const W-HOST-CBS 71) ; host callbacks of the host edges this world made, edge id -> fn (host map, made on first use; never inherited, Z#45)
+(def ^:const W-SIZE 72)
 
 ;; Scope
 (def ^:const S-PARENT 2)
@@ -367,7 +368,7 @@
 
 ;; Edge
 (def ^:const E-KIND 2)
-(def ^:const E-CRED 3)       ; computation row, activation row, or host callback
+(def ^:const E-CRED 3)       ; computation row, activation row, or the host marker (the callback is in W-HOST-CBS)
 (def ^:const E-DEBTOR 4)
 (def ^:const E-CONT 5)       ; continuation k, or nil = restart
 (def ^:const E-ERRK 6)

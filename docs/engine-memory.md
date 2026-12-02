@@ -267,14 +267,14 @@ row's versions whenever it saves a new one.
 
 A `Handle` holds its world, a three-slot cell (the row, the canonical
 source capsule (§7), handle metadata) and a drop receipt. A row has at most
-one live handle object, referenced from `HREF`:
-
-- strongly, in production worlds, for computations, tasks, deferreds,
-  mailboxes and other non-watchable sources: nothing depends on observing
-  the handle's collection, and the host GC frees the row together with its
-  handle;
-- weakly, for signals and cells, and for every row in a world with the
-  verification registry.
+one live handle object, referenced from `HREF` weakly (strongly only on a
+host without weak references). The handle holds its world, and a row is
+shared with the world's forks and bases (§3), so a strong reference would
+let every fork or basis that reaches the row keep the world (see "No world
+in a row" below). In a production world, where nothing observes a handle's
+collection, a handle collected while its row lives is made again by the
+next lookup under the same count, without a `:handle-new` item: the
+count is what it was when the row held its handle strongly.
 
 T19 on collection is wired only where the engine keeps rows that have no
 engine reason, that is, in a world with the verification registry. For a
@@ -294,6 +294,23 @@ receipt records, per world, the ordinal at which its handle was dropped
 (keyed by world ID for the creating world and by the gate object, weakly,
 for others). A fork inherits the drop only if it precedes the fork's cut
 (`dropped-at-cut?`).
+
+**No world in a row.** No engine- or layer-placed reference to a world
+lives in a row. Rows are shared along a family (copy-on-write, basis
+pointers, a basis's copied lists and root maps), so a row that reaches its
+world lets any fork or basis that reaches the row, a savepoint publication
+held as an anchor among them, keep the whole world (spec §8.2: a
+publication pins only its basis pages). Hence: a row holds its handle
+weakly; a resource's controller is cleared at its acknowledgement and
+dropped from saved versions, and a savepoint's holds the publication's
+cell weakly; a host edge's callback (an observe, a host await) lives in its
+world's `W-HOST-CBS`, keyed by edge id and never inherited (Z#45), the edge
+row holding only a marker; and a run's binding frame, captured from host
+code, drops `*world*` (inside a body, `current-world` is the slice's world;
+on ClojureScript `*world*` was never conveyed). Host data stored in a
+world, in its state, in a value a computation returned, or in what a body
+captures, is the host's: it is part of every snapshot of the world, and
+whatever it references lives as long as any of them.
 
 ## 6. World state and atoms
 

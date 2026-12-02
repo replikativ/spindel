@@ -215,3 +215,39 @@
         (Thread/sleep 20)))
     (is (nil? (hs/deref-weak world)))
     (is (nil? (action)))))
+
+(defn- readopting-comp!
+  "A computation in production world `w` that creates a child spin on each
+   run (readopted while its inputs are unchanged); records the child's row.
+   Its own frame, so no stack slot keeps the child's first handle."
+  [w s rows]
+  (binding [core/*world* w]
+    (let [c (spin (let [v (org.replikativ.spindel.incremental.interval/get-new (core/track s))
+                        a (spin 1)]
+                    (swap! rows conj (core/row-of a))
+                    (+ v (core/await a))))]
+      (core/observe! c (fn [_ _]))
+      (is (= 1 (core/value c 1000 ::timeout)))
+      c)))
+
+(deftest a-production-handle-made-again-takes-over-its-count
+  ;; Production holds a row's handle weakly too (a handle holds its world,
+  ;; and a basis shares the world's rows). Without a registry there is no
+  ;; T19: the collected handle's count is never given back, so the handle a
+  ;; readoption makes again takes it over, and the count stays what it was
+  ;; when the row held its handle strongly. The verify log is unchanged:
+  ;; verify mode held handles weakly before
+  (let [w (core/world)
+        s (binding [core/*world* w] (core/signal 0))
+        rows (atom [])
+        c (readopting-comp! w s rows)
+        row (first @rows)
+        handles #(core/host-call! w (fn [] (aget ^objects row rw/HANDLES)))]
+    (is (= 1 (handles)))
+    (dotimes [_ 5] (System/gc) (Thread/sleep 20))
+    (is (nil? (hs/deref-weak (aget ^objects row rw/HREF))) "the body's handle was collected")
+    (binding [core/*world* w] (core/write! s 1))
+    (is (= 2 (core/value c 1000 ::timeout)))
+    (is (identical? row (second @rows)) "the child is readopted")
+    (is (= 1 (handles)) "the count is taken over, not raised")
+    (core/release-world! w)))

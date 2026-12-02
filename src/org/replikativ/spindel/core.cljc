@@ -192,6 +192,34 @@
 
 (def ^:dynamic *world* nil)
 
+#?(:clj
+   (def ^:private frame-access
+     ;; clojure.lang.Var$Frame is package-private: its constructor, its
+     ;; bindings (Var -> TBox) and TOP, by reflection, once
+     (delay (let [c (Class/forName "clojure.lang.Var$Frame")
+                  ctor (doto (.getDeclaredConstructor c (into-array Class [clojure.lang.Associative c]))
+                         (.setAccessible true))
+                  bindings (doto (.getDeclaredField c "bindings") (.setAccessible true))
+                  top (doto (.getDeclaredField c "TOP") (.setAccessible true))]
+              [ctor bindings (.get top nil)]))))
+
+(defn- host-frame
+  "The frame a creation by host code starts from: the thread's, without
+   `*world*`. The run's frame lives in its row, which the world's forks and
+   bases share, so it must not name the world (no engine- or layer-placed
+   reference to a world in a row); inside a body the engine acts in the
+   processing world anyway. JVM: the other vars keep their TBoxes (a set!
+   reaches the run as before); the frame's predecessors are dropped, a body
+   never pops below its run's frame. Unchanged when `*world*` is not bound;
+   never nil (slice! would fall back to the thread's frame)."
+  []
+  #?(:clj (let [f (thread-frame)]
+            (if (nil? (.getThreadBinding ^clojure.lang.Var #'*world*))
+              f
+              (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access]
+                (.newInstance ctor (object-array [(dissoc (.get bf f) #'*world*) top])))))
+     :cljs (thread-frame)))
+
 (defn ^:no-doc report!
   "Reports `t` (`what` failed) on this thread. Never throws: a report is
    never part of a transition (an observer's or an isolated caller's throw
@@ -1002,6 +1030,24 @@
 
 (defn- roots-map [w] (g w rw/W-ROOTS))
 
+;; A host edge's creditor (an observe edge, a host await) is this marker; its
+;; callback lives in its world's W-HOST-CBS, by edge id. Edge rows are shared
+;; with forks (their W-ROOTS copies, basis pointers), and a callback is host
+;; data closing over anything, the world among it: no row holds one (no
+;; engine- or layer-placed reference to a world in a row). A fork never calls
+;; an inherited host edge's callback (Z#45), so the table is not inherited.
+(def ^:private host-cred ::host)
+
+(defn ^:no-doc host-cred?
+  "Whether `x`, an edge's creditor, is the host marker."
+  [x]
+  (identical? host-cred x))
+
+(defn- host-cb
+  "The callback of host edge `e`, made in `w` (nil once it is unlinked)."
+  [w e]
+  (some-> (g w rw/W-HOST-CBS) (hs/mget (g e rw/ID))))
+
 (defn- id-of ^long [x] (gl x rw/ID))
 
 (defn- idx-of
@@ -1171,11 +1217,12 @@
   "`link!` with an id allocated earlier (to keep the model's id order)."
   [w id kind cred debtor at]
   (let [e (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/E-SIZE)
-        outs (gm debtor rw/OUTS)]
+        outs (gm debtor rw/OUTS)
+        host? (or (== kind rw/EK-OBSERVE) (and (== kind rw/EK-WAIT) (fn? cred)))]
     (s! e rw/TYPE rw/T-EDGE)
     (s! e rw/ID id)
     (s! e rw/E-KIND kind)
-    (s! e rw/E-CRED cred)
+    (s! e rw/E-CRED (if host? host-cred cred))
     (s! e rw/E-DEBTOR debtor)
     (s! e rw/E-AT at)
     (s! e rw/E-ARMED true)
@@ -1184,8 +1231,9 @@
     (aadd! outs e)
     (ref-inc! debtor)
     (when (demands? w e) (hot-inc! w debtor))
-    (when (or (== kind rw/EK-OBSERVE) (and (== kind rw/EK-WAIT) (fn? cred)))
+    (when host?
       (s! e rw/E-ORIGIN (g w rw/ID))
+      (hs/mput! (or (g w rw/W-HOST-CBS) (let [m (hs/vmap)] (s! w rw/W-HOST-CBS m) m)) id cred)
       (hs/mput! (roots-map w) (id-of e) e))
     (register! w e)))
 
@@ -1217,6 +1265,7 @@
      (when (demands? w e) (hot-dec! w debtor))
      (s! e rw/E-ACT nil)
      (hs/mdel! (roots-map w) (id-of e))
+     (some-> (g w rw/W-HOST-CBS) (hs/mdel! (id-of e)))
      (unregister! w e)
      (unmark! w e)
      (ref-dec! w debtor move?))))
@@ -1332,15 +1381,16 @@
    given."
   ([w e] (fire-wait! w e (debtor-result (rv w (g e rw/E-DEBTOR)))))
   ([w e res]
-   (let [cred (rv w (g e rw/E-CRED))]
+   (let [cred (rv w (g e rw/E-CRED))
+         cb (when (host-cred? cred) (host-cb w e))]
      (unlink! w e)
-     (if (and (some? cred) (not (fn? cred)) (act? cred))
+     (if (and (some? cred) (not (host-cred? cred)) (act? cred))
        (let [r (rv w (g cred rw/A-RUN))]
          (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
                     (== rw/ACT-PARKED (gl r rw/R-ACT)))
            (slot-fill! w cred e res)))
        (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
-         (aadd! (g w rw/W-CALLBACKS) [cred res]))))))
+         (aadd! (g w rw/W-CALLBACKS) [cb res]))))))
 
 (defn- comp-run-cancelled!
   "The debtor side of cancelling `c`'s current run outside `live` (§3.3
@@ -1402,7 +1452,7 @@
         (let [id (id-of e)
               pending (g w rw/W-OBS-DELIVERIES)]
           (when-not (contains? pending id)
-            (aadd! (g w rw/W-CALLBACKS) [(g e rw/E-CRED) nil id]))
+            (aadd! (g w rw/W-CALLBACKS) [(host-cb w e) nil id]))
           (s! w rw/W-OBS-DELIVERIES (assoc pending id (debtor-result d))))))))
 
 ;; ---------------------------------------------------------------------------
@@ -2592,7 +2642,7 @@
             (== k rw/EK-WAIT)
             (let [e (peek-row w e0)
                   a (rv w (g e rw/E-CRED))]
-              (when (and (some? a) (not (fn? a)) (act? a))
+              (when (and (some? a) (not (host-cred? a)) (act? a))
                 (notify-blocked! (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)) (inc depth))))))))))
 
 (defn- notify-blocked-walk!
@@ -2621,7 +2671,7 @@
                                       (== k rw/EK-WAIT)
                                       (let [e (peek-row w e0)
                                             a (rv w (g e rw/E-CRED))]
-                                        (if (and (some? a) (not (fn? a)) (act? a))
+                                        (if (and (some? a) (not (host-cred? a)) (act? a))
                                           (conj todo (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)))
                                           todo))
                                       :else todo)))
@@ -3107,7 +3157,14 @@
       (let [h (new-handle w row)
             again? (some? (g row rw/HREF))
             acquire? (if again?
-                       (or (not (watchable-source? row)) (zero? (gl row rw/HANDLES)))
+                       (cond
+                         (watchable-source? row) (zero? (gl row rw/HANDLES))
+                         ;; production: the collected handle's count was never
+                         ;; given back (no T19 without a registry), so the new
+                         ;; object takes it over, as before when the row held
+                         ;; its handle strongly
+                         (nil? (g w rw/W-REG)) false
+                         :else true)
                        ;; no handle object yet: a new row (0), or a fork's copy (its inherited count)
                        (zero? (gl row rw/HANDLES)))]
         ;; Source aliases share one logical allowance, owned by their token.
@@ -3118,14 +3175,15 @@
         h)))
 
 (defn- href
-  "How a row holds its live handle: weakly in verify mode, where collection
-   drives T19 (Cleaner), strongly otherwise, where nothing depends on it and
-   the host GC frees row and handle together."
-  [w h]
-  (if (or (some? (g w rw/W-REG))
-          (watchable-source? (aget ^objects (.-cell ^Handle h) 0)))
-    (hs/weak h)
-    h))
+  "How a row holds its live handle: weakly. A handle holds its world, and a
+   row is shared with the world's forks (basis pointers, a publication's
+   basis): no row holds a world (no engine- or layer-placed reference to a
+   world in a row). In verify mode collection drives T19 (Cleaner); in
+   production a handle collected while its row lives is made again by
+   `handle!` under the same count. Strongly only on a host without weak
+   references."
+  [_w h]
+  (or (hs/weak h) h))
 
 (defn- top-handle
   "A handle returned before its creating item commits (H1)."
@@ -3499,7 +3557,7 @@
                   h)))))))
     (let [w (require-creation-world :spin *world*)
           h (top-handle w)
-          fr (thread-frame)]             ; the caller's, before the item may move threads
+          fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
       (admitting w
                  #(gated w
@@ -3605,7 +3663,7 @@
      (let [w (require-creation-world :task *world*)
            local (fork-local-opt opts)
            h (top-handle w)
-           fr (thread-frame)]             ; the caller's, before the item may move threads
+           fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
        (admitting w
                   #(gated w
@@ -3825,7 +3883,7 @@
 
 (defn- root-edge? [e]
   (let [k (gl e rw/E-KIND)]
-    (or (== k rw/EK-OBSERVE) (and (== k rw/EK-WAIT) (fn? (g e rw/E-CRED))))))
+    (or (== k rw/EK-OBSERVE) (and (== k rw/EK-WAIT) (host-cred? (g e rw/E-CRED))))))
 
 (defn- pinned? [w x] (some? (hs/mget (g w rw/W-PINS) (g x rw/ID))))
 
@@ -5124,7 +5182,7 @@
          h))
      (let [w (require-creation-world :aseq *world*)
            h (top-handle w)
-           fr (thread-frame)]
+           fr (host-frame)]
        (gated w
               ;; admitted before T21, processed after it: refused (root-shut)
               (if (host-released? w)
@@ -6837,7 +6895,7 @@
             roots (g w rw/W-ROOTS)]
         (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
-            (let [cb (rv w (g e rw/E-CRED))]
+            (let [cb (host-cb w e)]
               (unlink! w e)
               ;; Z#45: an inherited root's callback is the parent's host's
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
@@ -7034,6 +7092,7 @@
      (s! c rw/W-SCHEDULED (hs/flag false))
      (s! c rw/W-DRAINING false)
      (s! c rw/W-CALLBACKS (alist))
+     (s! c rw/W-HOST-CBS nil)                 ; Z#45: the parent's host's
      (s! c rw/W-OBS-DELIVERIES nil)
      (s! c rw/W-CALLBACK-DUE false)
     ;; lifecycle state is the world's own, never inherited (spec §8.1 D3)
@@ -7126,6 +7185,7 @@
     (s! c rw/W-SCHEDULED (hs/flag false))
     (s! c rw/W-DRAINING false)
     (s! c rw/W-CALLBACKS (alist))
+    (s! c rw/W-HOST-CBS nil)
     (s! c rw/W-OBS-DELIVERIES nil)
     (s! c rw/W-CALLBACK-DUE false)
     (s! c rw/W-OWNED nil)

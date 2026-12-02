@@ -517,33 +517,36 @@
 
 (defn- park-and-release!
   "A world whose run parks at a savepoint, released while its publication
-   is held: returns [publication, weak reference to the world]. Its own
-   frame, so no stack slot of the caller keeps the world."
+   is held: returns [publication, weak reference to the world]. The host
+   bound the world around the creation, dropped the task's handle and
+   observes the task with a callback closing over the world: each was a
+   path from the basis back to the world (the run's frame, the row's
+   handle, the observe edge). Its own frame, so no stack slot of the caller
+   keeps the world."
   []
   (let [w (vworld)
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
-    (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+    (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))]
+      (core/observe! t (fn [_ _] (some? w))))
     (let [p (deref published 2000 nil)]
       (core/release-world! w)
       (is (wait-until-true #(= :abandoned @(:state p))))
       (is (true? (core/await-complete w 2000 ::timeout)))
       [p (java.lang.ref.WeakReference. w)])))
 
-(deftest a-released-worlds-held-publication-lets-go-of-its-world
+(deftest a-released-world-is-freed-while-its-publication-and-basis-are-held
   ;; T21 cancels the parked run and ends the publication: the controller
   ;; finds the held publication's cell and drops its strong world reference
-  ;; (#405). The basis, an anchor, still pins the world (its inherited rows
-  ;; and the parked run's frame reach it) until it is disposed; then the
-  ;; held publication keeps nothing of the world
+  ;; (#405). The basis, an anchor the publication still holds, reaches the
+  ;; world's rows but no row reaches the world: the world is collected
   (let [[p ww] (park-and-release!)
         cell ^objects (.-cell ^org.replikativ.spindel.core.Publication p)
         let-go? (nil? (aget cell 0))
-        ended? (= :abandoned @(:state p))
-        anchor? (some? (:basis p))]
+        ended? (= :abandoned @(:state p))]
     (is let-go? "the cancellation dropped the strong world reference")
     (is ended?)
-    (is anchor? "the publication keeps its basis")
-    (core/dispose! p)
-    (is (collected? ww) "the released world is freed, its publication still held")
-    (is (some? p))))
+    (is (collected? ww) "the released world is freed, its publication and basis held")
+    (let [anchor? (some? (:basis p))]
+      (is anchor? "the publication keeps its basis"))
+    (core/dispose! p)))
