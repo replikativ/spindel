@@ -4762,7 +4762,11 @@
   (let [prev (enter-world! w)]
     (try (run-turn! w)
          (finally (let [cs (take-after! w)]
-                    (hs/unlock! lk) (leave-world! prev) (run-after! cs))
+                    (hs/unlock! lk) (leave-world! prev)
+                    ;; the next drain is scheduled before after-gate work,
+                    ;; which may block this thread (an offload or op start on
+                    ;; a direct executor)
+                    (when cs (try (handoff! w) (finally (run-after! cs)))))
                   ;; also on a throw: a drainer that lost the gate relies
                   ;; on this handoff
                   (handoff! w)))))
@@ -4968,7 +4972,10 @@
                                 (if (zero? (acount ~l))
                                   (do (hs/unlock! ~lk) (leave-world! ~prev))
                                   (let [~cs (take-after! ~w')]
-                                    (hs/unlock! ~lk) (leave-world! ~prev) (run-after! ~cs))))
+                                    (hs/unlock! ~lk) (leave-world! ~prev)
+                                    ;; the next drain first: after-gate work may
+                                    ;; block this thread (process-held!)
+                                    (try (handoff! ~w') (finally (run-after! ~cs))))))
                               ;; also when the item throws: a drainer that lost
                               ;; the gate meanwhile relies on this handoff (H2)
                               (handoff! ~w')))]

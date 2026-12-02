@@ -167,6 +167,18 @@
             (is (= :ran (core/value t 2000 ::timeout))))
           (finally (Thread/interrupted)))))))
 
+(deftest an-inline-offload-does-not-strand-queued-ingress
+  ;; budget boundary: the task queues an item of its own world, then offloads
+  ;; onto a direct executor. The next drain is scheduled before the offload
+  ;; starts on (and blocks) the thread that left the gate.
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
+        w (core/world {:budget 1})
+        go (promise)]
+    (binding [core/*world* w]
+      (let [t (task (core/send-world! w #(deliver go :ran))
+                    (offload (fn [] (deref go 2000 :stranded)) {:pool inline}))]
+        (is (= :ran (core/value t 5000 ::timeout)))))))
+
 (deftest offload-runs-outside-the-gate-on-an-inline-executor
   ;; §4.3: offload runs outside every world. An executor that runs it in the
   ;; caller (as :pool, or as the world's executor) is submitted after the
