@@ -1592,7 +1592,7 @@
   "T16: cancels the work owned by the subtree, closes its scopes and the
    sources they own, and releases the forks it owns (F2). With `cleanup`
    (T21's wind-down), {:done? :keep?}, predicates on runs: a run already
-   done (in cleanup) is not cancelled again, and the run scopes of runs in
+   cancelled (in cleanup) is not cancelled again, and the run scopes of runs in
    cleanup or executing a finally clause, with the scopes below them, stay
    open (Z#56/Z#66: their finalizers' waits and writes go on)."
   ([w s] (close-scope! w s nil))
@@ -6571,24 +6571,26 @@
 (defn- wind-down!
   "T21's wind-down (2026-12-01, option C): every open explicit scope closes
    and every run is cancelled, except what is already cleanup when it
-   starts: a done run (cancelled earlier, unwinding) is not cancelled
-   again, and the scopes of a done run or of one executing a finally
-   clause stay open, so their finalizers' cleanup waits and writes go on
-   (Z#56/Z#66); they close at its retirement. A run in a finally clause is
-   cancelled (T14 keeps its executing boundary). In order: the root scope
-   (T16); then every other open explicit scope, in ascending ID; then
-   (T14) every run not yet done, in ascending ID (computation runs, the
-   tasks of computations and their children). A parked savepoint's run is
-   cancelled as any other: its resource joins and the publication ends
-   (`:abandoned`), its basis an anchor until S9. Runs come from W-RUNS;
-   the open explicit scopes from their runs' R-SCOPES (a retired run's
-   scopes are closed)."
+   starts: a run cancelled earlier (unwinding) is not cancelled again, and
+   the scopes of a done run or of one executing a finally clause stay
+   open, so their finalizers' cleanup waits and writes go on (Z#56/Z#66);
+   they close at its retirement. A run executing a finally clause is
+   cancelled (T14 keeps its executing boundary), and so is a run that
+   completed but holds an unfinished operation (T14 cancels the operation,
+   C1). In order: the root scope (T16); then every other open explicit
+   scope, in ascending ID; then (T14) every run not cancelled yet, in
+   ascending ID (computation runs, the tasks of computations and their
+   children). A parked savepoint's run is cancelled as any other: its
+   resource joins and the publication ends (`:abandoned`), its basis an
+   anchor until S9. Runs come from W-RUNS; the open explicit scopes from
+   their runs' R-SCOPES (a retired run's scopes are closed)."
   [w]
   (let [runs (when-let [m (g w rw/W-RUNS)] (sort-by id-of (map #(rv w %) (hs/mvals m))))
-        ids (fn [pred] (into #{} (comp (filter pred) (map id-of)) runs))
-        done (ids #(== rw/ACT-DONE (gl % rw/R-ACT)))
-        kept (into done (ids #(pos? (long (or (g % rw/R-INFIN) 0)))))
-        cleanup {:done? #(contains? done (id-of %)) :keep? #(contains? kept (id-of %))}
+        kept (into #{} (comp (filter #(or (== rw/ACT-DONE (gl % rw/R-ACT)) (pos? (long (or (g % rw/R-INFIN) 0)))))
+                             (map id-of))
+                   runs)
+        ;; cancelled: before the wind-down or by it (T14 sets mode 1 once)
+        cleanup {:done? #(== 1 (gl (rv w %) rw/R-MODE)) :keep? #(contains? kept (id-of %))}
         scopes (->> runs
                     (mapcat (fn [r] (when-let [ss (g r rw/R-SCOPES)]
                                       (map #(rv w (anth ss %)) (range (acount ss))))))
@@ -6599,7 +6601,7 @@
                  (not (when-let [r (scope-run w sc)] ((:keep? cleanup) r))))
         (close-scope! w sc cleanup)))
     (doseq [r runs]
-      (when-not (or ((:done? cleanup) r) (== rw/ACT-DONE (gl (rv w r) rw/R-ACT)))
+      (when-not ((:done? cleanup) r)
         (cancel! w (rv w r) ::cancelled)))))
 
 (defn- release-world*
