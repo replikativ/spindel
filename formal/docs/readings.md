@@ -263,7 +263,28 @@ cleanup keys.**
 
 Assessment: **sound** as a representation, provided the recorded rows equal what the spec says an
 entry retains (`docs/engine-spec.md` §3.2). The oracle checks this only through the
-consequences, namely which rows survive the filter.
+consequences, namely which rows survive the filter. The recorded rows are a snapshot (`cleanup-rows-of` at T12/T14);
+`cleanup-base` reads them through `held-rows` (R3-S3).
+
+**R3-S3. A done task with no run is not among the rows a cleanup entry retains** (`held-rows`,
+`formal/src/spindel/retain.clj`; decided 2026-12-02, branch `formal/sample-91`).
+Spec: `cleanup[R]` retains "the rows it owns that have no other reason" (§3.2 cleanup table), and "a done task
+leaves its owner scope when its run retires, not when it finishes" (Z#56). Model before: the entry's rows are a
+snapshot of the run scope's subtree and the tasks and sources owned there, so a task whose run retired kept being
+retained by every entry that stored it (sample 91's root at T21, sample 92: the engine drops T's row, the model kept
+it and, through it, K's run scope open). Now `cleanup-base` keeps a stored id only while it names a scope, a source,
+or a task that has no result or still has its run (`stored-held`, read from the tables at every Rule R pass, as the
+ancestor chain is; the tombstone notion of rule.clj's `task-held-in` and ledger's `task-held`). An id with no row
+adds nothing either way, so the filter does not change what it reads: `held-rows-filter`, and with it
+`cleanup-filter` and `keep-filter`, keep their statements.
+The other shape, T13 removing the task from every entry's rows (`cleanup-drop` at each retirement), was not taken:
+(1) it covers only a task stored before its run retires; a done task kept by its handle and stored when a later
+entry is created would need a second filter at the snapshot; (2) it adds a cleanup edit to `retire-run`, so every
+per-invariant lemma of `t13-retire-with-subtree`/`clear-comp-run` and the generated tree's sites would need a case
+for it, while the stored rows are read only by Rule R's keep set (and I11a's obligations through it). The filter
+changes three proofs (`cleanup-in-filter`, `crows-in-ok` and the definitions' fingerprints) and no transition.
+Assessment: **sound** (matches the engine on samples 91 and 92; K's owner, the remaining difference there, is an
+engine bug fixed in spindel#405).
 
 ---
 

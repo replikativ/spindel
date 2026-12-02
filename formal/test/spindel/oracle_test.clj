@@ -1652,14 +1652,14 @@
     (is (= [:create-source-top :release-world] (map first (item "89" "w23")))
         "89: the unborn instance creates a signal, then is released")))
 
-;; Sample 91 (decided 2026-12-02, docs/readings.md R3.1-3):
+;; Sample 91 (decided 2026-12-02, docs/readings.md R3.1-3, R3-S3):
 ;; - child: replays strictly. The engine retires the fork-local L first (its waiter C's run consumes ::forked) and
 ;;   then collects C, so C keeps its dep edges as validity (#{}); the model's `retire-cell` does the same (T28, then
 ;;   `inherit`, spec §8.1 F6), the oracle replays the first commit as `[:retire-local]` then `[:inherit 0]`.
-;; Known gap, pinned so that a fix shows (reported 2026-12-02):
 ;; - root, after T21: C's run fails (L is cancelled with the root scope), C is collected and K, its task, unwinds
-;;   with its savepoint cancelling; the engine leaves K's owner at C's id and drops T (K's run scope's task),
-;;   the model detaches K and keeps T in the cleanup of K's run.
+;;   with its savepoint cancelling. T's run retires, so K's run's cleanup entry no longer retains T (Z#56,
+;;   `held-rows`), and T's row goes in both. Known gap, pinned so that a fix shows: the engine leaves K's owner at
+;;   C's id (§3.3 step 2 says owner := ⊥), the model detaches K; the engine fix is spindel#405.
 (deftest savepoint-root-sample-91-known-gaps
   (let [spec (savepoint-root-spec "91")
         fam (o/replay-family spec :strict? true)
@@ -1667,4 +1667,23 @@
                            (:divergences (:res (fam k)))))]
     (is (= [(count (:log (:child spec))) 0 0] ((juxt :checked :n-divergences :resyncs) (:res (:child fam)))))
     (is (= [] (divs :child)))
-    (is (= [[20 :complete #{[:scopes 16 :open] [:tasks 14 :owner] [:tasks 19 :row]}]] (divs :root)))))
+    (is (= [[20 :complete #{[:tasks 14 :owner]}]] (divs :root)))))
+
+;; §3.2 cleanup table, Z#56 (gen/samples-cleanup-rows.clj, docs/readings.md R3-S3): 92 is sample 91's root shape with
+;; a timer in place of the savepoint and no fork-local task. At T21 T's run retires while K's run unwinds on its
+;; cancelling timer: K's run's cleanup entry stored T, but a done task with no run is not among the rows an entry
+;; retains (`held-rows`), so T's row goes in the release commit, as in the engine. Pinned: K's owner (engine C's id,
+;; model detached), the engine bug of sample 91 (spindel#405).
+(deftest cleanup-rows-sample-92
+  (let [l (log "92-w")
+        r (o/replay l :strict? true :family? true :worlds? true)
+        at (first (keep-indexed (fn [i e] (when (= :release-world (first (:item e))) i)) l))
+        w (nth (:worlds r) at)]
+    (is (= [:release-world :resource-ack] (map (comp first :item) (drop at l))) "92: the timer is acknowledged after T21")
+    (is (= [[at :release-world #{[:tasks 13 :owner]}]]
+           (mapv (fn [d] [(:commit d) (first (:item d)) (set (map (juxt :table :id :field) (:diffs d)))]) (:divergences r))))
+    (is (some? (get-in (nth l (dec at)) [:proj :tasks 18])) "92: T exists before the release")
+    (is (nil? (get-in (nth l at) [:proj :tasks 18])) "92: T's row goes with its run")
+    (is (= [14] (mapv :run (:cleanup w))) "92: K's run keeps its cleanup entry")
+    (is (some #{18} (:rows (first (:cleanup w)))) "92: whose stored rows still name T")
+    (is (nil? (s/task-find w 18)) "92: but T has no other reason and is collected")))
