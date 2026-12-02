@@ -7,7 +7,8 @@
                 found by id, and goes with the run (T13 `t13-retire-with-subtree`); Rule R's filter keeps every
                 cleanup entry's run (it is in `cleanup-rows`). `step-cleanup-runs-exist`, `cleanup-runs-exist-empty`.
     quiet-world-inv w      chain-to-marks-waiting w, K (`host-roots-revoked-rest`, spindel.completion.quiet), cleanup-runs-exist and I3 (`i3`: the filter keeps every id,
-                `step-i3-total`); `step-quiet-world-inv`, `quiet-world-inv-empty`.
+                `step-i3-total`), open-scopes-have-runs, savepoint-owner-alive (spindel.completion.savepoint-owner) and
+                GK's savepoint clause (`savepoints-revoked-rest`); `step-quiet-world-inv`, `quiet-world-inv-empty`.
     quiet-rows  the closure lemma: in a quiet world with quiet-world-inv, live is scopes only (the roots are scopes:
                 no pin, no host edge, no pending activation, no publication; a scope's successors are
                 its parent (I1, a scope; the root scope's parent is 0, root-scope-reserved), no running task (no run),
@@ -42,6 +43,7 @@
             [spindel.inv.base :refer :all]
             [spindel.inv.marks-step :refer [chain-to-marks-waiting]]
             [spindel.completion.quiet :refer :all]
+            [spindel.completion.savepoint-owner :refer :all]
             [spindel.inv.i11] [spindel.inv.i1-scopes] [spindel.inv.i5] [spindel.inv.i1-owners] [spindel.inv.i1-runs :refer [i1-runs]] [spindel.inv.i8]
             [spindel.inv.comp-facts] [spindel.inv.i14] [spindel.inv.i10]
             [spindel.completion.open-scopes :refer [open-scopes-have-runs-rest open-scopes-have-runs os-need hw]]
@@ -284,7 +286,9 @@
 ;; I3 as a state fact: the filter keeps every id (after every accepted step, `step-i3-total`)
 (a/defn i3 [w :- World] Bool (tbl-all (keep-fn w) (all-ids w)))
 ;; C1c (question 10): and every open non-root scope lies in a run's run-scope subtree (spindel.completion.open-scopes `open-scopes-have-runs-rest`)
-(a/defn quiet-world-inv [w :- World] Bool (Bool.and (chain-to-marks-waiting w) (Bool.and (host-roots-revoked-rest w) (Bool.and (cleanup-runs-exist-rest w) (Bool.and (i3 w) (open-scopes-have-runs-rest w))))))
+(a/defn quiet-world-inv [w :- World] Bool
+  (Bool.and (chain-to-marks-waiting w) (Bool.and (host-roots-revoked-rest w) (Bool.and (cleanup-runs-exist-rest w) (Bool.and (i3 w)
+    (Bool.and (open-scopes-have-runs-rest w) (Bool.and (savepoint-owner-alive-rest w) (savepoints-revoked-rest w))))))))
 
 ;; chain-to-marks-waiting's parts the closure reads
 (a/theorem chain-to-marks-waiting-implies-chain-to-i1-scopes [w :- World] (=> (= (chain-to-marks-waiting w) true) (= (chain-to-i1-scopes w) true))
@@ -308,10 +312,15 @@
   (exact (And.intro (And.left h) (And.intro (And.left (And.right h)) (And.intro (And.left (And.right (And.right h)))
            (And.left (And.right (And.right (And.right h)))))))))
 (a/theorem quiet-world-inv-open-scopes-have-runs [w :- World] (=> (= (quiet-world-inv w) true) (= (open-scopes-have-runs-rest w) true))
-  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.right (And.right (And.right (And.right h))))))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right (And.right h)))))))
+(a/theorem quiet-world-inv-savepoint-owner-alive [w :- World] (=> (= (quiet-world-inv w) true) (= (savepoint-owner-alive-rest w) true))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right (And.right (And.right h))))))))
+(a/theorem quiet-world-inv-savepoints-revoked [w :- World] (=> (= (quiet-world-inv w) true) (= (savepoints-revoked-rest w) true))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.right (And.right (And.right (And.right (And.right (And.right h))))))))
 (a/theorem quiet-world-inv-intro [w :- World]
-  (=> (= (chain-to-marks-waiting w) true) (= (host-roots-revoked-rest w) true) (= (cleanup-runs-exist-rest w) true) (= (i3 w) true) (= (open-scopes-have-runs-rest w) true) (= (quiet-world-inv w) true))
-  (intros h1 h2 h3 h4 h5) (simp only [quiet-world-inv h1 h2 h3 h4 h5 Bool.and_self]))
+  (=> (= (chain-to-marks-waiting w) true) (= (host-roots-revoked-rest w) true) (= (cleanup-runs-exist-rest w) true) (= (i3 w) true) (= (open-scopes-have-runs-rest w) true)
+      (= (savepoint-owner-alive-rest w) true) (= (savepoints-revoked-rest w) true) (= (quiet-world-inv w) true))
+  (intros h1 h2 h3 h4 h5 h6 h7) (simp only [quiet-world-inv h1 h2 h3 h4 h5 h6 h7 Bool.and_self]))
 (a/theorem chain-to-marks-waiting-i1-runs [w :- World] (=> (= (chain-to-marks-waiting w) true) (= (i1-runs w) true))
   (intro h)
   (exact (And.right (chain-to-i1-runs-parts _ (And.left (chain-to-i8-closed-parts _ (And.left (chain-to-comp-facts-parts _ (And.left (chain-to-i14-ordered-parts _ (And.left (chain-to-marks-waiting-parts w h))))))))))))
@@ -329,9 +338,15 @@
   (have b := (chain-to-marks-waiting-implies-chain-start w (And.left q)))
   (have g := (step-open-scopes-have-runs w it (And.left (chain-start-parts w b)) (chain-to-marks-waiting-i1-runs w (And.left q))
                 (open-scopes-have-runs-intro w (chain-to-marks-waiting-well-formed w (And.left q)) (quiet-world-inv-open-scopes-have-runs w h)) (step-rule-r-safe w it b)))
+  (have wf := (chain-to-marks-waiting-well-formed w (And.left q)))
+  (have hi := (chain-to-marks-waiting-i1-runs w (And.left q)))
+  (have hga := (And.left (chain-start-parts w b)))
+  (have sv := (savepoint-owner-alive-intro w wf (quiet-world-inv-savepoint-owner-alive w h)))
+  (have sv2 := (step-savepoint-owner-alive w it hi sv (step-rule-r-safe w it b)))
+  (have sr := (step-savepoints-revoked w it hga hi sv (savepoints-revoked-intro w wf (quiet-world-inv-savepoints-revoked w h)) (step-rule-r-safe w it b)))
   (exact (quiet-world-inv-intro _ (step-chain-to-marks-waiting w it (And.left q)) (step-k w it b (And.left (And.right q)))
            (step-cleanup-runs-exist-rest w it b (And.left (And.right (And.right q)))) (step-i3-inv w it (And.right (And.right (And.right q))))
-           (open-scopes-have-runs-rest-of _ g))))
+           (open-scopes-have-runs-rest-of _ g) (savepoint-owner-alive-rest-of _ sv2) (savepoints-revoked-rest-of _ sr))))
 (a/theorem quiet-world-inv-empty [] (= (quiet-world-inv empty-world) true) (rfl))
 
 ;; ---- uniqueness: a scope id is no other row's id

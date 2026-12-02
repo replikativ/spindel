@@ -133,7 +133,13 @@ cancels every run, the parked run of a pending publication included: its savepoi
 so `armed-pub` is false and root 6 is empty after T21 (`release-world-raw`, `formal/src/spindel/engine.clj`;
 samples 88 and 90, regenerated against engine-v2 e98a3a1d, replay it strictly; before #405 the engine kept the
 parked run and its savepoint armed, decided 2026-12-01). GK (`host-roots-revoked-pending-rest`) states, once
-released, no pending activation, no pin and no host-creditor edge.
+released, no pending activation, no pin and no host-creditor edge; GK's savepoint clause (`savepoints-revoked`,
+`formal/src/spindel/completion/quiet.clj` Part C, a conjunct of `quiet-world-inv`) states, once released, that no
+resource is an armed savepoint, so root 6 is empty. Its T21 case: the wind-down leaves no run alive
+(`t21-no-alive-run`), and an armed savepoint's owner run exists (I1's R1) and is alive (the step invariant
+`savepoint-owner-alive`, `formal/src/spindel/completion/savepoint_owner.clj`: every run row with the owner's id is
+alive, no computation's run and lists the resource), so none is left (`t21-no-held-savepoint`); after T21 no step
+arms one (T17's `arm-allowed`) and a resource edit only cancels, fires or deletes.
 A derived world (fork, fork effect, instance) starts with `Item.inherit z` (`t-inherit`): its own publications
 start empty (§8.1; the parent's savepoints are dormant there, root 6 stays with the parent) and its pending
 activation is z (the instance's savepoint resource, 0 for a fork); Rule R follows at once, as after every item.
@@ -176,7 +182,8 @@ cascade did not reach a task owned by a computation's run scope (parent nil), wh
 T21 and arm. Since #405 T21's wind-down cancels every run, so no normal run (T17 needs one, `run-normal`) survives
 T21 and a released world spawns none (spawns and creations are refused once released, `create-in-scope-refused`):
 the released half of the guard is unreachable after T21 in the model as in the engine. The guard stays as the
-spec's rule. GK does not depend on it.
+spec's rule. GK's savepoint clause uses it at T17 (`gks-arm-guard`) instead of carrying "no normal run" past T21;
+the computation half gives `savepoint-owner-alive` its "no computation's run" at the arm (`sv-arm-task`).
 Assessment: **sound** (faithful guard: the engine refuses the arm, spec §8.2 S1, #402; approved 2026-12-01).
 The engine test above is the evidence: the refusal throws in the body before any commit, so the engine's log has
 no `[:arm …]` entry to replay, and an oracle sample of that test could not exercise `arm-allowed`.

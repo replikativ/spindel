@@ -6,6 +6,7 @@
             [spindel.completion.quiet :as q]
             [spindel.completion.quiet-world :as qw]
             [spindel.completion.open-scopes]
+            [spindel.completion.savepoint-owner :as svo]
             [spindel.engine-test :as et]))
 
 (def theorems '[step-cleanup-runs-exist step-cleanup-runs-exist-rest cleanup-runs-exist-empty step-quiet-world-inv quiet-world-inv-empty quiet-rows transition-quiet quiet-refused quiet-step quiet-stays
@@ -29,6 +30,8 @@
         w (:world (en/world-step w (et/slice-exit r)))]
     (is (true? (en/world-quiet w)))
     (is (true? (q/host-roots-revoked-rest w)) "K")
+    (is (true? (q/savepoints-revoked-rest w)) "K's savepoint clause")
+    (is (true? (svo/savepoint-owner-alive-rest w)) "savepoint owners")
     (is (true? (qw/cleanup-runs-exist-rest w)) "every cleanup entry has its run")
     (is (true? (qw/i3 w)) "I3")
     (is (true? (spindel.completion.open-scopes/open-scopes-have-runs-rest w)) "C1c: every open non-root scope has a run (none open: no run)")

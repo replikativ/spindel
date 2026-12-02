@@ -41,6 +41,8 @@
             [spindel.inv.acts :as acts]
             [spindel.inv.i8 :as i8]
             [spindel.inv.i14 :as i14]
+            [spindel.completion.savepoint-owner :as svo]
+            [spindel.completion.quiet :as quiet]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
             [spindel.owned :as ow]))
@@ -856,7 +858,11 @@
      :cur-open-ok (i8/cur-open-ok w')
      ;; I14's part of `inv` (`inv-all` has none): the validity graph is acyclic, witnessed by the
      ;; ordered (stamp, crank) entries
-     :i14 (i14/i14-ordered w')}))
+     :i14 (i14/i14-ordered w')
+     ;; GK's savepoint clause and its companion (spindel.completion.savepoint-owner): an armed savepoint's owner run
+     ;; is alive and no computation's run; once released, no savepoint is armed (root 6 empty after T21)
+     :savepoint-owner-alive (svo/savepoint-owner-alive-rest w')
+     :savepoints-revoked (quiet/savepoints-revoked-rest w')}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)
