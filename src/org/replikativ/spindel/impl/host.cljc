@@ -90,7 +90,9 @@
 ;; Shared counter for reservations that precede an ingress item.
 (defn kids [] #?(:clj (java.util.concurrent.atomic.AtomicLong.) :cljs (array 0)))
 (defn kids-add! [k d]
-  #?(:clj (.addAndGet ^java.util.concurrent.atomic.AtomicLong k (long d))
+  ;; not ^long: tests replace it with `with-redefs` (a plain fn); a Long
+  ;; argument is unboxed inline instead of through RT.longCast
+  #?(:clj (.addAndGet ^java.util.concurrent.atomic.AtomicLong k (if (instance? Long d) (.longValue ^Long d) (long d)))
      :cljs (aset k 0 (+ (aget k 0) d))))
 (defn kids-count [k]
   (if k #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)) 0))

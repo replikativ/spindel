@@ -603,6 +603,12 @@
 
 ;; --- fork side --------------------------------------------------------------
 
+(defn- same-id?
+  "Equality of two row or world IDs (boxed longs), without Util.equiv."
+  #?(:clj {:inline (fn [a b] `(.equals ~(with-meta a {:tag 'Object}) ~b))})
+  [a b]
+  #?(:clj (.equals ^Object a b) :cljs (== a b)))
+
 (defn- version-of
   "Row `x`'s state as seen by forks of its owner at ordinal `f`: a clone of
    the live row if it has not changed since, else its saved version. Never
@@ -624,7 +630,7 @@
       (if-let [[a _cut f _tok m] (first l)]
         (if-let [x (get m id)]
           (version-of x f)
-          (if (= owner a) (version-of r f) (recur (rest l))))
+          (if (same-id? owner a) (version-of r f) (recur (rest l))))
         (throw (lineage-ex r))))))
 
 (defn ^:no-doc resolve-row
@@ -633,7 +639,7 @@
    inherited row is copied into this world from the version it sees (§2.4)."
   [w r]
   (let [^objects r r]
-    (if (= (rw/epoch-world (rw/stamp r)) (g w rw/ID))
+    (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       (preserve! w r)
       (if-let [c (get (g w rw/W-FWD) (aget r rw/ID))]
         (if (identical? (rw/stamp c) (g w rw/W-EPOCH)) c (preserve! w c))
@@ -645,28 +651,30 @@
    needs `rv`."
   [w r]
   (let [^objects r r]
-    (if (= (rw/epoch-world (rw/stamp r)) (g w rw/ID))
+    (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       r
       (or (get (g w rw/W-FWD) (aget r rw/ID)) (view w r)))))
+
+(defn- copy-list! [^objects c i]
+  (when-let [l (aget c (int i))] (aset c (int i) (hs/lcopy l))))
 
 (defn- copy-containers!
   "The mutable containers of a copied row are copied too, so neither world
    mutates the other's (design v3 §4). Elements stay basis pointers; readers
    resolve them through rv."
   [^objects c]
-  (let [t (long (aget c rw/TYPE))]
-    (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-RES} t)
+  (let [t (gl c rw/TYPE)]
+    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES))
       (aset c rw/OUTS (hs/lcopy (aget c rw/OUTS)))
       (aset c rw/HREF nil))                     ; handles are per world (design v3 §5)
     (condp == t
-      rw/T-COMP (do (doseq [i [rw/C-INS rw/C-BASIS rw/C-ADOPT rw/C-ADOPT-BASE]]
-                      (when-let [l (aget c i)] (aset c i (hs/lcopy l)))))
-      rw/T-SOURCE (do (when (== rw/SRC-MAILBOX (long (aget c rw/X-KIND)))
-                        (aset c rw/X-VALUE (hs/dcopy (aget c rw/X-VALUE))))
-                      (when (<= rw/SRC-MAILBOX (long (aget c rw/X-KIND)) rw/SRC-SEMAPHORE)
-                        (when-let [q (aget c rw/X-WAITERS)] (aset c rw/X-WAITERS (hs/dcopy q)))))
-      rw/T-RUN (do (doseq [i [rw/R-RES rw/R-SCOPES]]
-                     (when-let [l (aget c i)] (aset c i (hs/lcopy l))))
+      rw/T-COMP (do (copy-list! c rw/C-INS) (copy-list! c rw/C-BASIS) (copy-list! c rw/C-ADOPT) (copy-list! c rw/C-ADOPT-BASE))
+      rw/T-SOURCE (let [kind (gl c rw/X-KIND)]
+                    (when (== rw/SRC-MAILBOX kind)
+                      (aset c rw/X-VALUE (hs/dcopy (aget c rw/X-VALUE))))
+                    (when (<= rw/SRC-MAILBOX kind rw/SRC-SEMAPHORE)
+                      (when-let [q (aget c rw/X-WAITERS)] (aset c rw/X-WAITERS (hs/dcopy q)))))
+      rw/T-RUN (do (copy-list! c rw/R-RES) (copy-list! c rw/R-SCOPES)
                    (when-let [m (aget c rw/R-ORD)] (aset c rw/R-ORD (hs/mcopy m))))
       rw/T-SCOPE (do (aset c rw/S-TASKS (hs/oset-copy (aget c rw/S-TASKS)))
                      (aset c rw/S-CHILDREN (hs/lcopy (aget c rw/S-CHILDREN)))
@@ -1563,11 +1571,12 @@
       (dotimes [i (acount xs)]
         ;; resolve after the weak deref: the reference may name a basis row
         (when-let [x (rv w (hs/deref-weak (anth xs i)))] (close-source! w x))))
-    (let [ts (hs/oset-vals (g s rw/S-TASKS))]
-      (doseq [t ts]
+    (when (pos? (hs/oset-count (g s rw/S-TASKS)))
+      (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
         (when-let [r (rv w (g (rv w t) rw/K-RUN))] (cancel! w r ::cancelled))))
-    (let [cs (acopy (g s rw/S-CHILDREN))]
-      (dotimes [i (acount cs)] (close-scope! w (rv w (anth cs i)))))
+    (when (pos? (acount (g s rw/S-CHILDREN)))
+      (let [cs (acopy (g s rw/S-CHILDREN))]
+        (dotimes [i (acount cs)] (close-scope! w (rv w (anth cs i))))))
     (release-owned! w (id-of s)))
   (remove-scope-if-empty! w s))
 
@@ -1643,8 +1652,9 @@
    completion obligations stay until the children complete). Sources still
    close, and scopes are still removed, at retirement (Z#18)."
   [w s reason]
-  (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
-    (when-let [cr (rv w (g (rv w t) rw/K-RUN))] (cancel! w cr reason)))
+  (when (pos? (hs/oset-count (g s rw/S-TASKS)))
+    (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
+      (when-let [cr (rv w (g (rv w t) rw/K-RUN))] (cancel! w cr reason))))
   (release-owned! w (id-of s))
   (let [cs (acopy (g s rw/S-CHILDREN))]
     (dotimes [i (acount cs)]
@@ -1692,8 +1702,8 @@
                   rf (or (g r rw/R-BIND) pf)]
             :cljs [po (aget c 3)])]
     (s! r rw/R-SLICE true)
-    (set-active! r)
-    (aset c 2 #?(:clj (num (inc (long (aget c 2)))) :cljs (inc (aget c 2))))
+    (aset c 1 r)
+    (aset c 2 #?(:clj (Long/valueOf (inc (.longValue ^Long (aget c 2)))) :cljs (inc (aget c 2))))
     #?(:clj (when-not (identical? pf rf) (clojure.lang.Var/resetThreadBindingFrame rf))
        :cljs (let [m (g r rw/R-BIND)]
                (aset c 3 nil)
@@ -1704,7 +1714,7 @@
              (complete! (or (processing-run*) r) t true)))
       (finally
         ;; re-resolve: a fork effect in this slice made `r` a shared basis row
-        (aset c 2 #?(:clj (num (dec (long (aget c 2)))) :cljs (dec (aget c 2))))
+        (aset c 2 #?(:clj (Long/valueOf (dec (.longValue ^Long (aget c 2)))) :cljs (dec (aget c 2))))
         #?(:clj (let [f (thread-frame)]
                   (s! (rv (processing-world*) r) rw/R-BIND f)
                   (when-not (identical? f pf) (clojure.lang.Var/resetThreadBindingFrame pf)))
@@ -1720,11 +1730,11 @@
           ;; (Z#49); T13 retires it within that item, as T12 does (Z#34)
           (if (and (g r rw/R-SLICE) (== rw/ACT-DONE (gl r rw/R-ACT)))
             (do (s! r rw/R-SLICE false)
-                (set-active! prev)
+                (aset c 1 prev)
                 (retire-check! w r)
                 (commit! w [:slice-exit (g r rw/ID)]))
             (do (s! r rw/R-SLICE false)
-                (set-active! prev)
+                (aset c 1 prev)
                 (retire-check! w r))))))))
 
 (defn- ok-k [v] (complete! (processing-run*) v false))
@@ -2502,8 +2512,8 @@
 (defn- notify-blocked!
   "§4.5.6-7: `x` parked. Creditors with a marked edge from it may now be
    eligible, and entities parked on it may now be blocked in turn."
-  [x depth]
-  (if (>= (long depth) 64)
+  [x ^long depth]
+  (if (>= depth 64)
     (notify-blocked-walk! x)
     (let [w (processing-world*)
           outs (g x rw/OUTS)]
@@ -2517,12 +2527,12 @@
             (let [e (peek-row w e0)
                   c (rv w (g e rw/E-CRED))]
               (when (g e rw/E-MARKED) (maybe-schedule! w c))
-              (when (g e rw/E-ACT) (notify-blocked! c (inc (long depth)))))
+              (when (g e rw/E-ACT) (notify-blocked! c (inc depth))))
             (== k rw/EK-WAIT)
             (let [e (peek-row w e0)
                   a (rv w (g e rw/E-CRED))]
               (when (and (some? a) (not (fn? a)) (act? a))
-                (notify-blocked! (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)) (inc (long depth)))))))))))
+                (notify-blocked! (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)) (inc depth))))))))))
 
 (defn- notify-blocked-walk!
   "notify-blocked! from depth 64 on: the same propagation as a worklist,
@@ -2624,7 +2634,7 @@
         (let [x (rv w (g r rw/R-OF))
               at (next-at! r)
               aid (alloc-id! w)
-              n (count ds)
+              n (long (count ds))
               by-debtor (when (> n 1) (hs/imap))
               members (object-array n)
               slots (object-array n)
@@ -2733,6 +2743,52 @@
                       nil))))))))
     (unwind! ek)))
 
+(defn- single-await?
+  "An `await` of one handle by run `r` takes `await-one!`: `r` runs a task."
+  [w r]
+  (and (some? r) (not (comp? (peek-row w (g r rw/R-OF))))))
+
+(defn- await-one!
+  "T6 for `(await h)` in a task run: await-group! of `[h]` in mode `one`,
+   step for step (same id order, same commit items, same fast path and
+   host-stack resumption), without the group's vectors, per-member loops and
+   repeated handle resolution. A task run has no dep edges, cycle check or
+   re-entry continuation, so only await-group!'s task branch applies."
+  [h k ek]
+  (if-let [r (valid-run)]
+    (let [w (processing-world*)
+          x (rv w (g r rw/R-OF))
+          at (next-at! r)
+          aid (alloc-id! w)
+          d (row-of h)]
+      (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
+      (let [e (cond (and (source? d) (not (deferred? d))) nil   ; a task reads a signal once
+                    (settled? d) (do (alloc-id! w) nil)          ; consumed at once (Z#28)
+                    :else (link! w rw/EK-WAIT nil d at))]
+        (if (nil? e)
+          ;; Fast path: the member fills its slot in this commit
+          (let [res (debtor-result d)]
+            (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
+            (continue! res k ek))
+          (let [members (object-array 1)
+                _ (aset members 0 e)
+                a (new-activation! w aid r :one k ek members (object-array 1) 1)]
+            (s! e rw/E-CRED a)
+            (park! r a)
+            (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
+            (notify-blocked! x 0)
+            ;; Demanded debtors run on the host stack (I10).
+            (when-not (act-done? a) (demand! w d))
+            (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
+              (do (s! r rw/R-SLICE true)
+                  (set-active! r)
+                  (commit! w [:schedule (g r rw/ID)])
+                  (continue! (g a rw/A-RESULT) k ek))
+              (do (s! a rw/A-INLINE false)
+                  (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
+                  nil))))))
+    (unwind! ek)))
+
 (declare consume-effect!)
 
 (defn- consuming?
@@ -2760,7 +2816,9 @@
         (if (== rw/SRC-MAILBOX (gl d rw/X-KIND))
           (consume-effect! (row-of h) k ek)
           (ek (invalid-op :await "await on a semaphore: use acquire!")))
-        :else (await-group! [h] :one k ek false)))))
+        :else (if (single-await? w (processing-run*))
+                (await-one! h k ek)
+                (await-group! [h] :one k ek false))))))
 
 (defn- group-effect! [ds mode k ek]
   (let [ds (vec ds)
@@ -2843,7 +2901,9 @@
   [x]
   (and #?(:clj (identical? world-array-class (class x)) :cljs (array? x))
        (== (alength ^objects x) (+ rw/W-SIZE 3))
-       (= rw/T-WORLD (g x rw/TYPE))))
+       (let [t (g x rw/TYPE)]
+         #?(:clj (and (instance? Long t) (== rw/T-WORLD (.longValue ^Long t)))
+            :cljs (= rw/T-WORLD t)))))
 
 (defn- input-kind [x]
   (cond (nil? x) :nil
@@ -2961,7 +3021,7 @@
 (defn- new-handle
   "A fresh handle object for `w`; T19 is enqueued when it is collected. The
    cleaning action holds only the receipt key, a row ID cell and a weak world."
-  ([w row] (new-handle w row (object-array [(id-of w) nil nil])))
+  ([w row] (new-handle w row (doto (object-array 3) (aset 0 (g w rw/ID)))))
   ([w row receipt]
    (let [cell (object-array 3)
          h (Handle. w cell receipt)]
@@ -4142,7 +4202,18 @@
   [w ^long n ^long slice ^long t0]
   (let [cbs (g w rw/W-CALLBACKS)
         k (min n (acount cbs))]
-    (when (pos? k)
+    (cond
+      (== k 1)
+      ;; one unit: the oldest callback, without copying a batch
+      (let [[cb result observe-id] (hs/remove-first! cbs)
+            [v err?] (if observe-id
+                       (let [pending (g w rw/W-OBS-DELIVERIES)]
+                         (s! w rw/W-OBS-DELIVERIES (dissoc pending observe-id))
+                         (get pending observe-id))
+                       result)]
+        (isolated! "host callback" #(cb v err?))
+        1)
+      (pos? k)
       (let [batch (hs/take-first! cbs k)]
         (loop [i 0]
           (if (and (< i k)
@@ -4157,7 +4228,8 @@
               (isolated! "host callback" #(cb v err?))
               (recur (inc i)))
             (do (when (< i k) (hs/put-first! cbs batch i))
-                i)))))))
+                i))))
+      :else nil)))
 
 (defn- ingress #?(:clj {:inline (fn [w] `(g ~w rw/W-INGRESS))}) [w] (g w rw/W-INGRESS))
 
@@ -4185,23 +4257,26 @@
   (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
     (inherited-rule-r! w)))
 
-(defn- run-turn!
+(defn- run-turn-from!
   "H2: processes ingress items and internal work up to the budget, or until
    the time slice has passed (checked between units, after the first).
-   Returns true when work remains."
-  [w]
+   Returns true when work remains. A turn that continues after units its
+   caller already paid (`turn-after-item!`) starts with `n0` units left,
+   `delivered0` (a callback ran) and the turn's start `t00`; nil for a fresh
+   turn."
+  [w n0 delivered0 t00]
   (s! w rw/W-DRAINING true)
   (first-entry! w)
   (let [unborn? (g w rw/W-UNBORN)
         budget (gl w rw/W-BUDGET)
         slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))
-        t0 (if (pos? slice) (hs/now) 0)]
+        t0 (cond t00 t00 (pos? slice) (hs/now) :else 0)]
     ;; E4: an unborn instance commits host items only: its inherited work and
     ;; dormant resources wait for activate!
     (when (and (not unborn?) (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE))) (activate-dormant! w))
     (when (and (not unborn?) (g w rw/W-NORMALIZE)) (normalize! w))
     (try
-      (loop [n budget unborn? unborn? delivered? false]
+      (loop [n (if n0 (long n0) budget) unborn? unborn? delivered? delivered0]
         (if (or (zero? n)
                 (and (pos? slice) (< n budget) (>= (- (hs/now) t0) slice)))
           (do (s! w rw/W-CALLBACK-DUE
@@ -4222,6 +4297,113 @@
                             (recur (- n (long k)) unborn? true)
                             false))))))
       (finally (finish-metadata! w) (maybe-finish-token! w) (s! w rw/W-DRAINING false)))))
+
+(defn- run-turn! [w] (run-turn-from! w nil false nil))
+
+(defn- quiet-after-item?
+  "H2, at an item boundary: the next unit of a turn could only be a host
+   callback. No ingress is queued, no internal work (cleanup, start, resume,
+   dispatch, inherited wait) is pending, no first-turn activation (T28,
+   dormant resources, normalization) is due, and no callback delivery is owed
+   by a turn that was cut short (W-CALLBACK-DUE)."
+  [w]
+  (and (not (g w rw/W-CALLBACK-DUE))
+       (not (g w rw/W-UNBORN))
+       (zero? (acount (g w rw/W-START)))
+       (zero? (acount (g w rw/W-RESUME)))
+       (zero? (acount (g w rw/W-READY)))
+       (zero? (acount (g w rw/W-CLEANUP)))
+       (nil? (g w rw/W-INHERITED-WAITS))
+       (nil? (g w rw/W-DORMANT))
+       (nil? (g w rw/W-DISCHARGE))
+       (nil? (g w rw/W-NORMALIZE))
+       (nil? (g w rw/W-RETIRE))
+       (hs/mpsc-empty? (ingress w))))
+
+(defn- start-next?
+  "H2 at an item boundary: the next unit of a turn is the first slice of the
+   run at the head of W-START (drain-step!'s order: no inherited wait or
+   cleanup slice precedes it, no ingress is queued, no first-turn activation
+   or owed callback delivery comes first)."
+  [w]
+  (and (pos? (acount (g w rw/W-START)))
+       (not (g w rw/W-CALLBACK-DUE))
+       (zero? (acount (g w rw/W-CLEANUP)))
+       (nil? (g w rw/W-INHERITED-WAITS))
+       (not (g w rw/W-UNBORN))
+       (nil? (g w rw/W-DORMANT))
+       (nil? (g w rw/W-DISCHARGE))
+       (nil? (g w rw/W-NORMALIZE))
+       (nil? (g w rw/W-RETIRE))
+       (hs/mpsc-empty? (ingress w))))
+
+(declare turn-after-item!)
+
+(defn- end-turn!
+  "run-turn!'s exits outside its loop: the turn ends (its finally), with a
+   callback delivery owed when the time slice cut it short (`due?`)."
+  [w due?]
+  (when due? (s! w rw/W-CALLBACK-DUE (pos? (acount (g w rw/W-CALLBACKS)))))
+  (finish-metadata! w)
+  (maybe-finish-token! w)
+  (boolean due?))
+
+(defn- turn-after-item!
+  "H2 after an item this thread processed inline (the ingress fast path): the
+   turn run-turn! would run, without its unit loop for the common small
+   turns. While the next unit is the start of the run at the head of W-START
+   (T1, `start-next?`), it runs as drain-step! would run it. When nothing but
+   callbacks is left, the next unit is the delivery of the queued callbacks
+   (one batch under the gate, as run-turn!'s iteration delivers it), and the
+   turn ends unless they queued more work. Anything else continues in the
+   ordinary loop with the units left. `n` units are left, `delivered?` once a
+   callback ran, `t0` the turn's start when it has a time slice."
+  ([w]
+   ;; as run-turn!'s prologue: a fork's first entry retires its fork-local
+   ;; runs (T28); ingress-body's fast path did so before the item already
+   (first-entry! w)
+   (let [slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))]
+     (turn-after-item! w (gl w rw/W-BUDGET) false (if (pos? slice) (hs/now) 0))))
+  ([w n delivered? t0]
+   (let [n (long n)
+         budget (gl w rw/W-BUDGET)
+         slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))]
+     (cond
+       ;; the last unit is reserved for delivery, and the clock ends a turn
+       ;; between units: both are run-turn!'s
+       (<= n 1) (run-turn-from! w n delivered? t0)
+       (and (pos? slice) (< n budget) (>= (- (hs/now) #?(:clj (long t0) :cljs t0)) slice)) (end-turn! w (not delivered?))
+       (start-next? w)
+       (do (s! w rw/W-DRAINING true)
+           (try (start! w (pop-first! w (g w rw/W-START)))
+                (rule-r! w)
+                (catch #?(:clj Throwable :cljs :default) t
+                  ;; the turn ends here, as run-turn-from!'s finally ends it
+                  (finish-metadata! w) (maybe-finish-token! w)
+                  (throw t))
+                (finally (s! w rw/W-DRAINING false)))
+           (recur w (dec n) delivered? t0))
+       (quiet-after-item? w)
+       (if (zero? (acount (g w rw/W-CALLBACKS)))
+         (end-turn! w false)
+         (let [_ (s! w rw/W-DRAINING true)
+               ran (try (run-callbacks! w n slice t0)
+                        (catch #?(:clj Throwable :cljs :default) t
+                          ;; callbacks are isolated; an engine failure ends the
+                          ;; turn as run-turn-from!'s finally ends it
+                          (finish-metadata! w) (maybe-finish-token! w)
+                          (throw t))
+                        (finally (s! w rw/W-DRAINING false)))]
+           (if (and (zero? (acount (g w rw/W-CALLBACKS))) (quiet-after-item? w))
+             (end-turn! w false)
+             (run-turn-from! w (- n (long ran)) true t0))))
+       ;; run-turn-from! re-runs run-turn!'s prologue mid-turn: first-entry!
+       ;; finds W-RETIRE nil (above), and the dormant/normalize activations
+       ;; find nothing to do unless they were due, in which case the turn
+       ;; had not started a unit yet (start-next? and quiet-after-item? both
+       ;; refuse a world with dormant resources, discharges or normalization
+       ;; due, so no unit ran before this call)
+       :else (run-turn-from! w n delivered? t0)))))
 
 (declare handoff! activate-dormant!)
 
@@ -4450,7 +4632,7 @@
             (let [~prev (enter-world! ~w')
                   ~v (try (s! ~w' rw/W-DRAINING true)
                           (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                            (run-turn! ~w')
+                            (turn-after-item! ~w')
                             ~v)
                           (finally
                             (let [~l (g ~w' rw/W-AFTER)]
@@ -6214,6 +6396,13 @@
       (when (hs/flag-cas! live true false)
         (isolated! "close observer" #(notify report))))))
 
+(defn- owner-path
+  "The ids of `w` and its close owners (§9 request path): `w`, its owner,
+   the owner's owner, ..., built without lazy sequences."
+  [w]
+  (loop [x w acc (transient [])]
+    (if x (recur (close-owner x) (conj! acc (id-of x))) (persistent! acc))))
+
 (defn- maybe-complete!
   "Publish physical closure once local cleanup and every accepted child have
    retired. An unborn world's host joins may have been abandoned already.
@@ -6231,7 +6420,7 @@
      (when (logging? w)
        (close-event! w [:terminal (id-of w) (acount (g w rw/W-LOG))
                         (hs/kids-count (g w rw/W-KIDS)) retired]))
-     (let [report (world-close-failures w)
+     (let [report (if (g w rw/W-CLOSE-FAILURES) (world-close-failures w) [])
            state (lt/with-ownership
                    (g w rw/W-FAMILY)
                    #(with-close-lock
@@ -6240,7 +6429,7 @@
                         (let [request (g w rw/W-CLOSE)]
                           (s! w rw/W-CLOSE
                               (assoc request :outcome report
-                                     :path (mapv id-of (take-while some? (iterate close-owner w)))
+                                     :path (owner-path w)
                                      :cut (when (logging? w) (count @(:owner-events (g w rw/W-FAMILY))))))
                           (s! w rw/W-PUB-WORLD nil)
                           (:result request)))))]
@@ -6515,7 +6704,7 @@
       ;; receives it (most released forks have none; the error is costly on JS)
       (let [ex (volatile! nil)
             roots (g w rw/W-ROOTS)]
-        (doseq [e (map #(rv w %) (hs/mvals roots))]
+        (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
             (let [cb (rv w (g e rw/E-CRED))]
               (unlink! w e)
@@ -6523,8 +6712,9 @@
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
                 (aadd! (g w rw/W-CALLBACKS) [cb [(or @ex (vreset! ex (released-ex))) true]])))))
         (let [pins (g w rw/W-PINS)]
-          (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
-          (hs/mclear! pins))
+          (when (pos? (hs/msize pins))
+            (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
+            (hs/mclear! pins)))
         (close-scope! w (rv w (g w rw/W-ROOT)))
       ;; host admissions are revoked: released handles hold no row (T21)
         (when-let [reg (g w rw/W-REG)]
@@ -7670,8 +7860,11 @@
    one it inherited (dormant)."
   [w zid]
   (let [zid (long zid)
-        z (some #(when (== (id-of %) zid) %)
-                (concat (some-> (g w rw/W-ARMED) hs/oset-vals) (g w rw/W-DORMANT)))]
+        ;; the armed set is keyed by ID; the dormant list is short
+        z (or (some-> (g w rw/W-ARMED) (hs/oset-get zid))
+              (loop [zs (seq (g w rw/W-DORMANT))]
+                (when zs
+                  (let [z (first zs)] (if (== (id-of z) zid) z (recur (next zs)))))))]
     (when (and z (== rw/Z-ARMED (gl (peek-row w z) rw/Z-PHASE))) z)))
 
 (defn- sp-fire!
