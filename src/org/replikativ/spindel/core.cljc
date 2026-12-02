@@ -7114,21 +7114,25 @@
   (compare-and-set! state expected claimed))
 
 (defn resume!
-  "S2: continues the publication's savepoint with `v`, at most once."
+  "S2: continues the publication's savepoint with `v`, at most once. In a
+   released world its own pending publication can still be resumed: the
+   savepoint is an outstanding resource, whose completion T21 admits."
   [pub v]
   (require-body!)
   (let [state (:state pub)
         w (publication-world pub false)]
     (when (= :pending @state)
       (when w
-        (gated w
-               (when (= :pending @state)
-                 (let [zid (:act pub)]
-                   (if-let [z (sp-res w zid)]
-                     (do (reset! state :resumed)
-                         (let-go-world! pub)
-                         (sp-fire! w z v))
-                     (refuse! w [:resource-fire zid]))))))))
+        (let [f #(when (= :pending @state)
+                   (let [zid (:act pub)]
+                     (if-let [z (sp-res w zid)]
+                       (do (reset! state :resumed)
+                           (let-go-world! pub)
+                           (sp-fire! w z v))
+                       (refuse! w [:resource-fire zid]))))]
+          (if (g w rw/W-RELEASED)
+            (dispatch-after! w f)
+            (gated w (f)))))))
   nil)
 
 (defn- abandon-act!
@@ -7136,8 +7140,10 @@
    at once."
   [w zid state on-accept]
   (when (= :pending @state)
-    ;; S7 is release-like, including when called from a local finalizer.
-    (admit-world! w)
+    ;; S7 is release-like, including when called from a local finalizer. A
+    ;; released world's own publication stays a root until its owner ends it
+    ;; (T21): abandoning it is admitted after the release, as a close is.
+    (when-not (g w rw/W-RELEASED) (admit-world! w))
     (dispatch-after! w
                      #(when (= :pending @state)
                         (if-let [z (sp-res w zid)]
