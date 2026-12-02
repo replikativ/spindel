@@ -3408,12 +3408,12 @@
   "Review codex-1203 core #8: a handle operation never reaches a row Rule R
    removed in `w` (its marker, set in every mode), such as a signal whose
    last allowance `release!` dropped while a body still closes over the
-   handle: refused with ::released. Except in a run's own slice of a
-   released world (Z#40, Z#68): a finalizer's effect on such a row reaches
-   nobody. `x` is the world's view of a handle's row (nil: unbound)."
+   handle: refused with ::released. A released world keeps T21's own rules
+   for the handles it revoked: an item admitted before T21 refuses in its
+   item (a refused log entry), and a finalizer's effect reaches nobody
+   (Z#40, Z#68). `x` is the world's view of a handle's row (nil: unbound)."
   [w x]
-  (if (and x (g x rw/REMOVED)
-           (not (and (g w rw/W-RELEASED) (processing-run*))))
+  (if (and x (g x rw/REMOVED) (not (g w rw/W-RELEASED)))
     (throw (released-ex))
     x))
 

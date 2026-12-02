@@ -121,7 +121,8 @@
          (try
            (is (= :released (v/value (run w issue) 3000 ::timeout)) (name kind))
            (let [h (deref wrapper 3000 ::timeout)
-                 id (v/host-call! w #(rw/g (v/row-of h) rw/ID))]
+                 ;; the released handle's removed row is refused to row-of
+                 id (#'v/handle-row-id h)]
              (is (nil? (v/host-call! w #(handles w id))) (name kind)))
            (finally (v/release-world! w)))))))
 

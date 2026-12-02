@@ -1554,8 +1554,9 @@ The child `W′` gets:
   whichever world's image it was made from (F1), so it rebinds into every
   world that inherited the row. A row Rule R removed is refused to every
   handle operation with `::released` (a body may still hold a handle whose
-  allowance T19 dropped), except a finalizer's effect in a released world
-  (Z#40, Z#68), which reaches nobody. A T19 receipt is local to its world and
+  allowance T19 dropped); a released world keeps T21's rules for the
+  handles it revoked (items refused in the item, Z#40 effects reaching
+  nobody). A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
   records. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the

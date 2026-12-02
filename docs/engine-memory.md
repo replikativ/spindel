@@ -303,8 +303,9 @@ each world that inherited the row resolves its own image.
 in every mode, not only with the registry). `row-of` and `row-view-of`
 refuse a marked row to a handle with `::released`, so a body that still
 holds a handle whose allowance T19 dropped never relinks a row Rule R
-removed. In a released world a run's own slice (a finalizer) still gets
-the row: its effects reach nobody (Z#40, Z#68). A live row reached through
+removed. A released world keeps T21's rules for the handles it revoked:
+an item admitted before T21 is refused in its item, and a finalizer's
+effects reach nobody (Z#40, Z#68). A live row reached through
 a released handle is unaffected.
 
 **Lineage check.** A world may reach a row only if it created the row, or
