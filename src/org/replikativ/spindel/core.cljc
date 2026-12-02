@@ -200,10 +200,27 @@
                   ctor (doto (.getDeclaredConstructor c (into-array Class [clojure.lang.Associative c]))
                          (.setAccessible true))
                   bindings (doto (.getDeclaredField c "bindings") (.setAccessible true))
+                  prev (doto (.getDeclaredField c "prev") (.setAccessible true))
                   top (doto (.getDeclaredField c "TOP") (.setAccessible true))]
-              [ctor bindings (.get top nil)]))))
+              [ctor bindings (.get top nil) prev]))))
 
 #?(:clj (def ^:private host-frame-cache (volatile! nil)))   ; [weak source frame, weak stripping]
+#?(:clj (def ^:private host-prev-cache (volatile! nil)))    ; [weak prev frame, weak stripping]
+
+#?(:clj
+   (defn- prev-plus-world
+     "When frame `f` is its predecessor plus a binding of `*world*` (a host
+      `(binding [*world* w] ...)` around a creation), the predecessor;
+      else nil. Compares TBox identity, allocates nothing."
+     [f]
+     (let [[_ ^java.lang.reflect.Field bf _ ^java.lang.reflect.Field pf] @frame-access
+           p (.get pf f)]
+       (when p
+         (let [fb (.get bf f) pb (.get bf p)]
+           (when (and (not (contains? pb #'*world*))
+                      (== (count fb) (inc (count pb)))
+                      (reduce-kv (fn [ok k v] (if (identical? v (get fb k)) ok (reduced false))) true pb))
+             p))))))
 
 (defn- host-frame
   "The frame a creation by host code starts from: the thread's, without
@@ -225,6 +242,18 @@
                     hit (when (and c (identical? f (.get ^java.lang.ref.WeakReference (aget c 0))))
                           (.get ^java.lang.ref.WeakReference (aget c 1)))]
                 (or hit
+                    ;; a binding per creation makes a new frame each time, over
+                    ;; the same predecessor: its stripping is the predecessor's
+                    ;; bindings over TOP, cached by the predecessor
+                    (when-let [p (prev-plus-world f)]
+                      (let [^objects pc @host-prev-cache]
+                        (or (when (and pc (identical? p (.get ^java.lang.ref.WeakReference (aget pc 0))))
+                              (.get ^java.lang.ref.WeakReference (aget pc 1)))
+                            (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
+                                  stripped (.newInstance ctor (object-array [(.get bf p) top]))]
+                              (vreset! host-prev-cache (object-array [(java.lang.ref.WeakReference. p)
+                                                                      (java.lang.ref.WeakReference. stripped)]))
+                              stripped))))
                     (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
                           stripped (.newInstance ctor (object-array [(dissoc (.get bf f) #'*world*) top]))]
                       (vreset! host-frame-cache (object-array [(java.lang.ref.WeakReference. f)
@@ -3035,6 +3064,21 @@
    once the world was released."
   [h]
   (or (anchor-world h) (throw (released-ex))))
+
+(declare isolated!)
+
+(defn- let-go-handle?
+  "Whether `h` is a handle of a released world that completed (its anchor
+   cleared), used outside a body."
+  [h]
+  (and (instance? Handle h) (nil? (anchor-world h))
+       (not (and (processing-run*) (processing-world*)))))
+
+(defn- callback-later!
+  "Calls `(f)` once, after the caller's gate, as a host callback is."
+  [what f]
+  (let [once (hs/flag false)]
+    (hs/execute-surely! (hs/executor) #(when (hs/flag-cas! once false true) (isolated! what f)))))
 
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
@@ -5951,11 +5995,20 @@
                      (lt/clean-atom-on-collection! a family request-atom-sweep!)
                      a))))
 
+(declare value-async*)
+
 (defn value-async
   "T22/H3: demands `h` through a host wait edge and calls `(cb v err?)` once
    it settles. Returns a fn that withdraws the wait (host-unawait)."
   [h cb]
   (require-handle :value-async h)
+  (if (let-go-handle? h)
+    ;; its world completed after release: refused through the callback, as
+    ;; while it was releasing
+    (do (callback-later! "host callback" #(cb (released-ex) true)) (fn [] nil))
+    (value-async* h cb)))
+
+(defn- value-async* [h cb]
   (let [w (world-of h)
         ev (volatile! nil)]
     ;; T21 already refuses this root with ::released through its callback.
@@ -6548,7 +6601,7 @@
     ;; released and complete: its handles no longer reach it, so a snapshot
     ;; that keeps one (a basis, a body's capture, a cached handle) keeps no
     ;; released world. Not at T21 itself: joins are accepted until completion
-    (aset ^objects (g w rw/W-ANCHOR) 0 nil)
+    (let [^objects anchor (g w rw/W-ANCHOR)] (aset anchor 0 nil))
     (when-let [subs (g w rw/W-COMPLETE-SUBS)]
       (s! w rw/W-COMPLETE-SUBS nil)
       (dotimes [i (acount subs)]
@@ -6796,9 +6849,9 @@
   [h cb]
   (require-body!)
   (admit-kind! h :join)
-  (if (and (not (processing-run*)) (instance? Handle h) (nil? (anchor-world h)))
+  (if (let-go-handle? h)
     ;; its world completed (and let go of its handles): every task in it is
-    (do (cb) (fn [] nil))
+    (do (callback-later! "join callback" cb) (fn [] nil))
     (on-joined* h cb)))
 
 (defn- on-joined* [h cb]

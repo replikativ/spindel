@@ -326,8 +326,11 @@ external operation's) close over the parent world. The edge ends when the
 parent acknowledges the resource (T15 clears its controller), and the
 parent's release cancels whatever is still armed.
 
-The exception is a world dropped without being released: its anchor still
-names it, so a snapshot holding one of its handles keeps it. Other host
+The exceptions: a world dropped without being released, whose anchor still
+names it, so a snapshot holding one of its handles keeps it; and a released
+world whose cleanup never finishes (a finalizer waiting forever), which
+stays reachable through its anchor: alive because its cleanup has not
+finished. Other host
 data stored in a world (its state, a value a computation returned) is the
 host's: it is part of every snapshot of the world, and whatever it
 references lives as long as any of them.

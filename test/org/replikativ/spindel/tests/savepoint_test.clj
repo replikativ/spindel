@@ -6,6 +6,7 @@
             [org.replikativ.spindel.core :as core :refer [spin task track await with-scope]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
+            [org.replikativ.spindel.combinators :as comb]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (use-fixtures :each modes/both-modes)
@@ -593,8 +594,20 @@
     (is (true? (core/await-complete w 2000 ::timeout)))
     (is (nil? (core/anchor-world t)) "the handle no longer reaches its world")
     (doseq [[op f] [[:deref #(deref t)] [:value #(core/value t 100 ::timeout)]
-                    [:value-async #(core/value-async t (fn [_ _]))] [:read-signal #(deref s)]
-                    [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
+                    [:read-signal #(deref s)] [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
                     [:post! #(core/post! mb 1)] [:observe! #(core/observe! t (fn [_ _]))]
                     [:cancel-task! #(core/cancel-task! t)]]]
-      (is (:spindel/released (try (f) nil (catch Exception e (ex-data e)))) (name op)))))
+      (is (:spindel/released (try (f) nil (catch Exception e (ex-data e)))) (name op)))
+    (testing "value-async refuses through its callback, after the caller returns"
+      (doseq [[op reg] [[:value-async core/value-async]]]
+        (let [got (promise)
+              withdraw (reg t (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))]
+          (is (fn? withdraw) (name op))
+          (is (= [true true] (deref got 2000 ::timeout)) (name op))))
+      (let [joined (promise)]
+        (core/on-joined t #(deliver joined true))
+        (is (true? (deref joined 2000 ::timeout)) "on-joined: every task of a completed world is")))
+    (testing "demand! reaches its on-error"
+      (let [err (promise)]
+        (comb/demand! t {:on-error #(deliver err %) :on-success #(deliver err [:success %])})
+        (is (:spindel/released (ex-data (deref err 2000 nil))))))))
