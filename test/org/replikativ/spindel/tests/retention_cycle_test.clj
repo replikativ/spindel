@@ -674,3 +674,29 @@
         (is (true? (core/await-complete w 2000 ::timeout)))
         (is (empty? @acc) (str (vec (take 3 @acc))))
         (is (some? d))))))
+
+(deftest idle-validity-does-not-revive-a-removed-debtor
+  ;; §3.4 (R#3): C is valid iff every debtor still exists with its recorded
+  ;; version. Demotion keeps the signal in C's validity; T19 then removes
+  ;; the signal (no handle, no reference). A new observation must re-run C,
+  ;; not reactivate it with an edge to the removed row. Same rule in
+  ;; production and verify mode.
+  (doseq [opts [{} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
+            runs (atom 0)
+            seen (atom [])]
+        (binding [core/*world* w]
+          (let [s (core/signal 7)
+                sv (volatile! s)                 ; the body drops it with the handle
+                c (spin (swap! runs inc) (if-let [s @sv] (iv/get-new (track s)) :gone))
+                un (core/observe! c (fn [v _] (swap! seen conj v)))]
+            (un)                                 ; C demotes; its validity names s
+            (vreset! sv nil)
+            (core/release! s)                    ; T19: Rule R removes s
+            (core/observe! c (fn [v _] (swap! seen conj v)))
+            (is (= 2 @runs) "C re-runs")
+            (is (= [7 :gone] @seen))
+            (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
+        (core/release-world! w)))))

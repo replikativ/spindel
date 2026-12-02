@@ -495,7 +495,7 @@
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)
                           :result (result w c) :idle (f c rw/C-IDLE)
                           :validity (let [v (f c rw/C-VALIDITY)]
-                                      (if (sequential? v) (mapv (fn [[d ver]] [(id d) ver]) v) v))
+                                      (if (sequential? v) (mapv (fn [[_ ver _ _ debtor-id]] [debtor-id ver]) v) v))
                           :basis (mapv (fn [x] [(id x) (f x rw/AT)]) (basis-rows c))
                           :adoption (when (or (f c rw/C-ADOPT) (f c rw/C-ADOPT-K) (f c rw/C-REJ) (f c rw/C-ADOPT-BASE))
                                       ;; the adoption basis: the positional list, the keyed map's rows

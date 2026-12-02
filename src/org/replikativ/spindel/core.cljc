@@ -2660,6 +2660,8 @@
                :when (and (task? d) s (identical? s (rv w (g d rw/OWNER))))]
            (g d rw/ID)))))
 
+(declare removed?)
+
 (defn- comp-debtors
   "The computation debtors `y` depends on: its live dep edges, or for an
    idle `y` the debtors its validity records (the edges a reactivation
@@ -2669,7 +2671,9 @@
     (let [vs (g y rw/C-VALIDITY)]
       ;; a fresh one is never reactivated: its validity re-links nothing
       (if (and (sequential? vs) (some? (g y rw/C-DONE-EPOCH)))
-        (into [] (keep (fn [[d]] (let [d (when d (peek-row w d))] (when (and d (comp? d)) d)))) vs)
+        (into [] (keep (fn [[ref _ _ _ id]] (let [d (or (hs/deref-weak ref) (get (g w rw/W-FWD) id))
+                                                  d (when d (peek-row w d))]
+                                              (when (and d (comp? d) (not (removed? w d))) d)))) vs)
         []))
     (let [ins (g y rw/C-INS)]
       (loop [i 0 acc []]
@@ -3651,25 +3655,54 @@
 ;; ---------------------------------------------------------------------------
 ;; Idle validation (§3.4, R#3)
 
+(defn- validity-entry
+  "§3.4: an idle computation's validity records a debtor without retaining
+   it: a weak reference, the recorded version, site and baseline, and the
+   debtor's ID (a fork resolves its own copy by ID)."
+  [d ver at base]
+  [(hs/weak d) ver at base (g d rw/ID)])
+
+(defn- removed?
+  "Rule R removed `d` (§3.4), by the per-world rule every mode applies (the
+   verify registry is not consulted): a source without handles or
+   references; a computation that nothing retains and that is doomed, or
+   idle without a handle or a run in cleanup."
+  [w d]
+  (and (zero? (gl d rw/REFS))
+       (cond (source? d) (zero? (gl d rw/HANDLES))
+             (comp? d) (or (boolean (g d rw/C-DOOMED))
+                           (and (g d rw/C-IDLE) (not (handle-held? w d)) (zero? (gl d rw/C-RUNS))))
+             :else false)))
+
+(defn- validity-debtor
+  "The debtor a validity entry names in `w`, or nil when it no longer exists
+   (collected, or removed by Rule R)."
+  [w [ref _ _ _ id]]
+  (let [d (or (hs/deref-weak ref) (get (g w rw/W-FWD) id))
+        d (when d (rv w d))]
+    (when-not (or (nil? d) (removed? w d)) d)))
+
 (defn- validate!
   "Idle `c` becomes live with restart edges when every debtor in its
-   validity still has the recorded version (Z#24); otherwise it must run."
+   validity still exists with the recorded version (Z#24); otherwise it
+   must run."
   [w c]
   (let [vs (g c rw/C-VALIDITY)
+        ds (when (sequential? vs) (mapv #(validity-debtor w %) vs))
         ;; a fresh computation has no result to reactivate: its validity is not checked
         ok? (and (some? (g c rw/C-DONE-EPOCH))
                  (not= :invalid vs)
-                 (every? (fn [[d ver]]
-                           (let [d (rv w d)]
+                 (every? (fn [[d [_ ver]]]
+                           (when d
                              (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
                              (and (== (long ver) (gl d rw/VERSION))
                                   (or (source? d) (live? d)))))
-                         vs))]
+                         (map vector ds vs)))]
     (s! c rw/C-IDLE false)
     (s! c rw/C-VALIDITY nil)
     (if (and ok? (some? (g c rw/C-DONE-EPOCH)))
       (let [ins (gm c rw/C-INS)]
-        (doseq [[d ver at base] (when (sequential? vs) vs)]
+        (doseq [[d [_ ver at base]] (map vector ds vs)]
           ;; Z#51: a final debtor whose version still matches keeps the value
           ;; valid but takes no edge (consumed, as T6/T10/Z#48)
           ;; I12: a live computation debtor may have been raised while `c`
@@ -3760,7 +3793,7 @@
                    (if (pos? (acount ins))
                      (let [e (rv w (apop! ins))
                            d (rv w (g e rw/E-DEBTOR))
-                           acc (conj acc [d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)])]
+                           acc (conj acc (validity-entry d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)))]
                        (unlink! w e)
                        (recur acc))
                      acc))]
