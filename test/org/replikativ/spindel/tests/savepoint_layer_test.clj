@@ -389,3 +389,24 @@
        (Thread/sleep 100))
      (is (not (.contains (str err) "handler failed")) (str err))
      (is (empty? @es)))))
+
+(deftest a-released-roots-savepoint-is-ended-and-copied-from-its-basis
+  ;; option C: T21 cancels the run parked at the root's savepoint; the
+  ;; savepoint is no longer pending, resuming or abandoning it does nothing
+  ;; (no throw), and copying it makes instances of its surviving basis
+  (no-uncaught
+   (let [owner (core/world)
+         w (core/fork! owner)
+         pending (atom nil) [es hs] (ends)
+         s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+     (sp/start! s #(task (inc (sp/savepoint :choose 1))))
+     (is (wait-until #(some? @pending)))
+     (let [p @pending]
+       (core/release-world! w)
+       (is (wait-until #(not (sp/pending? p))) "no longer pending")
+       (is (nil? (sp/resume p 7)))
+       (is (nil? (sp/abandon p)))
+       (is (sp/anchor? p) "its basis stays an anchor")
+       (is (true? (core/await-complete w 2000 ::timeout))))
+     ((sp/close! s) identity identity)
+     (core/release-world! owner))))
