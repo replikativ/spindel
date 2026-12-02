@@ -36,12 +36,12 @@ leaves the world unchanged.
   worlds: `t7-track-reentrant-needs-no-finalizer` for the edge an accepted T7 writes (the world before
   Rule R, `step`), `t6-await-reentrant-needs-no-finalizer` for the rows T6's wiring writes (`engine`).
 
-**A system of worlds (layer 2).** Forks, savepoints (publish, resume, instantiate, activate, abandon),
+**A system of worlds (layer 2).** Forks, savepoints (publish, resume, instantiate, activate, abandon, dispose),
 release, joins, owned forks, seal and merge, transfer and fork-local retirement are operations on a
 system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 
 - `sys-reach-inv`: every system reachable from an initial one (`SysReach`: `init` and one constructor
-  per operation, 29, each with the guard the engine guarantees as a premise, and one for an allocator
+  per operation, 30, each with the guard the engine guarantees as a premise, and one for an allocator
   skip in a cell) satisfies `sysinv`
   (`spindel.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
   live complete cell is ready (released, no run, every kid done, no marker); every live world is

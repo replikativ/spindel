@@ -622,6 +622,19 @@ Assessment: **sound**, closed 2026-12-01 (finding F1).
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:
 open-questions item 4.
 
+**L2-3. A publication's pending state is its savepoint's resource** (`pub-pending`, `sys-resume`, `sys-abandon`,
+`pubs-dispose`, SysReach's `dispose`; `formal/src/spindel/layer2/sys.clj`, `top.clj`). The engine's publication
+holds a state (`:pending`, `:resumed`, `:abandoned`, `:consumed`) that leaves `:pending` exactly when its savepoint
+resource is fired (S2) or cancelled (any T14 of the parked run: S7, a closed scope, T21's wind-down since
+spindel#405), and a resume or abandon of a publication that is not pending is a nil no-op (`resume!`,
+`abandon-act!`). The model keeps no state: a publication is pending while its savepoint is armed in its cell's world
+(`pub-pending`, the engine's `sp-res`), and `sys-resume`/`sys-abandon` change nothing otherwise. Abandon keeps the
+basis: an ended publication still instantiates (S3; the engine's S8 of an `:abandoned` publication is S3 per
+instance, and `instantiate` needs only the basis); S9 `dispose` abandons a pending one and then drops the basis
+(`pubs-dispose`, the publication no longer live). `consume` of a pending publication (S8 proper) is not a layer-2
+operation of the model.
+Assessment: **sound** (matches the engine after #405; decided 2026-12-02).
+
 ### Oracle comparison readings (not spec readings, but they decide what "no divergence" means)
 
 **O-1.** `canon` reads a run scope that owns nothing as closed, in strict mode too
