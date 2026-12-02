@@ -797,6 +797,31 @@
           :let [{:keys [res init]} (derived (o/replay-family spec))]]
     (check-selected-retirement n init (first (:worlds res)))))
 
+;; §8.1 F6 at a derived world's first gate entry (`o/t28-flag`), on sample 51's fork (its base holds a fork-local
+;; run, so the model expects T28 first): a child that is never entered has an empty log and nothing to check; a
+;; first gate entry other than T28 is a divergence (:t28-missing), and so is a T28 first in a derived world whose
+;; base holds no fork-local run (:t28-unexpected).
+(deftest fork-local-first-entry-guard
+  (let [spec (fork-local-specs "51")
+        {:keys [init]} (:child (o/replay-family spec))
+        child (:log (:child spec))
+        items (o/first-commit-items init 0)
+        flags (fn [res] (mapv (juxt :commit :t28) (filter :t28 (:divergences res))))]
+    (is (true? (sys/has-local init)) "the base is the fork's world unchanged")
+    (is (= [[:inherit 0]] (mapv (fn [[i & fs]] (into [(o/ctor-tag i)] fs)) items)))
+    (testing "never entered: an empty log"
+      (let [res (o/replay [] :family? true :init init :first-items items :derived? true :format :table)]
+        (is (= [0 0 []] [(:checked res) (:n-divergences res) (:divergences res)]))))
+    (testing "the first gate entry is not T28"
+      (let [res (o/replay (vec (rest child)) :family? true :init init :first-items items :derived? true :format :table)]
+        (is (= [[0 :t28-missing]] (flags res)))))
+    (testing "T28 first, but the model's base holds no fork-local run"
+      (let [res (o/replay child :family? true :init (o/inherit init 0) :derived? true :format :table)]
+        (is (= [[0 :t28-unexpected]] (flags res)))))
+    (testing "the agreeing cases flag nothing"
+      (is (nil? (o/t28-flag child items true)))
+      (is (nil? (o/t28-flag (vec (rest child)) nil true))))))
+
 (deftest fork-local-retirement-preserves-unrelated-cleanup
   (let [root (log "z77-unrelated-cleanup-root")
         child (log "z77-unrelated-cleanup-child")
