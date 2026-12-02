@@ -282,7 +282,10 @@ the remaining obligations for formal acceptance.
     world. `diff(W′)` lists the inherited sources the mergeable fork changed,
     with base and current value; the base value is recorded at the fork's
     first copy of the row, which precedes its first change. `merge` uses this
-    recorded basis and requires the child's recorded parent as its target.
+    recorded basis and requires the child's recorded parent, in the same
+    family, as its target (another family is refused with
+    `:spindel/invalid :lineage`; another world of the family is a refused
+    merge).
     It requires the child sealed and quiescent as above (no unretired run, cleanup entry
     or outstanding resource, empty ingress; model F2: a run parked on an
     armed resource could fire and write after the seal), and the parent
@@ -1550,7 +1553,10 @@ The child `W′` gets:
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
-  with `:spindel/invalid :lineage`. A T19 receipt is local to its world and
+  with `:spindel/invalid :lineage`. World and row IDs are unique only within
+  a family: every operation that takes a handle, a world reference or a
+  second world checks the family by identity before it compares IDs
+  (2026-12-03). A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
   records. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the
@@ -1685,7 +1691,9 @@ not.
   retire independently of the parent's pending physical operation (Z#66).
 - **F5:** the layer-1 invariants hold in every world. Physical storage is
   bounded by Σ over live worlds of their own rows and copies, plus the
-  versions that live forks and anchors (publications) can read.
+  versions that live forks and anchors (publications) can read. The owner's version index (its forks'
+  token cells and the rows they list) holds at most one entry per saved
+  version, so it is within this bound (engine-memory §4; met 2026-12-03).
 - **F7 – host fork birth (2026-11-22).** A host fork (between slices) with
   its default owner, `W`'s root scope:
   - **Initial state.** The initial application state of `W′` is

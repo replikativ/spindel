@@ -14,6 +14,11 @@
    :pins          distinct rows `w` pins
    :watches       entries in `w`'s weak watch index (tokens without
                   callbacks included; may include entries awaiting removal)
+   :token-index   the MVCC version index `w` keeps as an owner (§8.1):
+                  {:cells n :listed n :versions n}: its forks' token cells
+                  not yet pruned, the row entries they list, and the saved
+                  versions of those rows. `:listed` never exceeds `:versions`
+                  (one entry per version); available in every world
    :handles       logical handle allowances of registered computations,
                   tasks and sources, inherited ones included
    :rows-by-kind  registered rows by :scope, :computation, :task, :run,

@@ -22,6 +22,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw])
   (:import [java.util.concurrent CyclicBarrier TimeUnit TimeoutException]
@@ -37,7 +38,7 @@
 ;; ---------------------------------------------------------------------------
 ;; 1. World isolation
 
-(deftest ^:gap merge-into-an-unrelated-root-is-refused
+(deftest merge-into-an-unrelated-root-is-refused
   ;; two unrelated roots both have world ID 1; the child of `p` records
   ;; parent ID 1, so `u` passed the parent check, wrote `p`'s row under
   ;; `u`'s gate (restamping it with `u`'s epoch) and ran `p`'s observer
@@ -68,7 +69,7 @@
                               (or (:spindel/invalid (ex-data e#)) :refused))))
                  3000 ::timeout)))
 
-(deftest ^:gap a-watch-through-a-foreign-handle-is-refused
+(deftest a-watch-through-a-foreign-handle-is-refused
   (testing "another family: the watch was keyed by a colliding row id"
     (let [a (core/world) b (core/world)
           seen (atom [])
@@ -211,7 +212,7 @@
   (core/host-call! w #(let [l (aget ^objects w rw/W-TOKENS)]
                         (vec (for [i (range (if l (.size ^java.util.ArrayList l) 0))
                                    :let [^objects c (.get ^java.util.ArrayList l (int i))]]
-                               [(aget c 0) (aget c 1) (vec (or (aget c 2) []))])))))
+                               [(aget c 0) (aget c 1) (let [m (aget c 2)] (cond (nil? m) [] (instance? java.util.Map m) (hs/mkeys m) :else (vec m)))])))))
 
 (defn- wait-cells [w n]
   (loop [k 0]
@@ -221,7 +222,7 @@
 (defn- occurrences [cs r]
   (mapv (fn [[_ _ rows]] (count (filter #(identical? % r) rows))) cs))
 
-(deftest ^:gap overlapping-snapshots-keep-one-registration-per-version
+(deftest overlapping-snapshots-keep-one-registration-per-version
   ;; production world (no verify registry): nine sibling snapshots of
   ;; successive values of one signal, released oldest first
   (let [w (core/world)]
@@ -240,7 +241,7 @@
         (is (= [7 8] (mapv #(core/value (core/in-world % x)) (subvec forks 7))) "the snapshots read their values")
         (run! core/release-world! (subvec forks 7))))))
 
-(deftest ^:gap the-physical-index-is-bounded-by-the-live-versions
+(deftest the-physical-index-is-bounded-by-the-live-versions
   ;; Σ over the owner's cells of the rows listed is at most Σ over rows of
   ;; their saved versions (each version is listed on one cell, each cell
   ;; lists a row once), after every release in a shuffled order and with
@@ -271,3 +272,70 @@
         (core/await-complete (forks (- n 1)) 2000 ::timeout)
         (is (empty? (wait-cells w 0)) "every cell went")
         (is (every? #(empty? (rw/versions %)) rows) "no version is left once every snapshot ended")))))
+
+(defn- eventually [f]
+  (loop [n 0] (cond (f) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n))))))
+
+(deftest a-version-survives-no-successor-race
+  ;; Two siblings forked with no write between them share versions [0 1],
+  ;; listed on the newer cell. The older sibling ends while the newer cell
+  ;; is being pruned, after the prune has decided to keep a version and
+  ;; before it picks the cell to hand it to (forced: the hook ends it at the
+  ;; successor lookup). The older cell's prune is then only queued, so it
+  ;; must receive the versions and reclaim them; before, a version stayed
+  ;; with no cell listing it.
+  (let [w (core/world)]
+    (binding [core/*world* w]
+      (let [x (core/signal 0)
+            r (row x)
+            f1 (core/fork! w)
+            _f2 (core/fork! w)
+            f2 _f2
+            _ (core/write! x 1)
+            [c0 c1] (core/host-call! w #(vec (aget ^objects w rw/W-TOKENS)))
+            listed (core/host-call! w #(nth (first (filter (fn [[o]] (= 1 o)) (cells w))) 2))
+            armed (atom true)
+            lookup (some #(ns-resolve 'org.replikativ.spindel.core %) ['successor-cell 'newest-live-cell])
+            orig @lookup]
+        (is (= [0 1] (occurrences (cells w) r)) "the shared version is listed on the newer cell")
+        (is (some #(identical? % r) listed))
+        (with-redefs-fn {lookup
+                         (fn [& args]
+                           (when (and (compare-and-set! armed true false) (= :live (aget ^objects c0 1)))
+                             ;; f1 finishes now: what finish-token! does
+                             (aset ^objects c0 1 :dead)
+                             (#'core/cell-ended! c0))
+                           (apply orig args))}
+          (fn []
+            (core/release-world! f2)
+            (core/await-complete f2 2000 ::timeout)
+            (is (eventually #(empty? (cells w))) "both cells are pruned")))
+        (is (false? @armed) "the race was forced")
+        (is (every? #(empty? (rw/versions %)) listed) "every version the cells listed is reclaimed")
+        (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))))
+        ;; f1 counts as finished from here on (its token ended): never entered again
+        (hs/fence! f1)
+        (hs/fence! c1)))))
+
+(deftest sixty-four-snapshots-keep-the-index-bounded
+  ;; production world: 64 sibling snapshots of successive values, released
+  ;; oldest first; the census counter bounds the index at every step
+  (let [w (core/world)]
+    (binding [core/*world* w]
+      (let [x (core/signal 0)
+            n 64
+            forks (vec (for [i (range n)] (let [f (core/fork! w)] (core/write! x (inc i)) f)))
+            t0 (System/nanoTime)
+            steps (vec (for [i (range (- n 2))]
+                         (do (core/release-world! (forks i))
+                             (core/await-complete (forks i) 2000 ::timeout)
+                             (wait-cells w (- n (inc i)))
+                             (:token-index (diag/census w)))))
+            ms (/ (- (System/nanoTime) t0) 1e6)]
+        (is (every? #(<= (:listed %) (:versions %)) steps) (str "index above its versions: " (first (remove #(<= (:listed %) (:versions %)) steps))))
+        (is (<= (:listed (peek steps)) 4) "two snapshots left: at most one entry per row and snapshot")
+        (is (< ms 10000) (str "62 releases took " ms " ms"))
+        (is (= [62 63] (mapv #(core/value (core/in-world % x)) (subvec forks (- n 2)))))
+        (run! core/release-world! (subvec forks (- n 2)))
+        (is (eventually #(= 0 (:cells (:token-index (diag/census w))))) "every cell went")
+        (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))))))))

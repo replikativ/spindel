@@ -62,8 +62,15 @@
 ;; row (its epoch stamps it) changes it in place; before its first change after
 ;; a fork it saves the row's state as a version on the row, for the forks that
 ;; may still read it (`[k m image]`: the state seen by forks with ordinal k..m).
-(deftype Epoch [world ^long ordinal])
-(defn epoch [world ordinal] (Epoch. world ordinal))
+;; `family` is the world's family object: IDs are unique only within a family,
+;; so the owner test (`world` against a world's ID) is sound only after the
+;; family matches (core `resolve-row`, `peek-row`).
+(deftype Epoch [world ^long ordinal family])
+(defn epoch [world ordinal family] (Epoch. world ordinal family))
+(defn epoch-family
+  #?(:clj {:inline (fn [e] (let [t (with-meta (gensym "e") {:tag 'org.replikativ.spindel.impl.rows.Epoch})]
+                             `(let [~t ~e] (.-family ~t))))})
+  [^Epoch e] (.-family e))
 (defn epoch-world
   #?(:clj {:inline (fn [e] (let [t (with-meta (gensym "e") {:tag 'org.replikativ.spindel.impl.rows.Epoch})]
                              `(let [~t ~e] (.-world ~t))))})

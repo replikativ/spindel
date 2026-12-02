@@ -257,11 +257,27 @@ A token ends in one of two ways:
   pending and no resource is armed, unless the token was shared.
   `share-token!` (deriving a fork or an instance from the world) is sticky.
 
-When a cell dies, its owner prunes the versions of the rows listed on it
-(`prune-cell!`) as a metadata job under the owner's gate (`prune-later!`).
-Versions another live fork still reads are relisted on the newest live cell
-that covers them; dead cells leave `W-TOKENS`. `preserve!` also prunes a
-row's versions whenever it saves a new one.
+`rows` is an identity set, and a cell is responsible for at most one version
+of each row it lists: the version whose range `[k m]` holds the cell's
+ordinal, while the cell is the newest one in that range that has not been
+pruned. A row's version ranges are disjoint, so each saved version is listed
+on exactly one cell and the index holds at most one entry per version.
+
+When a cell dies, its owner prunes the rows listed on it (`prune-cell!`) as a
+metadata job under the owner's gate (`prune-later!`). For each row, only the
+version this cell was responsible for changes hands: the owner picks, once
+and under its gate, the newest other cell in the version's range that is not
+pruned yet (live, or ended with its prune still queued), keeps the version
+and lists the row on exactly that cell; without one the version goes. The
+row's other versions stay listed on their own cells; versions no live fork
+reads are dropped. A pruned cell leaves `W-TOKENS`; an ended cell whose prune
+is queued stays until then, so it can still be chosen. `preserve!` also
+prunes a row's versions whenever it saves a new one. The diagnostics census
+reports the index as `:token-index` (`{:cells :listed :versions}`, `:listed`
+never above `:versions`) in every world. Together with the version pruning,
+this bounds the index by the versions live forks can read, as F5 requires
+(2026-12-03; before, a dying cell relisted every surviving version of each
+row, so overlapping snapshots doubled the registrations at each release).
 
 ## 5. Handles and handle lineage
 

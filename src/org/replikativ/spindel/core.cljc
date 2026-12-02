@@ -307,7 +307,7 @@
                             :cljs [(volatile! {::cancelled 1 ::closed 2}) (js/WeakMap.) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
-     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0))
+     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0 (g w rw/W-FAMILY)))
      (s! w rw/W-ROOT (new-scope w (alloc-id! w) :root nil))
      (lt/register-world! (g w rw/W-FAMILY) w (g w rw/ID) (g w rw/W-WATCHES) 0 request-atom-sweep!)
      w)))
@@ -440,16 +440,23 @@
 
 ;; --- MVCC fork tokens (v2-fork-memory-design §2.1, §2.6, §7) ----------------
 ;; A fork's token holds a cell `[ordinal state rows owner]`, also listed (in
-;; ordinal order) by the owner: state :live, :shared or :dead; `rows` are
-;; the owner's rows that saved a version this fork reads (newest live fork in
-;; the version's range); `owner` is the owner world, weakly. A cell dies when
-;; its token is collected (Cleaner) or its fork finishes unshared; then the
-;; owner prunes exactly those rows, re-listing versions other forks still read.
+;; ordinal order) by the owner: state :live, :shared or :dead; `rows` is an
+;; identity set of the owner's rows with a saved version this fork is
+;; responsible for: the version whose range holds the cell's ordinal, while
+;; the cell is the newest live one in that range (a row's version ranges are
+;; disjoint, so a cell is responsible for at most one version per row);
+;; `owner` is the owner world, weakly. A cell dies when its token is collected
+;; (Cleaner) or its fork finishes unshared; then the owner prunes exactly those
+;; rows and hands each one's covering version, if a live fork still reads it,
+;; to the newest live cell in its range. So the index holds at most one entry
+;; per saved version.
 
 (declare internal!)
 
 (defn- cell-ordinal ^long [^objects c] (long (aget c 0)))
-(defn- cell-live? [^objects c] (not (= :dead (aget c 1))))
+;; :pruned: the owner has pruned the cell (it is out of the owner's list).
+;; A :dead cell's prune is still queued.
+(defn- cell-live? [^objects c] (let [st (aget c 1)] (not (or (= :dead st) (= :pruned st)))))
 
 (defn- first-at-least
   "Index of the first cell in `l` with ordinal >= a."
@@ -482,8 +489,10 @@
             (when (>= (cell-ordinal c) a)
               (if (cell-live? c) c (recur (dec i))))))))))
 
-(defn- list-row! [^objects c r]
-  (aadd! (or (aget c 2) (let [l (alist)] (aset c 2 l) l)) r))
+(defn- list-row!
+  "Cell `c` becomes responsible for a version of row `r` (idempotent)."
+  [^objects c r]
+  (hs/mput! (or (aget c 2) (let [m (hs/imap)] (aset c 2 m) m)) r true))
 
 (defn- prune-versions
   "The entries of version vector `vs` some live fork of `w` can still read."
@@ -491,26 +500,49 @@
   (when vs
     (not-empty (filterv (fn [[k m]] (live-token-in? w k m)) vs))))
 
+(defn- successor-cell
+  "The newest cell of `w` other than `c` with an ordinal in [a, b] that is
+   not pruned yet: live, or ended with its prune still queued. A version
+   handed to it is pruned by that cell's own prune at the latest."
+  [w c ^long a ^long b]
+  (when-let [l (g w rw/W-TOKENS)]
+    (when (<= a b)
+      (loop [i (dec (first-at-least l (inc b)))]
+        (when (>= i 0)
+          (let [c2 (anth l i)]
+            (when (>= (cell-ordinal c2) a)
+              (if (or (identical? c2 c) (= :pruned (aget ^objects c2 1)))
+                (recur (dec i))
+                c2))))))))
+
 (defn- prune-cell!
-  "A fork of `w` ended: prune the versions of the rows it listed; a version
-   another live fork still reads is listed on that fork's cell. Dead cells
-   leave the owner's list."
+  "A fork of `w` ended: prune the rows its cell `c` lists. For each, the
+   version covering the cell's ordinal (the one this cell is responsible
+   for) is kept only with a successor, the newest unpruned cell in its
+   range, chosen once here under the owner's gate and given the row at the
+   same time; the row's other versions stay with their own cells unless no
+   live fork reads them. Pruned cells leave the owner's list; ended cells
+   whose prune is still queued stay, as successors."
   [w ^objects c]
-  (let [rows (aget c 2)]
+  (let [rows (aget c 2)
+        o (cell-ordinal c)]
+    (aset c 1 :pruned)
     (aset c 2 nil)
     (when rows
-      (dotimes [i (acount rows)]
-        (let [^objects r (anth rows i)
-              keep (rw/locking-row r
-                                   (let [vs (prune-versions w (rw/versions r))]
-                                     (rw/set-versions! r vs)
-                                     vs))]
-          (doseq [[k m] keep]
-            (when-let [c2 (newest-live-cell w k m)] (list-row! c2 r)))))))
+      (doseq [^objects r (hs/mkeys rows)]
+        (when-let [succ (rw/locking-row
+                         r
+                         (let [vs (rw/versions r)
+                               cover (some (fn [[k m :as v]] (when (<= (long k) o (long m)) v)) vs)
+                               succ (when cover (successor-cell w c (nth cover 0) (nth cover 1)))
+                               others (prune-versions w (into [] (remove #(identical? % cover)) vs))]
+                           (rw/set-versions! r (not-empty (cond-> (or others []) succ (conj cover))))
+                           succ))]
+          (list-row! succ r)))))
   (when-let [l (g w rw/W-TOKENS)]
     (loop [i (dec (acount l))]
       (when-not (neg? i)
-        (when-not (cell-live? (anth l i)) (hs/remove-at! l i))
+        (when (= :pruned (aget ^objects (anth l i) 1)) (hs/remove-at! l i))
         (recur (dec i))))))
 
 (defn- prune-later!
@@ -635,12 +667,21 @@
           (if (same-id? owner a) (version-of r f) (recur (rest l))))
         (throw (lineage-ex r))))))
 
+(defn- require-family-row!
+  "Safety net of the world boundary: a row of another family never resolves
+   (its owner ID could collide with this world's). Boundary operations
+   refuse it first; reaching here is an engine bug, refused as lineage."
+  [w ^objects r]
+  (when-not (identical? (rw/epoch-family (rw/stamp r)) (g w rw/W-FAMILY))
+    (throw (lineage-ex r))))
+
 (defn ^:no-doc resolve-row
   "This world's own row for reference `r` (the `rv` slow path): an owned row
    stamped by an older epoch is preserved and restamped (MVCC, §2.3); an
    inherited row is copied into this world from the version it sees (§2.4)."
   [w r]
   (let [^objects r r]
+    (require-family-row! w r)
     (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       (preserve! w r)
       (if-let [c (get (g w rw/W-FWD) (aget r rw/ID))]
@@ -653,6 +694,7 @@
    needs `rv`."
   [w r]
   (let [^objects r r]
+    (require-family-row! w r)
     (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       r
       (or (get (g w rw/W-FWD) (aget r rw/ID)) (view w r)))))
@@ -3160,6 +3202,44 @@
 (defn- inherited? [w x]
   (inherited-id? w (rw/creator x) (id-of x)))
 
+;; --- World boundary (§8.1 handle lineage, Z#74) -----------------------------
+;; World and row IDs are unique only within a family. Every operation that
+;; takes a handle, a reference or a second world checks the family by
+;; identity first; numeric IDs are compared only within one family.
+
+(defn- lineage-ex [x]
+  (ex-info "the row belongs to a world outside this world's lineage"
+           {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
+
+(defn- same-family? [a b]
+  (identical? (g a rw/W-FAMILY) (g b rw/W-FAMILY)))
+
+(defn- require-family!
+  "`b` belongs to `a`'s family, else ::invalid :lineage (for `op`)."
+  [op a b]
+  (when-not (same-family? a b)
+    (throw (ex-info (str (name op) ": the world belongs to an unrelated family")
+                    {:spindel/invalid :lineage :operation op}))))
+
+(defn- require-inherited!
+  "Row `x`, reached through a handle or reference of family `family`, is
+   one `w` inherited: its family, created by `w` or by an ancestor below the
+   cut of the fork that leads to `w`. Else ::invalid :lineage."
+  [w family x]
+  (when-not (identical? (g w rw/W-FAMILY) family)
+    (throw (lineage-ex x)))
+  (when (and x (not (inherited? w x)))
+    (throw (lineage-ex x)))
+  x)
+
+(defn- lineage-parent?
+  "Whether `parent` is the world the mergeable `child` was forked from: the
+   same family and the recorded parent ID (L12/C2)."
+  [parent child]
+  (and (same-family? parent child)
+       (some? (g child rw/W-MPARENT))
+       (== (long (g parent rw/ID)) (long (g child rw/W-MPARENT)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Interpreter adapter ABI (design rev 3 §2, internal ABI): an embedded
 ;; interpreter (org.replikativ.spindel.sci) recognizes the slice it runs, the
@@ -3222,23 +3302,18 @@
           ^Activation a (.-activation o)
           r (processing-run*) w (processing-world*) r0 (.-run a) w0 (.-world a)]
       (when (and r w r0 w0
-                 (identical? (g w rw/W-FAMILY) (g w0 rw/W-FAMILY))
+                 (same-family? w w0)
                  (= (id-of r) (id-of r0))
                  (or (identical? w w0) (inherited? w (or (.-row o) r0))))
         (.-x o)))))
-
-(defn- lineage-ex [x]
-  (ex-info "the row belongs to a world outside this world's lineage"
-           {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
 
 (defn- handle-row [w h]
   (if (instance? Handle h)
     (let [home (.-w ^Handle h)
           x (aget ^objects (.-cell ^Handle h) 0)]
-      (when (and w (not (identical? w home))
-                 (not (and x (identical? (g w rw/W-FAMILY) (g home rw/W-FAMILY))
-                           (inherited? w x))))
-        (throw (lineage-ex x)))
+      (when (and w (not (identical? w home)))
+        (when-not x (throw (lineage-ex x)))
+        (require-inherited! w (g home rw/W-FAMILY) x))
       x)
     h))
 
@@ -5521,6 +5596,24 @@
    rw/T-ACT :activation
    rw/T-RES :resource})
 
+(defn- token-index
+  "The owner-side MVCC index (§8.1 token end): its fork cells, the rows they
+   list and the versions those rows hold. `:listed` is at most `:versions`."
+  [w]
+  (let [l (g w rw/W-TOKENS)
+        cells (if l (acount l) 0)
+        rows (hs/imap)
+        listed (loop [i 0 n 0]
+                 (if (< i cells)
+                   (let [^objects c (anth l i)
+                         m (aget c 2)]
+                     (when m (doseq [r (hs/mkeys m)] (hs/mput! rows r true)))
+                     (recur (inc i) (+ n (if m (hs/msize m) 0))))
+                   n))]
+    {:cells cells
+     :listed listed
+     :versions (reduce + 0 (map #(count (rw/versions %)) (hs/mkeys rows)))}))
+
 (defn- census-under-gate [w]
   (let [[counts handles]
         (when-let [reg (g w rw/W-REG)]
@@ -5536,6 +5629,7 @@
      :runs (gl w rw/W-RUNS)
      :pins (hs/msize (g w rw/W-PINS))
      :watches watch-index
+     :token-index (token-index w)
      :handles handles
      :rows-by-kind counts
      :complete? (boolean (g w rw/W-COMPLETE))}))
@@ -5651,11 +5745,9 @@
   ([w r]
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
-   (when-not (identical? (g w rw/W-FAMILY) (.-family ^Ref r))
-     (throw (ex-info "resolve-ref: the reference belongs to an unrelated world" {:spindel/invalid :lineage})))
+   ;; a ref to a row whose creation is still queued binds later (world-ref)
    (let [x (aget ^objects (.-cell ^Ref r) 0)]
-     ;; a ref to a row whose creation is still queued binds later (world-ref)
-     (when (and x (not (inherited? w x))) (throw (lineage-ex x)))
+     (require-inherited! w (.-family ^Ref r) x)
      (new-handle w x (.-receipt ^Ref r)))))
 
 (defn- handle-swap!
@@ -5701,7 +5793,7 @@
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
-  (let [cell (.-cell ^Handle h) row (aget ^objects cell 0)]
+  (let [cell (.-cell ^Handle h) row (handle-row w h)]
     (when-not (watchable-source? row)
       (throw (invalid-op :watch "watches are supported on signals and cells")))
     (if (identical? w (.-w ^Handle h))
@@ -6970,10 +7062,8 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world h)
-  (when-not (identical? (g w rw/W-FAMILY) (g (.-w ^Handle h) rw/W-FAMILY))
-    (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
-    (when-not (inherited? w x) (throw (lineage-ex x)))
+    (require-inherited! w (g (.-w ^Handle h) rw/W-FAMILY) x)
     (new-handle w x (.-receipt ^Handle h))))
 
 (defn- publish-world!
@@ -7020,9 +7110,9 @@
          _ (share-token! w)
          tok (register-token! w o)]
      (when init (s! c rw/W-STATE st))
-     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) (inc o)))
+     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) (inc o) (g w rw/W-FAMILY)))
      (s! c rw/ID id)
-     (s! c rw/W-EPOCH (rw/epoch id 0))
+     (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
     ;; lineage: w's rows below the child's id are its basis (§8.1), read at
     ;; ordinal o (the token keeps those versions); w's copy map as it is now.
     ;; The detached gate identity is also the weak key for T19 receipts.
@@ -7118,7 +7208,7 @@
         id (alloc-id! b)]
     (share-token! b)
     (s! c rw/ID id)
-    (s! c rw/W-EPOCH (rw/epoch id 0))
+    (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
     (s! c rw/W-FWD {})
     (s! c rw/W-TOKENS nil)
     (s! c rw/W-LOCK (hs/lock))
@@ -7266,8 +7356,7 @@
    (let [owner (:owner opts)
          init-state (:init-state opts)
          other-owner? (and owner (not (identical? owner w)))]
-     (when (and owner (not (identical? (g owner rw/W-FAMILY) (g w rw/W-FAMILY))))
-       (throw (ex-info "fork!: the owner belongs to an unrelated world" {:spindel/invalid :lineage})))
+     (when owner (require-family! :fork w owner))
      (when (and other-owner? init-state)
        (throw (ex-info "fork!: :init-state with another :owner is not supported"
                        {:spindel/invalid :init-state})))
@@ -7321,7 +7410,7 @@
   [parent child resolve]
   (when (and (g child rw/W-MBASE)
              (hs/flag? (g child rw/W-SEALED))
-             (== (long (g parent rw/ID)) (long (g child rw/W-MPARENT)))
+             (lineage-parent? parent child)
              (not (g child rw/W-RELEASED)) (not (g child rw/W-UNBORN)) (not (g child rw/W-DRAINING))
              (quiescent* child))
     (let [cfwd (g child rw/W-FWD)
@@ -7364,6 +7453,8 @@
   ([parent child opts]
    (require-world :merge parent)
    (require-world :merge child)
+   ;; another family is misuse; another world of the family a refusal (L12)
+   (require-family! :merge parent child)
    (let [resolve (or (:resolve opts) refuse-merge)]
      (host-call!
       parent
@@ -7510,7 +7601,7 @@
                              cut (if (and snapshot? (logging? target))
                                    (count @(:owner-events (g target rw/W-FAMILY))) (:cut prior))]
                          (when (and origin
-                                    (not (and (identical? (g origin rw/W-FAMILY) (g target rw/W-FAMILY))
+                                    (not (and (same-family? origin target)
                                               (some #{(id-of origin)} (next path)))))
                            (throw (invalid-op :close-world "close target must be an owned descendant")))
                          (if prior
@@ -7738,8 +7829,7 @@
   [child new-owner]
   (require-world :transfer child)
   (require-world :transfer new-owner)
-  (when-not (identical? (g child rw/W-FAMILY) (g new-owner rw/W-FAMILY))
-    (throw (ex-info "transfer!: the new owner belongs to an unrelated world" {:spindel/invalid :lineage})))
+  (require-family! :transfer child new-owner)
   (let [kc (g child rw/W-KID-TOKEN)
         t1 (some-> kc hs/kid-token)
         old (when-not (or (nil? t1) (keyword? t1)) (hs/deref-weak (aget ^objects t1 0)))]
@@ -7806,7 +7896,7 @@
   (require-world :descendant? w)
   (require-world :descendant? ancestor)
   (and (not (identical? w ancestor))
-       (identical? (g w rw/W-FAMILY) (g ancestor rw/W-FAMILY))
+       (same-family? w ancestor)
        (let [a (long (g ancestor rw/ID))]
          (boolean (some #(== a (long (first %))) (g w rw/W-LINEAGE))))))
 
@@ -8085,8 +8175,7 @@
   nil)
 
 (defn- require-instance-family! [basis owner]
-  (when-not (identical? (g owner rw/W-FAMILY) (g basis rw/W-FAMILY))
-    (throw (ex-info "instantiate: the owner belongs to an unrelated world" {:spindel/invalid :lineage}))))
+  (require-family! :instantiate basis owner))
 
 (defn- publish-instance! [child basis act owner]
   (publish-world! child)
