@@ -4359,6 +4359,9 @@
    ordinary loop with the units left. `n` units are left, `delivered?` once a
    callback ran, `t0` the turn's start when it has a time slice."
   ([w]
+   ;; as run-turn!'s prologue: a fork's first entry retires its fork-local
+   ;; runs (T28); ingress-body's fast path did so before the item already
+   (first-entry! w)
    (let [slice #?(:clj (gl w rw/W-SLICE) :cljs (g w rw/W-SLICE))]
      (turn-after-item! w (gl w rw/W-BUDGET) false (if (pos? slice) (hs/now) 0))))
   ([w n delivered? t0]
@@ -4385,10 +4388,21 @@
          (end-turn! w false)
          (let [_ (s! w rw/W-DRAINING true)
                ran (try (run-callbacks! w n slice t0)
+                        (catch #?(:clj Throwable :cljs :default) t
+                          ;; callbacks are isolated; an engine failure ends the
+                          ;; turn as run-turn-from!'s finally ends it
+                          (finish-metadata! w) (maybe-finish-token! w)
+                          (throw t))
                         (finally (s! w rw/W-DRAINING false)))]
            (if (and (zero? (acount (g w rw/W-CALLBACKS))) (quiet-after-item? w))
              (end-turn! w false)
              (run-turn-from! w (- n (long ran)) true t0))))
+       ;; run-turn-from! re-runs run-turn!'s prologue mid-turn: first-entry!
+       ;; finds W-RETIRE nil (above), and the dormant/normalize activations
+       ;; find nothing to do unless they were due, in which case the turn
+       ;; had not started a unit yet (start-next? and quiet-after-item? both
+       ;; refuse a world with dormant resources, discharges or normalization
+       ;; due, so no unit ran before this call)
        :else (run-turn-from! w n delivered? t0)))))
 
 (declare handoff! activate-dormant!)
