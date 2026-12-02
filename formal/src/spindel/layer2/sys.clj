@@ -8,11 +8,13 @@
   spindel.top: chain, I5 observe, I9, I10 slice, I3), by `inv-step`; the system reachability
   `SysReach` and `sys-reach-inv` are in spindel.layer2.top.
 
-  The marker of a fork (spec §8.1: `{child, owner}` in the parent, retained by its owner scope) is
-  the child cell's `parent` and `owner` fields here. A counted (owned) fork also has a layer-1 fork
-  marker row in the parent's world (`World.forks`, C1c stage B, spindel.owned); in the parent's
-  retention a marker keeps itself and its owner scope (spindel.retain `fork-keep`); see the C1c
-  stage B paragraph below.
+  A cell's `parent` is the cell it was forked or instantiated from (0: a root world, index 0 is reserved) and
+  its `owner` is the owning world's cell index (0: none), as the engine's `own-child!` keeps the owning world;
+  transfer, `owned-under` and cleanup joins index the cell table with it. The owner scope of the fork marker
+  (spec §8.1: `{child, owner}` in the parent, retained by its owner scope) is not a cell field: a counted (owned)
+  fork has a layer-1 fork marker row in the owning world (`World.forks`, C1c stage B, spindel.owned), whose
+  scope is `sys-own`'s argument; in that world's retention a marker keeps itself and its owner scope
+  (spindel.retain `fork-keep`); see the C1c stage B paragraph below.
 
   A savepoint is a resource of kind `rk-savepoint` (S1 publish = T17 arm, which also records it as one of the
   world's own publications, §3.1 root 6; S2 resume = T18 fire + T15 acknowledge; S7 abandon = T14 cancel of its
@@ -116,9 +118,10 @@
 ;; engine's W-RETIRE); `rworld` is the creation snapshot, except that its allocator moves with every skip
 ;; (`skip-cell`) while `rpend` holds, so that `rinv` (world = rworld) survives ids taken by siblings. For a
 ;; mergeable fork it also supplies the inherited values and versions recorded by the engine at first touch.
-;; `used` is ghost state: the index has been allocated (set by a fork, fork effect or instance, copied by every
-;; other operation, also by a drop), so an index is allocated at most once (`cfresh`, spindel.layer2.top). Index 0
-;; is reserved (used, never live, its own parent): `parent = 0` means a root world, no fork of index 0 exists.
+;; `owner` is the owning world's cell index (0: none), not a scope. `used` is ghost state: the index has been
+;; allocated (set by a fork, fork effect or instance, copied by every other operation, also by a drop). Since every
+;; allocating `SysReach` constructor takes an unused index and no operation clears the flag, an index is allocated at
+;; most once. Index 0 is reserved (used, never live, its own parent: `cfresh`): `parent = 0` means a root world.
 (a/structure Cell [] (world World) (live Bool) (parent Nat) (owner Nat) (dormant (List Nat))
   (unborn Bool) (pending Nat) (kids (List Nat)) (complete Bool) (joins (List Join)) (norm (List Nat)) (sealed Bool)
   (rpend Bool) (rworld World) (mergeable Bool) (used Bool))
@@ -319,11 +322,11 @@
   (case [true] (simp only [derive-world hl]))
   (case [false] (simp only [derive-world hl (inherit-world-released w z hr)])))
 
-(a/defn fork-cell [c :- Cell, k :- Nat, owner :- Nat, mergeable :- Bool] Cell
-  (Cell.mk (derive-world (:world c) 0) true k owner (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (:world c)) (derive-world (:world c) 0) mergeable true))
+(a/defn fork-cell [c :- Cell, k :- Nat, owner-world :- Nat, mergeable :- Bool] Cell
+  (Cell.mk (derive-world (:world c) 0) true k owner-world (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (:world c)) (derive-world (:world c) 0) mergeable true))
 
-(a/defn sys-fork [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool] (=> Nat Cell)
-  (if (:unborn (cells k)) cells (fupd cells m (fork-cell (cells k) k owner mergeable))))
+(a/defn sys-fork [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner-world :- Nat, mergeable :- Bool] (=> Nat Cell)
+  (if (:unborn (cells k)) cells (fupd cells m (fork-cell (cells k) k owner-world mergeable))))
 
 ;; a fork of an unborn cell (E4-released or not) is refused
 (a/theorem fork-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool]
@@ -647,13 +650,13 @@
 
 ;; the child's world: the fork effect's items, then the derived world's state (`derive-world`)
 (a/defn fork-effect-child [w :- World, st :- Nat, kont :- Nat, v :- Nat] World (derive-world (fork-effect-world w st kont v) 0))
-(a/defn fork-effect-cell [c :- Cell, k :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat] Cell
-  (Cell.mk (fork-effect-child (:world c) st kont v) true k owner
+(a/defn fork-effect-cell [c :- Cell, k :- Nat, owner-world :- Nat, st :- Nat, kont :- Nat, v :- Nat] Cell
+  (Cell.mk (fork-effect-child (:world c) st kont v) true k owner-world
            (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (fork-effect-world (:world c) st kont v)) (fork-effect-child (:world c) st kont v) false true))
 
-(a/defn sys-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+(a/defn sys-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner-world :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> Nat Cell)
-  (if (:unborn (cells k)) cells (fupd cells m (fork-effect-cell (cells k) k owner st kont v))))
+  (if (:unborn (cells k)) cells (fupd cells m (fork-effect-cell (cells k) k owner-world st kont v))))
 
 ;; the fork effect in an unborn cell (E4-released or not) is refused
 (a/theorem fork-effect-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
@@ -695,9 +698,8 @@
 ;; publication without an armed savepoint, and no instance of a world that could never activate it)
 (a/defn pubs-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat,
                       fresh :- Nat] (=> Nat Pub)
-  (if (:accepted (world-step (:world (cells k)) (publish-item st kont fresh)))
-      (fupd pubs p (Pub.mk k fresh st (:world (world-step (:world (cells k)) (publish-item st kont fresh))) true true))
-      pubs))
+  (let [o (world-step (:world (cells k)) (publish-item st kont fresh))]
+    (if (:accepted o) (fupd pubs p (Pub.mk k fresh st (:world o) true true)) pubs)))
 
 (a/theorem pinv-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat,
                          fresh :- Nat]
@@ -755,11 +757,11 @@
 
 ;; the instance's world: the basis, derived (`derive-world`), its pending activation the savepoint's resource (root 5)
 (a/defn inst-world [b :- Pub] World (derive-world (:basis b) (:res b)))
-(a/defn inst-cell [b :- Pub, owner :- Nat] Cell
-  (Cell.mk (inst-world b) true (:cell b) owner (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false true))
+(a/defn inst-cell [b :- Pub, owner-world :- Nat] Cell
+  (Cell.mk (inst-world b) true (:cell b) owner-world (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false true))
 
-(a/defn sys-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat] (=> Nat Cell)
-  (fupd cells m (inst-cell (pubs p) owner)))
+(a/defn sys-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner-world :- Nat] (=> Nat Cell)
+  (fupd cells m (inst-cell (pubs p) owner-world)))
 
 (a/theorem instantiate-frame [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat, j :- Nat]
   (=> (Not (= j m)) (= (sys-instantiate cells pubs p m owner j) (cells j)))
@@ -3046,12 +3048,12 @@
 
 ;; ---- refusals: the `(fork)` effect of a fork-local run; instantiate of a fork-local run's publication
 (a/defn fe-local [w :- World, st :- Nat] Bool (match (tok-run w st) none false (some r) (run-of-local w r)))
-(a/defn sys-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+(a/defn sys-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner-world :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> Nat Cell)
-  (if (fe-local (:world (cells k)) st) cells (sys-fork-effect cells k m owner st kont v)))
+  (if (fe-local (:world (cells k)) st) cells (sys-fork-effect cells k m owner-world st kont v)))
 (a/defn pub-local [b :- Pub] Bool (match (run-find (:basis b) (:run b)) none false (some r) (run-of-local (:basis b) r)))
-(a/defn sys-instantiate-g [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat] (=> Nat Cell)
-  (if (pub-local (pubs p)) cells (sys-instantiate cells pubs p m owner)))
+(a/defn sys-instantiate-g [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner-world :- Nat] (=> Nat Cell)
+  (if (pub-local (pubs p)) cells (sys-instantiate cells pubs p m owner-world)))
 
 (a/theorem fork-effect-local-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> (= (fe-local (:world (cells k)) st) true) (= (sys-fork-effect-g cells k m owner st kont v) cells))
@@ -3253,14 +3255,14 @@
   (case [false] (simp only [sys-retire hr]) (exact h))
   (case [true] (simp only [sys-retire hr]) (apply (rinv-off cells k _ h)) (rfl)))
 
-;; ---- index freshness: a cell or publication index is allocated at most once, and cell index 0 is reserved.
-;; `used` is ghost state, set by the allocating operations (a fork, fork effect or instance; an accepted publish) and
-;; copied by every other one, a drop and a dispose included. `cfresh`: every live cell has been allocated and is not
-;; index 0; index 0 is allocated (so no operation allocates it) and is its own parent, so `parent = 0` means a root
-;; world and the lineage walk `descendant` stops there. `pfresh`: every live publication has been allocated and was
-;; made by a cell other than 0, so an instance's parent is not 0 either. Both hold in every reachable system
-;; (`sys-reach-fresh`, spindel.layer2.top), so the freshness premises of `SysReach` (`used` false) exclude a live
-;; target, and a dropped cell's or disposed publication's index is not reused.
+;; ---- index freshness. `used` is ghost state, set by the allocating operations (a fork, fork effect or instance; an
+;; accepted publish) and copied by every other one, a drop and a dispose included. `cfresh` and `pfresh` are one-state
+;; invariants: every live cell has been allocated and is not index 0; index 0 is allocated (so no allocation takes it)
+;; and is its own parent, so `parent = 0` means a root world and the lineage walk `descendant` stops there; every live
+;; publication has been allocated and was made by a cell other than 0, so an instance's parent is not 0 either. Both
+;; hold in every reachable system (`sys-reach-fresh`, spindel.layer2.top), so an unused target (the premise of every
+;; allocating `SysReach` constructor) is not live. That a dropped cell's or disposed publication's index is not reused
+;; is a property of the history, not of these predicates: it follows from those premises and the sticky flag.
 (a/defn cfresh-live [cells :- (=> Nat Cell)] Prop
   (forall [k :- Nat] (=> (= (:live (cells k)) true) (And (= (:used (cells k)) true) (= (Nat.beq k 0) false)))))
 (a/defn cfresh-zero [cells :- (=> Nat Cell)] Prop (And (= (:used (cells 0)) true) (= (:parent (cells 0)) 0)))

@@ -12,8 +12,9 @@
     sys-reach-inv   SysReach cells pubs -> sysinv cells pubs
     sys-reach-rinv  SysReach cells pubs -> rinv cells (Z#77 LOC3: a pending fork-local retirement
                     precedes every item)
-    sys-reach-fresh SysReach cells pubs -> cfresh cells and pfresh pubs (an index is allocated at most once;
-                    cell index 0 is reserved, so `parent = 0` means a root world)"
+    sys-reach-fresh SysReach cells pubs -> cfresh cells and pfresh pubs (one state: live cells and
+                    publications are allocated, cell index 0 is reserved, so `parent = 0` means a root
+                    world; non-reuse of an index follows from the allocation premises and the sticky flag)"
   (:require [ansatz.core :as a]
             [spindel.state :refer :all]
             [spindel.step :refer :all]
@@ -48,7 +49,8 @@
   (intro h) (simp only [pinv]) (intros p hl) (rw [(h p)] at hl) (cases hl))
 
 ;; the systems reachable from an initial one (live cells are root worlds: parent 0, allocated, holding the empty
-;; world, none complete, no join; no live publication; cell index 0 reserved: allocated, not live, its own parent)
+;; world, none complete, no join; no live publication; cell index 0 reserved: allocated, not live, its own parent).
+;; `owner-world` of a fork, fork effect or instance is the owning world's cell index (`Cell.owner`), not a scope
 ;; by the operations of spindel.layer2.sys, each with the premises its theorems take: a fork, fork effect or
 ;; instance takes an id no cell has accepted, at a cell index never allocated (`used` false), from a live cell (a
 ;; live publication); a fork or fork effect is from a world that is not released (spec §8.1 F7, refusal at item
@@ -68,15 +70,15 @@
         [hz0 (= (:used (cells 0)) true)] [hl0 (= (:live (cells 0)) false)] [hp0 (= (:parent (cells 0)) 0)]
         :where [cells pubs])
   (step [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [it Item] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-step cells k it) pubs])
-  (fork [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner Nat] [mergeable Bool] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork cells k m owner mergeable) pubs])
+  (fork [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner-world Nat] [mergeable Bool] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork cells k m owner-world mergeable) pubs])
   (wake [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-wake cells k) pubs])
   (accept [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [r (SysReach cells pubs)]  :where [(sys-accept cells k m) pubs])
   (complete [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-complete cells k) pubs])
   (drop [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-drop cells k) pubs])
-  (fork-effect [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner Nat] [st Nat] [kont Nat] [v Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork-effect-g cells k m owner st kont v) pubs])
+  (fork-effect [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner-world Nat] [st Nat] [kont Nat] [v Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork-effect-g cells k m owner-world st kont v) pubs])
   (publish [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [p Nat] [st Nat] [kont Nat] [fresh Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hr0 (= (:rpend (cells k)) false)] [hpu (= (:used (pubs p)) false)] :where [(sys-publish cells k st kont fresh) (pubs-publish cells pubs k p st kont fresh)])
   (resume [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [v Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-resume cells pubs p v) pubs])
-  (instantiate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [m Nat] [owner Nat] [r (SysReach cells pubs)] [hlp (= (:live (pubs p)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hn (= (:used (cells m)) false)] :where [(sys-instantiate-g cells pubs p m owner) pubs])
+  (instantiate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [m Nat] [owner-world Nat] [r (SysReach cells pubs)] [hlp (= (:live (pubs p)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hn (= (:used (cells m)) false)] :where [(sys-instantiate-g cells pubs p m owner-world) pubs])
   (activate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [v Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells m)) false)] :where [(sys-activate cells m v) pubs])
   (abandon [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-abandon cells pubs p) pubs])
   (dispose [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-abandon cells pubs p) (pubs-dispose pubs p)])
@@ -272,10 +274,11 @@
   (case [retire cells pubs k v r ih] (exact (rinv-retire cells k v ih)))
   (case [skip cells pubs k r ih] (exact (rinv-skip cells k ih))))
 
-;; Theorem (index freshness): in every reachable system every live cell has been allocated and is not index 0,
-;; index 0 is allocated and its own parent, and every live publication has been allocated and was made by a cell
-;; other than 0. So an allocation at an index never used (`SysReach`'s premise) overwrites no live cell or
-;; publication and reuses no dropped or disposed index, and no world is a fork of index 0.
+;; Theorem (index freshness, one state): in every reachable system every live cell has been allocated and is not
+;; index 0, index 0 is allocated and its own parent, and every live publication has been allocated and was made by
+;; a cell other than 0. So an allocation at an unused index (`SysReach`'s premise) overwrites no live cell or
+;; publication, and no world is a fork of index 0. That a dropped or disposed index is not reused is not stated
+;; here: it follows from the same premises and from drop and dispose keeping the flag.
 (a/theorem sys-reach-fresh [cells :- (=> Nat Cell), pubs :- (=> Nat Pub)]
   (=> (SysReach cells pubs) (And (cfresh cells) (pfresh pubs)))
   (intro hr)
