@@ -457,7 +457,14 @@
         (v/release-world! (:basis @pub))
         (flush! (:basis @pub))
         (doseq [create [#(v/instantiate @pub) #(v/consume @pub 1)]]
-          (is (try (create) false (catch #?(:clj Exception :cljs :default) e (:spindel/released (ex-data e))))))
+          (let [refused? #(try (create) false (catch #?(:clj Exception :cljs :default) e (:spindel/released (ex-data e))))]
+            ;; JVM: consume is a host call; a turn queued meanwhile (verify
+            ;; mode's T19 on a collected handle) runs only when turns are pumped
+            #?(:clj (let [r (atom nil)]
+                      (future (reset! r [(refused?)]))
+                      (flush! r some?)
+                      (is (first @r)))
+               :cljs (is (refused?)))))
         (v/dispose! @pub)
         (v/release-world! w)
         (flush! w)
