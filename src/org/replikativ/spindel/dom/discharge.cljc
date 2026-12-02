@@ -203,7 +203,7 @@
                        {:addr addr
                         :prior (vnode-fingerprint seen)
                         :new (vnode-fingerprint vnode)
-                        :hint "Two vnodes claim the same :addr in one render pass. Use ifor-each for cardinality-variable lists, or split the call site so each sibling has a distinct source-loc. (Logged once per process — see logged-collisions atom.)"})))
+                        :hint "Two vnodes claim the same :addr in one render pass. Place a list with a for in a child position (by position), ifor-each, or a :key on each item, or split the call site so each sibling has a distinct source-loc. (Logged once per process — see logged-collisions atom.)"})))
         (swap! *rendered-addrs* assoc addr vnode)))))
 
 ;; =============================================================================

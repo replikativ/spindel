@@ -10,6 +10,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
+            [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.testing.dom :as mock]
             [org.replikativ.spindel.tests.dom.render-fixture :as fx]))
 
@@ -76,6 +77,77 @@
        (doseq [ts steps]
          (fx/write! env texts ts)
          (is (= (expected ts) (mock/dom discharge :container)) (str "after " ts)))
+       (is (empty? (fx/violations)))
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))
+
+(defn- shapes-expected [ts]
+  (let [none (fn [cls] [:p {:class cls} "none"])
+        items (fn [cls] (into [:p {:class cls}] (spans ts)))]
+    [(into [:div {}]
+           [[:p {:class "let-init"} (into [:span {:class "w"}] (spans ts))]
+            (into [:p {:class "when-let"}] (when (seq ts) (spans ts)))
+            (if (seq ts) (items "if-let") (none "if-let"))
+            (into [:p {:class "when-some"}] (when (seq ts) (spans ts)))
+            (if (seq ts) (items "if-some") (none "if-some"))
+            (if (seq ts) (items "cond") (none "cond"))
+            (if (seq ts) (items "case") (none "case"))])]))
+
+(deftest unkeyed-for-in-control-shapes
+  (fx/each-world
+   (fn [env]
+     (let [texts (core/signal ["a"])
+           root (spin
+                 (let [ts (iv/get-new (track texts))]
+                   (el/div
+                    (el/p {:class "let-init"} (let [xs (for [t ts] (el/span {:class "c"} t))] (el/span {:class "w"} xs)))
+                    (el/p {:class "when-let"} (when-let [_ (first ts)] (for [t ts] (el/span {:class "c"} t))))
+                    (el/p {:class "if-let"} (if-let [_ (first ts)] (for [t ts] (el/span {:class "c"} t)) "none"))
+                    (el/p {:class "when-some"} (when-some [_ (first ts)] (for [t ts] (el/span {:class "c"} t))))
+                    (el/p {:class "if-some"} (if-some [_ (first ts)] (for [t ts] (el/span {:class "c"} t)) "none"))
+                    (el/p {:class "cond"} (cond (empty? ts) "none" :else (for [t ts] (el/span {:class "c"} t))))
+                    (el/p {:class "case"} (case (count ts) 0 "none" (for [t ts] (el/span {:class "c"} t)))))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)]
+       (is (= (shapes-expected ["a"]) (mock/dom discharge :container)))
+       (doseq [ts steps]
+         (fx/write! env texts ts)
+         (is (= (shapes-expected ts) (mock/dom discharge :container)) (str "after " ts)))
+       (is (empty? (fx/violations)) "every shape places its for by position")
+       (fx/unmount! env ctl)
+       (is (empty? (fx/leftovers env state)))))))
+
+(defn- keyed-expected [ts]
+  [[:div {}
+    (into [:p {:class "keyed"}] (spans ts))
+    (-> [:p {:class "keyed-sib"}] (into (spans ts)) (conj [:span {:class "s"} "tail"]))]])
+
+(deftest keyed-items-of-a-for
+  (fx/each-world
+   (fn [env]
+     (let [texts (core/signal ["a" "b"])
+           root (spin
+                 (let [ts (iv/get-new (track texts))]
+                   (el/div
+                    (el/p {:class "keyed"} (for [t ts] (el/span {:class "c" :key t} t)))
+                    (el/p {:class "keyed-sib"} (for [t ts] (el/span {:class "c" :key t} t)) (el/span {:class "s"} "tail")))))
+           {:keys [state] :as ctl} (fx/render! env root)
+           {:keys [discharge]} (:mock env)
+           item-addrs (fn [] (mapv (fn [p] (mapv :addr (filter :key (:children p))))
+                                   (:children (render/committed state))))
+           first-els (fn [] (mapv #(first (mock/children discharge %))
+                                  (mock/children discharge (first (mock/children discharge :container)))))]
+       (is (= (keyed-expected ["a" "b"]) (mock/dom discharge :container)))
+       (doseq [[prev ts] (partition 2 1 [["a" "b"] ["a" "c"] ["a"] ["b" "a"] ["b" "a" "d"] [] ["x" "y"]])]
+         (let [addrs (item-addrs)
+               els (first-els)
+               keeps-first? (= (first prev) (first ts))]
+           (fx/write! env texts ts)
+           (is (= (keyed-expected ts) (mock/dom discharge :container)) (str "after " ts))
+           (when (and keeps-first? (seq ts))
+             (is (= (mapv first addrs) (mapv first (item-addrs)))
+                 (str "a keyed item that keeps its position keeps its address, after " ts))
+             (is (= els (first-els)) (str "and its element, after " ts)))))
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
        (is (empty? (fx/leftovers env state)))))))
