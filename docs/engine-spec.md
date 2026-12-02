@@ -2037,8 +2037,10 @@ cases.
       computation demoted (step 1.3), each newest first, the model's table
       order. A demotion still cancels the tasks of its basis that a root
       holds. Each dead scope queues its parent once. One search memo
-      serves a whole `rule-r!` call: acting on rows outside `live` does
-      not change it. The two queues alternate to a fixpoint inside the
+      serves a whole `rule-r!` call for the rows found dead, which stay
+      dead; the rows found live are forgotten after each round, since that
+      round's demotions may cancel tasks that roots held and so shrink
+      `live`. The two queues alternate to a fixpoint inside the
       transition. The search is iterative and reads rows without copying
       them in a fork;
     - the retainers come from reverse pointers, one per §3.2 in-edge: the

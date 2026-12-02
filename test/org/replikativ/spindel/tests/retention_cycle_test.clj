@@ -527,3 +527,121 @@
           (uk)
           (reset! k-out nil)))
       (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; One search memo per Rule R call: live rows are searched again per round
+
+(deftest a-row-found-live-before-a-demotion-is-searched-again
+  ;; Y spawns Z = (task (await Y)) and parks on a deferred: Y and Z are a
+  ;; cycle. C creates basis task T, which spawns U = (task (await Y)); C
+  ;; awaits Y. The host waits on T and lets Y go, then lets C go: the round
+  ;; finds Y live through U -> T -> the host wait, and demoting C cancels T
+  ;; (step 1.3), so Y loses its last root path inside the same Rule R call.
+  ;; The later pass must search Y again and reclaim Y and Z.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (binding [core/*world* w]
+        (let [yself (atom nil) yh (atom nil) th (atom nil)
+              gy (core/deferred) g (core/deferred)
+              y (spin (let [_z (task (await @yself))] (await gy)))
+              _ (reset! yself y)
+              uy (core/observe! y (fn [_ _]))
+              _ (settle! w)
+              c (spin (let [t (task (let [_u (task (await @yh))] (await g)))]
+                        (reset! th t)
+                        (await @yh)))
+              _ (reset! yh y)
+              uc (core/observe! c (fn [_ _]))]
+          (settle! w)
+          (core/value-async @th (fn [_ _]))
+          (settle! w)
+          (uy)
+          (settle! w)
+          (uc)
+          (settle! w)
+          (is (core/host-call! w #(let [r (core/row-of y)] (boolean (or (aget ^objects r rw/C-IDLE) (aget ^objects r rw/C-DOOMED)))))
+              "Y was demoted")
+          (is (not (contains? (live-ids w) (id y))) "Y is outside live")
+          (reset! yself nil) (reset! yh nil) (reset! th nil)))
+      (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Roots 5 and 6 are not counted
+
+(deftest an-adopted-task-on-a-pending-savepoint-stays-at-count-zero
+  ;; C's first run creates K, which parks on a savepoint whose publication
+  ;; the handler keeps (root 6). Each re-run cuts before K's creation: K
+  ;; moves to the adoption basis, and the next cut drops it from there
+  ;; (drop-adoption!), so K's count reaches 0. Root 6 still holds K: it is
+  ;; neither cancelled nor seeded as dead. Once the publication resumes,
+  ;; nothing holds K any more: it is garbage then (§3.3).
+  (let [w (core/world {:verify-rows? true})
+        pubs (atom [])]
+    (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
+    (try
+      (binding [core/*world* w]
+        (let [s (core/signal 0)
+              never (core/deferred)
+              k-out (atom nil)
+              c (spin (let [v (iv/get-new (track s))]
+                        (when (zero? v) (reset! k-out (task [:k (savepoint :sp 0)])))
+                        (await never)))
+              uc (core/observe! c (fn [_ _]))]
+          (settle! w)
+          (core/write! s 1)
+          (settle! w)
+          (core/write! s 2)
+          (settle! w)
+          (is (= 1 (count @pubs)))
+          (is (true? (running? w @k-out)) "K still parks on its savepoint")
+          (core/resume! (first @pubs) 7)
+          (settle! w)
+          (is (core/cancelled? (outcome @k-out)) "unheld once the savepoint fired")
+          (uc)
+          (reset! k-out nil)))
+      (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; E4: an unborn instance runs nothing, also what its first entry collects
+
+(defn- e4-world!
+  "K1, a host task, awaits `g` and parks at savepoint 1. C creates K2, which
+   spawns T (awaiting C inside a try with a finally) and parks at savepoint
+   2: C, K2 and T are held only by K2's publication. Returns K1's
+   publication and the list of finalizer runs."
+  [w]
+  (let [pubs (atom []) fins (atom [])]
+    (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
+    (binding [core/*world* w]
+      (let [self (atom nil)
+            g (core/deferred)
+            c (spin (let [_k2 (task (let [_t (task (try (await @self) (finally (swap! fins conj :t))))]
+                                      [:k2 (savepoint :sp 2)]))]
+                      (await (core/deferred))))
+            _ (reset! self c)
+            uc (core/observe! c (fn [_ _]))
+            _k1 (task (do (await g) [:k1 (savepoint :sp 1)]))]
+        (settle! w)
+        (uc)
+        (core/deliver! g 0)
+        (settle! w)
+        (reset! self nil)
+        {:pub (last @pubs) :fins fins}))))
+
+(deftest an-unborn-instance-discarded-runs-no-collected-finalizer
+  ;; K1's instance holds K1 (root 5), not C, K2 or T. Its first gate entry
+  ;; collects them; discarded unborn, nothing in it runs: T's finally does
+  ;; not (E4). The control activates an instance: there T's finally runs.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (let [{:keys [pub fins]} (e4-world! w)]
+        (let [inst (core/instantiate pub)]
+          (core/discard! inst)
+          (settle! w)
+          (is (= [] @fins) "discarded unborn: no finalizer ran"))
+        (let [inst (core/instantiate pub)]
+          (core/activate! inst 5)
+          (settle! inst)
+          (is (= [:t] @fins) "activated: T's finally ran in the instance")
+          (core/release-world! inst)))
+      (finally (core/release-world! w)))))

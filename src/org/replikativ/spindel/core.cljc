@@ -3639,6 +3639,8 @@
         (s! c rw/C-DOOMED true)
         (when (zero? (gl c rw/REFS)) (unregister! w c))))))
 
+(declare savepoint-held?)
+
 (defn- rq-step!
   "Rule R for a row whose retention count reached 0."
   [w row]
@@ -3655,11 +3657,12 @@
       (do
         ;; §3.3 step 1.2: a computation's running task outside live
         ;; (no creation list, edge or host wait retains it) is
-        ;; cancelled; a handle admits only a completed task (§3.4)
+        ;; cancelled; a handle admits only a completed task (§3.4). Roots 5
+        ;; and 6 are not counted: a task parked on a pending savepoint stays
         (when-not (g row rw/K-DONE)
           (when-let [kr (rv w (g row rw/K-RUN))]
             (let [o (rv w (g row rw/OWNER))]
-              (when (and o (comp? o)) (cancel! w kr ::cancelled)))))
+              (when (and o (comp? o) (not (savepoint-held? w row))) (cancel! w kr ::cancelled)))))
         ;; a run in cleanup keeps its task as a tombstone; it goes at retirement
         (when (and (g row rw/K-DONE) (zero? (gl row rw/HANDLES)) (nil? (rv w (g row rw/K-RUN))))
           (unregister! w row)))
@@ -3969,12 +3972,21 @@
       (let [x (pk w (anth cands i))]
         (when (and x (nil? (hs/mget memo (g x rw/ID)))
                    (cond (comp? x) (and (pos? (gl x rw/REFS)) (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
-                         (task? x) (and (pos? (gl x rw/REFS)) (run-alive? (pk w (g x rw/K-RUN))))
+                         ;; a task at count 0 that a savepoint held is searched too
+                         (task? x) (run-alive? (pk w (g x rw/K-RUN)))
                          :else (== rw/T-SCOPE (gl x rw/TYPE))))
           (live-row? w memo dead nil x))))
     (when (seq @dead)
       (dead-closure! w memo dead)
       (act-dead! w @dead))))
+
+(defn- forget-live!
+  "After a round: its demotions cancelled tasks that roots held (step 1.3),
+   so `live` may have shrunk; the rows found dead stay dead."
+  [memo]
+  (when memo
+    (doseq [k (hs/mkeys memo)]
+      (when-not (= ::dead (hs/mget memo k)) (hs/mdel! memo k)))))
 
 (defn- rq-seed?
   "A row at retention count 0 that Rule R acts on (§3.3): a non-idle
@@ -3984,19 +3996,15 @@
        (cond (comp? x) (and (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
              (task? x) (and (not (g x rw/K-DONE))
                             (run-alive? (pk w (g x rw/K-RUN)))
-                            (some-> (pk w (g x rw/OWNER)) comp?))
+                            (some-> (pk w (g x rw/OWNER)) comp?)
+                            ;; roots 5 and 6 are not counted in REFS
+                            (not (savepoint-held? w x)))
              :else false)))
 
-(defn- rule-r!
-  "§3.3: rows whose retention count reached 0 (W-RQ), then the rows that may
-   have lost their last root path (W-PURPLE), to a fixpoint. Each queued
-   batch is one round: the rows to act on, with what they lead to outside
-   `live`, all runs cancelled before any computation is demoted. One search
-   memo serves the call: `live` does not change inside it."
-  [w]
-  (let [rq (g w rw/W-RQ)
-        pq (g w rw/W-PURPLE)
-        memo (volatile! nil)
+(defn- rule-r-rounds!
+  "The rounds of `rule-r!` (see there)."
+  [w rq pq]
+  (let [memo (volatile! nil)
         memo! #(or @memo (vreset! memo (hs/lmap)))]
     (loop []
       (cond
@@ -4012,7 +4020,8 @@
                   (vswap! dead (fnil assoc (sorted-map)) (g x rw/ID) x)))))
           (when @dead
             (dead-closure! w (memo!) dead)
-            (act-dead! w @dead))
+            (act-dead! w @dead)
+            (forget-live! @memo))
           ;; what counts alone decide: unregistering, tombstones (rows queued
           ;; again by the round come next)
           (loop [i (dec (acount xs))]
@@ -4020,8 +4029,23 @@
               (rq-step! w (rv w (anth xs i)))
               (recur (dec i))))
           (recur))
-        (and pq (pos? (acount pq))) (do (cycle-pass! w (memo!)) (recur))
+        (and pq (pos? (acount pq))) (do (cycle-pass! w (memo!)) (forget-live! @memo) (recur))
         :else nil))))
+
+(defn- rule-r!
+  "§3.3: rows whose retention count reached 0 (W-RQ), then the rows that may
+   have lost their last root path (W-PURPLE), to a fixpoint. Each queued
+   batch is one round: the rows to act on, with what they lead to outside
+   `live`, all runs cancelled before any computation is demoted. One search
+   memo serves the call: a row found dead stays dead, while a row found
+   live is searched again after each round, whose demotions may cancel
+   tasks that roots held (step 1.3)."
+  [w]
+  (let [rq (g w rw/W-RQ)
+        pq (g w rw/W-PURPLE)]
+    ;; most commits queue nothing: no allocation then
+    (when (or (pos? (acount rq)) (and pq (pos? (acount pq))))
+      (rule-r-rounds! w rq pq))))
 
 ;; ---------------------------------------------------------------------------
 ;; Drain
