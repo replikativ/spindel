@@ -6709,14 +6709,18 @@
   (let [w (world-of h)
         live (hs/flag true)]
     (dispatch-after! w (fn []
-                         (let [k (row-of h)]
+                         ;; kind and lineage from the handle's own row (kinds never
+                         ;; change); a complete world answers before any row is
+                         ;; resolved, since the versions it read may be gone (its
+                         ;; MVCC token ended); else a read-only view, no copy
+                         (let [x (handle-row w h)]
                            (cond
-                             (not (and k (task? k))) nil   ; an unbound handle that named no task
-                             (or (g k rw/K-COMPLETE) (g w rw/W-COMPLETE))
+                             (not (and x (task? x))) nil   ; an unbound handle that named no task
+                             (or (g w rw/W-COMPLETE) (g (peek-row w x) rw/K-COMPLETE))
                              (deliver-subs! w [[live cb]])
                              :else
                              (let [m (or (g w rw/W-JOIN-SUBS) {})
-                                   id (g k rw/ID)
+                                   id (g x rw/ID)
                                    subs (get m id [])
                                    ;; withdrawn entries are pruned as the list grows
                                    subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
