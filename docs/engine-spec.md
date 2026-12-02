@@ -244,7 +244,8 @@ the remaining obligations for formal acceptance.
     and waits out a turn or metadata job that holds the child's gate; it
     refuses only on the L12 conditions, never because a gate was briefly
     held (at top level; a direct call from a nested entry only tries, H2
-    two-world items, 2026-12-03). Before, version pruning was an ingress item, so a merge racing it
+    two-world items, 2026-12-03). The wait forms no cycle; it is not
+    guaranteed to end under unbounded contention (the gate is not fair). Before, version pruning was an ingress item, so a merge racing it
     saw a non-quiescent child, and a busy parent gate made `merge!` return
     false while the merge still ran later.
   - Z#72 (C1c stage B, `c1c-task-joins-design.md` v4 L2, model
@@ -1235,14 +1236,18 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     two-world call from a nested entry only tries the second gate and
     refuses if it is held. Metadata jobs and census also only try or hold
     no other gate.
-  - **What H2 guarantees:** no deadlock. A thread waits for a gate only
-    inside a top-level two-world item, holding exactly one gate that comes
-    before the awaited one, so every wait goes up the total order and no
-    cycle of waits can form. A holder that is not itself waiting releases
-    its gate after a bounded turn (B9, the budget; leaf monitors are never
-    held across a gate wait; B7 refuses `host-call!` under a gate), so by
-    induction down the order every wait ends. Host callers waiting for a
-    reply hold no gate. It does not promise latency: an inline caller spends at most
+  - **What H2 guarantees:** no deadlock, in the sense of no cycle of
+    waits. A thread waits for a gate only inside a top-level two-world item,
+    holding exactly one gate that comes before the awaited one, so every
+    wait goes up the total order and no cycle of waits can form. Host
+    callers waiting for a reply hold no gate, leaf monitors are never held
+    across a gate wait, and B7 refuses `host-call!` under a gate, so no other
+    wait closes a cycle. Each holder that is not itself waiting releases its
+    gate after a bounded turn (B9, the budget). Starvation freedom is not
+    guaranteed: the JVM gate is a non-fair lock, so under repeated
+    contention a waiting two-world item can be overtaken indefinitely; it
+    acquires the gate eventually only under a fairness assumption on the
+    lock. It does not promise latency: an inline caller spends at most
     the budget of finite slices.
   - **It loses:** it returns at once.
   - **Handoff:** after releasing the gate, a thread re-checks the queue. If
@@ -1258,7 +1263,7 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     - A holder hands off after releasing the gate also when its own item
       throws: a drainer that lost the gate meanwhile relies on it.
   - No host thread blocks on a world except a top-level two-world item
-    waiting for its second gate (above).
+    waiting for its second gate (above; no wait cycle, no fairness).
   - **Throws belong to their caller (Z#78).** An item that its own caller
     processes inline throws to that caller. A queued item processed by
     another thread (an inline caller's budget, or the drainer) is that
