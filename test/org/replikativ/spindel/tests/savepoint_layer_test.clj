@@ -453,3 +453,54 @@
        (is (true? (core/await-complete w 2000 ::timeout))))
      ((sp/close! s) identity identity)
      (core/release-world! owner))))
+
+(defn- smc-churn!
+  "SMC-shaped: `n` particles park at each of `k` savepoints of a run started
+   in session `s`; each step copies the resampled ones (S8), abandons the
+   others (S7) and gives every parked world back. Returns weak references
+   to every publication's basis. Its own frame, so no stack slot of the
+   caller keeps a savepoint."
+  [s n k seed]
+  (let [rnd (java.util.Random. seed)
+        bases (atom [])
+        weak-basis #(java.lang.ref.WeakReference. (:basis (::sp/pub %)))
+        take-n (fn [m] (vec (repeatedly m #(.poll ^java.util.concurrent.BlockingQueue (::parked s)
+                                                  20 java.util.concurrent.TimeUnit/SECONDS))))]
+    (sp/start! (::session s) #(task (loop [i 0 acc 0]
+                                      (if (= i k) acc (recur (inc i) (+ acc (sp/savepoint :s i)))))))
+    (let [[x0] (take-n 1)]
+      (swap! bases conj (weak-basis x0))
+      (doseq [c (sp/copy x0 n)] (sp/resume c 1)))
+    (dotimes [_ (dec k)]
+      (let [xs (take-n n)
+            _ (is (every? some? xs))
+            counts (frequencies (repeatedly n #(.nextInt rnd n)))
+            copies (vec (mapcat (fn [[i m]] (sp/copy (nth xs i) m)) counts))]
+        (doseq [[i x] (map-indexed vector xs)]
+          (when-not (contains? counts i) (sp/abandon x))
+          (swap! bases conj (weak-basis x))
+          (sp/release-world! (::session s) (:savepoint/world x)))
+        (doseq [c copies] (sp/resume c 1))))
+    @bases))
+
+(deftest an-smc-churn-retains-no-basis
+  ;; Every publication is spent, so no basis survives while the root lives
+  ;; (#405's savepoint controller kept about 63% of them)
+  (let [n 60 k 6
+        root (core/world)
+        parked (java.util.concurrent.LinkedBlockingQueue.)
+        done (java.util.concurrent.atomic.AtomicLong.)
+        s (sp/open! root {:handlers {:s (fn [x] (.put parked x))
+                                     sp/result-site (fn [_] (.incrementAndGet done))}})
+        bases (smc-churn! {::session s ::parked parked} n k 405)
+        live #(vec (keep-indexed (fn [i ^java.lang.ref.WeakReference r] (when (.get r) i)) bases))]
+    (is (wait-until #(= n (.get done))))
+    (is (= (inc (* n (dec k))) (count bases)))
+    (let [l (loop [i 0]
+              (System/gc)
+              (Thread/sleep 20)
+              (let [l (live)] (if (or (empty? l) (>= i 50)) l (recur (inc i)))))]
+      (is (empty? l) (str "retained bases: " l)))
+    (is (not (core/released? root)))
+    ((sp/close! s) identity identity)
+    (core/release-world! root)))

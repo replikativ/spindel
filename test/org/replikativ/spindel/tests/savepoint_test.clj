@@ -467,3 +467,48 @@
       (core/resume! p 41)
       (is (= [:ok 42] (outcome w t)))
       (core/release-world! w))))
+
+(defn- collected?
+  "Whether weak reference `r` clears, collecting until it does (at most 50
+   rounds): a dropped publication's abandonment (S7 on collection) and its
+   world's processing of it can take several collections under load."
+  [^java.lang.ref.WeakReference r]
+  (loop [n 0]
+    (System/gc)
+    (Thread/sleep 20)
+    (cond (nil? (.get r)) true
+          (>= n 50) false
+          :else (recur (inc n)))))
+
+(deftest a-dropped-publications-basis-is-freed-while-its-world-lives
+  ;; P is host data and pins only its basis (§8.2): once the publication is
+  ;; dropped its basis is garbage, although its world lives on. The
+  ;; savepoint's controller (#405) holds the publication's cell only
+  ;; weakly; the resource row outlives the publication (the basis's MVCC
+  ;; token cell lists it), so a strong cell kept the basis alive
+  (doseq [end [:resumed :dropped-pending :cancelled]]
+    (testing (name end)
+      (let [w (vworld)
+            basis (atom nil)
+            held (atom nil)]
+        (core/install-handlers! w {:s (fn [p]
+                                        (reset! basis (java.lang.ref.WeakReference. (:basis p)))
+                                        (if (= :resumed end) (core/resume! p 41) (reset! held p)))})
+        (binding [core/*world* w]
+          (let [t (task (inc (core/savepoint :s 0)))]
+            (is (wait-until-true #(some? @basis)))
+            (case end
+              :resumed (is (= [:ok 42] (outcome w t)))
+              :dropped-pending (do (is (= :pending @(:state @held)))
+                                   (reset! held nil)
+                                   ;; S7 on collection: the run unwinds
+                                   (is (collected? @basis))
+                                   (is (:spindel/cancelled (second (outcome w t)))))
+              :cancelled (let [state (:state @held)]
+                           (core/cancel-task! t)
+                           (is (wait-until-true #(= :abandoned @state)))
+                           (is (some? (:basis @held)) "an anchor while the handle is held")
+                           (reset! held nil)))
+            (is (collected? @basis) "the basis is freed")
+            (is (not (core/released? w)) "its world lives on")))
+        (core/release-world! w)))))
