@@ -365,3 +365,27 @@
        (is (wait-until #(.contains (str err) "handler bug")) (str err)))
      (is (empty? @es))
      ((sp/close! s) identity identity))))
+
+(deftest an-end-refused-after-the-session-gave-the-world-back-is-silent
+  ;; the session closes (it gives its worlds back) and the world is released
+  ;; after its end was observed and before the result handler read it: the
+  ;; refusal is dropped silently, as an end that finds its world given back
+  ;; and released before its handler runs, neither reported nor delivered
+  ;; abandoned
+  (no-uncaught
+   (let [w (core/world) es (atom []) read (atom false)
+         err (java.io.StringWriter.)
+         s (promise)]
+     (deliver s (sp/open! w {:handlers {sp/result-site (fn [e]
+                                                         ((sp/close! @s) identity identity)
+                                                         (core/release-world! w)
+                                                         (wait-until #(core/released? w))
+                                                         (reset! read true)
+                                                         (core/get-in-world (:savepoint/world e) [:x]))
+                                        sp/abandoned-site (fn [_] (swap! es conj :abandoned))}}))
+     (with-redefs [*err* (java.io.PrintWriter. err true)]
+       (sp/start! @s #(task 42))
+       (is (wait-until #(deref read)))
+       (Thread/sleep 100))
+     (is (not (.contains (str err) "handler failed")) (str err))
+     (is (empty? @es)))))

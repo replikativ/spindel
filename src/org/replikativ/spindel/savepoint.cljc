@@ -205,8 +205,12 @@
    `trace` do): one refused after such an effect gets the abandoned end as
    well. A ::released refusal is recognised also as the cause of what the
    handler threw; while `w` is released, a refusal from another released
-   world the handler read is taken for `w`'s. Any other throw of a handler
-   is reported, not raised: it would reach the host thread delivering."
+   world the handler read is taken for `w`'s. A handler refused because
+   `w` was released after the session gave it back (`release-world!`,
+   `abandon`, `close!`) is dropped silently, as an end that finds `w` given
+   back and released before its handler runs: that end is nobody's
+   business any more. Any other throw of a handler is reported, not
+   raised: it would reach the host thread delivering."
   [s w hs0 site payload]
   (when-not (and (released? w) (given-back? s w))
     (let [hs (handlers-now w hs0)
@@ -216,11 +220,14 @@
       (try (deliver! site payload)
            (catch #?(:clj Throwable :cljs :default) e
              (let [refusal (released-refusal e)]
-               (if (and refusal (not= abandoned-site site) (released? w) (not (given-back? s w)))
+               (cond
+                 (and refusal (released? w) (given-back? s w)) nil
+                 (and refusal (not= abandoned-site site) (released? w))
                  (try (deliver! abandoned-site refusal)
                       (catch #?(:clj Throwable :cljs :default) e2
-                        (core/report! (str "savepoint " abandoned-site " handler") e2)))
-                 (core/report! (str "savepoint " site " handler") e))))))))
+                        (when-not (and (released-refusal e2) (given-back? s w))
+                          (core/report! (str "savepoint " abandoned-site " handler") e2))))
+                 :else (core/report! (str "savepoint " site " handler") e))))))))
 
 (defn- watch-end!
   "Delivers the terminal event of the session's task as `w` sees it, once,
