@@ -379,10 +379,12 @@
 
 (defn- next-seed!
   "The seed of the next instance of `sp`: derived from `sp`'s seed, its
-   address and how many instances of it the session made before."
+   address and how many instances of it the session made before. Keyed by
+   the world's id (unique in the session's family), not the world: the
+   session's count must not keep a given-back world alive."
   [s sp]
   (core/require-body!)
-  (let [k [(:savepoint/world sp) (:savepoint/address sp) (:savepoint/seq sp)]
+  (let [k [(core/world-id (:savepoint/world sp)) (:savepoint/address sp) (:savepoint/seq sp)]
         index (dec (get (swap! (:fork-indices s) update k (fnil inc 0)) k))]
     (derive-seed (::seed sp) (:savepoint/address sp) index)))
 
