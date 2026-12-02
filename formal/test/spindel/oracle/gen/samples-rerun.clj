@@ -2,6 +2,8 @@
 (ns samples-rerun
   (:require [clojure.pprint :as pp]
             [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
 
 (defn sample! [n scenario]
@@ -34,3 +36,26 @@
               (core/rerun! c)
               (assert (= [7 7] (core/value c 2000 :timeout)))
               (finally (stop)))))
+
+;; A rerun admitted while the world is open and processed after its release is refused in its
+;; item (engine #401: refused like write!, nothing committed). The gate is held so the rerun stays
+;; queued while the release lands.
+(defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
+(let [errors (atom [])
+      w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook errors))})
+      c (binding [core/*world* w] (spin 1))
+      _ (assert (= 1 (core/value c 2000 :timeout)))
+      lk (rw/g w rw/W-LOCK)
+      queued #(count (seq (rw/g w rw/W-INGRESS)))]
+  (hs/lock! lk)
+  (let [rerun (future (core/rerun! c))]
+    (assert (wait-until #(= 1 (queued))))
+    (core/release-world! w)
+    (hs/unlock! lk)
+    (#'core/process! w)
+    (deref rerun 2000 ::timeout))
+  (assert (true? (core/await-complete w 2000 :timeout)))
+  (assert (empty? @errors) @errors)
+  (let [log (verify/log w)]
+    (assert (= [false] (keep #(when (= :rerun (first (:item %))) (:accepted %)) log)) log)
+    (spit "formal/test/spindel/oracle/log-sample-87-w.edn" (with-out-str (pp/pprint log)))))

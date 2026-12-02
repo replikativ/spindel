@@ -763,12 +763,118 @@
 (defn- dom14 [F]   ; the row function's lemma `<f>-dom14`: the new row's domain is the old row's
   (let [l (symbol (str (if (seq? F) (first F) F) "-dom14"))]
     (list 'fn '[q9 :- CompRow] (concat (list l) (when (seq? F) (repeat (count (rest F)) '_)) '(q9)))))
+;; ---- T27 (host rerun write) on an idle computation: its validity becomes the sentinel (debtor 0, stamp n = the
+;; allocator, crank 0). The sentinel's own obligations are vacuous (no computation has id 0, `comp-has-zero`); an
+;; entry v naming the invalidated computation stays above the sentinel: stamp v < n, or stamp v = n and then its
+;; recorded rank exceeds the computation's (`deb14`), so crank v > 0. Outside the strict window only (stamp n is not
+;; below the allocator), so the step takes `zs9 = false`.
+(a/theorem deb14-invalidate [n :- Nat, v :- Valid, k :- CompRow]
+  (=> (= (Nat.ble (:stamp v) n) true) (= (deb14 n v k) true) (= (deb14 n v (comp-invalidate-row n k)) true))
+  (intros hl h)
+  (cases hd (Nat.beq (:id k) (:debtor v)))
+  (case [false] (simp only [deb14 comp-invalidate-row hd Bool.not_false Bool.true_or]))
+  (case [true]
+    (simp only [deb14 hd Bool.not_true Bool.false_or Bool.and_eq_true] at h)
+    (have h1 := (And.left h))
+    (cases hi (:idle k))
+    (case [false] (simp only [deb14 comp-invalidate-row hd hi h1 Bool.not_true Bool.not_false Bool.false_or Bool.or_true Bool.and_self]))
+    (case [true]
+      (have hp (= (prec14 v (Valid.mk 0 0 n 0)) true))
+      (cases hs (Nat.blt (:stamp v) n))
+      (case [true] (simp only [prec14 hs Bool.true_or]))
+      (case [false]
+        (have hle := (comp-facts-le-of _ _ hl))
+        (have hlt (Not (< (:stamp v) n))) (intro q) (have q2 := (comp-facts-blt-of _ _ q)) (rw [hs] at q2) (cases q2)
+        (have he (= (:stamp v) n)) (omega)
+        (simp only [hs Bool.false_or] at h1)
+        (have hr (< (:rank k) (:crank v))) (simp only [Nat.blt_eq] at h1) (exact h1)
+        (have hc (= (Nat.blt 0 (:crank v)) true)) (apply comp-facts-blt-of) (omega)
+        (have hb (= (Nat.beq n (:stamp v)) true)) (rw [he]) (exact (Nat.beq_refl n))
+        (simp only [prec14 hs hb hc Bool.false_or Bool.and_self]))
+      (simp only [deb14 comp-invalidate-row hd hi h1 hp tbl-all Bool.not_true Bool.false_or Bool.and_self]))))
+(a/theorem deb14-zero [n :- Nat, u :- Valid, cs :- (List CompRow)]
+  (=> (= (:debtor u) 0) (= (tbl-has comp-id 0 cs) false) (= (tbl-all (deb14 n u) cs) true))
+  (intro hu)
+  (induction cs)
+  (case [nil] (intro h) (simp only [tbl-all]))
+  (case [cons k t ih]
+    (intro h)
+    (cases hk (Nat.beq (:id k) 0))
+    (case [true] (simp [tbl-has comp-id hk] at h))
+    (case [false]
+      (simp only [tbl-has comp-id hk] at h)
+      (simp only [tbl-all deb14 hu hk (ih h) Bool.not_false Bool.true_or Bool.and_self]))))
+(a/theorem ent14-invalidate [cs :- (List CompRow), cid :- Nat, n :- Nat, v :- Valid]
+  (=> (= (ent14 cs n v) true) (= (ent14 (tbl-upd comp-id cid (comp-invalidate-row n) cs) n v) true))
+  (intro h)
+  (simp only [ent14 Bool.and_eq_true] at h)
+  (have d := (tbl-all-upd CompRow comp-id cid (comp-invalidate-row n) (deb14 n v) (deb14 n v)
+               (fn [r :- CompRow, h1 :- (= (deb14 n v r) true), h2 :- (= (Nat.beq (comp-id r) cid) true)] (deb14-invalidate n v r (And.left h) h1))
+               (fn [r :- CompRow, h1 :- (= (deb14 n v r) true), h2 :- (= (Nat.beq (comp-id r) cid) false)] h1) cs (And.right h)))
+  (simp only [ent14 (And.left h) d Bool.and_self]))
+(a/theorem i14-idle-entries-invalidate [cs :- (List CompRow), cid :- Nat, n :- Nat]
+  (=> (= (tbl-has comp-id 0 cs) false) (= (i14-idle-entries-ok cs n) true)
+      (= (i14-idle-entries-ok (tbl-upd comp-id cid (comp-invalidate-row n) cs) n) true))
+  (intros h0 h)
+  (have z0 (= (tbl-has comp-id 0 (tbl-upd comp-id cid (comp-invalidate-row n) cs)) false))
+  (rw [(tbl-has-upd CompRow comp-id cid 0 (comp-invalidate-row n) (comp-invalidate-row-comp-id n) cs)]) (exact h0)
+  (simp only [i14-idle-entries-ok] at h) (simp only [i14-idle-entries-ok])
+  (apply (tbl-all-upd CompRow comp-id cid (comp-invalidate-row n) (ivc14 cs n) (ivc14 (tbl-upd comp-id cid (comp-invalidate-row n) cs) n) _ _ cs h))
+  (intros r hr hx)
+  (have z := (deb14-zero n (Valid.mk 0 0 n 0) (tbl-upd comp-id cid (comp-invalidate-row n) cs) (rfl) z0))
+  (have hn := (comp-facts-ble-of n n (Nat.le_refl n)))
+  (simp only [ivc14 ent14 comp-invalidate-row tbl-all z hn Bool.and_self Bool.or_true])
+  (intros r hr hx)
+  (cases hi (:idle r))
+  (case [false] (simp only [ivc14 hi Bool.not_false Bool.true_or]))
+  (case [true]
+    (simp only [ivc14 hi Bool.not_true Bool.false_or] at hr) (simp only [ivc14 hi Bool.not_true Bool.false_or])
+    (exact (tbl-all-mono Valid (ent14 cs n) (ent14 (tbl-upd comp-id cid (comp-invalidate-row n) cs) n)
+             (fn [v :- Valid, hv :- (= (ent14 cs n v) true)] (ent14-invalidate cs cid n v hv)) (:validity r) hr))))
+(a/theorem awake-invalidate [cs :- (List CompRow), cid :- Nat, n :- Nat, d :- Nat]
+  (=> (= (awake cs d) true) (= (awake (tbl-upd comp-id cid (comp-invalidate-row n) cs) d) true))
+  (intro h) (simp only [awake] at h) (simp only [awake])
+  (exact (tbl-all-upd CompRow comp-id cid (comp-invalidate-row n) (not-idle-if-id d) (not-idle-if-id d)
+           (fn [r :- CompRow, h1 :- (= (not-idle-if-id d r) true), h2 :- (= (Nat.beq (comp-id r) cid) true)] h1)
+           (fn [r :- CompRow, h1 :- (= (not-idle-if-id d r) true), h2 :- (= (Nat.beq (comp-id r) cid) false)] h1) cs h)))
+(a/theorem dep-queued-invalidate [xq :- (List Nat), cs :- (List CompRow), cid :- Nat, n :- Nat, e :- EdgeRow]
+  (=> (= (i14-idle-dep-queued xq cs e) true) (= (i14-idle-dep-queued xq (tbl-upd comp-id cid (comp-invalidate-row n) cs) e) true))
+  (intro h)
+  (simp only [i14-idle-dep-queued Bool.or_eq_true] at h) (simp only [i14-idle-dep-queued Bool.or_eq_true])
+  (cases h)
+  (case [inl a] (exact (Or.inl a)))
+  (case [inr b] (cases b)
+    (case [inl c1] (exact (Or.inr (Or.inl c1))))
+    (case [inr c2] (exact (Or.inr (Or.inr (awake-invalidate cs cid n _ c2)))))))
+(a/theorem i14-validity-raw-t27-invalidate [zq9 :- (List Nat), zw9 :- (List Nat), zs9 :- Bool, w :- World, cid :- Nat]
+  (=> (= zs9 false) (= (i14-validity-raw zq9 zw9 zs9 w) true) (= (i14-validity-raw zq9 zw9 zs9 (t27-invalidate w cid)) true))
+  (intros hz h)
+  (have hs := (i14-validity-raw-well-formed zq9 zw9 zs9 w h))
+  (have p := (i14-validity-raw-keys-ok-parts zq9 zw9 zs9 _ _ _ (i14-validity-raw-rest-of zq9 zw9 zs9 w h)))
+  (have e1 := (i14-idle-entries-invalidate (:comps w) cid (:next-id w) (comp-has-zero w hs) (And.left p)))
+  (have e2 := (tbl-all-mono EdgeRow (i14-idle-dep-queued zq9 (:comps w)) (i14-idle-dep-queued zq9 (tbl-upd comp-id cid (comp-invalidate-row (:next-id w)) (:comps w)))
+                (fn [e :- EdgeRow, he :- (= (i14-idle-dep-queued zq9 (:comps w) e) true)] (dep-queued-invalidate zq9 (:comps w) cid (:next-id w) e he))
+                (:edges w) (And.left (And.right p))))
+  (have e3 := (tbl-all-mono Nat (awake (:comps w)) (awake (tbl-upd comp-id cid (comp-invalidate-row (:next-id w)) (:comps w)))
+                (fn [d :- Nat, hd :- (= (awake (:comps w) d) true)] (awake-invalidate (:comps w) cid (:next-id w) d hd)) zw9 (And.left (And.right (And.right p)))))
+  (have e4 (= (Bool.or (Bool.not zs9) (tbl-all (i14-stamps-below (:next-id w)) (tbl-upd comp-id cid (comp-invalidate-row (:next-id w)) (:comps w)))) true))
+  (simp only [hz Bool.not_false Bool.true_or])
+  (exact (i14-validity-raw-intro zq9 zw9 zs9 _ (well-formed-t27-invalidate w cid hs)
+           (i14-validity-raw-keys-ok-intro zq9 zw9 zs9 _ _ _ e1 e2 e3 e4))))
+
 (tree/part! VQ
   :over '{well-formed-await-raw i14-validity-raw-await-raw
           well-formed-track-raw i14-validity-raw-track-raw
           well-formed-t22-host-await       i14-validity-raw-t22-host-await
           well-formed-t8-observe-any-kind   i14-validity-raw-t8-observe-any-kind
-          well-formed-take-park i14-validity-raw-take-park}
+          well-formed-take-park i14-validity-raw-take-park
+          well-formed-t27-invalidate i14-validity-raw-t27-invalidate}
+  ;; ---- facts: T27's invalidation (its sentinel's stamp is the allocator) holds outside the strict window only;
+  ;; every step is outside it (`zs9 = false` from `i14-validity-raw-raw`'s callers), transition forwards it
+  :ctx '{well-formed-t27-invalidate [(= zs9 false)]}
+  :own '{well-formed-raw [hzs (= zs9 false)]
+         well-formed-host-guarded-transition [hzs (= zs9 false)]
+         well-formed-transition [hzs (= zs9 false)]}
   ;; ---- sites: a computation edit by a waking row goes through i14-validity-raw-comp-wake
   :sites (tree/row-sites 'well-formed-comp-upd wake-rows (fn [F] (list 'i14-validity-raw-comp-wake 'zq9 'zw9 'zs9 'w 'x F 'hid 'hp (dom14 F) 'h0))))
 
@@ -2345,7 +2451,7 @@
   (case [false] (have e1 := (step-refuse w it ha)) (simp only [e1 refuse]) (exact h))
   (case [true]
     (have e2 := (step-accepted w it ha)) (rw [e2])
-    (have r0 := (i14-validity-raw-raw (List.nil Nat) (List.nil Nat) false w it h))
+    (have r0 := (i14-validity-raw-raw (List.nil Nat) (List.nil Nat) false w it (rfl) h))
     (exact (i14-validity-raw-of-i14-validity-rule-r _ (i14-validity-rule-r-rule-r _ (trc-raw w it hga hg hgy) (i12-ranks-raw w it hk) (i14-validity-rule-r-of-i14-validity-raw (List.nil Nat) false _ r0 (dep-active-of-i7-idle _ (i7-idle-raw w it hg))) hs)))))
 (a/theorem i14-ordered-empty [] (= (i14-ordered empty-world) true) (rfl))
 

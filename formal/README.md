@@ -3,8 +3,12 @@
 A machine-checked model of the engine in `src/org/replikativ/spindel/` and of its specification
 `docs/engine-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
 kernel and tactics in Clojure syntax). Every namespace is checked by the ansatz kernel when it loads;
-there is no `sorry`, `admit` or axiom, and only Lean's `Init` is used (no Mathlib). The model is not
-part of the spindel jar (`build.clj` packages `src/` only). The ansatz version is pinned in `deps.edn`.
+there is no `sorry`, `admit` or axiom of its own, and only Lean's `Init` is used (no Mathlib).
+`spindel.trust-test` walks the kernel dependency closure of the headline theorems: it holds no `sorryAx`
+and only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`; `sys-reach-rinv` needs
+`propext` only), and the test pins each headline's statement and the meaning of the definitions it
+mentions. The model is not part of the spindel jar (`build.clj` packages `src/` only). The ansatz
+version is pinned in `deps.edn`.
 
 ## What is proved, in plain words
 
@@ -17,7 +21,10 @@ leaves the world unchanged.
   predicates that together state the invariants of spec §6 (table below).
 - `inv-empty`: the empty world satisfies `inv`.
 - `inv-step`: every item, accepted or refused, keeps `inv`; the only premise is `inv w`.
-- `reach-inv`: every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`.
+- `inv-bump`: skipping an id keeps `inv` (the worlds of a family share one allocator, so a world's
+  `next-id` jumps past the ids its siblings take).
+- `reach-inv`: every world reachable from the empty world by steps and skips (`WorldReach`) satisfies
+  `inv`.
 - `l5-safety-total` (L5, safety half): in a world satisfying the invariant where no slice can run, a
   demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
   run, or a parked task that is not blocked.
@@ -33,7 +40,8 @@ release, joins, owned forks, seal and merge, transfer and fork-local retirement 
 system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 
 - `sys-reach-inv`: every system reachable from an initial one (`SysReach`: `init` and one constructor
-  per operation, 29, each with the guard the engine guarantees as a premise) satisfies `sysinv`
+  per operation, 29, each with the guard the engine guarantees as a premise, and one for an allocator
+  skip in a cell) satisfies `sysinv`
   (`spindel.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
   live complete cell is ready (released, no run, every kid done, no marker); every live world is
   quiet-compatible; the host joins are well formed.
@@ -63,7 +71,7 @@ or an `ON DELETE CASCADE` that deletes row by row and is consistent again only w
 The proof has four layers.
 
 1. **A step is a raw transition followed by Rule R.** `world-step w it = then-rule-r (raw w it)`. `raw` applies
-   the item (`transition`, a case split over the 49 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
+   the item (`transition`, a case split over the 51 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
    accepted await). `then-rule-r` runs Rule R (`rule-r`: rounds of `normalize` then `rule-r-filter`, bounded
    by fuel) if the item was accepted, and keeps the input world if it was refused.
 2. **Every transition is glue around primitive edits.** The glue is case splits on a lookup or a guard,
@@ -182,7 +190,7 @@ Kernel names are global; find a name with `grep -rn "(a/theorem NAME \["` (or `a
 
 1. `inv`, `inv-step`, `WorldReach`, `reach-inv` (`top`): the headline and its four-line induction.
 2. `World` (`state`), `Item` (`step`): the state (11 row tables, `pins`, `pending-act`, `released`,
-   `next-id`) and the 49 items.
+   `next-id`) and the 51 items.
 3. `world-step`, `raw`, `then-cancel-losers`, `then-rule-r`, `transition` (`engine`), `rule-r`, `rule-r-round` (`rule`): what a
    step is.
 4. `well-formed`, `well-formed-parts`, `well-formed-intro` (`edits`): the base every part sits on.
@@ -214,14 +222,15 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | Part | Namespaces | What |
 |------|------------|------|
 | Transition system | `state`, `edits`, `reach`, `retain`, `step`, `rule`, `engine` | tables and rows; primitive table edits and the base invariant `well-formed`; least fixpoints and worklists; retention (`live`, storage, Rule R's filter); the `Item` type and raw transitions; Rule R and the cancel family; the transitions that create runs, `raw` and `world-step` |
-| | `ledger`, `owned` | the task/scope completion ledger (derived); owned forks as world operations |
+| | `ledger`, `owned`, `world-close`, `cleanup` | the task/scope completion ledger (derived); owned forks as world operations; world close and the owned-child acknowledgement ledger (Z#66 slice 2); lexical finalizer control (Z#66 slice 1: tokens, waits, boundaries) |
 | Predicates | `inv`, `local` | one executable Bool predicate per invariant of spec §6 (the tripwires the oracle runs), the spec's literal readings `lit-*`, I13 as guard lemmas, L1, I9 and I10's slice half; Z#77's LOC1/LOC2 |
-| Headline, layer 1 | `top` | `inv`, `inv-step`, `WorldReach`, `reach-inv` |
+| Headline, layer 1 | `top`, `skip` | `inv`, `inv-step`, `inv-bump` (an id taken by a sibling world), `WorldReach`, `reach-inv` |
 | Layer-1 invariant proofs | `inv.*` | the bundle chain `chain-start ⊂ … ⊂ chain` (next section), one namespace per invariant |
 | | `inv.members.*` | h-mem2 (the bundle `current-members`, P11), one namespace per group of transitions |
-| Progress | `progress.*` | fuel sufficiency and termination (P1–P12), L2 measures, L5 safety |
+| Progress | `progress.*` | fuel sufficiency and termination (P1–P12), L2 measures, L5 safety; `progress.z59`, `progress.z59-step`: Z#59 (leaves, not on the headline) |
+| I15 | `inv.i15`, `inv.i15-witness` | I15 coherence of results over a producer tape (not part of `inv`; universal preservation open) |
 | Completion (C1, C1c) | `completion.*` | released and quiet worlds, completion stability, open scopes, draining of inherited markers |
-| Layer 2 | `layer2.sys`, `layer2.skip`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`bump`); `sysinv`, `SysReach`, `sys-reach-inv` |
+| Layer 2 | `layer2.sys`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`sys-skip`); `sysinv`, `SysReach`, `sys-reach-inv` |
 | Physical | `layer2.mvcc` | the MVCC row representation (tokens, versions, copy maps), `mv-refinement` |
 | Utilities | `util` | function update at a Nat key (`fupd`) |
 | Proof layout | `pres.part`, `pres.frames`, `pres.exempt`, `pres.tree` | part definitions: the base proof as data, the bundle record, the primitive cells, `defpart` (part); footprints of the primitive edits and views of the parts (frames); the exemption forms and their uniform names; the generic step tree (`pres-<x>`, `part!`, `restate!`) that gives every part its composite lemmas |
@@ -301,7 +310,7 @@ messages and messages from that time use the old names. Kernel names did not cha
 | `quiet` | `completion.quiet` | `l5` | `progress.l5` |
 | `qworld` | `completion.quiet-world` | `z59` | `progress.z59` |
 | `lstab` | `completion.stable` | `sys` | `layer2.sys` |
-| `oscope` | `completion.open-scopes` | `skip` | `layer2.skip` |
+| `oscope` | `completion.open-scopes` | `skip` | `skip` (was `layer2.skip`) |
 | `drained` | `completion.drained` | `systop` | `layer2.top` |
 | `cow` | retired (superseded by `layer2.mvcc`; `fupd` is in `util`) | `mvcc` | `layer2.mvcc` |
 
@@ -431,40 +440,43 @@ letter, and the parts had two- and three-letter names; "Old kernel names" above 
 
 ## Invariant table
 
-Status: **proved**: a theorem from `inv`, or a step theorem whose only premise is its bundle;
-**partial**: some clauses proved, the rest named; **oracle only**: an executable predicate checked on
-replayed engine states, no theorem; **open**: neither; **out of scope**: not modelled, by design.
+The status of every §6 item, P1–P12, D0 and G5, with its theorems (file:line) and its gap, is in
+[`STATUS.md`](STATUS.md), generated from `dev/status/status.edn` and checked by `spindel.status-test`;
+it is the one place that says what is proved. In short: I5, I9, I10, I13 (as guard theorems), I14,
+I4, L1, L3, L4 and L5's safety half are proved for every world reachable by `Item`s; I8 under the model-only guard
+`cur-closed` (P10 open); I1, I2, I3, I6, I7, I11a, I12, I15 and I16 are partial; I11b is a census
+gate. This table only maps each item to the executable predicates that state it.
 
-| Spec | Predicate | Theorem (namespace) | Status |
-|------|-----------|---------------------|--------|
-| I1 ownership | `inv-i1`, `lit-i1-scope`, `lit-i1-own`, `lit-i1-runs` | `step-lit-i1-total` (`inv.i1-runs`), `step-lit-i1-scope-total` (`inv.i1-scopes`), `step-lit-i1-owners-total` (`inv.i1-owners`) | proved (model readings Z#23, Z#25, Z#26) |
-| I2 referential integrity | `edges-ref-ok` (in `well-formed`), `act-runs-alive`, member facts of `current-members`, `basis-target-present` | `step-well-formed-total`, `step-chain-start`, `i2-live-basis-target`, `i2-live-basis-after-comp-del`, `i2-live-basis-after-filter`, `i2-member-edge-after-filter` (`inv.base`), `step-chain` (`inv.members.step`) | Partial. Both bases of an awake live computation point into live. An existing member of those bases survives deletion of a computation outside live and Rule R filtering. The filter keeps existing member edges of every activation in a normalized world. Basis validity across raw edits and provisional demotions, and member existence across raw and normalize for task and stale computation runs, remain open. |
-| I3 liveness | `i3` | `step-i3-inv` (`completion.quiet-world`); part of `inv` | proved |
-| I4 work reachable | `normalized-runs`, `r3-ok` (in `i1-runs`) | `step-i4-p3` (`inv.base`, accepted steps; a refusal changes nothing), `step-chain-to-i1-runs` (`inv.i1-runs`) | proved |
-| I5 consumption | `wait-cred-ok`, `lit-i5-dep-final`, `i5-seen` | `step-i5-wait` (`inv`), `step-lit-i5-dep-final-total` (`inv.i5`), `step-i5-seen-total`, `step-i5-total` (`inv.base`) | proved |
-| I6 continuation placement | sealed waiter dispatch | `sealed-continuation-placement` (`cleanup`) | proved at the opaque cleanup boundary; general placement inside host continuations is outside the model |
-| I7 idle shape | `inv-i7`; `dna` (in `i14-ordered`); `lit-i7-basis` | `step-lit-i7-total`, `step-lit-i7-basis-total` (`inv.base`), `i7-idle-not-creditor`, `i7-idle-basis-of` (`inv.idle`) | The whole-step invariant gives an empty basis and no run, adoption or outgoing edges on idle computations. The absence of incoming dep edges follows from I14. Absence of incoming wait and observe edges remains open. |
-| I8 closed scopes | `lit-i8-runs`, `lit-i8-sources` | `step-lit-i8-total` (`inv.i8`) | proved, under the model-only guard `cur-closed` (P10, open) |
-| I9 unwinding | `inv-i9`, `lit-i9-res`, `edge-kinds` | `step-i9` (`inv`), `step-lit-i9-res-total` (`inv.base`), `step-edge-kinds` (`inv.members.cascade`) | proved for ordinary steps; the lexical lemmas cover T23 entry, T24 wait, T25 delivery, T26's boundary exit and Rule R (`lexical-i9-after-rule-r`) |
-| I10 runs | `lit-i10-current`, `inv-i10-comp`, `inv-i10-task`, `inv-i10-slice` | `step-lit-i10-current-total` (`inv.i10`), `alive-run-latest-i10-comp` (`inv.alive-runs`), `step-lit-i10-task-total` (`inv.base`), `step-i10-slice` (`inv`) | proved |
-| I11a retention from obligations | `inv-i11a` | `step-i11a-total` (`inv.i11`) | proved for ordinary steps; `lexical-boundary-obligation`, `lexical-head-preserves-i11` and `lexical-exit-preserves-i11` cover the cleanup root and conditional preservation after a boundary update or exit with a failure report |
-| I11b bounded fan-out | none | none | Census and engine regressions bound the basis across completed runs and sixteen interrupted replacements. |
-| I12 rank | `ranks-ok` (in `i12-ranks`) | `step-ranks` (`inv.rank-step`), `step-rank-total` (`inv.base`), `await-cycle-sound`, `raise-layer-bounded`, `raise-old-arc-layer` (`inv.rank`), `current-members-cycle-converged`, `await-cycle-iff`, `await-reachable-debtor-refused` (`inv.members.await-fill`), `raise-fuel-length` (`progress.casc`) | Rank order is preserved. The graph precheck is exact, and such a cycle forces the model's whole T6 step to refuse unchanged. T6 can also refuse on rank-raise exhaustion. The loop receives `1 + #comps × (1 + #edges)` pops after insertion. Each old computation arc raises a static layer bounded by the number of computations. Charging all jobs after the proposed insertion and engine tag equivalence remain open. The oracle requires unchanged allocator, effect index and cursor evidence for the cycle refusal in [sample 44](test/spindel/oracle/log-sample-44-w.edn) and the B8 refusal in [sample 64](test/spindel/oracle/log-sample-64-w.edn). |
-| I13 coherence as guards | guard lemmas | `i13-fire-dep-live`, `i13-fire-dep-stale`, `i13-fire-wait-stale`, `i13-complete-stale`, `i13-complete-raw-stale` (`inv`), `t9-computation-wait-live` (`step`) | Explicit T9 coherent-result delivery requires a live computation debtor. T14 sends a separate cancellation notification. |
-| I14 validity acyclic | `vsucc14`, `i14-ordered` | `step-i14-total` (`inv.i14`) | proved |
-| I15 coherence of results | `i15`, `i15-after` ([inv.i15](src/spindel/inv/i15.clj)), `verify/coherence-hook` records producer witnesses for `oracle/replay` | `i15-live-dep-seen`; [`i15-restart-completion-regression`](test/spindel/inv/i15_certificate_test.clj) proves coherence through T12 on the skipped-read trace. `i15-rewired-loser-after-t12` proves the reversed await-any trace coherent. The producer tape retains immutable final deliveries across collection. Only mutable reads require matching edges or validity entries (`i15-final-read-after-t12`, `i15-collected-final-after-t12`). Nested settlement supplies the parked parent's producer tape (`i15-parked-settle-after-t12`). Bare I15 does not constrain an active tape: `i15-t12-empty-tape-pre/post` refute unqualified induction. Universal preservation with a reachable, accurate tape and captured prefixes remains open. | [delivered-read, restart and dirty-demotion regressions](test/spindel/inv/i15_test.clj), [projection checks](test/spindel/oracle/i15_test.clj) including equal-value writes |
-| I16 / LOC1, run half: a run of a fork-local task has a fork-local run scope | `loc1-run` | `loc1-runs` (`local`) | proved (in every world) |
-| I16 / LOC1, task half: a task owned by a fork-local scope is fork-local | `loc1-task` | `loc1-fresh-task-under-local`, `loc1-unmarked-detach-refused`, `loc1-filter-world`, `loc1-loc2-remove-if-empty` (`local`) | Fresh spawn inherits locality. Detach refuses moving an unmarked task into a local scope. Empty-subtree removal and Rule R filtering preserve LOC1. The other raw and normalization frames remain open. |
-| I16 / LOC2: no fork marker is owned by a fork-local scope | `loc2` | `own-local-refused` (`engine`), `loc2-t-own`, `loc2-filter-world`, `loc1-loc2-remove-if-empty` (`local`) | The `own` item rejects a local owner and preserves LOC2. Empty-subtree removal and Rule R filtering preserve LOC2. The other raw and normalization frames remain open. |
-| I16 / LOC3: a pending retirement precedes every item | `rinv` | `sys-reach-rinv` (`layer2.top`) | proved |
-| Z#77 `retire-clean` / `retire-quiet` | every run selected at T28 entry is absent from `runs` and `cleanup` after T28, and every surviving fork-local task has a result | `cancel-acts-erases-owned-resource-edges`, `retire-pre-removes-owned-resource`, `retire-quiet-results` (`local`), `cleanup-absent-without-run` (`completion.quiet-world`), `l2-measure-run-cascade-retirement`, `retire-fold-keeps-absence` (`progress.measures`) | Cancellation erases every resource edge whose creditor is an activation of the owner, so preparation removes an owned listed resource under `resource-waiters-owned`. A queued T13 retires a cleanup-ready run and later T28 iterations preserve absence. Whole T28 still needs step preservation of resource ownership and a proof of cleanup readiness after preparation and completion. |
-| Z#69 scope parents acyclic | `scopes-acyclic` | `step-acyc` (`inv.acyclic`) | proved (alongside chain-start; not part of `inv`) |
-| L1 prompt reclamation | — | `step-l1-total`, `step-l1-comp-total`, `step-l1-run-total` (`inv.base`) | proved for accepted steps. P1 discharges live convergence and P2 discharges normalization from `chain-start` for the computation and run cases. |
-| L2 join | measure `mu-f`, bundle `l2-measure`, `retired-after` | `l2-eventually-retires-under-selection`, `l2-retirement-persists`, `l2-retirement-census`, `l2-world-quiet-under-census` (`progress.measures`), `step-t21-released`, `released-trace-suffix`, `l2-world-quiet-after-t21` (`completion.quiet-world`) | T21 supplies the persistent released suffix. Fair cleanup selection retires each done run. An eventual quiet world follows from a finite census covering every later run, eventual completion or disappearance of each census member, and eventual permanent absence of fork markers. The [release regression](test/spindel/oracle_test.clj) checks an adoption task and its child. The outstanding operational proof must derive census coverage, ordinary progress and marker removal from the release and fairness rules. For Z#66, `last-cleanup-slice-retirable` establishes the final retirement predicate; the extended progress measure for suspending cleanup and child acknowledgements remains open. |
-| L3 serial execution | `inv-i10-slice` | `step-i10-slice`, `step-d0` (`inv`), `step-d0-total` (`inv.base`), `reach-d0` (`top`) | at most one run holds the slice in any reachable committed world. Host ingress is outside the model. |
-| L4 no resurrection | `raw-token-ok` | `step-l4` (`engine`) | proved |
-| L5 admission, safety half | `quiescent`, `comp-waiting` | `l5-safety-total` (`inv.members.step`), `derive-run-l-converges` (`reach`), `blocked-converged-all`, `l5-unblocked-member` (`progress.measures`) | The third disjunct is a parked task in the cone that is not blocked. The blocked-set computation converges and every parked vertex outside it has an unfilled non-leaf member outside it. The remaining cycle proof must turn that member into another vertex of a finite wait graph with a successor when the first two alternatives are excluded. |
-| L5 admission, liveness half | `l5-dispatchable`, `l5-fair-selection` | `l5-dispatch-accepted`, `l5-eventually-dispatches` (`progress.measures`) | proved under weak fairness of T11 selection. Continuous eligibility from a suffix leads to an accepted dispatch at a finite index in that suffix. |
+| Spec | Predicate |
+|------|-----------|
+| I1 ownership | `inv-i1`, `lit-i1-scope`, `lit-i1-own`, `lit-i1-runs` |
+| I2 referential integrity | `edges-ref-ok` (in `well-formed`), `act-runs-alive`, member facts of `current-members`, `basis-target-present` |
+| I3 liveness | `i3` |
+| I4 work reachable | `normalized-runs`, `r3-ok` (in `i1-runs`) |
+| I5 consumption | `wait-cred-ok`, `lit-i5-dep-final`, `i5-seen` |
+| I6 continuation placement | sealed waiter dispatch |
+| I7 idle shape | `inv-i7`; `dna` (in `i14-ordered`); `lit-i7-basis` |
+| I8 closed scopes | `lit-i8-runs`, `lit-i8-sources` |
+| I9 unwinding | `inv-i9`, `lit-i9-res`, `edge-kinds` |
+| I10 runs | `lit-i10-current`, `inv-i10-comp`, `inv-i10-task`, `inv-i10-slice` |
+| I11a retention from obligations | `inv-i11a` |
+| I11b bounded fan-out | none |
+| I12 rank | `ranks-ok` (in `i12-ranks`) |
+| I13 coherence as guards | guard lemmas |
+| I14 validity acyclic | `vsucc14`, `i14-ordered` |
+| I15 coherence of results | `i15`, `i15-after` ([inv.i15](src/spindel/inv/i15.clj)), `verify/coherence-hook` records producer witnesses for `oracle/replay` |
+| I16 / LOC1, run half: a run of a fork-local task has a fork-local run scope | `loc1-run` |
+| I16 / LOC1, task half: a task owned by a fork-local scope is fork-local | `loc1-task` |
+| I16 / LOC2: no fork marker is owned by a fork-local scope | `loc2` |
+| I16 / LOC3: a pending retirement precedes every item | `rinv` |
+| Z#77 `retire-clean` / `retire-quiet` | every run selected at T28 entry is absent from `runs` and `cleanup` after T28, and every surviving fork-local task has a result |
+| Z#69 scope parents acyclic | `scopes-acyclic` |
+| L1 prompt reclamation | — |
+| L2 join | measure `mu-f`, bundle `l2-measure`, `retired-after` |
+| L3 serial execution | `inv-i10-slice` |
+| L4 no resurrection | `raw-token-ok` |
+| L5 admission, safety half | `quiescent`, `comp-waiting` |
+| L5 admission, liveness half | `l5-dispatchable`, `l5-fair-selection` |
 
 **Layer 2.** `sys-reach-inv` (`layer2.top`) gives, in every reachable system: `sinv` (F5: every live
 world satisfies `inv`), `pinv` (every live publication's basis does), `cinv` (completion soundness),
@@ -503,8 +515,10 @@ reachable slot separation invariant and the correspondence for row edits, releas
 | P12 | I14 acyclic | proved | `step-i14-total` (`inv.i14`) |
 
 Fuel with no sufficiency theorem (fuel is a parameter, convergence a checked flag): the I12 raise loop
-(an exhausted raise refuses T6), Derive/blocked (`blocked-complete` assumes `blocked-converged`), the
-dirty cone and `cur-scope`.
+(an exhausted raise refuses T6), the dirty cone and `cur-scope`. The Derive/blocked worklist always
+converges (`blocked-converged-all`, `progress.measures`); its completeness against `Derive`
+(`blocked-complete`, `engine`) still takes a closure premise (every non-leaf member debtor of a candidate
+is a candidate), which is not proved for reachable worlds and which no headline theorem uses.
 
 ## Trust boundary
 
@@ -512,14 +526,22 @@ dirty cone and `cur-scope`.
   loads. Generated theorems (the tree's) are checked like hand-written ones.
 - **Model against spec.** The model's predicates and transitions are read against
   `docs/engine-spec.md`; the namespaces' docstrings name the spec items they cover and list the
-  readings where the model differs from the spec's wording (engine.clj's B1-B10, rule.clj's readings,
+  readings where the model differs from the spec's wording (engine.clj's B1-B24, rule.clj's readings,
   inv.clj's predicates).
 - **Model against engine: the oracle.** The engine is not verified. `test/spindel/oracle.clj` replays
-  commit logs recorded from the engine (samples 1-65 in `test/spindel/oracle/`, generated by
+  commit logs recorded from the engine (samples 1-86 in `test/spindel/oracle/`, generated by
   `oracle/gen/`) through `world-step` and the layer-2 operations, and compares every committed state
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
+- **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
+  `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
+  (1,133 steps of 54 samples covering 44 of the 51 `Item` kinds, `rerun` included; worlds below 6k
+  printed characters) as a kernel theorem `world-step W it = Outcome.mk W' a` by `rfl`, and `inv` of
+  each sample's last kept world: on those traces the compiled and the kernel definitions agree. A
+  perturbed output world fails `rfl` (`certificate-discriminates`). Never certified: `append`, `close`,
+  `fire`, `own`, `owned-done`, `drain`, `retire-local`. Larger worlds, family logs and generated programs are not certified (ansatz gaps
+  28, 29 in `notes/ansatz-fixes.md`).
 - **Premises of the reachability inductives** (`SysReach`, `layer2.mvcc`'s `MReach`) are the guards the
   engine guarantees. They are assumptions about the engine, checked only through the oracle.
 
@@ -541,6 +563,9 @@ says how to run it).
 
 ## Notes
 
+- `STATUS.md`: one row per §6 item, P1–P12, D0 and G5 with its status, theorems and gap (generated,
+  checked by `spindel.status-test`).
+- `docs/readings.md`: every place the model reads the spec non-literally, with its decision.
 - `notes/LAYER2.md`: the design note for layer 2.
 - `notes/ansatz-fixes.md`: the ansatz gaps found by the model and the obligations tracker;
   `notes/ansatz-gaps.md`: their repros.

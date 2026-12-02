@@ -227,7 +227,8 @@
 (def ^:const W-CLOSE-FAILURES 66) ; current close report, ordered by run and lexical unwind
 (def ^:const W-CLOSE 67) ; request cut and shared terminal report, fresh in each world
 (def ^:const W-CLOSING-KIDS 68) ; strong until the owner processes this token's acknowledgement
-(def ^:const W-SIZE 69)
+(def ^:const W-PURPLE 69) ; rows that may have lost their last root path: Rule R's backward search (§10.10)
+(def ^:const W-SIZE 70)
 
 ;; Scope
 (def ^:const S-PARENT 2)
@@ -242,7 +243,9 @@
 (def ^:const S-TASK 11)      ; C1c: a run scope's task, recorded when the scope is materialized
 (def ^:const S-COMPLETE 12)  ; C1c: the scope row was removed (Z#18); set once
 (def ^:const S-LOCAL 13)     ; Z#77: the run scope of a fork-local task or a scope below one (fixed at creation)
-(def ^:const S-SIZE 14)
+(def ^:const S-RUN 14)       ; a run scope's run (set when materialized): the reverse of run -> run scope
+(def ^:const S-DEAD 15)      ; found outside live by Rule R's search, which then queued its parent (once)
+(def ^:const S-SIZE 16)
 
 ;; Debtor rows (computation, source, task)
 (def ^:const WORLD 2)
@@ -283,7 +286,10 @@
 (def ^:const C-REJ 35)       ; Z#83: keyed basis rows the current run rejected, adoption rows until T12 or the next cut removes them from the basis; vector or nil
 (def ^:const C-UNREAD 36)    ; unread INS tail length; after reshape, map by [at debtor-id] until INS is reordered
 (def ^:const C-STARTED 37)   ; survives retirement and demotion, including an unfinished first run
-(def ^:const C-SIZE 38)
+(def ^:const C-CREATOR 38)  ; the computation whose basis or adoption lists hold this row, while they do (reverse pointer, §10.10)
+(def ^:const C-BASES 39)    ; holders of adoption baselines on this row: nil, the holder row (one baseline), or a persistent map holder ID -> [holder count]
+(def ^:const C-DOOMED 40)   ; demoted by Rule R with nothing to keep: removed (when REFS reaches 0)
+(def ^:const C-SIZE 41)
 
 ;; Task
 (def ^:const K-BODY 12)
@@ -298,7 +304,9 @@
 (def ^:const K-SROW 21)      ; C1c: its run's scope row, once materialized (outlives the run)
 (def ^:const K-COMPLETE 22)  ; C1c: done, run retired, run scope removed or never made; set once
 (def ^:const K-LOCAL 23)     ; Z#77: fork-local (fixed at creation)
-(def ^:const K-SIZE 24)
+(def ^:const K-CREATOR 24)  ; as C-CREATOR
+(def ^:const K-BASES 25)    ; as C-BASES
+(def ^:const K-SIZE 26)
 
 ;; Source
 (def ^:const X-KIND 12)

@@ -41,7 +41,6 @@
             [spindel.engine :as en]
             [spindel.inv :as inv]
             [spindel.oracle :as o]
-            [spindel.rerun :as rerun]
             [spindel.layer2.sys :as sys]
             [spindel.local :as lc]))
 
@@ -276,7 +275,7 @@
 ;; a task parked on a timer and a task parked on an offload. The child's first turn settles the
 ;; inherited offload with err ::forked (the timer stays armed) and the child writes the signal;
 ;; the parent's offload completes on its own. The worlds share one allocator: the replay raises
-;; `next-id` between items (`o/align`, kept by `spindel.layer2.skip/chain-to-marks-waiting-skip-ids`).
+;; `next-id` between items (`o/align`, kept by `spindel.top/inv-bump`, `WorldReach.skip`).
 (deftest sample-14-fork
   (let [pl (o/read-log "test/spindel/oracle/log-sample-14-parent.edn")
         cl (vec (filter :proj (o/read-log "test/spindel/oracle/log-sample-14-child.edn")))
@@ -1208,6 +1207,15 @@
       (is (= (count log) (:checked res)))
       (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (str "sample " n)))))
 
+(deftest queued-rerun-refused-after-release
+  ;; sample 87 (oracle/gen/samples-rerun.clj): a rerun admitted while the world is open, processed
+  ;; after its release, is refused in its item (engine #401; model: `host-item (rerun c)`)
+  (let [log (o/read-log (str dir "log-sample-87-w.edn"))
+        res (o/replay log :strict? true)]
+    (is (= [false] (keep #(when (= :rerun (first (:item %))) (:accepted %)) log)))
+    (is (= (count log) (:checked res)))
+    (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)))))
+
 (deftest forced-restart-takes-priority-over-a-fired-edge
   (let [log (o/read-log (str dir "log-sample-86-w.edn"))
         before (vec (take-while #(not= :rerun (first (:item %))) log))
@@ -1216,7 +1224,7 @@
         [_ _ debtor] (:item (first (filter #(= :track (first (:item %))) before)))
         write (:item (o/adapt :table {:w world} [:write debtor 42]))
         fired (:world (en/world-step world write))
-        forced (:world (en/then-rule-r (rerun/t27-rerun fired cid)))]
+        forced (:world (en/world-step fired [(o/ctor-idx :rerun) cid]))]
     (is (some? (en/entry-edge fired cid)))
     (is (true? (:restart (s/comp-find forced cid))))
     (is (nil? (en/entry-edge forced cid)))
