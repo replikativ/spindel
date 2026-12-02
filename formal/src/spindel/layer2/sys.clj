@@ -116,12 +116,16 @@
 ;; engine's W-RETIRE); `rworld` is the creation snapshot, except that its allocator moves with every skip
 ;; (`skip-cell`) while `rpend` holds, so that `rinv` (world = rworld) survives ids taken by siblings. For a
 ;; mergeable fork it also supplies the inherited values and versions recorded by the engine at first touch.
+;; `used` is ghost state: the index has been allocated (set by a fork, fork effect or instance, copied by every
+;; other operation, also by a drop), so an index is allocated at most once (`cfresh`, spindel.layer2.top). Index 0
+;; is reserved (used, never live, its own parent): `parent = 0` means a root world, no fork of index 0 exists.
 (a/structure Cell [] (world World) (live Bool) (parent Nat) (owner Nat) (dormant (List Nat))
   (unborn Bool) (pending Nat) (kids (List Nat)) (complete Bool) (joins (List Join)) (norm (List Nat)) (sealed Bool)
-  (rpend Bool) (rworld World) (mergeable Bool))
+  (rpend Bool) (rworld World) (mergeable Bool) (used Bool))
 
-;; a publication: the cell and run that published, the savepoint's resource, the frozen basis
-(a/structure Pub [] (cell Nat) (res Nat) (run Nat) (basis World) (live Bool))
+;; a publication: the cell and run that published, the savepoint's resource, the frozen basis; `used` is ghost
+;; state: the index has held a publication (set by an accepted publish, kept by dispose), so no index is reused
+(a/structure Pub [] (cell Nat) (res Nat) (run Nat) (basis World) (live Bool) (used Bool))
 
 ;; every live world satisfies the layer-1 bundle; so does every live publication's basis
 ;; (the top invariant `inv` of spindel.top: chain, I5 observe, I9, I10 slice, I3)
@@ -241,7 +245,7 @@
 
 (a/defn cell-step [c :- Cell, it :- Item] Cell
   (Cell.mk (cstep (:sealed c) (:world c) it) (:live c) (:parent c) (:owner c) (:dormant c)
-           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 
 (a/defn sys-step [cells :- (=> Nat Cell), k :- Nat, it :- Item] (=> Nat Cell)
   (fupd cells k (cell-step (cells k) it)))
@@ -316,7 +320,7 @@
   (case [false] (simp only [derive-world hl (inherit-world-released w z hr)])))
 
 (a/defn fork-cell [c :- Cell, k :- Nat, owner :- Nat, mergeable :- Bool] Cell
-  (Cell.mk (derive-world (:world c) 0) true k owner (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (:world c)) (derive-world (:world c) 0) mergeable))
+  (Cell.mk (derive-world (:world c) 0) true k owner (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (:world c)) (derive-world (:world c) 0) mergeable true))
 
 (a/defn sys-fork [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool] (=> Nat Cell)
   (if (:unborn (cells k)) cells (fupd cells m (fork-cell (cells k) k owner mergeable))))
@@ -425,7 +429,7 @@
 
 (a/defn wake-cell [c :- Cell] Cell
   (Cell.mk (wake-all (:world c) (:dormant c)) (:live c) (:parent c) (:owner c) (List.nil Nat)
-           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 
 ;; an unborn instance is not woken: its inherited work waits for `activate` (S3)
 (a/defn sys-wake [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
@@ -451,7 +455,7 @@
 (a/defn skip-cell [c :- Cell] Cell
   (Cell.mk (bump (:world c)) (:live c) (:parent c) (:owner c) (:dormant c)
            (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c)
-           (if (:rpend c) (bump (:rworld c)) (:rworld c)) (:mergeable c)))
+           (if (:rpend c) (bump (:rworld c)) (:rworld c)) (:mergeable c) (:used c)))
 (a/defn sys-skip [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell) (fupd cells k (skip-cell (cells k))))
 (a/theorem sinv-skip [cells :- (=> Nat Cell), k :- Nat] (=> (sinv cells) (sinv (sys-skip cells k)))
   (intro hs)
@@ -469,7 +473,7 @@
 ;; until m completes or is collected; a complete owner takes none
 (a/defn accept-cell [c :- Cell, m :- Nat] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c)
-           (List.cons Nat m (:kids c)) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (List.cons Nat m (:kids c)) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-accept [cells :- (=> Nat Cell), k :- Nat, m :- Nat] (=> Nat Cell)
   (if (:complete (cells k)) cells (fupd cells k (accept-cell (cells k) m))))
 
@@ -484,7 +488,7 @@
                                (Bool.and (tbl-all (kid-done cells) (:kids (cells k))) (no-markers (:world (cells k))))))))
 (a/defn complete-cell [c :- Cell] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) true
-           (joins-map hj-done (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (joins-map hj-done (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-complete [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (if (complete-ready cells k) (fupd cells k (complete-cell (cells k))) cells))
 
@@ -492,7 +496,7 @@
 ;; `release-unborn`); `sys-complete` then completes it. Its invariant: `sinv-release-unborn`.
 (a/defn release-unborn-cell [c :- Cell] Cell
   (Cell.mk (release-unborn (:world c)) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c)
-           (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-release-unborn [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (if (Bool.and (:unborn (cells k)) (Bool.not (:released (:world (cells k)))))
       (fupd cells k (release-unborn-cell (cells k))) cells))
@@ -517,7 +521,7 @@
            (if (Bool.or (:complete c) (task-complete (:world c) t)) js-delivered js-pending)))
 (a/defn join-cell [c :- Cell, t :- Nat] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c)
-           (:complete c) (List.cons Join (join-new c t) (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:complete c) (List.cons Join (join-new c t) (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 ;; The input represents the engine's typed host capability. The model does not allocate host handles.
 (a/structure TaskHandle [] (cell Nat) (task Nat))
 (a/defn join-ok [c :- Cell, k :- Nat, h :- TaskHandle] Bool
@@ -535,14 +539,14 @@
 (a/defn hj-due [w :- World, j :- Join] Join (if (task-complete w (:target j)) (hj-done j) j))
 (a/defn deliver-cell [c :- Cell] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c)
-           (:complete c) (if (:complete c) (joins-map hj-done (:joins c)) (joins-map (hj-due (:world c)) (:joins c))) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:complete c) (if (:complete c) (joins-map hj-done (:joins c)) (joins-map (hj-due (:world c)) (:joins c))) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-deliver [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (fupd cells k (deliver-cell (cells k))))
 ;; withdrawal (question 12): the withdraw fn `on-joined` returns, a host-side mark on join j (no gate, no item);
 ;; it acts on a pending join only (a delivered join stays delivered)
 (a/defn withdraw-cell [c :- Cell, j :- Nat] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c)
-           (:complete c) (tbl-upd join-id j hj-drop (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:complete c) (tbl-upd join-id j hj-drop (:joins c)) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-withdraw [cells :- (=> Nat Cell), k :- Nat, j :- Nat] (=> Nat Cell)
   (fupd cells k (withdraw-cell (cells k) j)))
 
@@ -590,14 +594,14 @@
 ;; System operations; the engine logs the last two as items of the cell's world.
 (a/defn world-cell [c :- Cell, w :- World] Cell
   (Cell.mk w (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c)
-           (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-own [cells :- (=> Nat Cell), k :- Nat, s :- Nat, m :- Nat] (=> Nat Cell)
   (fupd cells k (world-cell (cells k) (own-world (:world (cells k)) s m))))
 (a/defn sys-owned-done [cells :- (=> Nat Cell), k :- Nat, s :- Nat, c :- Nat] (=> Nat Cell)
   (sys-complete (fupd cells k (world-cell (cells k) (owned-done-world (:world (cells k)) s c))) k))
 (a/defn drain-cell [c :- Cell] Cell
   (Cell.mk (drain-world (:world c) (:norm c)) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c)
-           (:kids c) (:complete c) (:joins c) (List.nil Nat) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:kids c) (:complete c) (:joins c) (List.nil Nat) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-drain [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (if (:unborn (cells k)) cells (sys-complete (fupd cells k (drain-cell (cells k))) k)))
 
@@ -605,7 +609,7 @@
 ;; L10/L11: a world leaves the system
 
 (a/defn drop-cell [c :- Cell] Cell
-  (Cell.mk (:world c) false (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+  (Cell.mk (:world c) false (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 
 (a/defn sys-drop [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (fupd cells k (drop-cell (cells k))))
@@ -645,7 +649,7 @@
 (a/defn fork-effect-child [w :- World, st :- Nat, kont :- Nat, v :- Nat] World (derive-world (fork-effect-world w st kont v) 0))
 (a/defn fork-effect-cell [c :- Cell, k :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat] Cell
   (Cell.mk (fork-effect-child (:world c) st kont v) true k owner
-           (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (fork-effect-world (:world c) st kont v)) (fork-effect-child (:world c) st kont v) false))
+           (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (fork-effect-world (:world c) st kont v)) (fork-effect-child (:world c) st kont v) false true))
 
 (a/defn sys-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> Nat Cell)
@@ -687,27 +691,34 @@
 (a/defn sys-publish [cells :- (=> Nat Cell), k :- Nat, st :- Nat, kont :- Nat, fresh :- Nat] (=> Nat Cell)
   (sys-step cells k (publish-item st kont fresh)))
 
+;; the publication is recorded only if the arm is accepted (a refused operation changes nothing: no live
+;; publication without an armed savepoint, and no instance of a world that could never activate it)
 (a/defn pubs-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat,
                       fresh :- Nat] (=> Nat Pub)
-  (fupd pubs p (Pub.mk k fresh st (:world (world-step (:world (cells k)) (publish-item st kont fresh))) true)))
+  (if (:accepted (world-step (:world (cells k)) (publish-item st kont fresh)))
+      (fupd pubs p (Pub.mk k fresh st (:world (world-step (:world (cells k)) (publish-item st kont fresh))) true true))
+      pubs))
 
 (a/theorem pinv-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat,
                          fresh :- Nat]
   (=> (sinv cells) (= (:live (cells k)) true) (pinv pubs) (pinv (pubs-publish cells pubs k p st kont fresh)))
   (intros hs hlk hp)
-  (simp only [pinv] at hp)
-  (simp only [pinv])
-  (intros q hl)
-  (cases hqp (Nat.beq q p))
-  (case [false]
-    (simp only [pubs-publish fupd hqp] at hl)
-    (simp only [pubs-publish fupd hqp])
-    (exact (hp q hl)))
+  (cases ha (:accepted (world-step (:world (cells k)) (publish-item st kont fresh))))
+  (case [false] (simp only [pubs-publish ha]) (exact hp))
   (case [true]
-    (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
-    (rw [e])
-    (simp only [pubs-publish fupd-same])
-    (exact (inv-step (:world (cells k)) (publish-item st kont fresh) (sinv-live-inv cells k hs hlk)))))
+    (simp only [pinv] at hp)
+    (simp only [pinv])
+    (intros q hl)
+    (cases hqp (Nat.beq q p))
+    (case [false]
+      (simp only [pubs-publish ha fupd hqp] at hl)
+      (simp only [pubs-publish ha fupd hqp])
+      (exact (hp q hl)))
+    (case [true]
+      (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
+      (rw [e])
+      (simp only [pubs-publish ha fupd-same])
+      (exact (inv-step (:world (cells k)) (publish-item st kont fresh) (sinv-live-inv cells k hs hlk))))))
 
 ;; ---------------------------------------------------------------------------
 ;; L6 (S2): resume in place: the savepoint fires with `ok v` in the publishing world and is acknowledged.
@@ -720,7 +731,7 @@
 
 (a/defn resume-cell [c :- Cell, z :- Nat, v :- Nat] Cell
   (Cell.mk (fire-ack (:world c) z res-ok v) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c)
-           (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 
 (a/defn sys-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat] (=> Nat Cell)
   (if (pub-pending cells pubs p) (fupd cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v)) cells))
@@ -745,7 +756,7 @@
 ;; the instance's world: the basis, derived (`derive-world`), its pending activation the savepoint's resource (root 5)
 (a/defn inst-world [b :- Pub] World (derive-world (:basis b) (:res b)))
 (a/defn inst-cell [b :- Pub, owner :- Nat] Cell
-  (Cell.mk (inst-world b) true (:cell b) owner (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false))
+  (Cell.mk (inst-world b) true (:cell b) owner (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false true))
 
 (a/defn sys-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat] (=> Nat Cell)
   (fupd cells m (inst-cell (pubs p) owner)))
@@ -789,7 +800,7 @@
 (a/defn act-world [c :- Cell, v :- Nat] World (wake-all (inherit-world (fire-ack (:world c) (:pending c) res-ok v) 0) (:dormant c)))
 (a/defn act-cell [c :- Cell, v :- Nat] Cell
   (Cell.mk (act-world c v) (:live c) (:parent c) (:owner c)
-           (List.nil Nat) false 0 (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (List.nil Nat) false 0 (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 
 (a/defn sys-activate [cells :- (=> Nat Cell), m :- Nat, v :- Nat] (=> Nat Cell)
   (if (act-ok (cells m)) (fupd cells m (act-cell (cells m) v)) cells))
@@ -836,7 +847,7 @@
   (if (pub-pending cells pubs p) (sys-step cells (:cell (pubs p)) (Item.cancel (:run (pubs p)))) cells))
 
 (a/defn pubs-dispose [pubs :- (=> Nat Pub), p :- Nat] (=> Nat Pub)
-  (fupd pubs p (Pub.mk (:cell (pubs p)) (:res (pubs p)) (:run (pubs p)) (:basis (pubs p)) false)))
+  (fupd pubs p (Pub.mk (:cell (pubs p)) (:res (pubs p)) (:run (pubs p)) (:basis (pubs p)) false (:used (pubs p)))))
 
 (a/theorem sinv-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat]
   (=> (sinv cells) (sinv (sys-abandon cells pubs p)))
@@ -1068,7 +1079,7 @@
     (case [true] (simp only [merge-ok merge-out hg hn (writes-default-ok p c b (diff c b) hn) run-wr Bool.true_and]))))
 
 (a/defn merge-cell [c :- Cell, w :- World] Cell
-  (Cell.mk w (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+  (Cell.mk w (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 
 (a/defn merge-parent-ok [cells :- (=> Nat Cell), k :- Nat, m :- Nat] Bool
   (Bool.and (:mergeable (cells m))
@@ -1128,7 +1139,7 @@
 
 ;; C2 seal (spec §9) of cell k: irreversible; the sealed cell refuses `seal-item`s outside a slice (`cstep`)
 (a/defn seal-cell [c :- Cell] Cell
-  (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) true (:rpend c) (:rworld c) (:mergeable c)))
+  (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) true (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-seal [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell) (fupd cells k (seal-cell (cells k))))
 
 (a/theorem sinv-seal [cells :- (=> Nat Cell), k :- Nat] (=> (sinv cells) (sinv (sys-seal cells k)))
@@ -1922,21 +1933,24 @@
 (a/theorem qpinv-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat, fresh :- Nat]
   (=> (sinv cells) (qsinv cells) (= (:live (cells k)) true) (qpinv pubs) (qpinv (pubs-publish cells pubs k p st kont fresh)))
   (intros hs hq hlk hp)
-  (simp only [qpinv] at hp) (simp only [qpinv])
-  (intros q hl)
-  (cases hqp (Nat.beq q p))
-  (case [false]
-    (simp only [pubs-publish fupd hqp] at hl) (simp only [pubs-publish fupd hqp]) (exact (hp q hl)))
+  (cases ha (:accepted (world-step (:world (cells k)) (publish-item st kont fresh))))
+  (case [false] (simp only [pubs-publish ha]) (exact hp))
   (case [true]
-    (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
-    (rw [e]) (simp only [pubs-publish fupd-same])
-    (have c := (qsinv-live cells k hq hlk))
-    (simp only [cq Bool.or_eq_true Bool.and_eq_true] at c)
-    (cases c)
-    (case [inl a]
-      (simp only [(rel-step (:world (cells k)) (publish-item st kont fresh) (sinv-live cells k hs hlk) (And.right a)) Bool.true_or]))
-    (case [inr b]
-      (simp only [(step-quiet-world-inv (:world (cells k)) (publish-item st kont fresh) b) Bool.or_true]))))
+    (simp only [qpinv] at hp) (simp only [qpinv])
+    (intros q hl)
+    (cases hqp (Nat.beq q p))
+    (case [false]
+      (simp only [pubs-publish ha fupd hqp] at hl) (simp only [pubs-publish ha fupd hqp]) (exact (hp q hl)))
+    (case [true]
+      (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
+      (rw [e]) (simp only [pubs-publish ha fupd-same])
+      (have c := (qsinv-live cells k hq hlk))
+      (simp only [cq Bool.or_eq_true Bool.and_eq_true] at c)
+      (cases c)
+      (case [inl a]
+        (simp only [(rel-step (:world (cells k)) (publish-item st kont fresh) (sinv-live cells k hs hlk) (And.right a)) Bool.true_or]))
+      (case [inr b]
+        (simp only [(step-quiet-world-inv (:world (cells k)) (publish-item st kont fresh) b) Bool.or_true])))))
 (a/theorem qpinv-dispose [pubs :- (=> Nat Pub), p :- Nat]
   (=> (qpinv pubs) (qpinv (pubs-dispose pubs p)))
   (intro hp)
@@ -2583,11 +2597,11 @@
 ;; `sys-xfer-move`, is below; these are its parts.
 (a/defn disown-cell [c :- Cell, m :- Nat] Cell
   (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (nat-del m (:kids c))
-           (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-disown [cells :- (=> Nat Cell), k :- Nat, m :- Nat] (=> Nat Cell) (fupd cells k (disown-cell (cells k) m)))
 (a/defn reown-cell [c :- Cell, k :- Nat] Cell
   (Cell.mk (:world c) (:live c) (:parent c) k (:dormant c) (:unborn c) (:pending c) (:kids c)
-           (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
+           (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-reown [cells :- (=> Nat Cell), m :- Nat, k :- Nat] (=> Nat Cell) (fupd cells m (reown-cell (cells m) k)))
 
 ;; x is m or owned by m within the fuel (one step per element)
@@ -2897,7 +2911,7 @@
 ;; host items and merge, so clearing it keeps every invariant. Refused in a released world (a merged one
 ;; is released).
 (a/defn unseal-cell [c :- Cell] Cell
-  (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) false (:rpend c) (:rworld c) (:mergeable c)))
+  (Cell.mk (:world c) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) false (:rpend c) (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-unseal [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (if (:released (:world (cells k))) cells (fupd cells k (unseal-cell (cells k)))))
 (a/theorem sinv-unseal [cells :- (=> Nat Cell), k :- Nat] (=> (sinv cells) (sinv (sys-unseal cells k)))
@@ -2953,7 +2967,7 @@
   (inherit-world (cstep sealed w (Item.retire-local v)) z))
 (a/defn retire-cell [c :- Cell, v :- Nat] Cell
   (Cell.mk (retire-world (:sealed c) (:world c) v (:pending c)) (:live c) (:parent c) (:owner c) (:dormant c)
-           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) false (:rworld c) (:mergeable c)))
+           (:unborn c) (:pending c) (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) false (:rworld c) (:mergeable c) (:used c)))
 (a/defn sys-retire [cells :- (=> Nat Cell), k :- Nat, v :- Nat] (=> Nat Cell)
   (if (:rpend (cells k)) (fupd cells k (retire-cell (cells k) v)) cells))
 
@@ -3238,6 +3252,254 @@
   (intro h) (cases hr (:rpend (cells k)))
   (case [false] (simp only [sys-retire hr]) (exact h))
   (case [true] (simp only [sys-retire hr]) (apply (rinv-off cells k _ h)) (rfl)))
+
+;; ---- index freshness: a cell or publication index is allocated at most once, and cell index 0 is reserved.
+;; `used` is ghost state, set by the allocating operations (a fork, fork effect or instance; an accepted publish) and
+;; copied by every other one, a drop and a dispose included. `cfresh`: every live cell has been allocated and is not
+;; index 0; index 0 is allocated (so no operation allocates it) and is its own parent, so `parent = 0` means a root
+;; world and the lineage walk `descendant` stops there. `pfresh`: every live publication has been allocated and was
+;; made by a cell other than 0, so an instance's parent is not 0 either. Both hold in every reachable system
+;; (`sys-reach-fresh`, spindel.layer2.top), so the freshness premises of `SysReach` (`used` false) exclude a live
+;; target, and a dropped cell's or disposed publication's index is not reused.
+(a/defn cfresh-live [cells :- (=> Nat Cell)] Prop
+  (forall [k :- Nat] (=> (= (:live (cells k)) true) (And (= (:used (cells k)) true) (= (Nat.beq k 0) false)))))
+(a/defn cfresh-zero [cells :- (=> Nat Cell)] Prop (And (= (:used (cells 0)) true) (= (:parent (cells 0)) 0)))
+(a/defn cfresh [cells :- (=> Nat Cell)] Prop (And (cfresh-live cells) (cfresh-zero cells)))
+(a/defn pfresh [pubs :- (=> Nat Pub)] Prop
+  (forall [p :- Nat] (=> (= (:live (pubs p)) true) (And (= (:used (pubs p)) true) (= (Nat.beq (:cell (pubs p)) 0) false)))))
+
+(a/theorem cfresh-put [cells :- (=> Nat Cell), k :- Nat, c2 :- Cell]
+  (=> (cfresh cells)
+      (=> (= (:live c2) true) (And (= (:used c2) true) (= (Nat.beq k 0) false)))
+      (=> (= (Nat.beq 0 k) true) (And (= (:used c2) true) (= (:parent c2) 0)))
+      (cfresh (fupd cells k c2)))
+  (intros h hc hz)
+  (simp only [cfresh] at h)
+  (have hl := (And.left h))
+  (have h0 := (And.right h))
+  (simp only [cfresh-live] at hl)
+  (simp only [cfresh-zero] at h0)
+  (have A (cfresh-live (fupd cells k c2)))
+  (simp only [cfresh-live])
+  (intros j hj)
+  (cases hjk (Nat.beq j k))
+  (case [false] (simp only [fupd hjk] at hj) (simp only [fupd hjk]) (exact (hl j hj)))
+  (case [true]
+    (have e (= j k)) (exact (Nat.eq_of_beq_eq_true hjk))
+    (rw [e] at hj) (rw [e])
+    (simp only [fupd-same] at hj) (simp only [fupd-same])
+    (exact (hc hj)))
+  (have B (cfresh-zero (fupd cells k c2)))
+  (simp only [cfresh-zero])
+  (cases h0k (Nat.beq 0 k))
+  (case [false] (simp only [fupd h0k]) (exact h0))
+  (case [true] (simp only [fupd h0k]) (exact (hz h0k)))
+  (simp only [cfresh])
+  (exact (And.intro A B)))
+
+;; an operation that does not make a cell live and keeps its allocation flag and parent
+(a/theorem cfresh-mono [cells :- (=> Nat Cell), k :- Nat, c2 :- Cell]
+  (=> (cfresh cells) (=> (= (:live c2) true) (= (:live (cells k)) true)) (= (:used c2) (:used (cells k)))
+      (= (:parent c2) (:parent (cells k))) (cfresh (fupd cells k c2)))
+  (intros h hm eu ep)
+  (have h2 := h)
+  (simp only [cfresh] at h2)
+  (have hl := (And.left h2))
+  (have h0 := (And.right h2))
+  (simp only [cfresh-live] at hl)
+  (simp only [cfresh-zero] at h0)
+  (apply (cfresh-put cells k c2 h))
+  (intro hc) (rw [eu]) (exact (hl k (hm hc)))
+  (intro hk)
+  (have e (= k 0)) (exact (Eq.symm (Nat.eq_of_beq_eq_true hk)))
+  (rw [eu ep e]) (exact h0))
+
+;; an allocation: the target index has not been allocated (so it is not 0 and not live)
+(a/theorem cfresh-alloc [cells :- (=> Nat Cell), m :- Nat, c2 :- Cell]
+  (=> (cfresh cells) (= (:used (cells m)) false) (= (:used c2) true) (cfresh (fupd cells m c2)))
+  (intros h hu hu2)
+  (have h2 := h)
+  (simp only [cfresh] at h2)
+  (have h0 := (And.right h2))
+  (simp only [cfresh-zero] at h0)
+  (have hm (= (Nat.beq m 0) false))
+  (cases hb (Nat.beq m 0))
+  (case [false] (rfl))
+  (case [true]
+    (have e (= m 0)) (exact (Nat.eq_of_beq_eq_true hb))
+    (rw [e] at hu) (rw [(And.left h0)] at hu) (cases hu))
+  (apply (cfresh-put cells m c2 h))
+  (intro hc) (exact (And.intro hu2 hm))
+  (intro hk)
+  (have e (= m 0)) (exact (Eq.symm (Nat.eq_of_beq_eq_true hk)))
+  (rw [e] at hm) (simp at hm))
+
+(a/theorem cfresh-init [cells :- (=> Nat Cell)]
+  (=> (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (:used (cells k)) true)))
+      (= (:used (cells 0)) true) (= (:live (cells 0)) false) (= (:parent (cells 0)) 0) (cfresh cells))
+  (intros hu u0 l0 p0)
+  (have A (cfresh-live cells))
+  (simp only [cfresh-live])
+  (intros k hl)
+  (have hk (= (Nat.beq k 0) false))
+  (cases hb (Nat.beq k 0))
+  (case [false] (rfl))
+  (case [true]
+    (have e (= k 0)) (exact (Nat.eq_of_beq_eq_true hb))
+    (rw [e] at hl) (rw [l0] at hl) (cases hl))
+  (exact (And.intro (hu k hl) hk))
+  (have B (cfresh-zero cells))
+  (simp only [cfresh-zero]) (exact (And.intro u0 p0))
+  (simp only [cfresh])
+  (exact (And.intro A B)))
+
+(a/theorem cfresh-step [cells :- (=> Nat Cell), k :- Nat, it :- Item] (=> (cfresh cells) (cfresh (sys-step cells k it)))
+  (intro h) (simp only [sys-step]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-complete [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-complete cells k)))
+  (intro h) (cases hc (complete-ready cells k))
+  (case [false] (simp only [sys-complete hc]) (exact h))
+  (case [true] (simp only [sys-complete hc]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-fork [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, mergeable :- Bool]
+  (=> (cfresh cells) (= (:used (cells m)) false) (cfresh (sys-fork cells k m owner mergeable)))
+  (intros h hu0) (cases hu (:unborn (cells k)))
+  (case [true] (simp only [sys-fork hu]) (exact h))
+  (case [false] (simp only [sys-fork hu]) (apply (cfresh-alloc cells m _ h hu0)) (rfl)))
+(a/theorem cfresh-wake [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-wake cells k)))
+  (intro h) (cases hu (:unborn (cells k)))
+  (case [true] (simp only [sys-wake hu]) (exact h))
+  (case [false] (simp only [sys-wake hu]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-skip [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-skip cells k)))
+  (intro h) (simp only [sys-skip]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-accept [cells :- (=> Nat Cell), k :- Nat, m :- Nat] (=> (cfresh cells) (cfresh (sys-accept cells k m)))
+  (intro h) (cases hc (:complete (cells k)))
+  (case [true] (simp only [sys-accept hc]) (exact h))
+  (case [false] (simp only [sys-accept hc]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-drop [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-drop cells k)))
+  (intro h) (simp only [sys-drop]) (apply (cfresh-mono cells k _ h))
+  (intro hl) (simp only [drop-cell] at hl) (simp at hl) (rfl) (rfl))
+(a/theorem cfresh-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (cfresh cells) (= (:used (cells m)) false) (cfresh (sys-fork-effect-g cells k m owner st kont v)))
+  (intros h hu0) (cases hl (fe-local (:world (cells k)) st))
+  (case [true] (simp only [sys-fork-effect-g hl]) (exact h))
+  (case [false] (simp only [sys-fork-effect-g hl]) (cases hu (:unborn (cells k)))
+    (case [true] (simp only [sys-fork-effect hu]) (exact h))
+    (case [false] (simp only [sys-fork-effect hu]) (apply (cfresh-alloc cells m _ h hu0)) (rfl))))
+(a/theorem cfresh-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
+  (=> (cfresh cells) (cfresh (sys-resume cells pubs p v)))
+  (intro h) (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-resume hpp]) (exact h))
+  (case [true] (simp only [sys-resume hpp]) (apply (cfresh-mono cells _ _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat]
+  (=> (cfresh cells) (cfresh (sys-abandon cells pubs p)))
+  (intro h) (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-abandon hpp]) (exact h))
+  (case [true] (simp only [sys-abandon hpp]) (exact (cfresh-step cells _ _ h))))
+(a/theorem cfresh-instantiate-g [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
+  (=> (cfresh cells) (= (:used (cells m)) false) (cfresh (sys-instantiate-g cells pubs p m owner)))
+  (intros h hu0) (cases hl (pub-local (pubs p)))
+  (case [true] (simp only [sys-instantiate-g hl]) (exact h))
+  (case [false] (simp only [sys-instantiate-g hl sys-instantiate]) (apply (cfresh-alloc cells m _ h hu0)) (rfl)))
+(a/theorem cfresh-activate [cells :- (=> Nat Cell), m :- Nat, v :- Nat] (=> (cfresh cells) (cfresh (sys-activate cells m v)))
+  (intro h) (cases ha (act-ok (cells m)))
+  (case [false] (simp only [sys-activate ha]) (exact h))
+  (case [true] (simp only [sys-activate ha]) (apply (cfresh-mono cells m _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-merge [cells :- (=> Nat Cell), k :- Nat, m :- Nat, rv :- (=> Nat Nat Nat Nat (Option Nat))]
+  (=> (cfresh cells) (cfresh (sys-merge cells k m rv)))
+  (intro h) (simp only [sys-merge]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-merge-release [cells :- (=> Nat Cell), k :- Nat, m :- Nat, rv :- (=> Nat Nat Nat Nat (Option Nat))]
+  (=> (cfresh cells) (cfresh (sys-merge-release cells k m rv)))
+  (intro h) (cases ha (merge-acc cells k m rv))
+  (case [false] (simp only [sys-merge-release ha]) (exact h))
+  (case [true] (simp only [sys-merge-release ha]) (exact (cfresh-step _ m _ (cfresh-merge cells k m rv h)))))
+(a/theorem cfresh-seal [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-seal cells k)))
+  (intro h) (simp only [sys-seal]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-unseal [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-unseal cells k)))
+  (intro h) (cases hr (:released (:world (cells k))))
+  (case [true] (simp only [sys-unseal hr]) (exact h))
+  (case [false] (simp only [sys-unseal hr]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-idle-release [cells :- (=> Nat Cell), m :- Nat] (=> (cfresh cells) (cfresh (sys-idle-release cells m)))
+  (intro h) (cases hi (idle-cell (cells m)))
+  (case [false] (simp only [sys-idle-release hi]) (exact h))
+  (case [true] (simp only [sys-idle-release hi]) (exact (cfresh-drop cells m h))))
+(a/theorem cfresh-release-unborn [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-release-unborn cells k)))
+  (intro h) (cases hu (Bool.and (:unborn (cells k)) (Bool.not (:released (:world (cells k))))))
+  (case [false] (simp only [sys-release-unborn hu]) (exact h))
+  (case [true] (simp only [sys-release-unborn hu]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-join [cells :- (=> Nat Cell), k :- Nat, t :- TaskHandle] (=> (cfresh cells) (cfresh (sys-join cells k t)))
+  (intro h) (cases hj (join-ok (cells k) k t))
+  (case [false] (simp only [sys-join hj]) (exact h))
+  (case [true] (simp only [sys-join hj]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-deliver [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-deliver cells k)))
+  (intro h) (simp only [sys-deliver]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-withdraw [cells :- (=> Nat Cell), k :- Nat, j :- Nat] (=> (cfresh cells) (cfresh (sys-withdraw cells k j)))
+  (intro h) (simp only [sys-withdraw]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-reown [cells :- (=> Nat Cell), m :- Nat, k :- Nat] (=> (cfresh cells) (cfresh (sys-reown cells m k)))
+  (intro h) (simp only [sys-reown]) (apply (cfresh-mono cells m _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-disown [cells :- (=> Nat Cell), k :- Nat, m :- Nat] (=> (cfresh cells) (cfresh (sys-disown cells k m)))
+  (intro h) (simp only [sys-disown]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-xfer-reserve [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, n :- (List Nat)] (=> (cfresh cells) (cfresh (sys-xfer-reserve cells m k2 n)))
+  (intro h) (cases hx (xfer-reserve-ok cells m k2 n))
+  (case [false] (simp only [sys-xfer-reserve hx]) (exact h))
+  (case [true] (simp only [sys-xfer-reserve hx]) (exact (cfresh-accept cells k2 m h))))
+(a/theorem cfresh-xfer-move [cells :- (=> Nat Cell), m :- Nat, k2 :- Nat, worlds :- (List Nat)] (=> (cfresh cells) (cfresh (sys-xfer-move cells m k2 worlds)))
+  (intro h) (cases hx (xfer-move-ok cells m k2 worlds))
+  (case [false] (simp only [sys-xfer-move hx]) (exact (cfresh-disown cells k2 m h)))
+  (case [true] (simp only [sys-xfer-move hx xfer-old])
+    (exact (cfresh-reown _ m k2 (cfresh-complete _ _ (cfresh-disown cells _ m h))))))
+(a/theorem cfresh-own [cells :- (=> Nat Cell), k :- Nat, s :- Nat, m :- Nat] (=> (cfresh cells) (cfresh (sys-own cells k s m)))
+  (intro h) (simp only [sys-own]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-owned-done [cells :- (=> Nat Cell), k :- Nat, s :- Nat, c :- Nat] (=> (cfresh cells) (cfresh (sys-owned-done cells k s c)))
+  (intro h) (simp only [sys-owned-done]) (apply (cfresh-complete _ k)) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl))
+(a/theorem cfresh-drain [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-drain cells k)))
+  (intro h) (cases hu (:unborn (cells k)))
+  (case [true] (simp only [sys-drain hu]) (exact h))
+  (case [false] (simp only [sys-drain hu]) (apply (cfresh-complete _ k)) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+(a/theorem cfresh-retire [cells :- (=> Nat Cell), k :- Nat, v :- Nat] (=> (cfresh cells) (cfresh (sys-retire cells k v)))
+  (intro h) (cases hr (:rpend (cells k)))
+  (case [false] (simp only [sys-retire hr]) (exact h))
+  (case [true] (simp only [sys-retire hr]) (apply (cfresh-mono cells k _ h)) (intro hl) (exact hl) (rfl) (rfl)))
+
+(a/theorem pfresh-none [pubs :- (=> Nat Pub)] (=> (forall [p :- Nat] (= (:live (pubs p)) false)) (pfresh pubs))
+  (intro h) (simp only [pfresh]) (intros p hl) (rw [(h p)] at hl) (cases hl))
+;; a publication is made by a live cell, which is not index 0
+(a/theorem pfresh-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat, fresh :- Nat]
+  (=> (cfresh cells) (= (:live (cells k)) true) (pfresh pubs) (pfresh (pubs-publish cells pubs k p st kont fresh)))
+  (intros hc hlk hp)
+  (simp only [cfresh] at hc)
+  (have hcl := (And.left hc))
+  (simp only [cfresh-live] at hcl)
+  (have hk0 := (And.right (hcl k hlk)))
+  (cases ha (:accepted (world-step (:world (cells k)) (publish-item st kont fresh))))
+  (case [false] (simp only [pubs-publish ha]) (exact hp))
+  (case [true]
+    (simp only [pfresh] at hp)
+    (simp only [pfresh])
+    (intros q hl)
+    (cases hqp (Nat.beq q p))
+    (case [false]
+      (simp only [pubs-publish ha fupd hqp] at hl)
+      (simp only [pubs-publish ha fupd hqp])
+      (exact (hp q hl)))
+    (case [true]
+      (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
+      (rw [e])
+      (simp only [pubs-publish ha fupd-same])
+      (exact (And.intro True.intro hk0)))))
+(a/theorem pfresh-dispose [pubs :- (=> Nat Pub), p :- Nat] (=> (pfresh pubs) (pfresh (pubs-dispose pubs p)))
+  (intro hp)
+  (simp only [pfresh] at hp)
+  (simp only [pfresh])
+  (intros q hl)
+  (cases hqp (Nat.beq q p))
+  (case [false]
+    (simp only [pubs-dispose fupd hqp] at hl)
+    (simp only [pubs-dispose fupd hqp])
+    (exact (hp q hl)))
+  (case [true]
+    (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
+    (rw [e] at hl)
+    (simp only [pubs-dispose fupd-same] at hl)
+    (simp at hl)))
 
 ;; T24 checks the observation origin independently of the ownership path
 ;; to the target. A capability for a child is consumed in its parent.
