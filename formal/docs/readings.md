@@ -199,6 +199,32 @@ later close; the engine's acceptance is the counterpart. Found by the generated 
 20261221, program 0, before the change).
 Assessment: **sound** (matches the engine; approved 2026-12-02).
 
+**R3.1-6. T21's wind-down rules and what discriminates them** (`wind-kept`, `kept-scopes`, `wind-close`,
+`done-res-cancel`, `formal/src/spindel/engine.clj`). The kept region is the run scopes of runs that are done or in a
+`finally` (the engine's R-ACT done or R-INFIN > 0), read once from the world T21 starts from (the engine's
+snapshot before anything closes), and `done-res-cancel` cancels the resources of a completed (done, mode normal)
+run, as the engine's `cancel!` of a completed run does. Evidence beyond the proofs, by ablation (the rule patched in
+the compiled model, then the generated fragment `:wind-down` alone; `formal/dev/ablation/wind_down.clj`):
+- *kept read live during a close's descent* (every run the close cancels is done when the descent reaches its run
+  scope, so every run scope is kept): diverges at the first program's `[:release-world]` commit (seed 20261233,
+  program 0: a closed task's run scope and the explicit scope below it stay open in the ablation). This is the
+  engine's reason for the snapshot.
+- *the `done` half of `wind-kept` dropped* (kept = in a `finally` only): diverges at seed 20261233, program 3, once
+  the fragment cancels a task with a `finally` clause just before the release, so that T21 finds its run done and
+  in cleanup but not yet in the clause (`:finally-task`); the engine keeps its run scope and the explicit scope in
+  it open, the ablation closes them.
+- *kept re-read between the closes, the closes cancelling inline* (the engine's order): equivalent in the model, and
+  not discriminated (seed 20261233, 96 programs pass). A close cancels only runs of tasks owned in the closed
+  subtree, whose run scopes lie in that subtree and close with it; a computation's run is not cancelled by a
+  close; so no later scope in the list lies below a run an earlier close made done. The model folds every close before the one cancel cascade.
+- *`done-res-cancel`*: not reached by the generator and, as far as we know, not reachable in the model. It needs a
+  run that completes while it owns an armed resource. Every resource is armed by T17 together with a park on it
+  (`arm-park`), the run wakes when that resource fires or is cancelled (a group await's losers are tasks,
+  `then-cancel-losers`), and a savepoint is refused in a computation body; T12's stale-computation branch skips
+  `cancel-res` but its run owns no armed resource for the same reason. The rule stays as the engine's (an
+  unfinished await-op of a completed run, C1, which the model's resources do not have); its proofs carry it.
+Assessment: **sound** (the two discriminated rules diverge when ablated; the other two are argued above).
+
 ### §3.2 Retention edges
 
 **R3.2-1 to R3.2-5** (`formal/src/spindel/retain.clj:25-36`, documented):
@@ -554,7 +580,16 @@ and Rule R does not demote C (the cleanup entry keeps it live), so C.run names a
 C.epoch, as the engine's C-RUN does. Before release no cancel reaches a current computation run of a kept
 computation (the cascade's job condition `ncw`; it is `ncr = ncw or released` now). The spec and the engine are
 unchanged (decided 2026-12-02).
-Assessment: **sound**: §6 I10 does not state E2; the exemption is as narrow as the wind-down needs.
+Scope of the exemption: it is not limited to the runs T21 cancels. Once the world is released, E2 exempts every
+current computation run that is unwinding, whichever cancel made it so: T21's wind-down, and any later cancel in
+the released world, by a cascade of Rule R or of a later transition (the cascade's job condition is `ncw or
+released`; the key's `wu` is
+`run-unwinding r and released`, read at every step, not recorded at T21). Before release E2 is unchanged. So the
+text of the `inv` headlines (`inv-step`, `reach-inv`, and through `sinv`/`pinv`, `sys-reach-inv`) is unchanged, but
+`inv` says less in a released world: there, a computation's current run may be a cancelled run still in cleanup,
+with C.done-epoch < C.epoch. L5's safety half takes `released w = false` for the same reason (L5-2).
+Assessment: **sound**: §6 I10 does not state E2, and the engine leaves exactly this state (C-RUN names the
+cancelled run until T13); the weakening is confined to released worlds.
 
 **I11a-1. Obligations.**
 - Model: `obligations` = runs with open finalizers, open explicit scopes, alive runs, every resource,
@@ -633,6 +668,16 @@ basis: an ended publication still instantiates (S3; the engine's S8 of an `:aban
 instance, and `instantiate` needs only the basis); S9 `dispose` abandons a pending one and then drops the basis
 (`pubs-dispose`, the publication no longer live). `consume` of a pending publication (S8 proper) is not a layer-2
 operation of the model.
+Oracle evidence: the generated fragment `:wind-down` calls S7 or S9 before the release (an instance of the
+abandoned publication; a refused instantiation of the disposed one) and S2, S7 or S9 after it, racing T21's commit
+or after it. Before each call the driver records the engine's publication state and the world's log length;
+`pub-op-failure` (`formal/test/spindel/oracle/generated.clj`) requires `pub-pending` of the replayed model world
+at that commit to equal the engine's `:pending`, so the guards of `sys-resume`, `sys-abandon` and `dispose` act
+exactly when the engine does; the commits themselves (`[:cancel r]`) replay strictly as T14. With `pub-pending`
+patched to true the check fails at once (seed 20261233, program 1: an abandon after T21;
+`formal/dev/ablation/wind_down.clj`). The engine's refused `[:cancel z]` (pending, but the savepoint no longer
+armed at the item) is not reached from the host after T21: the item checks `:pending` first, and T21's cancel of the
+parked run has already ended the publication, so an S7 after the release commits nothing.
 Assessment: **sound** (matches the engine after #405; decided 2026-12-02).
 
 ### Oracle comparison readings (not spec readings, but they decide what "no divergence" means)

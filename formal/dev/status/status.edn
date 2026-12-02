@@ -133,7 +133,7 @@ spindel.skip)."
    :gap "Item steps; the lexical steps T23–T26 have separate lemmas (`t23-preserves-i9` …) outside the induction."}
   {:id "I10" :title "runs" :status :proved
    :theorems [step-lit-i10-current-total alive-run-latest-i10-comp step-lit-i10-task-total step-i10-slice]
-   :gap "None for Item steps. The model-only strengthening E2 of `i10-current` exempts a wound-down current run (unwinding, in a released world: T21's wind-down, docs/readings.md I10-2)."}
+   :gap "None for Item steps. The model-only strengthening E2 of `i10-current` exempts, once the world is released, every unwinding current run (T21's wind-down and any later cancel), so `inv` says less in a released world while its text is unchanged (docs/readings.md I10-2)."}
   {:id "I11a" :title "retention from obligations" :status :partial
    :theorems [step-i11a-total]
    :gap "Item steps, roots 5 and 6 included (see I3). The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}

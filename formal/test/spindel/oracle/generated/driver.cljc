@@ -175,7 +175,7 @@
      :width (max width (max-arg #{:chain-reader :stale-adoption :dup-member} (constantly 2)))
      :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
 
-(defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
+(defn- execute! [{:keys [worlds handles publications results boundaries trace pub-ops]} w
                  {:keys [id world op args]}]
   (let [get-result #(get @results %)
         handle (fn [k]
@@ -439,6 +439,9 @@
             op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
         (out (task (core/with-scope (try b (finally (core/await-finalization op)))))))
+      ;; a task parked inside an explicit scope, with a finally clause: cancelled, it is done and in cleanup, not yet
+      ;; in its finally clause, until its cleanup slice enters the clause
+      :finally-task (let [d (handle a)] (out (task (try (core/with-scope (await d)) (finally nil)))))
       :close-task (let [target (@worlds a)]
                     (out (task (try b (finally (core/await-finalization (core/close-world! target)))))))
       :finish-cleanup ((first @(get-result a)) b)
@@ -492,7 +495,22 @@
                      (vswap! boundaries assoc id {:kind :instance :from world :at idx})
                      (vswap! worlds assoc id child))
       :activate (core/activate! w a)
-      :resume (core/resume! (get-result a) b)
+      ;; S2, S7, S9 on the publication of this world. Before the call, the engine's publication state and the
+      ;; world's log length: the oracle checks that the model's `pub-pending` (its savepoint armed at that commit)
+      ;; is the engine's `:pending` (spindel.oracle.generated `pub-op-failure`, docs/readings.md L2-3)
+      (:resume :abandon :dispose)
+      (let [pub (get-result a)
+            ;; the publication's world (the instruction may run on another world's host)
+            k (some (fn [[k p]] (when (identical? p pub) k)) @publications)]
+        (vswap! pub-ops conj {:world k :log-length (count (verify/log (@worlds k))) :act (:act pub) :op op
+                              :pending? (= :pending @(:state pub))})
+        (case op
+          :resume (core/resume! pub b)
+          :abandon (core/abandon! pub)
+          :dispose (core/dispose! pub)))
+      ;; S3 of a disposed publication is refused (the basis is gone)
+      :instantiate-disposed (put (try (core/instantiate (get-result a)) :instantiated
+                                      (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e)))))
       (:observer-value :join-count :fence) nil)))
 
 (defn- check! [failures {:keys [results]} {:keys [id op args]}]
@@ -509,6 +527,7 @@
                                 (when (not= b calls) {:expected b :actual calls}))
                   :publication (when-not found {:expected :publication :actual nil})
                   :merge (when-not (true? found) {:expected true :actual found})
+                  :instantiate-disposed (when-not (= :disposed found) {:expected :disposed :actual found})
                   :refused-delivery (when-not (and (= :deliver (first (:item found)))
                                                    (false? (:accepted found)) (:preserved? found))
                                       {:expected :refusal :actual found})
@@ -544,7 +563,7 @@
         failures (volatile! [])
         trace (volatile! [])
         worlds (volatile! {:root nil})
-        state {:worlds worlds :trace trace :handles (volatile! {}) :publications (volatile! {})
+        state {:worlds worlds :trace trace :handles (volatile! {}) :publications (volatile! {}) :pub-ops (volatile! [])
                :results (volatile! {}) :boundaries (volatile! {:root {:kind :root}})}
         hook (verify/delivery-coherence-hook
               (fn [w item]
@@ -600,7 +619,7 @@
                                                        (execute! state w cmd)
                                                        [:ok nil]
                                                        (catch #?(:clj Exception :cljs :default) e [:error e]))))))
-                            (when (#{:read :observer-value :merge :refused-delivery :publication :cleanup-task :scoped-cleanup-task :close-task :change :rerun :close-request :join-count :fence} op)
+                            (when (#{:read :observer-value :merge :refused-delivery :instantiate-disposed :publication :cleanup-task :scoped-cleanup-task :close-task :change :rerun :close-request :join-count :fence} op)
                               (await-reply! scheduler reply id)
                               (drain! scheduler)
                               (check! failures state cmd))
@@ -639,4 +658,4 @@
                                     [k (assoc (get @(:boundaries state) k)
                                               :log log :engine-id (core/world-id w) :refusal-state? true)]))) @worlds)]
           {:family family :close-events events :observations [settled obs] :failures @failures
-           :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids})))))
+           :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids :pub-ops @(:pub-ops state)})))))
