@@ -113,11 +113,23 @@
 (defn- instance-sp? [sp] (some? (::instance sp)))
 
 (defn pending?
-  "True while `sp` may still be resumed, forked, copied or abandoned."
+  "True while `sp` may still be resumed or abandoned: not once its run was
+   cancelled (by its world's release, too). A savepoint that is no longer
+   pending stays an anchor (`anchor?`) until it is disposed."
   [sp]
   (if (instance-sp? sp)
     (= :unborn @(::instance sp))
     (= :pending @(:state (::pub sp)))))
+
+(defn- ended?
+  "Whether `sp` is a publication its run's cancellation ended (`:abandoned`:
+   the world's release, a cancelled parent or scope, Rule R). Its basis
+   survives as an anchor; resuming or abandoning it does nothing, copying
+   it makes instances of the basis. A resumed or consumed one is not ended:
+   it was spent, and spending it again throws ::not-pending."
+  [sp]
+  (and (not (instance-sp? sp))
+       (= :abandoned @(:state (::pub sp)))))
 
 (defn- live-pub
   "The publication of a pending `sp`, else throws."
@@ -410,10 +422,13 @@
 
 (defn copy
   "`k` copies of the pending `sp`, consuming it (S8): its computation
-   continues only in the copies. Returns their savepoints, in order."
+   continues only in the copies. Returns their savepoints, in order. A
+   publication its run's cancellation ended is copied too: the copies are
+   instances of its surviving basis (S3)."
   [sp k]
   (let [s (::session sp)
-        pub (live-pub sp :copy)
+        ;; a publication its run's cancellation ended: k instances of its basis
+        pub (if (ended? sp) (::pub sp) (live-pub sp :copy))
         _ (when (instance-sp? sp)
             (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
         seeds (vec (repeatedly k #(next-seed! s sp)))
@@ -421,10 +436,19 @@
         ws (core/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil (nth made i))))]
     (mapv (fn [w seed m] (swap! (:worlds s) conj w) (instance-sp sp w seed m)) ws seeds made)))
 
+(declare resume-pending)
+
 (defn resume
   "Continues the computation suspended at `sp`, in `sp`'s world, with `v`.
-   Consumes `sp`."
+   Consumes `sp`. Does nothing for a publication its run's cancellation
+   ended (a release, a cancelled parent or scope): a handler racing the
+   cancellation does not throw, and the run reports its own end."
   [sp v]
+  (if (ended? sp)
+    nil
+    (resume-pending sp v)))
+
+(defn- resume-pending [sp v]
   (let [s (::session sp)
         pub (live-pub sp :resume)]
     (when @(:closing? s)
@@ -450,14 +474,16 @@
 (defn abandon
   "Unwinds the computation suspended at `sp` (S7); an unactivated fork is
    discarded without running anything: the session gives its world back.
-   Consumes `sp`."
+   Consumes `sp`. Does nothing for a publication its run's cancellation
+   ended already."
   [sp]
-  (let [pub (live-pub sp :abandon)]
-    (if (instance-sp? sp)
-      (when (compare-and-set! (::instance sp) :unborn :abandoned)
-        (release-world! (::session sp) (:savepoint/world sp)))
-      (core/abandon! pub))
-    nil))
+  (when-not (ended? sp)
+    (let [pub (live-pub sp :abandon)]
+      (if (instance-sp? sp)
+        (when (compare-and-set! (::instance sp) :unborn :abandoned)
+          (release-world! (::session sp) (:savepoint/world sp)))
+        (core/abandon! pub))))
+  nil)
 
 (defn dispose
   "Drops the anchor `sp` (S9): its publication's basis is freed once no

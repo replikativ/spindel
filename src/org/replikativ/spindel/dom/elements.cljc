@@ -33,14 +33,37 @@
     literals left in place; then the call), `let`/`let*` (destructuring lowered first; every initializer and
     body form), `do`, `if`, `when`/`when-not` (every form). DOM macros see
     the locals; an inline `spin`'s body is treated too.
+  - `case` (its dispatch form and results), and the core control macros
+    `when-let`, `if-let`, `when-some`, `if-some` and `cond`, expanded one
+    step into the shapes above.
+  - A `for`, as the form or in one of these shapes (also effect-free, a
+    `let` initializer included), places its items by position: item j
+    runs at slot `(sub-slot s [site j])`, `s` the slot the `for` is in
+    and `site` its line and column (a hash of a generated `for`'s form),
+    its body treated like a child. A `for` has no keys, so an item is
+    identified by its index; use `ifor-each` for identity that follows
+    the items.
+  - Plain components called repeatedly by one effect-free form, which
+    runs under one `call-with-context`: the n-th root of one source
+    location it reads gets a sub-slot of `s` by n (the first keeps `s`), so
+    `(mapv card xs)`, `(into [] (map card) xs)` and a helper that eagerly
+    builds several roots place them by order. A root read under
+    `with-key` keys entered within the call gets a sub-slot by those keys
+    instead, the same in any order.
+  Several elements of one source location in one slot otherwise share an
+  address, and the commit keeps only one of them (an ::addr-collision):
+  place a list with a `for` in a supported shape, an eager form, or
+  `ifor-each`, or put a `:key` on each item.
 
   Unsupported, with the compile-time warning ::unaddressed-call at the
   form's location:
   - a possible component call in any other effectful form after a
-    suspension (`loop`, `case`, `cond`, `condp`, `try`, a threading macro,
-    any other macro);
-  - a lazy sequence of component calls (`map`, `for`, ...): it is realized
-    later, outside the context; use an eager form (`mapv`, `into []`);
+    suspension (`loop`, `condp`, `try`, a threading macro, any other
+    macro);
+  - a lazy sequence of component calls (`map`, a `for` the rules do not
+    reach, ...): it is realized later, outside the context; use a `for`
+    in a supported shape, an eager form (`mapv`, `into []`) or
+    `ifor-each`;
   - a computation or task created in a position the rules do not reach
     (or a task anywhere) whose body calls a plain component.
   Recognized and placed: a helper function called directly in a supported
@@ -49,7 +72,7 @@
   the rules cannot see (a map lookup, a field, a local handed to a function
   other than the core higher-order ones), or by a helper that is itself
   called that way. Use `in-context` there. The lazy warning is conservative: an eager
-  consumer around `map` (`(vec (map card xs))`) warns too; prefer `mapv`.
+  consumer around `map` (`(vec (map card xs))`) warns too.
 
   Computations: an inline `spin` in a child captures the locals; a
   computation made by a plain component is created with `component`."
@@ -292,7 +315,9 @@
                                 (let [h (first x) q (ms/head-name env h)]
                                   (cond (dom-macro? env h) :org.replikativ.spindel.impl.cps/skip
                                         (= :for (seq-macro env x)) (indirect-call? env x)
-                                        (and (core-name? q) (contains? lazy-names (symbol (name q))))
+                                        ;; a transducer, `(map f)`, is not a sequence
+                                        (and (core-name? q) (contains? lazy-names (symbol (name q)))
+                                             (or (< 2 (count x)) (= "repeatedly" (name q))))
                                         (indirect-call? env x)))))))
 
      (defn- deferred-call-in?
@@ -306,6 +331,10 @@
                                       :else (when-let [body (ms/body-of env x)]
                                               (let [b (cons 'do body)]
                                                 (or (component-call-in? env b) (deferred-call-in? env b)))))))))
+
+     (def ^:private lazy-advice
+       (str "a lazy sequence of component calls is realized later; place a list with a `for` "
+            "in a child position, an eager form (mapv, into []) or `ifor-each`"))
 
      (defn- wrap [form]
        `(addr/call-with-context ~'__dom-parent ~'__dom-slot (fn [] ~form)))
@@ -331,7 +360,7 @@
          (when (deferred-call-in? env shape)
            (warn! loc form "a computation or task created here calls a plain component in its body"))
          (when (lazy-call-in? env shape)
-           (warn! loc form "a lazy sequence of component calls is realized later; use an eager form (mapv, into [])"))
+           (warn! loc form lazy-advice))
          (cond
            (not calls?) form
            (not eff?) (wrap form)
@@ -380,19 +409,112 @@
            `(let [~@(mapcat (fn [t a] (when t [t (treat env loc a)])) ts args)]
               ~(finish-as env' loc call shape)))))
 
+     (defn- positional-for?
+       "Whether `form` is a `for` (two operands) whose items `treat` places
+        by position."
+       [env form]
+       (and (seq? form) (symbol? (first form)) (= 3 (count form))
+            (= :for (seq-macro env form))))
+
+     (def ^:private expanded-shapes
+       "Core control macros `treat` expands one step, into the `let`/`if`
+        shapes it takes apart."
+       '#{clojure.core/when-let cljs.core/when-let clojure.core/if-let cljs.core/if-let
+          clojure.core/when-some cljs.core/when-some clojure.core/if-some cljs.core/if-some
+          clojure.core/cond cljs.core/cond})
+
+     (defn- expand-1
+       "`form`, a macro call, expanded one step."
+       [env form]
+       (let [x (first (ioc/expand-macro form env))]
+         (if (seq? x) (with-meta x (meta form)) x)))
+
+     (defn- case-results
+       "The result forms of a `case`, its default included."
+       [[_ _ & clauses]]
+       (concat (take-nth 2 (rest clauses))
+               (when (odd? (count clauses)) [(last clauses)])))
+
+     (defn- treat-case [env loc [h e & clauses :as form]]
+       (with-meta (apply list h (treat env loc e)
+                         (concat (mapcat (fn [[k v]] [k (treat env loc v)]) (partition 2 clauses))
+                                 (when (odd? (count clauses)) [(treat env loc (last clauses))])))
+         (meta form)))
+
+     (defn- positional-in?
+       "Whether `form` is such a `for` or holds one in the shapes `treat`
+        takes apart: `let`/`let*` (initializers and body), `do`, `if`,
+        `when`/`when-not`, `case` (its results) and the core control
+        macros that expand into these (`when-let`, `if-let`, `when-some`,
+        `if-some`, `cond`)."
+       [env form]
+       (and (seq? form) (symbol? (first form))
+            (let [h (first form)
+                  in? (fn [xs] (boolean (some #(positional-in? env %) xs)))
+                  let-parts (fn [[_ bvec & body]] (concat (take-nth 2 (rest bvec)) body))]
+              (cond
+                (ms/local? env h) false
+                (positional-for? env form) true
+                (ms/special? env h) (case h
+                                      let* (in? (let-parts form))
+                                      (do if) (in? (rest form))
+                                      false)
+                :else
+                (let [q (ms/head-name env h)]
+                  (cond
+                    (#{'clojure.core/let 'cljs.core/let} q) (in? (let-parts form))
+                    (#{'clojure.core/when 'cljs.core/when 'clojure.core/when-not 'cljs.core/when-not} q) (in? (rest form))
+                    (#{'clojure.core/case 'cljs.core/case} q) (in? (case-results form))
+                    (contains? expanded-shapes q) (positional-in? env (expand-1 env form))
+                    :else false))))))
+
+     (defn- for-locals
+       "The locals the bindings of a `for` introduce, its `:let`s included."
+       [bindings]
+       (mapcat (fn [[b x]]
+                 (cond (= :let b) (mapcat (comp ioc/binding-symbols first) (partition 2 x))
+                       (keyword? b) nil
+                       :else (ioc/binding-symbols b)))
+               (partition 2 bindings)))
+
+     (defn- positional-for
+       "A `for` the DOM context reaches: item `j` of it is placed at slot
+        `(sub-slot s [site j])`, `s` the slot the `for` is in and `site`
+        its line and column (or a hash of a generated `for`'s form), so
+        equal elements of different items, also of two `for`s in one slot,
+        get different addresses (a `for` has no keys: its items are
+        identified by position). The body is treated like a child, also a
+        plain component it calls is placed at its item."
+       [env loc [h bindings body :as form]]
+       (when (lazy-call-in? env (list h bindings nil))
+         (warn! loc form lazy-advice))
+       (let [ienv (ioc/bind-locals env (for-locals bindings))
+             body (if (core/effectful? ienv body) body (treat ienv loc body))
+             {:keys [line column]} (meta form)
+             ;; a generated `for` without a location: its content, the same on
+             ;; every platform
+             site (if line [line column] (str (hash/content-hash (pr-str form))))
+             [s j item] (map gensym '[slot j item])]
+         `(let [~s ~'__dom-slot]
+            (map-indexed (fn [~j ~item] (~item (addr/sub-slot ~s [~site ~j])))
+                         ~(with-meta (list h bindings `(fn [~'__dom-slot] ~body)) (meta form))))))
+
      (defn ^:no-doc treat
        "A form in a position whose value or effects the DOM context must
         reach (§2.5), in `env` where the reserved locals are bound. Macro
         time; used by the DOM macros of other namespaces (`ifor-each`)."
        [env loc form]
        (cond
+         (positional-for? env form)
+         (positional-for env loc form)
+
          (ms/body-of env form)
          (if (= 'org.replikativ.spindel.core/spin (ms/head-name env (first form)))
            ;; an inline computation: its body is treated too, it captures the locals
            (with-meta (apply list (first form) (map #(treat env loc %) (rest form))) (meta form))
            (finish env loc form))
 
-         (not (or (core/effectful? env form) (deferred-call-in? env form)))
+         (not (or (core/effectful? env form) (deferred-call-in? env form) (positional-in? env form)))
          (finish env loc form)
 
          (not (and (seq? form) (symbol? (first form))))
@@ -415,18 +537,23 @@
                  (treat-let env loc (with-meta (first (ioc/expand-macro form env)) (meta form)))
                  (#{'clojure.core/when 'cljs.core/when 'clojure.core/when-not 'cljs.core/when-not} q)
                  (treat-from env loc form 1)
+                 (#{'clojure.core/case 'cljs.core/case} q)
+                 (treat-case env loc form)
+                 (contains? expanded-shapes q)
+                 (treat env loc (expand-1 env form))
                  (or (and (ms/macro-meta env h) (not (inline-fn? env h))) (interop? h))
                  (finish env loc form)
                  :else (hoist env loc form)))))))
 
      (defn ^:no-doc context-bindings
-       "Bindings of `p` and `s` to the current DOM context in `env`. Macro
-        time."
-       [env loc p s]
-       (if (addr/lexical-context? env)
-         [p '__dom-parent s '__dom-slot]
-         (let [c (gensym "context")]
-           [c `(addr/current '~loc) p `(nth ~c 0) s `(nth ~c 1)])))
+       "Bindings of `p` and `s` to the current DOM context in `env`; `k` the
+        form of the reading element's key, or nil. Macro time."
+       ([env loc p s] (context-bindings env loc p s nil))
+       ([env loc p s k]
+        (if (addr/lexical-context? env)
+          [p '__dom-parent s '__dom-slot]
+          (let [c (gensym "context")]
+            [c `(addr/current '~loc ~k) p `(nth ~c 0) s `(nth ~c 1)]))))
 
      (defn ^:no-doc source-loc
        "The location of `form`: its canonical source path (the same on every
@@ -497,15 +624,18 @@
        (let [loc (source-loc env form)
              p (gensym "parent") s (gensym "slot")]
          (if-let [tree (constant-tree env tag args loc)]
-           `(let [~@(context-bindings env loc p s)]
+           `(let [~@(context-bindings env loc p s (let [k (:key (nth tree 3))] (when (some? k) `'~k)))]
               (hoisted-element ~(str (hash/content-hash (pr-str tree))) ~p ~s
                                (fn [] ~(emit-constant tree p s))))
            (let [[attrs children] (element-args args)
                  a (gensym "attrs") my (gensym "addr") eff (gensym "eff")
                  cenv (ioc/bind-locals env (into reserved [p s a my eff]))
                  cs (mapv (fn [_] (gensym "child")) children)]
-             `(let [~@(context-bindings env loc p s)
-                    ~a ~attrs
+             `(let [~@(if (core/effectful? env attrs)
+                        ;; read the context before a suspension in the attrs:
+                        ;; after it, the call has returned
+                        (concat (context-bindings env loc p s) [a attrs])
+                        (concat [a attrs] (context-bindings env loc p s `(:key ~a))))
                     ~my (addr/element-address '~loc ~p ~s)
                     ~eff (if-let [k# (:key ~a)] (addr/keyed-child-address ~my k#) ~my)
                     ~@(mapcat (fn [i c child]
@@ -564,7 +694,7 @@
        (when (deferred-call-in? env (cons 'do body))
          (warn! loc &form "a computation or task created here calls a plain component in its body"))
        (when (lazy-call-in? env (cons 'do body))
-         (warn! loc &form "a lazy sequence of component calls is realized later; use an eager form (mapv, into [])"))
+         (warn! loc &form lazy-advice))
        (if (addr/lexical-context? &env)
          `(addr/call-with-context ~'__dom-parent ~'__dom-slot (fn [] ~@body))
          (let [c (gensym "context")]

@@ -6,6 +6,8 @@
    search must find that path and keep them. The others are unreachable and
    reclaimed.
 
+(use-fixtures :each modes/both-modes)
+
    Roots that hold a cycle here: an open explicit scope (§3.1 root 4) whose
    parent is the run scope owning a task that awaits C (scope -> parent,
    scope -> the task runs it owns); a host wait on a sibling task, whose run
@@ -14,7 +16,8 @@
    run's entity. The oracle's savepoint fragments (in its default pool)
    replay these cycles against the model's roots 5 and 6."
   (:refer-clojure :exclude [await])
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.testing.modes :as modes]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all with-scope savepoint]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -646,3 +649,28 @@
           (is (= [:t] @fins) "activated: T's finally ran in the instance")
           (core/release-world! inst)))
       (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Detach after removal (§3.3 step 2 after step 3; W#6, X#5, Z#23, Z#25)
+
+(deftest a-removed-computations-surviving-task-is-detached
+  ;; C awaits lt (a root-scope task waiting on a deferred), then its basis
+  ;; task K (on a long timer). Rule R removes C (the release; or its last
+  ;; observer let go) while K's run still unwinds (its timer cancelling
+  ;; until acknowledged): K must not keep the removed C as its owner (I1).
+  ;; Sample 92a of the formal triage; verify flags a dangling owner.
+  (doseq [variant [:release :unobserve]]
+    (testing (name variant)
+      (let [acc (atom [])
+            w (core/world {:verify? true :hook (verify/checking-hook acc)})
+            [d lt] (binding [core/*world* w] (let [d (core/deferred)] [d (task (await d))]))
+            c (binding [core/*world* w]
+                (spin (let [k (task (core/sleep 100000) :k)]
+                        [(await lt) (await k)])))
+            stop (core/observe! c (fn [_ _]))]
+        (settle! w)
+        (when (= variant :unobserve) (stop) (settle! w))
+        (core/release-world! w)
+        (is (true? (core/await-complete w 2000 ::timeout)))
+        (is (empty? @acc) (str (vec (take 3 @acc))))
+        (is (some? d))))))

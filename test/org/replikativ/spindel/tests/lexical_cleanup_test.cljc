@@ -1,13 +1,22 @@
 (ns org.replikativ.spindel.tests.lexical-cleanup-test
   #?(:cljs (:require-macros [org.replikativ.spindel.tests.cleanup-macros :refer [closing recovering]]))
   (:require #?(:clj [org.replikativ.spindel.tests.cleanup-macros :refer [closing recovering]])
-            #?(:clj [clojure.test :refer [deftest is]]
+            #?(:clj [clojure.test :refer [deftest is use-fixtures]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            #?(:clj [org.replikativ.spindel.testing.modes :as modes])
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.rows :as rows]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.core :as core :refer [task spin track]]
             [org.replikativ.spindel.impl.host :as host]))
+
+#?(:clj (use-fixtures :each modes/both-modes))
+
+(defn- verify?
+  "False in the production pass (JVM: testing.modes); registry, log and hook
+   assertions only hold in verify mode."
+  []
+  #?(:clj (modes/verify?) :cljs true))
 
 (defn- remaining-rows [w]
   (mapv (fn [row] [(rows/g row rows/TYPE) (rows/g row rows/ID)])
@@ -116,7 +125,7 @@
           (core/release-world! target)
           (let [census (core/release-world! w)]
             (flush! w)
-            (is (zero? (census)) (pr-str (remaining-rows w)))))))))
+            (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w))))))))))
 
 (deftest inherited-cleanup-resumes-only-the-sealed-error-continuation
   (with-turns
@@ -212,7 +221,7 @@
         (core/release-world! target)
         (let [census (core/release-world! w)]
           (flush! w)
-          (is (zero? (census)) (pr-str (remaining-rows w))))))))
+          (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
 (deftest invalidation-while-cleanup-is-queued
   (with-turns
@@ -236,7 +245,7 @@
         (core/release-world! target)
         (let [census (core/release-world! w)]
           (flush! w)
-          (is (zero? (census)) (pr-str (remaining-rows w))))))))
+          (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
 (deftest closing-world-keeps-finalizer-failures-in-unwind-order
   (with-turns
@@ -252,7 +261,7 @@
           (flush! w)
           (is (= [inner outer]
                  (mapv :error (core/world-close-failures w))))
-          (is (zero? (census)) (pr-str (remaining-rows w))))))))
+          (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
 (deftest registration-failure-and-first-terminal-claim
   (with-turns
@@ -281,7 +290,7 @@
           (core/release-world! child)
           (let [census (core/release-world! w)]
             (flush! w)
-            (is (zero? (census)) (pr-str (remaining-rows w)))))))))
+            (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w))))))))))
 
 (defn- reply [t]
   (let [r (atom nil)]
@@ -633,7 +642,7 @@
         (flush! r some?)
         (is (= [:body false] @r))
         (doseq [[field tag] [[:adapter-starts :await-finalization] [:handoff :finalizer-exit]]]
-          (is (= [tag] (keep #(when (get % field) (first (:item %))) (seq (rows/g w rows/W-LOG))))))
+          (when (verify?) (is (= [tag] (keep #(when (get % field) (first (:item %))) (seq (rows/g w rows/W-LOG)))))))
         (core/release-world! t)
         (core/release-world! w)
         (flush! w)))))
@@ -712,8 +721,9 @@
                      witness (some #(when (= :await-finalization (first (:item %))) (last (:item %))) (rows/g w rows/W-LOG))
                      path [(core/world-id child) (core/world-id w)]]
                  (is (= :body result))
-                 (is (= path (last (:declared witness))))
-                 (is (or (:terminal witness) (= path (:owners witness)))))
+                 (when (verify?)
+                   (is (= path (last (:declared witness))))
+                   (is (or (:terminal witness) (= path (:owners witness))))))
                (finally (deliver go true) (await! closing)))))
          (core/release-world! w)))))
 
@@ -1000,13 +1010,15 @@
           (host/fence! t))))))
 
 (deftest copied-release-is-world-local
-  (check-copied-release
-   (fn [w mode d drop-it]
-     (binding [core/*world* w]
-       (case mode
-         :instance (task (core/savepoint :p nil) (drop-it))
-         :finalizer (task (try (core/await d) (finally (drop-it))))
-         (task (core/await d) (drop-it)))))))
+  ;; T19 per world: handle counts live in the verify registry
+  (when (verify?)
+    (check-copied-release
+     (fn [w mode d drop-it]
+       (binding [core/*world* w]
+         (case mode
+           :instance (task (core/savepoint :p nil) (drop-it))
+           :finalizer (task (try (core/await d) (finally (drop-it))))
+           (task (core/await d) (drop-it))))))))
 
 (defn- released-call? [f]
   (try (f) false
@@ -1023,10 +1035,9 @@
           (dotimes [_ 2] (is (released-call? #(core/release! h)))))))))
 
 (deftest released-world-admits-host-abandonment
-  ;; §8.2 (2026-12-01): a released world's own publication can still be
-  ;; abandoned by its owner. Here T21 already cancelled the root-scope task
-  ;; parked on it, so the abandonment is refused in its item and changes
-  ;; nothing.
+  ;; §8.2 (2026-12-01, option C): T21 cancels the task parked on the
+  ;; publication and ends it (`:abandoned`, no longer pending); an
+  ;; abandonment after it is admitted and does nothing.
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) publication (atom nil)
@@ -1035,7 +1046,8 @@
         (flush! publication some?)
         (core/release-world! w)
         (flush! w)
+        (is (= :abandoned @(:state @publication)))
         (is (not (released-call? #(core/abandon! @publication))))
         (flush! w)
-        (is (= :pending @(:state @publication)))
+        (is (= :abandoned @(:state @publication)))
         (host/fence! t)))))

@@ -107,7 +107,9 @@
 
 ;; Track addresses claimed during the current render pass. If two different
 ;; vnodes try to claim the same :addr we have an addressing collision —
-;; classic symptom is `(for [x xs] (vnode-fn x))` instead of `ifor-each`,
+;; classic symptom is a sequence the element macros cannot place by position
+;; (a lazy `(map card xs)` realized after its call, elements of one call site
+;; built repeatedly outside any component call) instead of `ifor-each`,
 ;; where siblings share source-loc + parent-addr + slot-index. The collision
 ;; silently corrupts the DOM (later child deltas resolve to whichever vnode
 ;; won set-element! last), so we error loudly when it happens.
@@ -202,7 +204,7 @@
                        {:addr addr
                         :prior (vnode-fingerprint seen)
                         :new (vnode-fingerprint vnode)
-                        :hint "Two vnodes claim the same :addr in one render pass. Use ifor-each for cardinality-variable lists, or split the call site so each sibling has a distinct source-loc. (Logged once per process — see logged-collisions atom.)"})))
+                        :hint "Two vnodes claim the same :addr in one render pass. Place a list with a for in a child position, an eager form (mapv) or ifor-each, put a :key on each item, or split the call site so each sibling has a distinct source-loc. (Logged once per process — see logged-collisions atom.)"})))
         (swap! *rendered-addrs* assoc addr vnode)))))
 
 ;; =============================================================================

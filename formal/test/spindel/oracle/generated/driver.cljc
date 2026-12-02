@@ -2,7 +2,7 @@
   "Run EDN programs on normal engine ingress and capture their committed states."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task track]]
+            [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task task-with track]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.incremental :as inc]
             [org.replikativ.spindel.impl.rows :as row #?@(:clj [:refer [alist acount anth aadd!]])]
@@ -391,6 +391,17 @@
             h (spin (let [k (task (let [_t (task (await @self))]
                                     [:k (core/savepoint :generated 0)]))]
                       (await k)))]
+        (vreset! self h)
+        (out h))
+      ;; sample 91's shape: C awaits a fork-local task L (parked on `d`) after creating K, whose task T awaits
+      ;; C; K parks at a savepoint. A derived world inherits L's run and retires it first (T28, §8.1 F6)
+      :savepoint-cycle-local
+      (let [d (handle a)
+            self (volatile! nil)
+            lt (task-with {:fork-local true} (await d))
+            h (spin (let [k (task (let [_t (task (await @self))]
+                                    [:k (core/savepoint :generated 0)]))]
+                      [(await lt) (await k)]))]
         (vreset! self h)
         (out h))
       ;; K2 (spawning T, which awaits C) parks at a savepoint at once; K1 parks

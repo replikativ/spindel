@@ -79,8 +79,6 @@
  "log-sample-49-w.edn" [[:tasks :local]]
  "log-sample-5.edn" [[:comps :started] [:tasks :local]]
  "log-sample-50-w.edn" [[:comps :started] [:tasks :local]]
- "log-sample-59-child.edn" [[:comps :started]]
- "log-sample-59-root.edn" [[:comps :started]]
  "log-sample-6.edn" [[:comps :started] [:tasks :local]]
  "log-sample-63-w.edn" [[:comps :started]]
  "log-sample-64-w.edn" [[:comps :started]]

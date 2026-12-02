@@ -261,8 +261,22 @@
 (a/defn anc-close [w :- World, xs :- (List Nat)] (List Nat) (List.append Nat xs (anc-all w xs)))
 (a/defn opt-rows [o :- (Option RunRow)] (List Nat)
   (match o none (List.nil Nat) (some r) (run-stored r)))
+;; §3.2 cleanup table (Z#56): an entry retains "the rows it owns that have no other reason", and a done task leaves
+;; its owner scope when its run retires (T13), so a task with a result and no run is no longer among them.
+;; `held-rows` keeps the stored ids that still name a scope, a source, or a task that is not done or still has its
+;; run, read from the tables at each Rule R pass like the ancestor chain. An id with no row retains nothing either
+;; way, so filtering keeps every entry's rows as they are (`held-rows-filter`).
+(a/defn task-holds-owner [t :- TaskRow] Bool
+  (Bool.or (Nat.beq (:tag (:result t)) res-none) (Bool.not (Nat.beq (:run t) 0))))
+(a/defn any-row [A :- Type :implicit, r :- A] Bool true)
+(a/defn stored-held [w :- World, y :- Nat] Bool
+  (Bool.or (opt-test any-row (scope-find w y))
+           (Bool.or (opt-test any-row (source-find w y)) (opt-test task-holds-owner (task-find w y)))))
+(a/defn held-rows [w :- World, ys :- (List Nat)] (List Nat)
+  (match ys nil (List.nil Nat)
+         (cons h t) (if (stored-held w h) (List.cons Nat h (held-rows w t)) (held-rows w t))))
 (a/defn cleanup-base [w :- World, c :- CleanupRow] (List Nat)
-  (List.cons Nat (:run c) (List.append Nat (:rows c) (opt-rows (run-find w (:run c))))))
+  (List.cons Nat (:run c) (List.append Nat (held-rows w (:rows c)) (opt-rows (run-find w (:run c))))))
 (a/defn cleanup-contrib [w :- World, c :- CleanupRow] (List Nat) (anc-close w (cleanup-base w c)))
 (a/defn cleanup-rows-in [w :- World, cs :- (List CleanupRow)] (List Nat)
   (match cs nil (List.nil Nat)
@@ -933,6 +947,64 @@
   (case [inl a] (simp [anc-close reach-mem-append reach-mem-app (hs y a)]))
   (case [inr b] (simp [anc-close reach-mem-append reach-mem-app (anc-all-sub w xs ys y hs b)])))
 
+(a/theorem held-rows-in [w :- World, y :- Nat, ys :- (List Nat)]
+  (=> (= (reach-mem y ys) true) (= (stored-held w y) true) (= (reach-mem y (held-rows w ys)) true))
+  (induction ys)
+  (case [nil] (intros m r) (simp [reach-mem] at m))
+  (case [cons x t ih]
+    (intros m r)
+    (cases hb (Nat.beq y x))
+    (case [true]
+      (have e (= y x)) (exact (Nat.eq_of_beq_eq_true hb))
+      (have rx (= (stored-held w x) true)) (rw [← e]) (exact r)
+      (simp only [held-rows rx reach-mem-cons hb Bool.true_or]))
+    (case [false]
+      (have m2 (= (reach-mem y t) true)) (simp only [reach-mem-cons hb Bool.false_or] at m) (exact m)
+      (cases hx (stored-held w x))
+      (case [true] (simp only [held-rows hx reach-mem-cons hb (ih m2 r) Bool.false_or]))
+      (case [false] (simp only [held-rows hx]) (exact (ih m2 r))))))
+
+(a/theorem held-rows-all [w :- World, p :- (=> Nat Bool), ys :- (List Nat)]
+  (=> (= (tbl-all p ys) true) (= (tbl-all p (held-rows w ys)) true))
+  (induction ys)
+  (case [nil] (intro h) (simp only [held-rows tbl-all]))
+  (case [cons x t ih]
+    (intro h)
+    (simp only [tbl-all Bool.and_eq_true] at h)
+    (cases hx (stored-held w x))
+    (case [true] (simp only [held-rows hx tbl-all (And.left h) (ih (And.right h)) Bool.and_self]))
+    (case [false] (simp only [held-rows hx]) (exact (ih (And.right h))))))
+
+;; a kept id is held alike in the filtered world; an id that is not kept has no row there
+(a/theorem stored-held-filter [w :- World, K :- (=> Nat Bool), y :- Nat]
+  (=> (=> (= (stored-held w y) true) (= (K y) true)) (= (stored-held (filter-world K w) y) (stored-held w y)))
+  (intro h)
+  (cases hk (K y))
+  (case [true]
+    (simp only [stored-held scope-find source-find task-find fw-scopes fw-sources fw-tasks
+                (keep-find-in ScopeRow K scope-id y (:scopes w) hk) (keep-find-in SourceRow K source-id y (:sources w) hk)
+                (keep-find-in TaskRow K task-id y (:tasks w) hk)]))
+  (case [false]
+    (cases hr (stored-held w y))
+    (case [true] (have z := (h hr)) (rw [hk] at z) (cases z))
+    (case [false]
+      (simp only [stored-held scope-find source-find task-find fw-scopes fw-sources fw-tasks
+                  (keep-find-out ScopeRow K scope-id y (:scopes w) hk) (keep-find-out SourceRow K source-id y (:sources w) hk)
+                  (keep-find-out TaskRow K task-id y (:tasks w) hk) opt-test Bool.or_false]))))
+
+(a/theorem held-rows-filter [w :- World, K :- (=> Nat Bool), ys :- (List Nat)]
+  (=> (forall [y :- Nat] (=> (= (reach-mem y ys) true) (= (stored-held w y) true) (= (K y) true)))
+      (= (held-rows (filter-world K w) ys) (held-rows w ys)))
+  (induction ys)
+  (case [nil] (intro h) (simp only [held-rows]))
+  (case [cons x t ih]
+    (intro h)
+    (have ht (forall [y :- Nat] (=> (= (reach-mem y t) true) (= (stored-held w y) true) (= (K y) true))))
+    (intros y m r) (apply (h y _ r)) (simp only [reach-mem-cons m Bool.or_true])
+    (have mx (= (reach-mem x (List.cons Nat x t)) true)) (simp only [reach-mem-cons Nat.beq_refl Bool.true_or])
+    (have e := (stored-held-filter w K x (h x mx)))
+    (simp only [held-rows e (ih ht)])))
+
 (a/theorem cleanup-in-filter [w :- World, K :- (=> Nat Bool), cs :- (List CleanupRow)]
   (=> (forall [a :- Nat] (=> (= (reach-mem a (cleanup-rows-in w cs)) true) (= (K a) true)))
       (= (cleanup-rows-in (filter-world K w) cs) (cleanup-rows-in w cs)))
@@ -949,7 +1021,11 @@
   (apply hc) (simp [cleanup-contrib anc-close cleanup-base reach-mem-append reach-mem-app reach-mem-cons Nat.beq_refl])
   (have hf := (keep-find-in RunRow K run-id (:run h) (:runs w) hkr))
   (have hf2 (= (run-find (filter-world K w) (:run h)) (run-find w (:run h)))) (simp only [run-find fw-runs hf])
-  (have hb (= (cleanup-base (filter-world K w) h) (cleanup-base w h))) (simp only [cleanup-base hf2])
+  (have hh (forall [y :- Nat] (=> (= (reach-mem y (:rows h)) true) (= (stored-held w y) true) (= (K y) true))))
+  (intros y m r) (apply hc)
+  (simp only [cleanup-contrib anc-close cleanup-base reach-mem-append reach-mem-cons (held-rows-in w y (:rows h) m r)
+              Bool.true_or Bool.or_true])
+  (have hb (= (cleanup-base (filter-world K w) h) (cleanup-base w h))) (simp only [cleanup-base hf2 (held-rows-filter w K (:rows h) hh)])
   (have ho (= (cleanup-contrib (filter-world K w) h) (cleanup-contrib w h)))
   (simp only [cleanup-contrib hb])
   (exact (anc-close-filter w K (cleanup-base w h) hc))

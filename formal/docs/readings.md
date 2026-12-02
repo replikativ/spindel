@@ -142,11 +142,24 @@ Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint frag
 as samples 88-90 with T21 meeting a pending publication. Both projections carry root 6 (`:armed-pubs`: the own
 publications whose savepoint is armed, the engine's `W-ARMED`) and root 5 (`:pending-activation`, while it names an
 armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed.
-T28 (`[:retire-local]`, Z#77): the engine retires a derived world's fork-local runs first and then collects; the
-model's `inherit` collects at birth, before the child's `[:retire-local]`. They disagree when what only the parent's
-publication held waits on a fork-local task (sample 91: the collected computation's validity is its dep edges in
-the engine, the sentinel in the model, because the engine delivers `::forked` before the collection). Pinned as a
-known gap (`oracle_test/savepoint-root-sample-91-known-gaps`) pending a decision on the order.
+T28 (`[:retire-local]`, Z#77, §8.1 F6): the engine retires a derived world's fork-local runs first and then collects
+what only the parent's publication held, in one commit. The model follows that order (decided 2026-12-02, branch
+`formal/sample-91`): when the base holds runs of fork-local tasks (`has-local`), `derive-world`
+(`formal/src/spindel/layer2/sys.clj`) leaves it unchanged, and the cell's first entry `sys-retire` (`retire-cell`,
+`retire-world`) applies `[:retire-local]` and then `inherit z` (z is the cell's pending activation: 0 for a fork,
+the savepoint's resource for an instance, which is still unborn then: activation waits for `rpend` to clear).
+Every other derived world starts with `inherit` at once, as before. The order matters when what only the parent's
+publication held waits on a fork-local task (sample 91: the engine delivers `::forked` to the collected
+computation's parked run before collecting it, so its validity is its dep edges, #{}; collecting first gave the
+sentinel). The oracle replays the derived world's first commit as the two model items (`replay`'s `:first-items`,
+`first-commit-items`, `derive-world` in `formal/test/spindel/oracle.clj`; a mismatch at the first gate entry is a
+divergence, `t28-flag`, and a derived world never entered has an empty log). Sample 91's child and the fork-local
+samples 51-60 (regenerated against engine-v2 c6cf776d) replay strictly; 51-60 do not separate the two orders (none parks a
+computation that only the parent's roots hold on a fork-local task; review of spindel#407), so the discriminating
+checks are sample 91 and the generator fragment `:savepoint-cycle-local` (default and savepoint
+pools: sample 91's shape under random schedules, through a host fork or an instance released unborn or activated),
+which diverges at the derived world's `[:retire-local]` commit when the oracle collects at derivation (seed
+20261214, program 2).
 Assessment: **sound**, matches the engine and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world, and in a computation run** (`arm-allowed`,
@@ -256,7 +269,28 @@ cleanup keys.**
 
 Assessment: **sound** as a representation, provided the recorded rows equal what the spec says an
 entry retains (`docs/engine-spec.md` §3.2). The oracle checks this only through the
-consequences, namely which rows survive the filter.
+consequences, namely which rows survive the filter. The recorded rows are a snapshot (`cleanup-rows-of` at T12/T14);
+`cleanup-base` reads them through `held-rows` (R3-S3).
+
+**R3-S3. A done task with no run is not among the rows a cleanup entry retains** (`held-rows`,
+`formal/src/spindel/retain.clj`; decided 2026-12-02, branch `formal/sample-91`).
+Spec: `cleanup[R]` retains "the rows it owns that have no other reason" (§3.2 cleanup table), and "a done task
+leaves its owner scope when its run retires, not when it finishes" (Z#56). Model before: the entry's rows are a
+snapshot of the run scope's subtree and the tasks and sources owned there, so a task whose run retired kept being
+retained by every entry that stored it (sample 91's root at T21, sample 92: the engine drops T's row, the model kept
+it and, through it, K's run scope open). Now `cleanup-base` keeps a stored id only while it names a scope, a source,
+or a task that has no result or still has its run (`stored-held`, read from the tables at every Rule R pass, as the
+ancestor chain is; the tombstone notion of rule.clj's `task-held-in` and ledger's `task-held`). An id with no row
+adds nothing either way, so the filter does not change what it reads: `held-rows-filter`, and with it
+`cleanup-filter` and `keep-filter`, keep their statements.
+The other shape, T13 removing the task from every entry's rows (`cleanup-drop` at each retirement), was not taken:
+(1) it covers only a task stored before its run retires; a done task kept by its handle and stored when a later
+entry is created would need a second filter at the snapshot; (2) it adds a cleanup edit to `retire-run`, so every
+per-invariant lemma of `t13-retire-with-subtree`/`clear-comp-run` and the generated tree's sites would need a case
+for it, while the stored rows are read only by Rule R's keep set (and I11a's obligations through it). The filter
+changes two proofs (`cleanup-in-filter`, `crows-in-ok`) and no transition.
+Assessment: **sound** (matches the engine on samples 91 and 92; K's owner, the remaining difference there, is an
+engine bug fixed in spindel#405).
 
 ---
 

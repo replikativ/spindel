@@ -24,11 +24,11 @@
 ;; Sidecar (every sample, `log-sample-N-observations.edn`): as samples-refusals.clj, plus per task `:local`
 ;; (K-LOCAL, the fork-local mark).
 ;;
-;; From the repository root, with the engine branch's `src` first on the classpath (one -Xmx1g JVM), e.g.
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["../spindel-v2-aseq/src" "../spindel-v2-aseq/test"]}' -M \
+;; From the repository root (one -Xmx1g JVM):
+;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
 ;;     -i formal/test/spindel/oracle/gen/samples-fork-local.clj
-;; (no :bench alias: its extra path test/ would put this worktree's verify.clj, without the task's :local, ahead of
-;; the engine's). Generated from e758834.
+;; First generated from e758834 (feat/v2-fork-local); regenerated against engine-v2 c6cf776d (2026-12-02, the
+;; projections carry roots 5 and 6 and close failures).
 ;; Generated logs are registered in oracle_test.clj (`fork-local-specs`).
 (ns samples-fork-local
   (:refer-clojure :exclude [await])

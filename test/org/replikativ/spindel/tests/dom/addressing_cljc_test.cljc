@@ -139,6 +139,23 @@
     (is (= [[:q 1] [:p 3]]
            (addr/call-with-context :p 3 (fn [] [(addr/call-with-context :q 1 addr/current) (addr/current)]))))))
 
+(deftest repeated-reads-of-one-site-are-counted-per-call
+  (let [reads (fn [] (addr/call-with-context :p 3 (fn [] [(addr/current :a) (addr/current :a) (addr/current :b)
+                                                          (addr/current :a) (addr/current) (addr/current)])))]
+    (is (= [[:p 3] [:p (addr/sub-slot 3 [nil 1])] [:p 3] [:p (addr/sub-slot 3 [nil 2])] [:p 3] [:p 3]] (reads))
+        "the first read of a site keeps the slot, the n-th is [slot n]; no site is not counted")
+    (is (= (reads) (reads)) "each call counts afresh: a re-evaluation reads the same contexts")
+    (is (= [[:p 3] [:q 1] [:q 1] [:p (addr/sub-slot 3 [nil 1])]]
+           (addr/call-with-context :p 3 (fn [] [(addr/current :a)
+                                                (addr/call-with-context :q 1 #(addr/current :a))
+                                                (addr/call-with-context :q 1 #(addr/current :a))
+                                                (addr/current :a)])))
+        "a nested call has its own counts")
+    (is (= [[:p 3] [:p 3] [:p (addr/sub-slot 3 [nil 1])] [:p 3]]
+           (addr/call-with-context :p 3 (fn [] [(addr/current :a 1) (addr/current :a 2)
+                                                (addr/current :a 1) (addr/current :a)])))
+        "reads of elements with different keys are counted apart")))
+
 (defn- probe
   "A plain component: records its context during the call and, from a
    future or a timer started in the call, after it."
@@ -297,18 +314,43 @@
                  (is (= [[(:addr vn) 0] [(:addr vn) 0]] @seen))
                  (done)))))))
 
+(deftest for-items-are-placed-by-position
+  (in-world
+   (fn [done]
+     (let [seen (atom [])
+           c (spin (el/div (el/b "x")
+                           (for [x [0 1] :let [y (inc x)]] (probe-ctx seen y))
+                           (let [n 2] (for [x (range n)] (el/i x)))
+                           (let [a (for [x [0 1]] (card x))
+                                 b (for [x [2 3]] (card x))]
+                             (concat a b))))]
+       (then c (fn [vn]
+                 (let [a (:addr vn)
+                       [[p0 s0] [p1 s1] :as ctxs] @seen
+                       kids (:children vn)]
+                   (is (= 2 (count ctxs)))
+                   (is (= [a a] [p0 p1]) "a component in a for runs under the for's parent")
+                   (is (and (string? s0) (string? s1) (not= s0 s1)) "at its item's own slot, a scalar")
+                   (is (= ["1" "2"] (mapv :content (subvec kids 1 3))))
+                   (is (= [:i :i] (mapv :tag (subvec kids 3 5))))
+                   (is (= 2 (count (into #{} (map :addr) (subvec kids 3 5)))) "the items have distinct addresses")
+                   (is (= [:li :li :li :li] (mapv :tag (subvec kids 5))))
+                   (is (= 4 (count (into #{} (map :addr) (subvec kids 5))))
+                       "two fors in one slot that call one component: distinct addresses"))
+                 (done)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; The compile-time warning (D6, and sol P2-P4)
 
 (deftest unaddressed-call-warnings
   (testing "unsupported effectful forms that call a plain component"
-    (doseq [[label out] [[:case (warnings-of (fn [m] (spin (el/div (case (await m) :a (card "a") nil)))))]
+    (doseq [[label out] [[:condp (warnings-of (fn [m] (spin (el/div (condp = (await m) :a (card "a") nil)))))]
                          [:try (warnings-of (fn [m] (spin (el/div (try (await m) (card "t") (catch #?(:clj Exception :cljs :default) _ nil))))))]
                          [:loop (warnings-of (fn [m] (spin (el/div (loop [i 0] (if (< i 2) (do (await m) (recur (inc i))) (card i)))))))]
                          [:lazy (warnings-of (fn [] (spin (el/div (map card ["x"])))))]
-                         [:for (warnings-of (fn [] (spin (el/div (for [x ["x"]] (card x))))))]
+                         [:for (warnings-of (fn [] (spin (el/div (vec (for [x ["x"]] (card x)))))))]
                          [:task (warnings-of (fn [] (spin (el/div (let [t (task (card "x"))] nil)))))]
-                         [:nested-spin (warnings-of (fn [] (spin (el/div (cond true (spin (card "x")))))))]]]
+                         [:nested-spin (warnings-of (fn [] (spin (el/div (condp = 1 1 (spin (card "x")))))))]]]
       (is (str/includes? out ":org.replikativ.spindel.dom.elements/unaddressed-call") (str label " " out))
       (is (not (str/includes? out "THREW")) (str label " " out))))
   (testing "no warning with el/in-context, or for the handled shapes"
@@ -317,6 +359,13 @@
                          [:let (warnings-of (fn [m] (spin (el/div (let [u (await m) node (card u)] node) (card (await m))))))]
                          [:do (warnings-of (fn [m s] (spin (el/div (do (await m) (reset! s (card "x")) @s)))))]
                          [:eager (warnings-of (fn [] (spin (el/div (mapv card ["x"])))))]
+                         [:transducer (warnings-of (fn [] (spin (el/div (into [] (map card) ["x"])))))]
+                         [:for (warnings-of (fn [] (spin (el/div (for [x ["x"]] (card x))))))]
+                         [:case-after-await (warnings-of (fn [m] (spin (el/div (case (await m) :a (card "a") nil)))))]
+                         [:cond-after-await (warnings-of (fn [m] (spin (el/div (let [v (await m)] (cond (= v :a) (card "a")))))))]
+                         [:when-let-after-await (warnings-of (fn [m] (spin (el/div (when-let [v (await m)] (card v))))))]
+                         [:nested-spin-in-cond (warnings-of (fn [] (spin (el/div (cond true (spin (card "x")))))))]
+                         [:when-for (warnings-of (fn [] (spin (el/div (when true (for [x ["x"]] (card x)))))))]
                          [:plain (warnings-of (fn [m] (spin (el/div (case (await m) :a (el/span "plain") nil)))))]
                          [:spin (warnings-of (fn [] (spin (el/div (spin (card "x"))))))]
                          [:component (warnings-of (fn [] (el/component (card "x"))))]]]
