@@ -192,6 +192,75 @@
 
 (def ^:dynamic *world* nil)
 
+#?(:clj
+   (def ^:private frame-access
+     ;; clojure.lang.Var$Frame is package-private: its constructor, its
+     ;; bindings (Var -> TBox) and TOP, by reflection, once
+     (delay (let [c (Class/forName "clojure.lang.Var$Frame")
+                  ctor (doto (.getDeclaredConstructor c (into-array Class [clojure.lang.Associative c]))
+                         (.setAccessible true))
+                  bindings (doto (.getDeclaredField c "bindings") (.setAccessible true))
+                  prev (doto (.getDeclaredField c "prev") (.setAccessible true))
+                  top (doto (.getDeclaredField c "TOP") (.setAccessible true))]
+              [ctor bindings (.get top nil) prev]))))
+
+#?(:clj (def ^:private host-frame-cache (volatile! nil)))   ; [weak source frame, weak stripping]
+#?(:clj (def ^:private host-prev-cache (volatile! nil)))    ; [weak prev frame, weak stripping]
+
+#?(:clj
+   (defn- prev-plus-world
+     "When frame `f` is its predecessor plus a binding of `*world*` (a host
+      `(binding [*world* w] ...)` around a creation), the predecessor;
+      else nil. Compares TBox identity, allocates nothing."
+     [f]
+     (let [[_ ^java.lang.reflect.Field bf _ ^java.lang.reflect.Field pf] @frame-access
+           p (.get pf f)]
+       (when p
+         (let [fb (.get bf f) pb (.get bf p)]
+           (when (and (not (contains? pb #'*world*))
+                      (== (count fb) (inc (count pb)))
+                      (reduce-kv (fn [ok k v] (if (identical? v (get fb k)) ok (reduced false))) true pb))
+             p))))))
+
+(defn- host-frame
+  "The frame a creation by host code starts from: the thread's, without
+   `*world*`. The run's frame lives in its row, which the world's forks and
+   bases share, so it must not name the world (no engine- or layer-placed
+   reference to a world in a row); inside a body the engine acts in the
+   processing world anyway. JVM: the other vars keep their TBoxes (a set!
+   reaches the run as before); the frame's predecessors are dropped, a body
+   never pops below its run's frame. Unchanged when `*world*` is not bound;
+   never nil (slice! would fall back to the thread's frame)."
+  []
+  #?(:clj (let [f (thread-frame)]
+            (if (nil? (.getThreadBinding ^clojure.lang.Var #'*world*))
+              f
+              ;; creations in a loop under one binding see one frame: the last
+              ;; stripping is reused (both held weakly: the source names a world,
+              ;; and the cache must not keep the host's bindings)
+              (let [^objects c @host-frame-cache
+                    hit (when (and c (identical? f (.get ^java.lang.ref.WeakReference (aget c 0))))
+                          (.get ^java.lang.ref.WeakReference (aget c 1)))]
+                (or hit
+                    ;; a binding per creation makes a new frame each time, over
+                    ;; the same predecessor: its stripping is the predecessor's
+                    ;; bindings over TOP, cached by the predecessor
+                    (when-let [p (prev-plus-world f)]
+                      (let [^objects pc @host-prev-cache]
+                        (or (when (and pc (identical? p (.get ^java.lang.ref.WeakReference (aget pc 0))))
+                              (.get ^java.lang.ref.WeakReference (aget pc 1)))
+                            (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
+                                  stripped (.newInstance ctor (object-array [(.get bf p) top]))]
+                              (vreset! host-prev-cache (object-array [(java.lang.ref.WeakReference. p)
+                                                                      (java.lang.ref.WeakReference. stripped)]))
+                              stripped))))
+                    (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
+                          stripped (.newInstance ctor (object-array [(dissoc (.get bf f) #'*world*) top]))]
+                      (vreset! host-frame-cache (object-array [(java.lang.ref.WeakReference. f)
+                                                               (java.lang.ref.WeakReference. stripped)]))
+                      stripped)))))
+     :cljs (thread-frame)))
+
 (defn ^:no-doc report!
   "Reports `t` (`what` failed) on this thread. Never throws: a report is
    never part of a transition (an observer's or an isolated caller's throw
@@ -292,6 +361,7 @@
      (s! w rw/W-STATE {})
      (s! w rw/W-ATOMS {})
      (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []) :close-events (clojure.core/atom []))))
+     (s! w rw/W-ANCHOR (object-array [w (g w rw/W-FAMILY)]))
      (s! w rw/W-WATCHES (lt/index))
      (s! w rw/W-SWEEP-GEN 0)
      (s! w rw/W-SWEEP-PENDING (hs/flag false))
@@ -1002,6 +1072,24 @@
 
 (defn- roots-map [w] (g w rw/W-ROOTS))
 
+;; A host edge's creditor (an observe edge, a host await) is this marker; its
+;; callback lives in its world's W-HOST-CBS, by edge id. Edge rows are shared
+;; with forks (their W-ROOTS copies, basis pointers), and a callback is host
+;; data closing over anything, the world among it: no row holds one (no
+;; engine- or layer-placed reference to a world in a row). A fork never calls
+;; an inherited host edge's callback (Z#45), so the table is not inherited.
+(def ^:private host-cred ::host)
+
+(defn ^:no-doc host-cred?
+  "Whether `x`, an edge's creditor, is the host marker."
+  [x]
+  (identical? host-cred x))
+
+(defn- host-cb
+  "The callback of host edge `e`, made in `w` (nil once it is unlinked)."
+  [w e]
+  (some-> (g w rw/W-HOST-CBS) (hs/mget (g e rw/ID))))
+
 (defn- id-of ^long [x] (gl x rw/ID))
 
 (defn- idx-of
@@ -1171,11 +1259,12 @@
   "`link!` with an id allocated earlier (to keep the model's id order)."
   [w id kind cred debtor at]
   (let [e (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/E-SIZE)
-        outs (gm debtor rw/OUTS)]
+        outs (gm debtor rw/OUTS)
+        host? (or (== kind rw/EK-OBSERVE) (and (== kind rw/EK-WAIT) (fn? cred)))]
     (s! e rw/TYPE rw/T-EDGE)
     (s! e rw/ID id)
     (s! e rw/E-KIND kind)
-    (s! e rw/E-CRED cred)
+    (s! e rw/E-CRED (if host? host-cred cred))
     (s! e rw/E-DEBTOR debtor)
     (s! e rw/E-AT at)
     (s! e rw/E-ARMED true)
@@ -1184,8 +1273,9 @@
     (aadd! outs e)
     (ref-inc! debtor)
     (when (demands? w e) (hot-inc! w debtor))
-    (when (or (== kind rw/EK-OBSERVE) (and (== kind rw/EK-WAIT) (fn? cred)))
+    (when host?
       (s! e rw/E-ORIGIN (g w rw/ID))
+      (hs/mput! (or (g w rw/W-HOST-CBS) (let [m (hs/vmap)] (s! w rw/W-HOST-CBS m) m)) id cred)
       (hs/mput! (roots-map w) (id-of e) e))
     (register! w e)))
 
@@ -1217,6 +1307,7 @@
      (when (demands? w e) (hot-dec! w debtor))
      (s! e rw/E-ACT nil)
      (hs/mdel! (roots-map w) (id-of e))
+     (some-> (g w rw/W-HOST-CBS) (hs/mdel! (id-of e)))
      (unregister! w e)
      (unmark! w e)
      (ref-dec! w debtor move?))))
@@ -1332,15 +1423,16 @@
    given."
   ([w e] (fire-wait! w e (debtor-result (rv w (g e rw/E-DEBTOR)))))
   ([w e res]
-   (let [cred (rv w (g e rw/E-CRED))]
+   (let [cred (rv w (g e rw/E-CRED))
+         cb (when (host-cred? cred) (host-cb w e))]
      (unlink! w e)
-     (if (and (some? cred) (not (fn? cred)) (act? cred))
+     (if (and (some? cred) (not (host-cred? cred)) (act? cred))
        (let [r (rv w (g cred rw/A-RUN))]
          (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
                     (== rw/ACT-PARKED (gl r rw/R-ACT)))
            (slot-fill! w cred e res)))
        (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
-         (aadd! (g w rw/W-CALLBACKS) [cred res]))))))
+         (aadd! (g w rw/W-CALLBACKS) [cb res]))))))
 
 (defn- comp-run-cancelled!
   "The debtor side of cancelling `c`'s current run outside `live` (§3.3
@@ -1402,7 +1494,7 @@
         (let [id (id-of e)
               pending (g w rw/W-OBS-DELIVERIES)]
           (when-not (contains? pending id)
-            (aadd! (g w rw/W-CALLBACKS) [(g e rw/E-CRED) nil id]))
+            (aadd! (g w rw/W-CALLBACKS) [(host-cb w e) nil id]))
           (s! w rw/W-OBS-DELIVERIES (assoc pending id (debtor-result d))))))))
 
 ;; ---------------------------------------------------------------------------
@@ -2592,7 +2684,7 @@
             (== k rw/EK-WAIT)
             (let [e (peek-row w e0)
                   a (rv w (g e rw/E-CRED))]
-              (when (and (some? a) (not (fn? a)) (act? a))
+              (when (and (some? a) (not (host-cred? a)) (act? a))
                 (notify-blocked! (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)) (inc depth))))))))))
 
 (defn- notify-blocked-walk!
@@ -2621,7 +2713,7 @@
                                       (== k rw/EK-WAIT)
                                       (let [e (peek-row w e0)
                                             a (rv w (g e rw/E-CRED))]
-                                        (if (and (some? a) (not (fn? a)) (act? a))
+                                        (if (and (some? a) (not (host-cred? a)) (act? a))
                                           (conj todo (rv w (g (rv w (g a rw/A-RUN)) rw/R-OF)))
                                           todo))
                                       :else todo)))
@@ -2920,7 +3012,10 @@
 ;; detached receipt key, which carries no reference to either world or row.
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [w ^objects cell receipt]
+(deftype Handle [^objects anchor ^objects cell receipt]
+  ;; anchor: its world's W-ANCHOR, [world family], shared by all the world's
+  ;; handles; the released world's completion clears the world, so a handle a row, a body or a snapshot
+  ;; keeps does not keep a released world (no world in a row)
   ;; @h is the host read (B7 outside bodies). On a signal or cell, reset! and
   ;; swap! write it; invoking a deferred delivers it (true when this call won),
   ;; invoking a mailbox posts to it (M6 R8).
@@ -2954,6 +3049,28 @@
              (-add-watch [this k f] (handle-watch! this k f) this)
              (-remove-watch [this k] (handle-unwatch! this k) this)
              (-notify-watches [_ _ _] nil)]))
+
+(defn ^:no-doc anchor-world
+  "The world of handle `h`, or nil once it was released (T21)."
+  [^Handle h]
+  (aget ^objects (.-anchor h) 0))
+
+(defn- handle-family [^Handle h] (aget ^objects (.-anchor h) 1))
+
+(declare released-ex)
+
+(defn- handle-world
+  "The world a host operation through `h` acts on: refused with ::released
+   once the world was released."
+  [h]
+  (or (anchor-world h) (throw (released-ex))))
+
+(defn- let-go-handle?
+  "Whether `h` is a handle of a released world that completed (its anchor
+   cleared), used outside a body."
+  [h]
+  (and (instance? Handle h) (nil? (anchor-world h))
+       (not (and (processing-run*) (processing-world*)))))
 
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
@@ -3085,7 +3202,7 @@
   ([w row] (new-handle w row (doto (object-array 3) (aset 0 (g w rw/ID)))))
   ([w row receipt]
    (let [cell (object-array 3)
-         h (Handle. w cell receipt)]
+         h (Handle. (g w rw/W-ANCHOR) cell receipt)]
      (aset cell 0 row)
      (attach-watch-token! w cell row)
      ;; T19 on collection matters only where the engine keeps rows that have no
@@ -3120,7 +3237,10 @@
 (defn- href
   "How a row holds its live handle: weakly in verify mode, where collection
    drives T19 (Cleaner), strongly otherwise, where nothing depends on it and
-   the host GC frees row and handle together."
+   the host GC frees row and handle together. A strong one does not let a
+   fork or basis that reaches the row keep the world: the handle reaches its
+   world only through the world's anchor, which its completion after
+   release clears."
   [w h]
   (if (or (some? (g w rw/W-REG))
           (watchable-source? (aget ^objects (.-cell ^Handle h) 0)))
@@ -3144,8 +3264,8 @@
       (lt/locked #(let [m (aget ^objects cell 2)]
                     (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
                     (aset ^objects cell 2 (dissoc m :ref-cells)))))
-    (attach-watch-token! (.-w ^Handle h) cell row))
-  (s! row rw/HREF (href (.-w ^Handle h) h)))
+    (attach-watch-token! (anchor-world h) cell row))
+  (s! row rw/HREF (href (anchor-world h) h)))
 
 (defn- inherited-id?
   "Whether an entity was created here or in an ancestor before the fork cut.
@@ -3233,10 +3353,10 @@
 
 (defn- handle-row [w h]
   (if (instance? Handle h)
-    (let [home (.-w ^Handle h)
+    (let [home (anchor-world h)
           x (aget ^objects (.-cell ^Handle h) 0)]
       (when (and w (not (identical? w home))
-                 (not (and x (identical? (g w rw/W-FAMILY) (g home rw/W-FAMILY))
+                 (not (and x (identical? (g w rw/W-FAMILY) (handle-family h))
                            (inherited? w x))))
         (throw (lineage-ex x)))
       x)
@@ -3499,7 +3619,7 @@
                   h)))))))
     (let [w (require-creation-world :spin *world*)
           h (top-handle w)
-          fr (thread-frame)]             ; the caller's, before the item may move threads
+          fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
       (admitting w
                  #(gated w
@@ -3605,7 +3725,7 @@
      (let [w (require-creation-world :task *world*)
            local (fork-local-opt opts)
            h (top-handle w)
-           fr (thread-frame)]             ; the caller's, before the item may move threads
+           fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
        (admitting w
                   #(gated w
@@ -3825,7 +3945,7 @@
 
 (defn- root-edge? [e]
   (let [k (gl e rw/E-KIND)]
-    (or (== k rw/EK-OBSERVE) (and (== k rw/EK-WAIT) (fn? (g e rw/E-CRED))))))
+    (or (== k rw/EK-OBSERVE) (and (== k rw/EK-WAIT) (host-cred? (g e rw/E-CRED))))))
 
 (defn- pinned? [w x] (some? (hs/mget (g w rw/W-PINS) (g x rw/ID))))
 
@@ -4749,7 +4869,7 @@
   [h]
   (if (and (processing-run*) (processing-world*))
     (processing-world*)
-    (if (instance? Handle h) (.-w ^Handle h) (processing-world*))))
+    (if (instance? Handle h) (handle-world h) (processing-world*))))
 
 ;; ---------------------------------------------------------------------------
 ;; Host API
@@ -5124,7 +5244,7 @@
          h))
      (let [w (require-creation-world :aseq *world*)
            h (top-handle w)
-           fr (thread-frame)]
+           fr (host-frame)]
        (gated w
               ;; admitted before T21, processed after it: refused (root-shut)
               (if (host-released? w)
@@ -5630,7 +5750,7 @@
                         (aset ^objects ref-cell 0 row)
                         (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
                                                       (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs)))))))))
-      (Ref. ref-cell (g (.-w ^Handle h) rw/W-FAMILY) (.-receipt ^Handle h)))
+      (Ref. ref-cell (handle-family h) (.-receipt ^Handle h)))
     (finally (hs/fence! h))))
 
 (defn ref? [x] (instance? Ref x))
@@ -5704,7 +5824,7 @@
   (let [cell (.-cell ^Handle h) row (aget ^objects cell 0)]
     (when-not (watchable-source? row)
       (throw (invalid-op :watch "watches are supported on signals and cells")))
-    (if (identical? w (.-w ^Handle h))
+    (if (identical? w (anchor-world h))
       (aget ^objects cell 1)
       (let [owner (lt/locked
                    #(or (:foreign-owner (aget ^objects cell 2))
@@ -6461,6 +6581,10 @@
 (defn- complete-host-joins! [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
+    ;; released and complete: its handles no longer reach it, so a snapshot
+    ;; that keeps one (a basis, a body's capture, a cached handle) keeps no
+    ;; released world. Not at T21 itself: joins are accepted until completion
+    (let [^objects anchor (g w rw/W-ANCHOR)] (aset anchor 0 nil))
     (when-let [subs (g w rw/W-COMPLETE-SUBS)]
       (s! w rw/W-COMPLETE-SUBS nil)
       (dotimes [i (acount subs)]
@@ -6696,6 +6820,8 @@
             (if (= ::timeout r) (do (withdraw) timeout-val) true))
           @p)))))
 
+(declare on-joined*)
+
 (defn on-joined
   "C1c: calls `(cb)` once, after the gate, when task `h` is complete: done,
    its run retired, and everything its run scope owned gone (its child tasks
@@ -6706,6 +6832,12 @@
   [h cb]
   (require-body!)
   (admit-kind! h :join)
+  (if (let-go-handle? h)
+    ;; its world completed (and let go of its handles): every task in it is
+    (do (cb) (fn [] nil))
+    (on-joined* h cb)))
+
+(defn- on-joined* [h cb]
   (let [w (world-of h)
         live (hs/flag true)]
     (dispatch-after! w (fn []
@@ -6837,7 +6969,7 @@
             roots (g w rw/W-ROOTS)]
         (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
-            (let [cb (rv w (g e rw/E-CRED))]
+            (let [cb (host-cb w e)]
               (unlink! w e)
               ;; Z#45: an inherited root's callback is the parent's host's
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
@@ -6970,7 +7102,7 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world h)
-  (when-not (identical? (g w rw/W-FAMILY) (g (.-w ^Handle h) rw/W-FAMILY))
+  (when-not (identical? (g w rw/W-FAMILY) (handle-family h))
     (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
     (when-not (inherited? w x) (throw (lineage-ex x)))
@@ -7034,6 +7166,8 @@
      (s! c rw/W-SCHEDULED (hs/flag false))
      (s! c rw/W-DRAINING false)
      (s! c rw/W-CALLBACKS (alist))
+     (s! c rw/W-HOST-CBS nil)                 ; Z#45: the parent's host's
+     (s! c rw/W-ANCHOR (object-array [c (g c rw/W-FAMILY)]))   ; handles are per world
      (s! c rw/W-OBS-DELIVERIES nil)
      (s! c rw/W-CALLBACK-DUE false)
     ;; lifecycle state is the world's own, never inherited (spec §8.1 D3)
@@ -7126,6 +7260,8 @@
     (s! c rw/W-SCHEDULED (hs/flag false))
     (s! c rw/W-DRAINING false)
     (s! c rw/W-CALLBACKS (alist))
+    (s! c rw/W-HOST-CBS nil)
+    (s! c rw/W-ANCHOR (object-array [c (g c rw/W-FAMILY)]))
     (s! c rw/W-OBS-DELIVERIES nil)
     (s! c rw/W-CALLBACK-DUE false)
     (s! c rw/W-OWNED nil)
