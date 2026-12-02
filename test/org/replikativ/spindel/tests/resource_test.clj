@@ -152,6 +152,24 @@
             (is (true? (core/await-joined t 5000 ::timeout))))))
       (finally (.shutdownNow pool)))))
 
+(deftest offload-runs-outside-the-gate-on-an-inline-executor
+  ;; §4.3: offload runs outside every world. An executor that runs it in the
+  ;; caller (as :pool, or as the world's executor) is submitted after the
+  ;; gate, as await-op's start.
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))]
+    (doseq [[label w opts] [[:pool (core/world) {:pool inline}]
+                            [:world-executor (core/world {:executor inline}) {}]]]
+      (testing (name label)
+        (let [held (promise)]
+          (binding [core/*world* w]
+            (is (= :ok (core/value (task (offload (fn [] (deliver held (.isHeldByCurrentThread
+                                                                        ^java.util.concurrent.locks.ReentrantLock
+                                                                        (aget ^objects w rw/W-LOCK)))
+                                                    :ok)
+                                                  opts))
+                                   2000 ::timeout)))
+            (is (false? (deref held 1000 ::timeout)) "f ran without the world's gate")))))))
+
 (deftest cancel-unschedules-a-timer
   (checked
    (let [w (vworld)]

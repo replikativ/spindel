@@ -6252,29 +6252,33 @@
 (defn ^:no-doc offload-effect!
   "`(offload f)`: runs the plain function `f` on the world's executor,
    outside every world (§4.3). `f` must not call into the world
-   synchronously; it may enqueue ingress."
+   synchronously; it may enqueue ingress. It is submitted after the gate, as
+   await-op's start: an executor that runs it in the caller still runs it
+   outside the world's processing."
   [f opts k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
             (arm-and-park!
              r :offload k ek
              (fn [w z]
-               (let [ctl (hs/offload-ctl)]
+               (let [ctl (hs/offload-ctl)
+                     ;; :pool runs f on another executor than the world's (M6 R8, blocking)
+                     ex (or (:pool opts) (g w rw/W-EXEC))]
                  (set-ctl! w z ctl)
-         ;; :pool runs f on another executor than the world's (M6 R8, blocking)
-                 (hs/execute-or! (or (:pool opts) (g w rw/W-EXEC))
-                      ;; a rejecting executor fails the effect (old blocking)
-                                 (fn [t] (hs/ctl-cancel! ctl) (join! w z [t true]))
-                                 (fn []
-                                   (when (hs/ctl-start! ctl)
-                                     (let [res (try [(f) false] (catch #?(:clj Throwable :cljs :default) t [t true]))]
-                                       #?(:clj (do (hs/ctl-finish! ctl) (join! w z res))
-                               ;; a returned promise is awaited (old blocking on JS)
-                                          :cljs (if (and (not (second res)) (instance? js/Promise (first res)))
-                                                  (.then (first res)
-                                                         (fn [v] (hs/ctl-finish! ctl) (join! w z [v false]))
-                                                         (fn [e] (hs/ctl-finish! ctl) (join! w z [e true])))
-                                                  (do (hs/ctl-finish! ctl) (join! w z res)))))))))))
+                 (aadd! (g w rw/W-AFTER)
+                        #(hs/execute-or! ex
+                                         ;; a rejecting executor fails the effect (old blocking)
+                                         (fn [t] (hs/ctl-cancel! ctl) (join! w z [t true]))
+                                         (fn []
+                                           (when (hs/ctl-start! ctl)
+                                             (let [res (try [(f) false] (catch #?(:clj Throwable :cljs :default) t [t true]))]
+                                               #?(:clj (do (hs/ctl-finish! ctl) (join! w z res))
+                                                  ;; a returned promise is awaited (old blocking on JS)
+                                                  :cljs (if (and (not (second res)) (instance? js/Promise (first res)))
+                                                          (.then (first res)
+                                                                 (fn [v] (hs/ctl-finish! ctl) (join! w z [v false]))
+                                                                 (fn [e] (hs/ctl-finish! ctl) (join! w z [e true])))
+                                                          (do (hs/ctl-finish! ctl) (join! w z res))))))))))))
             (unwind! ek))))
 
 (defn ^:no-doc sleep-effect!
