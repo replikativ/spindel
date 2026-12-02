@@ -162,6 +162,28 @@
     (sp/dispose @pending)
     ((sp/close! s) identity identity)))
 
+(deftest copying-an-ended-savepoint-instantiates-its-basis
+  ;; S8 on an ended publication (abandoned, S7, its world not released):
+  ;; no continuation is left, so copy and consume instantiate its basis
+  (let [w (core/world) pending (atom nil) [es hs] (ends)
+        s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+    (sp/start! s #(task (* 2 (sp/savepoint :choose nil))))
+    (is (wait-until #(some? @pending)))
+    (let [p @pending]
+      (sp/abandon p)
+      (is (wait-until #(not (sp/pending? p))))
+      (is (not (core/released? w)))
+      (let [[a b] (sp/copy p 2)]
+        (sp/resume a 5)
+        (sp/resume b 6)
+        (is (wait-until #(= #{10 12} (set (keep (fn [[k v]] (when (= :result k) v)) @es)))) (str @es)))
+      (let [cs (core/consume (::sp/pub p) 1)]
+        (is (= 1 (count cs)))
+        (is (every? #(core/world? %) cs))
+        (doseq [c cs] (core/release-world! c)))
+      (sp/dispose p))
+    ((sp/close! s) identity identity)))
+
 (deftest a-run-in-a-released-root-rejects
   ;; a trace run waiting at a savepoint settles when its root is released
   (let [w (core/world) s (sp/open! w)

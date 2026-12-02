@@ -8112,17 +8112,17 @@
    the committing gate and cannot re-enter the engine. Returns the
    instances, unborn.
 
-   A publication whose run its world's release ended (T21: `:abandoned`,
-   the world released) has no continuation left to consume, but its basis
-   survives: S8 is then `k` instantiations of it (S3), owned by `owner`
-   (default the publication's world, whose release discards an instance
-   at activation, F2)."
+   An ended publication (`:abandoned`: abandoned by its owner, or its run
+   cancelled, by its world's release T21 among others) has no continuation
+   left to consume, but its basis survives until S9: S8 is then `k`
+   instantiations of it (S3), owned by `owner` (default the publication's
+   world, whose release discards an instance at activation, F2)."
   ([pub k] (consume pub k nil nil))
   ([pub k owner] (consume pub k owner nil))
   ([pub k owner init-of]
    (require-body!)
    (let [w0 (publication-world pub false)]
-     (if (and (= :abandoned @(:state pub)) (:basis pub) (or (nil? w0) (g w0 rw/W-RELEASED)))
+     (if (and (= :abandoned @(:state pub)) (:basis pub))
        (let [owner (or owner w0 (throw (ex-info "consume: the publication's world is gone; name an owner"
                                                 {:spindel/invalid :owner})))]
          (mapv (fn [i] (instantiate pub owner (when init-of (init-of i)))) (range k)))

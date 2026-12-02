@@ -1781,8 +1781,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
     basis: S8 is then `k` instantiations (no continuation is left to
     consume), owned by the given owner (by default the released world,
     whose release discards the instance at activation, F2). The same holds
-    for any cancellation of the parked run (T14): its publication is no
-    longer pending.
+    for every ended publication (`:abandoned`): any cancellation of the
+    parked run (T14) and the owner's abandon (S7) end it as T21 does.
   - `basis` is a frozen basis of `W` at this commit. It is never run or
     changed, only forked (`instantiate`, `consume`), 2026-11-22:
     - it is unborn (E4) from its construction, before it is published to
@@ -1858,6 +1858,11 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - A run parked on a consumed savepoint does not keep `W` alive: F2's idle
     release ignores it, so `W` is collected without running it once nothing
     else can act in `W`.
+  - **Ended publication:** an `:abandoned` `P` (S7, or its run cancelled,
+    T14/T21) whose basis is not disposed has no continuation left: S8 is
+    then `k` instantiations of its basis (S3), owned by `owner` (default
+    `W`), in `W` released or not. A resumed or consumed `P`, or a disposed
+    one, is refused.
 - **S9 – dispose.** `dispose(P)` ends a publication used as an anchor: if
   `E_sp` is still armed it is abandoned first (S7); then `P` drops its basis
   (F3's page refcount) and every reference to `W`. `instantiate` of a
