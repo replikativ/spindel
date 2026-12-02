@@ -901,7 +901,7 @@
   (case [false] (have e1 := (step-refuse w it ha)) (simp only [e1 refuse]) (exact h))
   (case [true]
     (have e2 := (step-accepted w it ha)) (rw [e2])
-    (have r0 := (i14-validity-raw-raw (List.nil Nat) (List.nil Nat) false w it hv))
+    (have r0 := (i14-validity-raw-raw (List.nil Nat) (List.nil Nat) false w it (rfl) hv))
     (have rq := (round-facts-parts w (And.right (And.right (And.right (And.right pb))))))
     (exact (current-members-rule-r (:world (raw w it)) (trc-raw w it hga h7 (And.right (And.right (And.right (And.right rq))))) (i12-ranks-raw w it hk)
              (i14-validity-rule-r-of-i14-validity-raw (List.nil Nat) false _ r0 (dep-active-of-i7-idle _ (i7-idle-raw w it h7)))

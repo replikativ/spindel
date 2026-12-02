@@ -1632,7 +1632,7 @@
   (case [false] (have e1 := (step-refuse w it ha)) (simp only [e1 refuse]) (exact h))
   (case [true]
     (have e2 := (step-accepted w it ha)) (rw [e2])
-    (have r0 := (i14-validity-raw-raw (List.nil Nat) (List.nil Nat) false w it hv))
+    (have r0 := (i14-validity-raw-raw (List.nil Nat) (List.nil Nat) false w it (rfl) hv))
     (exact (marks-waiting-rule-r _ _ (trc-raw w it hga h7 hgy) (i12-ranks-raw w it hk) (i14-validity-rule-r-of-i14-validity-raw (List.nil Nat) false _ r0 (dep-active-of-i7-idle _ (i7-idle-raw w it h7)))
              (marks-waiting-raw _ w it hg h7 hga hg10 h) hs))))
 

@@ -7,7 +7,8 @@
       qsinv / qpinv  every live world / basis is quiet-compatible (unborn-released or quiet-world-inv)
       jinv           the host joins are well formed
     SysReach        the systems reachable from an initial one by the 29 operations of spindel.layer2.sys,
-                    each with the premises (guards) its preservation theorems take
+                    each with the premises (guards) its preservation theorems take, and by allocator
+                    skips (`sys-skip`: an id taken by a sibling world, spindel.skip)
     sys-reach-inv   SysReach cells pubs -> sysinv cells pubs
     sys-reach-rinv  SysReach cells pubs -> rinv cells (Z#77 LOC3: a pending fork-local retirement
                     precedes every item)"
@@ -89,7 +90,8 @@
   (disown [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [r (SysReach cells pubs)] [hk (= (:complete (cells k)) false)] :where [(sys-disown cells k m) pubs])
   (xfer-move [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [k2 Nat] [worlds (List Nat)]
              [all (family-enumerated cells worlds)] [r (SysReach cells pubs)]  :where [(sys-xfer-move cells m k2 worlds) pubs])
-  (retire [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [v Nat] [r (SysReach cells pubs)]  :where [(sys-retire cells k v) pubs]))
+  (retire [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [v Nat] [r (SysReach cells pubs)]  :where [(sys-retire cells k v) pubs])
+  (skip [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-skip cells k) pubs]))
 
 ;; Theorem (layer 2): every reachable system satisfies the system invariant
 (a/theorem sys-reach-inv [cells :- (=> Nat Cell), pubs :- (=> Nat Pub)] (=> (SysReach cells pubs) (sysinv cells pubs))
@@ -213,7 +215,11 @@
   (case [retire cells pubs k v r ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-retire cells k v S) Pp (cinv-retire-q cells k v S Q Cc) (qsinv-retire cells k v S Q) QP (jinv-retire cells k v J)))))
+    (exact (sysinv-mk _ _ (sinv-retire cells k v S) Pp (cinv-retire-q cells k v S Q Cc) (qsinv-retire cells k v S Q) QP (jinv-retire cells k v J))))
+  (case [skip cells pubs k r ih]
+    (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
+    (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
+    (exact (sysinv-mk _ _ (sinv-skip cells k S) Pp (cinv-skip cells k Cc) (qsinv-skip cells k Q) QP (jinv-skip cells k J)))))
 
 ;; Theorem (Z#77, LOC3 / retire-precedes): in every reachable system, a cell whose fork-local retirement is pending
 ;; still holds the world it was made with: no item, wake, activation, merge or release reached it before
@@ -250,4 +256,5 @@
   (case [drain cells pubs k r hr0 ih] (exact (rinv-drain cells k ih hr0)))
   (case [disown cells pubs k m r hk ih] (exact (rinv-disown cells k m ih)))
   (case [xfer-move cells pubs m k2 worlds all r ih] (exact (rinv-xfer-move cells m k2 worlds ih)))
-  (case [retire cells pubs k v r ih] (exact (rinv-retire cells k v ih))))
+  (case [retire cells pubs k v r ih] (exact (rinv-retire cells k v ih)))
+  (case [skip cells pubs k r ih] (exact (rinv-skip cells k ih))))

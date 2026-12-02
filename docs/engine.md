@@ -164,7 +164,7 @@ flowchart TB
 | Stage | What it is for |
 |---|---|
 | `host-item-refused` | A released world refuses the host's operations, unless a run holds the slice (then the item is that run's effect). |
-| `transition` | Dispatches on the item to the transitions of spec [§5.1](engine-spec.md#51-transitions): T1–T22 and T28, plus the source operations of §4.3 and scheduling items. Some transitions have no item of their own and run inside others (T10 finalize, T13 retire). A branch with a guard checks it first (`<item>-refused`). T27 (host `rerun`) is not modelled; T3's different-inputs case models the rerun-source write. T23–T26 are planned (Z#66) and not modelled. |
+| `transition` | Dispatches on the item to the transitions of spec [§5.1](engine-spec.md#51-transitions): T1–T22, T27 (host `rerun`, the item `rerun`) and T28, plus the source operations of §4.3 and scheduling items. Some transitions have no item of their own and run inside others (T10 finalize, T13 retire). A branch with a guard checks it first (`<item>-refused`). T3's different-inputs case also models a rerun-source write. T23–T26 are planned (Z#66) and not modelled. |
 | `then-cancel-losers` | After an accepted transition, cancels the losers of an `await` in mode `any`. |
 | `then-rule-r` | Runs Rule R on an accepted outcome; a refusal stays the input world. |
 
@@ -214,12 +214,12 @@ P10 is open. `l5-safety-total` is the safety half of the spec's law L5. The comp
 prove that a released world stays released and a quiet world stays quiet. None of these is a
 liveness theorem: "eventually" statements (L2's join, L5's other half) are paper arguments.
 
-**Layer 2: a system of worlds** (`layer2.sys`, `layer2.skip`, `layer2.top`). A system is a table of
+**Layer 2: a system of worlds** (`layer2.sys`, `layer2.top`). A system is a table of
 cells, each holding one layer-1 world, and a table of publications. A fork is a value copy of the
 parent's world. `SysReach` has one constructor for the initial systems and one for each of 29
 operations (step in a cell, fork, wake, publish, resume, instantiate, activate, abandon, merge, seal,
 release, join, own, transfer, retire and others), each with the guards the engine is assumed to
-check. `sys-reach-inv` says that every reachable system satisfies `sysinv`.
+check, and one for an allocator skip in a cell (an id a sibling world took). `sys-reach-inv` says that every reachable system satisfies `sysinv`.
 
 **Physical representation** (`layer2.mvcc`). The engine does not copy a world at a fork; forks share
 rows through versions and tokens. `mv-refinement` says that every active world still reads every id
@@ -248,7 +248,7 @@ theorem.
 | Base invariant | `well-formed w`: pending counts exact, every edge's ends exist and have the right kind, ids unique and below the allocator. It holds in the empty world and after every step from a world that satisfies `chain-start`. | proved | [§2](engine-spec.md#2-state-layer-1) (pending is exact), [§6](engine-spec.md#6-invariants-and-temporal-laws) I2 | `well-formed`, `well-formed-empty`, `step-well-formed-total` | [`edits.clj`](../formal/src/spindel/edits.clj), [`inv/base.clj`](../formal/src/spindel/inv/base.clj) |
 | The empty world is fine | `inv empty-world`. | proved | [§11](engine-spec.md#11-verification-plan-non-normative) item 2 | `inv-empty` | [`top.clj`](../formal/src/spindel/top.clj) |
 | Every step keeps the invariant | If `inv w`, then `inv` holds in the world after `world-step w it`, for every item, accepted or refused. The only premise is `inv w`. | proved | [§5.1](engine-spec.md#51-transitions), §6, §11 item 2 | `inv-step`; its core `step-chain` (`chain w` gives `chain` after the step) | [`top.clj`](../formal/src/spindel/top.clj), [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
-| Every reachable world is fine | Every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/src/spindel/top.clj) |
+| Every reachable world is fine | Every world reachable from the empty world by steps and allocator skips (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/src/spindel/top.clj) |
 | Rule R leaves no orphan (P9) | If `well-formed w` and `rule-r-safe w`, then `no-orphans (rule-r w)`. | proved | [§3.3](engine-spec.md#33-rule-r-a3-x10) | `rule-r-no-orphans`; the other loops: [progress obligations](../formal/README.md#progress-obligations) | [`inv/i1_owners.clj`](../formal/src/spindel/inv/i1_owners.clj) |
 | Layer 2: every reachable system is fine | `SysReach cells pubs` gives `sysinv cells pubs`: every live world and every live publication's basis satisfies `inv`; a live complete cell is ready; every live world is quiet-compatible; the host joins are well formed. The guards of the operations are premises of `SysReach`. | proved, under those guards | [§8](engine-spec.md#8-layer-2-forks-and-savepoints) (F5), §11 item 2 | `sys-reach-inv` | [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj) |
 | Fork-local retirement comes first | In every reachable system, a cell whose fork-local retirement is pending has processed no item. | proved | §6 I16 (Z#77) | `sys-reach-rinv` | [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj) |
@@ -349,8 +349,7 @@ The full account is the model's [trust boundary](../formal/README.md#trust-bound
 - **Planned behaviour.** Z#66 (asynchronous finalizers, T23–T26, world close and join) is neither
   implemented nor modelled.
 - **Not modelled at all:** host ingress and threads (H1–H4), continuations and bodies, deltas. The
-  host `rerun` (T27) is modelled, but only its well-formedness is proved; it becomes an `Item` on the
-  kind-2 branch.
+  host `rerun` (T27) is the `Item` `rerun`, in every induction.
 
 Three gaps concern the re-entry rule in particular:
 
