@@ -39,17 +39,17 @@
 ;;   :savepoint-cycle-instance  the second shape's instance is activated
 ;;                        first: C, K2 and T, garbage there, are collected
 ;;                        before K1 resumes
-;; :savepoint-cycle stays out of the default pool: the model's layer 1 has no
-;; publications, so it demotes what the spec's root 6 keeps (a documented
-;; model gap). Pools: the gate's `:pool` option (:default, :cycle,
-;; :model-gap) or `:fragments`.
+;; The savepoint fragments are in the default pool since the model's layer 1
+;; carries the world's own publications (root 6) and a derived world's pending
+;; activation (root 5, `Item.inherit`). Pools: the gate's `:pool` option
+;; (:default, :cycle, :savepoint) or `:fragments`.
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
                       :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic
                       :fg-chain :fg-chain-cycle])
-(def model-gap-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance])
+(def savepoint-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance])
 
-;; The default pool includes the cycle fragments.
-(def fragments (into base-fragments cycle-fragments))
+;; The default pool includes the cycle and savepoint fragments.
+(def fragments (into (into base-fragments cycle-fragments) savepoint-fragments))
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -536,7 +536,7 @@
   (let [{:keys [seed offset size samples? pool] n :count :as opts}
         (merge {:seed 20261129 :offset 0 :size 4 :count 32} (edn/read-string arg))
         pool (or (:fragments opts)
-                 (case pool nil fragments :cycle cycle-fragments :model-gap model-gap-fragments))]
+                 (case pool nil fragments :cycle cycle-fragments :savepoint savepoint-fragments))]
     (prn (vec (if samples?
                 (for [program (cons (z66b-sample)
                                     (for [kind [:cycle :world-close :close-reservation :vanished-key :reshaped-reads

@@ -43,7 +43,7 @@ Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
 Assessment: **spec aligned**. G5 now states what the gate proves, per `formal/STATUS.md`: what is
 proved for every world reachable by `Item`s (I4's first half and L1 through `reach-i4`/`reach-l1`, for
 layer-1 worlds only, since `sysinv` carries only `inv`), I8 under the `cur-closed` guard, the partial
-items (I1 as the model states it, I2, I6, I7, I3 and I11a while roots 5 and 6 are vacuous, I12's
+items (I1 as the model states it, I2, I6, I7, I11a's lexical and world-close parts, I12's
 budget, I15, I16), I11b as a census gate, and what lies outside the inductions (T23–T26; T27 is an `Item`
 and the allocator skips are reachability steps since formal/kind2-proofs). §11 item 2 says the same.
 
@@ -133,9 +133,12 @@ released, no pending activation, no pin and no host-creditor edge, and nothing a
 A derived world (fork, fork effect, instance) starts with `Item.inherit z` (`t-inherit`): its own publications
 start empty (§8.1; the parent's savepoints are dormant there, root 6 stays with the parent) and its pending
 activation is z (the instance's savepoint resource, 0 for a fork); Rule R follows at once, as after every item.
-The engine runs that pass at the child's first gate entry, before its first item (decided 2026-12-01; until that
-engine change lands, a child whose first item re-roots what only the parent's publication held diverges).
-Assessment: **sound**, matches the engine (with the first-gate-entry cleanup) and verify.
+The engine runs that pass at the child's first gate entry, before its first item (§8.1 F6, spindel#396).
+Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint fragments (`:savepoint-cycle`,
+`:savepoint-cycle-fork`, `:savepoint-cycle-instance`, now in its default pool) and the three fidelity fixtures
+(a fork whose first item observes C; an instance's demotion epoch; a release with a pending publication).
+Roots 5 and 6 are closed.
+Assessment: **sound**, matches the engine and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world** (`arm-allowed`,
 `formal/src/spindel/engine.clj`). Spec §8.2 S1: "Not after T21 (2026-12-01): no savepoint is armed in a released
@@ -354,8 +357,9 @@ The oracle compares owners, so a disagreement would show as a divergence. Fuel s
 "TODO").
 Assessment: **sound, dead branch**. No layer-1 transition creates an edge of kind `ek-savepoint`
 (the constant is used only by `fire-savepoint-todo`'s dispatch and `sp-edge-of`): layer 1 represents
-a savepoint as an offload-kind resource with a wait edge (`rk-savepoint`,
-`formal/src/spindel/layer2/sys.clj:87`). The TODO should say so; see also roots 5 and 6 (open-questions 3).
+a savepoint as a resource of its own kind with a wait edge (`rk-savepoint`, `formal/src/spindel/state.clj`).
+The TODO should say so. Roots 5 and 6 key on the savepoint resource
+instead (R3.1-3).
 
 **R-T2-1. Deltas are not modelled (A#1). Rerun sources are implicit, not created by T1**
 (`formal/src/spindel/step.clj:137-141`).
