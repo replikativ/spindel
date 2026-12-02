@@ -138,18 +138,15 @@ engine change lands, a child whose first item re-roots what only the parent's pu
 Assessment: **sound**, matches the engine (with the first-gate-entry cleanup) and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world** (`arm-allowed`,
-`formal/src/spindel/engine.clj`). The spec states no such refusal. In the engine it cannot happen:
-`savepoint-effect!` arms only through `valid-run` (the run holds the slice and is not `ACT-DONE`) and refuses
-computation bodies; T21 (`release-world*`) closes the root scope, whose cascade sets every task run of the
-subtree to `ACT-DONE` (a body releasing its own world included); creations throw `::released` afterwards
-(`body-released!`); a task outside the root subtree is an orphan, whose run is not alive. So after T21 no
-alive normal task run exists and no savepoint can be armed. The model allows tasks with owner 0 (reading
-I1-2), so its invariants do not exclude the case. The oracle's refusal comparison pins it.
-Open (2026-12-01): the argument misses tasks owned by a computation's run scope (parent nil), which T21's
-cascade does not reach; such a task can keep an alive run after T21. Whether the engine can arm there is being
-checked; the justification becomes "the engine refuses (spec clarification)" or "the engine cannot reach it"
-accordingly. GK no longer depends on the guard (it states nothing about publications).
-Assessment: **sound** (faithful guard; approved 2026-12-01), justification pending as above.
+`formal/src/spindel/engine.clj`). Spec §8.2 S1: "Not after T21 (2026-12-01): no savepoint is armed in a released
+world". The engine refuses it: `savepoint-effect!` fails with `::released` in a released world and changes nothing
+(spindel#402, `fix/release-settles-waiters` dda08554; engine test
+`savepoint_test/no-savepoint-is-armed-in-a-released-world`). Before #402 the arm was reachable: T21's root-scope
+cascade does not reach a task owned by a computation's run scope (parent nil), whose run could stay alive after
+T21 and arm. The model allows tasks with owner 0 (reading I1-2), so its invariants do not exclude the case either;
+the guard states the spec's rule. GK does not depend on it (it states nothing about publications).
+Assessment: **sound** (faithful guard: the engine refuses the arm, spec §8.2 S1, #402; approved 2026-12-01).
+Confirmation by an oracle sample is pending #402's merge; until then the engine test above is the evidence.
 
 ### §3.2 Retention edges
 
