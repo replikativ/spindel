@@ -228,7 +228,10 @@
 (def ^:const W-CLOSE 67) ; request cut and shared terminal report, fresh in each world
 (def ^:const W-CLOSING-KIDS 68) ; strong until the owner processes this token's acknowledgement
 (def ^:const W-PURPLE 69) ; rows that may have lost their last root path: Rule R's backward search (§10.10)
-(def ^:const W-SIZE 70)
+(def ^:const W-PURPLE-SPARE 70) ; the empty list W-PURPLE is swapped with at a cycle pass (never inherited)
+(def ^:const W-RR-SCRATCH 71) ; Rule R's reusable search memo and stack, local to the world (never inherited)
+(def ^:const W-RQ-SPARE 72) ; the empty list W-RQ is swapped with at a Rule R round (never inherited)
+(def ^:const W-SIZE 73)
 
 ;; Scope
 (def ^:const S-PARENT 2)
