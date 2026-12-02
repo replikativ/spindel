@@ -323,9 +323,9 @@ the remaining obligations for formal acceptance.
     body paths): a released world takes no new work from bodies either: a
     body's spawn, computation, source or sequence creation in a released
     world throws `::released` before any item or state change. (Releasing
-    from a body already cancels every run: tasks through the root scope,
-    computations through their revoked demand; the refusal makes the rule
-    explicit rather than a consequence.)
+    from a body already cancels every run: T21 cancels every run that is not
+    already in cleanup, wherever its scope is (2026-12-01); the refusal
+    makes the rule explicit rather than a consequence.)
   - Z#78 (H2, H3; found by the dvergr port, 5d): a throw from a queued host
     item or a host callback belongs to that item's or callback's caller. The
     thread that processes it (another caller's inline budget, or the drainer)
@@ -762,7 +762,8 @@ suffix sites get the same `at` as in the predecessor.
    removed (Z#56), and T21 revokes the host's roots instead;
 2. pins;
 3. `observe` edges;
-4. explicit scopes that are open;
+4. explicit scopes that are open (after T21, only the scopes of runs that
+   were already in cleanup when it committed: they own no running task);
 5. `pending-activation`, until it is activated or abandoned;
 6. publications with `handles > 0` whose edge is armed (S7, Z#4);
 7. pending host waits: `wait` edges whose creditor is the host (T22, Z#27).
@@ -1280,7 +1281,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T18 | `resource-fire(Z, v)` | **Requires:** `Z` is `armed` (Z#14). `armed` becomes `fired`, exactly once, and every armed `wait` edge with debtor `Z` fires (T9) (Z#6). `Z` remains outstanding until its acknowledgement (T15). |
 | T19 | `handle-drop(H)` | `handles -= 1`; Rule R applies §3.4. A publication handle reaching 0 abandons it (S7). |
 | T20 | `pin` / `unpin` | Increments or decrements the row's pin count (Z#16). An `unpin` at count 0 is refused. A row is a root while its count is > 0. |
-| T21 | `release-world` | **At target ingress:** processing the close request sets `released := true`. **Roots revoked:** `observe` callbacks and pending host waits (T22) receive `::released` and their edges are removed, pins are dropped, `pending-activation` is abandoned. **Host admissions revoked:** remaining handles become released handles, whose operations fail with `::released`, and their rows are removed. **Still admitted (Z#56, Z#66):** B8 cleanup effects, existing/new explicit cleanup waits inside finalizers, their sealed completions, outstanding resource acknowledgements, and resuming, abandoning or disposing of the world's own pending publications (§8.2). Then T16 closes the root scope; it remains the administrative allowance (I11a). Request return does not certify terminal close. **Completion (C1):** the world is *complete* once it is released, none of its runs is unretired (`runs`: +1 at run creation, −1 at T13, every task and computation run, cleanup included) and every child world it owns is complete or was collected (`kids`: one exactly-once token per accepted child, +1 at ownership, −1 when the child completes or is collected; never inherited). Completion runs the host terminal subscriptions (`on-complete`, admitted after release and never revoked) after the gate and acknowledges the owner's token. A pending close or counted scope processes its acknowledgement through owner ingress. An open owner's uncounted token is acknowledged directly at a cut ordered with the first close request. A pending holder publication retains its accepted token until acknowledgement. The terminal operation delivers the ordered report (§9). A fork copies its parent's `runs` (it inherits every unretired run) and acknowledges at its first turn the inherited resources that were cancelling or fired but unacknowledged (they have no counterpart in it); discard of an unborn instance immediately satisfies `complete?` and `on-complete` (E4). Its physical close operation still waits for all accepted child acknowledgements. A released marker or emptied owner list is not completion. |
+| T21 | `release-world` | **At target ingress:** processing the close request sets `released := true`. **Roots revoked:** `observe` callbacks and pending host waits (T22) receive `::released` and their edges are removed, pins are dropped, `pending-activation` is abandoned. **Host admissions revoked:** remaining handles become released handles, whose operations fail with `::released`, and their rows are removed. **Still admitted (Z#56, Z#66):** B8 cleanup effects, existing/new explicit cleanup waits inside finalizers, their sealed completions, outstanding resource acknowledgements, and resuming, abandoning or disposing of the world's own publications, which do nothing once T21 has ended them (§8.2). **Wind-down (2026-12-01, option C):** then every run is cancelled and every open explicit scope closed, except what is already cleanup: a run already done (cancelled earlier, unwinding through its finalizers) is not cancelled again, and the scopes of such a run, or of one executing a finally clause, stay open, so their finalizers' cleanup waits and writes (Z#56/Z#66) go on; they close at that run's retirement (T13 step 2). A run in a finally clause is still cancelled (T14 keeps its executing or waiting boundary). In order: T16 closes the root scope, which remains the administrative allowance (I11a); then T16 closes every other open explicit scope in ascending scope ID (scopes in computation runs, scopes under the run scopes of tasks a computation owns); then T14 cancels every run not yet done in ascending run ID (computation runs, the tasks of computations and their children). A run parked at a savepoint is cancelled like any other: T14 removes its savepoint edge and its resource joins; its publication survives as a snapshot (§8.2: no longer pending, its basis an anchor until S9). So no run outlives T21 other than cleanup, and root 6 is empty after it. The wind-down runs in the world's gate, after `first-entry!` (§8.1 F6: a fork's fork-local runs are retired before it), so a fork's inherited copies of its parent's parked runs, dormant savepoints included, are cancelled with it while the parent's publications stay pending. Request return does not certify terminal close. **Completion (C1):** the world is *complete* once it is released, none of its runs is unretired (`runs`: +1 at run creation, −1 at T13, every task and computation run, cleanup included) and every child world it owns is complete or was collected (`kids`: one exactly-once token per accepted child, +1 at ownership, −1 when the child completes or is collected; never inherited). After the wind-down only cleanup remains, so a released world completes once its finalizers, resources and owned children are done. Completion runs the host terminal subscriptions (`on-complete`, admitted after release and never revoked) after the gate and acknowledges the owner's token. A pending close or counted scope processes its acknowledgement through owner ingress. An open owner's uncounted token is acknowledged directly at a cut ordered with the first close request. A pending holder publication retains its accepted token until acknowledgement. The terminal operation delivers the ordered report (§9). A fork copies its parent's `runs` (it inherits every unretired run) and acknowledges at its first turn the inherited resources that were cancelling or fired but unacknowledged (they have no counterpart in it); discard of an unborn instance immediately satisfies `complete?` and `on-complete` (E4). Its physical close operation still waits for all accepted child acknowledgements. A released marker or emptied owner list is not completion. |
 | T22 | `host-await(d)` / `host-unawait(E)` (Z#27) | **Await:** requires a public awaitable handle. A private resource keeps its T17 activation waiter and cannot acquire a host wait. Adds a `wait` edge with creditor host on `d` (demanding it, T5/T11), and validates `d` if it is idle. A root while it exists. **Fire:** when `d` settles or becomes final, the edge is consumed and the host promise receives the result. **Unawait:** a host that stops waiting removes the edge. |
 | T27 | `rerun(C)` (host) | A write to `C`'s rerun source (§4.1). **`C` idle:** its validity becomes invalid, so the next demand replaces it: T11 if `C` has started, otherwise T5 (a computation never demanded has no run to replace). **Otherwise:** the epoch step of §4.5 step 3, `restart := true` (the next run starts from the body, not at a fired edge), `C`'s creditors are marked, and `C` is scheduled if demanded. |
 | T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:spindel/fork-local true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion (Z#70) and W1 are re-checked. `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
@@ -1411,7 +1412,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 | L5 | **Admission (A#8).** *Safety half (proved):* if no slice is runnable and some demanded computation is dirty, then at least one of these holds:
 - its dirty cone contains an entity blocked on a non-computation debtor (§4.5.6);
 - an eligible `needs-run` computation exists;
-- the cone contains a parked task that is not blocked. This alternative can coexist with eligible work, for example when the task awaits a fresh computation. Deriving a cyclic wait when the first two alternatives are excluded remains open. *Liveness half:* under weak fairness of T11 selection, continuous eligibility leads to an accepted dispatch. Progress beyond repeated dispatch additionally assumes that after external changes cease, only finitely many successive cuts invalidate their installed run. This assumption concerns convergence, independently of admission fairness. |
+- the cone contains a parked task that is not blocked. This alternative can coexist with eligible work, for example when the task awaits a fresh computation. Deriving a cyclic wait when the first two alternatives are excluded remains open. *Liveness half:* under weak fairness of T11 selection, continuous eligibility leads to an accepted dispatch. Progress beyond repeated dispatch additionally assumes that after external changes cease, only finitely many successive cuts invalidate their installed run. This assumption concerns convergence, independently of admission fairness. In a released world L5 is vacuous: T21's wind-down leaves no run with `act ≠ done`. |
 
 ---
 
@@ -1649,7 +1650,8 @@ not.
   clones and versions, never the live row.
 - **F2 (R#20, W#10):** marker `M` is removed when `W′` is released. `W′` is
   released when:
-  - `M`'s owner scope closes; or
+  - `M`'s owner scope closes (T21 closes every open explicit scope that does
+    not belong to a run in cleanup, so their markers go with the release); or
   - `discard(W′)` is called explicitly; or
   - **idle release (Q12):** `W′` has no runs (a run parked on a consumed
     savepoint does not count, S8), no pins, no `observe` edges,
@@ -1752,23 +1754,28 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
     re-executes from a changed choice reads that choice as a dependency
     instead: S5's re-entry at the choice's `dep` edge.
   - **Not after T21 (2026-12-01):** no savepoint is armed in a released
-    world. A run that is still live after T21 (§3.1: one held by an open
-    explicit scope outside the root scope's subtree, root 4, e.g. in a task
-    a computation's basis retains, or by a pending publication, root 6)
-    fails the effect with `::released` in its body, before any state
-    change, as a creation there does; without a handler the effect stays
-    the identity on its payload. A run that is not live after T21 is
-    cancelled by T21's Rule R first and unwinds with a cancellation
-    instead. Only savepoint arms are refused: a timer, offload, op or
-    external still arms after T21, since it completes on its own. The
-    formal model states this as T17's `arm-allowed` guard (reading R3.1-4
-    in `formal/docs/readings.md` once the savepoint-roots model lands);
-    the engine test is `savepoint_test/no-savepoint-is-armed-in-a-released-world`.
-  - **Own publications after T21 (2026-12-01):** a released world's own
-    pending publication stays a root (root 6) until its owner ends it:
-    resuming it (S2, the completion of an outstanding resource),
-    abandoning it (S7) or disposing of it (S9) is still admitted, as close
-    and cleanup operations are (T21).
+    world. T21's wind-down cancels every run that is not already in
+    cleanup, and a finalizer cannot publish (B8), so no run reaches the
+    effect; it still fails with `::released` in the body before any state
+    change, as a guard (T17's `arm-allowed`, reading R3.1-4 in
+    `formal/docs/readings.md` once the savepoint-roots model lands; the
+    engine test is `savepoint_test/no-savepoint-is-armed-in-a-released-world`).
+    Without a handler the effect stays the identity on its payload. Only
+    savepoint arms are refused: a timer, offload, op or external of a
+    cleanup run still arms, since it completes on its own.
+  - **Publications after T21 (2026-12-01, option C):** T21 cancels the run
+    parked at a pending publication like any other (T14 removes `E_sp`, the
+    resource joins). The publication survives as a snapshot: it is no
+    longer pending (`:abandoned`), and its basis stays an anchor until S9.
+    Resuming (S2) or abandoning (S7) it does nothing and returns nil, so a
+    handler racing the release does not throw; one admitted before T21 and
+    processed after it finds the savepoint gone in its item and changes
+    nothing. Instantiating (S3) and consuming (S8) keep working on the
+    basis: S8 is then `k` instantiations (no continuation is left to
+    consume), owned by the given owner (by default the released world,
+    whose release discards the instance at activation, F2). The same holds
+    for any cancellation of the parked run (T14): its publication is no
+    longer pending.
   - `basis` is a frozen basis of `W` at this commit. It is never run or
     changed, only forked (`instantiate`, `consume`), 2026-11-22:
     - it is unborn (E4) from its construction, before it is published to
@@ -1781,7 +1788,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - `P` is host data. It pins only its basis pages and retains `E_sp`.
 - **S2 – in-place resume** (affine; the current API). The handler fires
   `E_sp` in `W` with a value. This is T9's savepoint branch, at most once. `P` then
-  keeps only its basis.
+  keeps only its basis. Once `R` was cancelled (T14, T21) `E_sp` is gone:
+  a resume does nothing.
 - **S3 – instantiate.** `instantiate(P)` creates a frozen fork `W′` of
   `basis` *without activating it*:
   - its marker is created at activation (S4), owned by the root scope of
@@ -1920,7 +1928,9 @@ add the push link to the marker and to F1.
 
 ## 9. Settlement interface
 
-- `quiescent?(W)`: true when all of these hold:
+- `quiescent?(W)`: true when all of these hold (a released world has no run
+  with `act ≠ done` once T21 committed, so it is quiescent once its cleanup
+  and resources are done):
   - no run has `act ≠ done`;
   - there are no cleanup entries;
   - there are no outstanding resources;
@@ -2069,7 +2079,9 @@ cases.
       activation's run, and root markers (pins, observe edges and host
       waits, the root scope, open explicit scopes, and for roots 5 and 6 the
       entity of a run parked on this world's own armed savepoint or on the
-      pending activation). Verify mode checks them against the §3.2
+      pending activation). After T21 only the open scopes of runs already
+      in cleanup remain, and root 6 is empty (the wind-down cancelled every
+      parked run). Verify mode checks them against the §3.2
       reference at every search (Lemma R);
     - a row is queued when it loses a retainer: a reference count decremented
       to a nonzero value (not a *move*, where the same holder takes the

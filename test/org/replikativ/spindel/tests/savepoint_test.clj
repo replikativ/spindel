@@ -77,11 +77,14 @@
          (core/cancel-task! t)
          (core/resume! (first @pubs) 7)
          (core/value (core/signal 0) 100 nil)
-         (is (= :pending @(:state (first @pubs))) "a refused fire leaves the publication unchanged")
+         (is (= :abandoned @(:state (first @pubs))) "the cancelled run ended its publication; the resume does nothing")
          (is (false? @ran) "a cancelled run does not continue from its savepoint")
          (is (:spindel/cancelled (second (outcome w t)))))))))
 
-(deftest abandon-after-cancel-leaves-the-publication-unchanged
+(deftest cancelling-the-run-ends-its-publication
+  ;; T14 cancels the parked run and its savepoint joins: the publication is
+  ;; no longer pending (:abandoned) and holds its world only weakly; an
+  ;; abandonment after it does nothing; the basis stays an anchor (S9)
   (let [w (core/world {:verify? true :slice-ms 0})
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
@@ -90,9 +93,10 @@
             pub (deref published 1000 ::timeout)]
         (core/cancel-task! t)
         (is (:spindel/cancelled (second (outcome w t))))
-        (core/abandon! pub)
-        (is (= :pending @(:state pub)))
-        (is (identical? w (aget ^objects (.-cell ^org.replikativ.spindel.core.Publication pub) 0)))))
+        (is (nil? (core/abandon! pub)))
+        (is (= :abandoned @(:state pub)))
+        (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.core.Publication pub) 0)))
+        (is (some? (:basis pub)) "still an anchor")))
     (core/release-world! w)))
 
 (deftest activate-after-cancel-leaves-the-instance-unborn
@@ -197,10 +201,11 @@
        {:c c# :gate gate#})))
 
 (deftest no-savepoint-is-armed-in-a-released-world
-  ;; The run in the open explicit scope releases its own world and then
-  ;; publishes: it is live after T21, and its savepoint is refused with
-  ;; ::released in its body before any state change (§8.2 S1): nothing is
-  ;; armed, the handler never sees it, and the world completes.
+  ;; The run in the open explicit scope (live by root 4 before T21) releases
+  ;; its own world and then publishes. T21 closes every open explicit scope
+  ;; and cancels every run, this one included: its savepoint unwinds with
+  ;; the cancellation instead of arming, the handler never sees it, and the
+  ;; world completes.
   (let [w (core/world {:verify? true})
         published (atom 0)
         log (atom [])]
@@ -210,12 +215,11 @@
                                       (swap! log conj [:released (core/released? w)])
                                       (try (core/savepoint :s 1)
                                            (swap! log conj :armed)
-                                           (catch clojure.lang.ExceptionInfo e
-                                             (swap! log conj [:refused (boolean (:spindel/released (ex-data e)))]))))]
+                                           (finally (swap! log conj :unwound))))]
       (core/deliver! gate :go))
     (is (wait-until-true #(= 3 (count @log))) (str @log))
-    (is (= [:t3-awaiting [:released true] [:refused true]] @log)
-        "the live run runs after T21; its savepoint fails with ::released")
+    (is (= [:t3-awaiting [:released true] :unwound] @log)
+        "cancelled by T21: the savepoint unwinds, nothing after it runs")
     (let [items (map :item (verify/log w))
           after (rest (drop-while #(not= :release-world (first %)) items))]
       (is (some #(= :release-world (first %)) items))
@@ -241,37 +245,65 @@
       [w p log])))
 
 (defn- pending-at-release
-  "`pending-pub`, then the world is released."
+  "`pending-pub`, then the world is released: T21 cancels the parked run
+   (it unwinds) and ends the publication."
   []
   (let [[w p log] (pending-pub)]
     (core/release-world! w)
-    (is (wait-until-true #(core/released? w)))
-    (Thread/sleep 50)
-    (is (not-any? #{:finally} @log) "the parked run survives T21: the publication is a root")
-    (is (false? (core/complete? w)))
+    (is (wait-until-true #(some #{:finally} @log)) "the parked run is cancelled and unwinds")
+    (is (not-any? #(and (vector? %) (= :resumed (first %))) @log))
+    (is (= :abandoned @(:state p)) "the publication is no longer pending")
+    (is (true? (core/await-complete w 2000 ::timeout)) "no run outlives T21")
     [w p log]))
 
-(deftest an-owner-ends-its-pending-publication-after-the-release
-  ;; T21 keeps a world's own pending publication (root 6) until its owner
-  ;; ends it; the release still admits that (§8.2): the parked run then
-  ;; ends and the world completes.
-  (testing "abandon"
-    (let [[w p log] (pending-at-release)]
-      (is (nil? (core/abandon! p)))
-      (is (wait-until-true #(some #{:finally} @log)) "the parked run unwinds")
-      (is (true? (core/await-complete w 2000 ::timeout)))))
-  (testing "dispose"
-    (let [[w p log] (pending-at-release)]
-      (is (nil? (core/dispose! p)))
-      (is (wait-until-true #(some #{:finally} @log)))
-      (is (true? (core/await-complete w 2000 ::timeout)))))
-  (testing "resume"
-    (let [[w p log] (pending-at-release)]
+(deftest a-released-worlds-publication-is-ended-and-stays-an-anchor
+  ;; Option C (2026-12-01): T21 cancels the run parked at a savepoint like
+  ;; any other; the publication survives as a snapshot. Resume and abandon
+  ;; do nothing and return nil (a handler racing the release does not
+  ;; throw); its basis stays an anchor until S9.
+  (testing "resume, abandon, dispose do nothing and do not throw"
+    (let [[w p log] (pending-at-release)
+          before @log]
       (is (nil? (core/resume! p 7)))
-      (is (wait-until-true #(some #{:finally} @log)))
-      (is (= [:resumed 7] (some #(when (and (vector? %) (= :resumed (first %))) %) @log))
-          "the run continues with the value")
-      (is (true? (core/await-complete w 2000 ::timeout))))))
+      (is (nil? (core/abandon! p)))
+      (Thread/sleep 50)
+      (is (= before @log) "nothing runs")
+      (is (some? (:basis p)) "an anchor until disposed")
+      (is (nil? (core/dispose! p)))
+      (is (nil? (:basis p)))
+      (is (true? (core/complete? w)))))
+  (testing "instantiate (S3) on the surviving basis, with a live owner of the family"
+    (let [owner (core/world {:verify? true})
+          ;; the publication's world: a fork, so its release leaves the owner
+          w (core/fork! owner)
+          pub (promise)
+          ran (atom [])]
+      (core/install-handlers! w {:s (fn [p] (deliver pub p))})
+      (let [t (binding [core/*world* w] (task (let [v (core/savepoint :s 1)] (swap! ran conj v) (* 2 v))))
+            p (deref pub 2000 nil)]
+        (core/release-world! w)
+        (is (wait-until-true #(= :abandoned @(:state p))))
+        (let [i (doto (core/instantiate p owner) (core/activate! 21))]
+          (is (= [:ok 42] (outcome i t)) "the instance continues from the basis")
+          (core/release-world! i))
+        (core/release-world! owner))))
+  (testing "consume (S8) is k instantiations of the surviving basis"
+    (let [owner (core/world {:verify? true})
+          ;; the publication's world: a fork, so its release leaves the owner
+          w (core/fork! owner)
+          pub (promise)]
+      (core/install-handlers! w {:s (fn [p] (deliver pub p))})
+      (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+            p (deref pub 2000 nil)]
+        (core/release-world! w)
+        (is (wait-until-true #(= :abandoned @(:state p))))
+        (let [insts (core/consume p 2 owner)]
+          (is (= 2 (count insts)))
+          (doseq [[i v] (map vector insts [10 20])]
+            (core/activate! i v))
+          (is (= [[:ok 11] [:ok 21]] (mapv #(outcome % t) insts)))
+          (run! core/release-world! insts))
+        (core/release-world! owner)))))
 
 (defn- with-release-injected
   "`(f)` with the release of `w` (T21) committed at the first admission or
@@ -289,21 +321,19 @@
                      #'core/ingress* (fn [x g a?] (inject! x) (ingress x g a?))}
       #(do (f) (is (false? @armed) "the release was injected")))))
 
-(deftest an-owner-ends-its-pending-publication-when-the-release-races
-  ;; T21 commits after the operation started and before its item: the
-  ;; owner's resume or abandonment is still admitted, and the item finds
-  ;; the savepoint armed
-  (testing "abandon"
-    (let [[w p log] (pending-pub)]
-      (with-release-injected w #(is (nil? (core/abandon! p))))
-      (is (wait-until-true #(some #{:finally} @log)) "the parked run unwinds")
-      (is (true? (core/await-complete w 2000 ::timeout)))))
-  (testing "resume"
-    (let [[w p log] (pending-pub)]
-      (with-release-injected w #(is (nil? (core/resume! p 7))))
-      (is (wait-until-true #(some #{:finally} @log)))
-      (is (some #{[:resumed 7]} @log) "the run continues with the value")
-      (is (true? (core/await-complete w 2000 ::timeout))))))
+(deftest an-owners-operation-racing-the-release-does-nothing
+  ;; T21 commits after the owner's resume or abandonment started and before
+  ;; its item: the operation does not throw; T21 cancelled the run (it
+  ;; unwinds, its value never seen) and the world completes
+  (doseq [op [:abandon :resume]]
+    (testing (name op)
+      (let [[w p log] (pending-pub)]
+        (with-release-injected w #(is (nil? (case op
+                                              :abandon (core/abandon! p)
+                                              :resume (core/resume! p 7)))))
+        (is (wait-until-true #(some #{:finally} @log)) "the parked run unwinds")
+        (is (not-any? #(and (vector? %) (= :resumed (first %))) @log))
+        (is (true? (core/await-complete w 2000 ::timeout)))))))
 
 (deftest an-unborn-instance-released-refuses-observe-with-released
   ;; T21 before E4's unborn refusal: an instance discarded by its release
@@ -321,4 +351,87 @@
                               (cond (:spindel/released (ex-data e)) :released
                                     (:spindel/unborn (ex-data e)) :unborn
                                     :else e)))))
+      (core/release-world! w))))
+
+;; ---------------------------------------------------------------------------
+;; T21 winds the world down (2026-12-01, option C)
+
+(deftest a-release-cancels-a-run-awaiting-a-host-deferred-outside-the-root-subtree
+  ;; the shape of `scope-held!`: T1 (a computation's task) awaits, in an open
+  ;; explicit scope outside the root scope's subtree, a deferred the host
+  ;; can no longer deliver after the release; the scope (root 4) holds T3,
+  ;; which awaits C, which holds T1. Before option C that run outlived T21
+  ;; and the world never completed; now T21 closes the scope and cancels
+  ;; every run
+  (let [w (core/world {:verify? true})
+        log (atom [])]
+    (scope-held! w log (swap! log conj :never))
+    (core/release-world! w)
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    (is (not-any? #{:never} @log))))
+
+(deftest a-release-collects-a-computation-and-its-task-awaiting-it
+  ;; c is observed; its basis task t awaits c, and c awaits a deferred that
+  ;; never comes: a retention cycle. T21 cancels both, and the world
+  ;; completes
+  (let [w (core/world {:verify? true})
+        log (atom [])]
+    (binding [core/*world* w]
+      (let [never (core/deferred)
+            self (atom nil)
+            c (spin (let [_t (task (try (swap! log conj :t-waiting) (await @self)
+                                        (finally (swap! log conj :t-finally))))]
+                      (try (await never) (finally (swap! log conj :c-finally)))))]
+        (reset! self c)
+        (core/observe! c (fn [_ _]))
+        (is (wait-until-true #(some #{:t-waiting} @log)))))
+    (core/release-world! w)
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    (is (every? (set @log) [:t-finally :c-finally]) "t and c were cancelled")))
+
+(deftest a-finalizer-waiting-before-the-release-keeps-its-scope
+  ;; S1: a run cancelled before T21 waits in its finalizer, inside its own
+  ;; open explicit scope, for a cleanup operation (Z#56/Z#66). T21 leaves
+  ;; that scope open: after the wait the finalizer still writes the source
+  ;; the scope owns, and the world completes once it is done
+  (let [w (core/world {:verify? true :slice-ms 0})
+        child (core/fork! w)
+        ack (atom nil)
+        op (core/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
+        log (atom [])
+        t (binding [core/*world* w]
+            (task (with-scope
+                    (let [s (core/signal 0)]
+                      (try (swap! log conj :running) (await (core/deferred))
+                           (finally
+                             (core/await-finalization op)
+                             (core/write! s 1)
+                             (swap! log conj :wrote)))))))]
+    (is (wait-until-true #(some #{:running} @log)))
+    (core/cancel-task! t)
+    (is (wait-until-true #(some? @ack)) "the finalizer waits")
+    (core/release-world! w)
+    (is (wait-until-true #(core/released? w)))
+    (is (false? (core/complete? w)) "the finalizer is still waiting")
+    (@ack nil)
+    (is (wait-until-true #(some #{:wrote} @log)) (str @log))
+    (is (not-any? #(and (= :write (first (:item %))) (false? (:accepted %))) (verify/log w))
+        "the scope's source was still open: the write was not refused")
+    (is (true? (core/await-complete w 2000 ::timeout)))))
+
+(deftest a-forks-inherited-parked-run-is-cancelled-with-the-fork
+  ;; Q4: a fork inherits a run parked at its parent's savepoint (dormant
+  ;; there). Its release cancels that copy consistently (after first-entry!):
+  ;; the fork completes, and the parent's publication stays pending
+  (let [w (core/world {:verify? true})
+        pub (promise)]
+    (core/install-handlers! w {:s (fn [p] (deliver pub p))})
+    (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+          p (deref pub 2000 nil)
+          f (core/fork! w)]
+      (core/release-world! f)
+      (is (true? (core/await-complete f 2000 ::timeout)))
+      (is (= :pending @(:state p)) "the parent's publication is untouched")
+      (core/resume! p 41)
+      (is (= [:ok 42] (outcome w t)))
       (core/release-world! w))))
