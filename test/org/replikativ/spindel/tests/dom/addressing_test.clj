@@ -269,3 +269,15 @@
     (is (every? #(<= 0 %) [read attr read' attr']))
     (is (< read attr))
     (is (< attr' read'))))
+
+(defmacro ^:private generated-fors
+  "An element whose child holds two `for`s without a source location."
+  [as bs]
+  (list 'el/div (list 'let ['a (list 'for ['x as] (list 'el/i 'x))
+                            'b (list 'for ['x bs] (list 'el/i 'x))]
+                      '(concat a b))))
+
+(deftest generated-fors-without-a-location-do-not-collide
+  (let [vn (now (spin (let [as [1 2] bs [3 4]] (generated-fors as bs))))]
+    (is (= ["1" "2" "3" "4"] (mapv #(get-in % [:children 0 :content]) (:children vn))))
+    (is (= 4 (count (into #{} (map :addr) (:children vn)))))))

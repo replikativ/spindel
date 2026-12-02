@@ -39,9 +39,10 @@
   - A `for`, as the form or in one of these shapes (also effect-free, a
     `let` initializer included), places its items by position: item j
     runs at slot `(sub-slot s [site j])`, `s` the slot the `for` is in
-    and `site` its line and column, its body treated like a child. A
-    `for` has no keys, so an item is identified by its index; use
-    `ifor-each` for identity that follows the items.
+    and `site` its line and column (a hash of a generated `for`'s form),
+    its body treated like a child. A `for` has no keys, so an item is
+    identified by its index; use `ifor-each` for identity that follows
+    the items.
   - Plain components called repeatedly by one effect-free form, which
     runs under one `call-with-context`: the n-th root of one source
     location it reads gets a sub-slot of `s` by n (the first keeps `s`), so
@@ -479,17 +480,20 @@
      (defn- positional-for
        "A `for` the DOM context reaches: item `j` of it is placed at slot
         `(sub-slot s [site j])`, `s` the slot the `for` is in and `site`
-        its line and column, so equal elements
-        of different items, also of two `for`s in one slot, get different
-        addresses (a `for` has no keys: its items are identified by
-        position). The body is treated like a child, also
-        a plain component it calls is placed at its item."
+        its line and column (or a hash of a generated `for`'s form), so
+        equal elements of different items, also of two `for`s in one slot,
+        get different addresses (a `for` has no keys: its items are
+        identified by position). The body is treated like a child, also a
+        plain component it calls is placed at its item."
        [env loc [h bindings body :as form]]
        (when (lazy-call-in? env (list h bindings nil))
          (warn! loc form lazy-advice))
        (let [ienv (ioc/bind-locals env (for-locals bindings))
              body (if (core/effectful? ienv body) body (treat ienv loc body))
-             site [(:line (meta form)) (:column (meta form))]
+             {:keys [line column]} (meta form)
+             ;; a generated `for` without a location: its content, the same on
+             ;; every platform
+             site (if line [line column] (str (hash/content-hash (pr-str form))))
              [s j item] (map gensym '[slot j item])]
          `(let [~s ~'__dom-slot]
             (map-indexed (fn [~j ~item] (~item (addr/sub-slot ~s [~site ~j])))
