@@ -1207,7 +1207,7 @@
   (have et (= (task-find (run-upd w (:id r) run-complete-row) (:of r)) (task-find w (:of r)))) (rfl)
   (cases hc (comp-find w (:of r)))
   (case [none]
-    (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key (kill-none gxz gkz w r hs mr hc) h))
+    (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-none gxz gkz w r hs mr hc) h))
     (cases hk (task-find w (:of r)))
     (case [none] (simp only [complete-body ef hc et hk]) (exact h0))
     (case [some k]
@@ -1218,12 +1218,12 @@
   (case [some c]
     (cases he (Nat.beq (:epoch r) (:epoch c)))
     (case [false]
-      (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key (kill-stale gxz gkz w r c hs mr hc he) h))
+      (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-stale gxz gkz w r c hs mr hc he) h))
       (simp only [complete-body ef hc he]) (exact h0))
     (case [true]
       (have mc := (tbl-find-mem CompRow comp-id (:of r) c (:comps w) hc))
       (have ec (= (:id c) (:of r))) (exact (tbl-find-id CompRow comp-id (:of r) c (:comps w) hc))
-      (have h0 := (i10-current-exempt-kill (List.cons Nat (:of r) gxz) gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key
+      (have h0 := (i10-current-exempt-kill (List.cons Nat (:of r) gxz) gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w))
                     (kill-cur gxz gkz w r hs mr) (i10-current-exempt-gx-cons gxz gkz (:of r) w h)))
       (have h0c (= (i10-current-exempt (List.cons Nat (:id c) gxz) gkz (run-upd w (:id r) run-complete-row)) true)) (rw [ec]) (exact h0)
       (have ee (= (:epoch c) (:epoch r))) (exact (Eq.symm (Nat.eq_of_beq_eq_true he)))

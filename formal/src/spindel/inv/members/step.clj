@@ -647,7 +647,7 @@
   (have hL := (current-members-xm-app w (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) h))
   (have g1 := (i10-current-exempt-gx-app (List.nil Nat) (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) (List.nil Nat) w hg))
   (have hj (= (tbl-all (job-ok (List.append Nat (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) (List.nil Nat)) (List.nil Nat) w) (cancel-jobs (tbl-scan run-id (run-stray (live-list w)) (:runs w)))) true))
-  (rw [jl-cancel-jobs])
+  (apply (jl-cancel-jobs-ncw _ _ _ _))
   (exact (scan-all RunRow run-id (run-stray (live-list w)) (fn [x :- Nat] (ncw (List.append Nat (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) (List.nil Nat)) (List.nil Nat) x w))
            (:runs w) (fn [r :- RunRow, m :- (List.Mem r (:runs w)), q :- (= (run-stray (live-list w) r) true)] (stray-ncw (List.nil Nat) (List.nil Nat) w r (trc-ta w htc) hg m q))))
   (have g2 := (i10-current-exempt-run-cascade (List.append Nat (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) (List.nil Nat)) (List.nil Nat) w (cancel-jobs (tbl-scan run-id (run-stray (live-list w)) (:runs w))) hj g1))

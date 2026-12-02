@@ -49,14 +49,17 @@
             [spindel.inv.copier :refer :all]
             [spindel.inv.idle :refer :all]
             [spindel.inv.base :refer :all]
+            [spindel.completion.released :refer :all]
             [spindel.inv.tomb :refer :all]))
 
 ;; ===========================================================================
 ;; Part A. Keys and the invariant
 ;; ===========================================================================
 
-(a/structure I10CurrentRunKey [] (id Nat) (of Nat) (epoch Nat) (alive Bool))
-(a/defn i10-current-run-key [r :- RunRow] I10CurrentRunKey (I10CurrentRunKey.mk (:id r) (:of r) (:epoch r) (run-alive r)))
+(a/structure I10CurrentRunKey [] (id Nat) (of Nat) (epoch Nat) (alive Bool) (wu Bool))
+;; wu ("wound down"): the run is unwinding and the world is released (b = released), E2's exemption for
+;; T21's wind-down (a cancelled current run still in cleanup)
+(a/defn i10-current-run-key [b :- Bool, r :- RunRow] I10CurrentRunKey (I10CurrentRunKey.mk (:id r) (:of r) (:epoch r) (run-alive r) (Bool.and (run-unwinding r) b)))
 (a/defn i10-current-run-key-id [k :- I10CurrentRunKey] Nat (:id k))
 (a/structure I10CurrentCompKey [] (id Nat) (epoch Nat) (done Nat) (run Nat) (idle Bool))
 (a/defn i10-current-comp-key [c :- CompRow] I10CurrentCompKey (I10CurrentCompKey.mk (:id c) (:epoch c) (:done-epoch c) (:run c) (:idle c)))
@@ -64,8 +67,8 @@
 (a/structure I10CurrentTaskKey [] (id Nat) (run Nat))
 (a/defn i10-current-task-key [t :- TaskRow] I10CurrentTaskKey (I10CurrentTaskKey.mk (:id t) (:run t)))
 (a/defn i10-current-task-key-id [k :- I10CurrentTaskKey] Nat (:id k))
-(a/defn i10-current-run-keys [rs :- (List RunRow)] (List I10CurrentRunKey)
-  (match rs nil (List.nil I10CurrentRunKey) (cons h t) (List.cons I10CurrentRunKey (i10-current-run-key h) (i10-current-run-keys t))))
+(a/defn i10-current-run-keys [b :- Bool, rs :- (List RunRow)] (List I10CurrentRunKey)
+  (match rs nil (List.nil I10CurrentRunKey) (cons h t) (List.cons I10CurrentRunKey (i10-current-run-key b h) (i10-current-run-keys b t))))
 (a/defn i10-current-comp-keys [cs :- (List CompRow)] (List I10CurrentCompKey)
   (match cs nil (List.nil I10CurrentCompKey) (cons h t) (List.cons I10CurrentCompKey (i10-current-comp-key h) (i10-current-comp-keys t))))
 (a/defn i10-current-task-keys [ts :- (List TaskRow)] (List I10CurrentTaskKey)
@@ -80,7 +83,7 @@
     (Bool.or (Bool.not (Nat.beq (:epoch r) (:epoch c)))
      (Bool.and (Nat.beq (:run c) (:id r)) (Bool.and (Bool.not (:idle c)) x))))))
 (a/defn cur-fin [gxz :- (List Nat), r :- I10CurrentRunKey, c :- I10CurrentCompKey] Bool
-  (Bool.or (reach-mem (:id c) gxz) (Bool.or (:alive r) (Nat.beq (:done c) (:epoch c)))))
+  (Bool.or (reach-mem (:id c) gxz) (Bool.or (:alive r) (Bool.or (Nat.beq (:done c) (:epoch c)) (:wu r)))))
 (a/defn cur-pair [gxz :- (List Nat), r :- I10CurrentRunKey, c :- I10CurrentCompKey] Bool (cur-core r c (cur-fin gxz r c)))
 ;; C.run names a run of C
 (a/defn rof-pair [r :- I10CurrentRunKey, c :- I10CurrentCompKey] Bool
@@ -99,7 +102,7 @@
 (a/defn i10-current-exempt-keys-ok [gxz :- (List Nat), gkz :- (List Nat), rks :- (List I10CurrentRunKey), cks :- (List I10CurrentCompKey), tks :- (List I10CurrentTaskKey), n :- Nat] Bool
   (Bool.and (tbl-all (i10-current-run-ok gxz gkz cks tks n) rks) (Bool.and (tbl-all (i10-current-comp-ok n) cks) (tbl-all (i10-current-task-ok n) tks))))
 (a/defn i10-current-exempt-rest [gxz :- (List Nat), gkz :- (List Nat), w :- World] Bool
-  (i10-current-exempt-keys-ok gxz gkz (i10-current-run-keys (:runs w)) (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w)))
+  (i10-current-exempt-keys-ok gxz gkz (i10-current-run-keys (:released w) (:runs w)) (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w)))
 (a/defn i10-current-exempt [gxz :- (List Nat), gkz :- (List Nat), w :- World] Bool (Bool.and (well-formed w) (i10-current-exempt-rest gxz gkz w)))
 
 (a/theorem i10-current-exempt-well-formed [gxz :- (List Nat), gkz :- (List Nat), w :- World] (=> (= (i10-current-exempt gxz gkz w) true) (= (well-formed w) true))
@@ -116,18 +119,18 @@
 
 ;; ---- key lists under the table edits
 
-(a/theorem i10-current-run-keys-upd [x :- Nat, f :- (=> RunRow RunRow), g :- (=> I10CurrentRunKey I10CurrentRunKey),
-                      hc :- (forall [r :- RunRow] (= (i10-current-run-key (f r)) (g (i10-current-run-key r)))), rs :- (List RunRow)]
-  (= (i10-current-run-keys (tbl-upd run-id x f rs)) (tbl-upd i10-current-run-key-id x g (i10-current-run-keys rs)))
+(a/theorem i10-current-run-keys-upd [b :- Bool, x :- Nat, f :- (=> RunRow RunRow), g :- (=> I10CurrentRunKey I10CurrentRunKey),
+                      hc :- (forall [r :- RunRow] (= (i10-current-run-key b (f r)) (g (i10-current-run-key b r)))), rs :- (List RunRow)]
+  (= (i10-current-run-keys b (tbl-upd run-id x f rs)) (tbl-upd i10-current-run-key-id x g (i10-current-run-keys b rs)))
   (induction rs)
   (case [nil] (simp only [tbl-upd i10-current-run-keys]))
   (case [cons h t ih]
     (cases hx (Nat.beq (run-id h) x))
     (case [false]
-      (have hx2 (= (Nat.beq (i10-current-run-key-id (i10-current-run-key h)) x) false)) (exact hx)
+      (have hx2 (= (Nat.beq (i10-current-run-key-id (i10-current-run-key b h)) x) false)) (exact hx)
       (simp only [tbl-upd hx i10-current-run-keys hx2 ih]))
     (case [true]
-      (have hx2 (= (Nat.beq (i10-current-run-key-id (i10-current-run-key h)) x) true)) (exact hx)
+      (have hx2 (= (Nat.beq (i10-current-run-key-id (i10-current-run-key b h)) x) true)) (exact hx)
       (simp only [tbl-upd hx i10-current-run-keys hx2 ih (hc h)]))))
 
 (a/theorem i10-current-comp-keys-upd [x :- Nat, f :- (=> CompRow CompRow), g :- (=> I10CurrentCompKey I10CurrentCompKey),
@@ -164,9 +167,9 @@
   (case [nil] (simp only [tbl-upd]))
   (case [cons h t ih] (cases hx (Nat.beq (idf h) x)) (all_goals (simp only [tbl-upd hx ih]))))
 
-(a/theorem i10-current-run-keys-same [x :- Nat, f :- (=> RunRow RunRow), hk :- (forall [r :- RunRow] (= (i10-current-run-key (f r)) (i10-current-run-key r))), rs :- (List RunRow)]
-  (= (i10-current-run-keys (tbl-upd run-id x f rs)) (i10-current-run-keys rs))
-  (exact (Eq.trans (i10-current-run-keys-upd x f (fn [k :- I10CurrentRunKey] k) hk rs) (upd-id-same I10CurrentRunKey i10-current-run-key-id x (i10-current-run-keys rs)))))
+(a/theorem i10-current-run-keys-same [b :- Bool, x :- Nat, f :- (=> RunRow RunRow), hk :- (forall [r :- RunRow] (= (i10-current-run-key b (f r)) (i10-current-run-key b r))), rs :- (List RunRow)]
+  (= (i10-current-run-keys b (tbl-upd run-id x f rs)) (i10-current-run-keys b rs))
+  (exact (Eq.trans (i10-current-run-keys-upd b x f (fn [k :- I10CurrentRunKey] k) hk rs) (upd-id-same I10CurrentRunKey i10-current-run-key-id x (i10-current-run-keys b rs)))))
 (a/theorem i10-current-comp-keys-same [x :- Nat, f :- (=> CompRow CompRow), hk :- (forall [c :- CompRow] (= (i10-current-comp-key (f c)) (i10-current-comp-key c))), cs :- (List CompRow)]
   (= (i10-current-comp-keys (tbl-upd comp-id x f cs)) (i10-current-comp-keys cs))
   (exact (Eq.trans (i10-current-comp-keys-upd x f (fn [k :- I10CurrentCompKey] k) hk cs) (upd-id-same I10CurrentCompKey i10-current-comp-key-id x (i10-current-comp-keys cs)))))
@@ -174,11 +177,11 @@
   (= (i10-current-task-keys (tbl-upd task-id x f ts)) (i10-current-task-keys ts))
   (exact (Eq.trans (i10-current-task-keys-upd x f (fn [k :- I10CurrentTaskKey] k) hk ts) (upd-id-same I10CurrentTaskKey i10-current-task-key-id x (i10-current-task-keys ts)))))
 
-(a/theorem i10-current-run-keys-del [x :- Nat, rs :- (List RunRow)] (= (i10-current-run-keys (tbl-del run-id x rs)) (tbl-del i10-current-run-key-id x (i10-current-run-keys rs)))
+(a/theorem i10-current-run-keys-del [b :- Bool, x :- Nat, rs :- (List RunRow)] (= (i10-current-run-keys b (tbl-del run-id x rs)) (tbl-del i10-current-run-key-id x (i10-current-run-keys b rs)))
   (induction rs)
   (case [nil] (simp only [tbl-del i10-current-run-keys]))
   (case [cons h t ih]
-    (have e (= (Nat.beq (i10-current-run-key-id (i10-current-run-key h)) x) (Nat.beq (run-id h) x))) (rfl)
+    (have e (= (Nat.beq (i10-current-run-key-id (i10-current-run-key b h)) x) (Nat.beq (run-id h) x))) (rfl)
     (cases hx (Nat.beq (run-id h) x)) (all_goals (simp only [tbl-del hx i10-current-run-keys e ih]))))
 (a/theorem i10-current-comp-keys-del [x :- Nat, cs :- (List CompRow)] (= (i10-current-comp-keys (tbl-del comp-id x cs)) (tbl-del i10-current-comp-key-id x (i10-current-comp-keys cs)))
   (induction cs)
@@ -186,11 +189,11 @@
   (case [cons h t ih]
     (have e (= (Nat.beq (i10-current-comp-key-id (i10-current-comp-key h)) x) (Nat.beq (comp-id h) x))) (rfl)
     (cases hx (Nat.beq (comp-id h) x)) (all_goals (simp only [tbl-del hx i10-current-comp-keys e ih]))))
-(a/theorem i10-current-run-keys-keep [K :- (=> Nat Bool), rs :- (List RunRow)] (= (i10-current-run-keys (tbl-keep K run-id rs)) (tbl-keep K i10-current-run-key-id (i10-current-run-keys rs)))
+(a/theorem i10-current-run-keys-keep [b :- Bool, K :- (=> Nat Bool), rs :- (List RunRow)] (= (i10-current-run-keys b (tbl-keep K run-id rs)) (tbl-keep K i10-current-run-key-id (i10-current-run-keys b rs)))
   (induction rs)
   (case [nil] (simp only [tbl-keep i10-current-run-keys]))
   (case [cons h t ih]
-    (have e (= (K (i10-current-run-key-id (i10-current-run-key h))) (K (run-id h)))) (rfl)
+    (have e (= (K (i10-current-run-key-id (i10-current-run-key b h))) (K (run-id h)))) (rfl)
     (cases hk (K (run-id h))) (all_goals (simp only [tbl-keep i10-current-run-keys e hk ih]))))
 (a/theorem i10-current-comp-keys-keep [K :- (=> Nat Bool), cs :- (List CompRow)] (= (i10-current-comp-keys (tbl-keep K comp-id cs)) (tbl-keep K i10-current-comp-key-id (i10-current-comp-keys cs)))
   (induction cs)
@@ -228,11 +231,13 @@
     (case [false] (exact h))))
 
 (a/theorem fin-up [gxz :- (List Nat), r :- I10CurrentRunKey, c :- I10CurrentCompKey]
-  (= (cur-fin gxz (I10CurrentRunKey.mk (:id r) (:of r) (:epoch r) true) c) true)
+  (= (cur-fin gxz (I10CurrentRunKey.mk (:id r) (:of r) (:epoch r) true (:wu r)) c) true)
   (simp only [cur-fin Bool.true_or Bool.or_true]))
 
-(a/defn i10-current-run-key-up [k :- I10CurrentRunKey] I10CurrentRunKey (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) true))
-(a/defn i10-current-run-key-down [k :- I10CurrentRunKey] I10CurrentRunKey (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) false))
+(a/defn i10-current-run-key-up [k :- I10CurrentRunKey] I10CurrentRunKey (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) true (:wu k)))
+(a/defn i10-current-run-key-down [k :- I10CurrentRunKey] I10CurrentRunKey (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) false (:wu k)))
+;; a run cancelled in a released world (T21's wind-down): done, unwinding, released
+(a/defn i10-current-run-key-wound [k :- I10CurrentRunKey] I10CurrentRunKey (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) false true))
 
 (a/theorem rc-up [gxz :- (List Nat), gkz :- (List Nat), r :- I10CurrentRunKey, c :- I10CurrentCompKey]
   (=> (= (rc-ok gxz gkz r c) true) (= (rc-ok gxz gkz (i10-current-run-key-up r) c) true))
@@ -332,6 +337,39 @@
   (simp only [i10-current-exempt-keys-ok Bool.and_eq_true (And.right h) and_true])
   (apply (tbl-all-upd I10CurrentRunKey i10-current-run-key-id x i10-current-run-key-up _ _ _ _ rks (And.left h)))
   (intros r hr hx) (exact (i10-current-run-ok-up gxz gkz cks tks n r hr))
+  (intros r hr hx) (exact hr))
+
+;; a run cancelled in a released world (key-wound): E2 holds by wu
+(a/theorem rc-wound [gxz :- (List Nat), gkz :- (List Nat), r :- I10CurrentRunKey, c :- I10CurrentCompKey]
+  (=> (= (rc-ok gxz gkz r c) true) (= (rc-ok gxz gkz (i10-current-run-key-wound r) c) true))
+  (intro h)
+  (have e1 (= (rof-pair (i10-current-run-key-wound r) c) (rof-pair r c))) (rfl)
+  (have e2 (= (reach-mem (:id (i10-current-run-key-wound r)) gkz) (reach-mem (:id r) gkz))) (rfl)
+  (have e3 (= (cur-core (i10-current-run-key-wound r) c true) (cur-core r c true))) (rfl)
+  (have e4 (= (cur-fin gxz (i10-current-run-key-wound r) c) true)) (simp only [cur-fin i10-current-run-key-wound Bool.or_true])
+  (simp only [rc-ok cur-pair e1 e2 e4 e3])
+  (simp only [rc-ok cur-pair] at h)
+  (cases hk (reach-mem (:id r) gkz))
+  (case [true] (simp only [Bool.true_or]))
+  (case [false]
+    (simp only [hk Bool.false_or Bool.and_eq_true] at h)
+    (simp only [Bool.false_or (And.right h) Bool.and_true])
+    (exact (core-mono r c _ true (And.left h) (fn [z :- (= (cur-fin gxz r c) true)] (rfl))))))
+(a/theorem i10-current-run-ok-wound [gxz :- (List Nat), gkz :- (List Nat), cks :- (List I10CurrentCompKey), tks :- (List I10CurrentTaskKey), n :- Nat, r :- I10CurrentRunKey]
+  (=> (= (i10-current-run-ok gxz gkz cks tks n r) true) (= (i10-current-run-ok gxz gkz cks tks n (i10-current-run-key-wound r)) true))
+  (intro h)
+  (simp only [i10-current-run-ok Bool.and_eq_true] at h)
+  (have e1 (= (tbl-all (tof-pair (i10-current-run-key-wound r)) tks) (tbl-all (tof-pair r) tks))) (rfl)
+  (have e2 (= (Nat.blt (:of (i10-current-run-key-wound r)) n) (Nat.blt (:of r) n))) (rfl)
+  (simp only [i10-current-run-ok Bool.and_eq_true e1 e2 (And.left (And.right h)) (And.right (And.right h)) and_true])
+  (exact (tbl-all-mono I10CurrentCompKey _ _ (fn [c :- I10CurrentCompKey] (rc-wound gxz gkz r c)) cks (And.left h))))
+(a/theorem i10-current-exempt-keys-ok-run-wound [gxz :- (List Nat), gkz :- (List Nat), rks :- (List I10CurrentRunKey), cks :- (List I10CurrentCompKey), tks :- (List I10CurrentTaskKey), n :- Nat, x :- Nat]
+  (=> (= (i10-current-exempt-keys-ok gxz gkz rks cks tks n) true) (= (i10-current-exempt-keys-ok gxz gkz (tbl-upd i10-current-run-key-id x i10-current-run-key-wound rks) cks tks n) true))
+  (intro h)
+  (simp only [i10-current-exempt-keys-ok Bool.and_eq_true] at h)
+  (simp only [i10-current-exempt-keys-ok Bool.and_eq_true (And.right h) and_true])
+  (apply (tbl-all-upd I10CurrentRunKey i10-current-run-key-id x i10-current-run-key-wound _ _ _ _ rks (And.left h)))
+  (intros r hr hx) (exact (i10-current-run-ok-wound gxz gkz cks tks n r hr))
   (intros r hr hx) (exact hr))
 
 (a/defn dn-ok [gxz :- (List Nat), x :- Nat, cks :- (List I10CurrentCompKey), r :- I10CurrentRunKey] Bool
@@ -492,12 +530,12 @@
 ;; ---- the world keys
 
 (a/structure I10CurrentView [] (rks (List I10CurrentRunKey)) (cks (List I10CurrentCompKey)) (tks (List I10CurrentTaskKey)) (n Nat))
-(a/defn i10-current-view [w :- World] I10CurrentView (I10CurrentView.mk (i10-current-run-keys (:runs w)) (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w)))
+(a/defn i10-current-view [w :- World] I10CurrentView (I10CurrentView.mk (i10-current-run-keys (:released w) (:runs w)) (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w)))
 
 (a/theorem i10-current-exempt-rest-frame [gxz :- (List Nat), gkz :- (List Nat), w :- World, w2 :- World]
   (=> (= (i10-current-view w2) (i10-current-view w)) (= (i10-current-exempt-rest gxz gkz w2) (i10-current-exempt-rest gxz gkz w)))
   (intro e)
-  (have e1 (= (i10-current-run-keys (:runs w2)) (i10-current-run-keys (:runs w)))) (exact (congrArg (fn [k :- I10CurrentView] (:rks k)) e))
+  (have e1 (= (i10-current-run-keys (:released w2) (:runs w2)) (i10-current-run-keys (:released w) (:runs w)))) (exact (congrArg (fn [k :- I10CurrentView] (:rks k)) e))
   (have e2 (= (i10-current-comp-keys (:comps w2)) (i10-current-comp-keys (:comps w)))) (exact (congrArg (fn [k :- I10CurrentView] (:cks k)) e))
   (have e3 (= (i10-current-task-keys (:tasks w2)) (i10-current-task-keys (:tasks w)))) (exact (congrArg (fn [k :- I10CurrentView] (:tks k)) e))
   (have e4 (= (:next-id w2) (:next-id w))) (exact (congrArg (fn [k :- I10CurrentView] (:n k)) e))
@@ -553,10 +591,10 @@
 
 (a/theorem i10-current-exempt-run-upd [gxz :- (List Nat), gkz :- (List Nat), w :- World, x :- Nat, f :- (=> RunRow RunRow),
                         hf :- (forall [r :- RunRow] (= (run-id (f r)) (run-id r))),
-                        hk :- (forall [r :- RunRow] (= (i10-current-run-key (f r)) (i10-current-run-key r)))]
+                        hk :- (forall [b :- Bool, r :- RunRow] (= (i10-current-run-key b (f r)) (i10-current-run-key b r)))]
   (=> (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (run-upd w x f)) true))
   (intro h)
-  (have e (= (i10-current-view (run-upd w x f)) (i10-current-view w))) (simp only [i10-current-view run-upd set-runs (i10-current-run-keys-same x f hk (:runs w))])
+  (have e (= (i10-current-view (run-upd w x f)) (i10-current-view w))) (simp only [i10-current-view run-upd set-runs (i10-current-run-keys-same (:released w) x f (hk (:released w)) (:runs w))])
   (exact (i10-current-exempt-frame gxz gkz w _ e (well-formed-run-upd w x f hf (i10-current-exempt-well-formed gxz gkz w h)) h)))
 
 (a/theorem i10-current-exempt-comp-upd [gxz :- (List Nat), gkz :- (List Nat), w :- World, x :- Nat, f :- (=> CompRow CompRow),
@@ -577,11 +615,11 @@
 
 (a/theorem i10-current-exempt-run-upd-up [gxz :- (List Nat), gkz :- (List Nat), w :- World, x :- Nat, f :- (=> RunRow RunRow),
                            hf :- (forall [r :- RunRow] (= (run-id (f r)) (run-id r))),
-                           hk :- (forall [r :- RunRow] (= (i10-current-run-key (f r)) (i10-current-run-key-up (i10-current-run-key r))))]
+                           hk :- (forall [b :- Bool, r :- RunRow] (= (i10-current-run-key b (f r)) (i10-current-run-key-up (i10-current-run-key b r))))]
   (=> (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (run-upd w x f)) true))
   (intro h)
   (have hr (= (i10-current-exempt-rest gxz gkz (run-upd w x f)) true))
-  (simp only [i10-current-exempt-rest run-upd set-runs (i10-current-run-keys-upd x f i10-current-run-key-up hk (:runs w))])
+  (simp only [i10-current-exempt-rest run-upd set-runs (i10-current-run-keys-upd (:released w) x f i10-current-run-key-up (hk (:released w)) (:runs w))])
   (exact (i10-current-exempt-keys-ok-run-up gxz gkz _ _ _ _ x (i10-current-exempt-rest-of gxz gkz w h)))
   (exact (i10-current-exempt-intro gxz gkz _ (well-formed-run-upd w x f hf (i10-current-exempt-well-formed gxz gkz w h)) hr)))
 
@@ -736,7 +774,7 @@
   (intro h) (exact h))
 (a/theorem fin-react [gxz :- (List Nat), r :- I10CurrentRunKey, c :- I10CurrentCompKey]
   (=> (= (cur-fin gxz r c) true) (= (cur-fin gxz r (I10CurrentCompKey.mk (:id c) (:epoch c) (:epoch c) (:run c) false)) true))
-  (intro h) (simp only [cur-fin Nat.beq_refl Bool.or_true]))
+  (intro h) (simp only [cur-fin Nat.beq_refl Bool.true_or Bool.or_true]))
 
 (a/theorem i10-current-comp-ok-step [n :- Nat, c :- I10CurrentCompKey, d :- Nat, i :- Bool]
   (=> (= (i10-current-comp-ok n c) true) (= (i10-current-comp-ok n (I10CurrentCompKey.mk (:id c) (+ (:epoch c) 1) d (:run c) i)) true))
@@ -786,10 +824,10 @@
            (fn [c :- CompRow] (Eq.refl (i10-current-comp-key (comp-demand-row c))))
            (rc-demand gxz gkz) (i10-current-comp-ok-demand (:next-id w)))))
 
-(a/theorem run-park-i10-current-run-key [r :- RunRow] (= (i10-current-run-key (run-park-row r)) (i10-current-run-key-up (i10-current-run-key r))) (rfl))
-(a/theorem run-wake-i10-current-run-key [r :- RunRow] (= (i10-current-run-key (run-wake r)) (i10-current-run-key r)) (simp only [i10-current-run-key run-wake-alive]))
+(a/theorem run-park-i10-current-run-key [b :- Bool, r :- RunRow] (= (i10-current-run-key b (run-park-row r)) (i10-current-run-key-up (i10-current-run-key b r))) (rfl))
+(a/theorem run-wake-i10-current-run-key [b :- Bool, r :- RunRow] (= (i10-current-run-key b (run-wake r)) (i10-current-run-key b r)) (simp only [i10-current-run-key run-wake-alive]))
 
-(a/theorem run-tick-park-i10-current-run-key [r :- RunRow] (= (i10-current-run-key (run-tick-park r)) (i10-current-run-key-up (i10-current-run-key r))) (rfl))
+(a/theorem run-tick-park-i10-current-run-key [b :- Bool, r :- RunRow] (= (i10-current-run-key b (run-tick-park r)) (i10-current-run-key-up (i10-current-run-key b r))) (rfl))
 (a/theorem i10-current-task-key-cancel-result [t :- TaskRow] (= (i10-current-task-key (task-cancel-result t)) (i10-current-task-key t))
   (cases hn (Nat.beq (:tag (:result t)) res-none))
   (case [true] (simp only [task-cancel-result hn i10-current-task-key]))
@@ -828,14 +866,14 @@
   :ids "gxz computation ids (demoted later in the same normalization round: E2 waived); gkz run ids (being retired: E1, E2, rof waived)"
   :commit "i10-current-exempt [] [] = i10-current (chain-to-i10-current)")
 (def G10 (mk-bundle 'i10-current-exempt '[gxz :- (List Nat), gkz :- (List Nat)] "i10-current-exempt-"
-           {'well-formed-run-upd ['(fn [r :- RunRow] (Eq.refl (i10-current-run-key r))) 4]
+           {'well-formed-run-upd ['(fn [b :- Bool, r :- RunRow] (Eq.refl (i10-current-run-key b r))) 4]
             'well-formed-comp-upd ['(fn [c :- CompRow] (Eq.refl (i10-current-comp-key c))) 5]
             'well-formed-task-upd ['(fn [t :- TaskRow] (Eq.refl (i10-current-task-key t))) 4]
             'well-formed-comp-ins-fresh ['(Eq.refl true) 2]}))
 (swap! (:renames G10) assoc 'well-formed-parts 'i10-current-exempt-parts 'well-formed-run-upd 'i10-current-exempt-run-upd 'well-formed-comp-upd 'i10-current-exempt-comp-upd
        'well-formed-task-upd 'i10-current-exempt-task-upd 'well-formed-comp-ins-fresh 'i10-current-exempt-comp-ins-fresh)
 
-(defpart G10 :reads '[comps next-id runs tasks])
+(defpart G10 :reads '[comps next-id released runs tasks])
 (doseq [o '[well-formed-source-ins-fresh well-formed-fork-ins-fresh well-formed-resource-ins-fresh well-formed-scope-ins-fresh well-formed-act-ins-fresh]]
   (prim! G10 o (list 'i10-current-exempt-rest-bump 'gxz 'gkz (list (symbol (str/replace (subs (name o) 12) "-fresh" "")) 'w 'r)
                      (list 'Eq.trans '(rfl) 'R))))
@@ -851,12 +889,73 @@
 (prim! G10 'well-formed-filter-world '(i10-current-exempt-rest-filter gxz gkz w K R))
 (prim! G10 'well-formed-insert-edge-fresh '(i10-current-exempt-rest-bump gxz gkz (insert-edge w (edge-set-id (:next-id w) e)) (Eq.trans (rfl) R)))
 
+;; T21 sets released: a run key's wu can only grow (`i10-current-exempt-revoke-roots`, an own proof of the tree)
+(a/theorem rc-wu [gxz :- (List Nat), gkz :- (List Nat), k :- I10CurrentRunKey, c :- I10CurrentCompKey]
+  (=> (= (rc-ok gxz gkz k c) true) (= (rc-ok gxz gkz (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) (:alive k) true) c) true))
+  (intro h)
+  (have e1 (= (rof-pair (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) (:alive k) true) c) (rof-pair k c))) (rfl)
+  (have e2 (= (reach-mem (:id (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) (:alive k) true)) gkz) (reach-mem (:id k) gkz))) (rfl)
+  (have e3 (= (cur-core (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) (:alive k) true) c true) (cur-core k c true))) (rfl)
+  (have e4 (= (cur-fin gxz (I10CurrentRunKey.mk (:id k) (:of k) (:epoch k) (:alive k) true) c) true)) (simp only [cur-fin Bool.or_true])
+  (simp only [rc-ok cur-pair e1 e2 e4 e3])
+  (simp only [rc-ok cur-pair] at h)
+  (cases hk (reach-mem (:id k) gkz))
+  (case [true] (simp only [Bool.true_or]))
+  (case [false]
+    (simp only [hk Bool.false_or Bool.and_eq_true] at h)
+    (simp only [Bool.false_or (And.right h) Bool.and_true])
+    (exact (core-mono k c _ true (And.left h) (fn [z :- (= (cur-fin gxz k c) true)] (rfl))))))
+(a/theorem rc-rel-up [gxz :- (List Nat), gkz :- (List Nat), b :- Bool, r :- RunRow, c :- I10CurrentCompKey]
+  (=> (= (rc-ok gxz gkz (i10-current-run-key b r) c) true) (= (rc-ok gxz gkz (i10-current-run-key true r) c) true))
+  (intro h)
+  (cases b)
+  (case [true] (exact h))
+  (case [false]
+    (cases hu (run-unwinding r))
+    (case [false]
+      (have e (= (i10-current-run-key true r) (i10-current-run-key false r))) (simp only [i10-current-run-key hu Bool.false_and])
+      (rw [e]) (exact h))
+    (case [true]
+      (have e (= (i10-current-run-key true r) (I10CurrentRunKey.mk (:id r) (:of r) (:epoch r) (run-alive r) true))) (simp only [i10-current-run-key hu Bool.true_and])
+      (rw [e]) (exact (rc-wu gxz gkz (i10-current-run-key false r) c h)))))
+(a/theorem run-ok-rel-up [gxz :- (List Nat), gkz :- (List Nat), cks :- (List I10CurrentCompKey), tks :- (List I10CurrentTaskKey), n :- Nat, b :- Bool, r :- RunRow]
+  (=> (= (i10-current-run-ok gxz gkz cks tks n (i10-current-run-key b r)) true) (= (i10-current-run-ok gxz gkz cks tks n (i10-current-run-key true r)) true))
+  (intro h)
+  (simp only [i10-current-run-ok Bool.and_eq_true] at h)
+  (have e1 (= (tbl-all (tof-pair (i10-current-run-key true r)) tks) (tbl-all (tof-pair (i10-current-run-key b r)) tks))) (rfl)
+  (have e2 (= (Nat.blt (:of (i10-current-run-key true r)) n) (Nat.blt (:of (i10-current-run-key b r)) n))) (rfl)
+  (simp only [i10-current-run-ok Bool.and_eq_true e1 e2 (And.left (And.right h)) (And.right (And.right h)) and_true])
+  (exact (tbl-all-mono I10CurrentCompKey _ _ (fn [c :- I10CurrentCompKey] (rc-rel-up gxz gkz b r c)) cks (And.left h))))
+(a/theorem all-run-keys-row [b :- Bool, P :- (=> I10CurrentRunKey Bool), rs :- (List RunRow)]
+  (= (tbl-all P (i10-current-run-keys b rs)) (tbl-all (fn [r :- RunRow] (P (i10-current-run-key b r))) rs))
+  (induction rs) (case [nil] (simp only [i10-current-run-keys tbl-all])) (case [cons h t ih] (simp only [i10-current-run-keys tbl-all ih])))
+(a/theorem i10-current-exempt-rest-set-released [gxz :- (List Nat), gkz :- (List Nat), w :- World]
+  (=> (= (i10-current-exempt-rest gxz gkz w) true) (= (i10-current-exempt-rest gxz gkz (set-released w true)) true))
+  (intro h)
+  (simp only [i10-current-exempt-rest i10-current-exempt-keys-ok Bool.and_eq_true] at h)
+  (simp only [i10-current-exempt-rest i10-current-exempt-keys-ok set-released Bool.and_eq_true (And.right h) and_true])
+  (have h1 := (And.left h))
+  (rw [all-run-keys-row] at h1)
+  (rw [all-run-keys-row])
+  (exact (tbl-all-mono RunRow (fn [r :- RunRow] (i10-current-run-ok gxz gkz (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w) (i10-current-run-key (:released w) r)))
+           (fn [r :- RunRow] (i10-current-run-ok gxz gkz (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w) (i10-current-run-key true r)))
+           (fn [r :- RunRow] (run-ok-rel-up gxz gkz (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w) (:released w) r)) _ h1)))
+(a/theorem i10-current-exempt-revoke-roots [gxz :- (List Nat), gkz :- (List Nat), w :- World]
+  (=> (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (revoke-roots w)) true))
+  (intro h)
+  (have r1 := (i10-current-exempt-rest-set-released gxz gkz w (i10-current-exempt-rest-of gxz gkz w h)))
+  (have r2 (= (i10-current-exempt-rest gxz gkz (drop-edges (set-released w true) not-host)) true))
+  (exact (Eq.trans (i10-current-exempt-rest-frame gxz gkz _ _ (i10-current-view-drop-edges _ not-host)) r1))
+  (have r3 (= (i10-current-exempt-rest gxz gkz (revoke-roots w)) true)) (exact r2)
+  (exact (i10-current-exempt-intro gxz gkz _ (well-formed-revoke-roots w (i10-current-exempt-well-formed gxz gkz w h)) r3)))
+
 ;; i10-current-exempt on the generic tree (spindel.pres.tree): its table. Its own proofs are in Parts D to H.
 (def ^:private up-comp-fns   ; computation row functions that change a key, with i10-current-exempt's lemma
   '{comp-react-row i10-current-exempt-up-react comp-demand-row i10-current-exempt-up-demand comp-inc-epoch i10-current-exempt-up-inc-epoch comp-replace-row i10-current-exempt-up-replace})
 (tree/part! G10
   ;; ---- the part's own proofs (content)
-  :over '{well-formed-t13-retire-with-subtree      i10-current-exempt-t13-retire-with-subtree       ; T13: the retired run is exempt (gkz) until its row goes
+  :over '{well-formed-revoke-roots     i10-current-exempt-revoke-roots       ; T21 sets released (wu grows)
+          well-formed-t13-retire-with-subtree      i10-current-exempt-t13-retire-with-subtree       ; T13: the retired run is exempt (gkz) until its row goes
           well-formed-cancel-run-local i10-current-exempt-cancel-run-local  ; T14 local: the run is made done under the job condition
           well-formed-job-apply        i10-current-exempt-job-apply         ; the cascade under the job condition (job-ok) ...
           well-formed-cascade          i10-current-exempt-cascade           ;   ... which every job's successors keep (jl-step)
@@ -882,7 +981,7 @@
                   [well-formed-task-upd task-clear-run]     (i10-current-exempt-task-clear gxz gkz w x h0)})
   ;; ---- facts from the path. The cascade's job condition names the exempt lists (the part's
   ;; parameters): a cancel job's run is no current run of a kept computation (ncw).
-  :ctx '{well-formed-cancel-run-local [(= (ncw gxz gkz (:id r) w) true)]
+  :ctx '{well-formed-cancel-run-local [(= (ncr gxz gkz (:id r) w) true)]
          well-formed-job-apply        [(= (job-ok gxz gkz w j) true)]
          well-formed-run-cascade      [(= (tbl-all (job-ok gxz gkz w) js) true)]
          well-formed-t14-cancel              [(= (ncw gxz gkz rid w) true)]
@@ -895,7 +994,7 @@
           well-formed-t16-close-scope             {well-formed-run-cascade [(Eq.refl true)]}
           well-formed-t15-resource-ack        {well-formed-run-cascade [(Eq.refl true)]}
           well-formed-t-slice-exit    {well-formed-run-cascade [(Eq.refl true)]}
-          well-formed-t21-release-world {well-formed-run-cascade [(Eq.refl true)]}
+          well-formed-t21-release-world {well-formed-run-cascade [(t21-jobs-ok gxz gkz w (gp-well-formed Q w h))]}  ; the wind-down: released (ncr)
           well-formed-retire-one      {well-formed-run-cascade  [(Eq.refl true)]
                                well-formed-complete-raw [(retire-r1-mem w r r1 rid hf1)]}                    ; run-find found it
           well-formed-t12-complete             {well-formed-complete-raw [(And.left (tok-facts w st r ht))]}                  ; the token's run
@@ -1146,7 +1245,7 @@
 
 ;; ---- key lists as maps
 
-(a/theorem all-i10-current-run-keys [P :- (=> I10CurrentRunKey Bool), rs :- (List RunRow)] (= (tbl-all P (i10-current-run-keys rs)) (tbl-all (fn [r :- RunRow] (P (i10-current-run-key r))) rs))
+(a/theorem all-i10-current-run-keys [b :- Bool, P :- (=> I10CurrentRunKey Bool), rs :- (List RunRow)] (= (tbl-all P (i10-current-run-keys b rs)) (tbl-all (fn [r :- RunRow] (P (i10-current-run-key b r))) rs))
   (induction rs) (case [nil] (simp only [i10-current-run-keys tbl-all])) (case [cons h t ih] (simp only [i10-current-run-keys tbl-all ih])))
 (a/theorem all-i10-current-comp-keys [P :- (=> I10CurrentCompKey Bool), cs :- (List CompRow)] (= (tbl-all P (i10-current-comp-keys cs)) (tbl-all (fn [c :- CompRow] (P (i10-current-comp-key c))) cs))
   (induction cs) (case [nil] (simp only [i10-current-comp-keys tbl-all])) (case [cons h t ih] (simp only [i10-current-comp-keys tbl-all ih])))
@@ -1236,8 +1335,8 @@
            rks (tbl-all-mono2 I10CurrentRunKey _ _ _ (fn [r :- I10CurrentRunKey, a1 :- (= (i10-current-run-ok gxz gkz cks tks n r) true), a2 :- (= (dn2-ok gxz gkz x cks r) true)]
                                             (both-mk _ _ _ _ a1 a2)) rks (And.left h) hd))))
 
-(a/theorem nc-c-of-cs [gxz :- (List Nat), r :- RunRow, c :- CompRow]
-  (=> (= (nc-cs gxz (rs10 r) (cs10 c)) true) (= (nc-c gxz (i10-current-run-key r) (i10-current-comp-key c)) true))
+(a/theorem nc-c-of-cs [b :- Bool, gxz :- (List Nat), r :- RunRow, c :- CompRow]
+  (=> (= (nc-cs gxz (rs10 r) (cs10 c)) true) (= (nc-c gxz (i10-current-run-key b r) (i10-current-comp-key c)) true))
   (intro h)
   (simp only [nc-cs nc-c rs10 cs10 i10-current-run-key i10-current-comp-key Bool.or_eq_true Nat.blt_eq] at h)
   (simp only [nc-c i10-current-run-key i10-current-comp-key Bool.or_eq_true])
@@ -1257,7 +1356,7 @@
   (intros h1 h2 h) (simp only [nc-run h1 h2 Bool.not_true Bool.false_or] at h) (exact h))
 
 (a/theorem dn2-of-ncw [gxz :- (List Nat), gkz :- (List Nat), x :- Nat, w :- World]
-  (=> (= (ncw gxz gkz x w) true) (= (tbl-all (dn2-ok gxz gkz x (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true))
+  (=> (= (ncw gxz gkz x w) true) (= (tbl-all (dn2-ok gxz gkz x (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true))
   (intro h)
   (simp only [ncw nqk Bool.and_eq_true] at h)
   (have h1 := (And.left h))
@@ -1270,32 +1369,44 @@
   (case [false] (simp only [dn2-ok dn-ok i10-current-run-key hx Bool.not_false Bool.true_or Bool.or_true]))
   (case [true]
     (have hx2 (= (Nat.beq (:id (rs10 r)) x) true)) (exact hx)
-    (have hx3 (= (Nat.beq (:id (i10-current-run-key r)) x) true)) (exact hx)
+    (have hx3 (= (Nat.beq (:id (i10-current-run-key (:released w) r)) x) true)) (exact hx)
     (cases hk (reach-mem (:id r) gkz))
-    (case [true] (have hk3 (= (reach-mem (:id (i10-current-run-key r)) gkz) true)) (exact hk) (simp only [dn2-ok hk3 Bool.true_or]))
+    (case [true] (have hk3 (= (reach-mem (:id (i10-current-run-key (:released w) r)) gkz) true)) (exact hk) (simp only [dn2-ok hk3 Bool.true_or]))
     (case [false]
       (have hk2 (= (reach-mem (:id (rs10 r)) gkz) false)) (exact hk)
-      (have hk3 (= (reach-mem (:id (i10-current-run-key r)) gkz) false)) (exact hk)
+      (have hk3 (= (reach-mem (:id (i10-current-run-key (:released w) r)) gkz) false)) (exact hk)
       (simp only [dn2-ok dn-ok hx3 hk3 Bool.not_true Bool.false_or])
       (have q2 := (tbl-all-mono CS10 (nc-run gxz gkz x (rs10 r)) (nc-cs gxz (rs10 r))
                     (fn [c :- CS10, a :- (= (nc-run gxz gkz x (rs10 r) c) true)] (ncrun-cs gxz gkz x (rs10 r) c hx2 hk2 a)) _ q))
       (rw [all-cs10s] at q2)
       (rw [all-i10-current-comp-keys])
-      (exact (tbl-all-mono CompRow _ _ (fn [c :- CompRow, a :- (= (nc-cs gxz (rs10 r) (cs10 c)) true)] (nc-c-of-cs gxz r c a)) _ q2)))))
+      (exact (tbl-all-mono CompRow _ _ (fn [c :- CompRow, a :- (= (nc-cs gxz (rs10 r) (cs10 c)) true)] (nc-c-of-cs (:released w) gxz r c a)) _ q2)))))
 
 (a/theorem i10-current-exempt-kill [gxz :- (List Nat), gkz :- (List Nat), w :- World, x :- Nat, f :- (=> RunRow RunRow),
                      hf :- (forall [r :- RunRow] (= (run-id (f r)) (run-id r))),
-                     hk :- (forall [r :- RunRow] (= (i10-current-run-key (f r)) (i10-current-run-key-down (i10-current-run-key r))))]
-  (=> (= (tbl-all (dn2-ok gxz gkz x (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true) (= (i10-current-exempt gxz gkz w) true)
+                     hk :- (forall [r :- RunRow] (= (i10-current-run-key (:released w) (f r)) (i10-current-run-key-down (i10-current-run-key (:released w) r))))]
+  (=> (= (tbl-all (dn2-ok gxz gkz x (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true) (= (i10-current-exempt gxz gkz w) true)
       (= (i10-current-exempt gxz gkz (run-upd w x f)) true))
   (intros hd h)
   (have hr (= (i10-current-exempt-rest gxz gkz (run-upd w x f)) true))
-  (simp only [i10-current-exempt-rest run-upd set-runs (i10-current-run-keys-upd x f i10-current-run-key-down hk (:runs w))])
+  (simp only [i10-current-exempt-rest run-upd set-runs (i10-current-run-keys-upd (:released w) x f i10-current-run-key-down hk (:runs w))])
   (exact (i10-current-exempt-keys-ok-run-down2 gxz gkz _ _ _ _ x (i10-current-exempt-rest-of gxz gkz w h) hd))
   (exact (i10-current-exempt-intro gxz gkz _ (well-formed-run-upd w x f hf (i10-current-exempt-well-formed gxz gkz w h)) hr)))
+;; a run cancelled in a released world (T21's wind-down): no job condition
+(a/theorem i10-current-exempt-wound [gxz :- (List Nat), gkz :- (List Nat), w :- World, x :- Nat, f :- (=> RunRow RunRow),
+                     hf :- (forall [r :- RunRow] (= (run-id (f r)) (run-id r))),
+                     hk :- (forall [r :- RunRow] (= (i10-current-run-key (:released w) (f r)) (i10-current-run-key-wound (i10-current-run-key (:released w) r))))]
+  (=> (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (run-upd w x f)) true))
+  (intro h)
+  (have hr (= (i10-current-exempt-rest gxz gkz (run-upd w x f)) true))
+  (simp only [i10-current-exempt-rest run-upd set-runs (i10-current-run-keys-upd (:released w) x f i10-current-run-key-wound hk (:runs w))])
+  (exact (i10-current-exempt-keys-ok-run-wound gxz gkz _ _ _ _ x (i10-current-exempt-rest-of gxz gkz w h)))
+  (exact (i10-current-exempt-intro gxz gkz _ (well-formed-run-upd w x f hf (i10-current-exempt-well-formed gxz gkz w h)) hr)))
 
-(a/theorem run-cancel-i10-current-run-key [r :- RunRow] (= (i10-current-run-key (run-cancel-row r)) (i10-current-run-key-down (i10-current-run-key r))) (rfl))
-(a/theorem run-complete-i10-current-run-key [r :- RunRow] (= (i10-current-run-key (run-complete-row r)) (i10-current-run-key-down (i10-current-run-key r))) (rfl))
+(a/theorem run-cancel-i10-current-run-key [r :- RunRow] (= (i10-current-run-key false (run-cancel-row r)) (i10-current-run-key-down (i10-current-run-key false r)))
+  (simp only [i10-current-run-key i10-current-run-key-down Bool.and_false]) (try (rfl)))
+(a/theorem run-cancel-i10-current-run-key-wound [r :- RunRow] (= (i10-current-run-key true (run-cancel-row r)) (i10-current-run-key-wound (i10-current-run-key true r))) (rfl))
+(a/theorem run-complete-i10-current-run-key [b :- Bool, r :- RunRow] (= (i10-current-run-key b (run-complete-row r)) (i10-current-run-key-down (i10-current-run-key b r))) (rfl))
 
 ;; ---- facts from well-formed
 
@@ -1380,8 +1491,19 @@
 
 ;; ---- the job list condition
 
+;; a cancel job: its run is no current run of a computation outside gxz (ncw), or the world is released (T21's
+;; wind-down cancels every run; the cancelled current run is then wound down, E2's wu)
+(a/defn ncr [gxz :- (List Nat), gkz :- (List Nat), x :- Nat, w :- World] Bool (Bool.or (ncw gxz gkz x w) (:released w)))
+(a/theorem ncr-of-ncw [gxz :- (List Nat), gkz :- (List Nat), x :- Nat, w :- World] (=> (= (ncw gxz gkz x w) true) (= (ncr gxz gkz x w) true))
+  (intro h) (simp only [ncr h Bool.true_or]))
+(a/theorem ncr-all-of-ncw [gxz :- (List Nat), gkz :- (List Nat), w :- World, xs :- (List Nat)]
+  (=> (= (tbl-all (fn [x :- Nat] (ncw gxz gkz x w)) xs) true) (= (tbl-all (fn [x :- Nat] (ncr gxz gkz x w)) xs) true))
+  (intro h) (exact (tbl-all-mono Nat (fn [x :- Nat] (ncw gxz gkz x w)) (fn [x :- Nat] (ncr gxz gkz x w)) (fn [x :- Nat] (ncr-of-ncw gxz gkz x w)) xs h)))
+(a/theorem ncr-all-released [gxz :- (List Nat), gkz :- (List Nat), w :- World, xs :- (List Nat)]
+  (=> (= (:released w) true) (= (tbl-all (fn [x :- Nat] (ncr gxz gkz x w)) xs) true))
+  (intro h) (exact (all-true-of Nat (fn [x :- Nat] (ncr gxz gkz x w)) (fn [x :- Nat] (Eq.trans (congrArg (fn [b :- Bool] (Bool.or (ncw gxz gkz x w) b)) h) (Bool.or_true _))) xs)))
 (a/defn job-ok [gxz :- (List Nat), gkz :- (List Nat), w :- World, j :- Job] Bool
-  (match j (jcancel x rep) (ncw gxz gkz x w) (jretire x) true (jclose s) true))
+  (match j (jcancel x rep) (ncr gxz gkz x w) (jretire x) true (jclose s) true))
 
 (a/theorem all-append [A :- Type, P :- (=> A Bool), a :- (List A), b :- (List A)]
   (= (tbl-all P (List.append A a b)) (Bool.and (tbl-all P a) (tbl-all P b)))
@@ -1390,10 +1512,13 @@
   (case [cons h t ih] (simp only [List.append tbl-all ih Bool.and_assoc])))
 
 (a/theorem jl-cancel-jobs [gxz :- (List Nat), gkz :- (List Nat), w :- World, xs :- (List Nat)]
-  (= (tbl-all (job-ok gxz gkz w) (cancel-jobs xs)) (tbl-all (fn [x :- Nat] (ncw gxz gkz x w)) xs))
+  (= (tbl-all (job-ok gxz gkz w) (cancel-jobs xs)) (tbl-all (fn [x :- Nat] (ncr gxz gkz x w)) xs))
   (induction xs)
   (case [nil] (simp only [cancel-jobs tbl-all]))
   (case [cons h t ih] (simp only [cancel-jobs tbl-all job-ok ih])))
+(a/theorem jl-cancel-jobs-ncw [gxz :- (List Nat), gkz :- (List Nat), w :- World, xs :- (List Nat)]
+  (=> (= (tbl-all (fn [x :- Nat] (ncw gxz gkz x w)) xs) true) (= (tbl-all (job-ok gxz gkz w) (cancel-jobs xs)) true))
+  (intro h) (rw [jl-cancel-jobs]) (exact (ncr-all-of-ncw gxz gkz w xs h)))
 
 (a/theorem job-next-ok [gxz :- (List Nat), gkz :- (List Nat), w :- World, j :- Job]
   (=> (= (well-formed w) true) (= (tbl-all (job-ok gxz gkz w) (job-next w j)) true))
@@ -1406,26 +1531,32 @@
       (cases ha (run-alive r))
       (case [false] (simp only [job-next hf ha tbl-all]))
       (case [true]
-        (simp only [job-next hf ha all-append jl-cancel-jobs (owned-ncw gxz gkz w (scope-subtree w (:scope r)) hs) tbl-all job-ok Bool.and_self]))))
+        (simp only [job-next hf ha all-append (jl-cancel-jobs-ncw gxz gkz w _ (owned-ncw gxz gkz w (scope-subtree w (:scope r)) hs)) tbl-all job-ok ncr Bool.true_and]))))
   (case [jretire rid]
     (cases hf (run-find w rid))
     (case [none] (simp only [job-next hf tbl-all]))
     (case [some r]
       (cases ha (retirable r))
       (case [false] (simp only [job-next hf ha tbl-all]))
-      (case [true] (simp only [job-next hf ha jl-cancel-jobs (owned-ncw gxz gkz w (scope-subtree w (:scope r)) hs)]))))
+      (case [true] (simp only [job-next hf ha]) (exact (jl-cancel-jobs-ncw gxz gkz w _ (owned-ncw gxz gkz w (scope-subtree w (:scope r)) hs))))))
   (case [jclose s]
     (cases hc (scope-has w s))
     (case [false] (simp only [job-next hc tbl-all]))
-    (case [true] (simp only [job-next hc jl-cancel-jobs (owned-ncw gxz gkz w (scope-subtree w s) hs)]))))
+    (case [true] (simp only [job-next hc]) (exact (jl-cancel-jobs-ncw gxz gkz w _ (owned-ncw gxz gkz w (scope-subtree w s) hs))))))
 
 (a/theorem job-ok-tr [gxz :- (List Nat), gkz :- (List Nat), w :- World, j :- Job, j2 :- Job]
   (=> (= (well-formed w) true) (= (job-ok gxz gkz w j2) true) (= (job-ok gxz gkz (job-apply w j) j2) true))
   (intros hs h)
   (cases j2)
   (case [jcancel x rep]
-    (simp only [job-ok] at h) (simp only [job-ok])
-    (exact (ncw-of-i10-current-transport gxz gkz x _ (i10-current-transport-job-apply (nc-run gxz gkz x) tt-c (nc-run-m gxz gkz x) tt-m w j (ncw-i10-current-transport gxz gkz x w hs h)))))
+    (simp only [job-ok ncr Bool.or_eq_true] at h) (simp only [job-ok ncr Bool.or_eq_true])
+    (cases h)
+    (case [inl hn] (exact (Or.inl (ncw-of-i10-current-transport gxz gkz x _ (i10-current-transport-job-apply (nc-run gxz gkz x) tt-c (nc-run-m gxz gkz x) tt-m w j (ncw-i10-current-transport gxz gkz x w hs hn))))))
+    (case [inr hr]
+      (have g (= (stays-released true w) true)) (exact (stays-released-intro true w hs (Eq.trans (congrArg (fn [x :- Bool] (Bool.or false x)) hr) (rfl))))
+      (have g2 := (stays-released-rest-of true _ (stays-released-job-apply true w j g)))
+      (simp only [stays-released-rest Bool.not_true Bool.false_or] at g2)
+      (exact (Or.inr g2))))
   (case [jretire x] (simp only [job-ok]))
   (case [jclose s] (simp only [job-ok])))
 
@@ -1599,12 +1730,26 @@
 ;; ---- the cascade under the job condition
 
 (tree/restate! G10 '[well-formed-cancel-debtor well-formed-cleanup-set well-formed-cancel-res well-formed-cancel-acts])
+;; the cancelled run's key: down (job condition ncw) before release, wound down after (E2's wu)
+(a/theorem i10-current-exempt-cancel-row [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow]
+  (=> (= (ncr gxz gkz (:id r) w) true) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (run-upd w (:id r) run-cancel-row)) true))
+  (intros hn h)
+  (cases hr (:released w))
+  (case [false]
+    (have hn2 (= (ncw gxz gkz (:id r) w) true)) (simp only [ncr hr Bool.or_false] at hn) (exact hn)
+    (have hk (forall [q :- RunRow] (= (i10-current-run-key (:released w) (run-cancel-row q)) (i10-current-run-key-down (i10-current-run-key (:released w) q)))))
+    (intro q) (rw [hr]) (exact (run-cancel-i10-current-run-key q))
+    (exact (i10-current-exempt-kill gxz gkz w (:id r) run-cancel-row run-cancel-row-id hk (dn2-of-ncw gxz gkz (:id r) w hn2) h)))
+  (case [true]
+    (have hk (forall [q :- RunRow] (= (i10-current-run-key (:released w) (run-cancel-row q)) (i10-current-run-key-wound (i10-current-run-key (:released w) q)))))
+    (intro q) (rw [hr])
+    (exact (i10-current-exempt-wound gxz gkz w (:id r) run-cancel-row run-cancel-row-id hk h))))
 (a/theorem i10-current-exempt-cancel-run-local [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, rep :- Bool]
-  (=> (= (ncw gxz gkz (:id r) w) true) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (cancel-run-local w r rep)) true))
+  (=> (= (ncr gxz gkz (:id r) w) true) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (cancel-run-local w r rep)) true))
   (intros hn h) (simp only [cancel-run-local])
   (exact (i10-current-exempt-cancel-debtor gxz gkz rep _ r (i10-current-exempt-cleanup-set gxz gkz _ (:id r) (cleanup-rows-of w r)
            (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-cancel-acts gxz gkz _ (:id r)
-             (i10-current-exempt-kill gxz gkz w (:id r) run-cancel-row run-cancel-row-id run-cancel-i10-current-run-key (dn2-of-ncw gxz gkz (:id r) w hn) h)))))))
+             (i10-current-exempt-cancel-row gxz gkz w r hn h)))))))
 
 (tree/restate! G10 '[well-formed-close-scope-local])
 (a/theorem i10-current-exempt-job-apply [gxz :- (List Nat), gkz :- (List Nat), w :- World, j :- Job]
@@ -1654,6 +1799,17 @@
   (=> (= (tbl-all (job-ok gxz gkz w) js) true) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (run-cascade w js)) true))
   (intros hj h) (exact (i10-current-exempt-cascade gxz gkz (cascade-fuel w js) w js hj h)))
 
+;; T21: the wind-down's cascade runs in a released world, so every cancel job meets the job condition (ncr)
+(a/theorem wind-released [w :- World] (=> (= (well-formed w) true) (= (:released (wind-close w (wind-start w))) true))
+  (intro hs)
+  (have r0 (= (stays-released true (revoke-roots w)) true)) (exact (stays-released-intro true _ (well-formed-revoke-roots w hs) (rfl)))
+  (have r1 (= (stays-released true (wind-start w)) true))
+  (exact (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ (stays-released-zero-handles true _ r0)))
+  (have r2 := (stays-released-rest-of true _ (stays-released-wind-close true w _ r1)))
+  (simp only [stays-released-rest Bool.not_true Bool.false_or] at r2) (exact r2))
+(a/theorem t21-jobs-ok [gxz :- (List Nat), gkz :- (List Nat), w :- World]
+  (=> (= (well-formed w) true) (= (tbl-all (job-ok gxz gkz (wind-close w (wind-start w))) (cancel-jobs (tbl-ids run-id (:runs w)))) true))
+  (intro hs) (rw [jl-cancel-jobs]) (exact (ncr-all-released gxz gkz _ _ (wind-released w hs))))
 (tree/restate! G10 '[well-formed-t16-close-scope well-formed-t15-resource-ack well-formed-t-slice-exit well-formed-t21-release-world])
 
 ;; ===========================================================================
@@ -1667,7 +1823,7 @@
 (a/defn id-lt [n :- Nat, k :- I10CurrentRunKey] Bool (Nat.blt (:id k) n))
 (a/theorem rir [n :- Nat, x :- Nat] (=> (= (id-in-range n x) true) (= (Nat.blt x n) true))
   (intro h) (simp only [id-in-range Bool.and_eq_true] at h) (exact (And.right h)))
-(a/theorem runs-below [w :- World] (=> (= (well-formed w) true) (= (tbl-all (id-lt (:next-id w)) (i10-current-run-keys (:runs w))) true))
+(a/theorem runs-below [w :- World] (=> (= (well-formed w) true) (= (tbl-all (id-lt (:next-id w)) (i10-current-run-keys (:released w) (:runs w))) true))
   (intro hs)
   (have hb := (ids-below-of w hs))
   (simp only [all-ids tbl-all-nat-app Bool.and_eq_true] at hb)
@@ -1675,7 +1831,7 @@
   (rw [all-ids-map] at h1)
   (rw [all-i10-current-run-keys])
   (exact (tbl-all-mono RunRow _ _ (fn [r :- RunRow, q :- (= (id-in-range (:next-id w) (run-id r)) true)]
-    (Eq.trans (Eq.symm (Eq.refl (id-lt (:next-id w) (i10-current-run-key r)))) (rir (:next-id w) (:id r) q))) _ h1)))
+    (Eq.trans (Eq.symm (Eq.refl (id-lt (:next-id w) (i10-current-run-key (:released w) r)))) (rir (:next-id w) (:id r) q))) _ h1)))
 
 (a/theorem below0-ne [n :- Nat, x :- Nat] (=> (= (below0 n x) true) (= (Bool.or (Nat.beq n 0) (Bool.not (Nat.beq n x))) true))
   (intro h)
@@ -1695,7 +1851,7 @@
 ;; the new run N = (n, cid, ep, alive) against a computation row of cid updated by g
 (a/theorem rc-new-new [gxz :- (List Nat), gkz :- (List Nat), n :- Nat, cid :- Nat, ep :- Nat, gc :- I10CurrentCompKey]
   (=> (= (:id gc) cid) (= (:run gc) n) (= (:idle gc) false) (<= ep (:epoch gc))
-      (= (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true) gc) true))
+      (= (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true false) gc) true))
   (intros hi hr hd he)
   (have b1 (= (Nat.beq cid (:id gc)) true)) (rw [hi]) (exact (Nat.beq_refl cid))
   (have b2 (= (Nat.beq (:run gc) n) true)) (rw [hr]) (exact (Nat.beq_refl n))
@@ -1704,15 +1860,15 @@
               Bool.or_true Bool.true_and Bool.and_true Bool.or_self]))
 
 (a/theorem rc-new-other [gxz :- (List Nat), gkz :- (List Nat), n :- Nat, cid :- Nat, ep :- Nat, c :- I10CurrentCompKey]
-  (=> (= (Nat.beq (:id c) cid) false) (= (i10-current-comp-ok n c) true) (= (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true) c) true))
+  (=> (= (Nat.beq (:id c) cid) false) (= (i10-current-comp-ok n c) true) (= (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true false) c) true))
   (intros hi hc)
   (have b1 (= (Nat.beq cid (:id c)) false))
   (cases hb (Nat.beq cid (:id c))) (rfl)
   (have e := (Nat.eq_of_beq_eq_true hb)) (rw [e Nat.beq_refl] at hi) (cases hi)
   (simp only [i10-current-comp-ok Bool.and_eq_true] at hc)
   (have b2 := (below0-ne n (:run c) (And.right hc)))
-  (have e2 (= (rof-pair (I10CurrentRunKey.mk n cid ep true) c) (Bool.or (Nat.beq n 0) (Bool.or (Bool.not (Nat.beq n (:run c))) (Nat.beq cid (:id c)))))) (rfl)
-  (have b3 (= (rof-pair (I10CurrentRunKey.mk n cid ep true) c) true))
+  (have e2 (= (rof-pair (I10CurrentRunKey.mk n cid ep true false) c) (Bool.or (Nat.beq n 0) (Bool.or (Bool.not (Nat.beq n (:run c))) (Nat.beq cid (:id c)))))) (rfl)
+  (have b3 (= (rof-pair (I10CurrentRunKey.mk n cid ep true false) c) true))
   (rw [e2])
   (simp only [Bool.or_eq_true] at b2)
   (simp only [Bool.or_eq_true])
@@ -1720,7 +1876,7 @@
   (simp only [rc-ok cur-pair cur-core b1 b3 Bool.not_false Bool.true_or Bool.or_true Bool.and_true]))
 
 (a/theorem tof-new [n :- Nat, cid :- Nat, ep :- Nat, t :- I10CurrentTaskKey]
-  (=> (= (i10-current-task-ok n t) true) (= (tof-pair (I10CurrentRunKey.mk n cid ep true) t) true))
+  (=> (= (i10-current-task-ok n t) true) (= (tof-pair (I10CurrentRunKey.mk n cid ep true false) t) true))
   (intro h)
   (have b2 := (below0-ne n (:run t) h))
   (simp only [Bool.or_eq_true] at b2)
@@ -1789,7 +1945,7 @@
   (intro h) (simp only [old-k Bool.and_eq_true] at h) (exact (And.left h)))
 (a/theorem rc-new-new-k [gxz :- (List Nat), gkz :- (List Nat), n :- Nat, cid :- Nat, ep :- Nat, g :- (=> I10CurrentCompKey I10CurrentCompKey), k :- I10CurrentCompKey,
                          hgid :- (forall [k :- I10CurrentCompKey] (= (:id (g k)) (:id k)))]
-  (=> (= (Nat.beq (i10-current-comp-key-id k) cid) true) (= (newok cid n ep g k) true) (= (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true) (g k)) true))
+  (=> (= (Nat.beq (i10-current-comp-key-id k) cid) true) (= (newok cid n ep g k) true) (= (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true false) (g k)) true))
   (intros hx hn)
   (have q := (newok-on cid n ep g k hx hn))
   (exact (rc-new-new gxz gkz n cid ep (g k) (Eq.trans (hgid k) (Nat.eq_of_beq_eq_true hx)) (And.left q) (And.left (And.right q))
@@ -1826,7 +1982,7 @@
   (=> (= (i10-current-exempt-keys-ok gxz gkz rks cks tks n) true) (= (tbl-all (newok cid n ep g) cks) true)
       (= (tbl-all (old-row gkz cid n ep g cks) rks) true) (= (tbl-all (id-lt n) rks) true)
       (< n m) (< cid m)
-      (= (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk n cid ep true) rks) (tbl-upd i10-current-comp-key-id cid g cks) tks m) true))
+      (= (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk n cid ep true false) rks) (tbl-upd i10-current-comp-key-id cid g cks) tks m) true))
   (intros h hnw ho hi hnm hcm)
   (simp only [i10-current-exempt-keys-ok Bool.and_eq_true] at h)
   (have hnm2 (<= n m)) (omega)
@@ -1841,16 +1997,16 @@
              (i10-current-comp-ok-next n m k hnm2 (both-left _ _ _ _ p)))
            cks hcn))
   (have ht' := (tbl-all-mono I10CurrentTaskKey (i10-current-task-ok n) (i10-current-task-ok m) (fn [t :- I10CurrentTaskKey, p :- (= (i10-current-task-ok n t) true)] (i10-current-task-ok-next n m t hnm2 p)) tks (And.right (And.right h))))
-  (have hN1 (= (tbl-all (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true)) (tbl-upd i10-current-comp-key-id cid g cks)) true))
-  (exact (tbl-all-upd I10CurrentCompKey i10-current-comp-key-id cid g (both (i10-current-comp-ok n) (newok cid n ep g)) (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true))
+  (have hN1 (= (tbl-all (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true false)) (tbl-upd i10-current-comp-key-id cid g cks)) true))
+  (exact (tbl-all-upd I10CurrentCompKey i10-current-comp-key-id cid g (both (i10-current-comp-ok n) (newok cid n ep g)) (rc-ok gxz gkz (I10CurrentRunKey.mk n cid ep true false))
            (fn [k :- I10CurrentCompKey, p :- (= (both (i10-current-comp-ok n) (newok cid n ep g) k) true), hx :- (= (Nat.beq (i10-current-comp-key-id k) cid) true)]
              (rc-new-new-k gxz gkz n cid ep g k hgid hx (both-right _ _ _ _ p)))
            (fn [k :- I10CurrentCompKey, p :- (= (both (i10-current-comp-ok n) (newok cid n ep g) k) true), hx :- (= (Nat.beq (i10-current-comp-key-id k) cid) false)]
              (rc-new-other gxz gkz n cid ep k hx (both-left _ _ _ _ p)))
            cks hcn))
-  (have hN2 := (tbl-all-mono I10CurrentTaskKey (i10-current-task-ok n) (tof-pair (I10CurrentRunKey.mk n cid ep true)) (fn [t :- I10CurrentTaskKey, p :- (= (i10-current-task-ok n t) true)] (tof-new n cid ep t p)) tks (And.right (And.right h))))
+  (have hN2 := (tbl-all-mono I10CurrentTaskKey (i10-current-task-ok n) (tof-pair (I10CurrentRunKey.mk n cid ep true false)) (fn [t :- I10CurrentTaskKey, p :- (= (i10-current-task-ok n t) true)] (tof-new n cid ep t p)) tks (And.right (And.right h))))
   (have hN3 (= (Nat.blt cid m) true)) (simp only [Nat.blt_eq]) (exact hcm)
-  (have hN (= (i10-current-run-ok gxz gkz (tbl-upd i10-current-comp-key-id cid g cks) tks m (I10CurrentRunKey.mk n cid ep true)) true))
+  (have hN (= (i10-current-run-ok gxz gkz (tbl-upd i10-current-comp-key-id cid g cks) tks m (I10CurrentRunKey.mk n cid ep true false)) true))
   (simp only [i10-current-run-ok hN1 hN2 hN3 Bool.and_self])
   (have hold := (tbl-all-mono2 I10CurrentRunKey (i10-current-run-ok gxz gkz cks tks n) (old-row gkz cid n ep g cks) (both (i10-current-run-ok gxz gkz cks tks n) (old-row gkz cid n ep g cks))
                   (fn [r :- I10CurrentRunKey, a1 :- (= (i10-current-run-ok gxz gkz cks tks n r) true), a2 :- (= (old-row gkz cid n ep g cks r) true)] (both-mk _ _ _ _ a1 a2))
@@ -1874,7 +2030,7 @@
     (case [true]
       (simp only [t14-cancel hf ha accept])
       (have hj (= (tbl-all (job-ok gxz gkz w) (List.cons Job (Job.jcancel rid rep) (List.nil Job))) true))
-      (simp only [tbl-all job-ok hn Bool.and_self])
+      (simp only [tbl-all job-ok ncr hn Bool.true_or Bool.and_self])
       (exact (i10-current-exempt-run-cascade gxz gkz w _ hj h)))))
 
 (a/theorem found-task-ncw [gxz :- (List Nat), gkz :- (List Nat), w :- World, rid :- Nat, r :- RunRow]
@@ -1899,7 +2055,7 @@
       (case [false] (simp only [t14-host-cancel hf hg cancel-done hd refuse]) (exact h))
       (case [true]
         (have hj (= (tbl-all (job-ok gxz gkz w) (cancel-jobs (owned-runs w (scope-subtree w (:scope r))))) true))
-        (rw [jl-cancel-jobs]) (exact (owned-ncw gxz gkz w _ (i10-current-exempt-well-formed gxz gkz w h)))
+        (apply (jl-cancel-jobs-ncw _ _ _ _)) (exact (owned-ncw gxz gkz w _ (i10-current-exempt-well-formed gxz gkz w h)))
         (simp only [t14-host-cancel hf hg cancel-done hd accept])
         (exact (i10-current-exempt-run-cascade gxz gkz w _ hj h))))
     (case [true]
@@ -1908,7 +2064,7 @@
       (exact (i10-current-exempt-t14-cancel gxz gkz w rid false (found-task-ncw gxz gkz w rid r (i10-current-exempt-well-formed gxz gkz w h) hf (And.right (And.right hg2))) h)))))
 
 (a/theorem i10-current-exempt-tof [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, t :- TaskRow]
-  (=> (= (i10-current-exempt gxz gkz w) true) (List.Mem r (:runs w)) (List.Mem t (:tasks w)) (= (tof-pair (i10-current-run-key r) (i10-current-task-key t)) true))
+  (=> (= (i10-current-exempt gxz gkz w) true) (List.Mem r (:runs w)) (List.Mem t (:tasks w)) (= (tof-pair (i10-current-run-key (:released w) r) (i10-current-task-key t)) true))
   (intros h mr mt)
   (have hr := (i10-current-exempt-rest-of gxz gkz w h))
   (simp only [i10-current-exempt-rest i10-current-exempt-keys-ok Bool.and_eq_true] at hr)
@@ -1986,7 +2142,7 @@
   (intro h)
   (simp only [cancel-losers])
   (have hj (= (tbl-all (job-ok gxz gkz w1) (cancel-jobs (tbl-gather (any-resolved w1) (loser-runs w1) (:acts w0)))) true))
-  (rw [jl-cancel-jobs])
+  (apply (jl-cancel-jobs-ncw _ _ _ _))
   (exact (gather-all10 ActRow (any-resolved w1) (loser-runs w1) (fn [x :- Nat] (ncw gxz gkz x w1))
            (fn [a :- ActRow] (loser-ncw gxz gkz w1 a h)) (:acts w0)))
   (exact (i10-current-exempt-run-cascade gxz gkz w1 (cancel-jobs (tbl-gather (any-resolved w1) (loser-runs w1) (:acts w0))) hj h)))
@@ -1994,7 +2150,7 @@
 ;; ---- facts about rows of the world
 
 (a/theorem i10-current-exempt-rc [gxz :- (List Nat), gkz :- (List Nat), w :- World, q :- RunRow, k :- CompRow]
-  (=> (= (i10-current-exempt gxz gkz w) true) (List.Mem q (:runs w)) (List.Mem k (:comps w)) (= (rc-ok gxz gkz (i10-current-run-key q) (i10-current-comp-key k)) true))
+  (=> (= (i10-current-exempt gxz gkz w) true) (List.Mem q (:runs w)) (List.Mem k (:comps w)) (= (rc-ok gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key k)) true))
   (intros h mr mk)
   (have hr := (i10-current-exempt-rest-of gxz gkz w h))
   (simp only [i10-current-exempt-rest i10-current-exempt-keys-ok Bool.and_eq_true] at hr)
@@ -2097,16 +2253,16 @@
       (have er (= (:id r) (:run c))) (exact (tbl-find-id RunRow run-id (:run c) r (:runs w) hf))
       (have eq := (Nat.eq_of_beq_eq_true hx))
       (have sq := (run-same-ep w r q hs mr mq eq))
-      (have pc := (rc-parts gxz gkz (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
-      (have ho := (rof-is (i10-current-run-key q) (i10-current-comp-key c) (And.right pc) (run-id-pos w q hs mq) (Eq.trans eq er)))
+      (have pc := (rc-parts gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
+      (have ho := (rof-is (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.right pc) (run-id-pos w q hs mq) (Eq.trans eq er)))
       (have ho2 (= (:of q) (:id c))) (exact ho)
       (cases hkc (Nat.beq (:of q) (:id k)))
       (case [false] (exact (nc-run-of gxz gkz (:id r) (rs10 q) (cs10 k) hkc)))
       (case [true]
         (have ek := (Nat.eq_of_beq_eq_true hkc))
         (have sk := (comp-same w c k hs mc mk (Eq.trans (Eq.symm ek) ho2)))
-        (have ho3 (= (Nat.beq (:of (i10-current-run-key q)) (:id (i10-current-comp-key c))) true)) (exact (Eq.trans (congrArg (fn [x :- Nat] (Nat.beq x (:id c))) ho2) (Nat.beq_refl (:id c))))
-        (have le := (cur-le gxz (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho3))
+        (have ho3 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id (i10-current-comp-key c))) true)) (exact (Eq.trans (congrArg (fn [x :- Nat] (Nat.beq x (:id c))) ho2) (Nat.beq_refl (:id c))))
+        (have le := (cur-le gxz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho3))
         (have hne (= (Nat.beq (:epoch r) (:epoch c)) false))
         (simp only [needs-run run-current-of-comp hf Bool.and_eq_true] at hn)
         (exact (bnot-true _ (And.right hn)))
@@ -2136,7 +2292,7 @@
   (case [some r]
     (cases ha (run-alive r))
     (case [false] (simp only [hr ha]))
-    (case [true] (simp only [hr ha tbl-all job-ok (pred-ncw gxz gkz w c r h mc hn hr) tail-ok Bool.and_self])))
+    (case [true] (simp only [hr ha tbl-all job-ok ncr (pred-ncw gxz gkz w c r h mc hn hr) Bool.true_or tail-ok Bool.and_self])))
   (exact h))
 
 (a/theorem i10-current-exempt-cancel-pred [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow]
@@ -2146,8 +2302,8 @@
   (have cut := (i10-current-exempt-drop-edges gxz gkz (cancel-predecessor w c) (keep-completed-edge c) pre))
   (simp only [cancel-pred])
   (apply (i10-current-exempt-run-cascade gxz gkz _ _ _ cut))
-  (simp only [expired-jobs jl-cancel-jobs])
-  (exact (task-runs-ncw gxz gkz _ _ cut)))
+  (simp only [expired-jobs])
+  (exact (jl-cancel-jobs-ncw gxz gkz _ _ (task-runs-ncw gxz gkz _ _ cut))))
 
 ;; ---- T11: computation C keeps its epoch (or a later one), stays awake, and has no run at its
 ;; epoch through the predecessor's cancel, the cut and the entry (transport bundle instance)
@@ -2185,15 +2341,15 @@
       (cases hk (reach-mem (:id q) gkz))
       (case [true] (simp only [kc-r rs10 hk Bool.or_true]))
       (case [false]
-        (have pc := (rc-parts gxz gkz (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
-        (have ho2 (= (Nat.beq (:of (i10-current-run-key q)) (:id (i10-current-comp-key c))) true)) (exact ho)
-        (have le := (cur-le gxz (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho2))
+        (have pc := (rc-parts gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
+        (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id (i10-current-comp-key c))) true)) (exact ho)
+        (have le := (cur-le gxz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho2))
         (cases he (Nat.beq (:epoch q) (:epoch c)))
         (case [false]
           (have lt (= (Nat.blt (:epoch q) (:epoch c)) true)) (simp only [Nat.blt_eq]) (have z := (Nat.ne_of_beq_eq_false he)) (omega)
           (simp only [kc-r rs10 lt Bool.true_or Bool.or_true]))
         (case [true]
-          (have ce := (cur-eq gxz (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho2 he))
+          (have ce := (cur-eq gxz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho2 he))
           (have erun (= (:run c) (:id q))) (exact (And.left ce))
           (cases hf (run-find w (:run c)))
           (case [none]
@@ -2249,9 +2405,9 @@
     (simp only [Nat.ble_eq]) (exact (Nat.le_refl _))
     (simp only [hx (And.left h) (And.right h) le Nat.beq_refl Bool.not_true Bool.false_or Bool.and_self])))
 
-(a/theorem edge-kind-kept-old [gkz :- (List Nat), cid :- Nat, n :- Nat, ep :- Nat, q :- RunRow, k :- CompRow]
+(a/theorem edge-kind-kept-old [b :- Bool, gkz :- (List Nat), cid :- Nat, n :- Nat, ep :- Nat, q :- RunRow, k :- CompRow]
   (=> (= (kc-r gkz cid ep (rs10 q) (cs10 k)) true) (= (kc-c cid ep (cs10 k)) true) (= (reach-mem (:id q) gkz) false)
-      (= (old-k cid n ep (ck-set-run n) (i10-current-run-key q) (i10-current-comp-key k)) true))
+      (= (old-k cid n ep (ck-set-run n) (i10-current-run-key b q) (i10-current-comp-key k)) true))
   (intros hr hc hk)
   (have hn := (edge-kind-kept-newok cid n ep k hc))
   (change (= (Bool.and (newok cid n ep (ck-set-run n) (i10-current-comp-key k))
@@ -2275,21 +2431,21 @@
       (exact (Nat.lt_of_lt_of_le hr (And.left hc)))
       (simp only [hn hx ho lt Bool.not_true Bool.false_or Bool.and_self]))))
 
-(a/theorem old-row-of [gkz :- (List Nat), cid :- Nat, n :- Nat, ep :- Nat, rs :- (List RunRow), cs :- (List CompRow),
+(a/theorem old-row-of [b :- Bool, gkz :- (List Nat), cid :- Nat, n :- Nat, ep :- Nat, rs :- (List RunRow), cs :- (List CompRow),
                        q :- RunRow,
                        h1 :- (= (i10-current-transport-row (kc-r gkz cid ep) (cs10s cs) (rs10 q)) true),
                        h2 :- (= (tbl-all (fn [k :- CompRow] (kc-c cid ep (cs10 k))) cs) true)]
-  (= (old-row gkz cid n ep (ck-set-run n) (i10-current-comp-keys cs) (i10-current-run-key q)) true)
+  (= (old-row gkz cid n ep (ck-set-run n) (i10-current-comp-keys cs) (i10-current-run-key b q)) true)
   (cases hk (reach-mem (:id q) gkz))
-  (case [true] (have hk2 (= (reach-mem (:id (i10-current-run-key q)) gkz) true)) (exact hk) (simp only [old-row hk2 Bool.true_or]))
+  (case [true] (have hk2 (= (reach-mem (:id (i10-current-run-key b q)) gkz) true)) (exact hk) (simp only [old-row hk2 Bool.true_or]))
   (case [false]
-    (have hk2 (= (reach-mem (:id (i10-current-run-key q)) gkz) false)) (exact hk)
+    (have hk2 (= (reach-mem (:id (i10-current-run-key b q)) gkz) false)) (exact hk)
     (simp only [old-row hk2 Bool.false_or])
     (simp only [i10-current-transport-row] at h1) (rw [all-cs10s] at h1)
     (rw [all-i10-current-comp-keys])
     (exact (tbl-all-mono2 CompRow (fn [k :- CompRow] (kc-r gkz cid ep (rs10 q) (cs10 k))) (fn [k :- CompRow] (kc-c cid ep (cs10 k)))
-             (fn [k :- CompRow] (old-k cid n ep (ck-set-run n) (i10-current-run-key q) (i10-current-comp-key k)))
-             (fn [k :- CompRow, a1 :- (= (kc-r gkz cid ep (rs10 q) (cs10 k)) true), a2 :- (= (kc-c cid ep (cs10 k)) true)] (edge-kind-kept-old gkz cid n ep q k a1 a2 hk))
+             (fn [k :- CompRow] (old-k cid n ep (ck-set-run n) (i10-current-run-key b q) (i10-current-comp-key k)))
+             (fn [k :- CompRow, a1 :- (= (kc-r gkz cid ep (rs10 q) (cs10 k)) true), a2 :- (= (kc-c cid ep (cs10 k)) true)] (edge-kind-kept-old b gkz cid n ep q k a1 a2 hk))
              cs h1 h2))))
 
 (a/theorem i10-current-exempt-new-run-of [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow, ei :- Nat]
@@ -2305,17 +2461,17 @@
   (have hnew (= (tbl-all (newok (:id c) (:next-id w) (:epoch c) (ck-set-run (:next-id w))) (i10-current-comp-keys (:comps w))) true))
   (rw [all-i10-current-comp-keys])
   (exact (tbl-all-mono CompRow _ _ (fn [k :- CompRow, a :- (= (kc-c (:id c) (:epoch c) (cs10 k)) true)] (edge-kind-kept-newok (:id c) (:next-id w) (:epoch c) k a)) _ kq2))
-  (have hold (= (tbl-all (old-row gkz (:id c) (:next-id w) (:epoch c) (ck-set-run (:next-id w)) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true))
+  (have hold (= (tbl-all (old-row gkz (:id c) (:next-id w) (:epoch c) (ck-set-run (:next-id w)) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true))
   (rw [all-i10-current-run-keys])
   (exact (tbl-all-mono RunRow _ _ (fn [q :- RunRow, a :- (= (i10-current-transport-row (kc-r gkz (:id c) (:epoch c)) (cs10s (:comps w)) (rs10 q)) true)]
-                                    (old-row-of gkz (:id c) (:next-id w) (:epoch c) (:runs w) (:comps w) q a kq2)) _ kq1))
+                                    (old-row-of (:released w) gkz (:id c) (:next-id w) (:epoch c) (:runs w) (:comps w) q a kq2)) _ kq1))
   (have lt1 (< (:next-id w) (+ (:next-id w) 2))) (omega)
   (have lt2 (< (:id c) (+ (:next-id w) 2))) (have z := (comp-below w (:id c) hs hc)) (omega)
   (have hr := (i10-current-exempt-rest-of gxz gkz w h)) (simp only [i10-current-exempt-rest] at hr)
   (have k1 := (i10-current-exempt-keys-ok-new-run gxz gkz _ _ _ (:next-id w) (+ (:next-id w) 2) (:id c) (:epoch c) (ck-set-run (:next-id w))
                 (fn [k :- I10CurrentCompKey] (Eq.refl (:id k))) hr hnew hold (runs-below w hs) lt1 lt2))
   (have e (= (i10-current-exempt-rest gxz gkz (new-run-of w c ei))
-             (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (:next-id w) (:id c) (:epoch c) true) (i10-current-run-keys (:runs w)))
+             (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (:next-id w) (:id c) (:epoch c) true false) (i10-current-run-keys (:released w) (:runs w)))
                    (i10-current-comp-keys (tbl-upd comp-id (:id c) (comp-set-run (:next-id w)) (:comps w))) (i10-current-task-keys (:tasks w)) (+ (:next-id w) 2))))
   (rfl)
   (rw [(i10-current-comp-keys-upd (:id c) (comp-set-run (:next-id w)) (ck-set-run (:next-id w)) (fn [k :- CompRow] (Eq.refl (i10-current-comp-key (comp-set-run (:next-id w) k)))) (:comps w))] at e)
@@ -2417,22 +2573,22 @@
 
 (a/theorem i10-current-exempt-keys-ok-spawn [gxz :- (List Nat), gkz :- (List Nat), rks :- (List I10CurrentRunKey), cks :- (List I10CurrentCompKey), tks :- (List I10CurrentTaskKey), n :- Nat]
   (=> (= (i10-current-exempt-keys-ok gxz gkz rks cks tks n) true) (= (tbl-all (id-lt n) rks) true) (= (tbl-all (cid-lt n) cks) true)
-      (= (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (+ n 1) n 0 true) rks) cks (List.cons I10CurrentTaskKey (I10CurrentTaskKey.mk n (+ n 1)) tks) (+ n 3)) true))
+      (= (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (+ n 1) n 0 true false) rks) cks (List.cons I10CurrentTaskKey (I10CurrentTaskKey.mk n (+ n 1)) tks) (+ n 3)) true))
   (intros h hi hc)
   (simp only [i10-current-exempt-keys-ok Bool.and_eq_true] at h)
   (have le1 (<= (+ n 1) (+ n 3))) (omega)
   (have le0 (<= n (+ n 1))) (omega)
   (have le3 (<= n (+ n 3))) (omega)
-  (have hN1 (= (tbl-all (rc-ok gxz gkz (I10CurrentRunKey.mk (+ n 1) n 0 true)) cks) true))
-  (exact (tbl-all-mono2 I10CurrentCompKey (i10-current-comp-ok n) (cid-lt n) (rc-ok gxz gkz (I10CurrentRunKey.mk (+ n 1) n 0 true))
+  (have hN1 (= (tbl-all (rc-ok gxz gkz (I10CurrentRunKey.mk (+ n 1) n 0 true false)) cks) true))
+  (exact (tbl-all-mono2 I10CurrentCompKey (i10-current-comp-ok n) (cid-lt n) (rc-ok gxz gkz (I10CurrentRunKey.mk (+ n 1) n 0 true false))
            (fn [k :- I10CurrentCompKey, a1 :- (= (i10-current-comp-ok n k) true), a2 :- (= (cid-lt n k) true)]
              (rc-new-other gxz gkz (+ n 1) n 0 k (lt-ne _ _ a2) (i10-current-comp-ok-next n (+ n 1) k le0 a1)))
            cks (And.left (And.right h)) hc))
-  (have hN2a := (tbl-all-mono I10CurrentTaskKey (i10-current-task-ok n) (tof-pair (I10CurrentRunKey.mk (+ n 1) n 0 true))
+  (have hN2a := (tbl-all-mono I10CurrentTaskKey (i10-current-task-ok n) (tof-pair (I10CurrentRunKey.mk (+ n 1) n 0 true false))
                  (fn [t :- I10CurrentTaskKey, p :- (= (i10-current-task-ok n t) true)] (tof-new (+ n 1) n 0 t (i10-current-task-ok-next n (+ n 1) t le0 p))) tks (And.right (And.right h))))
-  (have hN2b (= (tof-pair (I10CurrentRunKey.mk (+ n 1) n 0 true) (I10CurrentTaskKey.mk n (+ n 1))) true)) (simp only [tof-pair Nat.beq_refl Bool.or_true])
+  (have hN2b (= (tof-pair (I10CurrentRunKey.mk (+ n 1) n 0 true false) (I10CurrentTaskKey.mk n (+ n 1))) true)) (simp only [tof-pair Nat.beq_refl Bool.or_true])
   (have hN3 (= (Nat.blt n (+ n 3)) true)) (simp only [Nat.blt_eq]) (omega)
-  (have hN (= (i10-current-run-ok gxz gkz cks (List.cons I10CurrentTaskKey (I10CurrentTaskKey.mk n (+ n 1)) tks) (+ n 3) (I10CurrentRunKey.mk (+ n 1) n 0 true)) true))
+  (have hN (= (i10-current-run-ok gxz gkz cks (List.cons I10CurrentTaskKey (I10CurrentTaskKey.mk n (+ n 1)) tks) (+ n 3) (I10CurrentRunKey.mk (+ n 1) n 0 true false)) true))
   (simp only [i10-current-run-ok tbl-all hN1 hN2a hN2b hN3 Bool.and_self])
   (have hR := (tbl-all-mono2 I10CurrentRunKey (i10-current-run-ok gxz gkz cks tks n) (id-lt n) (i10-current-run-ok gxz gkz cks (List.cons I10CurrentTaskKey (I10CurrentTaskKey.mk n (+ n 1)) tks) (+ n 3))
                 (fn [r :- I10CurrentRunKey, a1 :- (= (i10-current-run-ok gxz gkz cks tks n r) true), a2 :- (= (id-lt n r) true)] (i10-current-run-ok-spawn-old gxz gkz cks tks n r a1 a2))
@@ -2449,7 +2605,7 @@
   (have hr := (i10-current-exempt-rest-of gxz gkz w h)) (simp only [i10-current-exempt-rest] at hr)
   (have k1 := (i10-current-exempt-keys-ok-spawn gxz gkz _ _ _ _ hr (runs-below w hs) (comps-below w hs)))
   (have e (= (i10-current-exempt-rest gxz gkz (spawn-rows w owner inputs loc))
-             (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (+ (:next-id w) 1) (:next-id w) 0 true) (i10-current-run-keys (:runs w))) (i10-current-comp-keys (:comps w))
+             (i10-current-exempt-keys-ok gxz gkz (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (+ (:next-id w) 1) (:next-id w) 0 true false) (i10-current-run-keys (:released w) (:runs w))) (i10-current-comp-keys (:comps w))
                    (List.cons I10CurrentTaskKey (I10CurrentTaskKey.mk (:next-id w) (+ (:next-id w) 1)) (i10-current-task-keys (:tasks w))) (+ (:next-id w) 3))))
   (rfl)
   (exact (i10-current-exempt-intro gxz gkz _ (well-formed-spawn-rows w owner inputs loc hs) (Eq.trans e k1))))
@@ -2493,7 +2649,7 @@
     (have hf (= (cur-fin gxz r (ck-done e k)) true))
     (have ee := (Nat.eq_of_beq_eq_true he))
     (have b (= (Nat.beq (:done (ck-done e k)) (:epoch (ck-done e k))) true)) (simp only [ck-done]) (rw [ee]) (exact (Nat.beq_refl _))
-    (simp only [cur-fin b Bool.or_true])
+    (simp only [cur-fin b Bool.true_or Bool.or_true])
     (have e2 (= (cur-core r (ck-done e k) (cur-fin gxz r (ck-done e k))) (cur-core r k (cur-fin gxz r (ck-done e k))))) (rfl)
     (have hc := (And.left pc)) (simp only [cur-pair] at hc)
     (simp only [rc-ok cur-pair e1 e2 (And.right pc) hk Bool.false_or Bool.and_true])
@@ -2554,23 +2710,23 @@
 
 (a/theorem dn2-row [gxz :- (List Nat), gkz :- (List Nat), x :- Nat, w :- World, q :- RunRow,
                     hp :- (forall [k :- CompRow] (=> (List.Mem k (:comps w)) (= (Nat.beq (:id q) x) true) (= (reach-mem (:id q) gkz) false)
-                                                    (= (nc-c gxz (i10-current-run-key q) (i10-current-comp-key k)) true)))]
-  (= (dn2-ok gxz gkz x (i10-current-comp-keys (:comps w)) (i10-current-run-key q)) true)
+                                                    (= (nc-c gxz (i10-current-run-key (:released w) q) (i10-current-comp-key k)) true)))]
+  (= (dn2-ok gxz gkz x (i10-current-comp-keys (:comps w)) (i10-current-run-key (:released w) q)) true)
   (cases hx (Nat.beq (:id q) x))
   (case [false] (simp only [dn2-ok dn-ok i10-current-run-key hx Bool.not_false Bool.true_or Bool.or_true]))
   (case [true]
     (cases hk (reach-mem (:id q) gkz))
     (case [true] (simp only [dn2-ok i10-current-run-key hk Bool.true_or]))
     (case [false]
-      (have hx3 (= (Nat.beq (:id (i10-current-run-key q)) x) true)) (exact hx)
-      (have hk3 (= (reach-mem (:id (i10-current-run-key q)) gkz) false)) (exact hk)
+      (have hx3 (= (Nat.beq (:id (i10-current-run-key (:released w) q)) x) true)) (exact hx)
+      (have hk3 (= (reach-mem (:id (i10-current-run-key (:released w) q)) gkz) false)) (exact hk)
       (simp only [dn2-ok dn-ok hx3 hk3 Bool.not_true Bool.false_or])
       (rw [all-i10-current-comp-keys])
       (exact (all-of-mem CompRow _ (:comps w) (fn [k :- CompRow, mk :- (List.Mem k (:comps w))] (hp k mk hx hk)))))))
 
 (a/theorem kill-cur [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow]
   (=> (= (well-formed w) true) (List.Mem r (:runs w))
-      (= (tbl-all (dn2-ok (List.cons Nat (:of r) gxz) gkz (:id r) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true))
+      (= (tbl-all (dn2-ok (List.cons Nat (:of r) gxz) gkz (:id r) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true))
   (intros hs mr)
   (rw [all-i10-current-run-keys])
   (apply (all-of-mem RunRow _ (:runs w)))
@@ -2579,7 +2735,7 @@
   (intros k mk hx hk)
   (have sq := (run-same-ep w r q hs mr mq (Nat.eq_of_beq_eq_true hx)))
   (cases ho (Nat.beq (:of q) (:id k)))
-  (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc-c ho2 Bool.not_false Bool.true_or Bool.or_true]))
+  (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc-c ho2 Bool.not_false Bool.true_or Bool.or_true]))
   (case [true]
     (have e := (Nat.eq_of_beq_eq_true ho))
     (have b (= (reach-mem (:id (i10-current-comp-key k)) (List.cons Nat (:of r) gxz)) true))
@@ -2588,7 +2744,7 @@
 
 (a/theorem kill-stale [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, c :- CompRow]
   (=> (= (well-formed w) true) (List.Mem r (:runs w)) (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) false)
-      (= (tbl-all (dn2-ok gxz gkz (:id r) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true))
+      (= (tbl-all (dn2-ok gxz gkz (:id r) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true))
   (intros hs mr hf he)
   (have mc := (tbl-find-mem CompRow comp-id (:of r) c (:comps w) hf))
   (have ec (= (:id c) (:of r))) (exact (tbl-find-id CompRow comp-id (:of r) c (:comps w) hf))
@@ -2599,17 +2755,17 @@
   (intros k mk hx hk)
   (have sq := (run-same-ep w r q hs mr mq (Nat.eq_of_beq_eq_true hx)))
   (cases ho (Nat.beq (:of q) (:id k)))
-  (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc-c ho2 Bool.not_false Bool.true_or Bool.or_true]))
+  (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc-c ho2 Bool.not_false Bool.true_or Bool.or_true]))
   (case [true]
     (have e := (Nat.eq_of_beq_eq_true ho))
     (have sk := (comp-same w c k hs mc mk (Eq.trans (Eq.symm e) (Eq.trans (And.right sq) (Eq.symm ec)))))
-    (have b (= (Nat.beq (:epoch (i10-current-run-key q)) (:epoch (i10-current-comp-key k))) false))
+    (have b (= (Nat.beq (:epoch (i10-current-run-key (:released w) q)) (:epoch (i10-current-comp-key k))) false))
     (simp only [i10-current-run-key i10-current-comp-key]) (rw [(And.left sq) (And.left sk)]) (exact he)
     (simp only [nc-c b Bool.not_false Bool.or_true])))
 
 (a/theorem kill-none [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow]
   (=> (= (well-formed w) true) (List.Mem r (:runs w)) (= (comp-find w (:of r)) (Option.none CompRow))
-      (= (tbl-all (dn2-ok gxz gkz (:id r) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true))
+      (= (tbl-all (dn2-ok gxz gkz (:id r) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true))
   (intros hs mr hf)
   (have hn := (tbl-find-none-has CompRow comp-id (:of r) (:comps w) hf))
   (rw [all-i10-current-run-keys])
@@ -2619,7 +2775,7 @@
   (intros k mk hx hk)
   (have sq := (run-same-ep w r q hs mr mq (Nat.eq_of_beq_eq_true hx)))
   (cases ho (Nat.beq (:of q) (:id k)))
-  (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc-c ho2 Bool.not_false Bool.true_or Bool.or_true]))
+  (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc-c ho2 Bool.not_false Bool.true_or Bool.or_true]))
   (case [true]
     (have e := (Nat.eq_of_beq_eq_true ho))
     (have hm := (comp-mem-has w k mk))
@@ -2635,17 +2791,6 @@
     (simp only [task-runs tbl-all ih Bool.and_true])
     (exact (task-run-ncw gxz gkz _ w (i10-current-exempt-well-formed gy gkz w h) (task-run-tasks gy gkz w hd h)))))
 
-(a/theorem jl-tr [gxz :- (List Nat), gkz :- (List Nat), w :- World, w2 :- World,
-                  hf :- (forall [x :- Nat] (=> (= (ncw gxz gkz x w) true) (= (ncw gxz gkz x w2) true))), js :- (List Job)]
-  (=> (= (tbl-all (job-ok gxz gkz w) js) true) (= (tbl-all (job-ok gxz gkz w2) js) true))
-  (intro h)
-  (apply (tbl-all-mono Job _ _ _ js h))
-  (intros j q)
-  (cases j)
-  (case [jcancel x rep] (simp only [job-ok] at q) (simp only [job-ok]) (exact (hf x q)))
-  (case [jretire x] (simp only [job-ok]))
-  (case [jclose s] (simp only [job-ok])))
-
 (tree/restate! NQ '[well-formed-complete-body well-formed-retire-after])
 (tree/restate! G10 '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold well-formed-retire-after well-formed-finalize-if-final])
 
@@ -2653,7 +2798,7 @@
   (=> (= (well-formed w0) true) (= (tbl-all (fn [x :- Nat] (ncw gxz gkz x w0)) xs) true)
       (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body w0 r res)) (:id r))) (cancel-jobs xs)) true))
   (intros hs h)
-  (rw [jl-cancel-jobs])
+  (apply (jl-cancel-jobs-ncw _ _ _ _))
   (exact (tbl-all-mono Nat (fn [x :- Nat] (ncw gxz gkz x w0)) (fn [x :- Nat] (ncw gxz gkz x (retire-after (:world (complete-body w0 r res)) (:id r))))
            (fn [x :- Nat, q :- (= (ncw gxz gkz x w0) true)]
              (ncw-of-i10-current-transport gxz gkz x _ (i10-current-transport-retire-after (nc-run gxz gkz x) tt-c (nc-run-m gxz gkz x) tt-m _ (:id r)
@@ -2675,7 +2820,7 @@
       (= (task-find w (:of r)) (Option.none TaskRow)) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc hk)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
-  (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key (kill-none gxz gkz w r hs mr hc) h))
+  (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-none gxz gkz w r hs mr hc) h))
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
   (have et (= (task-find (run-upd w (:id r) run-complete-row) (:of r)) (task-find w (:of r)))) (rfl)
   (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res) (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))))
@@ -2689,7 +2834,7 @@
   (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.none CompRow)) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
-  (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key (kill-none gxz gkz w r hs mr hc) h))
+  (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-none gxz gkz w r hs mr hc) h))
   (have hs0 := (i10-current-exempt-well-formed gxz gkz _ h0))
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
   (have et (= (task-find (run-upd w (:id r) run-complete-row) (:of r)) (task-find w (:of r)))) (rfl)
@@ -2715,7 +2860,7 @@
   (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) false) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc he)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
-  (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key (kill-stale gxz gkz w r c hs mr hc he) h))
+  (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-stale gxz gkz w r c hs mr hc he) h))
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
   (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res) (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))))
   (simp only [complete-body ef hc he])
@@ -2730,7 +2875,7 @@
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
   (have mc := (tbl-find-mem CompRow comp-id (:of r) c (:comps w) hc))
   (have ec (= (:id c) (:of r))) (exact (tbl-find-id CompRow comp-id (:of r) c (:comps w) hc))
-  (have h0 := (i10-current-exempt-kill (List.cons Nat (:of r) gxz) gkz w (:id r) run-complete-row run-complete-row-id run-complete-i10-current-run-key
+  (have h0 := (i10-current-exempt-kill (List.cons Nat (:of r) gxz) gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w))
                 (kill-cur gxz gkz w r hs mr) (i10-current-exempt-gx-cons gxz gkz (:of r) w h)))
   (have hs0 := (i10-current-exempt-well-formed _ gkz _ h0))
   (have h0c (= (i10-current-exempt (List.cons Nat (:id c) gxz) gkz (run-upd w (:id r) run-complete-row)) true)) (rw [ec]) (exact h0)
@@ -2793,9 +2938,9 @@
       (= (Nat.beq (:of q) (:id c)) true) (= (Nat.beq (:epoch q) (:epoch c)) true) False)
   (intros h mc hst mq ho he)
   (have hs := (i10-current-exempt-well-formed _ _ w h))
-  (have hk0 (= (reach-mem (:id (i10-current-run-key q)) (List.nil Nat)) false)) (rfl)
-  (have pc := (rc-parts _ _ (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w q c h mq mc) hk0))
-  (have ce := (cur-eq _ (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho he))
+  (have hk0 (= (reach-mem (:id (i10-current-run-key (:released w) q)) (List.nil Nat)) false)) (rfl)
+  (have pc := (rc-parts _ _ (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w q c h mq mc) hk0))
+  (have ce := (cur-eq _ (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho he))
   (have erun (= (:run c) (:id q))) (exact (And.left ce))
   (have pos := (run-id-pos w q hs mq))
   (simp only [startable Bool.and_eq_true] at hst)
@@ -2836,7 +2981,7 @@
 
 (a/theorem start-old [n :- Nat, w :- World, c :- CompRow, q :- RunRow, k :- CompRow]
   (=> (= (i10-current-exempt (List.nil Nat) (List.nil Nat) w) true) (List.Mem c (:comps w)) (= (startable w c) true) (List.Mem q (:runs w)) (List.Mem k (:comps w))
-      (= (old-k (:id c) n (start-epoch c) (ck-start n) (i10-current-run-key q) (i10-current-comp-key k)) true))
+      (= (old-k (:id c) n (start-epoch c) (ck-start n) (i10-current-run-key (:released w) q) (i10-current-comp-key k)) true))
   (intros h mc hst mq mk)
   (have hs := (i10-current-exempt-well-formed _ _ w h))
   (have hn := (start-newok n w c k hs mc mk))
@@ -2845,18 +2990,18 @@
   (case [true]
     (have hx2 (= (Nat.beq (:id (i10-current-comp-key k)) (:id c)) true)) (exact hx)
     (have ee := (ck-start-ep n w c k hs mc mk (Nat.eq_of_beq_eq_true hx)))
-    (have hb (= (old-below (:id c) (:epoch (ck-start n (i10-current-comp-key k))) (i10-current-run-key q)) true))
+    (have hb (= (old-below (:id c) (:epoch (ck-start n (i10-current-comp-key k))) (i10-current-run-key (:released w) q)) true))
     (cases ho (Nat.beq (:of q) (:id c)))
-    (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key q)) (:id c)) false)) (exact ho) (simp only [old-below ho2 Bool.not_false Bool.true_or]))
+    (case [false] (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id c)) false)) (exact ho) (simp only [old-below ho2 Bool.not_false Bool.true_or]))
     (case [true]
-      (have ho2 (= (Nat.beq (:of (i10-current-run-key q)) (:id c)) true)) (exact ho)
-      (have hk0 (= (reach-mem (:id (i10-current-run-key q)) (List.nil Nat)) false)) (rfl)
-      (have pc := (rc-parts _ _ (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w q c h mq mc) hk0))
-      (have le := (cur-le _ (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho2))
+      (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id c)) true)) (exact ho)
+      (have hk0 (= (reach-mem (:id (i10-current-run-key (:released w) q)) (List.nil Nat)) false)) (rfl)
+      (have pc := (rc-parts _ _ (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w q c h mq mc) hk0))
+      (have le := (cur-le _ (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho2))
       (have ne (Not (= (:epoch q) (:epoch c))))
       (intro z) (have z2 (= (Nat.beq (:epoch q) (:epoch c)) true)) (rw [z]) (exact (Nat.beq_refl _)) (exact (start-cur w c q h mc hst mq ho z2))
       (have ge := (ck-start-ge n (i10-current-comp-key c)))
-      (have lt (= (Nat.blt (:epoch (i10-current-run-key q)) (:epoch (ck-start n (i10-current-comp-key k)))) true))
+      (have lt (= (Nat.blt (:epoch (i10-current-run-key (:released w) q)) (:epoch (ck-start n (i10-current-comp-key k)))) true))
       (rw [ee]) (simp only [Nat.blt_eq i10-current-run-key]) (simp only [start-epoch])
       (cases hb2 (Bool.and (:idle c) (Bool.not (Nat.beq (:done-epoch c) 0))))
       (case [false] (simp only [hb2]) (simp only [i10-current-comp-key] at le) (omega))
@@ -2872,11 +3017,11 @@
   (have hnew (= (tbl-all (newok (:id c) (:next-id w) (start-epoch c) (ck-start (:next-id w))) (i10-current-comp-keys (:comps w))) true))
   (rw [all-i10-current-comp-keys])
   (exact (all-of-mem CompRow _ (:comps w) (fn [k :- CompRow, mk :- (List.Mem k (:comps w))] (start-newok (:next-id w) w c k hs mc mk))))
-  (have hold (= (tbl-all (old-row (List.nil Nat) (:id c) (:next-id w) (start-epoch c) (ck-start (:next-id w)) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:runs w))) true))
+  (have hold (= (tbl-all (old-row (List.nil Nat) (:id c) (:next-id w) (start-epoch c) (ck-start (:next-id w)) (i10-current-comp-keys (:comps w))) (i10-current-run-keys (:released w) (:runs w))) true))
   (rw [all-i10-current-run-keys])
   (apply (all-of-mem RunRow _ (:runs w)))
   (intros q mq)
-  (have hk0 (= (reach-mem (:id (i10-current-run-key q)) (List.nil Nat)) false)) (rfl)
+  (have hk0 (= (reach-mem (:id (i10-current-run-key (:released w) q)) (List.nil Nat)) false)) (rfl)
   (simp only [old-row hk0 Bool.false_or])
   (rw [all-i10-current-comp-keys])
   (exact (all-of-mem CompRow _ (:comps w) (fn [k :- CompRow, mk :- (List.Mem k (:comps w))] (start-old (:next-id w) w c q k h mc hst mq mk))))
@@ -2886,7 +3031,7 @@
   (have k1 := (i10-current-exempt-keys-ok-new-run _ _ _ _ _ (:next-id w) (+ (:next-id w) 2) (:id c) (start-epoch c) (ck-start (:next-id w))
                 (fn [k :- I10CurrentCompKey] (Eq.refl (:id k))) hr hnew hold (runs-below w hs) lt1 lt2))
   (have e (= (i10-current-exempt-rest (List.nil Nat) (List.nil Nat) (start-raw w c))
-             (i10-current-exempt-keys-ok (List.nil Nat) (List.nil Nat) (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (:next-id w) (:id c) (start-epoch c) true) (i10-current-run-keys (:runs w)))
+             (i10-current-exempt-keys-ok (List.nil Nat) (List.nil Nat) (List.cons I10CurrentRunKey (I10CurrentRunKey.mk (:next-id w) (:id c) (start-epoch c) true false) (i10-current-run-keys (:released w) (:runs w)))
                    (i10-current-comp-keys (tbl-upd comp-id (:id c) (comp-start-row (:next-id w)) (:comps w))) (i10-current-task-keys (:tasks w)) (+ (:next-id w) 2))))
   (rfl)
   (rw [(i10-current-comp-keys-upd (:id c) (comp-start-row (:next-id w)) (ck-start (:next-id w)) (fn [k :- CompRow] (Eq.refl (i10-current-comp-key (comp-start-row (:next-id w) k)))) (:comps w))] at e)
@@ -2969,7 +3114,7 @@
   (tbl-all (fn [r :- I10CurrentRunKey] (tbl-all (nc0 gkz cid r) cks)) rks))
 
 (a/theorem nck-of-ncq [gkz :- (List Nat), cid :- Nat, w :- World]
-  (=> (= (ncq gkz cid w) true) (= (nck gkz cid (i10-current-run-keys (:runs w)) (i10-current-comp-keys (:comps w))) true))
+  (=> (= (ncq gkz cid w) true) (= (nck gkz cid (i10-current-run-keys (:released w) (:runs w)) (i10-current-comp-keys (:comps w))) true))
   (intro h)
   (simp only [ncq] at h)
   (have h1 := (i10-current-transport-rest-of _ _ _ _ w h))
@@ -2983,7 +3128,7 @@
   (=> (= (tbl-all (i10-current-transport-row nqr cks) rks) true) (= (tbl-all nqc cks) true) (= (nqk nqr nqc rks cks) true))
   (intros a b) (simp only [nqk a b Bool.and_self]))
 (a/theorem ncq-of-nck [gkz :- (List Nat), cid :- Nat, w :- World]
-  (=> (= (well-formed w) true) (= (nck gkz cid (i10-current-run-keys (:runs w)) (i10-current-comp-keys (:comps w))) true) (= (ncq gkz cid w) true))
+  (=> (= (well-formed w) true) (= (nck gkz cid (i10-current-run-keys (:released w) (:runs w)) (i10-current-comp-keys (:comps w))) true) (= (ncq gkz cid w) true))
   (intros hs h)
   (simp only [nck] at h) (rw [all-i10-current-run-keys] at h)
   (have a1 (= (tbl-all (i10-current-transport-row (nc0s gkz cid) (cs10s (:comps w))) (rs10s (:runs w))) true))
@@ -3041,8 +3186,8 @@
   (exact (i10-current-exempt-intro gxz gkz w (i10-current-exempt-well-formed _ gkz w h) hr2)))
 
 (a/theorem nck-of-mem [gkz :- (List Nat), cid :- Nat, w :- World,
-                       hp :- (forall [q :- RunRow, k :- CompRow] (=> (List.Mem q (:runs w)) (List.Mem k (:comps w)) (= (nc0 gkz cid (i10-current-run-key q) (i10-current-comp-key k)) true)))]
-  (= (nck gkz cid (i10-current-run-keys (:runs w)) (i10-current-comp-keys (:comps w))) true)
+                       hp :- (forall [q :- RunRow, k :- CompRow] (=> (List.Mem q (:runs w)) (List.Mem k (:comps w)) (= (nc0 gkz cid (i10-current-run-key (:released w) q) (i10-current-comp-key k)) true)))]
+  (= (nck gkz cid (i10-current-run-keys (:released w) (:runs w)) (i10-current-comp-keys (:comps w))) true)
   (simp only [nck]) (rw [all-i10-current-run-keys])
   (apply (all-of-mem RunRow _ (:runs w)))
   (intros q mq) (simp only [all-i10-current-comp-keys])
@@ -3059,7 +3204,7 @@
   (apply (ncq-of-nck gkz cid w hs))
   (apply (nck-of-mem gkz cid w))
   (intros q k mq mk)
-  (apply (nc0-off gkz cid (i10-current-run-key q) (i10-current-comp-key k)))
+  (apply (nc0-off gkz cid (i10-current-run-key (:released w) q) (i10-current-comp-key k)))
   (cases hx (Nat.beq (:id k) cid)) (rfl)
   (have e := (Nat.eq_of_beq_eq_true hx))
   (have hm := (comp-mem-has w k mk)) (rw [e] at hm) (simp only [comp-has] at hm) (rw [hm] at hn) (cases hn))
@@ -3068,27 +3213,27 @@
 (a/theorem nc-of-pair [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow, q :- RunRow, k :- CompRow,
                        hcur :- (=> (= (reach-mem (:id q) gkz) false) (= (Nat.beq (:of q) (:id c)) true) (= (Nat.beq (:epoch q) (:epoch c)) true) False)]
   (=> (= (i10-current-exempt gxz gkz w) true) (List.Mem c (:comps w)) (List.Mem q (:runs w)) (List.Mem k (:comps w))
-      (= (nc0 gkz (:id c) (i10-current-run-key q) (i10-current-comp-key k)) true))
+      (= (nc0 gkz (:id c) (i10-current-run-key (:released w) q) (i10-current-comp-key k)) true))
   (intros h mc mq mk)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
   (cases hx (Nat.beq (:id k) (:id c)))
-  (case [false] (exact (nc0-off gkz (:id c) (i10-current-run-key q) (i10-current-comp-key k) hx)))
+  (case [false] (exact (nc0-off gkz (:id c) (i10-current-run-key (:released w) q) (i10-current-comp-key k) hx)))
   (case [true]
     (have sk := (comp-same w c k hs mc mk (Nat.eq_of_beq_eq_true hx)))
     (cases hk (reach-mem (:id q) gkz))
-    (case [true] (have hk3 (= (reach-mem (:id (i10-current-run-key q)) gkz) true)) (exact hk) (simp only [nc0 hk3 Bool.or_true]))
+    (case [true] (have hk3 (= (reach-mem (:id (i10-current-run-key (:released w) q)) gkz) true)) (exact hk) (simp only [nc0 hk3 Bool.or_true]))
     (case [false]
       (cases ho (Nat.beq (:of q) (:id k)))
-      (case [false] (have ho3 (= (Nat.beq (:of (i10-current-run-key q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc0 ho3 Bool.not_false Bool.true_or Bool.or_true]))
+      (case [false] (have ho3 (= (Nat.beq (:of (i10-current-run-key (:released w) q)) (:id (i10-current-comp-key k))) false)) (exact ho) (simp only [nc0 ho3 Bool.not_false Bool.true_or Bool.or_true]))
       (case [true]
         (have ho2 (= (Nat.beq (:of q) (:id c)) true)) (rw [← (Nat.eq_of_beq_eq_true hx)]) (exact ho)
-        (have pc := (rc-parts gxz gkz (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
-        (have le := (cur-le gxz (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho2))
+        (have pc := (rc-parts gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
+        (have le := (cur-le gxz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho2))
         (have ne (Not (= (:epoch q) (:epoch c))))
         (intro z) (have z2 (= (Nat.beq (:epoch q) (:epoch c)) true)) (rw [z]) (exact (Nat.beq_refl _)) (exact (hcur hk ho2 z2))
         (have le2 (<= (:epoch q) (:epoch c))) (exact le)
         (have lt0 (< (:epoch q) (:epoch k))) (rw [(And.left sk)]) (omega)
-        (have lt (= (Nat.blt (:epoch (i10-current-run-key q)) (:epoch (i10-current-comp-key k))) true)) (simp only [Nat.blt_eq]) (exact lt0)
+        (have lt (= (Nat.blt (:epoch (i10-current-run-key (:released w) q)) (:epoch (i10-current-comp-key k))) true)) (simp only [Nat.blt_eq]) (exact lt0)
         (simp only [nc0 lt Bool.true_or Bool.or_true])))))
 
 (a/theorem ncq-idle [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow]
@@ -3100,8 +3245,8 @@
   (intros q k mq mk)
   (apply (nc-of-pair gxz gkz w c q k _ h mc mq mk))
   (intros hk ho he)
-  (have pc := (rc-parts gxz gkz (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
-  (have ce := (cur-eq gxz (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho he))
+  (have pc := (rc-parts gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
+  (have ce := (cur-eq gxz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho he))
   (have z := (And.left (And.right ce))) (simp only [i10-current-comp-key] at z) (rw [hi] at z) (cases z))
 
 (a/theorem ncq-notcur [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow]
@@ -3113,8 +3258,8 @@
   (intros q k mq mk)
   (apply (nc-of-pair gxz gkz w c q k _ h mc mq mk))
   (intros hk ho he)
-  (have pc := (rc-parts gxz gkz (i10-current-run-key q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
-  (have ce := (cur-eq gxz (i10-current-run-key q) (i10-current-comp-key c) (And.left pc) ho he))
+  (have pc := (rc-parts gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (i10-current-exempt-rc gxz gkz w q c h mq mc) hk))
+  (have ce := (cur-eq gxz (i10-current-run-key (:released w) q) (i10-current-comp-key c) (And.left pc) ho he))
   (have erun (= (:run c) (:id q))) (exact (And.left ce))
   (cases hf (run-find w (:run c)))
   (case [none]
@@ -3153,7 +3298,7 @@
   (have hr := (i10-current-exempt-rest-of gxz gkz w h)) (simp only [i10-current-exempt-rest i10-current-exempt-keys-ok Bool.and_eq_true] at hr)
   (have e (= (i10-current-comp-keys (:comps (comp-upd w cid comp-inc-epoch))) (tbl-upd i10-current-comp-key-id cid ck-step (i10-current-comp-keys (:comps w)))))
   (exact (i10-current-comp-keys-upd cid comp-inc-epoch ck-step (fn [c :- CompRow] (Eq.refl (i10-current-comp-key (comp-inc-epoch c)))) (:comps w)))
-  (have e2 (= (i10-current-run-keys (:runs (comp-upd w cid comp-inc-epoch))) (i10-current-run-keys (:runs w)))) (rfl)
+  (have e2 (= (i10-current-run-keys (:released (comp-upd w cid comp-inc-epoch)) (:runs (comp-upd w cid comp-inc-epoch))) (i10-current-run-keys (:released w) (:runs w)))) (rfl)
   (rw [e e2])
   (simp only [nck])
   (apply (tbl-all-mono I10CurrentRunKey _ _ _ _ (And.left hr)))
@@ -3349,7 +3494,7 @@
   (=> (= (well-formed w) true)
       (= (tbl-all (job-ok (List.cons Nat (:id c) gxz) gkz w) (cancel-jobs (demote-cancels w c))) true))
   (intro hs)
-  (rw [jl-cancel-jobs])
+  (apply (jl-cancel-jobs-ncw _ _ _ _))
   (simp only [demote-cancels all-append Bool.and_eq_true])
   (exact (And.intro
            (scan-all RunRow run-id (run-alive-of (:id c)) (fn [x :- Nat] (ncw (List.cons Nat (:id c) gxz) gkz x w)) (:runs w)
@@ -3435,15 +3580,15 @@
           (exact (rm-app-l (:id k) (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) gxz m1))
           (simp only [nc-run nc-cs b Bool.true_or Bool.or_true]))
         (case [false]
-          (have pc := (rc-parts gxz gkz (i10-current-run-key q) (i10-current-comp-key k) (i10-current-exempt-rc gxz gkz w q k h mq mk) hk))
-          (have le := (cur-le gxz (i10-current-run-key q) (i10-current-comp-key k) (And.left pc) ho))
+          (have pc := (rc-parts gxz gkz (i10-current-run-key (:released w) q) (i10-current-comp-key k) (i10-current-exempt-rc gxz gkz w q k h mq mk) hk))
+          (have le := (cur-le gxz (i10-current-run-key (:released w) q) (i10-current-comp-key k) (And.left pc) ho))
           (cases he (Nat.beq (:epoch q) (:epoch k)))
           (case [false]
             (have lt (= (Nat.blt (:epoch (rs10 q)) (:epoch (cs10 k))) true))
             (simp only [Nat.blt_eq rs10 cs10]) (have z := (Nat.ne_of_beq_eq_false he)) (simp only [i10-current-run-key i10-current-comp-key] at le) (omega)
             (simp only [nc-run nc-cs lt Bool.true_or Bool.or_true]))
           (case [true]
-            (have ce := (cur-eq gxz (i10-current-run-key q) (i10-current-comp-key k) (And.left pc) ho he))
+            (have ce := (cur-eq gxz (i10-current-run-key (:released w) q) (i10-current-comp-key k) (And.left pc) ho he))
             (have erun (= (:run k) (:id q))) (exact (And.left ce))
             (have hik (= (:idle k) false)) (exact (And.left (And.right ce)))
             (have hn2 (= (comp-normalized (live-list w) k) true))
@@ -3496,7 +3641,7 @@
   (have h1 := (i10-current-exempt-gx-app gkz (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) gxz w h))
   (have hj (= (tbl-all (job-ok (List.append Nat (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) gxz) gkz w)
                        (cancel-jobs (tbl-scan run-id (run-stray (live-list w)) (:runs w)))) true))
-  (rw [jl-cancel-jobs])
+  (apply (jl-cancel-jobs-ncw _ _ _ _))
   (exact (scan-all RunRow run-id (run-stray (live-list w)) (fn [x :- Nat] (ncw (List.append Nat (tbl-scan comp-id (comp-stray (live-list w)) (:comps w)) gxz) gkz x w))
            (:runs w) (fn [r :- RunRow, m :- (List.Mem r (:runs w)), p :- (= (run-stray (live-list w) r) true)] (stray-ncw gxz gkz w r hta h m p))))
   (have h2 := (i10-current-exempt-run-cascade _ gkz w (cancel-jobs (tbl-scan run-id (run-stray (live-list w)) (:runs w))) hj h1))
@@ -3615,9 +3760,9 @@
   (case [false] (simp only [Bool.not_false Bool.true_or]))
   (case [true]
     (simp only [current-of Bool.and_eq_true] at hcur)
-    (have hk0 (= (reach-mem (:id (i10-current-run-key r)) (List.nil Nat)) false)) (rfl)
-    (have pc := (rc-parts _ _ (i10-current-run-key r) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w r c h mr mc) hk0))
-    (have ce := (cur-eq _ (i10-current-run-key r) (i10-current-comp-key c) (And.left pc) (And.left hcur) (And.right hcur)))
+    (have hk0 (= (reach-mem (:id (i10-current-run-key (:released w) r)) (List.nil Nat)) false)) (rfl)
+    (have pc := (rc-parts _ _ (i10-current-run-key (:released w) r) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w r c h mr mc) hk0))
+    (have ce := (cur-eq _ (i10-current-run-key (:released w) r) (i10-current-comp-key c) (And.left pc) (And.left hcur) (And.right hcur)))
     (have e (= (:run c) (:id r))) (exact (And.left ce))
     (have b (= (Nat.beq (:id r) (:run c)) true)) (rw [e]) (exact (Nat.beq_refl _))
     (simp only [b Bool.or_true])))
