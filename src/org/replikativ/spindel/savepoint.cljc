@@ -236,8 +236,11 @@
    trampoline of their own and a Thunk one returns is forced here, so
    nothing a partial-cps caller continues in is dropped (a cps-fn that
    completes on the calling thread must return what the continuation
-   returned, or run it to its end). Only failure paths complete this way
-   (a world released as its end is watched), so the nesting is bounded."
+   returned, or run it to its end). The cost is one trampoline level per
+   synchronous failure completed this way. That stays tiny in practice:
+   each level needs a release that lands between the task's creation and
+   its end watch (a release before `start!` makes the creation throw
+   instead, which the caller sees at once)."
   [f]
   (binding [pcps/*in-trampoline* false]
     (pcps/invoke-continuation f)))
@@ -325,6 +328,12 @@
         hs (handlers-now root nil)
         t (binding [core/*world* root] (f))]
     (reset! (:task s) t)
+    ;; With the root released meanwhile, this delivers its end at once and
+    ;; the driver's continuation runs here (`complete-now`), before the
+    ;; waiting worlds below are drained. Harmless: the task is known from
+    ;; the line above, so a fork the continuation resumes watches its own
+    ;; end directly (`watch-world-end!`), and a fork resumed while the task
+    ;; was being created is in `:waiting` and is watched below.
     (watch-end! (assoc s :task t) root hs)
     ;; worlds that started continuing it while it was being created
     (doseq [[w hs] (first (reset-vals! (:waiting s) nil))] (watch-end! (assoc s :task t) w hs))
