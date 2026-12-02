@@ -5,15 +5,16 @@
 ;;     observes C again and resumes the publication.
 ;; 89  the fidelity fixture "instance epoch": the second savepoint-cycle shape (K2 parks at once, K1 after `g`);
 ;;     an instance of K1's publication creates a signal and is released unborn; the parent resumes K1. K2's
-;;     publication is still pending when the driver releases the root (T21 keeps it a root).
+;;     publication is still pending when the driver releases the root (T21's wind-down cancels K2's parked run).
 ;; 90  the fidelity fixture "release with a pending publication": the cycle is observed, then the root is released
-;;     while K's publication is pending (T21 keeps root 6; the world does not complete).
+;;     while K's publication is pending (T21's wind-down cancels K's parked run, root 6 empties; spindel#405).
 ;; 91  T28 and the derived world's collection: C awaits a fork-local task L and creates K, whose task T awaits C;
 ;;     K parks at a savepoint, C is let go (root 6 holds the cycle). A host fork's first entry runs
 ;;     `[:retire-local]` (L gets ::forked) and collects what only the parent's publication held.
 ;;
 ;; 88-90 run the reduced programs of the generated oracle's fixtures (seeds 20261206/20261205/20261207, program 0)
-;; through the driver with `:keep-publications? true` (no disposal before the final release). 91 is hand-written.
+;; through the driver (since spindel#405 it disposes of no publication before the final release), against engine-v2
+;; e98a3a1d. 91 is hand-written.
 ;; From the repository root (one -Xmx1g JVM):
 ;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
 ;;     -i formal/test/spindel/oracle/gen/samples-savepoint-roots.clj
@@ -57,7 +58,7 @@
 
 (doseq [[n p] (sort programs)]
   (let [run (driver/run-program {:instructions (mapv instr p)}
-                                {:inline? true :budget 64 :choices [] :keep-publications? true}
+                                {:inline? true :budget 64 :choices []}
                                 (+ (System/nanoTime) 60000000000))]
     (prn :sample n :failures (mapv #(select-keys % [:kind :event :world]) (:failures run)))
     (finish! n (:family run))))
