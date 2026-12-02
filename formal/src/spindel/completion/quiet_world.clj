@@ -545,8 +545,9 @@
            ef fork-keep rn tbl-gather anc-close anc-all reach-mem] at b)))
 
 ;; Theorem (closure): a quiet world with quiet-world-inv holds only scopes: no computation (tombstones
-;; included), task, run, source, edge, activation, resource, cleanup entry or fork marker (an own publication
-;; may remain: a pending publication stays a root after T21, but with no resource none is armed)
+;; included), task, run, source, edge, activation, resource, cleanup entry or fork marker. It says nothing about
+;; the world's own publications: they are host data outside `all-ids` (so outside I3's statement), and with no
+;; resource left none of them is armed, so none is a root (`quiet-no-armed-pub`)
 (a/defn only-scopes [w :- World] Prop
   (And (= (:comps w) (List.nil CompRow)) (And (= (:tasks w) (List.nil TaskRow)) (And (= (:runs w) (List.nil RunRow))
   (And (= (:sources w) (List.nil SourceRow)) (And (= (:edges w) (List.nil EdgeRow)) (And (= (:acts w) (List.nil ActRow))

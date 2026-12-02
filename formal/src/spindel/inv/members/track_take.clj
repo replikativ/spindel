@@ -1013,7 +1013,7 @@
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
   (have p := (tok-facts w st r ht))
-  (cases hgg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind))))
+  (cases hgg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hgg refuse]) (exact h)
   (simp only [Bool.and_eq_true] at hgg)
   (have al := (normal-alive r (And.left (And.right hgg))))

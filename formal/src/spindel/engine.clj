@@ -2421,10 +2421,12 @@
 ;; completion outstanding): admitted too (C1c stage B sample 35, the first external arm in a sample)
 (a/defn arm-kind-ok [kind :- Nat] Bool
   (Bool.or (Nat.beq kind rk-timer) (Bool.or (Nat.beq kind rk-offload) (Bool.or (Nat.beq kind rk-op) (Bool.or (Nat.beq kind rk-external) (Nat.beq kind rk-savepoint))))))
-;; S1 (savepoint): refused in a released world. A faithful guard: in the engine it cannot happen, T21's
-;; cascade leaves no alive normal task run and computations cannot publish (docs/readings.md R-S1-1)
-(a/defn arm-allowed [w :- World, kind :- Nat] Bool
-  (Bool.and (arm-kind-ok kind) (Bool.not (Bool.and (Nat.beq kind rk-savepoint) (:released w)))))
+;; S1 (§8.2 "Where" and "Not after T21"): a savepoint is armed only in a task run (a computation body cannot
+;; publish) and not in a released world (spindel#402). The engine's `savepoint-effect!` refuses both before any
+;; state change; here they are refusals (docs/readings.md R3.1-4)
+(a/defn arm-allowed [w :- World, r :- RunRow, kind :- Nat] Bool
+  (Bool.and (arm-kind-ok kind)
+            (Bool.not (Bool.and (Nat.beq kind rk-savepoint) (Bool.or (:released w) (Bool.not (run-of-task w r)))))))
 ;; S1: a savepoint armed in this world is one of its own publications (§3.1 root 6): the row is keyed by the
 ;; resource id z, its edge is the wait edge z + 2 (`arm-park`); the host's handle is not tracked (0). Only the
 ;; publication list changes, so every other field of the world is the input's by projection.
@@ -2448,7 +2450,7 @@
 (a/defn t17-arm [w :- World, st :- Nat, kind :- Nat, k :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind)))
+    (some r) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind)))
                  (accept (arm-park (arm-pub w kind (:next-id w)) r kind k))
                  (refuse w))))
 
@@ -2463,7 +2465,7 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
   (simp only [t17-arm ht hg accept])
   (exact (well-formed-arm-park (arm-pub w kind (:next-id w)) r kind k (well-formed-arm-pub w kind (:next-id w) h))))
@@ -2473,7 +2475,7 @@
   (intro ha)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse])
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse])
   (simp [t17-arm ht hg accept] at ha))
 

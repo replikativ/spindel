@@ -40,10 +40,10 @@
   removed; T21 revokes the host's roots below); pins (Z#16: a multiset, a pinned id
   occurs count times); observe edges and host-wait edges (root 7, Z#27: `is-observe` is
   `host-cred`, kind wait with creditor 0 included); open explicit
-  scopes; pending-activation (nz, root 5: the instance's pending savepoint resource); publications
-  with handles > 0 whose edge (/= 0) exists and is armed (root 6, Z#4: the world's own savepoints,
-  keyed by the resource id, inserted by T17 with kind `rk-savepoint`). Both reach the parked run's
-  entity through the resource's `res-contrib`.
+  scopes; pending-activation (nz, root 5: the instance's pending savepoint resource, set by `Item.inherit`);
+  the world's own publications whose savepoint resource is armed (`armed-pub`, root 6, Z#4: keyed by the
+  resource id, inserted by T17 with kind `rk-savepoint`; the host's handle on a publication plays no part).
+  Both reach the parked run's entity through the resource's `res-contrib`.
 
   `live w` = `reach-run-l (live-fuel-list w) (retain-succ w) (roots w)`, the list-fuel
   worklist (= reach-run at the list's length, reach-run-l-eq); the fuel is 1 + |roots| + the
@@ -62,7 +62,8 @@
   §3.4 `admitted w y` (Z#2, Z#5): a computation with handles > 0 that is idle or fresh
   (done-epoch = none) (policy: keep while handles > 0; it must go at 0, may go earlier, we
   never drop by policy); every source with handles > 0; a completed task (result tag /=
-  none) with handles > 0; a publication with handles > 0. Field trimming (an idle
+  none) with handles > 0. Own publications are host data outside `all-ids` (§8.2) and admit nothing. Field
+  trimming (an idle
   computation keeps only some fields) is not modelled.
 
   `keep-fn w y` = in-live | cleanup-rows | admitted | storage (I3 of v1.5.1: live ∪ storage
@@ -210,7 +211,6 @@
 ;; observe edges and pending host-wait edges (root 7, Z#27): the edges whose creditor is the host
 (a/defn is-observe [e :- EdgeRow] Bool (host-cred e))
 (a/defn edge-armed [e :- EdgeRow] Bool (Nat.beq (:phase e) ph-armed))
-;; root 6 (Z#4): handles > 0 and its edge (/= 0) exists and is armed
 ;; root 6 (Z#4), for the world's own publications: the savepoint resource keyed by the row is an armed
 ;; savepoint (engine `savepoint-held?`: own = W-ARMED; the host's handle is not tracked, verify `savepoint-roots`)
 (a/defn armed-pub [w :- World, p :- PubRow] Bool (opt-test res-held (resource-find w (:id p))))

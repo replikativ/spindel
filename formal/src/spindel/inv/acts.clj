@@ -1189,7 +1189,7 @@
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
   (have p := (tok-facts w st r ht))
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
   (simp only [t17-arm ht hg accept])
   (exact (acts-parked-arm-park (arm-pub w kind (:next-id w)) r kind k (And.left p) (And.right p)
