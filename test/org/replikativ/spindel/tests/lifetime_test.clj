@@ -337,7 +337,7 @@
          (collect! replacement) (drain!)
          (is (zero? (aget ^objects row rw/HANDLES))))))))
 
-(deftest source-alias-after-collection-remains-a-nonowning-view
+(deftest source-alias-after-collection-owns-nothing-and-reaches-no-removed-row
   (controlled
    (fn [{:keys [collect! drain!]}]
      (let [w (core/world {:verify? true})
@@ -346,10 +346,14 @@
            row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)
            token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 1)]
        (collect! token) (drain!)
-       ;; Resolving a Ref has never acquired an owning row handle. It is a
-       ;; direct view, and retains its row and world-local watch token itself.
+       ;; Resolving a Ref has never acquired an owning row handle. The
+       ;; collection dropped the last allowance, so Rule R removed the
+       ;; unreferenced source: the alias reaches no removed row (review
+       ;; codex-1203 core #8; it read the stale value before). Its world-local
+       ;; watch token is still its own.
        (let [alias (core/resolve-ref w ref)]
          (is (zero? (aget ^objects row rw/HANDLES)))
-         (is (= :value (core/value alias)))
+         (is (true? (aget ^objects row rw/REMOVED)))
+         (is (:spindel/released (ex-data (try (core/value alias) nil (catch Exception e e)))))
          (add-watch alias :k (fn [& _]))
          (is (= #{:k} (set (keys (.getWatches ^clojure.lang.IRef alias))))))))))

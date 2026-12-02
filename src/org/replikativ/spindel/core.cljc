@@ -286,9 +286,16 @@
     (hs/mput! reg (g row rw/ID) row))
   row)
 
-(defn- unregister! [w row]
+(defn- unregister!
+  "`row` leaves `w` (Rule R, a retired resource). A debtor row (computation,
+   task, source, resource) is marked removed in every mode, so a handle that
+   still names it refuses it (`unremoved-row`); the verify registry drops it."
+  [w row]
   (when-let [reg (g w rw/W-REG)]
     (hs/mdel! reg (g row rw/ID)))
+  (let [t (long (g row rw/TYPE))]
+    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES))
+      (s! row rw/REMOVED true)))
   nil)
 
 (defn- gone?
@@ -3397,19 +3404,37 @@
             x)))
     h))
 
+(defn- unremoved-row
+  "Review codex-1203 core #8: a handle operation never reaches a row Rule R
+   removed in `w` (its marker, set in every mode), such as a signal whose
+   last allowance `release!` dropped while a body still closes over the
+   handle: refused with ::released. Except in a run's own slice of a
+   released world (Z#40, Z#68): a finalizer's effect on such a row reaches
+   nobody. `x` is the world's view of a handle's row (nil: unbound)."
+  [w x]
+  (if (and x (g x rw/REMOVED)
+           (not (and (g w rw/W-RELEASED) (processing-run*))))
+    (throw (released-ex))
+    x))
+
 (defn- row-view-of
   "Inspect an operand at admission without materializing a fork copy."
   [w h]
   (let [x (handle-row w h)]
-    (if (and w x) (peek-row w x) x)))
+    (if (and w x)
+      (let [v (peek-row w x)] (if (instance? Handle h) (unremoved-row w v) v))
+      x)))
 
 (defn ^:no-doc row-of
   "The row behind a handle, as the processed world sees it. A handle of
-   another world must name a row this world inherited."
+   another world must name a row this world inherited; a row Rule R
+   removed is refused (`unremoved-row`)."
   ([op h] (row-of (require-handle op h)))
   ([h] (let [w (processing-world*)
              x (handle-row w h)]
-         (if w (rv w x) x))))
+         (if w
+           (let [r (rv w x)] (if (instance? Handle h) (unremoved-row w r) r))
+           x))))
 
 (defn- debtor-row [w type size owner key at handles]
   (let [x (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) size)]

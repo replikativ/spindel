@@ -1552,7 +1552,10 @@ The child `W′` gets:
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
   with `:spindel/invalid :lineage`. A handle names the creator's row,
   whichever world's image it was made from (F1), so it rebinds into every
-  world that inherited the row. A T19 receipt is local to its world and
+  world that inherited the row. A row Rule R removed is refused to every
+  handle operation with `::released` (a body may still hold a handle whose
+  allowance T19 dropped), except a finalizer's effect in a released world
+  (Z#40, Z#68), which reaches nobody. A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
   records. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the

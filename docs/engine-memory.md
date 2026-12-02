@@ -299,6 +299,14 @@ path); used from another world (`in-world`, `resolve-ref`, `world-ref`, an
 operation in another world's slice), it names the copy's origin, from which
 each world that inherited the row resolves its own image.
 
+**Removed rows.** `unregister!` marks a debtor row it removes (`REMOVED`,
+in every mode, not only with the registry). `row-of` and `row-view-of`
+refuse a marked row to a handle with `::released`, so a body that still
+holds a handle whose allowance T19 dropped never relinks a row Rule R
+removed. In a released world a run's own slice (a finalizer) still gets
+the row: its effects reach nobody (Z#40, Z#68). A live row reached through
+a released handle is unaffected.
+
 **Lineage check.** A world may reach a row only if it created the row, or
 if an ancestor created it below the cut of the fork that leads to the world
 (`inherited-id?`, using the row's creator slot and `W-LINEAGE`). A drop

@@ -273,7 +273,7 @@
 (def ^:const S-SIZE 16)
 
 ;; Debtor rows (computation, source, task)
-(def ^:const WORLD 2)
+(def ^:const REMOVED 2)       ; set when Rule R removes the row (every mode): handles refuse it
 (def ^:const OUTS 3)         ; edges with this row as debtor
 (def ^:const REFS 4)         ; retention count: out-edges + basis memberships + pins (§10.10)
 (def ^:const HOT 5)          ; demand: observe/wait edges + dep edges of hot creditors (Q2)
