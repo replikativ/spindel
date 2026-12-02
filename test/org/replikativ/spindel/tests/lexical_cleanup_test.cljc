@@ -1022,7 +1022,11 @@
         (doseq [h handles]
           (dotimes [_ 2] (is (released-call? #(core/release! h)))))))))
 
-(deftest released-world-refuses-host-abandonment
+(deftest released-world-admits-host-abandonment
+  ;; §8.2 (2026-12-01): a released world's own publication can still be
+  ;; abandoned by its owner. Here T21 already cancelled the root-scope task
+  ;; parked on it, so the abandonment is refused in its item and changes
+  ;; nothing.
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) publication (atom nil)
@@ -1031,6 +1035,7 @@
         (flush! publication some?)
         (core/release-world! w)
         (flush! w)
-        (is (released-call? #(core/abandon! @publication)))
+        (is (not (released-call? #(core/abandon! @publication))))
+        (flush! w)
         (is (= :pending @(:state @publication)))
         (host/fence! t)))))

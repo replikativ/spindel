@@ -147,6 +147,22 @@
                     :else (do (Thread/sleep 1) (recur)))))
      :cljs (f)))
 
+(defn idle!
+  "Whether `env`'s world becomes idle (`core/idle?`) once its handed-off
+   work has run. On the JVM a host item can enter ingress after a settle
+   without being stranded work: a handle drop the collector enqueues when it
+   finds a dropped handle (more of them the more the JVM collects, as under
+   load). So the world is settled and sampled again until it is idle or the
+   deadline (`wait-ms`) passes; stranded work never lets it become idle.
+   On CLJS it is sampled once."
+  [env]
+  #?(:clj (let [deadline (+ (System/currentTimeMillis) wait-ms)]
+            (loop []
+              (cond (call! env #(core/idle? (:w env))) true
+                    (> (System/currentTimeMillis) deadline) false
+                    :else (do (settle! env) (Thread/sleep 1) (recur)))))
+     :cljs (core/idle? (:w env))))
+
 (defn read!
   "The settled value of `h`, read with value-async while pumping. Throws
    an error result."

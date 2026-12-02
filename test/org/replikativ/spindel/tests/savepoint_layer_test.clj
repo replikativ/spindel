@@ -283,3 +283,85 @@
         (is (empty? @uncaught) (str (first @uncaught)))
         ((sp/close! session) identity identity))
       (finally (Thread/setDefaultUncaughtExceptionHandler prev)))))
+
+(deftest an-end-refused-by-a-release-is-delivered-abandoned
+  ;; the computation returned, then its world's owner released it before
+  ;; the result handler read the world (here: the handler's own release
+  ;; stands in for one landing on another thread): the handler is refused
+  ;; with ::released, and the end reaches the abandoned site (T21)
+  (no-uncaught
+   (let [w (core/world) es (atom [])
+         s (sp/open! w {:handlers {sp/result-site (fn [e]
+                                                    (core/release-world! (:savepoint/world e))
+                                                    (is (wait-until #(core/released? w)))
+                                                    (swap! es conj [:result (core/get-in-world (:savepoint/world e) [:x])]))
+                                   sp/abandoned-site (fn [e] (swap! es conj [:abandoned (:spindel/released (ex-data (:savepoint/payload e)))]))}})]
+     (sp/start! s #(task 42))
+     (is (wait-until #(seq @es)))
+     (is (= [[:abandoned true]] @es)))))
+
+(deftest a-fork-released-while-unborn-ends-abandoned-when-resumed
+  ;; the session's root is released after a fork was made and before it was
+  ;; resumed: the unborn instance is discarded with its owner (F2, E4);
+  ;; resuming it does not throw, and its end is delivered abandoned
+  (no-uncaught
+   (let [w (core/world) pending (atom nil) [es hs] (ends)
+         s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+     (sp/start! s #(task (sp/savepoint :choose nil) (sp/savepoint :choose nil)))
+     (is (wait-until #(some? @pending)))
+     (let [k (sp/fork @pending)
+           kw (:savepoint/world k)]
+       (core/release-world! w)
+       (is (wait-until #(core/released? w)))
+       (is (nil? (sp/resume k 1)))
+       (is (wait-until #(= 2 (count @es))))
+       (is (= #{[:abandoned w] [:abandoned kw]} (set @es)))))))
+
+(deftest a-fork-released-before-it-is-resumed-ends-abandoned
+  ;; the fork's world is released directly, before resume: the activation
+  ;; is refused, resume does not throw, and the fork's end is delivered
+  ;; abandoned, as when the release races the resume
+  (no-uncaught
+   (let [w (core/world) pending (atom nil) [es hs] (ends)
+         s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+     (sp/start! s #(task (sp/savepoint :choose nil) (sp/savepoint :choose nil)))
+     (is (wait-until #(some? @pending)))
+     (let [k (sp/fork @pending)
+           kw (:savepoint/world k)]
+       (core/release-world! kw)
+       (is (wait-until #(core/released? kw)))
+       (is (nil? (sp/resume k 1)))
+       (is (wait-until #(seq @es)))
+       (is (= [[:abandoned kw]] @es)))
+     ((sp/close! s) identity identity))))
+
+(deftest a-wrapped-release-refusal-is-delivered-abandoned
+  ;; the result handler wraps the ::released refusal it caught: it is
+  ;; recognised as the cause
+  (no-uncaught
+   (let [w (core/world) es (atom [])
+         s (sp/open! w {:handlers {sp/result-site (fn [e]
+                                                    (core/release-world! (:savepoint/world e))
+                                                    (wait-until #(core/released? w))
+                                                    (try (core/get-in-world (:savepoint/world e) [:x])
+                                                         (catch Exception x (throw (ex-info "handler failed" {} x)))))
+                                   sp/abandoned-site (fn [e] (swap! es conj (:spindel/released (ex-data (:savepoint/payload e)))))}})]
+     (sp/start! s #(task 42))
+     (is (wait-until #(seq @es)))
+     (is (= [true] @es)))))
+
+(deftest a-terminal-handler-throw-is-reported
+  ;; a terminal handler's own failure is not a release: it is reported (on
+  ;; stderr), not raised into the delivering host thread, and not taken for
+  ;; an abandoned end
+  (no-uncaught
+   (let [w (core/world) es (atom [])
+         err (java.io.StringWriter.)
+         s (sp/open! w {:handlers {sp/result-site (fn [_] (throw (ex-info "handler bug" {})))
+                                   sp/abandoned-site (fn [_] (swap! es conj :abandoned))}})]
+     ;; the report runs on the host executor's thread: replace the root
+     (with-redefs [*err* (java.io.PrintWriter. err true)]
+       (sp/start! s #(task 42))
+       (is (wait-until #(.contains (str err) "handler bug")) (str err)))
+     (is (empty? @es))
+     ((sp/close! s) identity identity))))
