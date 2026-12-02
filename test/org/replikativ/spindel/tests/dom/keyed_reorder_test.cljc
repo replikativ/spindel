@@ -55,7 +55,7 @@
                             (let [el-of (zipmap (map :id xs0) (lis))]
                               ((fn step [rev [[label order] & more]]
                                  (if-not label
-                                   (do (is (fx/call! env #(core/idle? (:w env))) "nothing stranded: the world is idle")
+                                   (do (is (fx/idle! env) "nothing stranded: the world is idle")
                                        (fx/call! env unmount!)
                                        (is (empty? (fx/leftovers {:mock m} state)))
                                        (done))

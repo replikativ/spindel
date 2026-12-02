@@ -328,6 +328,45 @@
          (is (not-any? #(#{:observe :pin} (first (:item %))) (verify/log w)) "no root item")
          (is (true? (core/await-complete w 2000 ::timeout))))))))
 
+;; T21/Z#68: an observe or pin admitted before T21 and processed after it by
+;; its caller's own thread, in a turn (behind another queued item), still
+;; reaches its caller: the refusal is thrown to it, not to the turn, where
+;; it was isolated and lost (foerster: a savepoint session's end watch was
+;; dropped, and a cancelled inference never joined)
+(deftest a-root-refused-in-its-callers-own-turn-reaches-the-caller
+  (doseq [op [:observe :pin]]
+    (checked
+     (let [w (vworld)
+           s (binding [core/*world* w] (core/signal 1))
+           got (promise)
+           admit @#'core/admit-world!
+           armed (atom true)
+           outcome (with-redefs-fn
+                     {#'core/admit-world!
+                      (fn [x]
+                        (admit x)
+                        ;; admitted: now T21 commits, and another item is
+                        ;; queued ahead of this one, so the caller's thread
+                        ;; enqueues its item and processes it in a turn
+                        (when (and (identical? x w) (compare-and-set! armed true false))
+                          (core/release-world! w)
+                          ;; another thread may hold the gate (a handoff
+                          ;; under load): wait for the release's commit
+                          (is (wait-until #(core/released? w)))
+                          (hs/mpsc-add! (aget ^objects w rw/W-INGRESS) (fn [] nil))))}
+                     #(try (case op
+                             :observe (core/observe! s (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))
+                             :pin (core/pin! s))
+                           :returned
+                           (catch clojure.lang.ExceptionInfo e
+                             (if (:spindel/released (ex-data e)) :released (throw e)))))]
+       (is (false? @armed) "the interleaving was injected")
+       (is (= :released outcome) (str op ": the caller receives the refusal"))
+       (when (= op :observe)
+         (is (= ::none (deref got 200 ::none)) "and no callback besides"))
+       (is (not-any? #(#{:observe :pin} (first (:item %))) (verify/log w)) "no root item")
+       (is (true? (core/await-complete w 2000 ::timeout)))))))
+
 (deftest a-fork-at-a-queued-cancellation-acknowledges-only-once
   (let [queue (java.util.concurrent.LinkedBlockingQueue.)
         acks (atom {})

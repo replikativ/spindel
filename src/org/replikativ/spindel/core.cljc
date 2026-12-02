@@ -192,7 +192,7 @@
 
 (def ^:dynamic *world* nil)
 
-(defn- report!
+(defn ^:no-doc report!
   "Reports `t` (`what` failed) on this thread. Never throws: a report is
    never part of a transition (an observer's or an isolated caller's throw
    cannot interrupt the engine through its report)."
@@ -5090,31 +5090,46 @@
   (control-ex "instance not activated: only writes before activate! (S3)" {:spindel/unborn true}))
 
 (defn- calling-frame
-  "Marks the caller of a host operation, so its item can tell whether it runs
-   while that caller is still waiting on it (JVM: the caller's thread)."
+  "Marks the caller of a host operation while it is in the call, so its item
+   can tell whether it runs for a caller still waiting on it, and leave a
+   refusal for it (`shut-roots!`)."
   []
-  #?(:clj (Thread/currentThread) :cljs (volatile! true)))
+  (volatile! #?(:clj (Thread/currentThread) :cljs true)))
 
 (defn- in-calling-frame? [m]
-  #?(:clj (identical? m (Thread/currentThread)) :cljs @m))
+  #?(:clj (identical? @m (Thread/currentThread)) :cljs (true? @m)))
 
-(defn- leave-calling-frame! [m]
-  #?(:clj nil :cljs (vreset! m false)))
+(defn- leave-calling-frame!
+  "Ends the call marked `m`; a refusal its item left stays for `refused!`."
+  [m]
+  (when (in-calling-frame? m) (vreset! m nil))
+  nil)
+
+(defn- refused!
+  "After `leave-calling-frame!`: throws the refusal the item of the call
+   marked `m` left for its caller, if any."
+  [m]
+  (when-let [e @m] (throw e)))
 
 (defn- shut-roots!
   "T21/Z#40/Z#68: a released world takes no new root. Host items are refused
    at ingress, but a cleanup slice may still run host operations of its own
    world (Z#40: write, deliver, post, release, close); an observe or a pin
    from there would add a root after T21 revoked them, and a computation it
-   demands could run after the world completed. The refusal throws to a
-   caller still waiting on the operation (`m`, its calling frame). An item
-   admitted before T21 but processed after it, in a turn another thread
-   drains, is revoked as T21 revokes roots instead (true): its observe
-   callback receives ::released, its pin is dropped. Thrown there, the
-   refusal would reach the draining thread, not the caller."
+   demands could run after the world completed. The refusal reaches a
+   caller still in the operation (`m`, its calling frame): the item leaves
+   it in `m` (`:refused`) and the caller throws it once the item returned
+   (`refused!`). Thrown in the item, it would be lost when the caller's own
+   thread processes the item in a turn, where a throw is isolated. An item
+   admitted before T21 but processed after it, after its caller returned or
+   in a turn another thread drains, is revoked as T21 revokes roots instead
+   (`:revoked`): its observe callback receives ::released, its pin is
+   dropped."
   [w m]
   (when (g w rw/W-RELEASED)
-    (if (in-calling-frame? m) (throw (released-ex)) true)))
+    (if (in-calling-frame? m)
+      (do (vreset! m (released-ex)) :refused)
+      :revoked)))
 
 (defn observe!
   "T8: `cb` receives (value err?) with its newest pending result. Returns an unobserve fn."
@@ -5124,28 +5139,31 @@
         ev (volatile! nil)
         m (calling-frame)]
     (when-not (g w rw/W-RELEASED) (require-body!))
-    (when (g w rw/W-UNBORN) (throw (unborn-ex)))
+    ;; T21 first: a released (E4-discarded) instance refuses with ::released
+    (when (and (g w rw/W-UNBORN) (not (g w rw/W-RELEASED))) (throw (unborn-ex)))
     (admit-change! w)
     (try
       (gated w
-             (cond
-               (shut-roots! w m)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
-               ;; C2: sealed meanwhile (admitted before the seal)
-               (host-sealed? w)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
-               :else
-               (let [d (row-of h)]
-                 (if (stream? d)
-                   ;; a stream is read through its positions (as value-async, C0)
-                   (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-                   (let [e (link! w rw/EK-OBSERVE cb d 0)]
-                     (vreset! ev e)
-                     (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
-                     (deliver-observe! w e)
-                     (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
-                     (demand! w d))))))
+             (case (shut-roots! w m)
+               :refused nil
+               :revoked (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+               (cond
+                 ;; C2: sealed meanwhile (admitted before the seal)
+                 (host-sealed? w)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
+                 :else
+                 (let [d (row-of h)]
+                   (if (stream? d)
+                     ;; a stream is read through its positions (as value-async, C0)
+                     (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                     (let [e (link! w rw/EK-OBSERVE cb d 0)]
+                       (vreset! ev e)
+                       (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
+                       (deliver-observe! w e)
+                       (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
+                       (demand! w d)))))))
       (finally (leave-calling-frame! m)))
+    (refused! m)
     (fn []
       (withdraw!
        (fn []
@@ -5174,7 +5192,8 @@
                  (hs/mput! pins (id-of x) [x (inc n)])
                  (ref-inc! x)
                  (commit! w [:pin (g x rw/ID)]))))
-      (finally (leave-calling-frame! m))))
+      (finally (leave-calling-frame! m)))
+    (refused! m))
   h)
 
 (defn unpin! [h]
@@ -7605,7 +7624,13 @@
    savepoint resource and parks on it (T17), and a publication is offered to
    the handler, holding a frozen basis of the world at this commit; without
    one the effect is the identity on `payload`. The resource has no
-   controller: cancelled, it joins at once."
+   controller: cancelled, it joins at once. No savepoint is armed in a
+   released world (T21, §8.2 S1): a run still live after the release (held
+   by an open explicit scope outside the root scope's subtree, or by a
+   pending publication) fails the effect with ::released in its body,
+   before any state change, as a creation there throws. A run that is not
+   live was cancelled by T21's Rule R and unwinds instead. Other resources
+   (timer, offload, op, external) still arm: they complete on their own."
   [site payload k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
@@ -7616,6 +7641,7 @@
                 (nil? h) (k payload)
                 (comp? (rv w (g r rw/R-OF))) (ek (ex-info "savepoint in a computation body is not supported" {}))
                 (> (long (or (aget (ctx) 2) 0)) 1) (ek (ex-info "savepoint in a nested slice is not supported yet" {}))
+                (g w rw/W-RELEASED) (ek (released-ex))
                 :else
                 (arm-and-park! r :savepoint k ek
                                (fn [w z]
@@ -7661,22 +7687,37 @@
   (require-body!)
   (compare-and-set! state expected claimed))
 
+(defn- admit-owner!
+  "Admission of an owner's operation on its world's own publication (S2,
+   S7, S9): refused as any host admission in a shut world (a frozen basis,
+   an unpublished F7 child), but not for a release. T21 keeps a pending
+   publication a root until its owner ends it, so whether its savepoint is
+   still armed is decided in the item, under the gate; a check of the
+   release before the item would race T21 committing meanwhile."
+  [w]
+  (when (and (g w rw/W-SHUT) (not (g w rw/W-RELEASED))) (admit-world! w)))
+
 (defn resume!
-  "S2: continues the publication's savepoint with `v`, at most once."
+  "S2: continues the publication's savepoint with `v`, at most once. In a
+   released world its own pending publication can still be resumed: the
+   savepoint is an outstanding resource, whose completion T21 admits."
   [pub v]
   (require-body!)
   (let [state (:state pub)
         w (publication-world pub false)]
     (when (= :pending @state)
       (when w
-        (gated w
-               (when (= :pending @state)
-                 (let [zid (:act pub)]
-                   (if-let [z (sp-res w zid)]
-                     (do (reset! state :resumed)
-                         (let-go-world! pub)
-                         (sp-fire! w z v))
-                     (refuse! w [:resource-fire zid]))))))))
+        (admit-owner! w)
+        (admit-host-domain! w false)
+        (ingress* w
+                  #(when (= :pending @state)
+                     (let [zid (:act pub)]
+                       (if-let [z (sp-res w zid)]
+                         (do (reset! state :resumed)
+                             (let-go-world! pub)
+                             (sp-fire! w z v))
+                         (refuse! w [:resource-fire zid]))))
+                  false))))
   nil)
 
 (defn- abandon-act!
@@ -7685,7 +7726,7 @@
   [w zid state on-accept]
   (when (= :pending @state)
     ;; S7 is release-like, including when called from a local finalizer.
-    (admit-world! w)
+    (admit-owner! w)
     (dispatch-after! w
                      #(when (= :pending @state)
                         (if-let [z (sp-res w zid)]

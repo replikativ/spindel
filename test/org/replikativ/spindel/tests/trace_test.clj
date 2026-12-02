@@ -73,3 +73,36 @@
       (is (nil? cw) "not inside any world")
       (is (some? seed) "so it may read a world's state"))
     ((sp/close! s) identity identity)))
+
+(defn- released-between-end-and-delivery
+  "`(f)` with every session end delivered only after its world's owner
+   released it (T21): the interleaving where a run's task returned, its
+   end was observed with the result, and a release landed before the
+   result handler read the world."
+  [f]
+  (let [dispatch @#'sp/dispatch-terminal!]
+    (with-redefs-fn {#'sp/dispatch-terminal!
+                     (fn [s w hs site payload]
+                       (core/release-world! w)
+                       (loop [n 0]
+                         (when (and (not (core/released? w)) (< n 400))
+                           (Thread/sleep 5) (recur (inc n))))
+                       (dispatch s w hs site payload))}
+      f)))
+
+(deftest a-run-whose-root-is-released-before-its-end-is-delivered-rejects
+  ;; T21: the release reaches the run; its trace is gone with the world
+  (let [w (core/world) s (sp/open! w)
+        [k e] (released-between-end-and-delivery
+               #(run-op (trace/run s program trace/payload-policy)))]
+    (is (= :err k))
+    (is (:spindel/released (ex-data e)))))
+
+(deftest a-replay-whose-fork-is-released-before-its-end-is-delivered-rejects
+  (let [w (core/world) s (sp/open! w)
+        [_ t] (run-op (trace/run s program trace/payload-policy))
+        [k e] (released-between-end-and-delivery
+               #(run-op (trace/replay t :b (trace/keep-policy trace/payload-policy))))]
+    (is (= :err k))
+    (is (:spindel/released (ex-data e)))
+    ((sp/close! s) identity identity)))

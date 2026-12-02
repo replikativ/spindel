@@ -121,8 +121,7 @@
   "Runs every step; returns {:steps [{:step :ops :ssr :runs :item-runs}] ...}
    with the control object, the census after unmount and the leftovers."
   [env]
-  (let [w (:w env)
-        log (:log (:mock env))
+  (let [log (:log (:mock env))
         todos (core/signal [])
         mode (core/signal :all)
         runs (atom 0)
@@ -150,7 +149,7 @@
        :ctl ctl
        :sources [todos mode]                ; the host holds them through the census
        :census #?(:clj (census env) :cljs nil)
-       :idle? (fx/call! env #(core/idle? w))
+       :idle? (fx/idle! env)
        :leftovers (fx/leftovers env state)
        :violations (fx/violations)})))
 
