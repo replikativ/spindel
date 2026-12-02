@@ -47,6 +47,9 @@ spindel.skip).
 | 2026-12-01 | `3feb14ce` | formal suite (roots 5 and 6, `Item.inherit`, merged with #396) | `clojure -M:test`: 400 tests, 211,715 assertions; 18,362 kernel-checked theorems | pass, including the fingerprints re-pinned for `Item.inherit`, the derived-world cells and T21/GK |
 | 2026-12-01 | `3feb14ce` | oracle (spec §0), savepoint fragments in the default pool | `clojure -M:oracle '{:seed 20261210 :count 250}'`: 250 programs; 54 savepoint fragments (`:savepoint-cycle` 15, `-fork` 21, `-instance` 18); and the three alone (`{:pool :model-gap :count 96 :seed 20261209}`, now `:savepoint`, at 77841054): 96 programs, 288 schedules, against engine-v2 9a2cd9b8 | pass: strict replay |
 | 2026-12-01 | `3feb14ce` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
+| 2026-12-02 | `20e1c832` | formal suite (review of #404: task-run guard, projected roots 5 and 6, samples 88-91) | `clojure -M:test`: 403 tests, 211,827 assertions; 18,362 kernel-checked theorems | pass; sample 91's two known gaps pinned (`savepoint-root-sample-91-known-gaps`) |
+| 2026-12-02 | `20e1c832` | oracle (spec §0), roots 5 and 6 projected | `clojure -M:oracle '{:seed 20261211 :count 250}'`: 250 programs against engine-v2 9a2cd9b8 | pass: strict replay |
+| 2026-12-02 | `20e1c832` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
 | 2026-12-01 | `57bd653d` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs | pass: identical journals |
 
 ## Items

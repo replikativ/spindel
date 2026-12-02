@@ -63,6 +63,15 @@ spindel.skip)."
   {:date "2026-12-01" :commit "3feb14ce" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "20e1c832" :gate "formal suite (review of #404: task-run guard, projected roots 5 and 6, samples 88-91)"
+   :run "`clojure -M:test`: 403 tests, 211,827 assertions; 18,362 kernel-checked theorems"
+   :result "pass; sample 91's two known gaps pinned (`savepoint-root-sample-91-known-gaps`)"}
+  {:date "2026-12-02" :commit "20e1c832" :gate "oracle (spec §0), roots 5 and 6 projected"
+   :run "`clojure -M:oracle '{:seed 20261211 :count 250}'`: 250 programs against engine-v2 9a2cd9b8"
+   :result "pass: strict replay"}
+  {:date "2026-12-02" :commit "20e1c832" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
