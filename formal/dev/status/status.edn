@@ -54,6 +54,15 @@ spindel.skip)."
   {:date "2026-12-01" :commit "57bd653d" :gate "oracle (spec §0)"
    :run "`clojure -M:oracle '{:seed 20261204 :count 250}'`: 250 programs, 198 `[:rerun c]` commits, at load about 22"
    :result "pass"}
+  {:date "2026-12-01" :commit "3feb14ce" :gate "formal suite (roots 5 and 6, `Item.inherit`, merged with #396)"
+   :run "`clojure -M:test`: 400 tests, 211,715 assertions; 18,362 kernel-checked theorems"
+   :result "pass, including the fingerprints re-pinned for `Item.inherit`, the derived-world cells and T21/GK"}
+  {:date "2026-12-01" :commit "3feb14ce" :gate "oracle (spec §0), savepoint fragments in the default pool"
+   :run "`clojure -M:oracle '{:seed 20261210 :count 250}'`: 250 programs; 54 savepoint fragments (`:savepoint-cycle` 15, `-fork` 21, `-instance` 18); and `{:pool :savepoint :count 96 :seed 20261209}`: 96 programs, 288 schedules, against engine-v2 9a2cd9b8"
+   :result "pass: strict replay"}
+  {:date "2026-12-01" :commit "3feb14ce" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
