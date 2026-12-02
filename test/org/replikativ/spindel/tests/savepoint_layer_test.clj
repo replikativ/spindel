@@ -144,6 +144,24 @@
        ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:err %]))
        (is (= [:ok nil] (deref closed 1000 ::timeout)) "closing over a released root")))))
 
+(deftest a-savepoint-a-cancelled-parent-ended-is-a-no-op
+  ;; not a release: the parked run's parent is cancelled (T14 reaches its
+  ;; run scope), so its publication ends `:abandoned`. Resuming or abandoning
+  ;; it does nothing (no ::not-pending); its basis stays an anchor
+  (let [w (core/world) pending (atom nil) [es hs] (ends)
+        s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})
+        t (sp/start! s #(task (core/await (task (sp/savepoint :choose nil)))))]
+    (is (wait-until #(some? @pending)))
+    (core/cancel-task! t)
+    (is (wait-until #(not (sp/pending? @pending))))
+    (is (nil? (sp/resume @pending 1)))
+    (is (nil? (sp/abandon @pending)))
+    (is (sp/anchor? @pending))
+    (is (wait-until #(seq @es)))
+    (is (= [[:abandoned w]] @es))
+    (sp/dispose @pending)
+    ((sp/close! s) identity identity)))
+
 (deftest a-run-in-a-released-root-rejects
   ;; a trace run waiting at a savepoint settles when its root is released
   (let [w (core/world) s (sp/open! w)

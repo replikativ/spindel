@@ -163,3 +163,18 @@
     (is (= :error k))
     (is (= "policy failed" (ex-message e)))
     ((sp/close! s) identity identity)))
+
+(deftest a-run-cancelled-before-its-decision-ends-with-its-own-end
+  ;; the policy cancels the parked site's task before it decides: the
+  ;; decision's resume does nothing, and the run ends with its own
+  ;; cancellation, not a ::not-pending refusal
+  (let [w (core/world) s (sp/open! w) child (atom nil)
+        policy (fn [_ _] (core/cancel-task! @child) {:value 1})
+        [k e] (run-op (trace/run s #(task (let [c (task (sp/savepoint :choose 1))]
+                                            (reset! child c)
+                                            (core/await c)))
+                                 policy))]
+    (is (= :err k))
+    (is (core/cancelled? e) (pr-str e))
+    (is (not= ::sp/not-pending (:type (ex-data e))))
+    ((sp/close! s) identity identity)))
