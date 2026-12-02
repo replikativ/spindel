@@ -169,11 +169,13 @@
     {:fork-depth (apply max (vals depths))
      :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted
                             :creator-task-cycle :scope-cycle :m2-cycle :fg-task :fg-task-acyclic :fg-chain :fg-chain-cycle} (constantly 1))
+                 ;; with-scope's region and the finally clause's
+                 (max-arg #{:scoped-cleanup-task} (constantly 2))
                  (max-arg #{:scoped-task} first))
      :width (max width (max-arg #{:chain-reader :stale-adoption :dup-member} (constantly 2)))
      :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
 
-(defn- execute! [{:keys [worlds handles publications results boundaries trace]} w
+(defn- execute! [{:keys [worlds handles publications results boundaries trace pub-ops]} w
                  {:keys [id world op args]}]
   (let [get-result #(get @results %)
         handle (fn [k]
@@ -393,6 +395,10 @@
                       (await k)))]
         (vreset! self h)
         (out h))
+      ;; T21 wind-down (spec T21, option C): C's task K parks inside an explicit scope, so the scope's
+      ;; nearest run is a computation-owned task's
+      :comp-scope (let [g (handle a)]
+                    (out (spin (let [k (task (core/with-scope (await g)))] (await k)))))
       ;; sample 91's shape: C awaits a fork-local task L (parked on `d`) after creating K, whose task T awaits
       ;; C; K parks at a savepoint. A derived world inherits L's run and retires it first (T28, §8.1 F6)
       :savepoint-cycle-local
@@ -426,6 +432,16 @@
             op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
         (out (task (try b (finally (core/await-finalization op))))))
+      ;; T21's wind-down keeps a run executing a finally clause (option C): its run scope and the explicit scope
+      ;; around the clause stay open (the explicit scope makes the run scope own a row, so the projection shows it)
+      :scoped-cleanup-task
+      (let [ack (volatile! nil)
+            op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
+        (put ack)
+        (out (task (core/with-scope (try b (finally (core/await-finalization op)))))))
+      ;; a task parked inside an explicit scope, with a finally clause: cancelled, it is done and in cleanup, not yet
+      ;; in its finally clause, until its cleanup slice enters the clause
+      :finally-task (let [d (handle a)] (out (task (try (core/with-scope (await d)) (finally nil)))))
       :close-task (let [target (@worlds a)]
                     (out (task (try b (finally (core/await-finalization (core/close-world! target)))))))
       :finish-cleanup ((first @(get-result a)) b)
@@ -479,7 +495,22 @@
                      (vswap! boundaries assoc id {:kind :instance :from world :at idx})
                      (vswap! worlds assoc id child))
       :activate (core/activate! w a)
-      :resume (core/resume! (get-result a) b)
+      ;; S2, S7, S9 on the publication of this world. Before the call, the engine's publication state and the
+      ;; world's log length: the oracle checks that the model's `pub-pending` (its savepoint armed at that commit)
+      ;; is the engine's `:pending` (spindel.oracle.generated `pub-op-failure`, docs/readings.md L2-3)
+      (:resume :abandon :dispose)
+      (let [pub (get-result a)
+            ;; the publication's world (the instruction may run on another world's host)
+            k (some (fn [[k p]] (when (identical? p pub) k)) @publications)]
+        (vswap! pub-ops conj {:world k :log-length (count (verify/log (@worlds k))) :act (:act pub) :op op
+                              :pending? (= :pending @(:state pub))})
+        (case op
+          :resume (core/resume! pub b)
+          :abandon (core/abandon! pub)
+          :dispose (core/dispose! pub)))
+      ;; S3 of a disposed publication is refused (the basis is gone)
+      :instantiate-disposed (put (try (core/instantiate (get-result a)) :instantiated
+                                      (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e)))))
       (:observer-value :join-count :fence) nil)))
 
 (defn- check! [failures {:keys [results]} {:keys [id op args]}]
@@ -496,6 +527,7 @@
                                 (when (not= b calls) {:expected b :actual calls}))
                   :publication (when-not found {:expected :publication :actual nil})
                   :merge (when-not (true? found) {:expected true :actual found})
+                  :instantiate-disposed (when-not (= :disposed found) {:expected :disposed :actual found})
                   :refused-delivery (when-not (and (= :deliver (first (:item found)))
                                                    (false? (:accepted found)) (:preserved? found))
                                       {:expected :refusal :actual found})
@@ -531,9 +563,7 @@
         failures (volatile! [])
         trace (volatile! [])
         worlds (volatile! {:root nil})
-        ;; every publication the handler saw, in order (`:publications` keeps each world's last one)
-        all-publications (volatile! [])
-        state {:worlds worlds :trace trace :handles (volatile! {}) :publications (volatile! {})
+        state {:worlds worlds :trace trace :handles (volatile! {}) :publications (volatile! {}) :pub-ops (volatile! [])
                :results (volatile! {}) :boundaries (volatile! {:root {:kind :root}})}
         hook (verify/delivery-coherence-hook
               (fn [w item]
@@ -573,7 +603,6 @@
         (core/install-handlers! root {:generated (fn [p]
                                                  (let [w (:world p)
                                                        label (some (fn [[k v]] (when (identical? w v) k)) @worlds)]
-                                                   (vswap! all-publications conj p)
                                                    (vswap! (:publications state) assoc label p)))})
         (vreset! worlds {:root root})
         (try
@@ -590,7 +619,7 @@
                                                        (execute! state w cmd)
                                                        [:ok nil]
                                                        (catch #?(:clj Exception :cljs :default) e [:error e]))))))
-                            (when (#{:read :observer-value :merge :refused-delivery :publication :cleanup-task :close-task :change :rerun :close-request :join-count :fence} op)
+                            (when (#{:read :observer-value :merge :refused-delivery :instantiate-disposed :publication :cleanup-task :scoped-cleanup-task :close-task :change :rerun :close-request :join-count :fence} op)
                               (await-reply! scheduler reply id)
                               (drain! scheduler)
                               (check! failures state cmd))
@@ -604,13 +633,8 @@
         (drain! scheduler)
         (let [settled (checkpoint @worlds :settled)
               ids (handle-ids @(:handles state))
-              ;; a pending publication stays a root after T21 (§3.1 root 6) until its owner ends it, so the
-              ;; host disposes of the ones still pending (S9: abandoned first, S7) before it releases the worlds;
-              ;; `:keep-publications?` (recorded samples 88-90) releases with them pending
-              _ (when-not (:keep-publications? schedule)
-                  (doseq [p @all-publications]
-                    (when-let [w (:world p)] (core/host! w (fn [] (core/dispose! p))))))
-              _ (drain! scheduler)
+              ;; the worlds are released with their publications still pending: T21's wind-down cancels the
+              ;; parked runs (spec T21, §8.2 option C), so the oracle replays it
               _ (doseq [[_ w] (sort-by (comp - core/world-id val) @worlds)]
                   (core/release-world! w))
               _ (drain! scheduler)
@@ -634,4 +658,4 @@
                                     [k (assoc (get @(:boundaries state) k)
                                               :log log :engine-id (core/world-id w) :refusal-state? true)]))) @worlds)]
           {:family family :close-events events :observations [settled obs] :failures @failures
-           :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids})))))
+           :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids :pub-ops @(:pub-ops state)})))))

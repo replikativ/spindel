@@ -46,8 +46,8 @@
 ;; ===========================================================================
 
 (a/theorem l5-cur-ok [w :- World, c :- CompRow]
-  (=> (= (i10-current w) true) (List.Mem c (:comps w)) (= (cur-ok w c) true))
-  (intros h mc)
+  (=> (= (i10-current w) true) (= (:released w) false) (List.Mem c (:comps w)) (= (cur-ok w c) true))
+  (intros h hrel mc)
   (have hs := (i10-current-exempt-well-formed _ _ w h))
   (cases hrf (run-find w (:run c)))
   (case [none] (simp only [cur-ok hrf]))
@@ -56,44 +56,46 @@
     (have hid := (tbl-find-id RunRow run-id (:run c) r (:runs w) hrf))
     (have hid2 (= (:id r) (:run c))) (exact hid)
     (have hz := (run-id-pos w r hs mr))
-    (have hk0 (= (reach-mem (:id (i10-current-run-key r)) (List.nil Nat)) false)) (rfl)
-    (have pc := (rc-parts _ _ (i10-current-run-key r) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w r c h mr mc) hk0))
-    (have ho := (rof-is (i10-current-run-key r) (i10-current-comp-key c) (And.right pc) hz hid2))
-    (have ho2 (= (Nat.beq (:of (i10-current-run-key r)) (:id (i10-current-comp-key c))) true)) (rw [ho]) (exact (Nat.beq_refl _))
+    (have hk0 (= (reach-mem (:id (i10-current-run-key (:released w) r)) (List.nil Nat)) false)) (rfl)
+    (have pc := (rc-parts _ _ (i10-current-run-key (:released w) r) (i10-current-comp-key c) (i10-current-exempt-rc _ _ w r c h mr mc) hk0))
+    (have ho := (rof-is (i10-current-run-key (:released w) r) (i10-current-comp-key c) (And.right pc) hz hid2))
+    (have ho2 (= (Nat.beq (:of (i10-current-run-key (:released w) r)) (:id (i10-current-comp-key c))) true)) (rw [ho]) (exact (Nat.beq_refl _))
     (cases he (Nat.beq (:epoch r) (:epoch c)))
     (case [false] (simp only [cur-ok hrf he Bool.not_false Bool.true_or]))
     (case [true]
-      (have he2 (= (Nat.beq (:epoch (i10-current-run-key r)) (:epoch (i10-current-comp-key c))) true)) (exact he)
-      (have ce := (cur-eq _ (i10-current-run-key r) (i10-current-comp-key c) (And.left pc) ho2 he2))
+      (have he2 (= (Nat.beq (:epoch (i10-current-run-key (:released w) r)) (:epoch (i10-current-comp-key c))) true)) (exact he)
+      (have ce := (cur-eq _ (i10-current-run-key (:released w) r) (i10-current-comp-key c) (And.left pc) ho2 he2))
       (have cf := (And.right (And.right ce)))
-      (simp only [cur-fin i10-current-run-key i10-current-comp-key reach-mem run-alive Bool.false_or] at cf)
+      (simp only [cur-fin i10-current-run-key i10-current-comp-key reach-mem run-alive hrel Bool.and_false Bool.or_false Bool.false_or] at cf)
       (simp only [cur-ok hrf he Bool.not_true Bool.false_or])
       (exact cf))))
 
-(a/theorem l5-h-cur [w :- World] (=> (= (i10-current w) true) (= (h-cur w) true))
-  (intro h)
+;; h-cur needs an unreleased world: T21's wind-down leaves a computation's cancelled current run in cleanup with
+;; C.done-epoch < C.epoch (I10's E2, wu). In a released world L5 is vacuous (spec §6 L5).
+(a/theorem l5-h-cur [w :- World] (=> (= (i10-current w) true) (= (:released w) false) (= (h-cur w) true))
+  (intros h hrel)
   (simp only [h-cur])
-  (exact (all-of-mem CompRow _ (:comps w) (fn [c :- CompRow, mc :- (List.Mem c (:comps w))] (l5-cur-ok w c h mc)))))
+  (exact (all-of-mem CompRow _ (:comps w) (fn [c :- CompRow, mc :- (List.Mem c (:comps w))] (l5-cur-ok w c h hrel mc)))))
 
 ;; L5 (safety half) on every world the step reaches from chain-to-i10-current: h-cur is discharged, h-mark and
 ;; h-mem remain hypotheses (tripwire-checked; see notes/history/PLAN.md, branch l5, for their proof plan)
 (a/theorem l5-safety-chain-to-i10-current [w :- World, c0 :- Nat, c :- CompRow]
-  (=> (= (chain-to-i10-current w) true) (= (quiescent w) true) (= (h-mark w) true) (= (h-mem w) true)
+  (=> (= (chain-to-i10-current w) true) (= (:released w) false) (= (quiescent w) true) (= (h-mark w) true) (= (h-mem w) true)
       (= (comp-find w c0) (Option.some CompRow c)) (= (comp-waiting c) true)
       (none-blocked w c0) (none-eligible w c0) (tasks-blocked w c0) False)
-  (intros h hq hk hme hf hw n1 n2 n3)
+  (intros h hrel hq hk hme hf hw n1 n2 n3)
   (have p := (chain-to-i10-current-parts w h))
-  (exact (l5-safety w c0 c (And.left p) hq (l5-h-cur w (And.right p)) hk hme hf hw n1 n2 n3)))
+  (exact (l5-safety w c0 c (And.left p) hq (l5-h-cur w (And.right p) hrel) hk hme hf hw n1 n2 n3)))
 
 (a/theorem l5-step-chain-to-i10-current [w :- World, it :- Item, c0 :- Nat, c :- CompRow]
-  (=> (= (chain-to-i10-current w) true)
+  (=> (= (chain-to-i10-current w) true) (= (:released (:world (world-step w it))) false)
       (= (quiescent (:world (world-step w it))) true) (= (h-mark (:world (world-step w it))) true)
       (= (h-mem (:world (world-step w it))) true)
       (= (comp-find (:world (world-step w it)) c0) (Option.some CompRow c)) (= (comp-waiting c) true)
       (none-blocked (:world (world-step w it)) c0) (none-eligible (:world (world-step w it)) c0)
       (tasks-blocked (:world (world-step w it)) c0) False)
-  (intros h hq hk hme hf hw n1 n2 n3)
-  (exact (l5-safety-chain-to-i10-current (:world (world-step w it)) c0 c (step-chain-to-i10-current w it h) hq hk hme hf hw n1 n2 n3)))
+  (intros h hrel hq hk hme hf hw n1 n2 n3)
+  (exact (l5-safety-chain-to-i10-current (:world (world-step w it)) c0 c (step-chain-to-i10-current w it h) hrel hq hk hme hf hw n1 n2 n3)))
 
 ;; ---- h-mem as a step invariant: at a non-quiescent point a task member's run may be running,
 ;; so the fact the step keeps says "alive"; at a quiescent point alive means parked
@@ -168,14 +170,15 @@
              (fn [y :- Nat, my :- (List.Mem y (blocked-deps w (:id c))), hy :- (= (mem-y-ok2 w (:id c) y) true)] (mem-y-q w (:id c) y hs hq hy))
              b))))
 
-;; L5 from chain-to-i10-current and the two step invariants h-mark and h-mem2 (both tripwire-checked at every step)
+;; L5 from chain-to-i10-current and the two step invariants h-mark and h-mem2 (both tripwire-checked at every step),
+;; in an unreleased world (in a released world L5 is vacuous, spec §6 L5)
 (a/theorem l5-safety-inv [w :- World, c0 :- Nat, c :- CompRow]
-  (=> (= (chain-to-i10-current w) true) (= (quiescent w) true) (= (h-mark w) true) (= (h-mem2 w) true)
+  (=> (= (chain-to-i10-current w) true) (= (:released w) false) (= (quiescent w) true) (= (h-mark w) true) (= (h-mem2 w) true)
       (= (comp-find w c0) (Option.some CompRow c)) (= (comp-waiting c) true)
       (none-blocked w c0) (none-eligible w c0) (tasks-blocked w c0) False)
-  (intros h hq hk hme hf hw n1 n2 n3)
+  (intros h hrel hq hk hme hf hw n1 n2 n3)
   (have hs := (acts-parked-well-formed w (And.left (chain-start-parts w (And.left (chain-to-i10-current-parts w h))))))
-  (exact (l5-safety-chain-to-i10-current w c0 c h hq hk (h-mem-of2 w hs hq hme) hf hw n1 n2 n3)))
+  (exact (l5-safety-chain-to-i10-current w c0 c h hrel hq hk (h-mem-of2 w hs hq hme) hf hw n1 n2 n3)))
 
 ;; ===========================================================================
 ;; Part B. I5's dep-final clause as the model has it (tripwire)

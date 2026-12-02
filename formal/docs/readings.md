@@ -127,11 +127,19 @@ run owns an armed `:savepoint` resource in `W-ARMED` or named by `W-PENDING-ACT`
 `savepoint-held?`. T17 inserts the row with handles 0; the host's handle count on it (`new-pub-handle`) is
 bookkeeping no retention reads: roots key on the armed resource, own publications are no §3.4 admission and are
 outside `all-ids` (publications are host data, §8.2). T21 abandons the pending activation
-(root 5) with the host's roots, but keeps the own publications: the spec's T21 row revokes observe callbacks, pins
-and `pending-activation` only, and the engine's `release-world*` keeps `W-ARMED`. So a pending publication stays a
-root after T21 until it is resumed or abandoned (decided 2026-12-01; the model cleared them before, which the
-fidelity replay against the engine of spindel#396 showed). GK (`host-roots-revoked-pending-rest`) states, once
-released, no pending activation, no pin and no host-creditor edge, and nothing about publications.
+(root 5) with the host's roots and keeps the own publication rows (the spec's T21 row revokes observe callbacks,
+pins and `pending-activation`; the engine's `release-world*` keeps `W-ARMED`), but since spindel#405 its wind-down
+cancels every run, the parked run of a pending publication included: its savepoint resource goes to cancelling,
+so `armed-pub` is false and root 6 is empty after T21 (`release-world-raw`, `formal/src/spindel/engine.clj`;
+samples 88 and 90, regenerated against engine-v2 e98a3a1d, replay it strictly; before #405 the engine kept the
+parked run and its savepoint armed, decided 2026-12-01). GK (`host-roots-revoked-pending-rest`) states, once
+released, no pending activation, no pin and no host-creditor edge; GK's savepoint clause (`savepoints-revoked`,
+`formal/src/spindel/completion/quiet.clj` Part C, a conjunct of `quiet-world-inv`) states, once released, that no
+resource is an armed savepoint, so root 6 is empty. Its T21 case: the wind-down leaves no run alive
+(`t21-no-alive-run`), and an armed savepoint's owner run exists (I1's R1) and is alive (the step invariant
+`savepoint-owner-alive`, `formal/src/spindel/completion/savepoint_owner.clj`: every run row with the owner's id is
+alive, no computation's run and lists the resource), so none is left (`t21-no-held-savepoint`); after T21 no step
+arms one (T17's `arm-allowed`) and a resource edit only cancels, fires or deletes.
 A derived world (fork, fork effect, instance) starts with `Item.inherit z` (`t-inherit`): its own publications
 start empty (§8.1; the parent's savepoints are dormant there, root 6 stays with the parent) and its pending
 activation is z (the instance's savepoint resource, 0 for a fork); Rule R follows at once, as after every item.
@@ -141,7 +149,8 @@ Checked by strict replay against engine-v2 9a2cd9b8: the oracle's savepoint frag
 (a fork whose first item observes C; an instance's demotion epoch; a release with a pending publication), recorded
 as samples 88-90 with T21 meeting a pending publication. Both projections carry root 6 (`:armed-pubs`: the own
 publications whose savepoint is armed, the engine's `W-ARMED`) and root 5 (`:pending-activation`, while it names an
-armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed.
+armed savepoint), so the oracle compares the roots themselves. Roots 5 and 6 are closed. Sample 91's root replays
+strictly since #405 (both detach K, §3.3 step 2; the pin of that known gap is a strict-replay assertion now).
 T28 (`[:retire-local]`, Z#77, §8.1 F6): the engine retires a derived world's fork-local runs first and then collects
 what only the parent's publication held, in one commit. The model follows that order (decided 2026-12-02, branch
 `formal/sample-91`): when the base holds runs of fork-local tasks (`has-local`), `derive-world`
@@ -169,12 +178,52 @@ a model refusal is its counterpart. Spec §8.2 S1: "Not after T21 (2026-12-01): 
 world". The engine refuses it: `savepoint-effect!` fails with `::released` in a released world and changes nothing
 (spindel#402, `fix/release-settles-waiters` dda08554; engine test
 `savepoint_test/no-savepoint-is-armed-in-a-released-world`). Before #402 the arm was reachable: T21's root-scope
-cascade does not reach a task owned by a computation's run scope (parent nil), whose run could stay alive after
-T21 and arm. The model allows tasks with owner 0 (reading I1-2), so its invariants do not exclude the case either;
-the guard states the spec's rule. GK does not depend on it (it states nothing about publications).
+cascade did not reach a task owned by a computation's run scope (parent nil), whose run could stay alive after
+T21 and arm. Since #405 T21's wind-down cancels every run, so no normal run (T17 needs one, `run-normal`) survives
+T21 and a released world spawns none (spawns and creations are refused once released, `create-in-scope-refused`):
+the released half of the guard is unreachable after T21 in the model as in the engine. The guard stays as the
+spec's rule. GK's savepoint clause uses it at T17 (`gks-arm-guard`) instead of carrying "no normal run" past T21;
+the computation half gives `savepoint-owner-alive` its "no computation's run" at the arm (`sv-arm-task`).
 Assessment: **sound** (faithful guard: the engine refuses the arm, spec §8.2 S1, #402; approved 2026-12-01).
 The engine test above is the evidence: the refusal throws in the body before any commit, so the engine's log has
 no `[:arm …]` entry to replay, and an oracle sample of that test could not exercise `arm-allowed`.
+
+**R3.1-5. A `with-scope`'s close after T21 finds its scope gone** (`close-absent`, `t-close-scope`,
+`formal/src/spindel/engine.clj`). T21's wind-down (spindel#405) closes every open explicit scope outside the kept
+region (the run scopes of runs that are done or in a `finally`, and the explicit scopes below them) and removes
+it once its subtree is empty. A run that was parked inside such a `with-scope` unwinds after T21 and reaches the
+end of the block: the engine's `close-scope-fx!` accepts the `[:close-scope s]` and changes nothing. The model
+accepts `t-close-scope` on an absent scope row as a no-op (`close-absent`) and refuses it only on an existing scope
+that is not explicit, as before. Spec T16 removes a scope row once its subtree is empty and says nothing of a
+later close; the engine's acceptance is the counterpart. Found by the generated fragment `:wind-down` (seed
+20261221, program 0, before the change).
+Assessment: **sound** (matches the engine; approved 2026-12-02).
+
+**R3.1-6. T21's wind-down rules and what discriminates them** (`wind-kept`, `kept-scopes`, `wind-close`,
+`done-res-cancel`, `formal/src/spindel/engine.clj`). The kept region is the run scopes of runs that are done or in a
+`finally` (the engine's R-ACT done or R-INFIN > 0), read once from the world T21 starts from (the engine's
+snapshot before anything closes), and `done-res-cancel` cancels the resources of a completed (done, mode normal)
+run, as the engine's `cancel!` of a completed run does. Evidence beyond the proofs, by ablation (the rule patched in
+the compiled model, then the generated fragment `:wind-down` alone; `formal/dev/ablation/wind_down.clj`):
+- *kept read live during a close's descent* (every run the close cancels is done when the descent reaches its run
+  scope, so every run scope is kept): diverges at the first program's `[:release-world]` commit (seed 20261233,
+  program 0: a closed task's run scope and the explicit scope below it stay open in the ablation). This is the
+  engine's reason for the snapshot.
+- *the `done` half of `wind-kept` dropped* (kept = in a `finally` only): diverges at seed 20261233, program 3, once
+  the fragment cancels a task with a `finally` clause just before the release, so that T21 finds its run done and
+  in cleanup but not yet in the clause (`:finally-task`); the engine keeps its run scope and the explicit scope in
+  it open, the ablation closes them.
+- *kept re-read between the closes, the closes cancelling inline* (the engine's order): equivalent in the model, and
+  not discriminated (seed 20261233, 96 programs pass). A close cancels only runs of tasks owned in the closed
+  subtree, whose run scopes lie in that subtree and close with it; a computation's run is not cancelled by a
+  close; so no later scope in the list lies below a run an earlier close made done. The model folds every close before the one cancel cascade.
+- *`done-res-cancel`*: not reached by the generator and, as far as we know, not reachable in the model. It needs a
+  run that completes while it owns an armed resource. Every resource is armed by T17 together with a park on it
+  (`arm-park`), the run wakes when that resource fires or is cancelled (a group await's losers are tasks,
+  `then-cancel-losers`), and a savepoint is refused in a computation body; T12's stale-computation branch skips
+  `cancel-res` but its run owns no armed resource for the same reason. The rule stays as the engine's (an
+  unfinished await-op of a completed run, C1, which the model's resources do not have); its proofs carry it.
+Assessment: **sound** (the two discriminated rules diverge when ablated; the other two are argued above).
 
 ### §3.2 Retention edges
 
@@ -519,9 +568,28 @@ Assessment: **sound**. The model is stronger. This is consistent because the Z#6
 in the finalizer boundary, not in an activation. It holds for ordinary items only. The lexical items
 have separate lemmas (`formal/STATUS.md` I9 row).
 
-**I10-1. "Stale and retiring"** is stated through `i10-current` (`formal/src/spindel/inv/i10.clj:78-104`),
+**I10-1. "Stale and retiring"** is stated through `i10-current` (`formal/src/spindel/inv/i10.clj`),
 `alive-run-latest` and `inv-i10-task`. The exemption lists `gxz`/`gkz` are empty at the top level.
 Assessment: **sound**. Not re-verified clause by clause.
+
+**I10-2. E2 allows a wound-down current run.** `i10-current`'s E2 (`cur-fin`), a model strengthening of §6 I10
+(a computation's current run is alive, or C's result is of its epoch), has the further disjunct `wu`: the run is
+unwinding and the world is released. T21's wind-down (spindel#405) cancels every run, a computation's current
+run included; when that run has a `finally` region or an unacknowledged resource it stays in cleanup until T13,
+and Rule R does not demote C (the cleanup entry keeps it live), so C.run names a cancelled run with C.done-epoch <
+C.epoch, as the engine's C-RUN does. Before release no cancel reaches a current computation run of a kept
+computation (the cascade's job condition `ncw`; it is `ncr = ncw or released` now). The spec and the engine are
+unchanged (decided 2026-12-02).
+Scope of the exemption: it is not limited to the runs T21 cancels. Once the world is released, E2 exempts every
+current computation run that is unwinding, whichever cancel made it so: T21's wind-down, and any later cancel in
+the released world, by a cascade of Rule R or of a later transition (the cascade's job condition is `ncw or
+released`; the key's `wu` is
+`run-unwinding r and released`, read at every step, not recorded at T21). Before release E2 is unchanged. So the
+text of the `inv` headlines (`inv-step`, `reach-inv`, and through `sinv`/`pinv`, `sys-reach-inv`) is unchanged, but
+`inv` says less in a released world: there, a computation's current run may be a cancelled run still in cleanup,
+with C.done-epoch < C.epoch. L5's safety half takes `released w = false` for the same reason (L5-2).
+Assessment: **sound**: §6 I10 does not state E2, and the engine leaves exactly this state (C-RUN names the
+cancelled run until T13); the weakening is confined to released worlds.
 
 **I11a-1. Obligations.**
 - Model: `obligations` = runs with open finalizers, open explicit scopes, alive runs, every resource,
@@ -561,6 +629,13 @@ Assessment: **spec aligned**. L1 now lists "in storage (§3.2)" among the outcom
 `l5-safety-total`, `formal/src/spindel/inv/members/step.clj:926-928`).
 Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md` §6 L5).
 
+**L5-2. L5's safety half is stated for unreleased worlds.** `l5-safety-total` (and the `l5-*` lemmas that derive
+`h-cur` from `i10-current`) take `(:released w) = false`. Spec §6 L5: "In a released world L5 is vacuous: T21's
+wind-down leaves no run with `act ≠ done`". The spec quantifies over demanded computations, and a released world
+demands none; the model quantifies over every waiting computation, which after T21 includes one whose current run
+was cancelled and is still in cleanup (I10-2), so the premise states the spec's vacuity explicitly.
+Assessment: **spec aligned** (decided 2026-12-02).
+
 ---
 
 ## §8 Layer 2 and the oracle bridge
@@ -581,6 +656,29 @@ Assessment: **sound**, closed 2026-12-01 (finding F1).
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:
 open-questions item 4.
+
+**L2-3. A publication's pending state is its savepoint's resource** (`pub-pending`, `sys-resume`, `sys-abandon`,
+`pubs-dispose`, SysReach's `dispose`; `formal/src/spindel/layer2/sys.clj`, `top.clj`). The engine's publication
+holds a state (`:pending`, `:resumed`, `:abandoned`, `:consumed`) that leaves `:pending` exactly when its savepoint
+resource is fired (S2) or cancelled (any T14 of the parked run: S7, a closed scope, T21's wind-down since
+spindel#405), and a resume or abandon of a publication that is not pending is a nil no-op (`resume!`,
+`abandon-act!`). The model keeps no state: a publication is pending while its savepoint is armed in its cell's world
+(`pub-pending`, the engine's `sp-res`), and `sys-resume`/`sys-abandon` change nothing otherwise. Abandon keeps the
+basis: an ended publication still instantiates (S3; the engine's S8 of an `:abandoned` publication is S3 per
+instance, and `instantiate` needs only the basis); S9 `dispose` abandons a pending one and then drops the basis
+(`pubs-dispose`, the publication no longer live). `consume` of a pending publication (S8 proper) is not a layer-2
+operation of the model.
+Oracle evidence: the generated fragment `:wind-down` calls S7 or S9 before the release (an instance of the
+abandoned publication; a refused instantiation of the disposed one) and S2, S7 or S9 after it, racing T21's commit
+or after it. Before each call the driver records the engine's publication state and the world's log length;
+`pub-op-failure` (`formal/test/spindel/oracle/generated.clj`) requires `pub-pending` of the replayed model world
+at that commit to equal the engine's `:pending`, so the guards of `sys-resume`, `sys-abandon` and `dispose` act
+exactly when the engine does; the commits themselves (`[:cancel r]`) replay strictly as T14. With `pub-pending`
+patched to true the check fails at once (seed 20261233, program 1: an abandon after T21;
+`formal/dev/ablation/wind_down.clj`). The engine's refused `[:cancel z]` (pending, but the savepoint no longer
+armed at the item) is not reached from the host after T21: the item checks `:pending` first, and T21's cancel of the
+parked run has already ended the publication, so an S7 after the release commits nothing.
+Assessment: **sound** (matches the engine after #405; decided 2026-12-02).
 
 ### Oracle comparison readings (not spec readings, but they decide what "no divergence" means)
 

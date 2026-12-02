@@ -110,7 +110,23 @@
   (intros e me hp) (exact (current-members-host-free xm (set-released w true) e e1 h1 me hp))
   (simp only [revoke-roots])
   (exact (current-members-set-pending-act xm _ 0 (current-members-set-pins xm _ _ (current-members-drop-edges xm (set-released w true) not-host p fr h1)))))
-(tree/restate! H3 '[well-formed-zero-handles])
+(tree/restate! H3 '[well-formed-zero-handles well-formed-done-res-cancel well-formed-nat-fold])
+;; T21's wind-down closes (local closes, no cascade: the cancels are the cascade's jobs), carrying marks-waiting
+(a/theorem current-members-close-scope-keep [xm :- (List Nat), hx :- (List Nat), keep :- (List Nat), w :- World, s :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (close-scope-keep keep w s)) true))
+  (intros hk h)
+  (cases hs (scope-has w s))
+  (case [false] (simp only [close-scope-keep hs]) (exact h))
+  (case [true]
+    (simp only [close-scope-keep hs t16-close-with-subtree])
+    (exact (current-members-remove-if-empty xm _ _ (current-members-close-local xm hx w _ hk h)))))
+(a/theorem current-members-wind-fold [xm :- (List Nat), hx :- (List Nat), keep :- (List Nat), ss :- (List Nat)]
+  (forall [w :- World] (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (nat-fold (close-scope-keep keep) w ss)) true)))
+  (induction ss)
+  (case [nil] (intros w hk h) (simp only [nat-fold]) (exact h))
+  (case [cons s t ih]
+    (intros w hk h) (simp only [nat-fold])
+    (exact (ih _ (marks-waiting-close-scope-keep hx keep w s hk) (current-members-close-scope-keep xm hx keep w s hk h)))))
 (a/theorem current-members-t21-release-world [xm :- (List Nat), hx :- (List Nat), gx :- (List Nat), gk :- (List Nat), w :- World]
   (=> (= (i10-current-exempt gx gk w) true) (= (marks-waiting hx w) true) (= (edge-kinds w) true) (= (current-members xm w) true)
       (= (current-members xm (:world (t21-release-world w))) true))
@@ -119,9 +135,24 @@
   (case [true] (simp only [t21-release-world hr refuse]) (exact h))
   (case [false]
     (simp only [t21-release-world hr accept release-world-raw])
-    (exact (current-members-run-cascade-g xm hx gx gk _ _ (i10-current-exempt-zero-handles gx gk _ (i10-current-exempt-revoke-roots gx gk w hg))
-             (marks-waiting-zero-handles hx _ (marks-waiting-revoke-roots hx w hk)) (edge-kinds-zero-handles _ (edge-kinds-revoke-roots w he))
-             (current-members-zero-handles xm _ (current-members-revoke-roots xm hx w hk he h))))))
+    (have g0 := (i10-current-exempt-zero-handles gx gk _ (i10-current-exempt-revoke-roots gx gk w hg)))
+    (have k0 := (marks-waiting-zero-handles hx _ (marks-waiting-revoke-roots hx w hk)))
+    (have e0 := (edge-kinds-zero-handles _ (edge-kinds-revoke-roots w he)))
+    (have c0 := (current-members-zero-handles xm _ (current-members-revoke-roots xm hx w hk he h)))
+    ;; wind-start: the done runs' resource cancels
+    (have g1 (= (i10-current-exempt gx gk (wind-start w)) true))
+    (exact (i10-current-exempt-nat-fold gx gk done-res-cancel (i10-current-exempt-done-res-cancel gx gk) (tbl-ids run-id (:runs w)) _ g0))
+    (have k1 (= (marks-waiting hx (wind-start w)) true))
+    (exact (marks-waiting-nat-fold hx done-res-cancel (marks-waiting-done-res-cancel hx) (tbl-ids run-id (:runs w)) _ k0))
+    (have e1 (= (edge-kinds (wind-start w)) true))
+    (exact (edge-kinds-nat-fold done-res-cancel edge-kinds-done-res-cancel (tbl-ids run-id (:runs w)) _ e0))
+    (have c1 (= (current-members xm (wind-start w)) true))
+    (exact (current-members-nat-fold xm done-res-cancel (current-members-done-res-cancel xm) (tbl-ids run-id (:runs w)) _ c0))
+    ;; wind-close: the local closes
+    (have c2 (= (current-members xm (wind-close w (wind-start w))) true))
+    (simp only [wind-close]) (exact (current-members-wind-fold xm hx _ _ _ k1 c1))
+    (exact (current-members-run-cascade-g xm hx gx gk _ _ (i10-current-exempt-wind-close gx gk w _ g1)
+             (marks-waiting-wind-close hx w _ k1) (edge-kinds-wind-close w _ e1) c2))))
 
 ;; ===========================================================================
 ;; The assembly: every item keeps current-members (transition), through the host guard (host-guarded-transition) and post (raw)

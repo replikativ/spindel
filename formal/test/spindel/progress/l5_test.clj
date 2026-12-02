@@ -173,7 +173,8 @@
                          (if (or (not d0?) (it/d0-ok? w x) (> k 50)) x (recur (inc k)))))
                 w2 (:world (en/world-step w item))
                 tag (str "seed " seed " run " run " step " i " " (pr-str item))]
-            (is (true? (pr/h-cur w2)) (str "h-cur " tag))
+            ;; h-cur only before T21: the wind-down leaves a cancelled current run in cleanup (L5 vacuous once released)
+            (when-not (:released w2) (is (true? (pr/h-cur w2)) (str "h-cur " tag)))
             (is (true? (pr/h-mark w2)) (str "h-mark " tag))
             (is (true? (l5/h-mem2 w2)) (str "h-mem2 " tag))
             (is (true? (l5/i5-dep-final-mem w2)) (str "i5-dep-final-mem " tag))

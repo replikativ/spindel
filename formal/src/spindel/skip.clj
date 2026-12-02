@@ -12,7 +12,8 @@
             [spindel.inv.marks-step :refer :all]
             [spindel.inv]
             [spindel.inv.members.step]
-            [spindel.completion.quiet-world]))
+            [spindel.completion.quiet-world]
+            [spindel.completion.savepoint-owner]))
 
 (a/theorem sk-ranks [w :- World] (= (ranks-ok (bump w)) (ranks-ok w)) (rfl))
 (a/theorem sk-i7-idle [w :- World] (= (i7-idle-rest (bump w)) (i7-idle-rest w)) (rfl))
@@ -156,4 +157,7 @@
 (a/theorem sk-i3 [w :- World] (= (i3 (bump w)) (i3 w)) (rfl))
 (a/theorem quiet-world-inv-skip [w :- World] (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (bump w)) true))
   (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (simp only [quiet-world-inv Bool.and_eq_true])
-  (exact (And.intro (chain-to-marks-waiting-skip w (And.left h)) (And.right h))))
+  (have r5 := (And.right (And.right (And.right (And.right h)))))
+  (exact (And.intro (chain-to-marks-waiting-skip w (And.left h))
+           (And.intro (And.left (And.right h)) (And.intro (And.left (And.right (And.right h))) (And.intro (And.left (And.right (And.right (And.right h))))
+             (And.intro (And.left r5) (And.intro (savepoint-owner-alive-rest-bump w (And.left (And.right r5))) (And.right (And.right r5))))))))))

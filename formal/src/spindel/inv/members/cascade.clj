@@ -1496,7 +1496,7 @@
   (simp only [rc-ok Bool.or_eq_true] at z) (simp only [rc-ok gk-all reach-mem-append Bool.or_eq_true])
   (cases z) (case [inl z1] (exact (Or.inl (Or.inr z1)))) (case [inr z1] (exact (Or.inr z1)))
   (exact (And.right q))
-  (have a1 (= (tbl-all (i10-current-run-ok gx (gk-all w gk) (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w)) (i10-current-run-keys (:runs w))) true))
+  (have a1 (= (tbl-all (i10-current-run-ok gx (gk-all w gk) (i10-current-comp-keys (:comps w)) (i10-current-task-keys (:tasks w)) (:next-id w)) (i10-current-run-keys (:released w) (:runs w))) true))
   (exact (tbl-all-mono I10CurrentRunKey _ _ g _ (And.left hr)))
   (apply (i10-current-exempt-intro _ _ w hs))
   (simp only [i10-current-exempt-rest i10-current-exempt-keys-ok a1 (And.left (And.right hr)) (And.right (And.right hr)) Bool.and_self]))
@@ -1515,7 +1515,7 @@
 (a/theorem jok-all-g [gx :- (List Nat), gk :- (List Nat), w :- World, js :- (List Job)] (= (tbl-all (job-ok gx (gk-all w gk) w) js) true)
   (apply all-of-mem) (intros j mj)
   (cases j)
-  (case [jcancel x rep] (simp only [job-ok ncw-all-g]))
+  (case [jcancel x rep] (simp only [job-ok ncr ncw-all-g Bool.true_or]))
   (case [jretire x] (simp only [job-ok]))
   (case [jclose s] (simp only [job-ok])))
 ;; Theorem (cascades, current-members): any cascade from a world with i10-current-exempt (any exemption lists), marks-waiting and edge-kinds keeps current-members xm
@@ -1558,7 +1558,7 @@
   (=> (= (marks-waiting hxm w) true) (= (i10-current-exempt gxz gkz w) true) (= (edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-close-scope w s))) true))
   (intros hk hg he h)
   (cases hc (scope-explicit-at w s))
-  (case [false] (simp only [t-close-scope hc refuse]) (exact h))
+  (case [false] (simp only [t-close-scope hc close-absent-world]) (exact h))
   (case [true] (simp only [t-close-scope hc]) (exact (current-members-t16-close-scope xm hxm gxz gkz w s hk hg he h))))
 (a/theorem current-members-t15-resource-ack [xm :- (List Nat), hxm :- (List Nat), gxz :- (List Nat), gkz :- (List Nat), w :- World, z :- Nat]
   (=> (= (marks-waiting hxm w) true) (= (i10-current-exempt gxz gkz w) true) (= (edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (:world (t15-resource-ack w z))) true))
@@ -1585,7 +1585,7 @@
     (case [true]
       (simp only [t-slice-exit hf hx accept t13-retire])
       (exact (current-members-run-cascade-g xm hxm gxz gkz _ _
-               (i10-current-exempt-run-upd gxz gkz w rid run-fin-pop-end run-fin-pop-end-id (fn [q :- RunRow] (Eq.refl (i10-current-run-key q))) hg)
+               (i10-current-exempt-run-upd gxz gkz w rid run-fin-pop-end run-fin-pop-end-id (fn [b :- Bool, q :- RunRow] (Eq.refl (i10-current-run-key b q))) hg)
                (marks-waiting-run-upd hxm w rid run-fin-pop-end run-fin-pop-end-id hk)
                (edge-kinds-run-upd w rid run-fin-pop-end run-fin-pop-end-id he)
                (current-members-run-upd-m xm w rid run-fin-pop-end run-fin-pop-end-id (fn [q :- RunRow] (Eq.refl (:of q))) (fn [q :- RunRow] (Eq.refl (:epoch q)))

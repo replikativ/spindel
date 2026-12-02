@@ -53,7 +53,20 @@
 (def cycle-fragments [:creator-cycle :creator-task-cycle :scope-cycle :dup-member
                       :nested-cycle :m2-cycle :detach-cycle :fg-task :fg-task-acyclic
                       :fg-chain :fg-chain-cycle])
-(def savepoint-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance :savepoint-cycle-local])
+;;   :wind-down           T21's wind-down (spec T21, option C): a host fork F is released (an
+;;                        instruction) holding a task executing a finally clause inside an
+;;                        explicit scope (its cleanup wait finishes after T21: the run is cancelled
+;;                        keeping its boundary, its run scope and that scope stay open), C's task
+;;                        parked inside an explicit scope (closed by the second phase: its nearest
+;;                        run is a computation-owned task's) and a run parked at a savepoint whose
+;;                        publication is still pending (cancelled: root 6 empties); the savepoint
+;;                        cycle is optionally let go first, so only the publication holds it. S7 or S9
+;;                        (abandon, dispose; an instance of an abandoned publication) before the release,
+;;                        S2, S7 or S9 after it (racing T21's commit or after it). The publishing run is
+;;                        the savepoint cycle's or a plain task of F's root scope. Optionally a task
+;;                        with a finally clause is cancelled just before the release.
+(def savepoint-fragments [:savepoint-cycle :savepoint-cycle-fork :savepoint-cycle-instance :savepoint-cycle-local
+                          :wind-down])
 
 ;; The default pool includes the cycle and savepoint fragments.
 (def fragments (into (into base-fragments cycle-fragments) savepoint-fragments))
@@ -466,6 +479,54 @@
             r (add :resume [p y] [p dl])
             done (read! c [x [:k y]] r)]
         (add :unobserve [again] [again done]))
+
+      ;; a host fork F holds all three and is released by an instruction; the cleanup wait finishes after
+      ;; T21, so F's finalizer completes and F completes
+      :wind-down
+      (let [f (add :fork [] [])
+            in (fn [op args needs] (emit! instructions f op args (conj (set needs) f)))
+            target (in :fork [] [])
+            fin (in :scoped-cleanup-task [target x] [target])
+            g (in :deferred [] [])
+            c (in :comp-scope [g] [g])
+            oc (in :observe [c] [c])
+            ;; the publishing run: the savepoint cycle's, or a plain task of F's root scope (its run scope is in
+            ;; the root's subtree: abandoned just before the release, the run is done, not retired, when T21 runs)
+            plain? (.nextBoolean rng)
+            k (if plain? (in :publish [x] []) (in :savepoint-cycle [] []))
+            ok (if plain? k (in :observe [k] [k]))
+            parked (in :fence [] [oc ok fin])
+            p (in :publication [k] [k parked])
+            let-go (if (and (not plain?) (.nextBoolean rng)) (in :unobserve [ok] [ok p]) p)
+            ;; S7/S9 before the release: the parked run is cancelled (`[:cancel r]`); an abandoned publication
+            ;; keeps its basis (an instance of it, released unborn), a disposed one drops it
+            pre (case (.nextInt rng 4)
+                  0 let-go
+                  1 (in :abandon [p] [p let-go])
+                  2 (let [d (in :dispose [p] [p let-go])] (in :instantiate-disposed [p] [p d]))
+                  3 (let [ab (in :abandon [p] [p let-go])
+                          i (in :instantiate [p] [p ab])
+                          touched (emit! instructions i :signal [0] [])]
+                      (emit! instructions i :release-world [] [touched])))
+            ;; optionally a task cancelled just before the release: T21 may find its run done and in cleanup but not
+            ;; yet in its finally clause (kept by the `done` half of `wind-kept`: its run scope stays open)
+            pre (if (.nextBoolean rng)
+                  (let [d2 (in :deferred [] [])
+                        ft (in :finally-task [d2] [d2])
+                        fp (in :fence [] [ft pre])]
+                    (in :cancel [ft] [ft fp]))
+                  pre)
+            released (in :release-world [] [pre])
+            ;; after it (racing T21, or after its commit): S2/S7 of the ended publication change nothing, and
+            ;; disposing it drops the basis
+            ;; from the root's host (F is released: no host turn there); the publication's world stays F
+            settled (if (.nextBoolean rng) (add :fence [] [released]) released)
+            post (case (.nextInt rng 4)
+                   0 settled
+                   1 (add :abandon [p] [p settled])
+                   2 (add :resume [p x] [p settled])
+                   3 (let [d (add :dispose [p] [p settled])] (add :instantiate-disposed [p] [p d])))]
+        (add :finish-cleanup [fin y] [fin post]))
 
       ;; the second shape's instance (K1's publication) is activated first:
       ;; C, K2 and T are garbage there and go before K1 resumes

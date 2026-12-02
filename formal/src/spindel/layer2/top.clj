@@ -6,7 +6,7 @@
       cinv           completion soundness: a live complete cell is ready
       qsinv / qpinv  every live world / basis is quiet-compatible (unborn-released or quiet-world-inv)
       jinv           the host joins are well formed
-    SysReach        the systems reachable from an initial one by the 29 operations of spindel.layer2.sys,
+    SysReach        the systems reachable from an initial one by the 30 operations of spindel.layer2.sys,
                     each with the premises (guards) its preservation theorems take, and by allocator
                     skips (`sys-skip`: an id taken by a sibling world, spindel.skip)
     sys-reach-inv   SysReach cells pubs -> sysinv cells pubs
@@ -71,7 +71,8 @@
   (resume [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [v Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-resume cells pubs p v) pubs])
   (instantiate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [m Nat] [owner Nat] [r (SysReach cells pubs)] [hlp (= (:live (pubs p)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] :where [(sys-instantiate-g cells pubs p m owner) pubs])
   (activate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [m Nat] [v Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells m)) false)] :where [(sys-activate cells m v) pubs])
-  (abandon [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-abandon cells pubs p) (pubs-abandon pubs p)])
+  (abandon [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-abandon cells pubs p) pubs])
+  (dispose [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-abandon cells pubs p) (pubs-dispose pubs p)])
   (merge [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [rv (=> Nat Nat Nat Nat (Option Nat))] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] [hr1 (= (:rpend (cells m)) false)] :where [(sys-merge cells k m rv) pubs])
   (merge-release [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [rv (=> Nat Nat Nat Nat (Option Nat))] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] [hr1 (= (:rpend (cells m)) false)] :where [(sys-merge-release cells k m rv) pubs])
   (seal [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-seal cells k) pubs])
@@ -147,7 +148,11 @@
   (case [abandon cells pubs p r hr0 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-step cells (:cell (pubs p)) (Item.cancel (:run (pubs p))) S) (pinv-abandon pubs p Pp) (cinv-abandon-q cells pubs p S Q Cc) (qsinv-abandon cells pubs p S Q) (qpinv-abandon pubs p QP) (jinv-abandon cells pubs p J))))
+    (exact (sysinv-mk _ _ (sinv-abandon cells pubs p S) Pp (cinv-abandon-q cells pubs p S Q Cc) (qsinv-abandon cells pubs p S Q) QP (jinv-abandon cells pubs p J))))
+  (case [dispose cells pubs p r hr0 ih]
+    (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
+    (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
+    (exact (sysinv-mk _ _ (sinv-abandon cells pubs p S) (pinv-dispose pubs p Pp) (cinv-abandon-q cells pubs p S Q Cc) (qsinv-abandon cells pubs p S Q) (qpinv-dispose pubs p QP) (jinv-abandon cells pubs p J))))
   (case [merge cells pubs k m rv r hr0 hr1 ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
@@ -239,7 +244,8 @@
   (case [resume cells pubs p v r hr0 ih] (exact (rinv-resume cells pubs p v ih hr0)))
   (case [instantiate cells pubs p m owner r hlp hf ih] (exact (rinv-instantiate-g cells pubs p m owner ih)))
   (case [activate cells pubs m v r hr0 ih] (exact (rinv-activate cells m v ih hr0)))
-  (case [abandon cells pubs p r hr0 ih] (simp only [sys-abandon]) (exact (rinv-step cells _ _ ih hr0)))
+  (case [abandon cells pubs p r hr0 ih] (exact (rinv-abandon cells pubs p ih hr0)))
+  (case [dispose cells pubs p r hr0 ih] (exact (rinv-abandon cells pubs p ih hr0)))
   (case [merge cells pubs k m rv r hr0 hr1 ih] (exact (rinv-merge cells k m rv ih hr0)))
   (case [merge-release cells pubs k m rv r hr0 hr1 ih] (exact (rinv-merge-release cells k m rv ih hr0 hr1)))
   (case [seal cells pubs k r hr0 ih] (exact (rinv-seal cells k ih)))

@@ -13,7 +13,8 @@
             [clojure.pprint :as pp]
             [spindel.oracle :as oracle]
             [spindel.oracle.generated.driver :as driver]
-            [spindel.oracle.generated.program :as program]))
+            [spindel.oracle.generated.program :as program]
+            [spindel.layer2.sys :as sys]))
 
 (def ^:private defaults
   {:seed 20261129 :offset 0 :count 10000 :size 4 :seconds 4800
@@ -54,7 +55,20 @@
 (defn- log-coverage [family]
   (frequencies (map (comp first :item) (mapcat :log (vals family)))))
 
-(defn- replay-failure [family observations checked-step close-events]
+;; L2-3: before each S2/S7/S9 call the engine's publication was `:pending` exactly when the model's `pub-pending`
+;; holds of the publishing world at that commit (its savepoint resource armed), so the layer-2 guards of
+;; `sys-resume`, `sys-abandon` and SysReach's `dispose` act exactly when the engine does
+(defn- pub-op-failure [model pub-ops]
+  (some (fn [{:keys [world log-length act pending? op]}]
+          (let [{:keys [res init]} (model world)
+                w (if (zero? log-length) init (nth (:worlds res) (dec log-length)))
+                cell (sys/->Cell w true 0 0 [] false 0 [] false [] [] false false w false)
+                model? (sys/pub-pending (constantly cell) (constantly (sys/->Pub 0 act 0 w true)) 0)]
+            (when (not= pending? model?)
+              {:kind :model-replay :event op :world world :commit log-length :engine-pending pending? :model-pending model?})))
+        pub-ops))
+
+(defn- replay-failure [family observations checked-step close-events pub-ops]
   (or
    (some (fn [[k {:keys [log from at]}]]
            (or (when (and from (not (nat-int? at)))
@@ -82,6 +96,7 @@
                   (when (pos? (:resyncs res 0))
                     {:kind :tooling :event :resync :world k :resyncs (:resyncs res)})))
             model)
+      (pub-op-failure model pub-ops)
       (oracle/check-close-events close-events family model)
       (when-let [obs (first (oracle/check-observations family model observations))]
         (assoc obs :kind :host-model :event (:field obs)))))))
@@ -92,10 +107,10 @@
 
 (defn check-run
   "Check one recorded engine execution, including journals exported by Node."
-  [{:keys [family observations failures trace close-events] :as run} checked-step]
+  [{:keys [family observations failures trace close-events pub-ops] :as run} checked-step]
   (let [allocation (allocator-trace family trace)]
     (assoc run :failure (or (:failure allocation)
-                            (replay-failure (:family allocation) observations checked-step close-events)
+                            (replay-failure (:family allocation) observations checked-step close-events pub-ops)
                             (first failures))
            :commits (log-coverage family))))
 
@@ -307,6 +322,11 @@
     (-> stats
         (update :schedules inc)
         (update :commit-tags #(merge-with + % (:commits run)))
+        ;; S2/S7/S9 calls by kind and the engine's pending state before them; [:cancel _] commits by acceptance
+        (update :pub-ops #(merge-with + % (frequencies (map (juxt :op :pending?) (:pub-ops run)))))
+        (update :cancel-commits #(merge-with + % (frequencies (for [[_ {:keys [log]}] (:family run) e log
+                                                                   :when (= :cancel (first (:item e)))]
+                                                               (if (:accepted e) :accepted :refused)))))
         (update :paths #(merge-with + % paths))
         (update :fragment-paths #(merge-with (partial merge-with +) % fragment-paths))
         (update :requested-schedules #(merge-with + % requested))

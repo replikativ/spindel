@@ -90,6 +90,24 @@ spindel.skip)."
   {:date "2026-12-02" :commit "9b3dceea" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs, 750 schedules"
    :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "a56abcab" :gate "formal suite (GK's savepoint clause, `savepoint-owner-alive`, layer-2 publications pending / dispose)"
+   :run "`clojure -M:test`: 408 tests, 211,472 assertions; 19,242 kernel-checked theorems"
+   :result "pass, including `spindel.trust-test` (no `sorryAx`, no new axiom; fingerprints re-pinned for quiet-world-inv, sys-resume, sys-abandon, SysReach and the new parts, 32 SysReach constructors) and `spindel.status-test`"}
+  {:date "2026-12-02" :commit "a56abcab" :gate "oracle (spec §0), with the flags `:savepoint-owner-alive` and `:savepoints-revoked`"
+   :run "`clojure -M:oracle '{:seed 20261222 :count 250}'`: 250 programs, 750 schedules (20 `:wind-down`, 1,797 `[:release-world]` commits); savepoint pool `{:pool :savepoint :seed 20261223 :count 250}`: 250 programs, 750 schedules (108 `:wind-down`, 2,826 `[:release-world]` commits); the fragment alone `{:fragments [:wind-down] :seed 20261224 :count 250}`: 250 programs, 750 schedules, 4,452 `[:release-world]` and 3,702 `[:close-scope]` commits; against engine-v2 e98a3a1d"
+   :result "pass: strict replay, every flag including both new ones"}
+  {:date "2026-12-02" :commit "a56abcab" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
+   :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "084d1112" :gate "formal suite (review of #408: S7/S9 in the oracle, wind-down ablations, I10-2)"
+   :run "`clojure -M:test`: 408 tests, 211,472 assertions; 19,242 kernel-checked theorems"
+   :result "pass"}
+  {:date "2026-12-02" :commit "084d1112" :gate "oracle (spec §0) with S2/S7/S9 checked against `pub-pending`"
+   :run "`clojure -M:oracle '{:seed 20261240 :count 250}'`: 250 programs (S2/S7/S9 calls: 324 pending, 36 not); savepoint pool `{:pool :savepoint :seed 20261241 :count 250}`: 250 programs (1,761 pending, 216 not); the fragment alone `{:fragments [:wind-down] :seed 20261242 :count 250}`: 250 programs, 4,962 `[:release-world]` commits, abandon 981 pending / 528 not, dispose 441 / 489, resume after release 369, 2,328 accepted `[:cancel _]` commits; against engine-v2 e98a3a1d"
+   :result "pass: strict replay, every flag, and the engine's `:pending` equals the model's `pub-pending` before every call. Ablations (formal/dev/ablation/wind_down.clj, docs/readings.md R3.1-6): kept read during a close's descent diverges (seed 20261233, program 0), the done half of `wind-kept` dropped diverges (program 3), `pub-pending` patched to true fails the check (program 1); kept re-read between closes passes 96 programs (equivalent in the model)"}
+  {:date "2026-12-02" :commit "084d1112" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
@@ -102,8 +120,8 @@ spindel.skip)."
    :theorems [step-well-formed-total step-chain-start i2-live-basis-target i2-live-basis-after-comp-del i2-live-basis-after-filter i2-member-edge-after-filter step-chain]
    :gap "Edges reference existing rows. Both bases of an awake live computation point into live; an existing member of those bases survives deletion of a computation outside live and Rule R filtering; the filter keeps existing member edges of every activation in a normalized world. Open: basis validity across raw edits and provisional demotions, and member existence across raw and normalize for task and stale computation runs."}
   {:id "I3" :title "liveness" :status :proved
-   :theorems [step-i3-inv]
-   :gap "None for Item steps. Roots 5 and 6 are live in layer 1: T17 records the world's own publications (`arm-pub`), which stay roots after T21 until resumed or abandoned; a derived world (fork, fork effect, instance) starts with `Item.inherit` (no own publication, the instance's pending activation), after T28 at its first entry when it holds fork-local runs (spec §8.1 F6); an armed savepoint retains its parked run's entity (docs/readings.md R3.1-3). The oracle's savepoint fragments, in its default pool, and samples 88-91 replay them strictly against the engine, both projections carrying roots 5 and 6 (sample 91's root keeps one engine difference, K's owner, spindel#405). Known weakness: own publications are outside `all-ids`, so I3 and the quiet-world closure (`quiet-rows`) say nothing about publication rows; that a publication id is never a scope id is not proved (a new invariant part)."}
+   :theorems [step-i3-inv step-savepoints-revoked step-savepoint-owner-alive t21-no-held-savepoint]
+   :gap "None for Item steps. Roots 5 and 6 are live in layer 1: T17 records the world's own publications (`arm-pub`); T21's wind-down cancels their parked runs (spindel#405, samples 88 and 90 replay it), which un-arms them: once released no savepoint is armed, so root 6 is empty (GK's savepoint clause `savepoints-revoked`, a conjunct of `quiet-world-inv`, with the step invariant `savepoint-owner-alive`: an armed savepoint's owner run is alive and no computation's run); a derived world (fork, fork effect, instance) starts with `Item.inherit` (no own publication, the instance's pending activation), after T28 at its first entry when it holds fork-local runs (spec §8.1 F6); an armed savepoint retains its parked run's entity (docs/readings.md R3.1-3). The oracle's savepoint fragments, in its default pool, and samples 88-91 replay them strictly against the engine, both projections carrying roots 5 and 6 (sample 91 strictly since #405). Known weakness: own publications are outside `all-ids`, so I3 and the quiet-world closure (`quiet-rows`) say nothing about publication rows; that a publication id is never a scope id is not proved (a new invariant part)."}
   {:id "I4" :title "work is reachable" :status :proved
    :theorems [reach-i4 step-i4-p3 step-chain-to-i1-runs]
    :gap "None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`."}
@@ -124,7 +142,7 @@ spindel.skip)."
    :gap "Item steps; the lexical steps T23–T26 have separate lemmas (`t23-preserves-i9` …) outside the induction."}
   {:id "I10" :title "runs" :status :proved
    :theorems [step-lit-i10-current-total alive-run-latest-i10-comp step-lit-i10-task-total step-i10-slice]
-   :gap "None for Item steps."}
+   :gap "None for Item steps. The model-only strengthening E2 of `i10-current` exempts, once the world is released, every unwinding current run (T21's wind-down and any later cancel), so `inv` says less in a released world while its text is unchanged (docs/readings.md I10-2)."}
   {:id "I11a" :title "retention from obligations" :status :partial
    :theorems [step-i11a-total]
    :gap "Item steps, roots 5 and 6 included (see I3). The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}
@@ -166,7 +184,7 @@ spindel.skip)."
    :gap "None."}
   {:id "L5" :title "admission" :status :proved
    :theorems [l5-safety-total l5-eventually-dispatches]
-   :gap "Safety as the spec states it, including its third disjunct (a parked unblocked task); deriving a cyclic wait is open, as the spec says. Liveness under weak fairness of T11."}
+   :gap "Safety as the spec states it, including its third disjunct (a parked unblocked task), in unreleased worlds: in a released world L5 is vacuous (spec §6 L5), and `l5-safety-total` takes `released w = false` (docs/readings.md L5-2; T21's wind-down can leave a computation's cancelled current run in cleanup). Deriving a cyclic wait is open, as the spec says. Liveness under weak fairness of T11."}
   {:id "P1" :title "live worklist fuel" :status :proved :theorems [live-converged-all] :gap "None."}
   {:id "P2" :title "normalization terminates" :status :proved :theorems [normalized-ok rule-r-normalized-ok] :gap "None."}
   {:id "P3" :title "Rule R's filter is safe" :status :proved :theorems [filter-safe-of-refs step-rule-r-safe] :gap "None."}

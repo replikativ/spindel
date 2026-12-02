@@ -18,7 +18,7 @@
   The exemption list holds computation ids (an exempt computation's activations), debtor ids and member ids
   (ids are global and unique). Theorems:
     current-members-h-mem2      current-members [] w, comp-facts w -> h-mem2 w          (comp-facts's rof: C.run names a run of C)
-    current-members-l5-safety   chain-to-i10-current w, comp-facts w, current-members [] w, quiescent w, h-mark w, ... -> False   (L5, safety half)
+    current-members-l5-safety   chain-to-i10-current w, comp-facts w, current-members [] w, released w = false, quiescent w, h-mark w, ... -> False   (L5, safety half)
   Part B: `current-members-rest-rel` (transfer through any change of computations, tasks, runs, edges and allocator with the
   activations kept, given per-table conditions; free edges may change or go: `current-members-free`); per-table forms and
   the primitive edits. Part C: full-bundle forms, the bundle `H3` (prefix hm3-) and its sites in the generic tree (spindel.pres.tree).
@@ -2280,8 +2280,8 @@
 
 ;; L5 (safety half) from chain-to-i10-current, h-mark, current-members [] and comp-facts
 (a/theorem current-members-l5-safety [w :- World, c0 :- Nat, c :- CompRow]
-  (=> (= (chain-to-i10-current w) true) (= (comp-facts w) true) (= (current-members (List.nil Nat) w) true) (= (quiescent w) true) (= (h-mark w) true)
+  (=> (= (chain-to-i10-current w) true) (= (comp-facts w) true) (= (current-members (List.nil Nat) w) true) (= (:released w) false) (= (quiescent w) true) (= (h-mark w) true)
       (= (comp-find w c0) (Option.some CompRow c)) (= (comp-waiting c) true)
       (none-blocked w c0) (none-eligible w c0) (tasks-blocked w c0) False)
-  (intros h hg hm hq hk hf hw n1 n2 n3)
-  (exact (l5-safety-inv w c0 c h hq hk (current-members-h-mem2 w hm hg) hf hw n1 n2 n3)))
+  (intros h hg hm hrel hq hk hf hw n1 n2 n3)
+  (exact (l5-safety-inv w c0 c h hrel hq hk (current-members-h-mem2 w hm hg) hf hw n1 n2 n3)))

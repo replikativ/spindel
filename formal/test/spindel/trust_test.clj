@@ -82,7 +82,7 @@
   (doseq [[n s] pinned-values] (is (= s (value-text n)) (str n)))
   (doseq [[n s] pinned-ctors] (is (= s (ctor-texts n)) (str n)))
   (testing "SysReach and MReach: constructor count (their guards are covered by headline-meaning)"
-    (is (= 31 (count (.ctors (trust/lookup 'SysReach)))))
+    (is (= 32 (count (.ctors (trust/lookup 'SysReach)))))
     (is (= 10 (count (.ctors (trust/lookup 'MReach)))))))
 
 (deftest headline-meaning

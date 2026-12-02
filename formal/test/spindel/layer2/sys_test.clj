@@ -17,13 +17,13 @@
     fork-effect-frame sinv-fork-effect
     chain-to-marks-waiting-fire-ack chain-to-marks-waiting-wake-one chain-to-marks-waiting-wake-all sinv-wake
     sinv-drop sinv-init pinv-publish sinv-resume instantiate-frame instantiate-copy instantiate-indep
-    sinv-instantiate sinv-activate activate-born activate-once pinv-abandon
+    sinv-instantiate sinv-activate activate-born activate-once pinv-dispose sinv-abandon rinv-abandon
     chain-to-marks-waiting-items-run chain-to-marks-waiting-merge-world merge-refused diff-ids-self merge-unchanged merge-frame sinv-merge
     sinv-idle-release drop-step-comm
     cinv-step-q cinv-wake-q cinv-resume-q cinv-merge-q cinv-publish-q cinv-abandon-q
     qsinv-init qpinv-none qsinv-step qsinv-wake qsinv-resume qsinv-merge qsinv-publish qsinv-abandon qsinv-accept
     qsinv-complete qsinv-drop qsinv-idle-release qsinv-release-unborn qsinv-activate qsinv-fork qsinv-fork-effect
-    qsinv-instantiate qpinv-publish qpinv-abandon
+    qsinv-instantiate qpinv-publish qpinv-dispose
     ;; C1c stage A, proof stage
     jinv-init jinv-join jinv-deliver jinv-withdraw jinv-complete jinv-step jinv-publish jinv-abandon jinv-wake jinv-accept
     jinv-release-unborn jinv-drop jinv-idle-release jinv-resume jinv-activate jinv-merge jinv-fork jinv-fork-effect
@@ -47,7 +47,7 @@
     sinv-unseal cinv-unseal qsinv-unseal jinv-unseal merge-seal-same
     ;; correctness stage 1: layer 2 on the top invariant `inv` (spindel.top), the system reachability
     inv-cstep inv-fire-ack inv-wake-one inv-wake-all inv-fork-effect-world inv-items-run inv-merge-world
-    top-inv-release-unborn sinv-live-inv sysinv-mk sys-reach-inv])
+    sinv-live-inv sysinv-mk sys-reach-inv])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]
@@ -82,6 +82,29 @@
       (is (= [s/act-active false nil] (run wf)) "the fork effect's child: the run resumed at the effect")
       (is (empty? (:res wf)))
       (is (true? (:accepted (en/world-step wf (it :schedule (:id r)))))))))
+
+;; S2/S7/S9 after spindel#405: resume and abandon act only on a pending publication (its savepoint armed in its
+;; world); abandon keeps the basis (it still instantiates), dispose drops it.
+(deftest publication-pending-guard
+  (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
+        w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
+        r (first (:runs w0))
+        w1 (:world (en/world-step w0 (it :schedule (:id r))))
+        z (:next-id w1)
+        w2 (:world (en/world-step w1 (sys/publish-item (:stamp r) 0 z)))
+        cells (fn [_] (sys/->Cell w2 true 1 s/root-scope-id [] false 0 [] false [] [] false false w2 false))
+        pubs (fn [_] (sys/->Pub 1 z (:id r) w2 true))
+        ab (sys/sys-abandon cells pubs 0)]
+    (is (true? (sys/pub-pending cells pubs 0)) "published: pending")
+    (is (not= (:world (cells 1)) (:world (ab 1))) "abandon of a pending publication cancels its run")
+    (is (false? (sys/pub-pending ab pubs 0)) "and ends it")
+    (is (= (ab 1) ((sys/sys-resume ab pubs 0 7) 1)) "a resume after it changes nothing")
+    (is (= (ab 1) ((sys/sys-abandon ab pubs 0) 1)) "nor does a second abandon")
+    (is (true? (:live (pubs 0))) "the basis stays: it still instantiates")
+    (is (false? (:live ((sys/pubs-dispose pubs 0) 0))) "dispose drops it")
+    (let [rs (sys/sys-resume cells pubs 0 7)]
+      (is (false? (sys/pub-pending rs pubs 0)) "a resume ends it too")
+      (is (= (rs 1) ((sys/sys-abandon rs pubs 0) 1)) "and an abandon after it changes nothing"))))
 
 ;; Merge and idle release, run on the worlds of the fork sample 14 (the parent at the fork commit
 ;; is the basis; the child wrote signal 3 and is quiescent at the end of its log).

@@ -3,7 +3,8 @@
             [ansatz.core :as a]
             [spindel.completion.quiet]))
 
-(def theorems '[step-stays-released step-released step-host-roots-revoked step-k k-empty zero-handles-hz host-roots-revoked-t21-release-world host-roots-revoked-transition])
+(def theorems '[step-stays-released step-released step-host-roots-revoked step-k k-empty zero-handles-hz host-roots-revoked-t21-release-world host-roots-revoked-transition
+                step-savepoints-revoked savepoints-revoked-empty savepoints-revoked-t21-release-world savepoints-revoked-arm-park gks-arm-guard])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]

@@ -51,6 +51,66 @@
 (a/theorem inv-chain-to-marks-waiting [w :- World] (=> (= (inv w) true) (= (chain-to-marks-waiting w) true))
   (intro h) (exact (chain-to-edge-kinds-prev w (And.left (chain-parts w (inv-chain w h))))))
 
+;; Setting the released flag (layer 2's E4 release of an unborn instance, `release-unborn`) keeps inv: only I10's E2 reads
+;; the flag (wu, a wound-down current run), and it only grows; every other part is the same by definition.
+(a/theorem chain-to-i10-current-release-unborn [w :- World]
+  (=> (= (chain-to-i10-current w) true) (= (chain-to-i10-current (release-unborn w)) true))
+  (intro h)
+  (simp only [chain-to-i10-current Bool.and_eq_true] at h)
+  (have g (= (i10-current (release-unborn w)) true))
+  (exact (i10-current-exempt-intro _ _ _ (well-formed-set-released w true (i10-current-exempt-well-formed _ _ w (And.right h)))
+           (i10-current-exempt-rest-set-released _ _ w (i10-current-exempt-rest-of _ _ w (And.right h)))))
+  (simp only [chain-to-i10-current Bool.and_eq_true])
+  (exact (And.intro (And.left h) g)))
+(a/theorem chain-to-i11a-release-unborn [w :- World]
+  (=> (= (chain-to-i11a w) true) (= (chain-to-i11a (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i11a Bool.and_eq_true] at h) (simp only [chain-to-i11a Bool.and_eq_true])
+  (exact (And.intro (chain-to-i10-current-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-i1-scopes-release-unborn [w :- World]
+  (=> (= (chain-to-i1-scopes w) true) (= (chain-to-i1-scopes (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i1-scopes Bool.and_eq_true] at h) (simp only [chain-to-i1-scopes Bool.and_eq_true])
+  (exact (And.intro (chain-to-i11a-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-i5-dep-final-release-unborn [w :- World]
+  (=> (= (chain-to-i5-dep-final w) true) (= (chain-to-i5-dep-final (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i5-dep-final Bool.and_eq_true] at h) (simp only [chain-to-i5-dep-final Bool.and_eq_true])
+  (exact (And.intro (chain-to-i1-scopes-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-i1-detached-closed-release-unborn [w :- World]
+  (=> (= (chain-to-i1-detached-closed w) true) (= (chain-to-i1-detached-closed (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i1-detached-closed Bool.and_eq_true] at h) (simp only [chain-to-i1-detached-closed Bool.and_eq_true])
+  (exact (And.intro (chain-to-i5-dep-final-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-i1-runs-release-unborn [w :- World]
+  (=> (= (chain-to-i1-runs w) true) (= (chain-to-i1-runs (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i1-runs Bool.and_eq_true] at h) (simp only [chain-to-i1-runs Bool.and_eq_true])
+  (exact (And.intro (chain-to-i1-detached-closed-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-i8-closed-release-unborn [w :- World]
+  (=> (= (chain-to-i8-closed w) true) (= (chain-to-i8-closed (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i8-closed Bool.and_eq_true] at h) (simp only [chain-to-i8-closed Bool.and_eq_true])
+  (exact (And.intro (chain-to-i1-runs-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-comp-facts-release-unborn [w :- World]
+  (=> (= (chain-to-comp-facts w) true) (= (chain-to-comp-facts (release-unborn w)) true))
+  (intro h) (simp only [chain-to-comp-facts Bool.and_eq_true] at h) (simp only [chain-to-comp-facts Bool.and_eq_true])
+  (exact (And.intro (chain-to-i8-closed-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-i14-ordered-release-unborn [w :- World]
+  (=> (= (chain-to-i14-ordered w) true) (= (chain-to-i14-ordered (release-unborn w)) true))
+  (intro h) (simp only [chain-to-i14-ordered Bool.and_eq_true] at h) (simp only [chain-to-i14-ordered Bool.and_eq_true])
+  (exact (And.intro (chain-to-comp-facts-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-marks-waiting-release-unborn [w :- World]
+  (=> (= (chain-to-marks-waiting w) true) (= (chain-to-marks-waiting (release-unborn w)) true))
+  (intro h) (simp only [chain-to-marks-waiting Bool.and_eq_true] at h) (simp only [chain-to-marks-waiting Bool.and_eq_true])
+  (exact (And.intro (chain-to-i14-ordered-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-to-edge-kinds-release-unborn [w :- World]
+  (=> (= (chain-to-edge-kinds w) true) (= (chain-to-edge-kinds (release-unborn w)) true))
+  (intro h) (simp only [chain-to-edge-kinds Bool.and_eq_true] at h) (simp only [chain-to-edge-kinds Bool.and_eq_true])
+  (exact (And.intro (chain-to-marks-waiting-release-unborn w (And.left h)) (And.right h))))
+(a/theorem chain-release-unborn [w :- World]
+  (=> (= (chain w) true) (= (chain (release-unborn w)) true))
+  (intro h) (simp only [chain Bool.and_eq_true] at h) (simp only [chain Bool.and_eq_true])
+  (exact (And.intro (chain-to-edge-kinds-release-unborn w (And.left h)) (And.right h))))
+(a/theorem inv-release-unborn [w :- World]
+  (=> (= (inv w) true) (= (inv (release-unborn w)) true))
+  (intro h) (simp only [inv Bool.and_eq_true] at h) (simp only [inv Bool.and_eq_true])
+  (exact (And.intro (chain-release-unborn w (And.left h)) (And.right h))))
+
 ;; Theorem: the empty world satisfies inv
 (a/theorem inv-empty [] (= (inv empty-world) true) (rfl))
 

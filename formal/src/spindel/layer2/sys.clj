@@ -16,7 +16,7 @@
 
   A savepoint is a resource of kind `rk-savepoint` (S1 publish = T17 arm, which also records it as one of the
   world's own publications, §3.1 root 6; S2 resume = T18 fire + T15 acknowledge; S7 abandon = T14 cancel of its
-  run). A publication records the savepoint's resource and a frozen basis (the world at the publishing
+  run; both only while the publication is pending, `pub-pending`; S9 dispose = abandon, then the basis goes). A publication records the savepoint's resource and a frozen basis (the world at the publishing
   commit). A derived world (fork, fork effect, instance) starts with the layer-1 item `inherit` (`inherit-world`:
   no own publication, the pending activation, Rule R); when its world holds runs of fork-local tasks, `inherit`
   waits for its first entry and follows T28 there (`derive-world`, `retire-cell`; spec §8.1 F6). `instantiate` makes an unborn cell from the basis, its
@@ -25,7 +25,7 @@
 
   Theorems:
     F5      sinv-put (generic), sinv-step, sinv-fork, sinv-wake, sinv-drop, sinv-resume,
-            sinv-instantiate, sinv-activate, sinv-init; pinv-publish, pinv-abandon
+            sinv-instantiate, sinv-activate, sinv-abandon, sinv-init; pinv-publish, pinv-dispose
     frames  step-frame, fork-frame, fork-effect-frame, instantiate-frame
     copies  fork-copy (the child of a born cell starts from the parent's world, derived: `derive-world`),
             instantiate-copy and instantiate-indep (every instance of a publication starts from its basis,
@@ -35,8 +35,8 @@
     merge   sinv-merge, merge-frame, merge-refused (a refused merge changes nothing), merge-unchanged
             (a child that wrote no inherited source merges to the same parent)
     release sinv-idle-release, drop-step-comm (dropping a world commutes with every step elsewhere)
-    C1      sinv-accept, sinv-complete, sinv-release-unborn (top-inv-release-unborn: inv reads no
-            `released`), complete-latch. Completion soundness `cinv` (a live complete cell is
+    C1      sinv-accept, sinv-complete, sinv-release-unborn (inv-release-unborn, spindel.top: only I10's E2
+            reads `released`, and setting it only weakens E2), complete-latch. Completion soundness `cinv` (a live complete cell is
             ready: released and: unborn, or no run and every accepted child complete or
             collected): cinv-none, and kept by accept, complete, release-unborn, activate, drop,
             idle-release unconditionally; by fork, fork-effect, instantiate for an id no cell has
@@ -710,14 +710,20 @@
     (exact (inv-step (:world (cells k)) (publish-item st kont fresh) (sinv-live-inv cells k hs hlk)))))
 
 ;; ---------------------------------------------------------------------------
-;; L6 (S2): resume in place: the savepoint fires with `ok v` in the publishing world and is acknowledged
+;; L6 (S2): resume in place: the savepoint fires with `ok v` in the publishing world and is acknowledged.
+;; Only a pending publication resumes: its savepoint is still armed in its world (`pub-pending`, the engine's
+;; `:pending` state, which any T14 of the parked run ends: an abandon, a closed scope, T21's wind-down; and
+;; resume itself). Of any other publication, resume (like abandon, S7) changes nothing (the engine's nil no-op
+;; after spindel#405).
+(a/defn pub-pending [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat] Bool
+  (opt-test res-held (resource-find (:world (cells (:cell (pubs p)))) (:res (pubs p)))))
 
 (a/defn resume-cell [c :- Cell, z :- Nat, v :- Nat] Cell
   (Cell.mk (fire-ack (:world c) z res-ok v) (:live c) (:parent c) (:owner c) (:dormant c) (:unborn c) (:pending c)
            (:kids c) (:complete c) (:joins c) (:norm c) (:sealed c) (:rpend c) (:rworld c) (:mergeable c)))
 
 (a/defn sys-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat] (=> Nat Cell)
-  (fupd cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v)))
+  (if (pub-pending cells pubs p) (fupd cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v)) cells))
 
 (a/theorem sinv-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
   (=> (sinv cells) (sinv (sys-resume cells pubs p v)))
@@ -728,8 +734,9 @@
   (simp only [resume-cell] at hl)
   (simp only [resume-cell])
   (exact (inv-fire-ack (:world (cells (:cell (pubs p)))) (:res (pubs p)) res-ok v (sinv-live-inv cells (:cell (pubs p)) hs hl)))
-  (simp only [sys-resume])
-  (exact (sinv-put cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) hs hc)))
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-resume hpp]) (exact hs))
+  (case [true] (simp only [sys-resume hpp]) (exact (sinv-put cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) hs hc))))
 
 ;; ---------------------------------------------------------------------------
 ;; L7 (S3): instantiate. A new unborn cell m from the publication's basis; its pending
@@ -820,29 +827,39 @@
   (try (rfl)))
 
 ;; ---------------------------------------------------------------------------
-;; L9 (S7): abandon. The publishing run is cancelled (T14) and the publication ends.
+;; L9 (S7): abandon. The publishing run of a pending publication is cancelled (T14): the publication ends
+;; (`:abandoned`) and keeps its basis, which still instantiates (S3; S8 of an ended publication is S3).
+;; Of a publication that is not pending, abandon changes nothing. S9 dispose: a pending one is abandoned first,
+;; then the basis goes (`pubs-dispose`: no longer live, so it instantiates no more).
 
 (a/defn sys-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat] (=> Nat Cell)
-  (sys-step cells (:cell (pubs p)) (Item.cancel (:run (pubs p)))))
+  (if (pub-pending cells pubs p) (sys-step cells (:cell (pubs p)) (Item.cancel (:run (pubs p)))) cells))
 
-(a/defn pubs-abandon [pubs :- (=> Nat Pub), p :- Nat] (=> Nat Pub)
+(a/defn pubs-dispose [pubs :- (=> Nat Pub), p :- Nat] (=> Nat Pub)
   (fupd pubs p (Pub.mk (:cell (pubs p)) (:res (pubs p)) (:run (pubs p)) (:basis (pubs p)) false)))
 
-(a/theorem pinv-abandon [pubs :- (=> Nat Pub), p :- Nat]
-  (=> (pinv pubs) (pinv (pubs-abandon pubs p)))
+(a/theorem sinv-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat]
+  (=> (sinv cells) (sinv (sys-abandon cells pubs p)))
+  (intro hs)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-abandon hpp]) (exact hs))
+  (case [true] (simp only [sys-abandon hpp]) (exact (sinv-step cells _ _ hs))))
+
+(a/theorem pinv-dispose [pubs :- (=> Nat Pub), p :- Nat]
+  (=> (pinv pubs) (pinv (pubs-dispose pubs p)))
   (intro hp)
   (simp only [pinv] at hp)
   (simp only [pinv])
   (intros q hl)
   (cases hqp (Nat.beq q p))
   (case [false]
-    (simp only [pubs-abandon fupd hqp] at hl)
-    (simp only [pubs-abandon fupd hqp])
+    (simp only [pubs-dispose fupd hqp] at hl)
+    (simp only [pubs-dispose fupd hqp])
     (exact (hp q hl)))
   (case [true]
     (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
     (rw [e] at hl)
-    (simp only [pubs-abandon fupd-same] at hl)
+    (simp only [pubs-dispose fupd-same] at hl)
     (simp at hl)))
 
 ;; ---------------------------------------------------------------------------
@@ -1447,10 +1464,8 @@
   (=> (forall [k :- Nat] (= (:complete (cells k)) false)) (cinv cells))
   (intro h) (simp only [cinv]) (intros k hl hk) (rw [(h k)] at hk) (cases hk))
 
-;; ---- E4: the release of an unborn instance keeps the system invariant. `chain-to-marks-waiting` reads no `released`
-;; flag (it is checked definitionally: every bundle of chain-to-marks-waiting is a function of the other tables).
-(a/theorem chain-to-marks-waiting-release-unborn [w :- World] (= (chain-to-marks-waiting (release-unborn w)) (chain-to-marks-waiting w)) (rfl))
-(a/theorem top-inv-release-unborn [w :- World] (= (inv (release-unborn w)) (inv w)) (rfl))
+;; ---- E4: the release of an unborn instance keeps the system invariant (`inv-release-unborn`, spindel.top: only I10's
+;; E2 reads the `released` flag, and setting it only weakens E2).
 
 (a/theorem sinv-release-unborn [cells :- (=> Nat Cell), k :- Nat]
   (=> (sinv cells) (sinv (sys-release-unborn cells k)))
@@ -1462,8 +1477,8 @@
     (have hc (=> (= (:live (release-unborn-cell (cells k))) true) (= (inv (:world (release-unborn-cell (cells k)))) true)))
     (intro hl)
     (simp only [release-unborn-cell] at hl)
-    (simp only [release-unborn-cell top-inv-release-unborn])
-    (exact (sinv-live-inv cells k hs hl))
+    (simp only [release-unborn-cell])
+    (exact (inv-release-unborn _ (sinv-live-inv cells k hs hl)))
     (exact (sinv-put cells k (release-unborn-cell (cells k)) hs hc))))
 
 ;; ---------------------------------------------------------------------------
@@ -1707,7 +1722,9 @@
 (a/theorem cinv-resume-q [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
   (=> (sinv cells) (qsinv cells) (cinv cells) (cinv (sys-resume cells pubs p v)))
   (intros hs hq hc)
-  (simp only [sys-resume])
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-resume hpp]) (exact hc))
+  (simp only [sys-resume hpp])
   (exact (cinv-world-q cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) hc (rfl) (rfl) (rfl) (rfl)
            (fn [hl :- (= (:live (cells (:cell (pubs p)))) true)]
              (wqc-of (cells (:cell (pubs p))) _ (qsinv-live cells (:cell (pubs p)) hq hl)
@@ -1729,7 +1746,10 @@
 
 (a/theorem cinv-abandon-q [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat]
   (=> (sinv cells) (qsinv cells) (cinv cells) (cinv (sys-abandon cells pubs p)))
-  (intros hs hq hc) (simp only [sys-abandon]) (exact (cinv-step-q cells _ _ hs hq hc)))
+  (intros hs hq hc)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-abandon hpp]) (exact hc))
+  (case [true] (simp only [sys-abandon hpp]) (exact (cinv-step-q cells _ _ hs hq hc))))
 
 ;; ---- qsinv and qpinv are system invariants
 (a/theorem qsinv-init [cells :- (=> Nat Cell)]
@@ -1772,7 +1792,9 @@
 (a/theorem qsinv-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
   (=> (sinv cells) (qsinv cells) (qsinv (sys-resume cells pubs p v)))
   (intros hs hq)
-  (simp only [sys-resume])
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-resume hpp]) (exact hq))
+  (simp only [sys-resume hpp])
   (apply (qsinv-put cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) hq))
   (intro hl) (simp only [resume-cell] at hl)
   (exact (cq-trans (cells (:cell (pubs p))) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) (rfl)
@@ -1796,7 +1818,10 @@
   (intros hs hq) (simp only [sys-publish]) (exact (qsinv-step cells k _ hs hq)))
 (a/theorem qsinv-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat]
   (=> (sinv cells) (qsinv cells) (qsinv (sys-abandon cells pubs p)))
-  (intros hs hq) (simp only [sys-abandon]) (exact (qsinv-step cells _ _ hs hq)))
+  (intros hs hq)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-abandon hpp]) (exact hq))
+  (case [true] (simp only [sys-abandon hpp]) (exact (qsinv-step cells _ _ hs hq))))
 
 (a/theorem qsinv-accept [cells :- (=> Nat Cell), k :- Nat, m :- Nat]
   (=> (qsinv cells) (qsinv (sys-accept cells k m)))
@@ -1912,16 +1937,16 @@
       (simp only [(rel-step (:world (cells k)) (publish-item st kont fresh) (sinv-live cells k hs hlk) (And.right a)) Bool.true_or]))
     (case [inr b]
       (simp only [(step-quiet-world-inv (:world (cells k)) (publish-item st kont fresh) b) Bool.or_true]))))
-(a/theorem qpinv-abandon [pubs :- (=> Nat Pub), p :- Nat]
-  (=> (qpinv pubs) (qpinv (pubs-abandon pubs p)))
+(a/theorem qpinv-dispose [pubs :- (=> Nat Pub), p :- Nat]
+  (=> (qpinv pubs) (qpinv (pubs-dispose pubs p)))
   (intro hp)
   (simp only [qpinv] at hp) (simp only [qpinv])
   (intros q hl)
   (cases hqp (Nat.beq q p))
-  (case [false] (simp only [pubs-abandon fupd hqp] at hl) (simp only [pubs-abandon fupd hqp]) (exact (hp q hl)))
+  (case [false] (simp only [pubs-dispose fupd hqp] at hl) (simp only [pubs-dispose fupd hqp]) (exact (hp q hl)))
   (case [true]
     (have e (= q p)) (exact (Nat.eq_of_beq_eq_true hqp))
-    (rw [e] at hl) (simp only [pubs-abandon fupd-same] at hl) (simp at hl)))
+    (rw [e] at hl) (simp only [pubs-dispose fupd-same] at hl) (simp at hl)))
 
 
 ;; ===========================================================================
@@ -2130,7 +2155,10 @@
   (=> (jinv cells) (jinv (sys-publish cells k st kont fresh)))
   (intro h) (simp only [sys-publish]) (exact (jinv-step cells k _ h)))
 (a/theorem jinv-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat] (=> (jinv cells) (jinv (sys-abandon cells pubs p)))
-  (intro h) (simp only [sys-abandon]) (exact (jinv-step cells _ _ h)))
+  (intro h)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-abandon hpp]) (exact h))
+  (case [true] (simp only [sys-abandon hpp]) (exact (jinv-step cells _ _ h))))
 (a/theorem jinv-wake [cells :- (=> Nat Cell), k :- Nat] (=> (jinv cells) (jinv (sys-wake cells k)))
   (intro h)
   (cases hu (:unborn (cells k)))
@@ -2156,7 +2184,10 @@
   (case [false] (simp only [sys-idle-release hi]) (exact h))
   (case [true] (simp only [sys-idle-release hi]) (exact (jinv-drop cells m h))))
 (a/theorem jinv-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat] (=> (jinv cells) (jinv (sys-resume cells pubs p v)))
-  (intro h) (simp only [sys-resume]) (exact (jinv-same cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) h (rfl) (rfl) (rfl))))
+  (intro h)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-resume hpp]) (exact h))
+  (case [true] (simp only [sys-resume hpp]) (exact (jinv-same cells (:cell (pubs p)) (resume-cell (cells (:cell (pubs p))) (:res (pubs p)) v) h (rfl) (rfl) (rfl)))))
 (a/theorem jinv-activate [cells :- (=> Nat Cell), m :- Nat, v :- Nat] (=> (jinv cells) (jinv (sys-activate cells m v)))
   (intro h)
   (cases ha (act-ok (cells m)))
@@ -3127,7 +3158,16 @@
       (apply (rinv-put cells m _ h)) (intro hp) (rfl))))
 (a/theorem rinv-resume [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, v :- Nat]
   (=> (rinv cells) (= (:rpend (cells (:cell (pubs p)))) false) (rinv (sys-resume cells pubs p v)))
-  (intros h g) (simp only [sys-resume]) (apply (rinv-off2 cells _ _ h)) (rfl) (exact g))
+  (intros h g)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-resume hpp]) (exact h))
+  (case [true] (simp only [sys-resume hpp]) (apply (rinv-off2 cells _ _ h)) (rfl) (exact g)))
+(a/theorem rinv-abandon [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat]
+  (=> (rinv cells) (= (:rpend (cells (:cell (pubs p)))) false) (rinv (sys-abandon cells pubs p)))
+  (intros h g)
+  (cases hpp (pub-pending cells pubs p))
+  (case [false] (simp only [sys-abandon hpp]) (exact h))
+  (case [true] (simp only [sys-abandon hpp]) (exact (rinv-step cells _ _ h g))))
 (a/theorem rinv-instantiate-g [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (rinv cells) (rinv (sys-instantiate-g cells pubs p m owner)))
   (intro h) (cases hl (pub-local (pubs p)))

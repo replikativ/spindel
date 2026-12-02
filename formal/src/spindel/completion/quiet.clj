@@ -5,8 +5,7 @@
     stays-released rb w   well-formed w and (b -> released w): the bundle copy of every well-formed lemma of the step
                (`step-stays-released`), so released stays released (`step-released`).
     host-roots-revoked w       well-formed w and K (`host-roots-revoked-rest` = `host-roots-revoked-pending-rest` and `host-roots-revoked-handles-rest`): once
-               released, pending-act = 0, no pin and no host-creditor edge (`host-roots-revoked-pending-rest`; the own
-               publications stay roots until resumed or abandoned) and every computation,
+               released, pending-act = 0, no pin and no host-creditor edge (`host-roots-revoked-pending-rest`) and every computation,
                task and source has handle count 0 (`host-roots-revoked-handles-rest`, `hz-all`); `step-k`, `k-empty`. On the
                generic tree; its table (`tree/part! GK`) says where the base proof is not enough: where
                an edge is inserted (track, reactivation, await, take: no host root, `host-free`; T8,
@@ -15,9 +14,15 @@
                decrements, `-open` for handle-new's h1 under the guard), at the creations (handles 1,
                only while not released: the fact `world-released w = false` comes from transition's guards and
                is forwarded down to the creation) and at T21 (`host-roots-revoked-t21-release-world`: revoke, then
-               `zero-handles-hz`).
+               `zero-handles-hz`, then the wind-down's resource cancels, closes and cancel cascade).
+    savepoints-revoked w       well-formed w and GK's savepoint clause (`savepoints-revoked-rest`): once released, no
+               resource is an armed savepoint, so root 6 (the own publications whose savepoint is armed) is empty
+               (Part C, `step-savepoints-revoked`). T21's wind-down cancels every run, and an armed savepoint's owner run is
+               alive (`savepoint-owner-alive`, spindel.completion.savepoint-owner) and exists (I1's R1): none is left
+               (`t21-no-held-savepoint`); after T21, T17 arms none (`arm-allowed`). Its step takes acts-parked, i1-runs
+               and savepoint-owner-alive of the input world, threaded down to T21.
 
-  Both parts are restated from the generic step tree (spindel.pres.tree); the bundle record and
+  The three parts are restated from the generic step tree (spindel.pres.tree); the bundle record and
   the primitive cells are spindel.inv.copier's (`mk-bundle`, `prim!`)."
   (:require [ansatz.core :as a]
             [spindel.pres.frames :as frames]
@@ -36,93 +41,18 @@
             [spindel.pres.part :refer :all]
             [spindel.inv.copier :refer :all]
             [spindel.inv.base :refer :all]
+            [spindel.completion.released :refer :all]
+            [spindel.inv.i1-runs :refer [i1-runs]]
+            [spindel.completion.savepoint-owner :refer :all]
             [spindel.inv.marks-step :refer [chain-to-marks-waiting]]))
 
-;; ===========================================================================
-;; Part A. Released stays released
-;; ===========================================================================
-
-(a/defn stays-released-rest [rb :- Bool, w :- World] Bool (Bool.or (Bool.not rb) (:released w)))
-(a/defn stays-released [rb :- Bool, w :- World] Bool (Bool.and (well-formed w) (stays-released-rest rb w)))
-
-(a/theorem stays-released-well-formed [rb :- Bool, w :- World] (=> (= (stays-released rb w) true) (= (well-formed w) true))
-  (intro h) (simp only [stays-released Bool.and_eq_true] at h) (exact (And.left h)))
-(a/theorem stays-released-rest-of [rb :- Bool, w :- World] (=> (= (stays-released rb w) true) (= (stays-released-rest rb w) true))
-  (intro h) (simp only [stays-released Bool.and_eq_true] at h) (exact (And.right h)))
-(a/theorem stays-released-intro [rb :- Bool, w :- World] (=> (= (well-formed w) true) (= (stays-released-rest rb w) true) (= (stays-released rb w) true))
-  (intros h1 h2) (simp only [stays-released h1 h2 Bool.and_self]))
-(a/theorem stays-released-parts [rb :- Bool, w :- World]
-  (=> (= (stays-released rb w) true)
-      (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
-  (intro h) (exact (well-formed-parts w (stays-released-well-formed rb w h))))
-
-(a/theorem stays-released-rest-set-released [rb :- Bool, w :- World]
-  (= (stays-released-rest rb (set-released w true)) true)
-  (simp only [stays-released-rest set-released Bool.or_true]))
-
-(def GR (mk-bundle 'stays-released '[rb :- Bool] "stays-released-" {}))
-(swap! (:renames GR) assoc 'well-formed-parts 'stays-released-parts)
-
-(defpart GR :reads '[released])
-(frames/frame-theorem! 'stays-released-rest-mark-edge 'stays-released-rest 'well-formed-mark-edge)
-(frames/frame-theorem! 'stays-released-rest-unmark-edge 'stays-released-rest 'well-formed-unmark-edge)
-(frames/frame-theorem! 'stays-released-rest-remove-edge 'stays-released-rest 'well-formed-remove-edge)
-;; stays-released on the generic tree (spindel.pres.tree): one own proof
-(tree/part! GR :over '{well-formed-revoke-roots stays-released-revoke-roots})
-(a/theorem stays-released-revoke-roots [rb :- Bool, w :- World]
-  (=> (= (stays-released rb w) true) (= (stays-released rb (revoke-roots w)) true))
-  (intro h)
-  (have r (= (stays-released-rest rb (revoke-roots w)) true))
-  (change (= (Bool.or (Bool.not rb) true) true))
-  (exact (Bool.or_true (Bool.not rb)))
-  (exact (stays-released-intro rb _ (well-formed-revoke-roots w (stays-released-well-formed rb w h)) r)))
-
-(tree/restate! GR '[well-formed-raw well-formed-normalize])
-
-(a/theorem stays-released-rule-r-round [rb :- Bool, w :- World]
-  (=> (= (stays-released rb w) true) (= (filter-safe (normalize w)) true) (= (stays-released rb (rule-r-round w)) true))
-  (intros h hf)
-  (simp only [rule-r-round])
-  (rw [rule-r-filter-eq])
-  (exact (stays-released-filter-world rb _ (keep-fn (normalize w)) (stays-released-normalize rb w h) hf)))
-
-(a/theorem stays-released-rule-r-loop [rb :- Bool, fuel :- (List Nat)]
-  (forall [w0 :- World] (=> (= (stays-released rb w0) true) (= (rounds-safe-loop fuel w0) true) (= (stays-released rb (rule-r-loop fuel (rule-r-round w0))) true)))
-  (induction fuel)
-  (case [nil] (intros w0 h hs) (simp only [rounds-safe-loop] at hs) (simp only [rule-r-loop]) (exact (stays-released-rule-r-round rb w0 h hs)))
-  (case [cons x f ih]
-    (intros w0 h hs)
-    (simp only [rounds-safe-loop Bool.and_eq_true] at hs)
-    (have h1 := (stays-released-rule-r-round rb w0 h (And.left hs)))
-    (cases ho (no-orphans (rule-r-round w0)))
-    (case [false] (simp only [ho] at hs) (simp only [rule-r-loop ho]) (exact (ih (rule-r-round w0) h1 (And.right hs))))
-    (case [true] (simp only [rule-r-loop ho]) (exact h1))))
-
-(a/theorem stays-released-rule-r [rb :- Bool, w :- World]
-  (=> (= (stays-released rb w) true) (= (rule-r-safe w) true) (= (stays-released rb (rule-r w)) true))
-  (intros h hs) (simp only [rule-r-safe] at hs) (simp only [rule-r]) (exact (stays-released-rule-r-loop rb (rule-r-fuel w) w h hs)))
-
-(a/theorem step-stays-released [rb :- Bool, w :- World, it :- Item]
-  (=> (= (stays-released rb w) true) (= (rule-r-safe (:world (raw w it))) true) (= (stays-released rb (:world (world-step w it))) true))
-  (intros h hs)
-  (cases ha (:accepted (raw w it)))
-  (case [false] (have e1 := (step-refuse w it ha)) (simp only [e1 refuse]) (exact h))
-  (case [true] (have e2 := (step-accepted w it ha)) (rw [e2]) (exact (stays-released-rule-r rb (:world (raw w it)) (stays-released-raw rb w it h) hs))))
-
-;; Theorem (hq, released half): a step from a chain-start world keeps a released world released
-(a/theorem step-released [w :- World, it :- Item]
-  (=> (= (chain-start w) true) (= (:released w) true) (= (:released (:world (world-step w it))) true))
-  (intros h hr)
-  (have g (= (stays-released true w) true))
-  (exact (stays-released-intro true w (acts-parked-well-formed w (And.left (chain-start-parts w h))) (Eq.trans (congrArg (fn [x :- Bool] (Bool.or false x)) hr) (rfl))))
-  (have g2 := (stays-released-rest-of true _ (step-stays-released true w it g (step-rule-r-safe w it h))))
-  (simp only [stays-released-rest Bool.not_true Bool.false_or] at g2)
-  (exact g2))
+;; Part A (released stays released, `stays-released`, `step-released`) is spindel.completion.released.
 
 ;; ===========================================================================
 ;; Part B. K: once released no pending activation, no pin and no host-creditor edge (the roots T21 revokes stay
-;; revoked: T8, T22 and pin are refused by transition once released). The own publications (root 6) are not among
-;; them: a pending publication stays a root after T21 until it is resumed or abandoned.
+;; revoked: T8, T22 and pin are refused by transition once released). The own publications (root 6) are GK's
+;; savepoint clause, Part C: T21's wind-down (spindel#405) cancels the parked run of every pending publication, so
+;; no savepoint stays armed and root 6 is empty once released.
 ;; ===========================================================================
 
 (a/defn host-free [w :- World, e :- EdgeRow] Bool (Bool.or (Bool.not (:released w)) (not-host e)))
@@ -794,14 +724,16 @@
   (simp only [host-roots-revoked-handles-rest hr (zero-handles-hz (revoke-roots w)) Bool.or_true])
   (exact (host-roots-revoked-intro _ (well-formed-zero-handles _ (well-formed-revoke-roots w (host-roots-revoked-well-formed w h))) (host-roots-revoked-rest-mk _ k0 g))))
 
-;; T21 (`t21-release-world`): revoke, zero the handles, close the root scope
-(tree/restate! GK '[well-formed-run-cascade])
+;; T21 (`t21-release-world`): revoke, zero the handles, then the wind-down (`wind-start`'s resource cancels,
+;; `wind-close`'s closes, the cancel cascade)
+(tree/restate! GK '[well-formed-run-cascade well-formed-wind-close well-formed-done-res-cancel well-formed-nat-fold])
 (a/theorem host-roots-revoked-t21-release-world [w :- World]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
-  (exact (host-roots-revoked-run-cascade _ _ (host-roots-revoked-zero-revoke w h)))
+  (exact (host-roots-revoked-run-cascade _ _ (host-roots-revoked-wind-close w _
+           (host-roots-revoked-nat-fold done-res-cancel host-roots-revoked-done-res-cancel (tbl-ids run-id (:runs w)) _ (host-roots-revoked-zero-revoke w h)))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; serve-or's `keep` row edit keeps a zero count (its callers: enqueue, permit)
@@ -854,3 +786,144 @@
   (intros h hk)
   (exact (host-roots-revoked-rest-of _ (step-host-roots-revoked w it (host-roots-revoked-intro w (acts-parked-well-formed w (And.left (chain-start-parts w h))) hk) (step-rule-r-safe w it h)))))
 (a/theorem k-empty [] (= (host-roots-revoked-rest empty-world) true) (rfl))
+
+;; ===========================================================================
+;; Part C. GK's savepoint clause: once released, no resource is an armed savepoint (root 6 is empty). T21's
+;; wind-down cancels every run (spindel#405); an armed savepoint's owner run is alive (the part
+;; savepoint-owner-alive, spindel.completion.savepoint-owner) and exists (I1's R1), so none is left
+;; (`t21-no-held-savepoint`). After T21 no step arms one (T17's guard `arm-allowed`), and a resource edit only
+;; cancels, fires or deletes. A bundle of its own beside GK: inside T21 the world is released before its savepoints
+;; are cancelled, so the clause is carried over T21 as a whole (an own proof), while GK goes through T21's pieces.
+;; ===========================================================================
+
+(a/defn savepoints-revoked-rest [w :- World] Bool (Bool.or (Bool.not (:released w)) (tbl-all res-unheld (:res w))))
+(a/defn savepoints-revoked [w :- World] Bool (Bool.and (well-formed w) (savepoints-revoked-rest w)))
+
+(a/theorem savepoints-revoked-well-formed [w :- World] (=> (= (savepoints-revoked w) true) (= (well-formed w) true))
+  (intro h) (simp only [savepoints-revoked Bool.and_eq_true] at h) (exact (And.left h)))
+(a/theorem savepoints-revoked-rest-of [w :- World] (=> (= (savepoints-revoked w) true) (= (savepoints-revoked-rest w) true))
+  (intro h) (simp only [savepoints-revoked Bool.and_eq_true] at h) (exact (And.right h)))
+(a/theorem savepoints-revoked-intro [w :- World] (=> (= (well-formed w) true) (= (savepoints-revoked-rest w) true) (= (savepoints-revoked w) true))
+  (intros h1 h2) (simp only [savepoints-revoked h1 h2 Bool.and_self]))
+(a/theorem savepoints-revoked-parts [w :- World]
+  (=> (= (savepoints-revoked w) true)
+      (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
+  (intro h) (exact (well-formed-parts w (savepoints-revoked-well-formed w h))))
+
+;; ---- cells: a resource update that leaves the row unheld (cancel, fire), a delete, Rule R's filter
+(a/theorem savepoints-revoked-rest-res [w :- World, w2 :- World]
+  (=> (= (:released w2) (:released w)) (=> (= (tbl-all res-unheld (:res w)) true) (= (tbl-all res-unheld (:res w2)) true))
+      (= (savepoints-revoked-rest w) true) (= (savepoints-revoked-rest w2) true))
+  (intros e hu h)
+  (cases hr (:released w))
+  (case [false] (simp only [savepoints-revoked-rest e hr Bool.not_false Bool.true_or]))
+  (case [true]
+    (simp only [savepoints-revoked-rest hr Bool.not_true Bool.false_or] at h)
+    (simp only [savepoints-revoked-rest e hr (hu h) Bool.not_true Bool.false_or])))
+(a/theorem savepoints-revoked-resource-upd-unheld [w :- World, x :- Nat, f :- (=> ResRow ResRow),
+                                                   hf :- (forall [z :- ResRow] (= (resource-id (f z)) (resource-id z))),
+                                                   hn :- (forall [z :- ResRow] (= (res-held (f z)) false))]
+  (=> (= (savepoints-revoked w) true) (= (savepoints-revoked (resource-upd w x f)) true))
+  (intro h)
+  (exact (savepoints-revoked-intro _ (well-formed-resource-upd w x f hf (savepoints-revoked-well-formed w h))
+           (savepoints-revoked-rest-res w (resource-upd w x f) (rfl)
+             (fn [q :- (= (tbl-all res-unheld (:res w)) true)]
+               (tbl-all-upd ResRow resource-id x f res-unheld res-unheld
+                 (fn [z :- ResRow, h1 :- (= (res-unheld z) true), h2 :- (= (Nat.beq (resource-id z) x) true)]
+                   (Eq.trans (congrArg Bool.not (hn z)) (Eq.refl true)))
+                 (fn [z :- ResRow, h1 :- (= (res-unheld z) true), h2 :- (= (Nat.beq (resource-id z) x) false)] h1)
+                 (:res w) q))
+             (savepoints-revoked-rest-of w h)))))
+(a/theorem savepoints-revoked-rest-resource-del [w :- World, x :- Nat]
+  (=> (= (savepoints-revoked-rest w) true) (= (savepoints-revoked-rest (resource-del w x)) true))
+  (intro h)
+  (exact (savepoints-revoked-rest-res w (resource-del w x) (rfl)
+           (fn [q :- (= (tbl-all res-unheld (:res w)) true)]
+             (tbl-all-del ResRow resource-id x res-unheld res-unheld
+               (fn [z :- ResRow, h1 :- (= (res-unheld z) true), h2 :- (= (Nat.beq (resource-id z) x) false)] h1) (:res w) q)) h)))
+(a/theorem savepoints-revoked-rest-filter [w :- World, K :- (=> Nat Bool)]
+  (=> (= (savepoints-revoked-rest w) true) (= (savepoints-revoked-rest (filter-world K w)) true))
+  (intro h)
+  (exact (savepoints-revoked-rest-res w (filter-world K w) (rfl)
+           (fn [q :- (= (tbl-all res-unheld (:res w)) true)] (tbl-all-keep-same ResRow K resource-id res-unheld (:res w) q)) h)))
+
+(def GKS (mk-bundle 'savepoints-revoked [] "savepoints-revoked-" {}))
+(swap! (:renames GKS) assoc 'well-formed-parts 'savepoints-revoked-parts)
+(defpart GKS :reads '[released res]
+  :cells {'well-formed-resource-del '(savepoints-revoked-rest-resource-del w x R)
+          'well-formed-filter-world '(savepoints-revoked-rest-filter w K R)})
+
+;; ---- T17's arm: a savepoint only while not released (the guard `arm-allowed`)
+(a/theorem gks-arm-guard [w :- World, r :- RunRow, kind :- Nat, fresh :- Nat]
+  (=> (= (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))) true)
+      (= (Bool.or (Bool.not (:released w)) (Bool.not (Nat.beq kind rk-savepoint))) true))
+  (intro h)
+  (simp only [arm-allowed Bool.and_eq_true] at h)
+  (have q := (And.right (And.right (And.right h))))
+  (cases hk (Nat.beq kind rk-savepoint))
+  (case [false] (simp only [Bool.not_false Bool.or_true]))
+  (case [true]
+    (cases hr (:released w))
+    (case [false] (simp only [Bool.not_false Bool.true_or]))
+    (case [true] (simp only [hk hr Bool.true_or Bool.true_and Bool.not_true] at q) (cases q))))
+(a/theorem savepoints-revoked-arm-raw [w :- World, r :- RunRow, kind :- Nat]
+  (=> (= (Bool.or (Bool.not (:released w)) (Bool.not (Nat.beq kind rk-savepoint))) true) (= (savepoints-revoked w) true)
+      (= (savepoints-revoked (arm-raw w r kind)) true))
+  (intros hg h)
+  (have hs := (savepoints-revoked-well-formed w h))
+  (apply (savepoints-revoked-intro _ (well-formed-arm-raw w r kind hs)))
+  (have e1 (= (:released (arm-raw w r kind)) (:released w))) (rfl)
+  (have e2 (= (:res (arm-raw w r kind)) (List.cons ResRow (ResRow.mk (:next-id w) (:id r) kind (:effect-index r) rp-armed) (:res w)))) (rfl)
+  (cases hr (:released w))
+  (case [false] (simp only [savepoints-revoked-rest e1 hr Bool.not_false Bool.true_or]))
+  (case [true]
+    (have h1 := (savepoints-revoked-rest-of w h))
+    (simp only [savepoints-revoked-rest hr Bool.not_true Bool.false_or] at h1)
+    (simp only [hr Bool.not_true Bool.false_or] at hg)
+    (have ek (= (:kind (ResRow.mk (:next-id w) (:id r) kind (:effect-index r) rp-armed)) kind)) (rfl)
+    (have u (= (res-unheld (ResRow.mk (:next-id w) (:id r) kind (:effect-index r) rp-armed)) true))
+    (have hk := (bnot-true _ hg))
+    (simp only [res-unheld res-held ek hk Bool.false_and Bool.not_false])
+    (simp only [savepoints-revoked-rest e1 e2 hr tbl-all u h1 Bool.not_true Bool.false_or Bool.and_self])))
+(tree/restate! GKS '[well-formed-take-park])
+(a/theorem savepoints-revoked-arm-park [w :- World, r :- RunRow, kind :- Nat, k :- Nat]
+  (=> (= (Bool.or (Bool.not (:released w)) (Bool.not (Nat.beq kind rk-savepoint))) true) (= (savepoints-revoked w) true)
+      (= (savepoints-revoked (arm-park w r kind k)) true))
+  (intros hg h)
+  (simp only [arm-park])
+  (exact (savepoints-revoked-take-park _ (run-arm (:next-id w) r) (:next-id w) k (savepoints-revoked-arm-raw w r kind hg h))))
+
+;; ---- T21: the wind-down leaves no armed savepoint (spindel.completion.savepoint-owner `t21-no-held-savepoint`)
+(a/theorem savepoints-revoked-t21-release-world [w :- World]
+  (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true) (= (savepoints-revoked w) true)
+      (= (savepoints-revoked (:world (t21-release-world w))) true))
+  (intros hga hi hq h)
+  (have wf := (well-formed-t21-release-world w (savepoints-revoked-well-formed w h)))
+  (cases hr (:released w))
+  (case [true] (simp only [t21-release-world hr refuse]) (exact h))
+  (case [false]
+    (apply (savepoints-revoked-intro _ wf))
+    (simp only [savepoints-revoked-rest (t21-no-held-savepoint w hga hi hq hr) Bool.or_true])))
+
+(tree/part! GKS
+  :sites '{[well-formed-resource-upd res-cancel-row]          (savepoints-revoked-resource-upd-unheld w x res-cancel-row hf cancel-row-unheld h0)
+           [well-formed-resource-upd (res-set-phase rp-fired)] (savepoints-revoked-resource-upd-unheld w x (res-set-phase rp-fired) hf fired-row-unheld h0)}
+  :over '{well-formed-t21-release-world savepoints-revoked-t21-release-world   ; T21: the wind-down cancels every run
+          well-formed-arm-park          savepoints-revoked-arm-park}           ; T17: no savepoint once released
+  :ctx '{well-formed-t21-release-world [(= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true)]
+         well-formed-arm-park          [(= (Bool.or (Bool.not (:released w)) (Bool.not (Nat.beq kind rk-savepoint))) true)]}
+  :own '{well-formed-raw                     [hga (= (acts-parked w) true) hi1 (= (i1-runs w) true) hsv (= (savepoint-owner-alive w) true)]
+         well-formed-host-guarded-transition [hga (= (acts-parked w) true) hi1 (= (i1-runs w) true) hsv (= (savepoint-owner-alive w) true)]
+         well-formed-transition              [hga (= (acts-parked w) true) hi1 (= (i1-runs w) true) hsv (= (savepoint-owner-alive w) true)]}
+  :pass '{well-formed-t17-arm {well-formed-arm-park [(gks-arm-guard w r kind fresh hg)]}})
+
+(tree/restate! GKS '[well-formed-raw well-formed-rule-r])
+(a/theorem step-savepoints-revoked [w :- World, it :- Item]
+  (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true) (= (savepoints-revoked w) true)
+      (= (rule-r-safe (:world (raw w it))) true) (= (savepoints-revoked (:world (world-step w it))) true))
+  (intros hga hi hq h hs)
+  (cases ha (:accepted (raw w it)))
+  (case [false] (have e1 := (step-refuse w it ha)) (simp only [e1 refuse]) (exact h))
+  (case [true] (have e2 := (step-accepted w it ha)) (rw [e2])
+    (exact (savepoints-revoked-rule-r (:world (raw w it)) (savepoints-revoked-raw w it hga hi hq h) hs))))
+(a/theorem savepoints-revoked-empty [] (= (savepoints-revoked-rest empty-world) true) (rfl))

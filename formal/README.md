@@ -25,9 +25,10 @@ leaves the world unchanged.
   `next-id` jumps past the ids its siblings take).
 - `reach-inv`: every world reachable from the empty world by steps and skips (`WorldReach`) satisfies
   `inv`.
-- `l5-safety-total` (L5, safety half): in a world satisfying the invariant where no slice can run, a
-  demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
-  run, or a parked task that is not blocked.
+- `l5-safety-total` (L5, safety half): in an unreleased world satisfying the invariant where no slice can
+  run, a demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
+  run, or a parked task that is not blocked. In a released world L5 is vacuous (spec §6 L5; docs/readings.md
+  L5-2).
 - `step-l4` (L4): an item with an invalid token changes nothing.
 - `reentrant-cont-needs-no-finalizer` (§2, re-entrant sites): a dependency edge is given a cont other
   than restart only by a run that holds no finalizer entry and no resource (and, at an await, only in
@@ -35,12 +36,12 @@ leaves the world unchanged.
   worlds: `t7-track-reentrant-needs-no-finalizer` for the edge an accepted T7 writes (the world before
   Rule R, `step`), `t6-await-reentrant-needs-no-finalizer` for the rows T6's wiring writes (`engine`).
 
-**A system of worlds (layer 2).** Forks, savepoints (publish, resume, instantiate, activate, abandon),
+**A system of worlds (layer 2).** Forks, savepoints (publish, resume, instantiate, activate, abandon, dispose),
 release, joins, owned forks, seal and merge, transfer and fork-local retirement are operations on a
 system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 
 - `sys-reach-inv`: every system reachable from an initial one (`SysReach`: `init` and one constructor
-  per operation, 29, each with the guard the engine guarantees as a premise, and one for an allocator
+  per operation, 30, each with the guard the engine guarantees as a premise, and one for an allocator
   skip in a cell) satisfies `sysinv`
   (`spindel.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
   live complete cell is ready (released, no run, every kid done, no marker); every live world is
@@ -175,7 +176,7 @@ the counts before and after.
   `i7-idle` (`inv.idle`), `comp-facts` (`inv.comp-facts`), `marks-waiting` (`inv.marks`), `tombs-dormant` (`inv.tomb`), `scope-parents-acyclic`
   (`inv.acyclic`), `i1-scopes` (`inv.i1-scopes`), `root-scope-reserved` (`inv.i11`), `marks-on-dep`, `refs-not-edges`, `act-runs-alive` and `i5-seen` (`inv.base`), `i10-current-exempt` and `i10-current` (`inv.i10`), `i5-dep-final` (`inv.i5`), `owner-count-at-most` and `i1-detached-closed`
   (`inv.i1-owners`), `i1-runs-exempt` and `i1-runs` (`inv.i1-runs`), `open-scopes-have-runs-exempt` and `open-scopes-have-runs`
-  (`completion.open-scopes`), `i14-validity-raw` and `i14-validity-rule-r` (`inv.i14`), `l2-measure` (`progress.measures`), `stays-released`, `host-roots-revoked`, `cleanup-runs-exist` and `task-unheld-scope-absent`
+  (`completion.open-scopes`), `i14-validity-raw` and `i14-validity-rule-r` (`inv.i14`), `l2-measure` (`progress.measures`), `stays-released`, `host-roots-revoked`, `savepoints-revoked`, `savepoint-owner-alive`, `cleanup-runs-exist` and `task-unheld-scope-absent`
   (`completion`), `acts-parked` and `acts-parked-exempt` (`inv.acts`), `alive-run-latest` (`inv.alive-runs`), `current-members`, `edge-kinds` and `members-round-frame`
   (`inv.members`) and the companions `comp-awake-owns-run`, `comp-exists`, `no-dep-edges-of`, `markers-gone`, `dispatch-epoch-kept`, `done-epoch-below`, `awaiting-run-alive`, `edge-kind-kept`, `alive-runs-listed`, `run-retirable`, `edge-debtor-kept`,
   `mark-targets-dep`, `no-act-of-run`, `run-gone`, `i10-current-transport` (notes/proof-layout.md sections 5b–5x).
@@ -276,7 +277,9 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 validation walk), `measures` (L2 join measure, L5 safety under the three state facts), `l5` (L5 on step
 worlds, P7 settle), `z59`, `z59-step` (Z#59: T11 selects after expiry. A fired dep after normalization implies the installed run is stale).
 
-`completion.*`: `quiet` (released stays released; bundles `stays-released`, `host-roots-revoked`), `quiet-world` (a quiet world
+`completion.*`: `quiet` (released stays released; bundles `stays-released`, `host-roots-revoked` and its savepoint clause
+`savepoints-revoked`: once released no armed savepoint), `savepoint-owner` (`savepoint-owner-alive`: an armed savepoint's
+owner run is alive and no computation's run; T21's wind-down leaves no run alive), `quiet-world` (a quiet world
 stays quiet; `quiet-world-inv`, I3's `i3`), `stable` (completion is stable, Z#70), `open-scopes` (every open
 non-root scope is in a run's subtree), `drained` (`[:normalize]` leaves no inherited marker).
 

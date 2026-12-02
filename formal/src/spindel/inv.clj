@@ -1622,7 +1622,7 @@
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-close-scope w s))) true))
   (intro h)
   (cases hg (scope-explicit-at w s))
-  (simp only [t-close-scope hg refuse]) (exact h)
+  (simp only [t-close-scope hg close-absent-world]) (exact h)
   (simp only [t-close-scope hg]) (exact (sl-t16-close-scope x w s h)))
 
 (a/theorem sl-t-detach [x :- Nat, w :- World, k :- Nat, s :- Nat]
@@ -1649,14 +1649,30 @@
   (exact (sl-fold-frame x pub-zero-handles hp _ _ (sl-fold-frame x source-zero-handles hs _ _
            (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h))))))
 
+(a/theorem sl-close-scope-keep [x :- Nat, ks :- (List Nat), w :- World, s :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (close-scope-keep ks w s)) true))
+  (intro h)
+  (cases hs (scope-has w s))
+  (simp only [close-scope-keep hs]) (exact h)
+  (simp only [close-scope-keep hs t16-close-with-subtree])
+  (exact (sl-remove-if-empty x _ _ (sl-close-local x w _ h))))
+(a/theorem sl-done-res-cancel [x :- Nat, w :- World, rid :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (done-res-cancel w rid)) true))
+  (intro h)
+  (cases hf (run-find w rid)) (case' [some r]) (case' [none])
+  (simp only [done-res-cancel hf]) (exact h)
+  (cases hd (run-done-normal r))
+  (simp only [done-res-cancel hf hd]) (exact h)
+  (simp only [done-res-cancel hf hd cancel-res]) (exact (sl-fold-frame x res-cancel (sl-res-cancel x) _ _ h)))
 (a/theorem sl-t21-release-world [x :- Nat, w :- World]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t21-release-world hr accept release-world-raw])
-  (exact (sl-run-cascade x _ _ (sl-zero-handles x _
+  (simp only [t21-release-world hr accept release-world-raw wind-close wind-start])
+  (exact (sl-run-cascade x _ _ (nat-fold-pres (i10-slice-at x) _ (sl-close-scope-keep x _) _ _
+           (nat-fold-pres (i10-slice-at x) done-res-cancel (sl-done-res-cancel x) _ _ (sl-zero-handles x _
            (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
-             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h)))))))
+             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h)))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; Item.inherit: set-pubs and set-pending-act only
@@ -3657,7 +3673,7 @@
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-close-scope w s))) true))
   (intro h)
   (cases hg (scope-explicit-at w s))
-  (simp only [t-close-scope hg refuse]) (exact h)
+  (simp only [t-close-scope hg close-absent-world]) (exact h)
   (simp only [t-close-scope hg]) (exact (s9-t16-close-scope w s h)))
 
 (a/theorem s9-t-detach [w :- World, k :- Nat, s :- Nat]
@@ -3684,14 +3700,30 @@
   (exact (s9-fold-frame pub-zero-handles hp _ _ (s9-fold-frame source-zero-handles hs _ _
            (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h))))))
 
+(a/theorem s9-close-scope-keep [ks :- (List Nat), w :- World, s :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (close-scope-keep ks w s)) true))
+  (intro h)
+  (cases hs (scope-has w s))
+  (simp only [close-scope-keep hs]) (exact h)
+  (simp only [close-scope-keep hs t16-close-with-subtree])
+  (exact (s9-remove-if-empty _ _ (s9-close-local w _ h))))
+(a/theorem s9-done-res-cancel [w :- World, rid :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (done-res-cancel w rid)) true))
+  (intro h)
+  (cases hf (run-find w rid)) (case' [some r]) (case' [none])
+  (simp only [done-res-cancel hf]) (exact h)
+  (cases hd (run-done-normal r))
+  (simp only [done-res-cancel hf hd]) (exact h)
+  (simp only [done-res-cancel hf hd cancel-res]) (exact (s9-fold-frame res-cancel s9-res-cancel _ _ h)))
 (a/theorem s9-t21-release-world [w :- World]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t21-release-world hr accept release-world-raw])
-  (exact (s9-run-cascade _ _ (s9-zero-handles _
+  (simp only [t21-release-world hr accept release-world-raw wind-close wind-start])
+  (exact (s9-run-cascade _ _ (nat-fold-pres inv-i9 _ (s9-close-scope-keep _) _ _
+           (nat-fold-pres inv-i9 done-res-cancel s9-done-res-cancel _ _ (s9-zero-handles _
            (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
-             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h)))))))
+             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h)))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem s9-t-inherit [w :- World, z :- Nat]

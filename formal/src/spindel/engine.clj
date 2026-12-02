@@ -2728,8 +2728,14 @@
                  (refuse w))))
 (a/defn scope-explicit-at [w :- World, s :- Nat] Bool
   (match (scope-find w s) none false (some sc) (Nat.beq (:kind sc) scope-explicit)))
+;; the close at the end of a `with-scope` whose scope is gone (T21's wind-down closed and removed it before the
+;; run unwound to its end) is accepted and changes nothing, as the engine's `close-scope-fx!` (spec T16: a scope
+;; row goes once its subtree is empty; docs/readings.md R3.1-5); a scope that exists but is not explicit is refused
+(a/defn close-absent [w :- World, s :- Nat] Outcome (if (scope-has w s) (refuse w) (accept w)))
+(a/theorem close-absent-world [w :- World, s :- Nat] (= (:world (close-absent w s)) w)
+  (cases h (scope-has w s)) (all_goals (simp only [close-absent h refuse accept])))
 (a/defn t-close-scope [w :- World, s :- Nat] Outcome
-  (if (scope-explicit-at w s) (t16-close-scope w s) (refuse w)))
+  (if (scope-explicit-at w s) (t16-close-scope w s) (close-absent w s)))
 
 (a/theorem well-formed-t-open-scope [w :- World, st :- Nat, s :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t-open-scope w st s))) true))
@@ -2759,14 +2765,14 @@
   (=> (= (well-formed w) true) (= (well-formed (:world (t-close-scope w s))) true))
   (intro h)
   (cases hg (scope-explicit-at w s))
-  (simp only [t-close-scope hg refuse]) (exact h)
+  (simp only [t-close-scope hg close-absent-world]) (exact h)
   (simp only [t-close-scope hg]) (exact (well-formed-t16-close-scope w s h)))
 
 (a/theorem t-close-scope-refuse [w :- World, s :- Nat]
   (=> (= (:accepted (t-close-scope w s)) false) (= (:world (t-close-scope w s)) w))
   (intro ha)
   (cases hg (scope-explicit-at w s))
-  (simp only [t-close-scope hg refuse])
+  (simp only [t-close-scope hg close-absent-world])
   (simp only [t-close-scope hg] at ha) (simp only [t-close-scope hg]) (exact (t16-close-scope-refuse w s ha)))
 
 ;; ---- detach k s (Q10, §5.2): a task that has not completed and is owned by a scope is
@@ -2854,8 +2860,51 @@
 ;; each is resumed or abandoned (spec T21 revokes observe, pins and pending-activation only)
 (a/defn revoke-roots [w :- World] World
   (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0))
+;; T21's wind-down (spec T21, option C; engine `wind-down!`, spindel#405). The runs already in cleanup when it
+;; starts are kept: a done run, or one executing a finally clause (`run-in-finally`, the engine's R-INFIN > 0, set
+;; by a plain `finally-exit` as by a lexical `finalizer-enter`). Their run scopes, and the explicit scopes they
+;; opened (the explicit chain below them), stay open: their finalizers' cleanup waits and writes go on (Z#56,
+;; Z#66), and they close at the run's retirement (T13 step 2). In order: every completed run's armed resources are
+;; cancelled (the engine's `cancel!` on a done, uncancelled run); T16 closes the root scope, then every open
+;; explicit scope outside the kept region, each without entering a kept run scope (`close-scope-keep`); then T14
+;; cancels every run (a cancel job is a no-op on a done run), cascading as any T14 (children, T13). The model
+;; folds the closes before the cancels and takes the scopes and runs in table order; the engine cancels the
+;; tasks a closing scope owns at once and goes by ascending ID. The final state is the same (the oracle replays
+;; it: fragment `:wind-down`, samples 88-92).
+(a/defn wind-kept [r :- RunRow] Bool (Bool.or (Bool.not (run-alive r)) (run-in-finally r)))
+(a/defn run-scope-id [r :- RunRow] Nat (:scope r))
+(a/defn kept-scopes [w :- World] (List Nat) (tbl-scan run-scope-id wind-kept (:runs w)))
+;; a subtree that does not enter the scopes in `keep`
+(a/defn parent-keep [x :- Nat, keep :- (List Nat), s :- ScopeRow] Bool
+  (Bool.and (Nat.beq (:parent s) x) (Bool.not (reach-mem (:id s) keep))))
+(a/defn child-scopes-keep [w :- World, keep :- (List Nat), x :- Nat] (List Nat)
+  (tbl-scan scope-id (parent-keep x keep) (:scopes w)))
+(a/defn scope-subtree-keep [w :- World, s :- Nat, keep :- (List Nat)] (List Nat)
+  (:visited (reach-run-l (List.cons Nat 0 (List.cons Nat 0 (tbl-ids scope-id (:scopes w))))
+                         (child-scopes-keep w keep) (nz s))))
+(a/defn close-scope-keep [keep :- (List Nat), w :- World, s :- Nat] World
+  (if (scope-has w s) (t16-close-with-subtree w (scope-subtree-keep w s keep)) w))
+;; the kept region: the kept run scopes and the explicit scopes below them through explicit scopes (an explicit
+;; scope's nearest run scope is its run's: the engine's `scope-run`)
+(a/defn explicit-child [x :- Nat, s :- ScopeRow] Bool
+  (Bool.and (Nat.beq (:parent s) x) (Nat.beq (:kind s) scope-explicit)))
+(a/defn explicit-children [w :- World, x :- Nat] (List Nat) (tbl-scan scope-id (explicit-child x) (:scopes w)))
+(a/defn kept-region [w :- World] (List Nat)
+  (:visited (reach-run-l (List.cons Nat 0 (List.append Nat (kept-scopes w) (tbl-ids scope-id (:scopes w))))
+                         (explicit-children w) (kept-scopes w))))
+(a/defn wind-scope [reg :- (List Nat), s :- ScopeRow] Bool
+  (Bool.and (is-open-explicit s) (Bool.not (reach-mem (:id s) reg))))
+(a/defn wind-scopes [w :- World] (List Nat) (tbl-scan scope-id (wind-scope (kept-region w)) (:scopes w)))
+;; the scopes it closes, read from the world when T21 starts (w0)
+(a/defn wind-close [w0 :- World, w :- World] World
+  (nat-fold (close-scope-keep (kept-scopes w0)) w (List.cons Nat root-scope-id (wind-scopes w0))))
+;; a completed run (done, not cancelled) still holding an armed resource: cancelled (T14's resource part)
+(a/defn run-done-normal [r :- RunRow] Bool (Bool.and (Bool.not (run-alive r)) (Nat.beq (:mode r) mode-normal)))
+(a/defn done-res-cancel [w :- World, rid :- Nat] World
+  (match (run-find w rid) none w (some r) (if (run-done-normal r) (cancel-res w r) w)))
+(a/defn wind-start [w :- World] World (nat-fold done-res-cancel (zero-handles (revoke-roots w)) (tbl-ids run-id (:runs w))))
 (a/defn release-world-raw [w :- World] World
-  (run-cascade (zero-handles (revoke-roots w)) (List.cons Job (Job.jclose root-scope-id) (List.nil Job))))
+  (run-cascade (wind-close w (wind-start w)) (cancel-jobs (tbl-ids run-id (:runs w)))))
 ;; C1 world completion (T21, Z#67), layer 1 part: the world's unretired runs (the engine's W-RUNS:
 ;; +1 at run creation, -1 at T13; every task and computation run, cleanup included) and the local
 ;; test; a world is complete once released, with no run left and every owned child world complete
@@ -2898,12 +2947,39 @@
   (simp only [revoke-roots])
   (exact (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h))))))
 
+(a/theorem well-formed-close-scope-keep [keep :- (List Nat), w :- World, s :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (close-scope-keep keep w s)) true))
+  (intro h)
+  (cases hs (scope-has w s))
+  (simp only [close-scope-keep hs]) (exact h)
+  (simp only [close-scope-keep hs t16-close-with-subtree])
+  (exact (well-formed-remove-if-empty _ (scope-subtree-keep w s keep) (well-formed-close-local w (scope-subtree-keep w s keep) h))))
+
+(a/theorem well-formed-wind-close [w0 :- World, w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (wind-close w0 w)) true))
+  (intro h) (simp only [wind-close])
+  (exact (well-formed-nat-fold (close-scope-keep (kept-scopes w0)) (well-formed-close-scope-keep (kept-scopes w0)) _ w h)))
+
+(a/theorem well-formed-done-res-cancel [w :- World, rid :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (done-res-cancel w rid)) true))
+  (intro h)
+  (cases hf (run-find w rid)) (case' [some r]) (case' [none])
+  (simp only [done-res-cancel hf]) (exact h)
+  (cases hd (run-done-normal r))
+  (simp only [done-res-cancel hf hd]) (exact h)
+  (simp only [done-res-cancel hf hd]) (exact (well-formed-cancel-res w r h)))
+
+(a/theorem well-formed-wind-start [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (wind-start w)) true))
+  (intro h) (simp only [wind-start])
+  (exact (well-formed-nat-fold done-res-cancel well-formed-done-res-cancel _ _ (well-formed-zero-handles _ (well-formed-revoke-roots w h)))))
+
 (a/theorem well-formed-t21-release-world [w :- World]
   (=> (= (well-formed w) true) (= (well-formed (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
-  (exact (well-formed-run-cascade _ _ (well-formed-zero-handles _ (well-formed-revoke-roots w h))))
+  (exact (well-formed-run-cascade _ _ (well-formed-wind-close w _ (well-formed-wind-start w h))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem t21-release-world-refuse [w :- World]
