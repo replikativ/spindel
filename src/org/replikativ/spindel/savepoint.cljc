@@ -25,7 +25,8 @@
    Addresses: `(savepoint site payload)` in a task body publishes at
    `[frame key]` (§8.2 addresses), or at `(:id opts)` with
    `(savepoint site payload opts)`."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.hash :as h]))
 
@@ -229,6 +230,18 @@
                           (core/report! (str "savepoint " abandoned-site " handler") e2))))
                  :else (core/report! (str "savepoint " site " handler") e))))))))
 
+(defn- complete-now
+  "Runs `(f)`, a completion delivered synchronously at a site that returns
+   nothing to its caller (`start!`, `resume`): its continuations run in a
+   trampoline of their own and a Thunk one returns is forced here, so
+   nothing a partial-cps caller continues in is dropped (a cps-fn that
+   completes on the calling thread must return what the continuation
+   returned, or run it to its end). Only failure paths complete this way
+   (a world released as its end is watched), so the nesting is bounded."
+  [f]
+  (binding [pcps/*in-trampoline* false]
+    (pcps/invoke-continuation f)))
+
 (defn- watch-end!
   "Delivers the terminal event of the session's task as `w` sees it, once,
    as host code (`off-world`). `hs0` is `w`'s handler table while it was
@@ -247,7 +260,7 @@
                                              v))))]
     (try (core/observe! t (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (if (:spindel/released (ex-data e)) (f [e true]) (throw e))))))
+           (if (:spindel/released (ex-data e)) (complete-now #(f [e true])) (throw e))))))
 
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint

@@ -124,9 +124,12 @@
                   (let [callback (get @live k)]
                     (vreset! live nil)
                     (callback value))))
+        ;; returns what the rejection returned: delivered synchronously (as
+        ;; a replay starts), it is what a partial-cps caller continues in
         fail! (fn [sp error]
-                (once! :reject error)
-                (try (when (sp/pending? sp) (sp/abandon sp)) (catch #?(:clj Throwable :cljs :default) _ nil)))
+                (let [continued (once! :reject error)]
+                  (try (when (sp/pending? sp) (sp/abandon sp)) (catch #?(:clj Throwable :cljs :default) _ nil))
+                  continued))
         trace-of (fn [w]
                    (assoc (or (core/get-in-world w [:savepoint/trace]) empty-trace)
                           :trace/world w :trace/session session))
