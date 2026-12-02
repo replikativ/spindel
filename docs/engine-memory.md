@@ -312,6 +312,15 @@ world, in its state, in a value a computation returned, or in what a body
 captures, is the host's: it is part of every snapshot of the world, and
 whatever it references lives as long as any of them.
 
+One engine edge is bounded rather than cut: a fork (a basis among them)
+inherits the resources armed at its cut as dormant, holding the parent's own
+resource rows, whose controllers (an op's, a timer's, an offload's or an
+external operation's) close over the parent world. The edge ends when the
+parent acknowledges the resource (T15 clears its controller), and the
+parent's release cancels whatever is still armed, so it never outlives the
+parent's armed work. A handle a body captures (in its closure, its inputs or
+a continuation) is host data in this sense: the handle holds its world.
+
 ## 6. World state and atoms
 
 **World state (`W-STATE`).** One persistent map per world.
