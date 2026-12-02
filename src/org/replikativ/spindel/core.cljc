@@ -1579,10 +1579,11 @@
   "T13, in Z#18 order."
   [w r]
   (let [x (rv w (g r rw/R-OF))]
+    ;; by ID: `r` may be any version of the run (a view, an inherited row)
     (if (comp? x)
-      (do (when (identical? r (rv w (g x rw/C-RUN))) (s! x rw/C-RUN nil))
+      (do (when (some-> (g x rw/C-RUN) id-of (== (id-of r))) (s! x rw/C-RUN nil))
           (s! x rw/C-RUNS (dec (gl x rw/C-RUNS))))
-      (when (identical? r (rv w (g x rw/K-RUN))) (s! x rw/K-RUN nil)))
+      (when (some-> (g x rw/K-RUN) id-of (== (id-of r))) (s! x rw/K-RUN nil)))
     (s! r rw/R-MODE 2)                       ; retired
     (when-let [s (rv w (g r rw/R-SROW))]
       (s! s rw/S-HELD false)
@@ -3568,18 +3569,33 @@
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) by retention counts
 
+(declare pk)
+
 (defn- demote!
   "§3.3 step 1.3: a computation outside `live`. Inside Rule R the round has
    cancelled every run outside `live` before (step 1.2, `act-dead!`); the
-   tasks of C's basis that a root still holds are cancelled here."
+   tasks of C's basis that a root still holds are cancelled here, before
+   its edges are removed (the model's `demote`)."
   [w c]
-  (when-let [r (rv w (g c rw/C-RUN))]
-    (cancel! w r ::cancelled)
-    ;; a cancelled run that survives in cleanup must not count as current
-    ;; (I10, Z#42); one that retired at the cancel (§3.3 step 1.2, before
-    ;; this demotion) leaves nothing to make stale
-    (when (and (current? c r) (identical? r (rv w (g c rw/C-RUN))))
-      (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
+  (let [r (rv w (g c rw/C-RUN))
+        ;; Z#42: C.run is current as the demotion starts (the model's
+        ;; demote-cur); a run that retired in step 1.2 left nothing to make
+        ;; stale, one that survives in cleanup must not count as current (I10)
+        cur? (current? c r)]
+    ;; the model's demote-cancels, before the edges go: C's run, then the
+    ;; runs of the tasks in its basis and adoption lists, newest first. A
+    ;; task cancelled here still reaches C through its edge (an
+    ;; invalidation: C's run is cancelled already)
+    (when r (cancel! w r ::cancelled))
+    (let [tasks (fn [acc x]
+                  (let [x (pk w x)]
+                    (if-let [kr (when (task? x) (pk w (g x rw/K-RUN)))] (assoc acc (g kr rw/ID) kr) acc)))
+          krs (as-> (sorted-map-by >) acc
+                (reduce tasks acc (some-> (g c rw/C-BASIS) seq))
+                (reduce tasks acc (some-> (g c rw/C-ADOPT) seq))
+                (reduce tasks acc (vals (g c rw/C-ADOPT-K))))]
+      (doseq [kr (vals krs)] (cancel! w (rv w kr) ::cancelled)))
+    (when cur? (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
   (let [ins (gm c rw/C-INS)
         _ (when (map? (g c rw/C-UNREAD)) (order-deps! ins))
         validity (loop [acc []]
@@ -3595,7 +3611,6 @@
         (s! c rw/C-BASIS nil)
         (dotimes [i (acount b)]
           (let [x (rv w (anth b i))]
-            (when (and (task? x) (rv w (g x rw/K-RUN))) (cancel! w (rv w (g x rw/K-RUN)) ::cancelled))
             (when (stream? x) (close-source! w x))   ; C0: like its tasks, inside this item
             (basis-release! w x))))
       (release-adoption! w c)

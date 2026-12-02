@@ -431,3 +431,33 @@
             (is (zero? (get after :run 0)) "no run is left")
             (is (zero? (get after :activation 0)) "no activation is left"))
           (finally (core/release-world! w)))))))
+
+;; ---------------------------------------------------------------------------
+;; Demotion cancels the tasks a root holds before the edges go
+
+(defn- comp-field [w h field]
+  (core/host-call! w #(aget ^objects (core/row-of h) field)))
+
+(deftest demoting-cancels-a-held-basis-task-before-the-edges-go
+  ;; The same demotion in a root world: K is observed (a root holds it), C
+  ;; is let go. Step 1.2 cancels C's run; demoting C cancels K (in its
+  ;; basis) before C's edges are removed, so K's cancellation invalidates C:
+  ;; the epoch steps once, as in a derived world.
+  (let [w (core/world {:verify-rows? true})]
+    (try
+      (binding [core/*world* w]
+        (let [g (core/deferred)
+              k-out (atom nil)
+              c (spin (let [k (task (await g))] (reset! k-out k) (await k)))
+              uc (core/observe! c (fn [_ _]))
+              _ (settle! w)
+              uk (core/observe! @k-out (fn [_ _]))
+              e0 (comp-field w c rw/C-EPOCH)]
+          (uc)
+          (settle! w)
+          (is (true? (comp-field w c rw/C-IDLE)))
+          (is (= (inc e0) (comp-field w c rw/C-EPOCH)) "K's cancellation invalidated C")
+          (is (core/cancelled? (outcome @k-out)) "K was cancelled with C's demotion")
+          (uk)
+          (reset! k-out nil)))
+      (finally (core/release-world! w)))))
