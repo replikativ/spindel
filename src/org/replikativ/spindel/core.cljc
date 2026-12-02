@@ -7994,13 +7994,14 @@
 (defn install-handlers!
   "Merges `table` ({site handler}) into `w`'s savepoint handlers; a handler is
    called with the publication after the publishing commit (H3). `:default`
-   matches every site without its own entry. A host item of `w` (as
-   `swap-world!`): refused in a released world and in a savepoint basis,
-   which is frozen (S1)."
+   matches every site without its own entry. Not a host item: it works on
+   any thread, also before a non-inline world runs. Concurrent updates
+   serialize under the lifetime monitor; a savepoint basis refuses it (S1,
+   frozen)."
   [w table]
   (require-world :install-handlers w)
   (refuse-frozen! w)
-  (host-call-for! :install-handlers w #(s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table)))
+  (lt/locked #(s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table)))
   w)
 
 (defn ^:no-doc savepoint-effect!
