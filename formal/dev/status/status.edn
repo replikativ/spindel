@@ -81,6 +81,15 @@ spindel.skip)."
   {:date "2026-12-02" :commit "28efa9d5" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs, 750 schedules"
    :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "e0b87b79" :gate "formal suite (#407 review: T28 replay guard, fork-local fragment, samples 51-60 regenerated)"
+   :run "`clojure -M:test`: 406 tests, 211,859 assertions; 18,373 kernel-checked theorems"
+   :result "pass, including `fork-local-first-entry-guard` and the regenerated samples 51-60 (engine-v2 c6cf776d)"}
+  {:date "2026-12-02" :commit "9b3dceea" :gate "oracle (spec §0), with the fork-local fragment `:savepoint-cycle-local`"
+   :run "`clojure -M:oracle '{:seed 20261215 :count 250}'`: 250 programs, 750 schedules (18 `:savepoint-cycle-local`, 54 `[:retire-local]` commits); savepoint pool `{:pool :savepoint :seed 20261216 :count 250}`: 250 programs (160 `:savepoint-cycle-local`, 480 `[:retire-local]` commits); the fragment alone `{:fragments [:savepoint-cycle-local] :seed 20261214 :count 64}`: 64 programs, 192 schedules, 465 `[:retire-local]` commits; against engine-v2 c6cf776d"
+   :result "pass: strict replay. The fragment alone with the old order (oracle.clj of c6cf776d, collection at derivation) diverges at program 2, the derived world's `[:retire-local]` commit (validity #{} vs :invalid)"}
+  {:date "2026-12-02" :commit "9b3dceea" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs, 750 schedules"
+   :result "pass: identical journals"}
   {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
    :result "pass: identical journals"}]
