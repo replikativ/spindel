@@ -6163,9 +6163,11 @@
                             ;; a savepoint whose run is cancelled (T14: abandoned, a
                             ;; scope closed, T21): its publication is no longer
                             ;; pending; its basis stays an anchor until S9
-                            (:publication ctl) (let [[state ^objects cell] (:publication ctl)]
+                            (:publication ctl) (let [[state wc] (:publication ctl)]
                                                  (when (compare-and-set! state :pending :abandoned)
-                                                   (aset cell 0 nil))
+                                                   ;; a collected publication holds no world
+                                                   (when-let [^objects cell (hs/deref-weak wc)]
+                                                     (aset cell 0 nil)))
                                                  true)
                             (hs/timer? ctl) (hs/unschedule! ctl)
                             (:external ctl) (external-cancel! ctl)
@@ -7975,8 +7977,14 @@
                                                         (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
                                    ;; the publication ends with its run (its state, its
                                    ;; strong world reference); only this world's copy
-                                   ;; holds it (F1), set after the basis was cut
-                                   (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub) (.-cell ^Publication pub)]})
+                                   ;; holds it (F1), set after the basis was cut. The cell
+                                   ;; weakly: it holds the basis, and this row outlives the
+                                   ;; publication (the basis's MVCC token cell lists it), so
+                                   ;; a strong one keeps the basis, and through its token
+                                   ;; this row, reachable while `w` lives (P pins only its
+                                   ;; basis pages, §8.2)
+                                   (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub)
+                                                                       (hs/weak (.-cell ^Publication pub))]})
                            ;; the parent's own copy of the run keeps no slice (it is parked)
                                    (set-active! (rv w r))
                                    (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]]))))))
