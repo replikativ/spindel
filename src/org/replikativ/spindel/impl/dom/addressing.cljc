@@ -14,8 +14,20 @@
     reads `current`. The context is valid only on the calling thread and
     only until the call returns: it holds a lifetime token, never a run, so
     a binding frame conveyed to a future, a deferred callback or a child
-    computation retains only a small dead record."
-  (:require [org.replikativ.spindel.impl.hash :as h]
+    computation retains only a small dead record. Within one call, the
+    repeated reads of one source location are counted: the first reads
+    the context's slot, the n-th a sub-slot by n (`sub-slot`), so a
+    component call that builds several roots of one call site
+    (`(mapv card xs)`) places them by order. A read under `with-key` keys
+    entered within the call reads a sub-slot by those keys: keyed
+    computations and roots keep their places in any order. Element `:key`s are counted
+    apart (their addresses are keyed already). Each call counts afresh,
+    so reruns read the same contexts. A computation body run inside the
+    call (a blocking host read) is another run: it reads no context.
+    The lexical path has no counter: a continuation resumed in a fork
+    would share it."
+  (:require [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.hash :as h]
             #?(:clj [clojure.string :as str])
             #?(:clj [replikativ.logging :as log])))
 
@@ -30,6 +42,13 @@
    position."
   [parent k]
   (keyword (str "keyed-" (h/content-hash [parent :keyed k]))))
+
+(defn ^:no-doc sub-slot
+  "A slot under `slot` told apart by `x` (an item index, a read count):
+   a string, compared by value where a computation captures it (a
+   capture is compared by identity or as a scalar)."
+  [slot x]
+  (str "slot-" (h/content-hash [slot x])))
 
 (defn ^:no-doc check-keys!
   "Throws unless the item keys `ks` of a keyed list are distinct and
@@ -50,7 +69,7 @@
 ;; ---------------------------------------------------------------------------
 ;; The synchronous context
 
-(defrecord Ctx [parent slot live])
+(defrecord Ctx [parent slot live run keys reads])
 
 (def ^:dynamic *context*
   "The synchronous context of a plain component call (a Ctx), or nil."
@@ -58,11 +77,14 @@
 
 (defn ^:no-doc call-with-context
   "Calls `(f)` with the synchronous context `parent`, `slot`: `current`
-   returns them on this thread until `f` returns."
+   returns them on this thread, in this run, until `f` returns. Each call
+   starts its read counts afresh, so a rerun or a re-evaluation of the
+   call reads the same contexts in the same order."
   [parent slot f]
-  (let [live (volatile! #?(:clj (Thread/currentThread) :cljs true))]
-    (try (binding [*context* (->Ctx parent slot live)] (f))
-         (finally (vreset! live nil)))))
+  (let [live (volatile! #?(:clj (Thread/currentThread) :cljs true))
+        reads (volatile! {})]
+    (try (binding [*context* (->Ctx parent slot live (core/run-id) (core/active-keys) reads)] (f))
+         (finally (vreset! live nil) (vreset! reads nil)))))
 
 #?(:clj (def ^:private diagnose?
           "Development builds (assertions on) report a context read outside its call."
@@ -80,18 +102,45 @@
                  {:site site
                   :note "a context read outside its component call: create the computation with el/component"}))))
 
+(defn- inner-keys
+  "The `with-key` keys `ks` entered after `entry` (the keys at the call's
+   entry), or nil for none."
+  [entry ks]
+  (let [e (count entry)]
+    (cond (nil? ks) nil
+          (and (<= e (count ks)) (or (zero? e) (= entry (subvec ks 0 e))))
+          (when (< e (count ks)) (subvec ks e))
+          :else ks)))
+
 (defn ^:no-doc current
   "[parent slot] of the synchronous context, or [nil nil] at the root or
-   when the context's call has returned or runs on another thread. `site`
-   names the reading element for the JVM diagnostic."
-  ([] (current nil))
-  ([site]
+   when the context's call has returned or the read runs on another thread
+   or in another run. `site` names the reading element (its source
+   location); it is also the JVM diagnostic's; `k` is its `:key`, or nil.
+   Within one call the reads of one site are counted, per the `with-key`
+   keys `ks` entered within the call and `k`: the n-th (from 0) reads slot
+   `(sub-slot slot [ks n])`, `slot` itself when `ks` is empty and `n` 0.
+   So the roots of one call site built repeatedly by one component call,
+   `(mapv card xs)`, are placed by their order, keyed ones by their keys,
+   and a single unkeyed read keeps `slot`."
+  ([] (current nil nil))
+  ([site] (current site nil))
+  ([site k]
    (let [c *context*]
      (if (nil? c)
        [nil nil]
        (let [o @(:live c)]
-         (if (and (some? o) #?(:clj (identical? o (Thread/currentThread)) :cljs true))
-           [(:parent c) (:slot c)]
+         (if (and (some? o) #?(:clj (identical? o (Thread/currentThread)) :cljs true)
+                  (= (:run c) (core/run-id)))
+           (if (nil? site)
+             [(:parent c) (:slot c)]
+             (let [reads (:reads c)
+                   ks (inner-keys (:keys c) (core/active-keys))
+                   at (if (or ks (some? k)) [site ks k] site)
+                   n (get @reads at 0)
+                   slot (:slot c)]
+               (vswap! reads assoc at (inc n))
+               [(:parent c) (if (and (nil? ks) (zero? n)) slot (sub-slot slot [ks n]))]))
            (do #?(:clj (diagnose! site))
                [nil nil])))))))
 

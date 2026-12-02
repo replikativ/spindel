@@ -697,3 +697,32 @@
         ((:unmount! ctl))
         (is (render/clean? state))
         (done)))))
+
+;; ---------------------------------------------------------------------------
+;; Children without keys: a for by position, an ifor-each by its key fn
+
+(defn- unkeyed-chip [t] (el/span {:class "c"} t))
+
+(deftest unkeyed-for-and-ifor-each-follow-their-items
+  (with-world {}
+    (fn [_ p done]
+      (let [texts (core/signal ["a"])
+            root (spin (let [ts (iv/get-new (track texts))]
+                         (el/div
+                          (el/p {:class "inline"} (for [t ts] (el/span {:class "c"} t)))
+                          (el/p {:class "helper"} (for [t ts] (unkeyed-chip t)) (el/b (str (count ts))))
+                          (el/p {:class "nokey"} (ifor-each identity ts (fn [t] (el/span {:class "c"} t)))))))
+            ctl (render/render! (:container p) root (:d p))
+            texts-of (fn [cls] (mapv #(.-textContent %)
+                                     (array-seq (.querySelectorAll (:container p) (str "p." cls " span.c")))))]
+        (doseq [ts [["b" "a"] ["q"] ["x" "y"] [] ["w" "x"] []]]
+          (let [first-span (.querySelector (:container p) "p.inline span.c")]
+            (reset! texts ts)
+            (doseq [cls ["inline" "helper" "nokey"]]
+              (is (= ts (texts-of cls)) (str cls " after " ts)))
+            (when (and first-span (seq ts))
+              (is (identical? first-span (.querySelector (:container p) "p.inline span.c"))
+                  "a for's first item is patched in place"))))
+        (is (empty? (fx/violations)))
+        ((:unmount! ctl))
+        (done)))))

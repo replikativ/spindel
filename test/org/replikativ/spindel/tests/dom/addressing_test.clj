@@ -161,7 +161,8 @@
                 (el/div (spawner kept)))
         _ (now c)
         [fields live values] (now @kept)]
-    (is (= #{:parent :slot :live} fields) "the record has no other field")
+    (is (= #{:parent :slot :live :run :keys :reads} fields) "the record has no other field")
+    (is (nil? @(get (zipmap [:parent :slot :live :run :keys :reads] values) :reads)) "its read counts are dropped")
     (is (nil? live) "its token is dead")
     (is (not-any? #(identical? @run %) values) "and it holds no run")))
 
@@ -241,3 +242,42 @@
       (is (= ["b2" "b3" "a1" "a2"] (texts (now c))))
       (is (= {[:a 1] 1 [:a 2] 1 [:b 2] 1 [:b 3] 1} @runs) "no reruns")
       (u))))
+
+;; ---------------------------------------------------------------------------
+;; The synchronous context's read counts (review of #406)
+
+(deftest a-child-body-run-inside-the-call-reads-no-context
+  ;; a blocking host read inside a component call runs the child's body on
+  ;; this thread before the call returns: it is another run and neither
+  ;; reads the context nor counts on the call
+  (let [[child outer] (addr/call-with-context :p 1
+                                              (fn [] (let [h (spin (addr/current :x))]
+                                                       [(now h) (addr/current :x)])))]
+    (is (= [nil nil] child))
+    (is (= [:p 1] outer) "the call's own first read")))
+
+(deftest effectful-attrs-read-the-context-first
+  ;; outside the lexical path the element reads its context before attrs
+  ;; that suspend; effect-free attrs are read first, for the element's :key
+  (let [order (fn [form]
+                (let [syms (filter symbol? (tree-seq coll? seq (binding [*ns* (the-ns 'org.replikativ.spindel.tests.dom.addressing-test)]
+                                                                 (macroexpand-1 form))))]
+                  (mapv #(.indexOf ^java.util.List (vec syms) %)
+                        ['org.replikativ.spindel.impl.dom.addressing/current 'marker])))
+        [read attr] (order '(el/span {:title (await marker)} "x"))
+        [read' attr'] (order '(el/span {:title (str marker)} "x"))]
+    (is (every? #(<= 0 %) [read attr read' attr']))
+    (is (< read attr))
+    (is (< attr' read'))))
+
+(defmacro ^:private generated-fors
+  "An element whose child holds two `for`s without a source location."
+  [as bs]
+  (list 'el/div (list 'let ['a (list 'for ['x as] (list 'el/i 'x))
+                            'b (list 'for ['x bs] (list 'el/i 'x))]
+                      '(concat a b))))
+
+(deftest generated-fors-without-a-location-do-not-collide
+  (let [vn (now (spin (let [as [1 2] bs [3 4]] (generated-fors as bs))))]
+    (is (= ["1" "2" "3" "4"] (mapv #(get-in % [:children 0 :content]) (:children vn))))
+    (is (= 4 (count (into #{} (map :addr) (:children vn)))))))
