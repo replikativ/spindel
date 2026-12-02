@@ -37,15 +37,15 @@ Model: `inv w := chain w && i5-seen w && inv-i9 w && inv-i10-slice w && i3 w`
 - I2, I6, I7 and I13 are partial or are guard lemmas;
 - I11b is a census gate;
 - I8 holds under a model-only guard;
-- the first half of I4 is a step lemma for accepted steps only, not a conjunct of `inv`;
-- `WorldReach` excludes the lexical cleanup items and T27.
+- I4's first half is not a conjunct of `inv`, but `reach-i4` proves it for every reachable world;
+- `WorldReach` excludes the lexical cleanup items (T27 is an `Item` since 2026-12-01).
 
 Assessment: **spec aligned**. G5 now states what the gate proves, per `formal/STATUS.md`: what is
 proved for every world reachable by `Item`s (I4's first half and L1 through `reach-i4`/`reach-l1`, for
 layer-1 worlds only, since `sysinv` carries only `inv`), I8 under the `cur-closed` guard, the partial
 items (I1 as the model states it, I2, I6, I7, I3 and I11a while roots 5 and 6 are vacuous, I12's
-budget, I15, I16), I11b as a census gate, and what lies outside the inductions (T27 with only
-well-formedness, T23–T26, the oracle's allocator skips). §11 item 2 says the same.
+budget, I15, I16), I11b as a census gate, and what lies outside the inductions (T23–T26; T27 is an `Item`
+and the allocator skips are reachability steps since formal/kind2-proofs). §11 item 2 says the same.
 
 ---
 
@@ -80,7 +80,7 @@ The spec has no such field. The `mine` payload of the `await` item is stored in 
 **S2-3. `Valid.stamp` and `Valid.crank`** (`formal/src/spindel/state.clj:99-101`).
 These are model-only witness fields for I14.
 - Written only when a validity entry is recorded (`formal/src/spindel/rule.clj:964-976`), and as 0 by
-  T27 (`formal/src/spindel/rerun.clj:15`).
+  T27 as the allocator `next-id` (the sentinel `Valid 0 0 n 0`, `comp-invalidate-row`, `formal/src/spindel/step.clj`).
 - Read only by the I14 predicates (`formal/src/spindel/inv/i14.clj:159-186`, :798, :1425-1462).
 - Transitions read only `:debtor` and `:version` (`valid-loop`, `formal/src/spindel/engine.clj:429-442`;
   `valid-edge`/`react-ok`, :531-538).
@@ -325,6 +325,22 @@ a savepoint as an offload-kind resource with a wait edge (`rk-savepoint`,
 (`formal/src/spindel/step.clj:137-141`).
 Assessment: **sound** (documented representation choices).
 
+**R-T27-1. `rerun!` in a released and in a sealed world (resolved).**
+- Model (before the alignment): the `Item` `rerun` was neither a host item nor a seal item
+  (`host-item`, `formal/src/spindel/engine.clj`; `seal-item`, `formal/src/spindel/layer2/sys.clj`).
+- Spec: T27 is a host write to `C`'s rerun source (`docs/engine-spec.md` §5.1 T27, §4.1). A released world
+  refuses host writes (Z#56, Z#68: only cleanup effects and resource completions are still admitted), and a
+  sealed world refuses host source changes outside a slice (C2, §9, Z#74).
+- Engine (before #401): `rerun!` checked neither, and the model copied it to keep the oracle in lockstep.
+
+Assessment: **engine and model aligned** (engine #401, `fix/rerun-refusals`). `rerun!` now refuses as
+`write!` does: at the call in a sealed world (`admit-change!`) and in a released one (ingress admission,
+in-gate host callers included, a run's own slice exempt, Z#40), and in its item, with `{:accepted false}` and
+nothing committed, when the seal or release landed while it was queued; an unbound handle that is not a
+computation is refused in its item. The model has the same refusal shape: `host-item (rerun c)` and
+`seal-item (rerun c)` are true, and `t27-rerun` refuses an id that is no computation, the world
+unchanged. Sample 87 replays a rerun queued before a release and refused in its item.
+
 ---
 
 ## §6 Invariants and temporal laws
@@ -469,11 +485,13 @@ Assessment: **sound**, consistent with the spec text (`docs/engine-spec.md` §6 
 - Layer 2 keeps one `next-id` per cell.
 - The oracle bridges the two with `skip-to` (iterated `bump`) before every item
   (`skip-to`; applied in `replay` before every item that records `:allocator-before`).
-- Only `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj:1-7`,
-  :126-132). `SysReach` has no skip constructor (`formal/src/spindel/layer2/top.clj:53-92`).
+- `inv-bump` (`formal/src/spindel/top.clj`) proves `inv (bump w)` from `inv w`, from the per-part lemmas
+  of `formal/src/spindel/skip.clj`. `WorldReach` has the constructor `skip` (`bump w`) and `SysReach` the
+  constructor `skip` (`sys-skip`, `formal/src/spindel/layer2/sys.clj`), which needs no premise: while a
+  fork-local retirement is pending, the cell's creation snapshot `rworld` moves with the skip, so `rinv`
+  still says that no item reached the world.
 
-Assessment: **needs sign-off**, as a model change: prove `inv (bump w)` and add a skip step to the
-reachability relation. See finding F1.
+Assessment: **sound**, closed 2026-12-01 (finding F1).
 
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:
@@ -514,16 +532,18 @@ should carry the allocator trace.
 
 ## Findings referred to above
 
-Most severe first. F1–F3 change what the headline theorems can be relied on for; F4–F6 need a spec or
+Most severe first. F1–F3 change what the headline theorems can be relied on for (F1 is closed); F4–F6 need a spec or
 model decision; F7–F12 are small.
 
-- **F1 (high).** The oracle's family replay raises a world's allocator between items (`skip-to`, iterated
-  `bump`, applied in `replay`), which is not a `WorldReach` or `SysReach` step; only
-  `chain-to-marks-waiting` is proved stable under `bump` (`formal/src/spindel/layer2/skip.clj`). T27 and the
-  lexical items are replayed too. So "engine state = model state" plus `reach-inv` does not cover every
-  generated run. A generated run never re-syncs (strict, fail-fast; now asserted by `generated.clj`).
+- **F1 (closed 2026-12-01).** The oracle's family replay raises a world's allocator between items (`skip-to`,
+  iterated `bump`, applied in `replay`). That skip is now a step of both reachability relations
+  (`WorldReach.skip`, `SysReach.skip`), and `inv-bump` proves `inv` stable under it (L2-1); `reach-i4` and
+  `reach-l1` have the skip case too. The lexical items are still replayed outside `world-step` (item 10 of
+  `notes/hardening-2026-12.md`); T27 is an `Item` (F13). A generated run never re-syncs (strict, fail-fast;
+  asserted by `generated.clj`).
 - **F2 (high, spec aligned).** G5 and §11 item 2 claimed more than `inv` and the headline theorems state;
-  both now state what is proved (G5-1).
+  both now state what is proved (G5-1). Closed since on the model side: I4's first half (`reach-i4`) and T27
+  (an `Item`, F13).
 - **F3 (medium).** I8 rests on the model-only guard `cur-closed`; its tripwire `cur-open-ok` ran only in unit
   tests. It is now an oracle flag.
 - **F4 (medium, spec aligned).** Predicates weaker than the §6 sentences: I1 parent 0, I1 tasks with owner 0,
@@ -540,16 +560,14 @@ model decision; F7–F12 are small.
   dropped (B7).
 - **F11 (low).** Stale documentation (the README's "B1-B10"; fixed).
 - **F12 (low).** `Valid.stamp`/`crank` are pure ghost state (S2-3): no action needed.
-- **F13 (medium, model).** T27 on an idle computation writes the sentinel `Valid 0 0 0 0`
+- **F13 (closed 2026-12-01).** T27 on an idle computation wrote the sentinel `Valid 0 0 0 0`
   (`rerun-row`, `formal/src/spindel/rerun.clj`), which breaks the I14 witness: an idle computation whose
   validity entry names the rerun computation needs that computation's entries ordered below the entry
   (`deb14`/`prec14`, `formal/src/spindel/inv/i14.clj`), and stamp 0 is below none with stamp ≥ 1. Checked on
   a two-computation world: `i14-idle-entries-ok` is true before `t27-rerun` and false after, so `inv` does
   not survive T27 there. The semantics is unaffected (an invalid entry names debtor 0, which adds no
-  validity arc); the witness choice is wrong. The oracle's rerun branch runs the per-commit flags, but
-  none of them covered I14 (`inv-all` has no I14 part, and `top/inv` runs on samples 4, 5 and 13 only);
-  the flags now include `:i14` (`i14-ordered`, the part of `inv`). It did not fire on the recorded
-  samples (85 and 86 replay reruns) nor on 400 generated programs with 171 reruns of an idle
-  computation (seed 20261202): none reached an idle computation holding an entry on the rerun one. So no
-  allowance is in place; a run that reaches the shape fails with `:i14`, and the fix is item 8's
-  (`notes/hardening-2026-12.md`): the sentinel takes a fresh stamp.
+  validity arc); the witness choice was wrong. The oracle's flags include `:i14` (`i14-ordered`); it did not
+  fire on the recorded samples nor on 400 generated programs with 171 reruns of an idle computation (seed
+  20261202). Fixed with item 8 (`notes/hardening-2026-12.md`): T27 is the `Item` `rerun`, replayed through
+  `world-step`; its sentinel takes the allocator as stamp (`Valid 0 0 n 0`, crank 0), and
+  `i14-validity-raw-t27-invalidate` proves I14 through it (outside the strict window, which every step is).

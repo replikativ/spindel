@@ -74,14 +74,15 @@
 
 (def pinned-ctors
   {'WorldReach ["∀ (w : World), ∀ (e : @Eq.{1} World w empty-world), WorldReach w"
-                "∀ (w : World), ∀ (it : Item), ∀ (r : WorldReach w), WorldReach (world-step w it).0"]})
+                "∀ (w : World), ∀ (it : Item), ∀ (r : WorldReach w), WorldReach (world-step w it).0"
+                "∀ (w : World), ∀ (r : WorldReach w), WorldReach (bump w)"]})
 
 (deftest headline-statements
   (doseq [[n s] pinned-types] (is (= s (type-text n)) (str n)))
   (doseq [[n s] pinned-values] (is (= s (value-text n)) (str n)))
   (doseq [[n s] pinned-ctors] (is (= s (ctor-texts n)) (str n)))
   (testing "SysReach and MReach: constructor count (their guards are covered by headline-meaning)"
-    (is (= 30 (count (.ctors (trust/lookup 'SysReach)))))
+    (is (= 31 (count (.ctors (trust/lookup 'SysReach)))))
     (is (= 10 (count (.ctors (trust/lookup 'MReach)))))))
 
 (deftest headline-meaning

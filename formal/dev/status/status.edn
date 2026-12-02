@@ -2,17 +2,18 @@
  "One row per invariant and temporal law of spec §6, per progress obligation P1–P12 (README,
 \"Progress obligations\"), D0, the gate G5 (spec §0), and two results with no §6 row of their own (Z#69
 scope parents acyclic, Z#77's T28 postcondition). **proved**: a kernel-checked theorem for
-every world reachable from the empty world by `Item` steps (`WorldReach`, `reach-inv`), or for every
+every world reachable from the empty world by `Item` steps and allocator skips (`WorldReach`,
+`reach-inv`), or for every
 reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
 **oracle only**: an executable predicate checked on replayed engine states, no theorem; **open**:
 neither; **out of scope**: not modelled, by design.
 
-Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) and the host rerun write
-T27 (`t27-rerun`) are not `Item`s, so `reach-inv` and `sys-reach-inv` say nothing about worlds after
-them; they have separate lemmas only. `SysReach`'s constructor premises are assumptions about the
-engine, checked by the oracle. The oracle's family replay also raises a world's allocator between
-items (`bump`, ids taken by sibling worlds), which neither reachability relation contains; only
-`chain-to-marks-waiting` is proved stable under it (`spindel.layer2.skip`)."
+Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) are not `Item`s, so
+`reach-inv` and `sys-reach-inv` say nothing about worlds after them; they have separate lemmas only.
+The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constructor premises are assumptions about the
+engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
+(`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
+spindel.skip)."
 
  :generated [step-i12-ranks]
 
@@ -28,7 +29,34 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :result "pass: `:i14` never fired (F13's shape not reached)"}
   {:date "2026-12-01" :commit "ba1eb4f7" :gate "formal suite"
    :run "`clojure -M:test`: 397 tests, 210,458 assertions; 16,818 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}]
+   :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}
+  {:date "2026-12-01" :commit "93d84899" :gate "formal suite (F1, kernel replay)"
+   :run "`clojure -M:test` (branch formal/kind2-proofs): 396 tests, 211,412 assertions; 18,006 kernel-checked theorems"
+   :result "pass, including the trust test with the re-pinned `WorldReach`/`SysReach` constructors and `spindel.kernel-replay-test` (1,124 steps)"}
+  {:date "2026-12-01" :commit "93d84899" :gate "oracle (spec §0)"
+   :run "`clojure -M:oracle '{:seed 20261202 :count 250}'`: 250 programs, 750 schedules, 316 s at load about 18"
+   :result "pass"}
+  {:date "2026-12-01" :commit "93d84899" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
+  {:date "2026-12-01" :commit "dac1412d" :gate "oracle with T27 as an `Item`"
+   :run "`clojure -M:oracle '{:seed 20261203 :count 250}'`: 250 programs, 750 schedules, 273 s; 174 `[:rerun c]` commits (87 on an idle computation) replayed through `world-step`"
+   :result "pass: every flag including `:i14`"}
+  {:date "2026-12-01" :commit "dac1412d" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}
+  {:date "2026-12-01" :commit "7be08702" :gate "formal suite (T27 as an `Item`, merged with #395)"
+   :run "`clojure -M:test`: 398 tests, 211,663 assertions; 18,191 kernel-checked theorems"
+   :result "pass, including the per-constant trust fingerprints re-pinned for `Item.rerun` and the skip constructors"}
+  {:date "2026-12-01" :commit "57bd653d" :gate "formal suite (rerun refused like write; merged with #399, #401)"
+   :run "`clojure -M:test`: 400 tests, 211,703 assertions; 18,199 kernel-checked theorems"
+   :result "pass, including sample 87 (a queued rerun refused after release), kernel replay of 1,133 steps, and the fingerprints re-pinned in `host-item` and `seal-item` only"}
+  {:date "2026-12-01" :commit "57bd653d" :gate "oracle (spec §0)"
+   :run "`clojure -M:oracle '{:seed 20261204 :count 250}'`: 250 programs, 198 `[:rerun c]` commits, at load about 22"
+   :result "pass"}
+  {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
+   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+   :result "pass: identical journals"}]
 
  :rows
  [{:id "I1" :title "ownership" :status :partial
@@ -121,5 +149,5 @@ items (`bump`, ids taken by sibling worlds), which neither reachability relation
    :theorems [reach-d0]
    :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
   {:id "G5" :title "verification gate (spec §0)" :status :partial
-   :theorems [inv-step reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
-   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; T27 (well-formedness only), the lexical steps and the oracle's allocator skips outside the inductions."}]}
+   :theorems [inv-step inv-bump reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
+   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I3 and I11a (roots 5 and 6 vacuous), I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2)."}]}

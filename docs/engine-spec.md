@@ -506,11 +506,12 @@ first-class.
     publications) yet; I12's raise budget and its `::cycle`
     correspondence; I15 (certified traces, not part of `inv`) and I16
     (LOC1's run half and LOC3). I11b is a census gate (§12), not a proof.
-  - Outside both inductions: the rerun write T27, for which only
-    well-formedness is proved; the lexical cleanup transitions T23–T26,
-    which have separate per-transition proofs (§11.3); and the allocator
-    skips the oracle's family replay applies between items (ids taken by
-    sibling worlds).
+  - Outside both inductions: the lexical cleanup transitions T23–T26,
+    which have separate per-transition proofs (§11.3). The rerun write
+    T27 is an `Item`, and the allocator skips the oracle's family replay
+    applies between items (ids taken by sibling worlds) are steps of
+    `WorldReach` and `SysReach`, under which `inv` is proved stable
+    (`inv-bump`).
 - Join progress (L2) requires the finite, acyclic, acknowledging cleanup
   assumptions below. Extending the per-run measure lemma for Z#66 is pending.
 - The engine is checked against the ansatz-compiled model by differential

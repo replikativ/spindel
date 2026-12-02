@@ -937,6 +937,50 @@
   (=> (= (well-formed w) true) (= (well-formed (mark-from w c)) true))
   (intro h) (exact (well-formed-nat-fold mark-edge well-formed-mark-edge _ w h)))
 
+;; T27 (§4.1): the host's write to computation `cid`'s implicit rerun source. An idle computation is
+;; invalidated (validity := the sentinel, `comp-invalidate-row`); otherwise it is due again (epoch + 1,
+;; `restart`) and §4.5.1 marks from it. No token. A host write (T27): refused like `write` in a released
+;; world outside a slice (`host-item`, Z#56/Z#68) and in a sealed one (layer 2's `seal-item`, C2), the engine
+;; `rerun!`'s refusals; a missing computation is refused here.
+(a/defn t27-invalidate [w :- World, cid :- Nat] World (comp-upd w cid (comp-invalidate-row (:next-id w))))
+(a/defn t27-restart [w :- World, cid :- Nat] World
+  (mark-from (comp-upd (comp-upd w cid comp-inc-epoch) cid comp-set-restart) cid))
+(a/defn t27-rerun-raw [w :- World, cid :- Nat, c :- CompRow] World
+  (if (:idle c) (t27-invalidate w cid) (t27-restart w cid)))
+(a/defn t27-rerun [w :- World, cid :- Nat] Outcome
+  (match (comp-find w cid)
+    none (refuse w)
+    (some c) (accept (t27-rerun-raw w cid c))))
+
+(a/theorem well-formed-t27-invalidate [w :- World, cid :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (t27-invalidate w cid)) true))
+  (intro h) (simp only [t27-invalidate])
+  (exact (well-formed-comp-upd w cid (comp-invalidate-row (:next-id w)) (comp-invalidate-row-comp-id (:next-id w)) (comp-invalidate-row-pending (:next-id w)) h)))
+(a/theorem well-formed-t27-restart [w :- World, cid :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (t27-restart w cid)) true))
+  (intro h) (simp only [t27-restart])
+  (exact (well-formed-mark-from _ cid
+           (well-formed-comp-upd _ cid comp-set-restart comp-set-restart-comp-id comp-set-restart-pending
+             (well-formed-comp-upd w cid comp-inc-epoch comp-inc-epoch-comp-id comp-inc-epoch-pending h)))))
+(a/theorem well-formed-t27-rerun-raw [w :- World, cid :- Nat, c :- CompRow]
+  (=> (= (well-formed w) true) (= (well-formed (t27-rerun-raw w cid c)) true))
+  (intro h)
+  (cases hi (:idle c))
+  (case [true] (simp only [t27-rerun-raw hi]) (exact (well-formed-t27-invalidate w cid h)))
+  (case [false] (simp only [t27-rerun-raw hi]) (exact (well-formed-t27-restart w cid h))))
+(a/theorem well-formed-t27-rerun [w :- World, cid :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t27-rerun w cid))) true))
+  (intro h)
+  (cases hc (comp-find w cid))
+  (case [none] (simp only [t27-rerun hc refuse]) (exact h))
+  (case [some c] (simp only [t27-rerun hc accept]) (exact (well-formed-t27-rerun-raw w cid c h))))
+(a/theorem t27-rerun-refuse [w :- World, cid :- Nat]
+  (=> (= (:accepted (t27-rerun w cid)) false) (= (:world (t27-rerun w cid)) w))
+  (intro ha)
+  (cases hc (comp-find w cid))
+  (case [none] (simp only [t27-rerun hc refuse]))
+  (case [some c] (simp [t27-rerun hc accept] at ha)))
+
 (a/theorem well-formed-create-comp-raw [w :- World, c :- Nat, owner :- Nat, inputs :- (List Nat), body :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (create-comp-raw w c owner inputs body)) true))
   (intro h)
@@ -3630,7 +3674,8 @@
     (owned-done s c) (t-owned-done w s c)
     (drain ids) (t-drain w ids)
     (retire-local v) (t28-retire-local w v)
-    (reject st x) (t-reject w st x)))
+    (reject st x) (t-reject w st x)
+    (rerun c) (t27-rerun w c)))
 
 ;; Z#56 (T21): a released world refuses the HOST's admissions (top-level creations, writes, observe,
 ;; pins, handles, host waits, source operations, cancel, close, detach), except while a run holds the
@@ -3688,7 +3733,8 @@
     (owned-done s c) false
     (drain ids) false
     (retire-local v) false
-    (reject st x) false))
+    (reject st x) false
+    (rerun c) true))
 (a/defn slice-held [w :- World] Bool (tbl-any run-slice (:runs w)))
 (a/defn host-item-refused [w :- World, it :- Item] Bool
   (Bool.and (:released w) (Bool.and (host-item it) (Bool.not (slice-held w)))))
@@ -3803,7 +3849,8 @@
   (exact (well-formed-t-owned-done w _ _ h))
   (exact (well-formed-t-drain w _ h))
   (exact (well-formed-t28-retire-local w _ h))
-  (exact (well-formed-t-reject w _ _ h)))
+  (exact (well-formed-t-reject w _ _ h))
+  (exact (well-formed-t27-rerun w _ h)))
 
 (a/theorem transition-refuse [w :- World, it :- Item]
   (=> (= (:accepted (transition w it)) false) (= (:world (transition w it)) w))
@@ -3904,7 +3951,8 @@
   (exact (t-owned-done-refuse w _ _ ha))
   (exact (t-drain-refuse w _ ha))
   (exact (t28-retire-local-refuse w _ ha))
-  (exact (t-reject-refuse w _ _ ha)))
+  (exact (t-reject-refuse w _ _ ha))
+  (exact (t27-rerun-refuse w _ ha)))
 
 (a/theorem well-formed-cancel-losers [w0 :- World, w1 :- World]
   (=> (= (well-formed w1) true) (= (well-formed (cancel-losers w0 w1)) true))
@@ -4014,7 +4062,8 @@
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
-  (simp only [transition t-reject (run-tok-none w _ hg) refuse]))
+  (simp only [transition t-reject (run-tok-none w _ hg) refuse])
+  (simp [item-token-ok] at hg))
 
 (a/theorem raw-l4 [w :- World, it :- Item]
   (=> (= (raw-token-ok w it) false) (= (:accepted (raw w it)) false))

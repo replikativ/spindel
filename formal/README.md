@@ -21,7 +21,10 @@ leaves the world unchanged.
   predicates that together state the invariants of spec §6 (table below).
 - `inv-empty`: the empty world satisfies `inv`.
 - `inv-step`: every item, accepted or refused, keeps `inv`; the only premise is `inv w`.
-- `reach-inv`: every world reachable from the empty world by steps (`WorldReach`) satisfies `inv`.
+- `inv-bump`: skipping an id keeps `inv` (the worlds of a family share one allocator, so a world's
+  `next-id` jumps past the ids its siblings take).
+- `reach-inv`: every world reachable from the empty world by steps and skips (`WorldReach`) satisfies
+  `inv`.
 - `l5-safety-total` (L5, safety half): in a world satisfying the invariant where no slice can run, a
   demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
   run, or a parked task that is not blocked.
@@ -37,7 +40,8 @@ release, joins, owned forks, seal and merge, transfer and fork-local retirement 
 system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 
 - `sys-reach-inv`: every system reachable from an initial one (`SysReach`: `init` and one constructor
-  per operation, 29, each with the guard the engine guarantees as a premise) satisfies `sysinv`
+  per operation, 29, each with the guard the engine guarantees as a premise, and one for an allocator
+  skip in a cell) satisfies `sysinv`
   (`spindel.layer2.top`): every live world and every live publication's basis satisfies `inv`; a
   live complete cell is ready (released, no run, every kid done, no marker); every live world is
   quiet-compatible; the host joins are well formed.
@@ -67,7 +71,7 @@ or an `ON DELETE CASCADE` that deletes row by row and is consistent again only w
 The proof has four layers.
 
 1. **A step is a raw transition followed by Rule R.** `world-step w it = then-rule-r (raw w it)`. `raw` applies
-   the item (`transition`, a case split over the 50 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
+   the item (`transition`, a case split over the 51 constructors of `Item`; then `then-cancel-losers` cancels the losers of an
    accepted await). `then-rule-r` runs Rule R (`rule-r`: rounds of `normalize` then `rule-r-filter`, bounded
    by fuel) if the item was accepted, and keeps the input world if it was refused.
 2. **Every transition is glue around primitive edits.** The glue is case splits on a lookup or a guard,
@@ -186,7 +190,7 @@ Kernel names are global; find a name with `grep -rn "(a/theorem NAME \["` (or `a
 
 1. `inv`, `inv-step`, `WorldReach`, `reach-inv` (`top`): the headline and its four-line induction.
 2. `World` (`state`), `Item` (`step`): the state (11 row tables, `pins`, `pending-act`, `released`,
-   `next-id`) and the 50 items.
+   `next-id`) and the 51 items.
 3. `world-step`, `raw`, `then-cancel-losers`, `then-rule-r`, `transition` (`engine`), `rule-r`, `rule-r-round` (`rule`): what a
    step is.
 4. `well-formed`, `well-formed-parts`, `well-formed-intro` (`edits`): the base every part sits on.
@@ -219,15 +223,14 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 |------|------------|------|
 | Transition system | `state`, `edits`, `reach`, `retain`, `step`, `rule`, `engine` | tables and rows; primitive table edits and the base invariant `well-formed`; least fixpoints and worklists; retention (`live`, storage, Rule R's filter); the `Item` type and raw transitions; Rule R and the cancel family; the transitions that create runs, `raw` and `world-step` |
 | | `ledger`, `owned`, `world-close`, `cleanup` | the task/scope completion ledger (derived); owned forks as world operations; world close and the owned-child acknowledgement ledger (Z#66 slice 2); lexical finalizer control (Z#66 slice 1: tokens, waits, boundaries) |
-| | `rerun` | T27, the host write to a computation's rerun source. Not an `Item`: only `well-formed` is proved for it, and the oracle applies it directly |
 | Predicates | `inv`, `local` | one executable Bool predicate per invariant of spec §6 (the tripwires the oracle runs), the spec's literal readings `lit-*`, I13 as guard lemmas, L1, I9 and I10's slice half; Z#77's LOC1/LOC2 |
-| Headline, layer 1 | `top` | `inv`, `inv-step`, `WorldReach`, `reach-inv` |
+| Headline, layer 1 | `top`, `skip` | `inv`, `inv-step`, `inv-bump` (an id taken by a sibling world), `WorldReach`, `reach-inv` |
 | Layer-1 invariant proofs | `inv.*` | the bundle chain `chain-start ⊂ … ⊂ chain` (next section), one namespace per invariant |
 | | `inv.members.*` | h-mem2 (the bundle `current-members`, P11), one namespace per group of transitions |
 | Progress | `progress.*` | fuel sufficiency and termination (P1–P12), L2 measures, L5 safety; `progress.z59`, `progress.z59-step`: Z#59 (leaves, not on the headline) |
 | I15 | `inv.i15`, `inv.i15-witness` | I15 coherence of results over a producer tape (not part of `inv`; universal preservation open) |
 | Completion (C1, C1c) | `completion.*` | released and quiet worlds, completion stability, open scopes, draining of inherited markers |
-| Layer 2 | `layer2.sys`, `layer2.skip`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`bump`); `sysinv`, `SysReach`, `sys-reach-inv` |
+| Layer 2 | `layer2.sys`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`sys-skip`); `sysinv`, `SysReach`, `sys-reach-inv` |
 | Physical | `layer2.mvcc` | the MVCC row representation (tokens, versions, copy maps), `mv-refinement` |
 | Utilities | `util` | function update at a Nat key (`fupd`) |
 | Proof layout | `pres.part`, `pres.frames`, `pres.exempt`, `pres.tree` | part definitions: the base proof as data, the bundle record, the primitive cells, `defpart` (part); footprints of the primitive edits and views of the parts (frames); the exemption forms and their uniform names; the generic step tree (`pres-<x>`, `part!`, `restate!`) that gives every part its composite lemmas |
@@ -307,7 +310,7 @@ messages and messages from that time use the old names. Kernel names did not cha
 | `quiet` | `completion.quiet` | `l5` | `progress.l5` |
 | `qworld` | `completion.quiet-world` | `z59` | `progress.z59` |
 | `lstab` | `completion.stable` | `sys` | `layer2.sys` |
-| `oscope` | `completion.open-scopes` | `skip` | `layer2.skip` |
+| `oscope` | `completion.open-scopes` | `skip` | `skip` (was `layer2.skip`) |
 | `drained` | `completion.drained` | `systop` | `layer2.top` |
 | `cow` | retired (superseded by `layer2.mvcc`; `fupd` is in `util`) | `mvcc` | `layer2.mvcc` |
 
@@ -531,6 +534,14 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
+- **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
+  `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
+  (1,133 steps of 54 samples covering 44 of the 51 `Item` kinds, `rerun` included; worlds below 6k
+  printed characters) as a kernel theorem `world-step W it = Outcome.mk W' a` by `rfl`, and `inv` of
+  each sample's last kept world: on those traces the compiled and the kernel definitions agree. A
+  perturbed output world fails `rfl` (`certificate-discriminates`). Never certified: `append`, `close`,
+  `fire`, `own`, `owned-done`, `drain`, `retire-local`. Larger worlds, family logs and generated programs are not certified (ansatz gaps
+  28, 29 in `notes/ansatz-fixes.md`).
 - **Premises of the reachability inductives** (`SysReach`, `layer2.mvcc`'s `MReach`) are the guards the
   engine guarantees. They are assumptions about the engine, checked only through the oracle.
 

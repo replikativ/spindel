@@ -1135,6 +1135,17 @@
   (simp only [create-comp-raw hf he]) (exact (sl-mark-from x _ c (Eq.trans (sl-comp-upd x w _ _) h)))
   (simp only [create-comp-raw hf he sl-comp-upd]) (exact h))
 
+;; T27: comp-upd and mark-from only
+(a/theorem sl-t27-rerun [x :- Nat, w :- World, c :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t27-rerun w c))) true))
+  (intro h)
+  (cases hc (comp-find w c))
+  (case [none] (simp only [t27-rerun hc refuse]) (exact h))
+  (case [some r]
+    (cases hi (:idle r))
+    (case [true] (simp only [t27-rerun hc accept t27-rerun-raw hi t27-invalidate]) (exact (Eq.trans (sl-comp-upd x w _ _) h)))
+    (case [false] (simp only [t27-rerun hc accept t27-rerun-raw hi t27-restart])
+      (exact (sl-mark-from x _ c (Eq.trans (sl-comp-upd x _ _ _) (Eq.trans (sl-comp-upd x w _ _) h)))))))
 (a/theorem sl-t3-create [x :- Nat, w :- World, st :- Nat, c :- Nat, ins :- (List Nat), body :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t3-create w st c ins body))) true))
   (intro h)
@@ -1971,7 +1982,8 @@
   (rename_i s c) (exact (i10-ra w _ (ra-t-owned-done w s c) h))
   (rename_i ids) (exact (i10-ra w _ (ra-t-drain w ids) h))
   (rename_i v) (exact (i10-slice-intro _ _ (sl-t28-retire-local _ w v hx)))
-  (rename_i st y) (exact (i10-slice-intro _ _ (sl-t-reject _ w st y hx))))
+  (rename_i st y) (exact (i10-slice-intro _ _ (sl-t-reject _ w st y hx)))
+  (rename_i c) (exact (i10-slice-intro _ _ (sl-t27-rerun _ w c hx))))
 
 (a/theorem i10-raw [w :- World, it :- Item]
   (=> (= (inv-i10-slice w) true) (= (inv-i10-slice (:world (raw w it))) true))
@@ -3128,6 +3140,16 @@
   (simp only [create-comp-raw hf he]) (exact (s9-mark-from _ c (Eq.trans (s9-comp-upd w _ _) h)))
   (simp only [create-comp-raw hf he s9-comp-upd]) (exact h))
 
+(a/theorem s9-t27-rerun [w :- World, c :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t27-rerun w c))) true))
+  (intro h)
+  (cases hc (comp-find w c))
+  (case [none] (simp only [t27-rerun hc refuse]) (exact h))
+  (case [some r]
+    (cases hi (:idle r))
+    (case [true] (simp only [t27-rerun hc accept t27-rerun-raw hi t27-invalidate]) (exact (Eq.trans (s9-comp-upd w _ _) h)))
+    (case [false] (simp only [t27-rerun hc accept t27-rerun-raw hi t27-restart])
+      (exact (s9-mark-from _ c (Eq.trans (s9-comp-upd _ _ _) (Eq.trans (s9-comp-upd w _ _) h)))))))
 (a/theorem s9-t3-create [w :- World, st :- Nat, c :- Nat, ins :- (List Nat), body :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t3-create w st c ins body))) true))
   (intro h)
@@ -3923,7 +3945,8 @@
   (rename_i s c) (exact (i9-ra w _ (ra-t-owned-done w s c) h))
   (rename_i ids) (exact (i9-ra w _ (ra-t-drain w ids) h))
   (rename_i v) (exact (s9-t28-retire-local w v h))
-  (rename_i st y) (exact (s9-t-reject w st y h)))
+  (rename_i st y) (exact (s9-t-reject w st y h))
+  (rename_i c) (exact (s9-t27-rerun w c h)))
 
 (a/theorem i9-raw [w :- World, it :- Item]
   (=> (= (well-formed w) true) (= (inv-i9 w) true) (= (inv-i9 (:world (raw w it))) true))
