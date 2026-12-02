@@ -6,7 +6,7 @@
    world involved (root, fork, savepoint instances) and the same close
    events. The scenarios cover task lifecycles, finalizers and cleanup
    slices, explicit scopes, fork-local runs retired in a fork (W-RETIRE),
-   savepoint instances, a turn budget of 1 and 2 (owed callback delivery,
+   savepoint instances, a turn budget of 1, 2 and 3 (owed callback delivery,
    W-CALLBACK-DUE) and an expiring time slice."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
@@ -53,7 +53,13 @@
      []
      (let [q (java.util.concurrent.LinkedBlockingQueue.)]
        [(reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
-        (fn drain! [] (loop [] (when-let [^Runnable r (.poll q)] (.run r) (recur))))])))
+        ;; a released fork's token end makes the metadata thread prune under
+        ;; the parent's gate and hand off after it: drained until quiet
+        (fn drain! []
+          (loop [quiet 0]
+            (if-let [^Runnable r (.poll q)]
+              (do (.run r) (recur 0))
+              (when (< quiet 2) (Thread/sleep 2) (recur (inc quiet))))))])))
 
 (defn- blocking
   "`(f)`, a host call that waits for its item (fork!), while this thread
@@ -139,6 +145,34 @@
                           (core/send-world! w #(swap! out conj [:sent-before-callback i]))
                           (deliver-to w done [:callback-after-send i]))))
         (drain!))
+      ;; review of #397: an owed delivery (W-CALLBACK-DUE) whose callback spawns
+      ;; is delivered alone, the start runs, then the next callback; with the
+      ;; budget below the item's units the owed state reaches the next item
+      (let [done (task :due-done)]
+        (drain!)
+        (swap! keep conj done)
+        (core/host! w (fn []
+                        (swap! keep conj (task :x) (task :y))
+                        (let [z (task :z)]
+                          (swap! keep conj z)
+                          (core/value-async z (fn [_ _]
+                                                (swap! out conj [:due-cb-z (context w z)])
+                                                (swap! keep conj (task (swap! out conj [:due-started]))))))))
+        (swap! out conj [:due-owed (boolean (aget ^objects w rw/W-CALLBACK-DUE))])
+        (deliver-to w done [:due-cb-2])
+        (drain!))
+      ;; the steps above run before any fork exists: no other thread enters
+      ;; `w`, so their turn boundaries are deterministic
+      ;; a computation awaiting a computation (await-group!, not the task path)
+      (let [x (core/signal 0)
+            c (spin (let [inner (spin (* 2 (iv/get-new (track x))))]
+                      (swap! keep conj inner)
+                      (inc (await inner))))]
+        (swap! keep conj x c)
+        (core/observe! c (fn [v err?] (swap! out conj [:comp (if err? :err v) (context w c)])))
+        (drain!)
+        (core/write! x 5)
+        (drain!))
       ;; a fork's first turn activates its inherited external wait (::forked)
       ;; before anything else, here before a callback-only turn
       (let [ext (task (core/external (fn [_] (fn [] :joined))))
@@ -152,16 +186,6 @@
         (deliver-to f (core/in-world f done) [:fork-done])
         (drain!)
         (core/release-world! f)
-        (drain!))
-      ;; a computation awaiting a computation (await-group!, not the task path)
-      (let [x (core/signal 0)
-            c (spin (let [inner (spin (* 2 (iv/get-new (track x))))]
-                      (swap! keep conj inner)
-                      (inc (await inner))))]
-        (swap! keep conj x c)
-        (core/observe! c (fn [v err?] (swap! out conj [:comp (if err? :err v) (context w c)])))
-        (drain!)
-        (core/write! x 5)
         (drain!))
       ;; a fork: a fork-local run is retired at its first entry (W-RETIRE),
       ;; an inherited parked run resumes there
@@ -226,6 +250,7 @@
      ;; of one tick expires before every unit after the first
      (check-variant {:budget 1} [])
      (check-variant {:budget 2} [:single-await?])
+     (check-variant {:budget 3} [:single-await?])
      (check-variant {:slice-ms 0.000001} [:single-await?])))
 
 #?(:clj
