@@ -2420,14 +2420,38 @@
 ;; same lifecycle (arm, then a one-shot completion fire + ack, accepted after release; its cancel leaves the physical
 ;; completion outstanding): admitted too (C1c stage B sample 35, the first external arm in a sample)
 (a/defn arm-kind-ok [kind :- Nat] Bool
-  (Bool.or (Nat.beq kind rk-timer) (Bool.or (Nat.beq kind rk-offload) (Bool.or (Nat.beq kind rk-op) (Nat.beq kind rk-external)))))
+  (Bool.or (Nat.beq kind rk-timer) (Bool.or (Nat.beq kind rk-offload) (Bool.or (Nat.beq kind rk-op) (Bool.or (Nat.beq kind rk-external) (Nat.beq kind rk-savepoint))))))
+;; S1 (§8.2 "Where" and "Not after T21"): a savepoint is armed only in a task run (a computation body cannot
+;; publish) and not in a released world (spindel#402). The engine's `savepoint-effect!` refuses both before any
+;; state change; here they are refusals (docs/readings.md R3.1-4)
+(a/defn arm-allowed [w :- World, r :- RunRow, kind :- Nat] Bool
+  (Bool.and (arm-kind-ok kind)
+            (Bool.not (Bool.and (Nat.beq kind rk-savepoint) (Bool.or (:released w) (Bool.not (run-of-task w r)))))))
+;; S1: a savepoint armed in this world is one of its own publications (§3.1 root 6): the row is keyed by the
+;; resource id z, its edge is the wait edge z + 2 (`arm-park`); the host's handle is not tracked (0). Only the
+;; publication list changes, so every other field of the world is the input's by projection.
+(a/defn arm-pub-rows [kind :- Nat, z :- Nat, ps :- (List PubRow)] (List PubRow)
+  (if (Nat.beq kind rk-savepoint) (List.cons PubRow (PubRow.mk z (+ z 2) (List.nil Nat) 0) ps) ps))
+(a/defn arm-pub [w :- World, kind :- Nat, z :- Nat] World (set-pubs w (arm-pub-rows kind z (:pubs w))))
+;; a predicate that does not read the own publications is kept by `set-pubs` and `arm-pub`
+(a/theorem set-pubs-frame [P :- (=> World Bool), hP :- (forall [w :- World, v :- (List PubRow)] (= (P (set-pubs w v)) (P w))),
+                           w :- World, v :- (List PubRow)]
+  (=> (= (P w) true) (= (P (set-pubs w v)) true))
+  (intro h) (rw [hP]) (exact h))
+(a/theorem arm-pub-frame [P :- (=> World Bool), hP :- (forall [w :- World, v :- (List PubRow)] (= (P (set-pubs w v)) (P w))),
+                          w :- World, kind :- Nat, z :- Nat]
+  (=> (= (P w) true) (= (P (arm-pub w kind z)) true))
+  (intro h) (simp only [arm-pub]) (exact (set-pubs-frame P hP w _ h)))
+(a/theorem well-formed-arm-pub [w :- World, kind :- Nat, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (arm-pub w kind z)) true))
+  (intro h) (simp only [arm-pub]) (exact (well-formed-set-pubs w _ h)))
 (a/defn arm-park [w :- World, r :- RunRow, kind :- Nat, k :- Nat] World
   (take-park (arm-raw w r kind) (run-arm (:next-id w) r) (:next-id w) k))
 (a/defn t17-arm [w :- World, st :- Nat, kind :- Nat, k :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind)))
-                 (accept (arm-park w r kind k))
+    (some r) (if (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind)))
+                 (accept (arm-park (arm-pub w kind (:next-id w)) r kind k))
                  (refuse w))))
 
 (a/theorem well-formed-arm-park [w :- World, r :- RunRow, kind :- Nat, k :- Nat]
@@ -2441,16 +2465,17 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
-  (simp only [t17-arm ht hg accept]) (exact (well-formed-arm-park w r kind k h)))
+  (simp only [t17-arm ht hg accept])
+  (exact (well-formed-arm-park (arm-pub w kind (:next-id w)) r kind k (well-formed-arm-pub w kind (:next-id w) h))))
 
 (a/theorem t17-arm-refuse [w :- World, st :- Nat, kind :- Nat, k :- Nat, fresh :- Nat]
   (=> (= (:accepted (t17-arm w st kind k fresh)) false) (= (:world (t17-arm w st kind k fresh)) w))
   (intro ha)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse])
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse])
   (simp [t17-arm ht hg accept] at ha))
 
@@ -2825,6 +2850,8 @@
       (nat-fold task-zero-handles (nat-fold comp-zero-handles w (tbl-ids comp-id (:comps w))) (tbl-ids task-id (:tasks w)))
       (tbl-ids source-id (:sources w)))
     (tbl-ids pub-id (:pubs w))))
+;; T21: the host's roots go, the pending activation (root 5) with them; the own publications (root 6) stay until
+;; each is resumed or abandoned (spec T21 revokes observe, pins and pending-activation only)
 (a/defn revoke-roots [w :- World] World
   (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0))
 (a/defn release-world-raw [w :- World] World
@@ -2885,6 +2912,31 @@
   (cases hr (:released w))
   (simp [t21-release-world hr accept] at ha)
   (simp only [t21-release-world hr refuse]))
+
+;; §8.1/§8.2 (Item.inherit, internal): the first state of a derived world. A fork, fork effect or instance
+;; copies the parent's rows; its own publications start empty (the inherited savepoints are dormant, not
+;; §3.1 root 6), and its pending activation is z (root 5: the instance's pending savepoint resource; 0 for
+;; a fork). world-step's Rule R then demotes what only the parent's roots held (the engine's
+;; `inherited-savepoints!` at the child's first turn). Refused once released, like T21: GK keeps no
+;; pending activation in a released world, and no released world is derived from (layer 2's guards).
+(a/defn inherit-raw [w :- World, z :- Nat] World (set-pending-act (set-pubs w (List.nil PubRow)) z))
+(a/defn t-inherit [w :- World, z :- Nat] Outcome
+  (if (:released w) (refuse w) (accept (inherit-raw w z))))
+(a/theorem well-formed-inherit-raw [w :- World, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (inherit-raw w z)) true))
+  (intro h) (simp only [inherit-raw]) (exact (well-formed-set-pending-act _ z (well-formed-set-pubs w _ h))))
+(a/theorem well-formed-t-inherit [w :- World, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept]) (exact (well-formed-inherit-raw w z h))
+  (simp only [t-inherit hr refuse]) (exact h))
+(a/theorem t-inherit-refuse [w :- World, z :- Nat]
+  (=> (= (:accepted (t-inherit w z)) false) (= (:world (t-inherit w z)) w))
+  (intro ha)
+  (cases hr (:released w))
+  (simp [t-inherit hr accept] at ha)
+  (simp only [t-inherit hr refuse]))
 
 ;; ---- T1 in a body (engine `[:create-source st kind v fresh]`): in a computation run, `fresh`
 ;; naming a source of C's basis or adoption basis adopts it (by creation key, Z#82; no allocation, the
@@ -3675,7 +3727,8 @@
     (drain ids) (t-drain w ids)
     (retire-local v) (t28-retire-local w v)
     (reject st x) (t-reject w st x)
-    (rerun c) (t27-rerun w c)))
+    (rerun c) (t27-rerun w c)
+    (inherit z) (t-inherit w z)))
 
 ;; Z#56 (T21): a released world refuses the HOST's admissions (top-level creations, writes, observe,
 ;; pins, handles, host waits, source operations, cancel, close, detach), except while a run holds the
@@ -3734,7 +3787,8 @@
     (drain ids) false
     (retire-local v) false
     (reject st x) false
-    (rerun c) true))
+    (rerun c) true
+    (inherit z) false))
 (a/defn slice-held [w :- World] Bool (tbl-any run-slice (:runs w)))
 (a/defn host-item-refused [w :- World, it :- Item] Bool
   (Bool.and (:released w) (Bool.and (host-item it) (Bool.not (slice-held w)))))
@@ -3850,7 +3904,8 @@
   (exact (well-formed-t-drain w _ h))
   (exact (well-formed-t28-retire-local w _ h))
   (exact (well-formed-t-reject w _ _ h))
-  (exact (well-formed-t27-rerun w _ h)))
+  (exact (well-formed-t27-rerun w _ h))
+  (exact (well-formed-t-inherit w _ h)))
 
 (a/theorem transition-refuse [w :- World, it :- Item]
   (=> (= (:accepted (transition w it)) false) (= (:world (transition w it)) w))
@@ -3952,7 +4007,8 @@
   (exact (t-drain-refuse w _ ha))
   (exact (t28-retire-local-refuse w _ ha))
   (exact (t-reject-refuse w _ _ ha))
-  (exact (t27-rerun-refuse w _ ha)))
+  (exact (t27-rerun-refuse w _ ha))
+  (exact (t-inherit-refuse w _ ha)))
 
 (a/theorem well-formed-cancel-losers [w0 :- World, w1 :- World]
   (=> (= (well-formed w1) true) (= (well-formed (cancel-losers w0 w1)) true))
@@ -4063,6 +4119,7 @@
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp only [transition t-reject (run-tok-none w _ hg) refuse])
+  (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg))
 
 (a/theorem raw-l4 [w :- World, it :- Item]

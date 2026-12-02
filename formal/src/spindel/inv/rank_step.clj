@@ -467,7 +467,7 @@
     (have hin (= (nat-mem x (nat-app (tbl-ids task-id (:tasks w)) (nat-app (tbl-ids run-id (:runs w))
                   (nat-app (tbl-ids source-id (:sources w)) (nat-app (tbl-ids edge-id (:edges w))
                   (nat-app (tbl-ids act-id (:acts w)) (nat-app (tbl-ids resource-id (:res w))
-                  (nat-app (tbl-ids pub-id (:pubs w)) (tbl-ids fork-id (:forks w)))))))))) true))
+                  (tbl-ids fork-id (:forks w))))))))) true))
     (simp only [nat-mem-app (nat-mem-ids SourceRow source-id x (:sources w)) hs]) (simp)
     (rw [hout] at hin) (cases hin)))
 

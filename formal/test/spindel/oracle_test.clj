@@ -37,6 +37,7 @@
   granularity: only the engine's slice-exit/resume lag differs (`oracle/quiesce` resolves it)."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.set :as set]
+            [clojure.edn :as edn]
             [spindel.state :as s]
             [spindel.engine :as en]
             [spindel.inv :as inv]
@@ -281,7 +282,7 @@
         cl (vec (filter :proj (o/read-log "test/spindel/oracle/log-sample-14-child.edn")))
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) pl))
-        cr (o/replay cl :family? true :init (nth (:worlds pr) at))]
+        cr (o/replay cl :family? true :init (o/inherit (nth (:worlds pr) at) 0))]
     (is (= [:fork-host 22] (:item (nth pl at))))
     (is (= [23 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent, across the fork")
     (is (= [:write 3 15] (:item (first cl))) "the child's log starts after the fork")
@@ -324,7 +325,7 @@
     (is (= [[:cancel 20] [:resource-ack 22] [:cancel 13] [:resource-ack 15]] (map :item (subvec pl 16 20))) "abandon")
     (is (= [22 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
     (doseq [n [1 2]]
-      (let [l (inst n) r (o/replay l :family? true :init basis)]
+      (let [l (inst n) r (o/replay l :family? true :init (o/inherit basis (peek (:item (nth pl at)))))]
         (is (= [[:resource-fire 22 1] [:resource-ack 22] [:resource-fire 15 2] [:resource-ack 15]] (map (comp vec (partial take 3) :item) (subvec l 0 4)))
             "activate: the pending savepoint fires ok, the other one err ::forked")
         (is (= [13 0 0] ((juxt :checked :n-divergences :resyncs) r)) (str "instance " n))))))
@@ -337,7 +338,7 @@
         cl (vec (filter :proj (log c)))
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
-    {:pl pl :cl cl :pr pr :at at :cr (o/replay cl :family? true :init (nth (:worlds pr) at) :worlds? true)}))
+    {:pl pl :cl cl :pr pr :at at :cr (o/replay cl :family? true :init (o/inherit (nth (:worlds pr) at) 0) :worlds? true)}))
 (defn- src [w x] (s/source-find w x))
 
 ;; sample 18: a pull sequence of two elements read by a task: each `await` on an unrealized link is
@@ -554,7 +555,7 @@
   (let [pl (log p)
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
-    {:pl pl :pr pr :at at :basis (nth (:worlds pr) at) :cl (when c (vec (filter :proj (log c))))}))
+    {:pl pl :pr pr :at at :basis (o/inherit (nth (:worlds pr) at) 0) :cl (when c (vec (filter :proj (log c))))}))
 (defn- cur4 [f] (fn [x] (fn [b] (fn [p] (fn [c] (f x b p c))))))
 
 ;; 39: [:write 3 7] and [:post 4 8], admitted before the seal and processed after it, are refused in the item
@@ -1617,3 +1618,52 @@
     (is (= {:engine true :model false}
            (-> (o/replay wrong-label :strict? true :logged-only? true)
                :divergences last :accepted)))))
+
+;; §3.1 roots 5 and 6 (docs/readings.md R3.1-3; gen/samples-savepoint-roots.clj). 88-90 are the generated oracle's
+;; fidelity fixtures, recorded without disposing of the pending publications before the final release, so the
+;; engine's T21 meets a pending publication (the driver disposes of them otherwise); 91 is T28 (`[:retire-local]`)
+;; in a fork whose parent's publication holds a cycle. Both projections carry `:armed-pubs` (root 6) and
+;; `:pending-activation` (root 5), compared by o/diff.
+(defn- savepoint-root-spec [n]
+  (let [fam (edn/read-string (slurp (str dir "log-sample-" n "-family.edn")))
+        wk (fn [x] (if (keyword? x) x (keyword (str "w" x))))]
+    (into {} (for [[k v] fam]
+               [(keyword k) (cond-> (assoc v :log (log (str n "-" k))) (:from v) (update :from wk))]))))
+
+(deftest savepoint-root-samples
+  (doseq [n ["88" "89" "90"]
+          :let [spec (savepoint-root-spec n)
+                fam (o/replay-family spec :strict? true)]
+          [k {:keys [res]}] fam]
+    (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k))))
+
+(deftest savepoint-root-sample-shapes
+  (let [proj (fn [n w] (keep :proj (log (str n "-" w))))
+        item (fn [n w] (mapv :item (log (str n "-" w))))]
+    (is (every? #(and (contains? % :armed-pubs) (contains? % :pending-activation))
+                (mapcat #(proj % "root") ["88" "89" "90" "91"]))
+        "every recorded projection carries roots 6 and 5")
+    (is (= :observe (first (first (item "88" "w6")))) "88: the fork's first item observes C")
+    (is (= :release-world (first (peek (item "90" "root")))) "90: the root is released last")
+    (is (seq (:armed-pubs (last (proj "90" "root")))) "90: T21 keeps the pending publication armed (root 6)")
+    (is (= :retire-local (first (first (item "91" "child")))) "91: the fork's first item is T28")
+    (is (seq (:armed-pubs (:proj (nth (log "91-root") (:at (:child (savepoint-root-spec "91")))))))
+        "91: the parent's publication is pending at the fork")
+    (is (= [:create-source-top :release-world] (map first (item "89" "w23")))
+        "89: the unborn instance creates a signal, then is released")))
+
+;; Known gaps, pinned so that a fix shows (reported 2026-12-02; see docs/readings.md R3.1-3):
+;; - child, T28 order: the engine retires the fork-local L first (its waiter C's run consumes ::forked) and then
+;;   collects C, so C keeps its dep edges as validity (#{}); the model's `inherit` collects C first, while it is
+;;   parked on L, so C's validity is the sentinel (:invalid).
+;; - root, after T21: C's run fails (L is cancelled with the root scope), C is collected and K, its task, unwinds
+;;   with its savepoint cancelling; the engine leaves K's owner at C's id and drops T (K's run scope's task),
+;;   the model detaches K and keeps T in the cleanup of K's run.
+(deftest savepoint-root-sample-91-known-gaps
+  (let [fam (o/replay-family (savepoint-root-spec "91") :strict? true)
+        divs (fn [k] (mapv (fn [d] [(:commit d) (first (:item d)) (set (map (juxt :table :id :field) (:diffs d)))])
+                           (:divergences (:res (fam k)))))]
+    (is (= [[0 :retire-local #{[:comps 10 :validity]}] [1 :write #{[:comps 10 :validity]}]
+            [2 :resource-ack #{[:comps 10 :validity]}]]
+           (divs :child)))
+    (is (= [[20 :complete #{[:scopes 16 :open] [:tasks 14 :owner] [:tasks 19 :row]}]] (divs :root)))))

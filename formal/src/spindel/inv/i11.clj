@@ -390,8 +390,17 @@
       (simp only [reach-mem-cons Bool.or_eq_true] at hm) (simp only [reach-mem-cons Bool.or_eq_true])
       (cases hm) (case [inl a] (exact (Or.inl a))) (case [inr b] (exact (Or.inr (ih b)))))))
 
-(a/theorem armed-handles [w :- World, p :- PubRow] (=> (= (armed-pub w p) true) (= (Nat.blt 0 (:handles p)) true))
-  (intro h) (simp only [armed-pub Bool.and_eq_true] at h) (exact (And.left h)))
+;; an own publication is a root only while its savepoint resource exists (and is armed)
+(a/theorem armed-res [w :- World, p :- PubRow] (=> (= (armed-pub w p) true) (= (reach-mem (:id p) (tbl-ids resource-id (:res w))) true))
+  (intro h)
+  (cases hf (resource-find w (:id p)))
+  (case [none] (simp [armed-pub hf opt-test] at h))
+  (case [some z]
+    (have m := (tbl-find-mem ResRow resource-id (:id p) z (:res w) hf))
+    (have e := (tbl-find-id ResRow resource-id (:id p) z (:res w) hf))
+    (have n := (mem-ids-has ResRow resource-id z (:res w) m))
+    (rw [e] at n)
+    (rw [reach-mem-nat-mem]) (exact n)))
 ;; a root is the root scope or an obligation
 (a/defn is2 [w :- World, y :- Nat] Prop (And (= y 2) (= (scope-has w 2) true)))
 (a/theorem root-cases [w :- World, y :- Nat]
@@ -431,9 +440,9 @@
           (cases b)
           (case [inl a] (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl a)))))))))
           (case [inr a]
-            (have a2 := (scan-mono PubRow pub-id (armed-pub w) (fn [p :- PubRow] (Nat.blt 0 (:handles p))) (:pubs w)
-                          (fn [p :- PubRow, q :- (= (armed-pub w p) true)] (armed-handles w p q)) y a))
-            (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr a2))))))))))))))))
+            (have a2 := (scan-prop PubRow pub-id (armed-pub w) (fn [y2 :- Nat] (= (reach-mem y2 (tbl-ids resource-id (:res w))) true)) (:pubs w)
+                          (fn [p :- PubRow, mp :- (List.Mem p (:pubs w)), q :- (= (armed-pub w p) true)] (armed-res w p q)) y a))
+            (exact (Or.inr (Or.inr (Or.inl a2))))))))))
 
 ;; ---- the root scope's successors are reached from the obligations
 
@@ -448,7 +457,7 @@
 (a/theorem only2 [w :- World]
   (=> (= (well-formed w) true) (= (scope-has w 2) true)
       (= (Bool.or (tbl-has comp-id 2 (:comps w)) (Bool.or (tbl-has task-id 2 (:tasks w)) (Bool.or (tbl-has run-id 2 (:runs w))
-          (Bool.or (tbl-has act-id 2 (:acts w)) (Bool.or (tbl-has edge-id 2 (:edges w)) (tbl-has pub-id 2 (:pubs w))))))) false))
+          (Bool.or (tbl-has act-id 2 (:acts w)) (Bool.or (tbl-has edge-id 2 (:edges w)) (tbl-has resource-id 2 (:res w))))))) false))
   (intros hs hh)
   (have u := (ids-unique-of w hs))
   (simp only [all-ids] at u)
@@ -459,7 +468,7 @@
   (exact (And.intro (And.left d) (And.intro (And.left (And.right d)) (And.intro (And.left (And.right (And.right d)))
            (And.intro (And.left (And.right (And.right (And.right (And.right (And.right d))))))
              (And.intro (And.left (And.right (And.right (And.right (And.right d)))))
-                        (And.left (And.right (And.right (And.right (And.right (And.right (And.right (And.right d)))))))))))))))
+                        (And.left (And.right (And.right (And.right (And.right (And.right (And.right d))))))))))))))
 
 (a/theorem task-id-pos [w :- World, t :- TaskRow]
   (=> (= (well-formed w) true) (List.Mem t (:tasks w)) (= (Nat.beq (:id t) 0) false))
@@ -547,7 +556,7 @@
          (Bool.or (reach-mem y (tbl-gather (id-is run-id 2) (run-contrib w) (:runs w)))
          (Bool.or (reach-mem y (tbl-gather (id-is act-id 2) act-contrib (:acts w)))
          (Bool.or (reach-mem y (tbl-gather (id-is edge-id 2) edge-contrib (:edges w)))
-                  (reach-mem y (tbl-gather (id-is pub-id 2) pub-contrib (:pubs w)))))))) false))
+                  (reach-mem y (tbl-gather (id-is resource-id 2) res-contrib (:res w)))))))) false))
   (intros hs hh)
   (have o2 := (only2 w hs hh))
   (simp only [Bool.or_eq_false_iff] at o2)
@@ -561,7 +570,7 @@
               (g1 RunRow run-id (run-contrib w) (:runs w) (And.left (And.right (And.right o2))))
               (g1 ActRow act-id act-contrib (:acts w) (And.left (And.right (And.right (And.right o2)))))
               (g1 EdgeRow edge-id edge-contrib (:edges w) (And.left (And.right (And.right (And.right (And.right o2))))))
-              (g1 PubRow pub-id pub-contrib (:pubs w) (And.right (And.right (And.right (And.right (And.right o2))))))
+              (g1 ResRow resource-id res-contrib (:res w) (And.right (And.right (And.right (And.right (And.right o2))))))
               Bool.or_self]))
 
 (a/theorem root-succ [w :- World, y :- Nat]

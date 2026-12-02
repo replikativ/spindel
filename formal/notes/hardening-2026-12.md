@@ -6,6 +6,12 @@ Status of every item: `STATUS.md`; readings and findings: `docs/readings.md`.
 
 ## Item 7: roots 5 and 6 in layer 1 (open-questions 3)
 
+Status (2026-12-01): done on `formal/savepoint-roots`. Roots 5 and 6 key on the savepoint resource (readings
+R3.1-3); a derived world starts with `Item.inherit`; T21 keeps the own publications (spec T21 row), so GK states
+no pending activation once released; T17's released guard is spec §8.2 S1 (R3.1-4, #402). The savepoint fragments
+replay strictly against engine-v2 9a2cd9b8 (#396's first-gate-entry cleanup) and are in the default pool. The
+design below is the original plan; where it says T21 clears the publications, the spec decided otherwise.
+
 Decision already taken: the spec stays (§3.1 roots 5 and 6); a pending publication or a pending
 activation retains the parked entity; the model catches up.
 

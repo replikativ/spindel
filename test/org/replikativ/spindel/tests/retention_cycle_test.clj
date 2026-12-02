@@ -11,8 +11,8 @@
    scope -> the task runs it owns); a host wait on a sibling task, whose run
    scope's parent is that same run scope; a pending publication (root 6) and
    an unborn instance's pending activation (root 5), which retain the parked
-   run's entity. The model has no layer-1 publications yet, so it demotes
-   the savepoint-held cycles at once (the oracle's :model-gap pool)."
+   run's entity. The oracle's savepoint fragments (in its default pool)
+   replay these cycles against the model's roots 5 and 6."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all with-scope savepoint]]

@@ -4,9 +4,9 @@
    clojure -M:oracle '{:determinism? true :count 1000}'
    clojure -M:oracle '{:pool :cycle :count 32}'
    `:pool` picks the program generator's fragment pool: :default
-   (`program/fragments`), :cycle (`program/cycle-fragments`) or :model-gap
-   (`program/model-gap-fragments`, expected to diverge until the model
-   carries publications); `:fragments` names fragments directly."
+   (`program/fragments`), :cycle (`program/cycle-fragments`) or :savepoint
+   (`program/savepoint-fragments`, also in the default pool); `:fragments`
+   names fragments directly."
   (:require [clojure.data :as data]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -331,7 +331,7 @@
                  (case (:pool options :default)
                    :default program/fragments
                    :cycle program/cycle-fragments
-                   :model-gap program/model-gap-fragments))
+                   :savepoint program/savepoint-fragments))
         start (System/nanoTime)
         deadline (+ start (* seconds 1000000000))
         summary (fn [done stats status]

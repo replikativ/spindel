@@ -501,10 +501,10 @@ first-class.
   - Partial: I1, whose model predicate allows parent 0 for every scope
     kind (§6 exempts only a computation run's scope and the run scope of a
     computation-owned task) and accepts owner 0 for every task without
-    stating that a detached task only finishes its cleanup; I2, I6 and I7; I3 and I11a, because no layer-1
-    transition creates roots 5 and 6 (`pending-activation`, armed
-    publications) yet; I12's raise budget and its `::cycle`
-    correspondence; I15 (certified traces, not part of `inv`) and I16
+    stating that a detached task only finishes its cleanup; I2, I6 and I7;
+    I11a's lexical boundary and world-close parts (its Item steps,
+    roots 5 and 6 included, are proved, and so is I3); I12's raise
+    budget and its `::cycle` correspondence; I15 (certified traces, not part of `inv`) and I16
     (LOC1's run half and LOC3). I11b is a census gate (§12), not a proof.
   - Outside both inductions: the lexical cleanup transitions T23–T26,
     which have separate per-transition proofs (§11.3). The rerun write

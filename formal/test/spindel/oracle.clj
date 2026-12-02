@@ -58,7 +58,7 @@
 ;; model codes (state.clj): 5 = rerun (never created), C0's link/stream are 6/7 (the engine's
 ;; SRC-LINK 5 / SRC-STREAM 6 are mapped through their keywords)
 (def source-kinds [:signal :cell :deferred :mailbox :semaphore :rerun :link :stream])
-(def res-kinds [:timer :external :offload :native :op])
+(def res-kinds [:timer :external :offload :native :op :savepoint])
 
 (defn- index-of [v x] (let [i (.indexOf ^java.util.List v x)] (when (neg? i) (throw (ex-info "unknown code" {:v v :x x}))) i))
 (defn- code-of
@@ -69,8 +69,7 @@
 (def item-codes
   "Keyword payloads of items: the enum sets are disjoint, so one map suffices."
   (merge (zipmap source-kinds (range)) (zipmap res-kinds (range)) (zipmap act-modes (range))
-         ;; a savepoint is an offload-kind resource in the model (layer2/sys.clj `rk-savepoint`)
-         {:none 0 :ok 1 :err 2 :savepoint (.indexOf ^java.util.List res-kinds :offload)}))
+         {:none 0 :ok 1 :err 2}))
 
 (defn- opt0 [x] (when-not (or (nil? x) (zero? x)) x))
 (defn- nil0 [x] (or x 0))
@@ -161,10 +160,14 @@
      :res (tbl (:res w) (fn [z] {:owner (:owner z) :kind (kw-of res-kinds (:kind z)) :at (:at z)
                                  :phase (kw-of res-phases (:phase z))}))
      :cleanup (into (sorted-map) (map (fn [c] [(:run c) {:rows (vec (:rows c))}])) (:cleanup w))
-     :pubs (tbl (:pubs w) (fn [p] {:edge (:edge p) :basis (vec (:basis p)) :handles (:handles p)}))
+     ;; §3.1 roots 6 and 5 by resource id (docs/readings.md R3.1-3), as verify.cljc projects W-ARMED and
+     ;; W-PENDING-ACT: the own publications whose savepoint is armed, and the pending activation while it names
+     ;; an armed savepoint (the engine clears it as the instance is activated)
+     :armed-pubs (into (sorted-set) (map :id) (filter #(rt/armed-pub w %) (:pubs w)))
      :forks (tbl (:forks w) (fn [f] {:child (:child f) :owner (:owner f)}))
      :pins (into (sorted-map) (frequencies (:pins w)))
-     :pending-act (opt0 (:pending-act w))
+     :pending-activation (let [z (:pending-act w)]
+                           (when (and (pos? z) (some-> (s/resource-find w z) rt/res-held)) z))
      :released (:released w)
      :close-failures (mapv #(into {} %) (:close-failures w))
      :next-id (:next-id w)}))
@@ -293,12 +296,13 @@
                             :members (mapv (fn [[e i]] (s/->Member e i)) (:members x))
                             :slots (mapv edn->result (:slots x)) :remaining (:remaining x)
                             :cont (nil0 (:cont x)) :spawned []})))
-            :res (rows :res (fn [id z] (s/map->ResRow {:id id :owner (:owner z) :kind (code-of res-kinds (get {:savepoint :offload} (:kind z) (:kind z))) :at (:at z) :phase (code-of res-phases (:phase z))})))
+            :res (rows :res (fn [id z] (s/map->ResRow {:id id :owner (:owner z) :kind (code-of res-kinds (:kind z)) :at (:at z) :phase (code-of res-phases (:phase z))})))
             :cleanup []
-            :pubs (rows :pubs (fn [id x] (s/map->PubRow {:id id :edge (:edge x) :basis (vec (:basis x)) :handles (:handles x)})))
+            ;; root 6: an own publication per armed savepoint (its edge is the wait edge, `arm-pub-rows`)
+            :pubs (mapv (fn [z] (s/->PubRow z (+ z 2) [] 0)) (:armed-pubs p))
             :pins (vec (mapcat (fn [[x n]] (repeat n x)) (sort (:pins p))))
             :forks (rows :forks (fn [id x] (s/map->ForkRow {:id id :child (:child x) :owner (:owner x)})))
-            :pending-act (nil0 (:pending-act p))
+            :pending-act (nil0 (:pending-activation p))
             :released (boolean (:released p))
             :close-failures (mapv cleanup/map->CloseFailure (:close-failures p))
             :next-id (:next-id p)})
@@ -416,12 +420,10 @@
                                 (dissoc :pull)))
      :edges (rows :edges #(cond-> % (and (:wait-at *deviations*) (not= :dep (:kind %))) (dissoc :at)))
      :acts (rows :acts #(-> % (update :mode (partial kw-of act-modes)) (update :members (comp vec (partial sort-by second)))))
-     :res (rows :res #(-> % (update :kind (fn [k] (let [k (kw-of res-kinds k)] (get {:savepoint :offload} k k)))) (update :phase (partial kw-of res-phases))))
+     :res (rows :res #(-> % (update :kind (partial kw-of res-kinds)) (update :phase (partial kw-of res-phases))))
      :cleanup (into (sorted-set) (keys (:cleanup p)))
-     :pubs (rows :pubs identity)
      :forks (rows :forks identity)
      :pins (into (sorted-map) (remove (comp zero? val)) (:pins p))
-     :pending-act (:pending-act p)
      :released (boolean (:released p))
      :close-failures (vec (:close-failures p))
      :next-id (:next-id p)}))
@@ -429,7 +431,7 @@
 ;; C1c stage B: the fork markers (the model's W-OWNED-N / W-NORMALIZE) are not compared row by row: the engine keeps
 ;; counts, not rows, and projects `:forks {}`. The sidecar's `:owned`/`:normalize` are compared instead
 ;; (check-observations).
-(def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res :pubs])
+(def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res])
 
 (def projected-fields
   "The fields a row carries, per table, in both projections (`world->proj` and the engine's
@@ -449,8 +451,7 @@
      [:sources :stream] (into source #{:tail})
      :edges #{:kind :creditor :debtor :cont :at :phase :marked :seen :baseline}
      :acts #{:run :mode :members :slots :remaining :cont}
-     :res #{:owner :kind :at :phase}
-     :pubs #{:edge :basis :handles}}))
+     :res #{:owner :kind :at :phase}}))
 
 (defn row-fields-key
   "The `projected-fields` key of a row of table `t` (sources: by kind when it adds fields)."
@@ -497,9 +498,14 @@
                             {:table t :id id :field f :engine (if ek? (get er f) ::absent)
                              :model (if mk? (get mr f) ::absent)}))]
         d)
-      (for [t [:cleanup :pins :pending-act :released :next-id :close-failures]
+      (for [t [:cleanup :pins :released :next-id :close-failures]
             :when (not= (get e t) (get m t))]
-        {:table t :id nil :field t :engine (get e t) :model (get m t)})))))
+        {:table t :id nil :field t :engine (get e t) :model (get m t)})
+      ;; §3.1 roots 6 and 5 (`world->proj`): compared when the engine projects them (samples recorded before
+      ;; 2026-12-01 do not)
+      (for [t [:armed-pubs :pending-activation]
+            :when (and (contains? ep t) (not= (get ep t) (get mp t)))]
+        {:table t :id nil :field t :engine (get ep t) :model (get mp t)})))))
 
 ;; ===========================================================================
 ;; Items: the model's constructor table, read from the kernel
@@ -679,15 +685,21 @@
 ;; that fires and is acknowledged at once (T17/T6, T18, T15): the run is active, out of its slice,
 ;; and its next item is `[:schedule r]`. The engine reserves the three ids in T17's order and
 ;; counts the effect in the child's run.
+(defn inherit
+  "A derived world's first state (layer 2's `inherit-world`): the item `[:inherit z]` (no own publication,
+  pending activation z, Rule R); z = 0 for a fork, the savepoint's resource for an instance."
+  [w z]
+  (:world (en/world-step w (item :inherit z))))
+
 (defn fork-child
   "The child's world of `[:fork r c]`, from the parent's world before the fork commit:
-  {:world :accepted}."
+  {:world :accepted}. The fork effect's items, then `inherit` (layer 2's `fork-effect-child`)."
   [w-pre r]
   (let [z (:next-id w-pre)
         st (:stamp (s/run-find w-pre r))
         steps (reductions (fn [o it] (en/world-step (:world o) it)) {:world w-pre :accepted true}
                           [(item :arm st s/rk-offload 0 z) (item :resource-fire z 1 0) (item :resource-ack z)])]
-    {:world (:world (last steps)) :accepted (every? :accepted steps)}))
+    {:world (inherit (:world (last steps)) 0) :accepted (every? :accepted steps)}))
 
 (defn skip-to
   "`w` with its allocator raised to `n` (`spindel.skip/skip-ids`: iterated `bump`, which keeps
@@ -1262,7 +1274,10 @@
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
             init (case kind
                    :root s/empty-world
-                   (:fork-host :instance) (pw (inc at))
+                   ;; a derived world starts with `inherit` (layer 2's fork-cell / inst-cell): z is the
+                   ;; instance's pending activation, the savepoint's resource (the arm's last field)
+                   :fork-host (inherit (pw (inc at)) 0)
+                   :instance (inherit (pw (inc at)) (peek (:item (nth (:log (spec parent)) at))))
                    :fork (:world (fork-child (pw at) (second (:item (nth (:log (spec parent)) at))))))
             world-id (ids k)
             res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms

@@ -356,6 +356,7 @@
   resource ResRow cleanup CleanupRow pub PubRow fork ForkRow)
 (defsl-frames
   set-pins [v :- (List Nat)] (set-pins w v)
+  set-pubs [v :- (List PubRow)] (set-pubs w v)
   set-pending-act [v :- Nat] (set-pending-act w v)
   set-released [v :- Bool] (set-released w v)
   set-edges [v :- (List EdgeRow)] (set-edges w v)
@@ -1546,11 +1547,12 @@
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
-  (have h1 (= (i10-slice-at x (arm-raw w r kind)) true))
+  (have h0 := (arm-pub-frame (i10-slice-at x) (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (i10-slice-at x w2))) w kind (:next-id w) h))
+  (have h1 (= (i10-slice-at x (arm-raw (arm-pub w kind (:next-id w)) r kind)) true))
   (simp only [arm-raw])
-  (exact (sl-run-upd x _ _ _ (keeps-run-arm x _) (Eq.trans (sl-bump x _) (Eq.trans (sl-resource-ins x w _) h))))
+  (exact (sl-run-upd x _ _ _ (keeps-run-arm x _) (Eq.trans (sl-bump x _) (Eq.trans (sl-resource-ins x _ _) h0))))
   (simp only [t17-arm ht hg accept arm-park take-park])
   (exact (sl-run-upd x _ _ _ (keeps-run-tick-park x)
            (Eq.trans (sl-insert-edge-checked x _ _) (Eq.trans (sl-bump x _) (Eq.trans (sl-act-ins x _ _) h1))))))
@@ -1656,6 +1658,14 @@
            (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
              (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h)))))))
   (simp only [t21-release-world hr refuse]) (exact h))
+
+;; Item.inherit: set-pubs and set-pending-act only
+(a/theorem sl-t-inherit [x :- Nat, w :- World, z :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pubs x w _) h)))
+  (simp only [t-inherit hr refuse]) (exact h))
 
 (a/theorem sl-t1-create-nonstream [x :- Nat, w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t1-create-nonstream w st kind v fresh))) true))
@@ -1983,7 +1993,8 @@
   (rename_i ids) (exact (i10-ra w _ (ra-t-drain w ids) h))
   (rename_i v) (exact (i10-slice-intro _ _ (sl-t28-retire-local _ w v hx)))
   (rename_i st y) (exact (i10-slice-intro _ _ (sl-t-reject _ w st y hx)))
-  (rename_i c) (exact (i10-slice-intro _ _ (sl-t27-rerun _ w c hx))))
+  (rename_i c) (exact (i10-slice-intro _ _ (sl-t27-rerun _ w c hx)))
+  (rename_i z) (exact (i10-slice-intro _ _ (sl-t-inherit _ w z hx))))
 
 (a/theorem i10-raw [w :- World, it :- Item]
   (=> (= (inv-i10-slice w) true) (= (inv-i10-slice (:world (raw w it))) true))
@@ -2136,6 +2147,7 @@
   resource ResRow cleanup CleanupRow pub PubRow fork ForkRow)
 (defs9-frames
   set-pins [v :- (List Nat)] (set-pins w v)
+  set-pubs [v :- (List PubRow)] (set-pubs w v)
   set-pending-act [v :- Nat] (set-pending-act w v)
   set-released [v :- Bool] (set-released w v)
   set-edges [v :- (List EdgeRow)] (set-edges w v)
@@ -3561,15 +3573,16 @@
   (intros hs h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
-  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hg refuse]) (exact h)
   (have hg2 := hg)
   (simp only [Bool.and_eq_true] at hg2)
   (have hn := (tok-not-of w st r hs ht (And.left (And.right hg2))))
-  (have h1 (= (inv-i9 (arm-raw w r kind)) true))
+  (have h0 := (arm-pub-frame inv-i9 (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (inv-i9 w2))) w kind (:next-id w) h))
+  (have h1 (= (inv-i9 (arm-raw (arm-pub w kind (:next-id w)) r kind)) true))
   (simp only [arm-raw])
-  (exact (s9-run-upd _ _ _ (keeps9-run-arm _) (Eq.trans (s9-bump _) (Eq.trans (s9-resource-ins w _) h))))
-  (have hc (= (tbl-all (run-not-of (:id r)) (:runs (arm-raw w r kind))) true))
+  (exact (s9-run-upd _ _ _ (keeps9-run-arm _) (Eq.trans (s9-bump _) (Eq.trans (s9-resource-ins _ _) h0))))
+  (have hc (= (tbl-all (run-not-of (:id r)) (:runs (arm-raw (arm-pub w kind (:next-id w)) r kind))) true))
   (exact (tbl-all-upd RunRow run-id (:id r) (run-arm (:next-id w)) (run-not-of (:id r)) (run-not-of (:id r))
            (fn [q :- RunRow, a1 :- (= (run-not-of (:id r) q) true), a2 :- (= (Nat.beq (run-id q) (:id r)) true)] a1)
            (fn [q :- RunRow, a1 :- (= (run-not-of (:id r) q) true), a2 :- (= (Nat.beq (run-id q) (:id r)) false)] a1)
@@ -3577,7 +3590,7 @@
   (simp only [t17-arm ht hg accept arm-park take-park])
   (exact (s9-run-upd _ _ _ keeps9-run-tick-park
            (Eq.trans (s9-insert-edge-checked _ _)
-             (Eq.trans (s9-bump _) (s9-act-ins _ (take-act (arm-raw w r kind) (run-arm (:next-id w) r) k) hc h1))))))
+             (Eq.trans (s9-bump _) (s9-act-ins _ (take-act (arm-raw (arm-pub w kind (:next-id w)) r kind) (run-arm (:next-id w) r) k) hc h1))))))
 
 (a/theorem s9-t-finally-enter [w :- World, st :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-finally-enter w st))) true))
@@ -3680,6 +3693,13 @@
            (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
              (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h)))))))
   (simp only [t21-release-world hr refuse]) (exact h))
+
+(a/theorem s9-t-inherit [w :- World, z :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pubs w _) h)))
+  (simp only [t-inherit hr refuse]) (exact h))
 
 (a/theorem s9-t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t1-create-nonstream w st kind v fresh))) true))
@@ -3946,7 +3966,8 @@
   (rename_i ids) (exact (i9-ra w _ (ra-t-drain w ids) h))
   (rename_i v) (exact (s9-t28-retire-local w v h))
   (rename_i st y) (exact (s9-t-reject w st y h))
-  (rename_i c) (exact (s9-t27-rerun w c h)))
+  (rename_i c) (exact (s9-t27-rerun w c h))
+  (rename_i z) (exact (s9-t-inherit w z h)))
 
 (a/theorem i9-raw [w :- World, it :- Item]
   (=> (= (well-formed w) true) (= (inv-i9 w) true) (= (inv-i9 (:world (raw w it))) true))

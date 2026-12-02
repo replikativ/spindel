@@ -1013,11 +1013,16 @@
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t17-arm ht refuse]) (exact h)
   (have p := (tok-facts w st r ht))
-  (cases hgg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-kind-ok kind))))
+  (cases hgg (Bool.and (Nat.beq fresh (:next-id w)) (Bool.and (run-normal r) (arm-allowed w r kind))))
   (simp only [t17-arm ht hgg refuse]) (exact h)
   (simp only [Bool.and_eq_true] at hgg)
   (have al := (normal-alive r (And.left (And.right hgg))))
-  (simp only [t17-arm ht hgg accept]) (exact (current-members-arm-park xm w r kind k hg hd (And.left p) al h)))
+  (simp only [t17-arm ht hgg accept])
+  (exact (current-members-arm-park xm (arm-pub w kind (:next-id w)) r kind k
+           (arm-pub-frame i10-current (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (i10-current w2))) w kind _ hg)
+           (arm-pub-frame comp-facts (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (comp-facts w2))) w kind _ hd)
+           (And.left p) al
+           (arm-pub-frame (current-members xm) (fn [w2 :- World, v :- (List PubRow)] (Eq.refl (current-members xm w2))) w kind _ h))))
 (swap! (:renames H3) assoc 'well-formed-take-park 'current-members-take-park 'well-formed-arm-park 'current-members-arm-park 'well-formed-t-take 'current-members-t-take 'well-formed-t17-arm 'current-members-t17-arm)
 
 ;; ===========================================================================

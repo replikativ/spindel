@@ -96,6 +96,19 @@
                           (map canon (concat (some-> (f w rw/W-ARMED) hs/oset-vals) (f w rw/W-DORMANT)))))]
     (keep entity (concat own pending))))
 
+;; §3.1 roots 6 and 5 as `projection` reports them, by resource id: this world's own armed savepoints
+;; (`W-ARMED`) and the pending activation when it names an armed savepoint (`W-PENDING-ACT`). The model
+;; projects its armed own publications (`armed-pub`) and its `pending-act` the same way.
+(defn- savepoint-root-ids [w]
+  (binding [*reg* (f w rw/W-REG)]
+    (let [sp? (fn [z] (and (= :savepoint (f z rw/Z-KIND)) (== rw/Z-ARMED (long (f z rw/Z-PHASE)))))
+          armed (map canon (some-> (f w rw/W-ARMED) hs/oset-vals))]
+      [(into (sorted-set) (comp (filter sp?) (map #(f % rw/ID))) armed)
+       (when-some [zid (f w rw/W-PENDING-ACT)]
+         (when (some #(and (== (long zid) (long (f % rw/ID))) (sp? %))
+                     (concat armed (map canon (f w rw/W-DORMANT))))
+           zid))])))
+
 (declare live*)
 
 (defn live
@@ -559,9 +572,10 @@
      :cleanup (into (sorted-map)
                     (keep (fn [r] (when (== rw/ACT-DONE (long (f r rw/R-ACT))) [(id r) {:rows []}])))
                     (get by rw/T-RUN))
-     :pubs {} :forks {}
+     :forks {}
+     :armed-pubs (first (savepoint-root-ids w))
      :pins (into (sorted-map) (map (fn [[i [_ n]]] [i n])) (f w rw/W-PINS))
-     :pending-act nil
+     :pending-activation (second (savepoint-root-ids w))
      :close-failures (mapv #(update % :error (partial intern! w)) (core/world-close-failures w))
      :released (boolean (f w rw/W-RELEASED))
      :next-id #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))

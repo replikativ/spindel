@@ -15,10 +15,11 @@
   linearly in the world's size (about 0.15 s for a step below 6k characters, 4 s at 11k, 27 s at
   31k on this host), and an `a/defn` of a world literal beyond about 15k characters exceeds the
   JVM's method size when ansatz compiles it. Measured 2026-12-01 (with T27 an `Item`, its replay
-  goes through `checked-step`): 1,133 steps of 54 samples, 44 of the 51 `Item` kinds, including the
+  goes through `checked-step`): 1,133 steps of 54 samples, 44 of the 52 `Item` kinds, including the
   three `rerun` steps of samples 85, 86 and 87 (87's is refused after a release). Never certified, because no single-world sample has a
   small enough world with them: `never-certified` (C0 `append` and `close`, the cross-world `fire`,
-  the owned-fork `own`, `owned-done` and `drain`, and `retire-local`).
+  the owned-fork `own`, `owned-done` and `drain`, and `retire-local`); `inherit` is a derived world's first
+  state, applied before its log (`spindel.oracle/inherit`), so no recorded step is one.
 
   Values are encoded from the kernel signature (`enc`): a structure by its constructor's field
   types, an inductive by the constructor index the compiled code carries."
@@ -136,7 +137,7 @@
 
 (def never-certified
   "The `Item` kinds no certified step has (see the namespace docstring)."
-  #{"Item.append" "Item.close" "Item.drain" "Item.fire" "Item.own" "Item.owned-done" "Item.retire-local"})
+  #{"Item.append" "Item.close" "Item.drain" "Item.fire" "Item.inherit" "Item.own" "Item.owned-done" "Item.retire-local"})
 
 (defmacro certify-samples []
   (let [cs (mapv certificate-forms (samples))]
