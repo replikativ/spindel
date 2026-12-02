@@ -33,7 +33,7 @@
     (is (= 1 (:version (s/source-find (:world (last states)) 3))))))
 
 (def redemotion-program
-  (mapv :item (edn/read-string (slurp "../.internal/i15/redemotion.edn"))))
+  (mapv :item (edn/read-string (slurp "test/spindel/inv/fixtures/i15-redemotion.edn"))))
 
 (deftest dirty-redemotion
   (let [states (reductions step init redemotion-program)
