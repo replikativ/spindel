@@ -1789,8 +1789,9 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
       its family, so neither the family's atom maintenance nor any handoff
       runs the work it copied;
     - it is frozen: every host admission to it is refused
-      (`::spindel/invalid :frozen`), `activate`, world-state changes, sent
-      items and spawns included. Its family membership, atom sweeps and
+      (`::spindel/invalid :frozen`), `activate`, world-state and handler
+      changes, sent items and spawns included, and so are release and close
+      requests (S9 ends it, not T21). Its family membership, atom sweeps and
       collection action are those of any world.
   - `P` is host data. It pins only its basis pages and retains `E_sp`.
 - **S2 – in-place resume** (affine; the current API). The handler fires

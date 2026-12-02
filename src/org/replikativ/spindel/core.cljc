@@ -4562,6 +4562,14 @@
              {:spindel/invalid :frozen})
     (released-ex)))
 
+(defn- refuse-frozen!
+  "S1: a savepoint basis is never changed or released, only forked (S3, S8);
+   S9 ends it by dropping the publication's reference. Public operations on a
+   world that are not ingress admissions (its handler table, its release)
+   check this first, also from inside another world's gate."
+  [w]
+  (when (= :frozen (g w rw/W-SHUT)) (throw (shut-ex w))))
+
 (defn sealed-ex [] (control-ex "world sealed" {:spindel/sealed true}))
 
 (defn- host-sealed?
@@ -6752,6 +6760,7 @@
    fn reporting the rows left (cleanup entries until they retire, L2)."
   [w]
   (require-world :release-world w)
+  (refuse-frozen! w)
   ;; idempotent: releasing a released world does nothing (old discard). Not
   ;; an admission: a release racing another one finds it done under the gate
   (request-close! w nil)
@@ -7536,6 +7545,7 @@
   ([origin target]
    (require-world :close-world origin)
    (require-world :close-world target)
+   (refuse-frozen! target)
    (when (and (processing-run*) (not (identical? origin (processing-world*))))
      (throw (invalid-op :close-world "a slice must use its own observation origin")))
    (let [{:keys [result path cut]} (request-close! target origin)]
@@ -7940,10 +7950,13 @@
 (defn install-handlers!
   "Merges `table` ({site handler}) into `w`'s savepoint handlers; a handler is
    called with the publication after the publishing commit (H3). `:default`
-   matches every site without its own entry."
+   matches every site without its own entry. A host item of `w` (as
+   `swap-world!`): refused in a released world and in a savepoint basis,
+   which is frozen (S1)."
   [w table]
   (require-world :install-handlers w)
-  (s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table))
+  (refuse-frozen! w)
+  (host-call-for! :install-handlers w #(s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table)))
   w)
 
 (defn ^:no-doc savepoint-effect!
