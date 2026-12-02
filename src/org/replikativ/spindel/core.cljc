@@ -2808,7 +2808,7 @@
                :when (and (task? d) s (identical? s (rv w (g d rw/OWNER))))]
            (g d rw/ID)))))
 
-(declare validity-removed?)
+(declare validity-debtor)
 
 (defn- comp-debtors
   "The computation debtors `y` depends on: its live dep edges, or for an
@@ -2819,9 +2819,7 @@
     (let [vs (g y rw/C-VALIDITY)]
       ;; a fresh one is never reactivated: its validity re-links nothing
       (if (and (sequential? vs) (some? (g y rw/C-DONE-EPOCH)))
-        (into [] (keep (fn [[ref _ _ _ id]] (let [d (or (hs/deref-weak ref) (get (g w rw/W-FWD) id))
-                                                  d (when d (peek-row w d))]
-                                              (when (and d (comp? d) (not (validity-removed? w d))) d)))) vs)
+        (into [] (keep (fn [e] (let [d (validity-debtor w e)] (when (and d (comp? d)) d)))) vs)
         []))
     (let [ins (g y rw/C-INS)]
       (loop [i 0 acc []]
@@ -3202,48 +3200,53 @@
   (and row (== rw/T-SOURCE (gl row rw/TYPE)) (<= (gl row rw/X-KIND) rw/SRC-CELL)))
 
 (defn- source-token-drop!
-  "The canonical source token's T19 bookkeeping, without an engine turn.
-   A source with no refs/handles can only leave the verify registry: there
-   are no graph edges, slices or callbacks to retire. It hands off after
-   releasing the gate (H2)."
-  [w row]
+  "The canonical source token's T19 bookkeeping, without an engine turn, in
+   every mode: a fork's forwarding entry (W-FWD) is physical storage, so a
+   row does not go with its handle, and validation (§3.4) counts the
+   allowance by the same rule in every mode. `wr` weakly names the row the
+   token's handles named; `w`'s copy of row `id` stands in once that row
+   was collected. A source with no refs/handles can only leave the verify
+   registry: there are no graph edges, slices or callbacks to retire. It
+   hands off after releasing the gate (H2)."
+  [w wr id]
   (let [lk (g w rw/W-LOCK)]
     (cond
       (not (hs/try-lock! lk))
-      (hs/metadata-later! #(source-token-drop! w row) 1)
+      (hs/metadata-later! #(source-token-drop! w wr id) 1)
       ;; Z#77: a fork's first item is its retirement (T28): an empty
       ;; internal item enters it through the ordinary path, then this retries
       (g w rw/W-RETIRE)
       (do (hs/unlock! lk)
           (internal! w (fn [] nil))
-          (hs/metadata-later! #(source-token-drop! w row) 1))
+          (hs/metadata-later! #(source-token-drop! w wr id) 1))
       :else
       (do
         (try
           (when-not (g w rw/W-META-CLOSED)
             (lt/locked
              (fn []
-               (let [x (rv w row)]
-                 (when (and (pos? (gl x rw/HANDLES))
-                            (not (lt/live-token? (g w rw/W-WATCHES) (g x rw/ID))))
-                   (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-                   (when (and (zero? (gl x rw/HANDLES)) (zero? (gl x rw/REFS)))
-                     (unregister! w x))
-              ;; Keep the verify ledger, but never call its embedder hook
-              ;; (or commit!/Rule R, which can execute unrelated graph work).
-                   (when-let [log (g w rw/W-LOG)]
-                     (aadd! log {:item [:handle-drop (g x rw/ID)] :accepted true})))))))
+               ;; read-only first: a fork copies the row only to drop an
+               ;; allowance it still holds
+               (when-let [row (or (hs/deref-weak wr) (get (g w rw/W-FWD) id))]
+                 (when (and (pos? (gl (peek-row w row) rw/HANDLES))
+                            (not (lt/live-token? (g w rw/W-WATCHES) id)))
+                   (let [x (rv w row)]
+                     (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+                     (when (and (zero? (gl x rw/HANDLES)) (zero? (gl x rw/REFS)))
+                       (unregister! w x))
+                     ;; Keep the verify ledger, but never call its embedder hook
+                     ;; (or commit!/Rule R, which can execute unrelated graph work).
+                     (when-let [log (g w rw/W-LOG)]
+                       (aadd! log {:item [:handle-drop id] :accepted true}))))))))
           (finally (hs/unlock! lk)))
         (handoff! w)))))
 
 (defn- attach-watch-token! [w cell row]
   (when (watchable-source? row)
-    (let [on-death (when (some? (g w rw/W-REG))
-                     (let [ww (hs/weak w) wr (hs/weak row)]
-                       (fn []
-                         (when-let [w (hs/deref-weak ww)]
-                           (when-let [row (hs/deref-weak wr)]
-                             (hs/metadata-later! #(source-token-drop! w row)))))))]
+    (let [on-death (let [ww (hs/weak w) wr (hs/weak row) id (g row rw/ID)]
+                     (fn []
+                       (when-let [w (hs/deref-weak ww)]
+                         (hs/metadata-later! #(source-token-drop! w wr id)))))]
       ;; Source aliases share one existing logical handle allowance. Its GC
       ;; drop follows the canonical token, not whichever alias dies first.
       (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell on-death))))
@@ -3291,9 +3294,11 @@
          h (Handle. (g w rw/W-ANCHOR) cell receipt)]
      (aset cell 0 row)
      (attach-watch-token! w cell row)
-     ;; T19 on collection matters only where the engine keeps rows that have no
-     ;; engine reason: the verify registry. In production such rows are held by
-     ;; their handles alone, so the host GC frees them with the handle (§1, G1).
+     ;; T19 on collection of a non-watchable row's handle matters only where
+     ;; the engine keeps rows that have no engine reason: the verify registry.
+     ;; In production such rows are held by their handles alone, so the host
+     ;; GC frees them with the handle (§1, G1). A signal's or cell's token
+     ;; drops its allowance in every mode (`attach-watch-token!`).
      (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
        (let [id-cell (object-array [(when row (g row rw/ID))])]
          (when-not row (aset cell 2 {:drop-id id-cell}))
@@ -3843,9 +3848,11 @@
 
 (defn- validity-removed?
   "Validation of an open world's idle cache (§3.4): Rule R removed debtor
-   `d`, by the per-world rule every mode applies (the verify registry is not
-   consulted): a source without handles or references; a computation that
-   nothing retains and that is doomed, or idle without a handle or a run in
+   `d` (its view in `w`), by the per-world rule every mode applies (the
+   verify registry is not consulted): a source without handles or
+   references (every mode drops a signal's or cell's allowance when its
+   token is collected, `source-token-drop!`); a computation that nothing
+   retains and that is doomed, or idle without a handle or a run in
    cleanup. Not a general existence test: after T21 the registry modes zero
    source allowances that production keeps, and T21 bars new demand."
   [w d]
@@ -3855,13 +3862,20 @@
                            (and (g d rw/C-IDLE) (not (handle-held? w d)) (zero? (gl d rw/C-RUNS))))
              :else false)))
 
-(defn- validity-debtor
-  "The debtor a validity entry names in `w`, or nil when it no longer exists
-   (collected, or removed by Rule R)."
+(defn- validity-ref
+  "The row reference a validity entry names for `w`: the recorded row while
+   it is reachable, else `w`'s copy of it; nil once collected."
   [w [ref _ _ _ id]]
-  (let [d (or (hs/deref-weak ref) (get (g w rw/W-FWD) id))
-        d (when d (rv w d))]
-    (when-not (or (nil? d) (validity-removed? w d)) d)))
+  (or (hs/deref-weak ref) (get (g w rw/W-FWD) id)))
+
+(defn- validity-debtor
+  "The debtor a validity entry names, as `w` sees it (read-only: a fork does
+   not copy a debtor to find that it is gone), or nil when it no longer
+   exists (collected, or removed by Rule R)."
+  [w e]
+  (when-let [x (validity-ref w e)]
+    (let [d (peek-row w x)]
+      (when-not (validity-removed? w d) d))))
 
 (defn- validate!
   "Idle `c` becomes live with restart edges when every debtor in its
@@ -3869,27 +3883,38 @@
    must run."
   [w c]
   (let [vs (g c rw/C-VALIDITY)
-        ds (when (sequential? vs) (mapv #(validity-debtor w %) vs))
-        ;; a fresh computation has no result to reactivate: its validity is not checked
+        n (if (sequential? vs) (count vs) 0)
+        ;; held while validating: a debtor found must not be collected
+        ;; before it is re-linked
+        xs (when (pos? n) (mapv #(validity-ref w %) vs))
+        ;; a fresh computation has no result to reactivate: its validity is
+        ;; not checked. Read-only until the first mismatch: only an idle
+        ;; computation debtor (validated in turn) is resolved for writing.
         ok? (and (some? (g c rw/C-DONE-EPOCH))
                  (not= :invalid vs)
-                 (every? (fn [[d [_ ver]]]
-                           (when d
-                             (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
-                             (and (== (long ver) (gl d rw/VERSION))
-                                  (or (source? d) (live? d)))))
-                         (map vector ds vs)))]
+                 (loop [i 0]
+                   (or (== i n)
+                       (let [x (nth xs i)
+                             d (when x (peek-row w x))]
+                         (and d (not (validity-removed? w d))
+                              (let [d (if (and (comp? d) (g d rw/C-IDLE))
+                                        (let [d (rv w x)] (validate! w d) d)
+                                        d)]
+                                (and (== (long (nth (nth vs i) 1)) (gl d rw/VERSION))
+                                     (or (source? d) (live? d))))
+                              (recur (inc i)))))))]
     (s! c rw/C-IDLE false)
     (s! c rw/C-VALIDITY nil)
     (if (and ok? (some? (g c rw/C-DONE-EPOCH)))
       (let [ins (gm c rw/C-INS)]
-        (doseq [[d [_ ver at base]] (map vector ds vs)]
+        (dotimes [i n]
           ;; Z#51: a final debtor whose version still matches keeps the value
           ;; valid but takes no edge (consumed, as T6/T10/Z#48)
           ;; I12: a live computation debtor may have been raised while `c`
           ;; was idle (I14): raise `c` above it as T6 does; a raise that
           ;; meets `c` again would close a cycle, so that edge is dropped
-          (let [d (rv w d)]
+          (let [[_ ver at base] (nth vs i)
+                d (rv w (nth xs i))]
             (when-not (or (final? d) (and (comp? d) (not (raise-rank! w c d))))
               (let [e (link! w rw/EK-DEP c d at)]
                 (s! e rw/E-SEEN ver)

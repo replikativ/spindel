@@ -450,8 +450,12 @@ first-class.
   - idle caches, which may be recomputed;
   - unreferenced sources, which can no longer be written;
   - completed results and publications held by the host.
+- A collected signal or cell handle drops its world's allowance (T19
+  through its source token) in every mode: a fork's forwarding entry is
+  physical storage, so the fork's copy of a source does not go with its
+  handle, and validation (§3.4) counts the allowance by the same rule.
 - Known mode difference: production keeps no row registry, so T19 never
-  runs on a collected handle, and T21 cannot find a computation that is
+  runs on any other collected handle, and T21 cannot find a computation that is
   already idle and held only by handles. Such a computation is not removed
   (§3.3 step 2), so the rows it still owns are not detached and its surviving
   sources are not closed. Verify mode does both. Computations demoted at or
@@ -910,6 +914,10 @@ filter in step 3 then gives I3, and L1 follows.
    A debtor that is dirty, or has a run in progress, counts as **changed**.
    Validation therefore never waits.
 2. `C` is valid iff every debtor still exists with the recorded version.
+   Existence is the validating world's: Rule R has not removed the debtor
+   there (a source keeps a handle or a reference). It is read without
+   copying, so a fork never copies a removed debtor to find it gone, and
+   checking stops at the first debtor that fails.
 3. **Valid, and the demand is reactive** (`observe` or `dep`):
    - `C` is reactivated: `idle := false` and `done-epoch := epoch`;
    - it gets `dep` edges on its `validity` debtors whose `cont` is
