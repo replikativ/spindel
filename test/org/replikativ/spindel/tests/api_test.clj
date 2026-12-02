@@ -357,3 +357,21 @@
        (is (= 1 @a))
        (is (= 1 @b))
        (is (= :created @@created))))))
+
+(deftest a-watch-demand-waits-for-the-writing-slice
+  ;; D0/I10: a synchronous watch of a write in a slice runs while that slice
+  ;; still occupies the world. Demand the callback issues (observe!) is
+  ;; queued until the slice yields; it never starts a second slice.
+  (checked
+   (doseq [[label mk write!] [[:signal #(core/signal 0) #(core/write! % 1)]
+                              [:atom #(core/atom 0) #(swap! % inc)]]]
+     (testing (name label)
+       (let [w (vworld) log (atom [])]
+         (binding [core/*world* w]
+           (let [ref (mk)
+                 c (spin (swap! log conj :c-runs) 1)]
+             (add-watch ref :w (fn [_ _ _ _]
+                                 (swap! log conj :watch)
+                                 (core/observe! c (fn [v _] (swap! log conj [:observed v])))))
+             (is (= [:ok :done] (outcome (task (write! ref) (swap! log conj :writer-continues) :done))))
+             (is (= [:watch :writer-continues :c-runs [:observed 1]] @log)))))))))

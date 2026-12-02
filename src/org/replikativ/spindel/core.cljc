@@ -34,7 +34,7 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ctx-cell (doto (object-array 4) (aset 2 0))))
+   :cljs (def ctx-cell (doto (object-array 5) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -44,13 +44,15 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 4)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 5)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
             `(let [~c (.get ctx-tl)] (if (nil? ~c) (ctx-init!) ~(with-meta c {:tag 'objects}))))))
 
 ;; slot 3 (JVM): true while the thread runs no inline turns (D, H2)
+;; slot 4: the world whose slice a host callback on this thread interrupted
+;; (D0: the slice stays occupied while the callback has no effect authority)
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
   #?(:clj (let [c (.get ctx-tl)]
@@ -3684,10 +3686,13 @@
     (comp? d)
     (do (when (g d rw/C-IDLE) (validate! w d))
         (when (and (needs-run? w d) (eligible? w d))
-          (if (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
+          (if (or (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
+                  ;; a watch callback of a write in that slice
+                  (identical? w (aget (ctx) 4)))
             ;; D0: a host operation of this world inside a slice (observe!,
-            ;; value-async, pin!) leaves the world's one slice to the running
-            ;; run; the demanded run is dispatched at the next drain step. An
+            ;; value-async, pin!), also from a watch callback the slice's
+            ;; write runs, leaves the world's one slice to the running run;
+            ;; the demanded run is dispatched at the next drain step. An
             ;; await parks its run first (its slice is free), so it still runs
             ;; the debtor on the host stack (I10).
             (when-not (g d rw/C-QUEUED)
@@ -5266,16 +5271,21 @@
 
 (defn- notify-watches!
   "Watch callbacks are host code under the world gate. They have no body or
-   finalizer capability, including when a slice performed the write."
+   finalizer capability, including when a slice performed the write. That
+   slice still occupies the world (D0): demand a callback issues is queued
+   until it yields (ctx slot 4, `demand!`)."
   [w id ref old new]
   (when-let [callbacks (seq (lt/callbacks (g w rw/W-WATCHES) id))]
-    (let [run (processing-run*)]
+    (let [run (processing-run*)
+          c (ctx)
+          occupied (aget c 4)]
       (set-active! nil)
+      (when run (aset c 4 w))
       (try
         (doseq [[k f] callbacks]
           (try (f k ref old new)
                (catch #?(:clj Throwable :cljs :default) t (report! (str "watch " k) t))))
-        (finally (set-active! run))))))
+        (finally (aset c 4 occupied) (set-active! run))))))
 
 (defn- write-row!
   "T2 on the open source row `x` of `w`; `ref` is what its watches receive.
