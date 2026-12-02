@@ -4596,22 +4596,17 @@
 (defn- process!
   "H2: try the gate; the winner runs a bounded turn, then hands off. The
    loser returns at once: the holder hands off after releasing the gate, and
-   sees the loser's item (both are sequentially consistent accesses).
-   A thread inside another world's gate runs no turn of `w` (H2: queued
-   items, two-world ones included, run only at top level): `w` is handed
-   off after that gate."
+   sees the loser's item (both are sequentially consistent accesses)."
   [w]
   (let [lk (g w rw/W-LOCK)]
-    (if (and (holding-gate?) (not (identical? w (processing-world*))))
-      (aadd! (g (processing-world*) rw/W-AFTER) w)
-      (when (hs/try-lock! lk)
-        (let [prev (enter-world! w)]
-          (try (run-turn! w)
-               (finally (let [cs (take-after! w)]
-                          (hs/unlock! lk) (leave-world! prev) (run-after! cs))
+    (when (hs/try-lock! lk)
+      (let [prev (enter-world! w)]
+        (try (run-turn! w)
+             (finally (let [cs (take-after! w)]
+                        (hs/unlock! lk) (leave-world! prev) (run-after! cs))
                       ;; also on a throw: a drainer that lost the gate relies
                       ;; on this handoff
-                        (handoff! w))))))))
+                      (handoff! w)))))))
 
 (defn- work-pending? [w]
   (or (not (hs/mpsc-empty? (ingress w)))
@@ -4795,11 +4790,7 @@
             (let [~prev (enter-world! ~w')
                   ~v (try (s! ~w' rw/W-DRAINING true)
                           (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                            ;; a nested entry runs only its own item: the rest
-                            ;; of the turn is the drainer's, after the outer gate
-                            (if (nil? ~prev)
-                              (turn-after-item! ~w')
-                              (aadd! (g ~prev rw/W-AFTER) ~w'))
+                            (turn-after-item! ~w')
                             ~v)
                           (finally
                             (let [~l (g ~w' rw/W-AFTER)]
@@ -7402,8 +7393,9 @@
                     ;; also when the caller stopped waiting for the reply (D)
                     (aadd! (g w rw/W-AFTER) c)
                     c)))]
-         ;; no handoff here: from inside a host item of `w` this call returns
-         ;; under its gate, and W-AFTER above hands `c` off after it (S4)
+         ;; the caller's handoff only outside every gate: inside one (a host
+         ;; item of `w`), W-AFTER above hands `c` off after it (S4)
+         (when-not (holding-gate?) (handoff! c))
          c)))))
 
 (defn- quiescent*
@@ -7424,9 +7416,11 @@
 ;; The item is issued on the world first in the gate order (family creation
 ;; sequence, then world ID) and, at top level, waits for the other gate:
 ;; every gate wait goes up the order, so no cycle of waits can form. A
-;; thread in a nested entry (inside another world's gate) only tries: its
-;; outer gate could be above the second one. Queued items never run nested
-;; (`process!`), so only a direct call from a nested entry can try and miss.
+;; thread in a nested entry (inside another world's gate) never waits: its
+;; outer gate could be above the second one. A queued two-world item reached
+;; in a nested turn is queued again after the thread's outermost gate
+;; (`two-world-call!`); only a direct call from a nested entry (inside a host
+;; item of the first world) tries the second gate and refuses if it is held.
 
 (defn- gate-before?
   "The total order of gates of two-world items: family creation sequence,
@@ -7444,6 +7438,28 @@
     (throw (ex-info "two-world item against the gate order" {:spindel/invalid :gate-order})))
   (let [lk (g hi rw/W-LOCK)]
     (if (nested-entry?) (hs/try-lock! lk) (do (hs/lock! lk) true))))
+
+(defn- two-world-call!
+  "Runs `(f)` as an item of `lo`, the world first in the gate order of a
+   two-world operation, and returns its value (a `host-call!` client). An
+   item reached in a nested entry (a turn of `lo` run inside another
+   world's gate) does not run there: it is queued on `lo` again once the
+   thread's outermost gate is left, so the item runs at top level."
+  [op lo f]
+  #?(:clj
+     (if (or (identical? lo (processing-world*)) (holding-gate?))
+       (host-call-for! op lo f)
+       (let [p (promise)
+             item (fn item []
+                    (if (nested-entry?)
+                      (aadd! (g (aget (ctx) 4) rw/W-AFTER)
+                             (fn [] (hs/mpsc-add! (ingress lo) item) (handoff! lo)))
+                      (deliver p (try [::ok (f)] (catch Throwable t [::threw t])))))]
+         (require-world op lo)
+         (admit-host-domain! lo false)
+         (ingress* lo item true)
+         (let [[tag x] @p] (if (= ::threw tag) (throw x) x))))
+     :cljs (host-call-for! op lo f)))
 
 (defn- merge-target-live?
   "B3: a merge adopts into a live parent: not released, not shut, no close
@@ -7512,8 +7528,8 @@
    (require-family! :merge parent child)
    (let [resolve (or (:resolve opts) refuse-merge)]
      ;; the parent is first in the gate order: the child is its fork
-     (host-call!
-      parent
+     (two-world-call!
+      :merge parent
       (fn []
         (let [lk (g child rw/W-LOCK)]
           (if (or (processing-run*) (identical? parent child) (hs/held? lk)
@@ -7857,17 +7873,18 @@
   "Withdraw a queued phase when its synchronous reply is abandoned. A phase
    already running owns its result until the caller claims it or abandoned!
    balances it. An interrupted caller never waits for the phase to finish."
-  [w abandoned! f]
+  [w abandoned! f & [two-world?]]
   (let [phase (clojure.core/atom :pending)]
     (try
-      (host-call! w
-                  (fn []
-                    (when (compare-and-set! phase :pending :running)
-                      (let [reply (volatile! nil)]
-                        (try (vreset! reply (f))
-                             (finally
-                               (when-not (compare-and-set! phase :running [@reply])
-                                 (abandoned! @reply))))))))
+      ((if two-world? #(two-world-call! :transfer %1 %2) host-call!)
+       w
+       (fn []
+         (when (compare-and-set! phase :pending :running)
+           (let [reply (volatile! nil)]
+             (try (vreset! reply (f))
+                  (finally
+                    (when-not (compare-and-set! phase :running [@reply])
+                      (abandoned! @reply))))))))
       (catch #?(:clj Throwable :cljs :default) e
         (let [[old _] (reset-vals! phase :abandoned)]
           (cond (= old :pending) (abandoned! nil)
@@ -7935,7 +7952,8 @@
                                      (aadd! (g lo rw/W-AFTER) new-owner)
                                      true))
                                  ;; the other world's queued work runs after lo's gate (S4)
-                                 (finally (hs/unlock! lk) (aadd! (g lo rw/W-AFTER) hi)))))))
+                                 (finally (hs/unlock! lk) (aadd! (g lo rw/W-AFTER) hi))))))
+                         true)
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e
                           (if (:spindel/released (ex-data e)) false (throw e))))]

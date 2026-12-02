@@ -1229,12 +1229,12 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     first in that order and, run at top level (its thread holds no other
     gate), waits for the second gate. The first gate of a merge is the
     parent's, of a transfer's move the first of old owner and child. A
-    thread in a nested entry (a host operation from inside another world's
-    gate) never waits for a gate: it runs only its own item, and a queued
-    item or turn of the inner world is handed off to run after the outer
-    gate. So queued two-world items run only at top level; a direct
-    two-world call from a nested entry only tries the second gate and
-    refuses if it is held. Metadata jobs and census also only try or hold
+    thread in a nested entry (a turn run by a host operation from inside
+    another world's gate) never waits for a gate: a two-world item it
+    reaches is queued on its world again once the thread's outermost gate is
+    left, so it runs at top level. A direct two-world call from a nested
+    entry (inside a host item of the first world) only tries the second
+    gate and refuses if it is held. Metadata jobs and census also only try or hold
     no other gate.
   - **What H2 guarantees:** no deadlock, in the sense of no cycle of
     waits. A thread waits for a gate only inside a top-level two-world item,

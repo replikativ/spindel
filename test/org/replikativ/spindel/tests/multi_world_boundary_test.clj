@@ -404,10 +404,11 @@
         ok? (fn [e] (and (instance? clojure.lang.ExceptionInfo e)
                          (some #(contains? (ex-data e) %) [:spindel/released :spindel/sealed :spindel/invalid])))
         guarded (fn [f] (try (f) (catch Throwable e (when-not (ok? e) (swap! failures conj e)))))]
-    ;; nested entries: a callback of each fork writes into a fork of the other family
-    (doseq [i [0 1] j (range 4)]
-      (let [target ((fsigs (- 1 i)) j)]
-        (core/observe! ((fsigs i) j) (fn [v _] (guarded #(core/write! target v))))))
+    ;; nested entries: a callback of each fork of the first family writes into
+    ;; a fork of the second (one direction: no write ping-pong between them)
+    (doseq [j (range 4)]
+      (let [target ((fsigs 1) j)]
+        (core/observe! ((fsigs 0) j) (fn [v _] (guarded #(core/write! target v))))))
     (let [workers (vec (for [t (range 4)]
                          (let [seed (.nextLong rnd)]
                            (daemon
@@ -429,4 +430,5 @@
           dl (.findDeadlockedThreads (ManagementFactory/getThreadMXBean))]
       (is (every? #{:done} results) (str "workers: " results))
       (is (nil? dl) "no JVM-detected deadlock")
-      (is (empty? @failures) (str "unexpected failures: " (take 3 @failures))))))
+      (is (empty? @failures) (str "unexpected failures: " (take 3 @failures)))
+      (run! core/release-world! roots))))
