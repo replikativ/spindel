@@ -223,10 +223,10 @@
     (is (true? (core/await-complete w 2000 ::timeout)))
     (is (zero? @published) "the handler never sees a publication")))
 
-(defn- pending-at-release
-  "A publication armed before T21 in a run live after it (`scope-held!`):
-   the run parks at a savepoint, then the world is released. Returns the
-   world, the publication and the log."
+(defn- pending-pub
+  "A publication in a run that will be live after T21 (`scope-held!`): the
+   run parks at a savepoint. Returns the world, the publication and the
+   log."
   []
   (let [w (core/world {:verify? true})
         pub (promise)
@@ -238,12 +238,18 @@
       (core/deliver! gate :go))
     (let [p (deref pub 2000 nil)]
       (is (some? p) "armed before the release")
-      (core/release-world! w)
-      (is (wait-until-true #(core/released? w)))
-      (Thread/sleep 50)
-      (is (not-any? #{:finally} @log) "the parked run survives T21: the publication is a root")
-      (is (false? (core/complete? w)))
       [w p log])))
+
+(defn- pending-at-release
+  "`pending-pub`, then the world is released."
+  []
+  (let [[w p log] (pending-pub)]
+    (core/release-world! w)
+    (is (wait-until-true #(core/released? w)))
+    (Thread/sleep 50)
+    (is (not-any? #{:finally} @log) "the parked run survives T21: the publication is a root")
+    (is (false? (core/complete? w)))
+    [w p log]))
 
 (deftest an-owner-ends-its-pending-publication-after-the-release
   ;; T21 keeps a world's own pending publication (root 6) until its owner
@@ -265,6 +271,38 @@
       (is (wait-until-true #(some #{:finally} @log)))
       (is (= [:resumed 7] (some #(when (and (vector? %) (= :resumed (first %))) %) @log))
           "the run continues with the value")
+      (is (true? (core/await-complete w 2000 ::timeout))))))
+
+(defn- with-release-injected
+  "`(f)` with the release of `w` (T21) committed at the first admission or
+   ingress of `w` that `f` reaches: between an operation's start (and any
+   check it makes there) and its admission or item."
+  [w f]
+  (let [admit @#'core/admit-world!
+        ingress @#'core/ingress*
+        armed (atom true)
+        inject! (fn [x]
+                  (when (and (identical? x w) (compare-and-set! armed true false))
+                    (core/release-world! w)
+                    (is (wait-until-true #(core/released? w)))))]
+    (with-redefs-fn {#'core/admit-world! (fn [x] (inject! x) (admit x))
+                     #'core/ingress* (fn [x g a?] (inject! x) (ingress x g a?))}
+      #(do (f) (is (false? @armed) "the release was injected")))))
+
+(deftest an-owner-ends-its-pending-publication-when-the-release-races
+  ;; T21 commits after the operation started and before its item: the
+  ;; owner's resume or abandonment is still admitted, and the item finds
+  ;; the savepoint armed
+  (testing "abandon"
+    (let [[w p log] (pending-pub)]
+      (with-release-injected w #(is (nil? (core/abandon! p))))
+      (is (wait-until-true #(some #{:finally} @log)) "the parked run unwinds")
+      (is (true? (core/await-complete w 2000 ::timeout)))))
+  (testing "resume"
+    (let [[w p log] (pending-pub)]
+      (with-release-injected w #(is (nil? (core/resume! p 7))))
+      (is (wait-until-true #(some #{:finally} @log)))
+      (is (some #{[:resumed 7]} @log) "the run continues with the value")
       (is (true? (core/await-complete w 2000 ::timeout))))))
 
 (deftest an-unborn-instance-released-refuses-observe-with-released

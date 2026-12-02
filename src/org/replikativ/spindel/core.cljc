@@ -7116,6 +7116,16 @@
   (require-body!)
   (compare-and-set! state expected claimed))
 
+(defn- admit-owner!
+  "Admission of an owner's operation on its world's own publication (S2,
+   S7, S9): refused as any host admission in a shut world (a frozen basis,
+   an unpublished F7 child), but not for a release. T21 keeps a pending
+   publication a root until its owner ends it, so whether its savepoint is
+   still armed is decided in the item, under the gate; a check of the
+   release before the item would race T21 committing meanwhile."
+  [w]
+  (when (and (g w rw/W-SHUT) (not (g w rw/W-RELEASED))) (admit-world! w)))
+
 (defn resume!
   "S2: continues the publication's savepoint with `v`, at most once. In a
    released world its own pending publication can still be resumed: the
@@ -7126,16 +7136,17 @@
         w (publication-world pub false)]
     (when (= :pending @state)
       (when w
-        (let [f #(when (= :pending @state)
-                   (let [zid (:act pub)]
-                     (if-let [z (sp-res w zid)]
-                       (do (reset! state :resumed)
-                           (let-go-world! pub)
-                           (sp-fire! w z v))
-                       (refuse! w [:resource-fire zid]))))]
-          (if (g w rw/W-RELEASED)
-            (dispatch-after! w f)
-            (gated w (f)))))))
+        (admit-owner! w)
+        (admit-host-domain! w false)
+        (ingress* w
+                  #(when (= :pending @state)
+                     (let [zid (:act pub)]
+                       (if-let [z (sp-res w zid)]
+                         (do (reset! state :resumed)
+                             (let-go-world! pub)
+                             (sp-fire! w z v))
+                         (refuse! w [:resource-fire zid]))))
+                  false))))
   nil)
 
 (defn- abandon-act!
@@ -7143,10 +7154,8 @@
    at once."
   [w zid state on-accept]
   (when (= :pending @state)
-    ;; S7 is release-like, including when called from a local finalizer. A
-    ;; released world's own publication stays a root until its owner ends it
-    ;; (T21): abandoning it is admitted after the release, as a close is.
-    (when-not (g w rw/W-RELEASED) (admit-world! w))
+    ;; S7 is release-like, including when called from a local finalizer.
+    (admit-owner! w)
     (dispatch-after! w
                      #(when (= :pending @state)
                         (if-let [z (sp-res w zid)]
