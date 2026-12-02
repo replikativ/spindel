@@ -568,11 +568,13 @@
 
 (defn- image
   "An immutable version of row `r`: a clone with its own containers, no
-   versions, no handle reference."
+   versions, no handle reference. A resource's version holds no controller:
+   only forks read it, and they drop it anyway (F1)."
   [^objects r]
   (let [c (aclone r)]
     (copy-containers! c)
     (rw/set-versions! c nil)
+    (when (== rw/T-RES (long (aget c rw/TYPE))) (aset c rw/Z-CTL nil))
     c))
 
 ;; A clone made for one reader only (`version-of` of an unchanged row): marked
@@ -6119,6 +6121,10 @@
         (hs/remove-at! zs i)
         (when (zero? (acount zs)) (s! r rw/R-RES nil))
         (some-> (g w rw/W-OUTSTANDING) (hs/oset-del! (id-of z)))
+        ;; joined: nothing reads its controller any more (an op's result
+        ;; and hooks, an external cancel fn, a publication's cell), and the
+        ;; row may outlive it in its forks' token cells
+        (s! z rw/Z-CTL nil)
         (unregister! w z)
         ;; T15, then T13 within the item (Z#55)
         (retire-check! w r)
