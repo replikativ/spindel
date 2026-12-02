@@ -362,29 +362,49 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Offload control (JVM threads; JS runs the function as a macrotask)
+;;
+;; JVM: one monitor serializes the start claim with the publication of the
+;; running thread, the interrupt and the retirement. A cancellation between
+;; the claim and the publication cannot miss the thread, and one that read
+;; the thread interrupts it before the worker retires; the worker clears its
+;; interrupt status while retiring, so it never reaches the pool's next job.
 
-(defn offload-ctl [] #?(:clj {:state (java.util.concurrent.atomic.AtomicInteger. 0) :thread (volatile! nil)}
+(defn offload-ctl [] #?(:clj {:cell (object-array [:new nil])}   ; [state thread]
                         :cljs {:state (array 0)}))
 
 (defn ctl-start!
-  "0 -> 1: the function may run now."
-  [{:keys [state thread]}]
-  #?(:clj (when (.compareAndSet ^java.util.concurrent.atomic.AtomicInteger state 0 1)
-            (vreset! thread (Thread/currentThread))
-            true)
+  ":new -> :running on this thread: the function may run now."
+  [{:keys [cell state]}]
+  #?(:clj (let [^objects c cell]
+            (locking c
+              (when (= :new (aget c 0))
+                (aset c 0 :running)
+                (aset c 1 (Thread/currentThread))
+                true)))
      :cljs (when (zero? (aget state 0)) (aset state 0 1) true)))
 
-(defn ctl-finish! [{:keys [thread]}]
-  #?(:clj (do (vreset! thread nil) (Thread/interrupted)) :cljs nil)
+(defn ctl-finish!
+  "The function returned: the worker retires from the controller and clears
+   an interrupt meant for it."
+  [{:keys [cell]}]
+  #?(:clj (let [^objects c cell]
+            (locking c
+              (aset c 0 :done)
+              (aset c 1 nil)
+              (Thread/interrupted)))
+     :cljs nil)
   nil)
 
 (defn ctl-cancel!
   "True when the function never started (it now never will); otherwise the
    running function is interrupted (JVM) and joins when it returns."
-  [{:keys [state thread]}]
-  #?(:clj (if (.compareAndSet ^java.util.concurrent.atomic.AtomicInteger state 0 2)
-            true
-            (do (some-> ^Thread @thread .interrupt) false))
+  [{:keys [cell state]}]
+  #?(:clj (let [^objects c cell]
+            (locking c
+              (case (aget c 0)
+                :new (do (aset c 0 :cancelled) true)
+                :running (do (.interrupt ^Thread (aget c 1)) false)
+                false)))
      :cljs (if (zero? (aget state 0)) (do (aset state 0 2) true) false)))
 
 ;; ---------------------------------------------------------------------------
