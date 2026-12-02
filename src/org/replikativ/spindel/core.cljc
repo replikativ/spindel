@@ -6360,11 +6360,15 @@
 
 (defn- op-cancel!
   "T14 on an :op resource, under the gate. True when it joins at once
-   (cancelled before start, or detached)."
+   (cancelled before start, or detached). Cancellation and physical
+   completion contend on the controller: once `op-finish!` claimed the
+   acknowledgement (the op is physically done, its ack item in flight),
+   cancellation commits no hook; hooks committed first hold the claim back
+   until they return."
   [^objects c]
   (let [[hooks joined?]
         (rw/locking-row c
-                        (if (aget c 1)
+                        (if (or (aget c 1) (aget c 6))
                           [nil false]
                           (do (aset c 1 true)
                               (let [before? (= :new (aget c 0))
