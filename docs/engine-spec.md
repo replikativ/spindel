@@ -2273,11 +2273,15 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - every live world is quiet-compatible;
    - host joins are well formed.
 
-   `sys-reach-fresh` adds that a cell or publication index is allocated at
-   most once and that cell index 0 is reserved, so `parent = 0` means a root
-   world. `sys-reach-inv` is a property of single-family systems in a global
-   id space: it says nothing about identity, ordering or physical indexes
-   across interacting worlds.
+   `sys-reach-fresh` is a one-state invariant: every live cell and every live
+   publication is marked used, no live cell is index 0, and index 0 is used
+   and its own parent, so `parent = 0` means a root world. That an index is
+   allocated at most once is not part of that theorem; it follows from the
+   transition rules: every allocating constructor requires an unused index,
+   and no operation clears the flag (drop and dispose keep it).
+   `sys-reach-inv` assumes one logical cell space with global ids; concrete
+   family-identity checks, gate ordering and physical slot assignment are
+   outside its conclusions.
 
    **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC state
    reachable by `MReach` (whose premises are assumptions on the engine, not
@@ -2287,9 +2291,14 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    layer 2 through a representation relation `mv-system-rep` (active
    incomplete cells and live publication bases to physical slots). Given the
    relation, `mv-related-cell-read` and `mv-related-publication-read` give
-   read correspondence. The relation holds for the empty world and is kept by
-   a physical fork copy, by pruning, and by the drop or ready completion of an
-   unshared slot. Its preservation by row edits, own-copy, creation, row
+   read correspondence. Two facts hold only of the one-world relation
+   `mv-world-rep`, with no cells or publications in their statements: the
+   empty world is represented at slot 0 (`mv-initial-world-rep`), and a
+   physical fork copy represents the source slot's world at the child slot
+   (`mv-related-fork-copy`). At system level, `mv-system-rep` is kept by
+   pruning (`mv-related-system-prune`) and by the drop or ready completion of
+   an unshared slot (`mv-related-system-drop`, `mv-related-system-finish`).
+   Its preservation by semantic fork, row edits, own-copy, creation, row
    collection, release, publication, instantiation, merge and transfer (a
    simulation between `SysReach` and `MReach`) is open, so no theorem yet says
    that the engine's MVCC representation of a reachable layer-2 system reads

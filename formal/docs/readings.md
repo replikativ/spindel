@@ -653,6 +653,27 @@ Assessment: **spec aligned** (decided 2026-12-02).
 
 Assessment: **sound**, closed 2026-12-01 (finding F1).
 
+**L2-1b. The ids one item takes are consecutive.**
+- The model allocates the ids of one item from `next-id` upward: T17 (`arm`) takes the resource Z = fresh, its
+  activation fresh + 1 and the wait edge fresh + 2 (`formal/src/spindel/engine.clj`, the T17 comment and `arm-pub-rows`,
+  whose own-publication row names the edge as z + 2); other multi-id items do the same, and the oracle's `align`
+  assumes an item takes at most 8 consecutive ids.
+- The engine allocates them one at a time from the family's shared counter (`alloc-id!`, an `AtomicLong` per family,
+  `src/org/replikativ/spindel/core.cljc`): `arm-and-park!` calls `new-resource!`, then `alloc-id!` for the activation,
+  then `link!` for the edge, under the world's gate only. Sibling worlds of a family hold separate gates, so on a
+  parallel executor a sibling's allocation can fall between them. The ids stay unique and fresh, but no longer
+  consecutive.
+- The oracle cannot reach that interleaving: its generated programs run on a controlled executor that runs one
+  runnable per turn (`formal/test/spindel/oracle/generated/driver.cljc`, `scheduler`), and a commit does not yield
+  inside it. All 56 accepted `[:arm ...]` commits in the 228 recorded logs under `formal/test/spindel/oracle/` have
+  their activation at z + 1 and their wait edge at z + 2 (checked 2026-12-02 by scanning the projections).
+
+Assessment: **needs sign-off**. The model's theorems use freshness and uniqueness of ids, not their arithmetic, but
+no renaming theorem carries them to a non-consecutive allocation, and exact replay of a log recorded under a parallel
+executor would diverge at such an item. Options: the engine takes an item's ids as one block (`getAndAdd` of the
+item's count, then `link-id!` as already done for the model's order), or the items carry their ids and the model
+reads them.
+
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:
 open-questions item 4.

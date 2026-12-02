@@ -18,8 +18,8 @@ Scope of every "proved": the lexical cleanup steps T23–T26 (`LexicalItem`) are
 The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constructor premises are assumptions about the
 engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
-spindel.skip). `sys-reach-inv` is a property of single-family systems in a global id space: it says
-nothing about identity, ordering or physical indexes across interacting worlds.
+spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
+checks, gate ordering and physical slot assignment are outside its conclusions.
 
 | status | rows |
 |---|---:|
@@ -109,4 +109,4 @@ nothing about identity, ordering or physical indexes across interacting worlds.
 | P11 h-mark and h-mem2 are step invariants | proved | `step-h-mark-total` (spindel/inv/marks_step.clj:1658), `step-h-mem2-total` (spindel/inv/members/step.clj:937) | None. |
 | P12 I14 acyclic | proved | `step-i14-total` (spindel/inv/i14.clj:2643) | None. |
 | D0 one slice holder | proved | `reach-d0` (spindel/top.clj:161) | The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items. |
-| G5 verification gate (spec §0) | partial | `inv-step` (spindel/top.clj:118), `inv-bump` (spindel/top.clj:138), `reach-inv` (spindel/top.clj:153), `reach-i4` (spindel/top.clj:175), `reach-l1` (spindel/top.clj:205), `sys-reach-inv` (spindel/layer2/top.clj:107), `mv-refinement` (spindel/layer2/mvcc.clj:2626) | The gate's wording (spec §0) states this table: partial rows I1, I2, I11a, I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2). `mv-refinement` relates physical reads to MVCC's ghost tables only; correspondence with layer-2 cells and publication bases assumes `mv-system-rep`, whose preservation (the `SysReach`/`MReach` simulation) is open. |
+| G5 verification gate (spec §0) | partial | `inv-step` (spindel/top.clj:118), `inv-bump` (spindel/top.clj:138), `reach-inv` (spindel/top.clj:153), `reach-i4` (spindel/top.clj:175), `reach-l1` (spindel/top.clj:205), `sys-reach-inv` (spindel/layer2/top.clj:107), `mv-refinement` (spindel/layer2/mvcc.clj:2628) | The gate's wording (spec §0) states this table: partial rows I1, I2, I11a, I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2). `mv-refinement` relates physical reads to MVCC's ghost tables only; correspondence with layer-2 cells and publication bases assumes `mv-system-rep`, whose preservation (the `SysReach`/`MReach` simulation) is open. |

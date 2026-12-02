@@ -48,19 +48,21 @@ system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
   quiet-compatible; the host joins are well formed.
 - `sys-reach-rinv` (Z#77, LOC3): in every reachable system, a cell whose fork-local retirement is
   pending has processed no item.
-- `sys-reach-fresh`: in every reachable system a cell or publication index is allocated at most once (the
-  ghost flag `used`; `SysReach`'s fork, fork effect, instance and publish take an index never used), and
-  cell index 0 is reserved (never live, its own parent), so `parent = 0` means a root world.
+- `sys-reach-fresh` (a one-state invariant): in every reachable system every live cell and every live
+  publication is marked used (the ghost flag `used`), no live cell is index 0, and cell index 0 is used and
+  its own parent, so `parent = 0` means a root world. That an index is allocated at most once follows from
+  the transition rules, not from the theorem: `SysReach`'s fork, fork effect, instance and publish take an
+  unused index, and no operation clears the flag (drop and dispose keep it).
 
-`sys-reach-inv` is a property of single-family systems in a global id space: it says nothing about
-identity, ordering or physical indexes across interacting worlds.
+`sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity checks, gate
+ordering and physical slot assignment are outside its conclusions.
 
-**Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every state of the MVCC
-row heap reachable by the engine's operations (write, own-copy, create, fork, instance, prune, finish,
-drop, collect), every active world reads every id exactly as the value-copy model has it. These are
-MVCC's own ghost value-copy tables. Relating them to layer 2's cells and publication bases needs the
-representation relation of `spindel.layer2.mvcc-refinement`, whose preservation is open (see "Layer 2"
-below).
+**Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every MVCC state reachable by
+`MReach` (whose premises are assumptions on the engine, not derived from `SysReach`), every active
+physical world reads each id of its ghost domain exactly as the ghost value-copy tables (`dom`/`tab`) of
+that state have it. These are MVCC's own ghost value-copy tables. Relating them to layer 2's cells and
+publication bases needs the representation relation of `spindel.layer2.mvcc-refinement`, whose
+preservation is open (see "Layer 2" below).
 
 ## How the step proof works
 
@@ -501,12 +503,15 @@ fork effect of a released world are excluded by a premise of `SysReach`'s `fork`
 released flag). `layer2.mvcc` refines its ghost value-copy tables.
 `layer2.mvcc-refinement` relates those tables to the row domains and encodings of active
 incomplete cells and live publication bases. Under `mv-system-rep`, `mv-related-cell-read`
-and `mv-related-publication-read` give physical read correspondence. The empty world has a
-representation, a physical fork copies it to the child, and pruning preserves the relation
-(`mv-initial-world-rep`, `mv-related-fork-copy`, `mv-related-system-prune`). A semantic drop or
-ready completion corresponds to deactivating its physical slot when the slot is unshared
-(`mv-related-system-drop`, `mv-related-system-finish`). Full simulation still needs the
-reachable slot separation invariant and the correspondence for row edits, release, and publication.
+and `mv-related-publication-read` give physical read correspondence. Two facts are about the
+one-world relation `mv-world-rep` only: the empty world is represented at slot 0
+(`mv-initial-world-rep`), and a physical fork copy represents the source slot's world at the child
+slot (`mv-related-fork-copy`). At system level, pruning preserves `mv-system-rep`
+(`mv-related-system-prune`), and a semantic drop or ready completion corresponds to deactivating
+its physical slot when the slot is unshared (`mv-related-system-drop`, `mv-related-system-finish`).
+Full simulation still needs the reachable slot separation invariant and the correspondence for
+semantic fork, row edits, own-copy, creation, collection, release, publication, instantiation,
+merge and transfer.
 
 ### Progress obligations
 
