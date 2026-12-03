@@ -696,7 +696,7 @@ and no sibling running (review of #413, round 3):
   20 and consumed 21 and 22, one per slot, because `await-group!` remembered only retained edges. It ended at 23. The model wires one member per distinct debtor and both slots share it
   (`await-wire` over `nat-distinct`): 20 and 21, ending at 22. The runtime now remembers the first slot even when its edge is consumed.
   With one delivered deferred at activation id 7, strict replay checks that both sides end at 9 and the task returns both values.
-  The signal case remains open. a task awaiting a non-deferred
+  A task awaiting a non-deferred
   signal takes only the activation in the engine (`await-one!`, `await-group!`: "a task reads a signal once"), while
   the model also allocates the transient wait edge (`await-edge`, filled and removed in the same commit).
 - *T8 nested restoration order.* Observing a valid idle computation C whose only validity debtor is a valid idle
