@@ -14,7 +14,9 @@ The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constr
 engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
 spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
-checks, gate ordering and physical slot assignment are outside its conclusions."
+checks, gate ordering and physical slot assignment are outside its conclusions. The model gives each item's
+ids as one contiguous block (gaps only between items); the engine does not yet guarantee that on a parallel
+executor (docs/readings.md L2-1b: open, engine fix scheduled)."
 
  :generated [step-i12-ranks]
 
@@ -118,7 +120,7 @@ checks, gate ordering and physical slot assignment are outside its conclusions."
   {:date "2026-12-02" :commit "3acf80a0" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
    :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "725ba696" :gate "formal suite (#413: fork effect owned by the forking world; ids opaque, L2-1b resolved)"
+  {:date "2026-12-02" :commit "725ba696" :gate "formal suite (#413: fork effect owned by the forking world; its ids-opaque reading of L2-1b was withdrawn in round 3: L2-1b open, engine fix scheduled)"
    :run "`clojure -M:test`: 414 tests, 211,574 assertions; 19,282 kernel-checked theorems"
    :result "pass, including `spindel.trust-test` (re-pinned: SysReach.fork-effect, SysReach.rec, fork-effect-cell, sys-fork-effect, sys-fork-effect-g) and `fork-owner-is-a-world`"}
   {:date "2026-12-02" :commit "725ba696" :gate "oracle (spec §0)"

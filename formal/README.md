@@ -57,6 +57,11 @@ system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity checks, gate
 ordering and physical slot assignment are outside its conclusions.
 
+The model gives each item's ids as one contiguous block (gaps only between items), and the completion predicate
+(k + 2) and the publication's wait edge (z + 2) rely on it. The engine does not yet guarantee this on a parallel
+executor: it draws an item's ids one at a time, so a sibling's allocation can fall inside an item. That is an open
+engine obligation with a scheduled fix (block allocation per item; `docs/readings.md` L2-1b, "Trust boundary" below).
+
 **Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every MVCC state reachable by
 `MReach` (whose premises are assumptions on the engine, not derived from `SysReach`), every active
 physical world reads each id of its ghost domain exactly as the ghost value-copy tables (`dom`/`tab`) of
@@ -550,15 +555,15 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
-- **Ids are opaque** (`docs/readings.md` L2-1b). The model gives the ids of one item consecutively, in the
-  canonical allocation (the family's items in commit order). The engine draws them one at a time from the
-  family's shared counter, so on a parallel executor a sibling world's allocation can fall between them. The
-  theorems use only freshness, uniqueness and the order of the ids one world holds, so the engine refines the
-  model up to a bijective renaming of ids within a family that preserves that order. This is an argument on the
-  model's definitions, not a theorem. The oracle compares exact ids, not ids up to renaming, so it checks the
-  allocation only where it is serialized: the generated programs and the determinism gate run on the controlled
-  executor, and the recorded samples are fixed logs in which every item took consecutive ids. A sample
-  re-recorded with an interleaving inside an item would diverge there.
+- **Ids: one contiguous block per item; engine obligation open** (`docs/readings.md` L2-1b). Ids are fresh and
+  unique in the family. Each item's ids form one contiguous block in the item's stated order (T4: task, run, run
+  scope; T17: resource, activation, wait edge); gaps between items are allowed (`skip`). The model relies on the
+  block: a task's completion reads its run scope at k + 2 (`ledger/task-srow`), a publication names its wait edge
+  z + 2. The engine does not yet guarantee it: it draws an item's ids one at a time from the family's shared counter,
+  so on a parallel executor a sibling world's allocation can fall inside an item. Block allocation (one `getAndAdd`
+  of the item's exact count) is scheduled as a separate engine PR. Until then the theorems carry over to engine runs
+  whose items took contiguous ids. The oracle compares exact ids: it checks contiguity on the controlled executor of
+  the generated programs and on the fixed recorded samples, which does not certify serialized execution.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
   (1,133 steps of 54 samples covering 44 of the 52 `Item` kinds, `rerun` included; worlds below 6k

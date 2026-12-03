@@ -681,27 +681,27 @@ World  = { scopes  : S ↦ {parent: S?, kind: root|run|explicit, open: Bool}
 ```
 
 **Ids (R#5; formal/docs/readings.md L2-1b).** Row ids, run stamps and world
-ids come from the family allocator. Ids are opaque. An id is fresh: it was
-never allocated before in the family, so it differs from every id that any
-world of the family holds, and it is never reused. An item that takes several
-ids takes them in the order its transition states (T4: task, run, run scope;
-T17: resource, activation, wait edge), but not necessarily consecutively: the
-engine draws them one at a time from the shared counter, so on a parallel
-executor a sibling world's allocation can fall between them. Nothing in this
-specification depends on an id's value beyond freshness, uniqueness and the
-order of the ids one world holds. That order is used by T11's tie-break by
-least edge id and Z#59's same-site cut, by the first armed waiter of a source
-(§4.3), and by the stable run order of close failures (§5.1). The model
-(`formal/`) uses the canonical allocation, the family's items in commit order,
-each taking consecutive ids. The engine refines it up to a bijective renaming
-of ids within a family. The renaming preserves the order of the ids any one
-world holds: a world's items run one at a time, a derived world allocates its
-own ids after the ids it inherits, and no operation brings into a world ids
-allocated by a world running concurrently with it (a merge writes values to
-sources that existed at the fork). The oracle (§11) compares exact ids, so it
-checks the allocation itself only where allocation is serialized: the
-generated programs and the determinism gate run on a controlled executor, and
-the recorded samples are fixed logs in which every item took consecutive ids.
+ids come from the family allocator. An id is fresh: it was never allocated
+before in the family, so it differs from every id that any world of the family
+holds, and it is never reused. An item that takes several ids takes them as
+one contiguous block, in the order its transition states (T4: task, run, run
+scope; T17: resource, activation, wait edge; a fork effect: the child's
+resource, activation and wait edge, then the child world). Between items the
+allocator may jump: the worlds of a family draw from one counter, so a world's
+next item may start above its previous item's last id (the model's `skip`).
+Per-item contiguity is relied on: a task's completion consults its run scope
+at k + 2 (Z#70, `spindel.ledger`), and T17's own publication names its wait
+edge as z + 2. The order of the ids one world holds is used by T11's tie-break
+by least edge id and Z#59's same-site cut, by the first armed waiter of a
+source (§4.3), by the innermost open explicit scope, and by the stable run
+order of close failures (§5.1). A renaming of ids does not stand in for
+contiguity: a sibling's id allocated inside an item can later be held by the
+world (a transferred child), between two of the item's ids.
+**Engine obligation, open (L2-1b):** the engine still draws an item's ids one
+at a time from the shared counter, so on a parallel executor a sibling world's
+allocation can fall inside an item. Allocating each item's ids as one block
+(one `getAndAdd` of the item's exact count) is scheduled as a separate engine
+change.
 
 **Finalizer state (Z#66 slice 1).** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
@@ -2392,9 +2392,11 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      still open.
    - The engine writes a test-only commit log. Each item carries the stamps
      and ids the engine allocated, and the model checks their freshness.
-     The replay compares ids exactly, not up to the renaming of §2 (Ids), so
-     it relies on the serialized allocation of the controlled executor and
-     of the recorded samples.
+     The replay compares ids exactly, so it checks per-item contiguity (§2,
+     Ids) on the items it replays. The generated programs run on a
+     controlled executor that serializes allocation; the recorded samples
+     are fixed logs whose items took contiguous ids, which does not certify
+     that their execution was serialized (formal/docs/readings.md L2-1b).
      The commit observer (the verify hook) runs after the transition is
      complete (T21: with the world released) and is isolated: its throw is
      reported and interrupts no transition (T21 and a fork's publication

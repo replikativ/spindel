@@ -19,7 +19,9 @@ The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constr
 engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
 spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
-checks, gate ordering and physical slot assignment are outside its conclusions.
+checks, gate ordering and physical slot assignment are outside its conclusions. The model gives each item's
+ids as one contiguous block (gaps only between items); the engine does not yet guarantee that on a parallel
+executor (docs/readings.md L2-1b: open, engine fix scheduled).
 
 | status | rows |
 |---|---:|
@@ -66,7 +68,7 @@ checks, gate ordering and physical slot assignment are outside its conclusions.
 | 2026-12-02 | `3acf80a0` | formal suite (review 2026-12-03: publish admission, cell and publication index freshness) | `clojure -M:test`: 411 tests, 211,547 assertions; 19,282 kernel-checked theorems | pass, including `spindel.trust-test` (no `sorryAx`, no new axiom; 35 fingerprints re-pinned: `Cell`/`Pub` constructors and recursors, the cell builders, `pubs-publish`, `pubs-dispose`, `SysReach` init/fork/fork-effect/instantiate/publish) and `spindel.status-test` |
 | 2026-12-02 | `3acf80a0` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 200 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 154 s; at load 13-22 | pass: strict replay |
 | 2026-12-02 | `3acf80a0` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules | pass: identical journals |
-| 2026-12-02 | `725ba696` | formal suite (#413: fork effect owned by the forking world; ids opaque, L2-1b resolved) | `clojure -M:test`: 414 tests, 211,574 assertions; 19,282 kernel-checked theorems | pass, including `spindel.trust-test` (re-pinned: SysReach.fork-effect, SysReach.rec, fork-effect-cell, sys-fork-effect, sys-fork-effect-g) and `fork-owner-is-a-world` |
+| 2026-12-02 | `725ba696` | formal suite (#413: fork effect owned by the forking world; its ids-opaque reading of L2-1b was withdrawn in round 3: L2-1b open, engine fix scheduled) | `clojure -M:test`: 414 tests, 211,574 assertions; 19,282 kernel-checked theorems | pass, including `spindel.trust-test` (re-pinned: SysReach.fork-effect, SysReach.rec, fork-effect-cell, sys-fork-effect, sys-fork-effect-g) and `fork-owner-is-a-world` |
 | 2026-12-02 | `725ba696` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 293 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 173 s; at load 22-31 | pass: strict replay |
 | 2026-12-02 | `725ba696` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules | pass: identical journals |
 | 2026-12-02 | `fe255833` | formal suite (#413 review: owner is a world, admission tests, consecutive-id reading) | `clojure -M:test`: 414 tests, 211,573 assertions; 19,282 kernel-checked theorems | pass, including `spindel.trust-test` (only `pubs-publish` re-pinned) and the new admission tests (`sysreach-allocation-premises`, `publish-index-admission`, `fork-target-admission`, `fork-owner-is-a-world`) |
