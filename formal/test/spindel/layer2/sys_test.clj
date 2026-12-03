@@ -8,6 +8,7 @@
             [spindel.oracle :as o]
             [spindel.state :as s]
             [spindel.ledger :as lg]
+            [spindel.layer2.fork-signal]
             [spindel.layer2.sys :as sys]
             [spindel.retain :as retain]
             [spindel.trust :as trust]
