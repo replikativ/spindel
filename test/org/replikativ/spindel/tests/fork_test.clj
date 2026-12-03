@@ -373,12 +373,56 @@
            (is (= a a') "the fork readopts the inherited child")
            ;; 0 only if a collection already dropped the fork's handle
            (let [n (get-in (proj) [:comps a :handles])]
-             (is (contains? #{0 1} n) (str "one handle: the fork's takes over the inherited count; got " n)))
+             (is (= 0 n) (str "an inherited count is not the fork's (projected 0); got " n)))
            (is (not-any? #(= [:handle-new a] (:item %)) (verify/log child)))
            (core/write! (core/in-world child s) 2)
            (is (= 2 (core/value cc 1000 ::timeout)))
            (verify/gc-settle! child)
-           (is (nil? (get-in (proj) [:comps a])) "the fork's child goes once its handle is collected")
+           ;; fork = snapshot: the readopted child was inherited (created
+           ;; before the cut), so the fork keeps it until T21
+           (is (some? (get-in (proj) [:comps a])) "the fork keeps its inherited child")
            (is (some? (get-in (core/host-call! w #(verify/projection w)) [:comps a])) "the parent's is untouched"))
          (core/release-world! child)))
      (core/release-world! w))))
+
+(deftest a-readopted-handle-rebinds-into-the-creator-and-a-sibling
+  ;; S1: the fork's rerun readopts the inherited child and returns a handle
+  ;; whose row is the fork's own copy. The row was created by the root, so
+  ;; the root and an untouched sibling (which inherited it) reach it through
+  ;; that handle too, each with its own image: the copy keeps the creator's
+  ;; row as its origin. Both modes.
+  (doseq [opts [{} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [w (core/world opts)]
+        (binding [core/*world* w]
+          (let [s (core/signal 0)
+                box (atom nil)
+                c (spin (let [v (iv/get-new (track s))]
+                          (if (< v 2)
+                            (let [a (spin 1)]
+                              (reset! box a)
+                              (+ v (await a)))
+                            v)))
+                _ (core/observe! c (fn [_ _]))
+                _ (is (= 1 (core/value c 1000 ::timeout)))
+                sibling (core/fork! w)
+                child (core/fork! w)
+                cc (core/in-world child c)
+                _ (core/observe! cc (fn [_ _]))]
+            (core/write! (core/in-world child s) 1)
+            (is (= 2 (core/value cc 1000 ::timeout)))
+            (let [a-child @box
+                  copy (core/host-call! child #(core/row-of a-child))]
+              (is (= 1 (core/value a-child 1000 ::timeout)))
+              (is (not (identical? copy (rw/origin copy))) "the fork holds its own copy")
+              (is (identical? (rw/origin copy) (core/host-call! w #(core/row-of (core/in-world w a-child))))
+                  "whose origin is the root's own row")
+              (is (= 1 (core/value (core/in-world w a-child) 1000 ::timeout)) "the creator reaches its row")
+              (is (= 1 (core/value (core/in-world sibling a-child) 1000 ::timeout)) "so does an untouched sibling")
+              (is (= 1 (core/value (core/resolve-ref w (core/world-ref a-child)) 1000 ::timeout)) "and a ref of it")
+              (let [grandchild (core/fork! child)]
+                (is (= 1 (core/value (core/in-world grandchild a-child) 1000 ::timeout)) "and the fork's own fork")
+                (core/release-world! grandchild)))
+            (core/release-world! child)
+            (core/release-world! sibling)))
+        (core/release-world! w)))))

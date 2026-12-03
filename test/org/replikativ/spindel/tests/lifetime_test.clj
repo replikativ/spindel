@@ -201,9 +201,9 @@
            (is (= before (count @cleaners)))
            (is (= 0 (hs/msize (aget ^objects w rw/W-WATCHES))))
            (let [s (core/signal 0) n (count @cleaners)]
-             (is (= (inc before) n) "one source capsule collection action")
+             (is (= (+ 2 before) n) "a source capsule (watches) and a generation carrier")
              (dotimes [_ 20] (core/in-world w s))
-             (is (= n (count @cleaners)) "aliases share their home token"))))))))
+             (is (= n (count @cleaners)) "aliases share their home capsule and carrier"))))))))
 
 (deftest collected-foreign-alias-owners-leave-no-membership-history
   (controlled
@@ -244,8 +244,9 @@
      (let [w (core/world) h (binding [core/*world* w] (core/signal 1))
            r (core/world-ref h)]
        (is (= 1 (alength ^objects (.-cell ^org.replikativ.spindel.core.Ref r))))
+       ;; the row holds its generation, which holds its carrier weakly
        (is (instance? java.lang.ref.WeakReference
-                      (aget ^objects (core/row-of h) rw/HREF)))
+                      (aget ^objects (aget ^objects (core/row-of h) rw/HREF) 5)))
        (core/release-world! w)))))
 
 (deftest pending-world-ref-receives-the-bound-row-without-owning-the-wrapper
@@ -269,55 +270,97 @@
          (when-let [^Runnable f (peek @queued)]
            (swap! queued pop) (.run f) (recur)))))))
 
-(deftest source-alias-recreation-keeps-one-logical-allowance
+(deftest a-pending-world-ref-resolves-to-a-handle-bound-at-creation
+  ;; S5: the ref is resolved before its creating item runs. The alias is
+  ;; bound when the item commits, as the creation's own handle is; a world
+  ;; that existed before the creation can never inherit the row, so the
+  ;; pending ref fails lineage there (and so does an unbound handle's in-world)
+  (let [queued (atom clojure.lang.PersistentQueue/EMPTY)
+        executor (reify java.util.concurrent.Executor
+                   (execute [_ f] (swap! queued conj f)))
+        drain! #(loop []
+                  (when-let [^Runnable f (peek @queued)]
+                    (swap! queued pop) (.run f) (recur)))
+        w (core/world {:executor executor})
+        sibling (core/fork! w)
+        lineage? (fn [f] (= :lineage (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))
+        h (core/no-inline (binding [core/*world* w] (core/signal :value)))
+        r (core/world-ref h)
+        alias (core/resolve-ref w r)
+        alias' (core/in-world w h)]
+    (is (nil? (core/row-of h)) "the creating item is still queued")
+    (is (lineage? #(core/resolve-ref sibling r)) "a world older than the row never inherits it")
+    (is (lineage? #(core/in-world sibling h)))
+    (drain!)
+    (is (some? (core/row-of h)))
+    (is (identical? (core/row-of h) (core/row-of alias)) "the resolved alias is bound")
+    (is (identical? (core/row-of h) (core/row-of alias')) "and so is the in-world alias")
+    (is (= :value (core/value alias)))
+    (core/write! alias :written)
+    (is (= :written (core/value h) (core/value alias')))
+    (core/release-world! sibling)
+    (core/release-world! w)
+    (drain!)))
+
+(defn- carrier [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 3))
+
+(deftest source-aliases-share-one-generation-carrier
+  ;; Z#29 (fork = snapshot): the aliases of a row in its creating world share
+  ;; one generation's carrier; its collection ends the generation once, and
+  ;; a late action does nothing
   (controlled
    (fn [{:keys [collect! drain!]}]
      (let [w (core/world {:verify? true})
            original (binding [core/*world* w] (core/signal 0))
            alias (core/in-world w original)
            row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)
-           token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle alias) 1)]
-       (collect! original)
-       (let [replacement (#'core/host-call! w #(#'core/handle! w row))]
-         (is (= 1 (aget ^objects row rw/HANDLES)))
-         (is (identical? token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle replacement) 1))))
-       (collect! token) (drain!)
+           c (carrier original)]
+       (is (identical? c (carrier alias)))
+       (is (= 1 (aget ^objects row rw/HANDLES)))
+       (collect! c) (drain!)
        (is (zero? (aget ^objects row rw/HANDLES)))
-       (is (nil? (hs/mget (aget ^objects w rw/W-REG) (aget ^objects row rw/ID))))))))
+       (is (nil? (hs/mget (aget ^objects w rw/W-REG) (aget ^objects row rw/ID))))
+       (collect! c) (drain!)
+       (is (zero? (aget ^objects row rw/HANDLES)) "a late action ends nothing")))))
 
-(deftest delayed-source-cleaner-cannot-drop-replacement-allowance
+(deftest delayed-carrier-job-cannot-end-a-successor-generation
+  ;; B3: the carrier is collected, its job is still queued, and a ref starts
+  ;; a new generation (the gate applies the dead predecessor first); the
+  ;; late job then finds its generation applied
   (controlled
-   (fn [{:keys [collect! drain!]}]
+   (fn [{:keys [collect! drain! queue]}]
      (let [w (core/world {:verify? true})
            original (binding [core/*world* w] (core/signal 0))
+           ref (core/world-ref original)
            row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)
-           token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 1)]
-       (collect! token)
-       (let [alias (core/in-world w original)
-             replacement (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle alias) 1)]
+           id (aget ^objects row rw/ID)]
+       (core/pin! original)
+       (collect! (carrier original))
+       (is (pos? (count @queue)) "the drop job is pending")
+       (let [alias (core/resolve-ref w ref)]
+         (is (= 0 (core/value alias)))
+         (is (= 1 (aget ^objects row rw/HANDLES)))
          (drain!)
-         (is (= 1 (aget ^objects row rw/HANDLES)))
+         (is (= 1 (aget ^objects row rw/HANDLES)) "the late job ended nothing")
+         (is (= [[:handle-drop id] [:handle-new id]]
+                (filterv #{[:handle-drop id] [:handle-new id]} (map :item (aget ^objects w rw/W-LOG)))))
          (core/release! alias)
-         (is (zero? (aget ^objects row rw/HANDLES)))
-         (collect! original)
-         (#'core/host-call! w #(#'core/handle! w row))
-         (is (= 1 (aget ^objects row rw/HANDLES)))
-         (collect! replacement) (drain!)
          (is (zero? (aget ^objects row rw/HANDLES))))))))
 
-(deftest source-alias-after-collection-remains-a-nonowning-view
+(deftest source-alias-after-collection-owns-nothing-and-reaches-no-removed-row
   (controlled
    (fn [{:keys [collect! drain!]}]
      (let [w (core/world {:verify? true})
            original (binding [core/*world* w] (core/signal :value))
            ref (core/world-ref original)
-           row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)
-           token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 1)]
-       (collect! token) (drain!)
-       ;; Resolving a Ref has never acquired an owning row handle. It is a
-       ;; direct view, and retains its row and world-local watch token itself.
+           row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)]
+       (collect! (carrier original)) (drain!)
+       ;; A Ref is not an allowance (A4). The collection ended the last
+       ;; generation, so Rule R removed the unreferenced source: the alias
+       ;; reaches no removed row. Its world-local watch capsule is its own.
        (let [alias (core/resolve-ref w ref)]
          (is (zero? (aget ^objects row rw/HANDLES)))
-         (is (= :value (core/value alias)))
+         (is (true? (aget ^objects row rw/REMOVED)))
+         (is (:spindel/released (ex-data (try (core/value alias) nil (catch Exception e e)))))
          (add-watch alias :k (fn [& _]))
          (is (= #{:k} (set (keys (.getWatches ^clojure.lang.IRef alias))))))))))

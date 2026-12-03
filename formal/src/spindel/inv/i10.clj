@@ -3452,7 +3452,7 @@
     (case [true]
       (simp only [demote-finish hf hk])
       (have s3 := (i10-current-exempt-well-formed _ gkz _ h3))
-      (cases hd (demote-idle c3))
+      (cases hd (demote-idle (:base (end-basis (drop-edges w (not-dep-of cid)) cid)) c3))
       (case [true] (rw [(demote-row-idle-upd _ cid c3 _ s3 hf hd)]) (exact (i10-current-exempt-make-idle gxz gkz _ cid _ (i10-current-exempt-drop gxz gkz cid _ h3 n3) n3)))
       (case [false] (rw [(demote-row-tomb-upd _ cid c3 _ s3 hf hd)]) (exact (i10-current-exempt-tomb gxz gkz _ cid (i10-current-exempt-drop gxz gkz cid _ h3 n3) n3))))
     (case [false]

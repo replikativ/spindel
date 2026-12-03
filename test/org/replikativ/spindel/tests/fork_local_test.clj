@@ -12,6 +12,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [task task-with await]]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]))
 
 (def ^:dynamic *mark* true)
@@ -394,20 +395,22 @@
      (core/deliver! d 1)
      (done! c w))))
 
-(deftest a-collected-alias-in-an-untouched-fork-follows-retirement
+(deftest a-collected-alias-in-an-untouched-fork-does-nothing
+  ;; fork = snapshot: an alias of an inherited row carries no allowance, so
+  ;; its collection enters no world (no T19, no item before T28)
   (checked
    (let [w (vworld)
          s (binding [core/*world* w] (core/signal 0))
          d (binding [core/*world* w] (core/deferred))
          _ (binding [core/*world* w] (ltask (await d)))
          _ (settle)
-         c (core/fork! w)]
-     ((fn [] (core/in-world c s) nil))          ; an alias nobody keeps
+         c (core/fork! w)
+         a ((fn [] (hs/weak (core/in-world c s))))]   ; an alias nobody keeps
      (loop [i 0]
-       (when (and (< i 100) (empty? (verify/log c)))
+       (when (and (< i 100) (some? (hs/deref-weak a)))
          (System/gc) (Thread/sleep 20) (recur (inc i))))
-     (is (seq (verify/log c)) "the alias was collected")
-     (is (= [:retire-local] (:item (first (verify/log c))))
-         "the fork's first item is its retirement, before the T19 bookkeeping")
+     (is (nil? (hs/deref-weak a)) "the alias was collected")
+     (Thread/sleep 50)
+     (is (empty? (verify/log c)) "nothing entered the fork")
      (core/deliver! d 1)
      (done! c w))))

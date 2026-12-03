@@ -146,7 +146,26 @@
     {:ref (core/world-ref s) :wrapper (hs/weak s)}))
 
 (deftest world-neutral-ref-does-not-retain-a-source-watch-cycle
+  ;; A4: a Ref is not an allowance. Once the only wrapper is collected, its
+  ;; generation is over (whether or not its drop job ran): the ref resolves
+  ;; to an alias whose first operation fails ::released, deterministically
   (let [p (core/world) {:keys [ref wrapper]} (ref-to-self-watched-source p)]
+    (try
+      (is (eventually #(nil? (hs/deref-weak wrapper))))
+      (let [alias (core/resolve-ref p ref)]
+        (is (:spindel/released (ex-data (try (core/value alias) nil (catch Exception e e))))))
+      (finally (core/release-world! p)))))
+
+(defn- pinned-ref-to-self-watched-source [p]
+  (let [s (binding [core/*world* p] (core/signal :value))]
+    (add-watch s :self (fn [& _] (hs/fence! s)))
+    (core/pin! s)
+    {:ref (core/world-ref s) :wrapper (hs/weak s)}))
+
+(deftest world-neutral-ref-reacquires-a-pinned-source
+  ;; A4: an engine reason (a pin) keeps the row; a ref then starts a new
+  ;; generation at its alias's first operation
+  (let [p (core/world) {:keys [ref wrapper]} (pinned-ref-to-self-watched-source p)]
     (try
       (is (eventually #(nil? (hs/deref-weak wrapper))))
       (let [alias (core/resolve-ref p ref)]
@@ -171,8 +190,9 @@
           sh (core/in-world sibling h) target (temporary-computation-alias alias c h)]
       (try
         (is (eventually #(nil? (hs/deref-weak target))))
-        (is (eventually #(nil? (hs/mget (aget ^objects c rw/W-REG) id))))
-        (doseq [w [p sibling]]
+        ;; fork = snapshot: the fork's alias carried nothing; it keeps the row
+        (Thread/sleep 50)
+        (doseq [w [c p sibling]]
           (is (= 1 (aget ^objects (hs/mget (aget ^objects w rw/W-REG) id) rw/HANDLES))))
         (is (= :kept (core/value h)))
         (is (= :kept (core/value sh)))

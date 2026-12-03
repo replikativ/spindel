@@ -343,7 +343,8 @@
         sealed ((sys/sys-seal (cells true) 2) 2)
         w (:world sealed)]
     (is (true? (:sealed sealed)))
-    (is (= basis (:rworld sealed)) "the merge sees the recorded inherited values and versions")
+    (is (= (sys/derive-world basis 0) (:rworld sealed)) "the merge sees the recorded inherited values and versions")
+    (is (= (:next-id basis) (:base (:rworld sealed))) "fork = snapshot: cut at the allocator")
     (is (false? (en/slice-held w)) "the host acts between slices")
     (is (= w (:world (sys/cell-step sealed (it :write 3 7)))) "a host write is refused")
     (is (not= w (:world (sys/cell-step (cell child false) (it :write 3 7)))) "unsealed it is taken")
@@ -522,7 +523,12 @@
     (testing "a born cell forks (both forms)"
       (let [f (sys/sys-fork born 3 4 3 false)
             fe (sys/sys-fork-effect born 3 4 (:stamp r) 0 7)]
-        (is (= w (:world (f 4))) "the child starts from the parent's world")
+        (is (= (sys/derive-world w 0) (:world (f 4))) "the child starts from the parent's world, derived")
+        (testing "fork = snapshot: the cut is the allocator and the inherited rows carry no handle"
+          (is (= (:next-id w) (:base (:world (f 4)))))
+          (is (every? zero? (map :handles (concat (:comps (:world (f 4))) (:tasks (:world (f 4))) (:sources (:world (f 4)))))))
+          (is (= (assoc w :base (:next-id w)) (assoc (:world (f 4)) :tasks (:tasks w) :sources (:sources w) :comps (:comps w)))
+              "otherwise the parent's rows"))
         (is (= [3 3] [(:parent (f 4)) (:parent (fe 4))]))
         (is (= (born 3) (f 3) (fe 3)) "the parent unchanged")))))
 
@@ -614,7 +620,8 @@
     (is (= [k] (pj (cells 1))))
     (is (= [0 0 0] (map #(count (:joins (% 2))) [f fe inst])) "a fork, a fork effect and an instance start with none")
     (is (= [[k] [k] [k]] (map #(pj (% 1)) [f fe inst])) "the parent keeps its own")
-    (is (= w (:world (f 2))) "the fork copies the rows (the task with them)")))
+    (is (= (map :id (:tasks w)) (map :id (:tasks (:world (f 2))))) "the fork copies the rows (the task with them)")
+    (is (= (sys/derive-world w 0) (:world (f 2))))))
 
 ;; question 12 / sample 33: withdrawal is a host-side mark on a pending join; delivery skips it, and a delivered join
 ;; stays delivered (the race's winner is final). Join ids count the admitted joins.

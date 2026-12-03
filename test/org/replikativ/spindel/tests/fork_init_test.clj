@@ -486,8 +486,13 @@
    (let [w (vworld {:executor namesake})
          pubs (atom [])
          seen (atom [])
-         frozen? (fn [f] (= :frozen (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))]
-     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+         refusal (fn [f] (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e)))))
+         frozen? (fn [f] (= :frozen (refusal f)))
+         ;; a handler (host code in the publishing world's gate) reaching the basis
+         in-handler (atom nil)]
+     (core/install-handlers! w {:s (fn [p]
+                                     (swap! pubs conj p)
+                                     (reset! in-handler (refusal #(core/install-handlers! (:basis p) {:s (fn [_] :replaced)}))))})
      (core/host-call! w (fn []
                           (binding [core/*world* w]
                             (task (core/savepoint :s nil) :after)
@@ -502,7 +507,14 @@
        (is (frozen? #(core/swap-world! b assoc :k 1)) "a world-state change is refused")
        (is (frozen? #(core/send-world! b (fn [] nil))) "a sent item is refused")
        (is (frozen? #(binding [core/*world* b] (task :spawned))) "a spawn is refused")
+       (is (frozen? #(core/install-handlers! b {:s (fn [_] :replaced)})) "nor can the host")
+       (is (frozen? #(core/discard! b)) "discard! is refused")
+       (is (frozen? #(core/release-world! b)) "release-world! is refused")
+       (is (frozen? #(core/close-world! w b)) "a close request is refused")
+       (is (not (core/released? b)) "the basis stays an anchor until S9")
+       (is (= [:s] (keys (aget ^objects b rw/W-SP-HANDLERS))) "its handler table is unchanged")
        (quiesce!)
+       (is (= :frozen @in-handler) "a handler cannot change the basis's handler table")
        (is (= [] (filterv #(= bid (first %)) @seen)) "nothing ran in the basis")
        (let [i (doto (core/instantiate p) (core/activate! :go))
              iid (core/world-id i)]

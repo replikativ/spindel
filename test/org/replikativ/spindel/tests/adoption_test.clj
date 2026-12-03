@@ -527,13 +527,17 @@
        (let [started (promise) hold (promise)
              y (spin (offload (hold-until started hold)))
              id (hid w y)
-             comp-in (fn [wx] (get-in (core/host-call! wx #(verify/projection wx)) [:comps id]))]
+             comp-in (fn [wx] (get-in (core/host-call! wx #(verify/projection wx)) [:comps id]))
+             runs-in (fn [wx] (count (filter (fn [[_ r]] (= id (:of r)))
+                                             (:runs (core/host-call! wx #(verify/projection wx))))))]
          (let [u (core/observe! y (fn [_ _]))] (deref started 1000 nil) (u))
          (let [child (core/fork! w)
                yc (core/in-world child y)]
            (core/release! yc)
            (core/release! y)
-           (is (h/wait-until #(nil? (comp-in child))) "the child retires its copy of the run and drops y")
+           (is (h/wait-until #(zero? (runs-in child))) "the child retires its copy of the run")
+           ;; fork = snapshot: y is inherited, so the child keeps it until T21
+           (is (some? (comp-in child)) "and keeps y")
            (is (some? (comp-in w)) "the parent keeps y while its run is in cleanup")
            (deliver hold true)
            (is (h/wait-until #(nil? (comp-in w))) "then drops it")

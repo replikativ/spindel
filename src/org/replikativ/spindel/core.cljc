@@ -302,9 +302,16 @@
     (hs/mput! reg (g row rw/ID) row))
   row)
 
-(defn- unregister! [w row]
+(defn- unregister!
+  "`row` leaves `w` (Rule R, a retired resource). A debtor row (computation,
+   task, source, resource) is marked removed in every mode, so a handle that
+   still names it refuses it (`unremoved-row`); the verify registry drops it."
+  [w row]
   (when-let [reg (g w rw/W-REG)]
     (hs/mdel! reg (g row rw/ID)))
+  (let [t (long (g row rw/TYPE))]
+    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES))
+      (s! row rw/REMOVED true)))
   nil)
 
 (defn- gone?
@@ -876,12 +883,15 @@
 
 (defn- own-copy!
   "Copies version `v` of the inherited row `r` into world `w`: stamps the
-   epoch, copies its containers, records it in the copy map (and the verify
-   registry)."
+   epoch, keeps the creator's own row as its origin (S1: a handle of the copy
+   rebinds into any world that inherited the row; held, never read, and no
+   world is reachable through it), copies its containers, records it in the
+   copy map (and the verify registry)."
   [w ^objects r ^objects v]
   (let [fresh? (identical? fresh-mark (rw/versions v))
         c (if fresh? v (aclone v))]
     (aset c (unchecked-dec-int (alength c)) (aget ^objects w rw/W-EPOCH))
+    (rw/set-origin! c r)
     (rw/set-versions! c nil)
     (when-not fresh? (copy-containers! c))
     ;; F1: a resource's physical controller (timer, thread, external
@@ -1306,6 +1316,8 @@
    is closed."
   [w c]
   (unregister! w c)
+  ;; B1: a removed computation's certificate holds no debtor
+  (when (sequential? (g c rw/C-VALIDITY)) (s! c rw/C-VALIDITY nil))
   (when-let [l (g c rw/C-OWNED)]
     (s! c rw/C-OWNED nil)
     (doseq [ref l]
@@ -1501,13 +1513,17 @@
     (mark-from! w c)
     (maybe-schedule! w c)))
 
+(declare public-link-value)
+
 (defn- debtor-result
-  "[value err?] of a settled debtor."
+  "[value err?] of a settled debtor. A link's next position is delivered as
+   a fresh public alias (B4)."
   [d]
   (cond (comp? d) [(g d rw/C-RESULT) (boolean (g d rw/C-ERR))]
         (task? d) [(g d rw/K-RESULT) (boolean (g d rw/K-ERR))]
         (res? d) [(g d rw/Z-RESULT) (boolean (g d rw/Z-ERR))]
         (instance? Failure (g d rw/X-VALUE)) [(failure-err (g d rw/X-VALUE)) true]
+        (and (link? d) (pos? (gl d rw/VERSION))) [(public-link-value (g d rw/X-VALUE)) false]
         (g d rw/X-OPEN) [(g d rw/X-VALUE) false]
         ;; Z#53: a closed source keeps a signal's or cell's value and a
         ;; delivered deferred's; a mailbox, a semaphore or an undelivered
@@ -1876,14 +1892,32 @@
 
 (declare maybe-complete!)
 
+(defn- inherited-row?
+  "Fork = snapshot (§3.4): `w` did not create row `x`; it inherited it at a
+   cut (a fork, a basis, an instance). One creator read and a compare."
+  [w x]
+  (not (same-id? (rw/creator x) (g w rw/ID))))
+
+(defn- held?
+  "§3.4 `held_W(x)`: an own row with an unended generation (`handles > 0`),
+   or an inherited row until T21 starts in `w` (A1: then ordinary Rule R
+   applies, with its detach and close). An inherited row's `handles` is
+   frozen at the cut and never read."
+  [w x]
+  (if (inherited-row? w x)
+    (not (g w rw/W-T21))
+    (pos? (gl x rw/HANDLES))))
+
 (defn- handle-held?
-  "Whether the host's handles keep computation `c` (§3.4: idle, not
-   removed). Not from T21's wind-down on (it closes the root scope, which
-   nothing else closes): T21 revoked the host admissions. Verify mode also
-   zeroes the counts (its registry finds them); production cannot find a
-   computation that is idle already then (G1, as T19)."
+  "Whether the host keeps computation `c` (§3.4: idle, not removed): `held?`,
+   and for an own computation not from T21's wind-down on (it closes the
+   root scope, which nothing else closes): T21 revoked the host admissions.
+   Verify mode also zeroes the counts (its registry finds them); production
+   cannot find a computation that is idle already then (G1, as T19)."
   [w c]
-  (and (pos? (gl c rw/HANDLES)) (g (peek-row w (g w rw/W-ROOT)) rw/S-OPEN)))
+  (if (inherited-row? w c)
+    (not (g w rw/W-T21))
+    (and (pos? (gl c rw/HANDLES)) (g (peek-row w (g w rw/W-ROOT)) rw/S-OPEN))))
 
 (defn- retire!
   "T13, in Z#18 order."
@@ -1907,7 +1941,7 @@
     ;; the spent task and its owner chain go with the run (Z#56)
     (when (and (task? x) (g x rw/K-DONE)) (release-ownership! w x))
     ;; a task kept only as this run's tombstone goes now
-    (when (and (task? x) (zero? (gl x rw/REFS)) (zero? (gl x rw/HANDLES))) (aadd! (g w rw/W-RQ) x))
+    (when (and (task? x) (zero? (gl x rw/REFS)) (not (held? w x))) (aadd! (g w rw/W-RQ) x))
     ;; a computation kept only as this run's tombstone (§3.2) goes now
     (when (and (comp? x) (zero? (gl x rw/REFS)) (not (handle-held? w x))) (aadd! (g w rw/W-RQ) x))
     ;; last: a complete world implies every task in it is complete (C1c)
@@ -2887,7 +2921,7 @@
    (owned by its run scope)."
   [w r ds]
   (let [s (rv w (g r rw/R-SROW))]
-    (vec (for [d ds :let [d (row-of d)]
+    (vec (for [d ds :let [d (row-view-of w d)]
                :when (and (task? d) s (identical? s (rv w (g d rw/OWNER))))]
            (g d rw/ID)))))
 
@@ -3029,15 +3063,15 @@
                     (aset members i nil)
                     (when (and (== rw/EK-WAIT (gl e rw/E-KIND)) (linked? w e)) (unlink! w e))))
                 (when in-comp?
-                  (doseq [d ds] (let [d (row-of d)]
+                  (doseq [d ds] (let [d (row-view-of w d)]
                                   (when (final? d)
                                     ;; a copy: remove-dep! shrinks C.ins
                                     (let [ins (acopy (g x rw/C-INS))]
                                       (dotimes [i (acount ins)]
                                         (let [e (rv w (anth ins i))]
-                                          (when (and (identical? d (rv w (g e rw/E-DEBTOR))) (== at (gl e rw/E-AT)))
+                                          (when (and (== (id-of d) (id-of (g e rw/E-DEBTOR))) (== at (gl e rw/E-AT)))
                                             (remove-dep! w e)))))))))
-                (commit! w [:await (g r rw/ID) (mapv #(g (row-of %) rw/ID) ds) mode [:opaque k] aid (mine-of w r ds)])
+                (commit! w [:await (g r rw/ID) (mapv #(id-of (row-view-of w %)) ds) mode [:opaque k] aid (mine-of w r ds)])
                 (continue! (group-result mode slots @winner) k ek))
               (let [a (new-activation! w aid r mode k ek members slots @remaining)]
                 (dotimes [i n]
@@ -3046,7 +3080,7 @@
                       (s! e rw/E-ACT a)
                       (s! e rw/E-CRED a))))
                 (park! r a)
-                (commit! w [:await (g r rw/ID) (mapv #(g (row-of %) rw/ID) ds) mode [:opaque k] aid (mine-of w r ds)])
+                (commit! w [:await (g r rw/ID) (mapv #(id-of (row-view-of w %)) ds) mode [:opaque k] aid (mine-of w r ds)])
                 (notify-blocked! x 0)
             ;; Demanded debtors run on the host stack (I10).
                 (dotimes [i n]
@@ -3079,11 +3113,14 @@
           x (rv w (g r rw/R-OF))
           at (next-at! r)
           aid (alloc-id! w)
-          d (row-of h)]
-      (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
+          ;; read-only unless it validates or links (SF4)
+          d (let [p (row-view-of w h)]
+              (if (and (comp? p) (g p rw/C-IDLE))
+                (let [d (row-of h)] (validate! w d) d)
+                p))]
       (let [e (cond (and (source? d) (not (deferred? d))) nil   ; a task reads a signal once
                     (settled? d) (do (alloc-id! w) nil)          ; consumed at once (Z#28)
-                    :else (link! w rw/EK-WAIT nil d at))]
+                    :else (link! w rw/EK-WAIT nil (row-of h) at))]
         (if (nil? e)
           ;; Fast path: the member fills its slot in this commit
           (let [res (debtor-result d)]
@@ -3097,7 +3134,7 @@
             (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
             (notify-blocked! x 0)
             ;; Demanded debtors run on the host stack (I10).
-            (when-not (act-done? a) (demand! w d))
+            (when-not (act-done? a) (demand! w (row-of h)))
             (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
               (do (s! r rw/R-SLICE true)
                   (set-active! r)
@@ -3174,18 +3211,35 @@
                (and (same-capture? (aget a i) (aget b i)) (recur (inc i))))))))
 
 ;; A host handle (§1): weak, never a liveness reason. `cell` holds the row
-;; (set when the creating item commits). The handle and its Cleaner share a
-;; detached receipt key, which carries no reference to either world or row.
+;; (set when the creating item commits), the source capsule (watches), handle
+;; metadata and the alias's slot: the carrier of the generation it joined
+;; (own rows), unbound, released, or nil (an inherited row's alias).
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [^objects anchor ^objects cell receipt]
+(deftype Handle [^objects anchor ^objects cell row]
   ;; anchor: its world's W-ANCHOR, [world family], shared by all the world's
   ;; handles; the released world's completion clears the world, so a handle a row, a body or a snapshot
   ;; keeps does not keep a released world (no world in a row)
+  ;; row: the creator's row when the handle was made bound (an alias, a
+  ;; position, a body creation), else nil (a host creation's handle, bound
+  ;; when its item commits). Aliases made bound are = when they name the
+  ;; same row in the same world (B4: each delivery of a position is its own
+  ;; object, released on its own); a handle made unbound is = only to itself.
   ;; @h is the host read (B7 outside bodies). On a signal or cell, reset! and
   ;; swap! write it; invoking a deferred delivers it (true when this call won),
   ;; invoking a mailbox posts to it (M6 R8).
-  #?@(:clj [clojure.lang.IDeref
+  #?@(:clj [Object
+            (equals [this o]
+                    (or (identical? this o)
+                        (and (some? row) (instance? Handle o)
+                             (identical? row (.-row ^Handle o))
+                             (identical? anchor (.-anchor ^Handle o)))))
+            (hashCode [this]
+                      (if (some? row)
+                        (unchecked-add-int (unchecked-multiply-int 31 (System/identityHashCode anchor))
+                                           (System/identityHashCode row))
+                        (System/identityHashCode this)))
+            clojure.lang.IDeref
             (deref [this] (value this))
             clojure.lang.IAtom
             (reset [this v] (write! this v) v)
@@ -3204,7 +3258,17 @@
             (invoke [this v] (handle-claim! this v))
             (applyTo [this args] (if (== 1 (count args)) (handle-claim! this (first args))
                                      (throw (clojure.lang.ArityException. (count args) "Handle"))))]
-      :cljs [IReset (-reset! [this v] (write! this v) v)
+      :cljs [IEquiv
+             (-equiv [this o]
+                     (or (identical? this o)
+                         (and (some? row) (instance? Handle o)
+                              (identical? row (.-row ^Handle o))
+                              (identical? anchor (.-anchor ^Handle o)))))
+             IHash
+             (-hash [this] (if (some? row)
+                             (hash-combine (goog/getUid anchor) (goog/getUid row))
+                             (goog/getUid this)))
+             IReset (-reset! [this v] (write! this v) v)
              ISwap
              (-swap! [this f] (handle-swap! this #(f %)))
              (-swap! [this f a] (handle-swap! this #(f % a)))
@@ -3264,9 +3328,14 @@
   (when-not (world? w) (throw (wrong-kind op :world (input-kind w))))
   w)
 
-(defn- require-handle [op h]
+(declare check-unreleased!)
+
+(defn- require-handle
+  "`h` is a handle, not released (A3: an operation through a released
+   handle object fails ::released)."
+  [op h]
   (when-not (instance? Handle h) (throw (wrong-kind op :handle (input-kind h))))
-  h)
+  (check-unreleased! h))
 
 (defn- require-creation-world [op w]
   (require-world op w)
@@ -3274,173 +3343,327 @@
     (throw (control-ex "world released" {:spindel/released true :operation op :expected :open-world})))
   w)
 
-(declare host! handle-drop! href)
+(declare host! handoff!)
 
 (defn- watchable-source?
   #?(:clj {:inline (fn [row] `(let [r# ~row] (and r# (== rw/T-SOURCE (gl r# rw/TYPE)) (<= (gl r# rw/X-KIND) rw/SRC-CELL))))})
   [row]
   (and row (== rw/T-SOURCE (gl row rw/TYPE)) (<= (gl row rw/X-KIND) rw/SRC-CELL)))
 
-(defn- source-token-drop!
-  "The canonical source token's T19 bookkeeping, without an engine turn, in
-   every mode: a fork's forwarding entry (W-FWD) is physical storage, so a
-   row does not go with its handle, and validation (§3.4) counts the
-   allowance by the same rule in every mode. `wr` weakly names the row the
-   token's handles named; `w`'s copy of row `id` stands in once that row
-   was collected. A source with no refs/handles can only leave the verify
-   registry: there are no graph edges, slices or callbacks to retire. It
-   hands off after releasing the gate (H2)."
-  [w wr id]
+;; ---------------------------------------------------------------------------
+;; Generations (fork = snapshot, addendum B3). An own row's allowance in its
+;; creating world is a sequence of generations: [row-weak world-weak created
+;; released state carrier row-id watchable? last-alias-weak]. `HREF` holds the
+;; current one (a fork's copy of an inherited row holds its last readoption
+;; alias there, weakly). Nothing
+;; reachable from a collection action reaches a row (a row's value may hold
+;; a handle, whose slot holds the carrier). Its carrier is held
+;; strongly only by the alias cells that joined it (cell slot 3); the
+;; carrier's collection action holds the generation, never the carrier. A
+;; production non-watchable row's generation is its own carrier, with no
+;; collection action (G1). state: 0 live, 1 ended, 2 applied (T19 done).
+;; Every transition takes the generation's monitor; applying it also needs
+;; the creating world's gate, so it happens exactly once.
+
+(deftype ^:no-doc Carrier [gen])
+
+(defn- gput! [^objects gen ^long i ^long v]
+  (aset gen i #?(:clj (Long/valueOf v) :cljs v)))
+
+
+;; identity sentinels (a CLJS keyword is not guaranteed identical? to itself)
+(def ^:private unbound-slot (object-array 0))  ; an own alias that has not acquired
+(def ^:private released-slot (object-array 0)) ; `release!` invalidated the object
+
+(defn- gen-carrier [^objects gen]
+  (let [c (aget gen 5)] (if (identical? c gen) gen (hs/deref-weak c))))
+
+(defn- carrier-gen [c] (if (instance? Carrier c) (.-gen ^Carrier c) c))
+
+(defn- gen-collectable?
+  "Collection ends a generation where the engine keeps rows that have no
+   engine reason (the verification registry) and for signals and cells,
+   whose capsules have watches (G1)."
+  [w row]
+  (or (some? (g w rw/W-REG)) (watchable-source? row)))
+
+(defn- gen-join!
+  "Joins `gen` if it is live and its carrier is reachable: the carrier, held
+   by the caller from here on (it pins the generation), else nil."
+  [^objects gen]
+  (rw/locking-row gen
+                  (when (== 0 (long (aget gen 4)))
+                    (when-let [c (gen-carrier gen)]
+                      (gput! gen 2 (inc (long (aget gen 2))))
+                      c))))
+
+(defn- gen-spend!
+  "An alias of `gen` was released: true when this ends the generation."
+  [^objects gen]
+  (rw/locking-row gen
+                  (let [n (inc (long (aget gen 3)))]
+                    (gput! gen 3 n)
+                    (when (and (== 0 (long (aget gen 4))) (>= n (long (aget gen 2))))
+                      (gput! gen 4 1)
+                      true))))
+
+(defn- gen-end!
+  "Ends `gen` (its carrier was collected): true when this ended it."
+  [^objects gen]
+  (rw/locking-row gen (when (== 0 (long (aget gen 4))) (gput! gen 4 1) true)))
+
+(defn- gen-apply!
+  "Under the creating world's gate: claims the T19 of an ended generation,
+   once. A live one whose carrier is gone is ended first (its collection
+   action may still be pending: it then finds it applied)."
+  [^objects gen]
+  (rw/locking-row gen
+                  (when (and (== 0 (long (aget gen 4))) (nil? (gen-carrier gen)))
+                    (gput! gen 4 1))
+                  (when (== 1 (long (aget gen 4))) (gput! gen 4 2) true)))
+
+(declare host!)
+
+(defn- gen-drop!
+  "T19 of `gen` in its world `w`, inside an item: the count goes, Rule R
+   applies (§3.4); refused when T21 revoked it meanwhile. A no-op unless
+   this claims the generation's end."
+  [w ^objects gen]
+  (when (gen-apply! gen)
+    (let [x (hs/deref-weak (aget gen 0))]
+      (if (and x (pos? (gl x rw/HANDLES)) (not (g x rw/REMOVED)))
+        (let [x (rv w x)]
+          (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+          (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
+          (commit! w [:handle-drop (id-of x)]))
+        ;; T21 revoked the count meanwhile: a refused item
+        (refuse! w [:handle-drop (aget gen 6)])))))
+
+(defn- gen-meta-drop!
+  "T19 of a signal's or cell's collected generation, without an engine turn:
+   a source with no refs and no handles can only leave the registry (no
+   edges, slices or callbacks to retire). Under the gate, as a metadata
+   job; it hands off after releasing it (H2). Only an own row has a
+   generation, made by an item of its world, so that world has had its
+   first entry (T28, Z#77) already."
+  [w ^objects gen]
   (let [lk (g w rw/W-LOCK)]
-    (cond
-      (not (hs/try-lock! lk))
-      (hs/metadata-later! #(source-token-drop! w wr id) 1)
-      ;; Z#77: a fork's first item is its retirement (T28): an empty
-      ;; internal item enters it through the ordinary path, then this retries
-      (g w rw/W-RETIRE)
-      (do (hs/unlock! lk)
-          (internal! w (fn [] nil))
-          (hs/metadata-later! #(source-token-drop! w wr id) 1))
-      :else
+    (if-not (hs/try-lock! lk)
+      (hs/metadata-later! #(gen-meta-drop! w gen) 1)
       (do
         (try
-          (when-not (g w rw/W-META-CLOSED)
-            (lt/locked
-             (fn []
-               ;; read-only first: a fork copies the row only to drop an
-               ;; allowance it still holds
-               (when-let [row (or (hs/deref-weak wr) (get (g w rw/W-FWD) id))]
-                 (when (and (pos? (gl (peek-row w row) rw/HANDLES))
-                            (not (lt/live-token? (g w rw/W-WATCHES) id)))
-                   (let [x (rv w row)]
-                     (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-                     (when (and (zero? (gl x rw/HANDLES)) (zero? (gl x rw/REFS)))
-                       (unregister! w x))
-                     ;; Keep the verify ledger, but never call its embedder hook
-                     ;; (or commit!/Rule R, which can execute unrelated graph work).
-                     (when-let [log (g w rw/W-LOG)]
-                       (aadd! log {:item [:handle-drop id] :accepted true}))))))))
+          (when (and (gen-apply! gen) (not (g w rw/W-META-CLOSED)))
+            (let [x (hs/deref-weak (aget gen 0))]
+              (when (and x (pos? (gl x rw/HANDLES)) (not (g x rw/REMOVED)))
+                (let [x (rv w x)]
+                  (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+                  (when (and (zero? (gl x rw/HANDLES)) (zero? (gl x rw/REFS)))
+                    (unregister! w x))
+                  ;; Keep the verify ledger, but never call its embedder hook
+                  ;; (or commit!/Rule R, which can execute unrelated graph work).
+                  (when-let [log (g w rw/W-LOG)]
+                    (aadd! log {:item [:handle-drop (id-of x)] :accepted true}))))))
           (finally (hs/unlock! lk)))
         (handoff! w)))))
 
-(defn- attach-watch-token! [w cell row]
+(defn- gen-collected
+  "The collection action of a generation's carrier: ends it, and applies its
+   T19 in its world (a late action finds it applied and does nothing)."
+  [^objects gen]
+  (fn []
+    (when (gen-end! gen)
+      (when-let [w (hs/deref-weak (aget gen 1))]
+        (if (aget gen 7)
+          (hs/metadata-later! #(gen-meta-drop! w gen))
+          ;; verify mode: an item, as an explicit release (refused once the
+          ;; world was released: T21 revoked the count)
+          (host! w #(gen-drop! w gen)))))))
+
+(defn- new-gen!
+  "Starts a generation of own row `row` in `w` with `n` joined aliases;
+   returns its carrier. The caller counts it (`HANDLES`) and logs it."
+  [w row n]
+  (let [gen (object-array 9)]
+    (aset gen 0 (hs/weak row))
+    (aset gen 6 (g row rw/ID))
+    (aset gen 7 (watchable-source? row))
+    (aset gen 1 (hs/weak w))
+    (aset gen 2 #?(:clj (Long/valueOf (long n)) :cljs n))
+    (aset gen 3 #?(:clj (Long/valueOf 0) :cljs 0))
+    (aset gen 4 #?(:clj (Long/valueOf 0) :cljs 0))
+    (s! row rw/HREF gen)
+    (if (gen-collectable? w row)
+      (let [c (Carrier. gen)]
+        (aset gen 5 (hs/weak c))
+        (hs/on-collect! c (gen-collected gen))
+        c)
+      (do (aset gen 5 gen) gen))))
+
+(defn- own-row?
+  "Whether `w` created row `x` (an inherited row is a fork's copy or view of
+   an ancestor's row: its creator is another world)."
+  [w x]
+  (same-id? (rw/creator x) (g w rw/ID)))
+
+(defn- attach-watch-token!
+  "Signal and cell aliases share their world's capsule for watch callbacks.
+   It carries no allowance (the generation's carrier does)."
+  [w cell row]
   (when (watchable-source? row)
-    ;; made only for a new capsule: an alias of a live one allocates nothing more
-    (let [death (fn []
-                  (let [ww (hs/weak w) wr (hs/weak row) id (g row rw/ID)]
-                    (fn []
-                      (when-let [w (hs/deref-weak ww)]
-                        (hs/metadata-later! #(source-token-drop! w wr id))))))]
-      ;; Source aliases share one existing logical handle allowance. Its GC
-      ;; drop follows the canonical token, not whichever alias dies first.
-      (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell death))))
-
-(defn- drop-ordinal [^objects receipt world-id world-key]
-  (if (= (aget receipt 0) world-id)
-    (aget receipt 1)
-    (when-let [foreign (aget receipt 2)] (hs/mget foreign world-key))))
-
-(defn- dropped-at-cut? [w receipt]
-  (rw/locking-row receipt
-                  (or (some? (drop-ordinal receipt (id-of w) (g w rw/W-LOCK)))
-                      (some (fn [[ancestor _ cut _ _ world-key]]
-                              (when-some [spent (drop-ordinal receipt ancestor world-key)]
-                                (<= (long spent) (long cut))))
-                            (g w rw/W-LINEAGE)))))
-
-(defn- record-drop! [w ^objects receipt]
-  (let [ordinal (rw/epoch-ordinal (g w rw/W-EPOCH))]
-    (rw/locking-row receipt
-                    (if (= (aget receipt 0) (id-of w))
-                      (aset receipt 1 #?(:clj (Long/valueOf (long ordinal)) :cljs ordinal))
-                      (let [foreign (or (aget receipt 2)
-                                        (let [m (hs/weak-key-map)] (aset receipt 2 m) m))]
-                        (hs/mput! foreign (g w rw/W-LOCK) ordinal))))))
-
-(defn- clean-handle [ww ^objects id-cell receipt]
-  (let [notified (hs/flag false)]
-    (fn []
-      (when-let [id (aget id-cell 0)]
-        (when (hs/flag-cas! notified false true)
-          (when-let [w (hs/deref-weak ww)]
-            (when-not (dropped-at-cut? w receipt)
-              (host! w #(if-let [x (hs/mget (g w rw/W-REG) id)]
-                          (handle-drop! w x receipt)
-                          (when-not (dropped-at-cut? w receipt)
-                            (refuse! w [:handle-drop id])))))))))))
+    (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell)))
 
 (defn- new-handle
-  "A fresh handle object for `w`; T19 is enqueued when it is collected. The
-   cleaning action holds only the receipt key, a row ID cell and a weak world."
-  ([w row] (new-handle w row (doto (object-array 3) (aset 0 (g w rw/ID)))))
-  ([w row receipt]
-   (let [cell (object-array 3)
-         h (Handle. (g w rw/W-ANCHOR) cell receipt)]
-     (aset cell 0 row)
-     (attach-watch-token! w cell row)
-     ;; T19 on collection of a non-watchable row's handle matters only where
-     ;; the engine keeps rows that have no engine reason: the verify registry.
-     ;; In production such rows are held by their handles alone, so the host
-     ;; GC frees them with the handle (§1, G1). A signal's or cell's token
-     ;; drops its allowance in every mode (`attach-watch-token!`).
-     (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
-       (let [id-cell (object-array [(when row (g row rw/ID))])]
-         (when-not row (aset cell 2 {:drop-id id-cell}))
-         (hs/on-collect! h (clean-handle (hs/weak w) id-cell receipt))))
-     h)))
+  "A fresh handle object for `w`, naming `row` (nil: bound later). Its slot
+   is set by the caller: a carrier, unbound, or nil (an inherited row)."
+  [w row]
+  (let [cell (object-array 4)
+        h (Handle. (g w rw/W-ANCHOR) cell row)]
+    (aset cell 0 row)
+    (attach-watch-token! w cell row)
+    h))
+
+(defn- start-gen!
+  "Inside an item of `w`: the generation of own row `x` that a new alias
+   joins. A live one is joined; else a dead predecessor's T19 is applied
+   first, and a new one starts (+1 handle, `[:handle-new]` when `log?`).
+   Returns the carrier."
+  [w x log?]
+  (let [g0 (g x rw/HREF)]
+    (or (when g0 (gen-join! g0))
+        (do (when g0 (gen-drop! w g0))
+            (let [x (rv w x)]
+              (s! x rw/HANDLES (inc (gl x rw/HANDLES)))
+              (let [c (new-gen! w x 1)]
+                (when log? (commit! w [:handle-new (id-of x)]))
+                c))))))
+
+(defn- live-alias
+  "The alias a creation or readoption returned last, while it is reachable,
+   not released and (own rows) still in a live generation."
+  [r]
+  (when-let [h (some-> r hs/deref-weak)]
+    (let [slot (aget ^objects (.-cell ^Handle h) 3)]
+      (when-not (or (identical? released-slot slot) (identical? unbound-slot slot)) h))))
 
 (defn- handle!
-  "The row's live handle, or a new one (+1 handle, Z#29). A row has at most
-   one live handle object. A row copied into a fork inherits its count but no
-   handle object (handles are per world, §8.1): the fork's first handle takes
-   over the inherited count instead of adding one."
+  "The alias of row `row` a creation or readoption in `w` returns (Z#29):
+   the one it returned last while that is live, else a new one. An own row's
+   joins its live generation or starts one (`[:handle-new]` when the row had
+   one before); an inherited row's carries nothing (a fork never takes over
+   an inherited count) and is remembered weakly in the fork's copy."
   [w row]
-  (or (let [r (g row rw/HREF)] (if (instance? Handle r) r (hs/deref-weak r)))
-      (let [h (new-handle w row)
-            again? (some? (g row rw/HREF))
-            acquire? (if again?
-                       (or (not (watchable-source? row)) (zero? (gl row rw/HANDLES)))
-                       ;; no handle object yet: a new row (0), or a fork's copy (its inherited count)
-                       (zero? (gl row rw/HANDLES)))]
-        ;; Source aliases share one logical allowance, owned by their token.
-        ;; Replacing a dead canonical HREF does not acquire a second allowance.
-        (when acquire? (s! row rw/HANDLES (inc (gl row rw/HANDLES))))
-        (s! row rw/HREF (href w h))
-        (when (and again? acquire?) (commit! w [:handle-new (g row rw/ID)]))
-        h)))
+  (if (own-row? w row)
+    (let [^objects g0 (g row rw/HREF)]
+      (or (when (and g0 (== 0 (long (aget g0 4))) (gen-carrier g0)) (live-alias (aget g0 8)))
+          (let [h (new-handle w row)
+                c (start-gen! w row (some? g0))]
+            (aset ^objects (.-cell ^Handle h) 3 c)
+            (aset ^objects (carrier-gen c) 8 (hs/weak h))
+            h)))
+    (or (live-alias (g row rw/HREF))
+        (let [h (new-handle w (rw/origin row))]
+          (s! row rw/HREF (hs/weak h))
+          h))))
+
+(defn- alias!
+  "An alias of row `x` in `w` (`in-world`, `resolve-ref`, a delivered
+   position): joins a live generation of an own row without the gate, else
+   is unbound until its first operation (A4); an inherited row's alias
+   carries nothing."
+  [w x]
+  (let [h (new-handle w x)]
+    (when (own-row? w x)
+      (aset ^objects (.-cell ^Handle h) 3
+            (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot)))
+    h))
+
+(defn- acquire-alias!
+  "A4, under `w`'s gate: the first operation of unbound alias `h` of own row
+   `x`. It joins a live generation, or starts one iff the row has an engine
+   reason and was not removed; else it fails ::released."
+  [w h x]
+  (let [^objects cell (.-cell ^Handle h)
+        c (or (when-let [g0 (g x rw/HREF)] (gen-join! g0))
+              (do (when-let [g0 (g x rw/HREF)] (gen-drop! w g0))
+                  (when (and (pos? (gl x rw/REFS)) (not (g x rw/REMOVED)))
+                    (start-gen! w x true))))]
+    (when-not c (throw (released-ex)))
+    (when-not (rw/locking-row cell
+                              (when (identical? unbound-slot (aget cell 3))
+                                (aset cell 3 c)
+                                true))
+      ;; released meanwhile: the join is spent at once
+      (when (gen-spend! (carrier-gen c)) (gen-drop! w (carrier-gen c)))
+      (throw (released-ex)))))
+
+(defn- released-handle? [^Handle h]
+  (identical? released-slot (aget ^objects (.-cell h) 3)))
+
+(defn- check-unreleased!
+  "A3: an operation through a released handle object fails ::released."
+  [h]
+  (when (released-handle? h) (throw (released-ex)))
+  h)
 
 (defn- href
-  "How a row holds its live handle: weakly in verify mode, where collection
-   drives T19 (Cleaner), strongly otherwise, where nothing depends on it and
-   the host GC frees row and handle together. A strong one does not let a
-   fork or basis that reaches the row keep the world: the handle reaches its
-   world only through the world's anchor, which its completion after
-   release clears."
-  [w h]
-  (if (or (some? (g w rw/W-REG))
-          (watchable-source? (aget ^objects (.-cell ^Handle h) 0)))
-    (hs/weak h)
-    h))
+  "What a bound row's `HREF` holds: its current generation."
+  [_w h]
+  (some-> (aget ^objects (.-cell ^Handle h) 3) carrier-gen))
 
 (defn- top-handle
   "A handle returned before its creating item commits (H1)."
   [w]
-  (new-handle w nil))
+  (let [h (new-handle w nil)]
+    (aset ^objects (.-cell ^Handle h) 3 unbound-slot)
+    h))
+
+(defn- bind-alias!
+  "An alias handle resolved from a pending ref (`resolve-ref`) receives the
+   row when its creating item commits: the row, its source token in its
+   world, and the creation's generation (S5: the counting boundary is the
+   binding; an alias released before it is not counted)."
+  [h row gen]
+  (let [^objects cell (.-cell ^Handle h)]
+    (aset cell 0 row)
+    ;; its world may be released meanwhile: a released world's handles reach
+    ;; no world (anchor) and take no source token
+    (when-let [w (anchor-world h)] (attach-watch-token! w cell row))
+    (when gen
+      (rw/locking-row cell
+                      (when (identical? unbound-slot (aget cell 3))
+                        (if-let [c (gen-join! gen)] (aset cell 3 c) nil))))))
 
 (defn- bind-handle!
-  "The creating item commits. Cold pending world-refs receive only the row,
-   never the Handle's source token or foreign-world ownership metadata."
+  "The creating item commits, inside it: the top handle `h` and the aliases
+   resolved from its pending refs meanwhile (S5) share the creation's
+   generation. Cold pending world-refs receive only the row. When every one
+   was released before (A2), the generation ends at birth: its T19 is queued
+   behind the creation, so it follows the creation commit in the log."
   [h row]
-  (let [cell (.-cell ^Handle h)]
-    (aset ^objects cell 0 row)
-    (when-let [id-cell (:drop-id (aget ^objects cell 2))]
-      (aset ^objects id-cell 0 (when-not (watchable-source? row) (g row rw/ID))))
-    (when (:ref-cells (aget ^objects cell 2))
-      (lt/locked #(let [m (aget ^objects cell 2)]
-                    (doseq [ref-cell (:ref-cells m)] (aset ^objects ref-cell 0 row))
-                    (aset ^objects cell 2 (dissoc m :ref-cells)))))
-    (attach-watch-token! (anchor-world h) cell row))
-  (s! row rw/HREF (href (anchor-world h) h)))
+  (let [w (anchor-world h)
+        ^objects cell (.-cell ^Handle h)
+        aliases (volatile! nil)]
+    (aset cell 0 row)
+    (when (:ref-cells (aget cell 2))
+      (lt/locked #(let [m (aget cell 2)]
+                    (doseq [^objects ref-cell (:ref-cells m)]
+                      (aset ref-cell 0 row)
+                      (when (< 1 (alength ref-cell))
+                        (vswap! aliases into (aget ref-cell 1))
+                        (aset ref-cell 1 nil)))
+                    (aset cell 2 (dissoc m :ref-cells)))))
+    (attach-watch-token! w cell row)
+    (let [c (new-gen! w row 1)
+          gen (carrier-gen c)]
+      (doseq [a @aliases]
+        (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))
+      (when-not (rw/locking-row cell
+                                (when (identical? unbound-slot (aget cell 3))
+                                  (aset cell 3 c)
+                                  true))
+        (when (gen-spend! gen)
+          (hs/mpsc-add! (g w rw/W-INGRESS) (fn [] (gen-drop! w gen))))))))
+
 
 (defn- inherited-id?
   "Whether an entity was created here or in an ancestor before the fork cut.
@@ -3560,29 +3783,95 @@
                  (or (identical? w w0) (inherited? w (or (.-row o) r0))))
         (.-x o)))))
 
-(defn- handle-row [w h]
+(defn- row-in
+  "The row a handle of `w` holds for `x`: `x` when `w` owns it (its own
+   creation or copy, the fast path), else the creator's own row, which every
+   world that inherited it resolves to its own image (S1)."
+  [w ^objects x]
+  (if (same-id? (rw/epoch-world (rw/stamp x)) (g w rw/ID)) x (rw/origin x)))
+
+(defn- handle-row
+  "The row behind handle `h` for world `w` (refused once `h` was released,
+   A3): the cell's row in its own world, else the creator's row, which `w`
+   resolves to its own image (S1); it must be in `w`'s lineage."
+  [w h]
   (if (instance? Handle h)
     (let [home (anchor-world h)
-          x (aget ^objects (.-cell ^Handle h) 0)]
-      (when (and w (not (identical? w home)))
-        (when-not x (throw (lineage-ex x)))
-        (require-inherited! w (handle-family h) x))
-      x)
+          ^objects cell (.-cell ^Handle h)
+          x (aget cell 0)]
+      (when (identical? released-slot (aget cell 3)) (throw (released-ex)))
+      (if (and w x (not (identical? w home)))
+        (do (require-inherited! w (handle-family h) x)
+            ;; S1: another world resolves its own image from the creator's row
+            (rw/origin x))
+        (do (when (and w (nil? x) (not (identical? w home)))
+              (throw (lineage-ex x)))
+            x)))
     h))
 
+(defn- admit-alias!
+  "A4: an unbound alias's first operation in its own world acquires there
+   (`acquire-alias!`, under the gate) or fails ::released."
+  [w h x]
+  (when (and x (instance? Handle h)
+             (identical? unbound-slot (aget ^objects (.-cell ^Handle h) 3))
+             (identical? w (anchor-world h)))
+    (acquire-alias! w h x)))
+
+(defn- unremoved-row
+  "Review codex-1203 core #8: a handle operation never reaches a row Rule R
+   removed in `w` (its marker, set in every mode), such as a signal whose
+   last allowance `release!` dropped while a body still closes over another
+   alias: refused with ::released. An inherited row a fork sees removed was
+   removed before its cut. A released world keeps T21's own rules for the
+   handles it revoked: an item admitted before T21 refuses in its item (a
+   refused log entry), and a finalizer's effect reaches nobody (Z#40, Z#68).
+   `x` is the world's view of a handle's row (nil: unbound)."
+  [w x]
+  (if (and x (g x rw/REMOVED) (not (g w rw/W-RELEASED)))
+    (throw (released-ex))
+    x))
+
 (defn- row-view-of
-  "Inspect an operand at admission without materializing a fork copy."
+  "Inspect an operand without materializing a fork copy (SF4)."
   [w h]
   (let [x (handle-row w h)]
-    (if (and w x) (peek-row w x) x)))
+    (if (and w x)
+      (do (admit-alias! w h x)
+          (let [v (peek-row w x)] (if (instance? Handle h) (unremoved-row w v) v)))
+      x)))
 
 (defn ^:no-doc row-of
-  "The row behind a handle, as the processed world sees it. A handle of
-   another world must name a row this world inherited."
+  "The row behind a handle, as the processed world sees it, resolved for
+   writing. A handle of another world must name a row this world
+   inherited; a row Rule R removed is refused before it is copied
+   (`unremoved-row`)."
   ([op h] (row-of (require-handle op h)))
   ([h] (let [w (processing-world*)
              x (handle-row w h)]
-         (if w (rv w x) x))))
+         (if (and w x)
+           (if (instance? Handle h)
+             (do (admit-alias! w h x)
+                 (when-not (identical? (rw/stamp x) (g w rw/W-EPOCH))
+                   (unremoved-row w (peek-row w x)))
+                 (unremoved-row w (rv w x)))
+             (rv w x))
+           x))))
+
+(defn- public-position
+  "B4: the public position for `w` of engine link handle `eh` (a stream's
+   tail, a realized link's next pointer): a fresh alias each time, so
+   releasing one invalidates only that object; the engine keeps `eh`."
+  [w eh]
+  (if (instance? Handle eh) (alias! w (rw/origin (handle-row w eh))) eh))
+
+(defn- public-link-value
+  "A realized link's value as delivered in the processed world: its next
+   position is a public alias (B4)."
+  [v]
+  (if (and (vector? v) (== 2 (count v)) (instance? Handle (nth v 1)))
+    (if-let [w (processing-world*)] (assoc v 1 (public-position w (nth v 1))) v)
+    v))
 
 (defn- debtor-row [w type size owner key at handles]
   (let [x (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) size)]
@@ -3961,42 +4250,26 @@
 ;; Idle validation (§3.4, R#3)
 
 (defn- validity-entry
-  "§3.4: an idle computation's validity records a debtor without retaining
-   it: a weak reference, the recorded version, site and baseline, and the
-   debtor's ID (a fork resolves its own copy by ID)."
+  "§3.4: an idle computation's validity records its debtor (held: a fork's
+   cut keeps every debtor of every certificate it can see, B1), the
+   recorded version, site and baseline, and the debtor's ID."
   [d ver at base]
-  [(hs/weak d) ver at base (g d rw/ID)])
+  [d ver at base (g d rw/ID)])
 
 (defn- validity-removed?
   "Validation of an open world's idle cache (§3.4): Rule R removed debtor
-   `d` (its view in `w`), by the per-world rule every mode applies (the
-   verify registry is not consulted): a source without handles or
-   references (every mode drops a signal's or cell's allowance when its
-   token is collected, `source-token-drop!`); a computation that nothing
-   retains and that is doomed, or idle without a handle or a run in
-   cleanup. Not a general existence test: after T21 the registry modes zero
-   source allowances that production keeps, and T21 bars new demand."
-  [w d]
-  (and (zero? (gl d rw/REFS))
-       (cond (source? d) (zero? (gl d rw/HANDLES))
-             (comp? d) (or (boolean (g d rw/C-DOOMED))
-                           (and (g d rw/C-IDLE) (not (handle-held? w d)) (zero? (gl d rw/C-RUNS))))
-             :else false)))
-
-(defn- validity-ref
-  "The row reference a validity entry names for `w`: the recorded row while
-   it is reachable, else `w`'s copy of it; nil once collected."
-  [w [ref _ _ _ id]]
-  (or (hs/deref-weak ref) (get (g w rw/W-FWD) id)))
+   `d` (its view in `w`). Its marker is set in every mode exactly at
+   removal, after `rv` (so a fork's image from before stays unmarked); an
+   inherited row a fork sees removed was removed before its cut."
+  [_w d]
+  (boolean (g d rw/REMOVED)))
 
 (defn- validity-debtor
   "The debtor a validity entry names, as `w` sees it (read-only: a fork does
-   not copy a debtor to find that it is gone), or nil when it no longer
-   exists (collected, or removed by Rule R)."
-  [w e]
-  (when-let [x (validity-ref w e)]
-    (let [d (peek-row w x)]
-      (when-not (validity-removed? w d) d))))
+   not copy a debtor to find that it is gone), or nil once removed."
+  [w [x]]
+  (let [d (peek-row w x)]
+    (when-not (validity-removed? w d) d)))
 
 (defn- validate!
   "Idle `c` becomes live with restart edges when every debtor in its
@@ -4005,9 +4278,7 @@
   [w c]
   (let [vs (g c rw/C-VALIDITY)
         n (if (sequential? vs) (count vs) 0)
-        ;; held while validating: a debtor found must not be collected
-        ;; before it is re-linked
-        xs (when (pos? n) (mapv #(validity-ref w %) vs))
+        xs (when (pos? n) (mapv first vs))
         ;; a fresh computation has no result to reactivate: its validity is
         ;; not checked. Read-only until the first mismatch: only an idle
         ;; computation debtor (validated in turn) is resolved for writing.
@@ -4035,12 +4306,15 @@
           ;; was idle (I14): raise `c` above it as T6 does; a raise that
           ;; meets `c` again would close a cycle, so that edge is dropped
           (let [[_ ver at base] (nth vs i)
-                d (rv w (nth xs i))]
-            (when-not (or (final? d) (and (comp? d) (not (raise-rank! w c d))))
-              (let [e (link! w rw/EK-DEP c d at)]
-                (s! e rw/E-SEEN ver)
-                (s! e rw/E-BASE base)
-                (aadd! ins e)))))
+                x (nth xs i)]
+            ;; SF4: a final debtor takes no edge, so it is not copied
+            (when-not (final? (peek-row w x))
+              (let [d (rv w x)]
+                (when-not (and (comp? d) (not (raise-rank! w c d)))
+                  (let [e (link! w rw/EK-DEP c d at)]
+                    (s! e rw/E-SEEN ver)
+                    (s! e rw/E-BASE base)
+                    (aadd! ins e)))))))
         (order-deps! ins)
         (s! c rw/C-DONE-EPOCH (g c rw/C-EPOCH)))
       ;; B2: an invalid idle computation with a result steps its epoch so it
@@ -4160,32 +4434,45 @@
 (declare savepoint-held?)
 
 (defn- rq-step!
-  "Rule R for a row whose retention count reached 0."
-  [w row]
-  (when (zero? (gl row rw/REFS))
-    (cond
-      (comp? row)
-      (if (g row rw/C-DOOMED)
-        (remove-comp! w row)
-        (do (when-not (g row rw/C-IDLE) (demote! w row))
+  "Rule R for a row whose retention count reached 0. Read-only first (SF4):
+   a fork copies an inherited row only to change it, and a held one (an
+   inherited source, done task or idle computation) is left as it is."
+  [w x0]
+  (let [row (pk w x0)]
+    (when (and row (zero? (gl row rw/REFS)))
+      (cond
+        (comp? row)
+        (cond
+          (g row rw/C-DOOMED)
+          (if (handle-held? w row)
+            ;; doomed before a fork's cut: the fork holds it (fork = snapshot),
+            ;; as a fresh idle computation
+            (let [row (rv w x0)] (s! row rw/C-DOOMED false) (s! row rw/C-IDLE true))
+            (remove-comp! w (rv w x0)))
+          (not (g row rw/C-IDLE))
+          (let [row (rv w x0)]
+            (demote! w row)
             ;; a run in cleanup keeps its computation as a tombstone (§3.2)
             (when (and (g row rw/C-IDLE) (not (handle-held? w row)) (zero? (gl row rw/C-RUNS)))
-              (remove-comp! w row))))
-      (task? row)
-      (do
-        ;; §3.3 step 1.2: a computation's running task outside live
-        ;; (no creation list, edge or host wait retains it) is
-        ;; cancelled; a handle admits only a completed task (§3.4). Roots 5
-        ;; and 6 are not counted: a task parked on a pending savepoint stays
-        (when-not (g row rw/K-DONE)
-          (when-let [kr (rv w (g row rw/K-RUN))]
-            (let [o (rv w (g row rw/OWNER))]
-              (when (and o (comp? o) (not (savepoint-held? w row))) (cancel! w kr ::cancelled)))))
-        ;; a run in cleanup keeps its task as a tombstone; it goes at retirement
-        (when (and (g row rw/K-DONE) (zero? (gl row rw/HANDLES)) (nil? (rv w (g row rw/K-RUN))))
-          (unregister! w row)))
-      (source? row)
-      (when (zero? (gl row rw/HANDLES)) (unregister! w row)))))
+              (remove-comp! w row)))
+          (and (not (handle-held? w row)) (zero? (gl row rw/C-RUNS)))
+          (remove-comp! w (rv w x0)))
+        (task? row)
+        (do
+          ;; §3.3 step 1.2: a computation's running task outside live
+          ;; (no creation list, edge or host wait retains it) is
+          ;; cancelled; a handle admits only a completed task (§3.4). Roots 5
+          ;; and 6 are not counted: a task parked on a pending savepoint stays
+          (when-not (g row rw/K-DONE)
+            (when-let [kr (rv w (g row rw/K-RUN))]
+              (let [o (rv w (g row rw/OWNER))]
+                (when (and o (comp? o) (not (savepoint-held? w row))) (cancel! w kr ::cancelled)))))
+          ;; a run in cleanup keeps its task as a tombstone; it goes at retirement
+          (let [row (pk w x0)]
+            (when (and (g row rw/K-DONE) (not (held? w row)) (nil? (pk w (g row rw/K-RUN))))
+              (unregister! w (rv w x0)))))
+        (source? row)
+        (when-not (held? w row) (unregister! w (rv w x0)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) for retention cycles: backward search (§10.10)
@@ -4550,7 +4837,7 @@
           ;; again by the round come next)
           (loop [i (dec (acount xs))]
             (when-not (neg? i)
-              (rq-step! w (rv w (anth xs i)))
+              (rq-step! w (anth xs i))
               (recur (dec i))))
           (recur))
         (and pq (pos? (acount pq))) (do (cycle-pass! w (memo!)) (forget-live! @memo) (recur))
@@ -4998,6 +5285,14 @@
              {:spindel/invalid :frozen})
     (released-ex)))
 
+(defn- refuse-frozen!
+  "S1: a savepoint basis is never changed or released, only forked (S3, S8);
+   S9 ends it by dropping the publication's reference. Public operations on a
+   world that are not ingress admissions (its handler table, its release)
+   check this first, also from inside another world's gate."
+  [w]
+  (when (= :frozen (g w rw/W-SHUT)) (throw (shut-ex w))))
+
 (defn sealed-ex [] (control-ex "world sealed" {:spindel/sealed true}))
 
 (defn- host-sealed?
@@ -5028,6 +5323,7 @@
    item still queued) is checked in the item."
   [h op]
   (when-not (instance? Handle h) (throw (wrong-kind op (expected-kind op) (input-kind h))))
+  (check-unreleased! h)
   (when-let [x (aget ^objects (.-cell ^Handle h) 0)] (require-row-kind op x)))
 
 (defn- host-released?
@@ -5448,7 +5744,7 @@
   [h]
   (admit-kind! h :permits)
   (let [w (world-of h)]
-    (host-call! w #(g (require-row-kind :permits (row-of h)) rw/X-VALUE))))
+    (host-call! w #(g (require-row-kind :permits (row-view-of w h)) rw/X-VALUE))))
 
 (defn deferred
   "T1 at top level: a deferred, delivered once (§4.3)."
@@ -5533,7 +5829,7 @@
   [w x res err?]
   (s! x rw/X-RTASK nil)
   (when (and (zero? (gl x rw/VERSION)) (g x rw/X-OPEN)
-             (or (pos? (gl x rw/REFS)) (pos? (gl x rw/HANDLES)))
+             (or (pos? (gl x rw/REFS)) (held? w x))
              (g (rv w (g w rw/W-ROOT)) rw/S-OPEN))    ; no root-owned link after release
     (let [fail (fn [e] (realize! w x (Failure. e))
                  (commit! w [:link-realize (g x rw/ID) 2 [:opaque e] 0]))]
@@ -5693,24 +5989,27 @@
    after (and, once the stream ends, the end)."
   [h]
   (admit-kind! h :position)
-  (host-call! (world-of h) #(let [x (row-of h)]
-                              (when-not (stream? x) (throw (invalid-op :position "position is for streams")))
-                              (g x rw/X-VALUE))))
+  (let [w (world-of h)]
+    (host-call! w #(let [x (row-view-of w h)]
+                     (when-not (stream? x) (throw (invalid-op :position "position is for streams")))
+                     (public-position w (g x rw/X-VALUE))))))
 
 (defn ready?
   "Whether position `h` is realized, so awaiting it returns at once. Never
    demands it."
   [h]
   (admit-kind! h :ready?)
-  (host-call! (world-of h) #(let [x (row-of h)]
-                              (when-not (link? x) (throw (invalid-op :ready? "ready? is for positions")))
-                              (pos? (gl x rw/VERSION)))))
+  (let [w (world-of h)]
+    (host-call! w #(let [x (row-view-of w h)]
+                     (when-not (link? x) (throw (invalid-op :ready? "ready? is for positions")))
+                     (pos? (gl x rw/VERSION))))))
 
 (defn position-id
   "The portable name [stream-id index] of position `h` (C3)."
   [h]
   (admit-kind! h :position-id)
-  (host-call! (world-of h) #(let [[_ _ _ sid i] (g (require-row-kind :position-id (row-of h)) rw/X-REALIZE)] [sid i])))
+  (let [w (world-of h)]
+    (host-call! w #(let [[_ _ _ sid i] (g (require-row-kind :position-id (row-view-of w h)) rw/X-REALIZE)] [sid i]))))
 
 (defn- notify-watches!
   "Watch callbacks are host code under the world gate. They have no body or
@@ -5918,29 +6217,44 @@
                  (commit! w [:unpin (g x rw/ID)])))))
   h)
 
-(defn- handle-drop! [w x receipt]
-  (when-not (dropped-at-cut? w receipt)
-    (if (zero? (gl (peek-row w x) rw/HANDLES))
-      (refuse! w [:handle-drop (id-of x)])
-      (let [x (rv w x)]
-        (record-drop! w receipt)
-        (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-        (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
-        (commit! w [:handle-drop (id-of x)])))))
-
 (defn release!
-  "T19 by hand. A running slice drops its world's allowance for the handle."
+  "T19 by hand (A2, A3): invalidates this handle object, in every world
+   (later operations through it fail ::released; a second call does
+   nothing). For an own row's alias in its creating world it also spends
+   the alias's join; when every alias that joined the generation was
+   released, the generation ends: T19 in that world, through its ingress
+   (never charged to another world's slice). An inherited row's alias
+   carries nothing."
   [h]
-  (require-handle :release-handle h)
-  (let [w (world-of h)
-        receipt (.-receipt ^Handle h)]
-    (host! w #(if-let [x (handle-row w h)]
-                (handle-drop! w x receipt)
-                ;; An in-slice item can pass a host creation already in ingress.
-                ;; Queue behind it so T19 follows the creation commit in the log.
-                (hs/mpsc-add! (ingress w)
-                              (fn [] (when-let [x (handle-row w h)]
-                                       (handle-drop! w x receipt)))))))
+  (when-not (instance? Handle h) (throw (wrong-kind :release-handle :handle (input-kind h))))
+  ;; T21: a released world's handles are released (a finalizer of its own
+  ;; may still release, Z#40)
+  (let [w (world-of h)]
+    (when (host-released? w) (throw (released-ex)))
+    ;; from another world's slice: the row must be in that world's lineage
+    (when-not (or (released-handle? h) (identical? w (anchor-world h))) (handle-row w h)))
+  (let [^objects cell (.-cell ^Handle h)
+        prev (rw/locking-row cell
+                             (let [slot (aget cell 3)]
+                               (when-not (identical? released-slot slot)
+                                 (aset cell 3 released-slot)
+                                 slot)))]
+    ;; a carrier (an inherited alias has none, an unbound one joined none)
+    (when (and prev (not (identical? prev unbound-slot)))
+      (let [gen (carrier-gen prev)]
+        (when (gen-spend! gen)
+          (when-let [w (hs/deref-weak (aget ^objects gen 1))]
+            ;; T21 revoked the counts of a released world
+            (when-not (g w rw/W-RELEASED)
+              (if (identical? w (world-of h))
+                ;; T19 by hand: an item of the world (inline in its slice)
+                (try (host! w #(gen-drop! w gen))
+                     (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+                       (when-not (:spindel/released (ex-data e)) (throw e))))
+                ;; from another world's slice (a copied body): accounted in
+                ;; the creating world through its ordered ingress, not as
+                ;; an admission of either world
+                (internal! w #(gen-drop! w gen)))))))))
   nil)
 
 (defn cancel-task!
@@ -5959,7 +6273,7 @@
   "Whether the task of handle `h` is fork-local (Z#77; `task-with`)."
   [h]
   (admit-kind! h :fork-local?)
-  (let [w (world-of h)] (host-call! w #(boolean (g (require-row-kind :fork-local? (row-of h)) rw/K-LOCAL)))))
+  (let [w (world-of h)] (host-call! w #(boolean (g (require-row-kind :fork-local? (row-view-of w h)) rw/K-LOCAL)))))
 
 (defn- holding-gate?
   "This thread is processing a world (a slice, a host item or a callback)."
@@ -5996,23 +6310,34 @@
      :versions (reduce + 0 (map #(count (rw/versions %)) (hs/mkeys rows)))}))
 
 (defn- census-under-gate [w]
-  (let [[counts handles]
+  (let [[counts handles inherited]
         (when-let [reg (g w rw/W-REG)]
-          (reduce (fn [[counts handles] row]
-                    (let [kind (census-row-kinds (gl row rw/TYPE))]
+          (reduce (fn [[counts handles inherited] row]
+                    (let [kind (census-row-kinds (gl row rw/TYPE))
+                          debtor? (#{:computation :task :source} kind)
+                          inh? (and debtor? (inherited-row? w row))]
                       [(update counts kind (fnil inc 0))
-                       (if (#{:computation :task :source} kind)
-                         (+ handles (gl row rw/HANDLES))
-                         handles)]))
-                  [{} 0] (hs/mvals reg)))
+                       ;; an inherited row's count is frozen at the cut, not an allowance here
+                       (if (and debtor? (not inh?)) (+ handles (gl row rw/HANDLES)) handles)
+                       (if inh? (update inherited kind (fnil inc 0)) inherited)]))
+                  [{} 0 {}] (hs/mvals reg)))
+        versions (token-index w)
         {:keys [worlds watch-index]} (lt/census (g w rw/W-FAMILY) (g w rw/W-WATCHES) nil)]
     {:worlds worlds
      :runs (gl w rw/W-RUNS)
      :pins (hs/msize (g w rw/W-PINS))
      :watches watch-index
-     :token-index (token-index w)
+     :token-index versions
      :handles handles
      :rows-by-kind counts
+     ;; fork = snapshot storage (§11 of the design note): the inherited rows
+     ;; (registry modes), this world's copies and merge bases, the versions
+     ;; it saved for its live forks, and its lineage
+     :inherited-rows-by-kind inherited
+     :copies (count (g w rw/W-FWD))
+     :merge-bases (count (g w rw/W-MBASE))
+     :saved-versions (:versions versions)
+     :lineage-depth (count (g w rw/W-LINEAGE))
      :complete? (boolean (g w rw/W-COMPLETE))}))
 
 (defn ^:no-doc census*
@@ -6084,17 +6409,21 @@
 
 (defn handle? [x] (instance? Handle x))
 
-(deftype Ref [^objects cell family receipt])
+(deftype Ref [^objects cell family creator])
 
 (defn world-ref
-  "A world-neutral row reference carrying the handle's release receipt.
-   Capsule ownership belongs to the handle objects."
+  "A world-neutral row reference. It is not an allowance (A4): it holds the
+   creator's row, never a generation's carrier."
   [h]
   (require-handle :world-ref h)
+  (check-unreleased! h)
   (try
     (let [cell (.-cell ^Handle h)
           row (aget ^objects cell 0)
-          ref-cell (object-array [row])]
+          ;; a pending ref has a second slot: the aliases resolved from it
+          ;; before the row is bound (weakly; `bind-handle!` binds them).
+          ;; A bound one names the creator's row (S1), not a fork's copy
+          ref-cell (if row (object-array [(rw/origin row)]) (object-array 2))]
       (when-not row
         ;; The creating item may still be queued. Publish the pending ref
         ;; before rechecking row publication, closing bind-vs-ref races without
@@ -6105,7 +6434,8 @@
                         (aset ^objects ref-cell 0 row)
                         (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
                                                       (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs)))))))))
-      (Ref. ref-cell (handle-family h) (.-receipt ^Handle h)))
+      ;; the creating world's ID: a pending ref resolves only there (S5)
+      (Ref. ref-cell (handle-family h) (if row (rw/creator row) (some-> (anchor-world h) id-of))))
     (finally (hs/fence! h))))
 
 (defn ref? [x] (instance? Ref x))
@@ -6117,19 +6447,40 @@
   []
   (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
 
+(defn- pending-alias
+  "S5: a handle in `w` of the row a pending ref names (its creating item has
+   not committed). Only the creating world will have that row: every other
+   world of the family exists already, so it can never inherit it (a fork's
+   cut precedes the row's ID, an ancestor never inherits). There the alias
+   is unbound, like the creation's own handle (H2), and is bound when the
+   item commits (`bind-handle!`)."
+  [w ^objects ref-cell creator]
+  (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil)))
+  (let [h (top-handle w)
+        ;; recheck under the monitor `bind-handle!` publishes the row under
+        row (lt/locked #(or (aget ref-cell 0)
+                            (do (aset ref-cell 1 (conj (or (aget ref-cell 1) []) (hs/weak h))) nil)))]
+    (when row (bind-alias! h row (g row rw/HREF)))
+    h))
+
 (defn resolve-ref
   "The handle of `r`'s row in `w` (default: the current world). The row must
    be in `w`'s lineage (created by `w` or inherited from an ancestor before
    its fork), as for `in-world`: a row created in a child, or in a sibling
-   after the fork, does not resolve elsewhere."
+   after the fork, does not resolve elsewhere. A ref to a row whose creating
+   item has not committed yet (`world-ref` of an unbound handle) resolves
+   only in the creating world, to a handle that is bound when the item
+   commits, as the creation's own handle is; elsewhere it fails lineage."
   ([r] (resolve-ref (current-world) r))
   ([w r]
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
-   ;; a ref to a row whose creation is still queued binds later (world-ref)
-   (let [x (aget ^objects (.-cell ^Ref r) 0)]
+   (let [cell (.-cell ^Ref r)
+         x (aget ^objects cell 0)]
      (require-inherited! w (.-family ^Ref r) x)
-     (new-handle w x (.-receipt ^Ref r)))))
+     (if x
+       (alias! w (rw/origin x))
+       (pending-alias w cell (.-creator ^Ref r))))))
 
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f
@@ -6174,6 +6525,7 @@
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
+  (check-unreleased! h)
   (let [cell (.-cell ^Handle h) row (handle-row w h)]
     (when-not (watchable-source? row)
       (throw (invalid-op :watch "watches are supported on signals and cells")))
@@ -6350,7 +6702,9 @@
     ;; T21 already refuses this root with ::released through its callback.
     (when-not (g w rw/W-RELEASED) (require-body!))
     (gated w
-           (let [d (row-of h)]
+           ;; read-only until it links an edge (SF4: no fork copy for a read)
+           (let [x (handle-row w h)
+                 d (row-view-of w h)]
              (cond
                (g w rw/W-UNBORN)
                (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
@@ -6371,7 +6725,8 @@
                  (if (and (not idle?) (settled? d))
                    (do (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
                        (commit! w [:host-await (g d rw/ID) eid]))
-                   (let [e (link-id! w eid rw/EK-WAIT cb d 0)]
+                   (let [d (rv w x)
+                         e (link-id! w eid rw/EK-WAIT cb d 0)]
                      (vreset! ev e)
                      (when idle? (validate! w d))
                      (if (settled? d)
@@ -7022,7 +7377,9 @@
   (let [m (g w rw/W-OWNED-N)]
     (when-let [[s n] (get m sid)]
       (s! w rw/W-OWNED-N (if (== 1 (long n)) (not-empty (dissoc m sid)) (assoc m sid [s (dec (long n))])))
-      (when (== 1 (long n)) (when-let [s (rv w s)] (remove-scope-if-empty! w s)))
+      ;; a finished world's scopes are gone with its lineage (SF2)
+      (when (and (== 1 (long n)) (not (g w rw/W-FINISHED)))
+        (when-let [s (rv w s)] (remove-scope-if-empty! w s)))
       (commit! w [:owned-done sid cid])
       (maybe-complete! w))))
 
@@ -7089,7 +7446,11 @@
              (request-close! child nil)
              (throw e))))
     (if token
-      (dispatch-after! owner #(hold-child! owner (rv owner (g owner rw/W-ROOT)) child false))
+      ;; a released owner closes the child without reading its root scope:
+      ;; a finished owner no longer sees inherited rows (SF2)
+      (dispatch-after! owner #(if (g owner rw/W-RELEASED)
+                                (close-owned-child! owner child)
+                                (hold-child! owner (rv owner (g owner rw/W-ROOT)) child false)))
       (request-close! child nil))))
 
 (defn- dispatch-after!
@@ -7206,14 +7567,19 @@
   (let [w (world-of h)
         live (hs/flag true)]
     (dispatch-after! w (fn []
-                         (let [k (row-of h)]
+                         ;; kind and lineage from the handle's own row (kinds never
+                         ;; change); a complete world answers before any row is
+                         ;; resolved, since the versions it read may be gone (its
+                         ;; MVCC token ended); else a read-only view, no copy
+                         (let [x (handle-row w h)]
                            (cond
-                             (not (and k (task? k))) nil   ; an unbound handle that named no task
-                             (or (g k rw/K-COMPLETE) (g w rw/W-COMPLETE))
+                             (not (and x (task? x))) nil   ; an unbound handle that named no task
+                             ;; a finished world has every task complete and reads no lineage
+                             (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED) (g (peek-row w x) rw/K-COMPLETE))
                              (deliver-subs! w [[live cb]])
                              :else
                              (let [m (or (g w rw/W-JOIN-SUBS) {})
-                                   id (g k rw/ID)
+                                   id (g x rw/ID)
                                    subs (get m id [])
                                    ;; withdrawn entries are pruned as the list grows
                                    subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
@@ -7245,6 +7611,7 @@
    fn reporting the rows left (cleanup entries until they retire, L2)."
   [w]
   (require-world :release-world w)
+  (refuse-frozen! w)
   ;; idempotent: releasing a released world does nothing (old discard). Not
   ;; an admission: a release racing another one finds it done under the gate
   (request-close! w nil)
@@ -7330,7 +7697,8 @@
         (maybe-complete! w))
       ;; one ::released error per release, made only when a root callback
       ;; receives it (most released forks have none; the error is costly on JS)
-      (let [ex (volatile! nil)
+      (let [_ (s! w rw/W-T21 true)   ; A1: inherited rows are not admitted from here on
+            ex (volatile! nil)
             roots (g w rw/W-ROOTS)]
         (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
@@ -7355,14 +7723,24 @@
             (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
             (hs/mclear! pins)))
         (wind-down! w)
-      ;; host admissions are revoked: released handles hold no row (T21)
-        (when-let [reg (g w rw/W-REG)]
+      ;; host admissions are revoked: released handles hold no row (T21).
+      ;; Own rows lose their counts (found through the registry; production
+      ;; cannot find them, G1); inherited rows lose their admission (A1) and
+      ;; meet Rule R, read-only until it acts (the registry's images, or
+      ;; the copies this world made)
+        (if-let [reg (g w rw/W-REG)]
           (doseq [x0 (vec (hs/mvals reg))]
-            (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x0 rw/TYPE)) (pos? (gl x0 rw/HANDLES)))
-              ;; a fork's own copy: an inherited basis row is shared with its parent
-              (let [x (rv w x0)]
-                (s! x rw/HANDLES 0)
-                (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))))))
+            (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x0 rw/TYPE))
+              (if (inherited-row? w x0)
+                (when (zero? (gl x0 rw/REFS)) (aadd! (g w rw/W-RQ) x0))
+                (when (pos? (gl x0 rw/HANDLES))
+                  (let [x (rv w x0)]
+                    (s! x rw/HANDLES 0)
+                    (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x)))))))
+          (doseq [x (vals (g w rw/W-FWD))]
+            (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x rw/TYPE))
+                       (zero? (gl x rw/REFS)) (not (g x rw/REMOVED)))
+              (aadd! (g w rw/W-RQ) x))))
         (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
           ;; the observer runs once the transition is complete (released)
           (mark-released! w)
@@ -7371,16 +7749,42 @@
 
 (declare work-pending?)
 
+(defn- relinquish-lineage!
+  "SF2: a finished world lets go of what it kept to read inherited rows: its
+   copies (W-FWD), merge bases, the inherited images of its registry, and
+   the copy maps and tokens of its lineage (stripped to [ancestor cut], so
+   lineage checks still answer). Captured maps of its descendants and the
+   claims of a basis are theirs. An unborn instance (E4) also drops the
+   work and dormant resources it copied and never ran."
+  [w]
+  (s! w rw/W-FINISHED true)
+  (s! w rw/W-FWD {})
+  (when (g w rw/W-MBASE) (s! w rw/W-MBASE {}))
+  (when-let [reg (g w rw/W-REG)]
+    (doseq [x (vec (hs/mvals reg))]
+      (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-RES} (gl x rw/TYPE)) (inherited-row? w x))
+        (hs/mdel! reg (g x rw/ID)))))
+  (s! w rw/W-LINEAGE (doall (map (fn [[a cut]] [a cut]) (g w rw/W-LINEAGE))))
+  (when (g w rw/W-UNBORN)
+    (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ rw/W-PURPLE]]
+      (s! w i (alist)))
+    (s! w rw/W-DORMANT nil)
+    (hs/mclear! (g w rw/W-ROOTS))
+    (hs/mclear! (g w rw/W-PINS))))
+
 (defn- maybe-finish-token!
   "MVCC: a released world whose cleanup has completed (metadata closed) and
    that has no work, queued cleanup or armed resource left ends its token
-   (unless shared): nothing in it can read an inherited row any more."
+   (unless shared): nothing in it can read an inherited row any more. It
+   relinquishes its lineage (SF2)."
   [w]
-  (when (and (g w rw/W-RELEASED) (g w rw/W-META-CLOSED)
+  (when (and (not (g w rw/W-FINISHED))
+             (g w rw/W-RELEASED) (g w rw/W-META-CLOSED)
              (nil? (g w rw/W-WAITING-FINALIZERS))
              (not (work-pending? w))
              (let [a (g w rw/W-ARMED)] (or (nil? a) (zero? (hs/oset-count a)))))
-    (finish-token! w)))
+    (finish-token! w)
+    (relinquish-lineage! w)))
 
 (defn- finish-metadata! [w]
   (when (and (g w rw/W-RELEASED) (not (g w rw/W-META-CLOSED))
@@ -7498,9 +7902,12 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world h)
+  (check-unreleased! h)
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
     (require-inherited! w (handle-family h) x)
-    (new-handle w x (.-receipt ^Handle h))))
+    (if x
+      (alias! w (rw/origin x))
+      (resolve-ref w (world-ref h)))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry
@@ -7517,6 +7924,13 @@
    (lt/register-world! (g c rw/W-FAMILY) c (g c rw/ID) (g c rw/W-WATCHES)
                        (gl c rw/W-SWEEP-GEN) request-atom-sweep!
                        (kid-collector (g c rw/W-KID-TOKEN)) failed!)))
+
+(defn- cut-ids
+  "Verify mode: the computations, tasks and sources a derived world can see
+   at its cut (fork = snapshot: each stays until T21 in that world)."
+  [reg]
+  (into #{} (keep (fn [x] (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x rw/TYPE)) (g x rw/ID))))
+        (hs/mvals reg)))
 
 (defn- copy-live-world [source]
   (let [copy (aclone ^objects source)]
@@ -7550,9 +7964,8 @@
      (s! c rw/ID id)
      (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
     ;; lineage: w's rows below the child's id are its basis (§8.1), read at
-    ;; ordinal o (the token keeps those versions); w's copy map as it is now.
-    ;; The detached gate identity is also the weak key for T19 receipts.
-     (s! c rw/W-LINEAGE (cons [(g w rw/ID) id o tok (g w rw/W-FWD) (g w rw/W-LOCK)] (g w rw/W-LINEAGE)))
+    ;; ordinal o (the token keeps those versions); w's copy map as it is now
+     (s! c rw/W-LINEAGE (cons [(g w rw/ID) id o tok (g w rw/W-FWD)] (g w rw/W-LINEAGE)))
      (s! c rw/W-FWD {})
      (s! c rw/W-TOKENS nil)
      (s! c rw/W-LOCK (hs/lock))
@@ -7630,7 +8043,8 @@
                                   (.put ^java.util.Map m (.getKey e) (image (.getValue e))))
                            :cljs (doseq [[k v] (vec (es6-iterator-seq (.entries m)))]
                                    (.set m k (image v))))
-                        m)))
+                        m))
+       (s! c rw/W-CUT (cut-ids reg)))
      (when (logging? w)
        (s! c rw/W-LOG (alist)))
      c)))
@@ -7696,7 +8110,8 @@
     (s! c rw/W-ADMITTING (hs/kids))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
-      (s! c rw/W-REG (hs/mcopy reg)))
+      (s! c rw/W-REG (hs/mcopy reg))
+      (s! c rw/W-CUT (cut-ids reg)))
     (when (logging? b)
       (s! c rw/W-LOG (alist)))
     c))
@@ -7923,8 +8338,7 @@
              (lineage-parent? parent child)
              (not (g child rw/W-RELEASED)) (not (g child rw/W-UNBORN)) (not (g child rw/W-DRAINING))
              (quiescent* child))
-    (let [cfwd (g child rw/W-FWD)
-          reg (g parent rw/W-REG)]
+    (let [cfwd (g child rw/W-FWD)]
       (reduce-kv
        (fn [acc id [ident ^long base base-v]]
          (let [cx (get cfwd id)]
@@ -7934,8 +8348,9 @@
              ;; or reads it through its own lineage)
              (let [px (peek-row parent ident)]
                (if-not (and (== rw/SRC-SIGNAL (gl px rw/X-KIND)) (== rw/SRC-SIGNAL (gl cx rw/X-KIND))
+                            ;; Z#74: one predicate in every mode
                             (g px rw/X-OPEN)
-                            (if reg (some? (hs/mget reg id)) (or (pos? (gl px rw/REFS)) (pos? (gl px rw/HANDLES)))))
+                            (not (g px rw/REMOVED)))
                  (reduced nil)
                  (if (== base (gl px rw/VERSION))
                    (conj acc [ident (g cx rw/X-VALUE)])
@@ -7985,16 +8400,14 @@
             ;; the child commits in between
             (try
               (if-let [es (merge-entries parent child resolve)]
-                (let [notices (mapv (fn [[basis v]]
-                                      (let [x (rv parent basis)
-                                            r (g x rw/HREF)
-                                            ref (if (instance? Handle r) r (some-> r hs/deref-weak))]
-                                        [(g x rw/ID) ref (write-row! parent x v nil) v]))
-                                    es)]
-                  ;; A watch can reenter the child's held gate. First record
-                  ;; its close request, which prevents it from being unsealed.
+                ;; Settle the complete batch before a watch can release an alias (SF3).
+                (let [notes (mapv (fn [[basis v]]
+                                    (let [x (rv parent basis)
+                                          old (write-row! parent x v nil)]
+                                      [(g x rw/ID) (alias! parent (rw/origin x)) old v]))
+                                  es)]
                   (request-close! child nil)
-                  (doseq [[id ref old v] notices] (notify-watches! parent id ref old v))
+                  (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
                   true)
                 false)
               (finally
@@ -8035,7 +8448,7 @@
                                              (let [cx (get fwd id)]
                                                (if (or (nil? cx) (== base (gl cx rw/VERSION)))
                                                  acc
-                                                 (assoc acc (new-handle w ident) {:base base-v :value (g cx rw/X-VALUE)}))))
+                                                 (assoc acc (alias! w (rw/origin ident)) {:base base-v :value (g cx rw/X-VALUE)}))))
                                            {} (into (sorted-map) mb)))))))
 
 (defn- owner-world
@@ -8150,6 +8563,7 @@
   ([origin target]
    (require-world :close-world origin)
    (require-world :close-world target)
+   (refuse-frozen! target)
    (when (and (processing-run*) (not (identical? origin (processing-world*))))
      (throw (invalid-op :close-world "a slice must use its own observation origin")))
    (let [{:keys [result path cut]} (request-close! target origin)]
@@ -8558,10 +8972,14 @@
 (defn install-handlers!
   "Merges `table` ({site handler}) into `w`'s savepoint handlers; a handler is
    called with the publication after the publishing commit (H3). `:default`
-   matches every site without its own entry."
+   matches every site without its own entry. Not a host item: it works on
+   any thread, also before a non-inline world runs. Concurrent updates
+   serialize under the lifetime monitor; a savepoint basis refuses it (S1,
+   frozen)."
   [w table]
   (require-world :install-handlers w)
-  (s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table))
+  (refuse-frozen! w)
+  (lt/locked #(s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table)))
   w)
 
 (defn ^:no-doc savepoint-effect!

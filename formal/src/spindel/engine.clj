@@ -2175,6 +2175,9 @@
 (a/theorem well-formed-set-pending-act [w :- World, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (set-pending-act w v)) true))
   (intro h) (exact h))
+(a/theorem well-formed-set-base [w :- World, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (set-base w v)) true))
+  (intro h) (exact h))
 
 ;; ---- source rows
 (a/defn source-bump [s :- SourceRow] SourceRow
@@ -2862,9 +2865,10 @@
       (tbl-ids source-id (:sources w)))
     (tbl-ids pub-id (:pubs w))))
 ;; T21: the host's roots go, the pending activation (root 5) with them; the own publications (root 6) stay until
-;; each is resumed or abandoned (spec T21 revokes observe, pins and pending-activation only)
+;; each is resumed or abandoned (spec T21 revokes observe, pins and pending-activation only). Fork = snapshot:
+;; the inherited rows' admission ends (base := 0), so ordinary Rule R applies to them from here on.
 (a/defn revoke-roots [w :- World] World
-  (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0))
+  (set-base (set-pending-act (set-pins (drop-edges (set-released w true) not-host) (List.nil Nat)) 0) 0))
 ;; T21's wind-down (spec T21, option C; engine `wind-down!`, spindel#405). The runs already in cleanup when it
 ;; starts are kept: a done run, or one executing a finally clause (`run-in-finally`, the engine's R-INFIN > 0, set
 ;; by a plain `finally-exit` as by a lexical `finalizer-enter`). Their run scopes, and the explicit scopes they
@@ -2950,7 +2954,7 @@
   (=> (= (well-formed w) true) (= (well-formed (revoke-roots w)) true))
   (intro h)
   (simp only [revoke-roots])
-  (exact (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h))))))
+  (exact (well-formed-set-base _ 0 (well-formed-set-pending-act _ 0 (well-formed-set-pins _ _ (well-formed-drop-edges _ not-host (well-formed-set-released w true h)))))))
 
 (a/theorem well-formed-close-scope-keep [keep :- (List Nat), w :- World, s :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (close-scope-keep keep w s)) true))
@@ -3000,12 +3004,33 @@
 ;; a fork). world-step's Rule R then demotes what only the parent's roots held (the engine's
 ;; `inherited-savepoints!` at the child's first turn). Refused once released, like T21: GK keeps no
 ;; pending activation in a released world, and no released world is derived from (layer 2's guards).
-(a/defn inherit-raw [w :- World, z :- Nat] World (set-pending-act (set-pubs w (List.nil PubRow)) z))
+;; Fork = snapshot: the rows inherited at the cut (id < base) carry no handle in the derived world (the runtime
+;; projects an inherited row's count as 0; its admission is the cut, `held`); publications keep theirs.
+(a/defn cut-below [b :- Nat, x :- Nat] Bool (Nat.blt x b))
+(a/defn inherit-zero [w :- World] World
+  (nat-fold source-zero-handles
+    (nat-fold task-zero-handles
+      (nat-fold comp-zero-handles w (tbl-filter (cut-below (:base w)) (tbl-ids comp-id (:comps w))))
+      (tbl-filter (cut-below (:base w)) (tbl-ids task-id (:tasks w))))
+    (tbl-filter (cut-below (:base w)) (tbl-ids source-id (:sources w)))))
+(a/theorem well-formed-inherit-zero [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (inherit-zero w)) true))
+  (intro h)
+  (have hc (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (comp-zero-handles w x)) true))))
+  (intros w2 x h2) (exact (well-formed-comp-upd w2 x comp-no-handles comp-no-handles-id comp-no-handles-pending h2))
+  (have ht (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (task-zero-handles w x)) true))))
+  (intros w2 x h2) (exact (well-formed-task-upd w2 x task-no-handles task-no-handles-id h2))
+  (have hs (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (source-zero-handles w x)) true))))
+  (intros w2 x h2) (exact (well-formed-source-upd w2 x source-no-handles source-no-handles-id h2))
+  (simp only [inherit-zero])
+  (exact (well-formed-nat-fold source-zero-handles hs _ _
+           (well-formed-nat-fold task-zero-handles ht _ _ (well-formed-nat-fold comp-zero-handles hc _ _ h)))))
+(a/defn inherit-raw [w :- World, z :- Nat] World (set-pending-act (set-pubs (inherit-zero w) (List.nil PubRow)) z))
 (a/defn t-inherit [w :- World, z :- Nat] Outcome
   (if (:released w) (refuse w) (accept (inherit-raw w z))))
 (a/theorem well-formed-inherit-raw [w :- World, z :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (inherit-raw w z)) true))
-  (intro h) (simp only [inherit-raw]) (exact (well-formed-set-pending-act _ z (well-formed-set-pubs w _ h))))
+  (intro h) (simp only [inherit-raw]) (exact (well-formed-set-pending-act _ z (well-formed-set-pubs _ _ (well-formed-inherit-zero w h)))))
 (a/theorem well-formed-t-inherit [w :- World, z :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t-inherit w z))) true))
   (intro h)
@@ -3756,6 +3781,42 @@
   (case [false] (simp only [t28-retire-local hm refuse]))
   (case [true] (simp [t28-retire-local hm accept] at ha)))
 
+;; fork = snapshot: the host's handle items name own rows; a handle on a row inherited at the cut (id < base) is
+;; refused (the runtime never emits one: an inherited row's count is frozen and projected as 0)
+(a/defn t-handle-drop [w :- World, x :- Nat] Outcome (if (inherited w x) (refuse w) (t19-handle-drop w x)))
+(a/defn t-handle-new-own [w :- World, x :- Nat] Outcome (if (inherited w x) (refuse w) (t-handle-new w x)))
+(a/theorem well-formed-t-handle-drop [w :- World, x :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-handle-drop w x))) true))
+  (intro h)
+  (cases hi (inherited w x))
+  (simp only [t-handle-drop hi]) (exact (well-formed-t19 w x h))
+  (simp only [t-handle-drop hi refuse]) (exact h))
+(a/theorem t-handle-drop-refuse [w :- World, x :- Nat]
+  (=> (= (:accepted (t-handle-drop w x)) false) (= (:world (t-handle-drop w x)) w))
+  (intro ha)
+  (cases hi (inherited w x))
+  (simp only [t-handle-drop hi] at ha) (simp only [t-handle-drop hi]) (exact (t19-refuse w x ha))
+  (simp only [t-handle-drop hi refuse]))
+(a/theorem well-formed-t-handle-new-own [w :- World, x :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-handle-new-own w x))) true))
+  (intro h)
+  (cases hi (inherited w x))
+  (simp only [t-handle-new-own hi]) (exact (well-formed-t-handle-new w x h))
+  (simp only [t-handle-new-own hi refuse]) (exact h))
+(a/theorem t-handle-new-own-refuse [w :- World, x :- Nat]
+  (=> (= (:accepted (t-handle-new-own w x)) false) (= (:world (t-handle-new-own w x)) w))
+  (intro ha)
+  (cases hi (inherited w x))
+  (simp only [t-handle-new-own hi] at ha) (simp only [t-handle-new-own hi]) (exact (t-handle-new-refuse w x ha))
+  (simp only [t-handle-new-own hi refuse]))
+;; Theorem (fork = snapshot): a handle item on an inherited row is refused
+(a/theorem handle-inherited-refused [w :- World, x :- Nat]
+  (=> (= (inherited w x) true)
+      (And (= (:accepted (t-handle-drop w x)) false) (= (:accepted (t-handle-new-own w x)) false)))
+  (intro hi) (apply And.intro)
+  (simp only [t-handle-drop hi refuse])
+  (simp only [t-handle-new-own hi refuse]))
+
 (a/defn transition [w :- World, it :- Item] Outcome
   (match it
     (create-source st kind v fresh) (if (create-in-scope-refused w st) (refuse w) (require-root-open w (Nat.beq kind sk-stream) (t1-create-source w st kind v fresh)))
@@ -3768,7 +3829,7 @@
     (resource-ack z) (t15-resource-ack w z)
     (arm st kind k fresh) (if (arm-refused w st) (refuse w) (t17-arm w st kind k fresh))
     (resource-fire z tag val) (t18-resource-fire w z tag val)
-    (handle-drop x) (t19-handle-drop w x)
+    (handle-drop x) (t-handle-drop w x)
     (pin x) (if (world-released w) (refuse w) (t20-pin w x))
     (unpin x) (t20-unpin w x)
     (create-comp st c i b) (if (create-refused w st) (refuse w) (t3-create w st c i b))
@@ -3782,7 +3843,7 @@
     (schedule r) (t-schedule w r)
     (host-await d fresh) (if (host-await-refused w d) (refuse w) (t22-host-await w d fresh))
     (host-unawait e) (t22-host-unawait w e)
-    (handle-new x) (if (world-released w) (refuse w) (t-handle-new w x))
+    (handle-new x) (if (world-released w) (refuse w) (t-handle-new-own w x))
     (deliver x v) (t-deliver w x v)
     (post x v) (t-post w x v)
     (take st x k fresh) (if (take-refused w st x) (refuse w) (t-take w st x k fresh))
@@ -3911,7 +3972,7 @@
   (simp only [hc]) (exact (well-formed-t17-arm w _ _ _ _ h))
   (simp only [hc refuse]) (exact h)
   (exact (well-formed-t18-resource-fire w _ _ _ h))
-  (exact (well-formed-t19 w _ h))
+  (exact (well-formed-t-handle-drop w _ h))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc]) (exact (well-formed-t20-pin w _ h))
   (simp only [hc refuse]) (exact h)
@@ -3944,7 +4005,7 @@
   (simp only [hc refuse]) (exact h)
   (exact (well-formed-t22-host-unawait w _ h))
   (cases hc (world-released w))
-  (simp only [hc]) (exact (well-formed-t-handle-new w _ h))
+  (simp only [hc]) (exact (well-formed-t-handle-new-own w _ h))
   (simp only [hc refuse]) (exact h)
   (exact (well-formed-t-deliver w _ _ h))
   (exact (well-formed-t-post w _ _ h))
@@ -4014,7 +4075,7 @@
   (simp only [hc] at ha) (simp only [hc]) (exact (t17-arm-refuse w _ _ _ _ ha))
   (simp only [hc refuse])
   (exact (t18-resource-fire-refuse w _ _ _ ha))
-  (exact (t19-refuse w _ ha))
+  (exact (t-handle-drop-refuse w _ ha))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc] at ha) (simp only [hc]) (exact (t20-pin-refuse w _ ha))
   (simp only [hc refuse])
@@ -4047,7 +4108,7 @@
   (simp only [hc refuse])
   (exact (t22-host-unawait-refuse w _ ha))
   (cases hc (world-released w))
-  (simp only [hc] at ha) (simp only [hc]) (exact (t-handle-new-refuse w _ ha))
+  (simp only [hc] at ha) (simp only [hc]) (exact (t-handle-new-own-refuse w _ ha))
   (simp only [hc refuse])
   (exact (t-deliver-refuse w _ _ ha))
   (exact (t-post-refuse w _ _ ha))

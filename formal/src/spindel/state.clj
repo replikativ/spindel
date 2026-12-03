@@ -34,6 +34,9 @@
   - `pins` (Z#16): a multiset of ids; the count of x is its multiplicity.
   - Ids (oracle convention): id 1 is the world record, the root scope is row 2,
     `empty-world` starts the allocator at 3.
+  - `base` (fork = snapshot): the cut of a derived world, the allocator at its derivation
+    (layer 2's `derive-world`); a row with id < base was inherited at the cut and is held (§3.4) until
+    T21 sets base to 0. 0 for a root world (`empty-world`).
   - Edge creditor: an id; `observe` edges have the host as creditor, encoded 0.
   - `cleanup` is keyed by its run's id (`CleanupRow.run`), so it is NOT in the global
     fresh-id space (`all-ids`).
@@ -158,7 +161,7 @@
   (runs (List RunRow)) (sources (List SourceRow)) (edges (List EdgeRow))
   (acts (List ActRow)) (res (List ResRow)) (cleanup (List CleanupRow))
   (pubs (List PubRow)) (pins (List Nat)) (forks (List ForkRow))
-  (pending-act Nat) (released Bool) (next-id Nat) (close-failures (List CloseFailure)))
+  (pending-act Nat) (released Bool) (next-id Nat) (close-failures (List CloseFailure)) (base Nat))
 
 ;; ---------------------------------------------------------------------------
 ;; Generic table operations
@@ -225,7 +228,7 @@
 
 (def ^:private world-fields
   '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks
-    pending-act released next-id close-failures])
+    pending-act released next-id close-failures base])
 
 (defmacro ^:private defsetter [field type]
   (let [w 'w, v 'v
@@ -249,6 +252,7 @@
 (defsetter released Bool)
 (defsetter close-failures (List CloseFailure))
 (defsetter next-id Nat)
+(defsetter base Nat)
 
 (defmacro ^:private deftable
   "Per-table wrappers: <p>-id row (the key projection, a named function because ansatz
@@ -304,7 +308,12 @@
   (World.mk (List.cons ScopeRow (ScopeRow.mk 2 0 scope-root true) (List.nil ScopeRow)) (List.nil CompRow) (List.nil TaskRow) (List.nil RunRow)
             (List.nil SourceRow) (List.nil EdgeRow) (List.nil ActRow) (List.nil ResRow)
             (List.nil CleanupRow) (List.nil PubRow) (List.nil Nat) (List.nil ForkRow)
-            0 false 3 (List.nil CloseFailure)))
+            0 false 3 (List.nil CloseFailure) 0))
+
+;; fork = snapshot (§3.4): id x was inherited at the world's cut (x < base); a row is held by a handle
+;; or, inherited, until T21 (`held b y h`: y the row's id, h its handle count)
+(a/defn inherited [w :- World, x :- Nat] Bool (Nat.blt x (:base w)))
+(a/defn held [b :- Nat, y :- Nat, h :- Nat] Bool (Bool.or (Nat.blt 0 h) (Nat.blt y b)))
 
 ;; ---------------------------------------------------------------------------
 ;; Generic table lemmas (polymorphic in the row type)

@@ -414,7 +414,7 @@
         (cases hkp (demote-keep (end-basis (drop-edges (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) (not-dep-of x)) x) c3))
         (case [true]
           (simp only [demote-finish hf3 hkp])
-          (exact (current-members-comp-upd-in (List.append Nat S (List.nil Nat)) (end-basis (drop-edges (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) (not-dep-of x)) x) x (comp-demote-row (validity-of (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) x)) (comp-demote-row-id _) (comp-demote-row-pending _) (fn [q :- CompRow] (Nat.le_refl (:epoch q))) hX h3y)))
+          (exact (current-members-comp-upd-in (List.append Nat S (List.nil Nat)) (end-basis (drop-edges (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) (not-dep-of x)) x) x (comp-demote-row _ (validity-of (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) x)) (comp-demote-row-id _ _) (comp-demote-row-pending _ _) (fn [q :- CompRow] (Nat.le_refl (:epoch q))) hX h3y)))
         (case [false]
           (simp only [demote-finish hf3 hkp])
           (have hcx := (tbl-find-has CompRow comp-id x c3 (:comps (end-basis (drop-edges (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) (not-dep-of x)) x)) hf3))

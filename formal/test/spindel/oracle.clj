@@ -97,7 +97,7 @@
   "The model World in the engine's projection shape (verify.clj `projection`)."
   [w]
   (let [tbl (fn [rows f] (into (sorted-map) (map (fn [x] [(:id x) (f x)])) rows))]
-    {:scopes (tbl (:scopes w) (fn [x] {:parent (opt0 (:parent x)) :kind (kw-of scope-kinds (:kind x)) :open (:open x)}))
+    (with-meta {:scopes (tbl (:scopes w) (fn [x] {:parent (opt0 (:parent x)) :kind (kw-of scope-kinds (:kind x)) :open (:open x)}))
      :comps (tbl (:comps w)
                  (fn [c] {:owner (opt0 (:owner c)) :inputs (let [x (:inputs c)] (if (sequential? x) (vec x) x)) :body (:body c) :run (opt0 (:run c))
                           :started (boolean (:started c)) :epoch (:epoch c) :done-epoch (opt0 (:done-epoch c)) :pending (:pending c)
@@ -172,7 +172,9 @@
                            (when (and (pos? z) (some-> (s/resource-find w z) rt/res-held)) z))
      :released (:released w)
      :close-failures (mapv #(into {} %) (:close-failures w))
-     :next-id (:next-id w)}))
+     :next-id (:next-id w)}
+      ;; fork = snapshot: the cut, not projected (`*legacy-cut-handles*`)
+      {:base (or (:base w) 0)})))
 
 ;; ===========================================================================
 ;; Engine projection -> model World (re-sync)
@@ -307,7 +309,10 @@
             :pending-act (nil0 (:pending-activation p))
             :released (boolean (:released p))
             :close-failures (mapv cleanup/map->CloseFailure (:close-failures p))
-            :next-id (:next-id p)})
+            :next-id (:next-id p)
+            ;; fork = snapshot: the cut is not projected; it is the model world's before the item (`prev`), and T21
+            ;; (released in the projection, not before) ends it
+            :base (if (and prev (not (and (:released p) (not (:released prev))))) (:base prev 0) 0)})
         ;; activation `spawned`: member debtors that are tasks owned by the run's scope
         spawned (fn [act]
                   (let [scope (some #(when (= (:run act) (:id %)) (:scope %)) (:runs w))
@@ -478,6 +483,22 @@
   sample lacks; the generated oracle replays the live engine and binds it to #{}."
   #{[:comps :started] [:tasks :local] [:tasks :inputs]})
 
+(def ^:dynamic *legacy-cut-handles*
+  "Fork = snapshot: an inherited row's handle count is projected as 0 (verify.cljc `handles`, the model zeroes it at
+  `derive-world`). Samples recorded before that project the frozen count. While true, an engine projection's
+  computation, task and source rows below the model world's cut (`:base`, carried as metadata by `world->proj`)
+  are compared with handles 0. The generated oracle replays the live engine and binds it to false."
+  true)
+
+(defn- legacy-cut [ep mp]
+  (let [b (or (:base (meta mp)) 0)]
+    (if (and *legacy-cut-handles* (pos? b) (map? ep))
+      (reduce (fn [p t] (if (map? (get p t))
+                          (update p t (fn [rows] (into (empty rows) (map (fn [[id row]] [id (if (and (number? id) (< id b) (map? row) (contains? row :handles)) (assoc row :handles 0) row)])) rows)))
+                          p))
+              ep [:comps :tasks :sources])
+      ep)))
+
 (defn- sample-legacy-absent [log]
   (if-let [f (:sample (meta log))] (set (get @legacy-absent-by-sample f)) *legacy-absent*))
 
@@ -485,7 +506,7 @@
   "Precise differences between two projections (engine first): a vector of
   {:table :id :field :engine :model}; a missing row has :field :row and the row (or nil)."
   [ep mp]
-  (let [e (canon ep) m (canon mp)]
+  (let [e (canon (legacy-cut ep mp)) m (canon mp)]
     (vec
      (concat
       (for [t row-tables
@@ -748,11 +769,14 @@
   (:world (en/world-step w (item :inherit z))))
 
 (defn derive-world
-  "A derived world's state at creation (layer 2's `derive-world`): `w` unchanged when it holds runs of fork-local
-  tasks (`sys/has-local`: its first entry is `[:retire-local]`, and `inherit` follows in that commit, spec §8.1
-  F6), else `inherit` at once."
+  "A derived world's state at creation (layer 2's `derive-world`): the cut first (`sys/cut-world`: `base` := the
+  allocator, fork = snapshot; the runtime's cut is the derived world's id, allocated there, so the rows below it are
+  exactly the rows whose creator is another world), then `w` unchanged when it holds runs of fork-local tasks
+  (`sys/has-local`: its first entry is `[:retire-local]`, and `inherit` follows in that commit, spec §8.1 F6), else
+  `inherit` at once."
   [w z]
-  (if (sys/has-local w) w (inherit w z)))
+  (let [w (sys/cut-world w)]
+    (if (sys/has-local w) w (inherit w z))))
 
 (defn first-commit-items
   "The model items that follow the first commit's item of a derived world made from `base` (layer 2's
@@ -1153,7 +1177,10 @@
         ;; family: `replay-family` passes it); older logs count nothing at the fork effect
         owned? (if (some? owned?) owned? (stage-b-log? log))]
   (loop [i from
-         w (if (zero? from) (or init s/empty-world) (resync (:proj (nth log (dec from)))))
+         w (if (zero? from) (or init s/empty-world)
+               ;; started from a projection: the cut is the initial world's (fork = snapshot), until T21
+               (let [w (resync (:proj (nth log (dec from))))]
+                 (cond-> w (and init (not (:released w))) (assoc :base (:base init 0)))))
          prev (when (pos? from) (:proj (nth log (dec from))))
          acc {:format fmt :commits (- (count log) from) :checked 0 :markers 0 :skipped {} :resyncs 0
               :implicit-schedules 0 :implicit-finally 0 :divergences [] :skipped-ids 0

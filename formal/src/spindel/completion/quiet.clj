@@ -6,7 +6,8 @@
                (`step-stays-released`), so released stays released (`step-released`).
     host-roots-revoked w       well-formed w and K (`host-roots-revoked-rest` = `host-roots-revoked-pending-rest` and `host-roots-revoked-handles-rest`): once
                released, pending-act = 0, no pin and no host-creditor edge (`host-roots-revoked-pending-rest`) and every computation,
-               task and source has handle count 0 (`host-roots-revoked-handles-rest`, `hz-all`); `step-k`, `k-empty`. On the
+               task and source has handle count 0 and no row is inherited any more (base = 0: T21 ends the cut's
+               admission) (`host-roots-revoked-handles-rest`, `hz-all`); `step-k`, `k-empty`. On the
                generic tree; its table (`tree/part! GK`) says where the base proof is not enough: where
                an edge is inserted (track, reactivation, await, take: no host root, `host-free`; T8,
                T22: only while not released, transition's `world-released`/`host-await-refused`), at pin/unpin, at a
@@ -67,7 +68,7 @@
 (a/defn h0-t [t :- TaskRow] Bool (Nat.beq (:handles t) 0))
 (a/defn h0-s [s :- SourceRow] Bool (Nat.beq (:handles s) 0))
 (a/defn hz-all [w :- World] Bool
-  (Bool.and (tbl-all h0-c (:comps w)) (Bool.and (tbl-all h0-t (:tasks w)) (tbl-all h0-s (:sources w)))))
+  (Bool.and (tbl-all h0-c (:comps w)) (Bool.and (tbl-all h0-t (:tasks w)) (Bool.and (tbl-all h0-s (:sources w)) (Nat.beq (:base w) 0)))))
 (a/defn host-roots-revoked-handles-rest [w :- World] Bool (Bool.or (Bool.not (:released w)) (hz-all w)))
 (a/defn host-roots-revoked-rest [w :- World] Bool (Bool.and (host-roots-revoked-pending-rest w) (host-roots-revoked-handles-rest w)))
 (a/defn host-roots-revoked [w :- World] Bool (Bool.and (well-formed w) (host-roots-revoked-rest w)))
@@ -214,25 +215,25 @@
 (a/theorem gh-open [w :- World] (=> (= (:released w) false) (= (host-roots-revoked-handles-rest w) true))
   (intro h) (simp only [host-roots-revoked-handles-rest h Bool.not_false Bool.true_or]))
 (a/theorem gh-mono [w :- World, w2 :- World]
-  (=> (= (:released w2) (:released w))
+  (=> (= (:released w2) (:released w)) (= (:base w2) (:base w))
       (=> (= (tbl-all h0-c (:comps w)) true) (= (tbl-all h0-c (:comps w2)) true))
       (=> (= (tbl-all h0-t (:tasks w)) true) (= (tbl-all h0-t (:tasks w2)) true))
       (=> (= (tbl-all h0-s (:sources w)) true) (= (tbl-all h0-s (:sources w2)) true))
       (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest w2) true))
-  (intros e hc ht hs h)
+  (intros e eb hc ht hs h)
   (cases hr (:released w))
   (case [false] (exact (gh-open w2 (Eq.trans e hr))))
   (case [true]
     (simp only [host-roots-revoked-handles-rest hz-all hr Bool.not_true Bool.false_or Bool.and_eq_true] at h)
-    (simp only [host-roots-revoked-handles-rest hz-all e hr (hc (And.left h)) (ht (And.left (And.right h))) (hs (And.right (And.right h)))
-                Bool.not_true Bool.false_or Bool.and_self])))
+    (simp only [host-roots-revoked-handles-rest hz-all e eb hr (hc (And.left h)) (ht (And.left (And.right h))) (hs (And.left (And.right (And.right h))))
+                (And.right (And.right (And.right h))) Bool.not_true Bool.false_or Bool.and_self])))
 ;; a comps-only edit
 (a/theorem gh-comps [w :- World, w2 :- World]
-  (=> (= (:released w2) (:released w)) (= (:tasks w2) (:tasks w)) (= (:sources w2) (:sources w))
+  (=> (= (:released w2) (:released w)) (= (:base w2) (:base w)) (= (:tasks w2) (:tasks w)) (= (:sources w2) (:sources w))
       (=> (= (tbl-all h0-c (:comps w)) true) (= (tbl-all h0-c (:comps w2)) true))
       (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest w2) true))
-  (intros e1 e2 e3 hc h)
-  (exact (gh-mono w w2 e1 hc (fn [q :- (= (tbl-all h0-t (:tasks w)) true)] (Eq.trans (congrArg (tbl-all h0-t) e2) q))
+  (intros e1 eb e2 e3 hc h)
+  (exact (gh-mono w w2 e1 eb hc (fn [q :- (= (tbl-all h0-t (:tasks w)) true)] (Eq.trans (congrArg (tbl-all h0-t) e2) q))
            (fn [q :- (= (tbl-all h0-s (:sources w)) true)] (Eq.trans (congrArg (tbl-all h0-s) e3) q)) h)))
 
 (a/theorem beq0-eq [n :- Nat] (=> (= (Nat.beq n 0) true) (= n 0)) (intro h) (exact (Nat.eq_of_beq_eq_true h)))
@@ -275,25 +276,25 @@
                         hp :- (forall [c :- CompRow] (=> (= (h0-c c) true) (= (h0-c (f c)) true)))]
   (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (comp-upd w x f)) true))
   (intro h)
-  (exact (gh-comps w (comp-upd w x f) (rfl) (rfl) (rfl)
+  (exact (gh-comps w (comp-upd w x f) (rfl) (rfl) (rfl) (rfl)
            (fn [q :- (= (tbl-all h0-c (:comps w)) true)] (all-upd-keep CompRow comp-id x f h0-c hp (:comps w) q)) h)))
 (a/theorem gh-task-upd [w :- World, x :- Nat, f :- (=> TaskRow TaskRow),
                         hp :- (forall [t :- TaskRow] (=> (= (h0-t t) true) (= (h0-t (f t)) true)))]
   (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (task-upd w x f)) true))
   (intro h)
-  (exact (gh-mono w (task-upd w x f) (rfl) (fn [q :- (= (tbl-all h0-c (:comps w)) true)] q)
+  (exact (gh-mono w (task-upd w x f) (rfl) (rfl) (fn [q :- (= (tbl-all h0-c (:comps w)) true)] q)
            (fn [q :- (= (tbl-all h0-t (:tasks w)) true)] (all-upd-keep TaskRow task-id x f h0-t hp (:tasks w) q))
            (fn [q :- (= (tbl-all h0-s (:sources w)) true)] q) h)))
 (a/theorem gh-source-upd [w :- World, x :- Nat, f :- (=> SourceRow SourceRow),
                           hp :- (forall [s :- SourceRow] (=> (= (h0-s s) true) (= (h0-s (f s)) true)))]
   (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (source-upd w x f)) true))
   (intro h)
-  (exact (gh-mono w (source-upd w x f) (rfl) (fn [q :- (= (tbl-all h0-c (:comps w)) true)] q)
+  (exact (gh-mono w (source-upd w x f) (rfl) (rfl) (fn [q :- (= (tbl-all h0-c (:comps w)) true)] q)
            (fn [q :- (= (tbl-all h0-t (:tasks w)) true)] q)
            (fn [q :- (= (tbl-all h0-s (:sources w)) true)] (all-upd-keep SourceRow source-id x f h0-s hp (:sources w) q)) h)))
 (a/theorem gh-comp-del [w :- World, x :- Nat] (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (comp-del w x)) true))
   (intro h)
-  (exact (gh-comps w (comp-del w x) (rfl) (rfl) (rfl)
+  (exact (gh-comps w (comp-del w x) (rfl) (rfl) (rfl) (rfl)
            (fn [q :- (= (tbl-all h0-c (:comps w)) true)] (all-del-keep CompRow comp-id x h0-c (:comps w) q)) h)))
 (a/theorem gh-mark-edge [w :- World, x :- Nat] (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (mark-edge w x)) true))
   (intro h)
@@ -328,11 +329,11 @@
            (hc-same (comp-set-pending 0) (fn [c :- CompRow] (Eq.refl (:handles c)))) h)))
 (a/theorem gh-drop-edges [w :- World, p :- (=> EdgeRow Bool)] (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (drop-edges w p)) true))
   (intro h)
-  (exact (gh-comps w (drop-edges w p) (rfl) (rfl) (rfl)
+  (exact (gh-comps w (drop-edges w p) (rfl) (rfl) (rfl) (rfl)
            (fn [q :- (= (tbl-all h0-c (:comps w)) true)] (resync-h0 (tbl-filter p (:edges w)) (:comps w) q)) h)))
 (a/theorem gh-filter [w :- World, K :- (=> Nat Bool)] (=> (= (host-roots-revoked-handles-rest w) true) (= (host-roots-revoked-handles-rest (filter-world K w)) true))
   (intro h)
-  (exact (gh-mono w (filter-world K w) (rfl)
+  (exact (gh-mono w (filter-world K w) (rfl) (rfl)
            (fn [q :- (= (tbl-all h0-c (:comps w)) true)] (tbl-all-keep-same CompRow K comp-id h0-c (:comps w) q))
            (fn [q :- (= (tbl-all h0-t (:tasks w)) true)] (tbl-all-keep-same TaskRow K task-id h0-t (:tasks w) q))
            (fn [q :- (= (tbl-all h0-s (:sources w)) true)] (tbl-all-keep-same SourceRow K source-id h0-s (:sources w) q)) h)))
@@ -404,7 +405,7 @@
 (swap! (:renames GK) assoc 'well-formed-parts 'host-roots-revoked-parts
        'well-formed-insert-edge-fresh 'host-roots-revoked-insert-edge-fresh 'well-formed-insert-edge-checked 'host-roots-revoked-insert-edge-checked)
 
-(defpart GK :reads '[comps edges pending-act pins released sources tasks])
+(defpart GK :reads '[base comps edges pending-act pins released sources tasks])
 (prim! GK 'well-formed-edge-upd '(host-roots-revoked-rest-edge-upd w x f hk hc R))
 (prim! GK 'well-formed-mark-edge '(host-roots-revoked-rest-mark-edge w x R))
 (prim! GK 'well-formed-unmark-edge '(host-roots-revoked-rest-unmark-edge w x R))
@@ -540,7 +541,7 @@
           well-formed-transition-spawn             {well-formed-t4-spawn [(body-root w st hc)]}
           well-formed-transition-spawn-top         {well-formed-t4-spawn-top [hc]}
           well-formed-transition-host-await        {well-formed-t22-host-await [(host-await-root w _ hc)]}
-          well-formed-transition-handle-new        {well-formed-t-handle-new [hc]}
+          well-formed-transition-handle-new        {well-formed-t-handle-new-own [hc]}
           well-formed-transition-create-link       {well-formed-t-create-link [(cc-root w st hc)]}
           well-formed-transition-create-link-top   {well-formed-t-create-link-top [hc]}
           well-formed-transition-link-demand       {well-formed-t-link-demand [hc]}
@@ -597,14 +598,19 @@
   (simp only [t20-pin hg refuse]) (exact h)
   (simp only [t20-pin hg accept])
   (exact (host-roots-revoked-intro _ (well-formed-set-pins w (List.cons Nat x (:pins w)) (host-roots-revoked-well-formed w h)) (host-roots-revoked-set-pins-cons w x hr0 (host-roots-revoked-rest-of w h)))))
-;; Item.inherit: only while not released, which the facts do not constrain
+;; Item.inherit: only while not released, which the facts do not constrain (its handle zeroing keeps released)
+(a/theorem inherit-zero-rel [w :- World] (= (:released (inherit-zero w)) (:released w))
+  (simp only [inherit-zero])
+  (exact (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) source-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
+           (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) task-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
+             (nat-fold-frame Bool (fn [v :- World] (:released v)) comp-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)))))
 (a/theorem host-roots-revoked-t-inherit [w :- World, z :- Nat]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t-inherit w z))) true))
   (intro h)
   (cases hr (:released w))
   (case [false]
     (simp only [t-inherit hr accept])
-    (have e (= (:released (inherit-raw w z)) false)) (exact hr)
+    (have e (= (:released (inherit-raw w z)) false)) (exact (Eq.trans (inherit-zero-rel w) hr))
     (have p (= (host-roots-revoked-pending-rest (inherit-raw w z)) true))
     (simp only [host-roots-revoked-pending-rest e Bool.not_false Bool.true_or])
     (exact (host-roots-revoked-intro _ (well-formed-inherit-raw w z (host-roots-revoked-well-formed w h))
@@ -674,7 +680,7 @@
     (exact (tbl-all-upd SourceRow source-id y source-no-handles _ _ hin hout (:sources w) h))))
 
 ;; the folds are frames for the other tables (`ff-<field>-<fold>`)
-(doseq [[fld ty] '[[comps (List CompRow)] [tasks (List TaskRow)] [sources (List SourceRow)] [released Bool]]
+(doseq [[fld ty] '[[comps (List CompRow)] [tasks (List TaskRow)] [sources (List SourceRow)] [released Bool] [base Nat]]
         fo '[comp-zero-handles task-zero-handles source-zero-handles pub-zero-handles]
         :when (not (#{'[comps comp-zero-handles] '[tasks task-zero-handles] '[sources source-zero-handles]} [fld fo]))]
   (let [k (keyword (name fld))]
@@ -682,7 +688,8 @@
              (~'= (~k (~'nat-fold ~fo ~'w ~'ys)) (~k ~'w))
              (~'exact (~'nat-fold-frame ~ty (~'fn [~'v :- ~'World] (~k ~'v)) ~fo (~'fn [~'v :- ~'World, ~'y :- ~'Nat] (~'Eq.refl (~k ~'v))) ~'ys ~'w))))))
 
-(a/theorem zero-handles-hz [w :- World] (= (hz-all (zero-handles w)) true)
+(a/theorem zero-handles-hz [w :- World] (=> (= (:base w) 0) (= (hz-all (zero-handles w)) true))
+  (intro hb)
   (have c0 (= (tbl-all (h0-or-c (tbl-ids comp-id (:comps w))) (:comps w)) true))
   (apply all-of-mem) (intros c hm) (simp only [h0-or-c (mem-ids-has CompRow comp-id c (:comps w) hm) Bool.or_true])
   (have t0 (= (tbl-all (h0-or-t (tbl-ids task-id (:tasks w))) (:tasks w)) true))
@@ -697,7 +704,8 @@
   (rw [ff-sources-task-zero-handles ff-sources-comp-zero-handles]) (exact s0)
   (have s2 := (fold-h0-s (tbl-ids source-id (:sources w)) _ s1))
   (simp only [zero-handles hz-all ff-comps-pub-zero-handles ff-comps-source-zero-handles ff-comps-task-zero-handles
-              ff-tasks-pub-zero-handles ff-tasks-source-zero-handles ff-sources-pub-zero-handles c1 t2 s2 Bool.and_self]))
+              ff-tasks-pub-zero-handles ff-tasks-source-zero-handles ff-sources-pub-zero-handles c1 t2 s2
+              ff-base-pub-zero-handles ff-base-source-zero-handles ff-base-task-zero-handles ff-base-comp-zero-handles hb Nat.beq_refl Bool.and_self]))
 
 (a/theorem zero-handles-rel [w :- World] (= (:released (zero-handles w)) (:released w))
   (simp only [zero-handles ff-released-pub-zero-handles ff-released-source-zero-handles ff-released-task-zero-handles ff-released-comp-zero-handles]))
@@ -721,7 +729,7 @@
   (have k0 := (gk0-zero-handles _ (host-roots-revoked-pending-rest-revoke w (host-roots-revoked-rest-k0 w (host-roots-revoked-rest-of w h)))))
   (have hr (= (:released (zero-handles (revoke-roots w))) true)) (exact (Eq.trans (zero-handles-rel _) (rfl)))
   (have g (= (host-roots-revoked-handles-rest (zero-handles (revoke-roots w))) true))
-  (simp only [host-roots-revoked-handles-rest hr (zero-handles-hz (revoke-roots w)) Bool.or_true])
+  (simp only [host-roots-revoked-handles-rest hr (zero-handles-hz (revoke-roots w) (rfl)) Bool.or_true])
   (exact (host-roots-revoked-intro _ (well-formed-zero-handles _ (well-formed-revoke-roots w (host-roots-revoked-well-formed w h))) (host-roots-revoked-rest-mk _ k0 g))))
 
 ;; T21 (`t21-release-world`): revoke, zero the handles, then the wind-down (`wind-start`'s resource cancels,

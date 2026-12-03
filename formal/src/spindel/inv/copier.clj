@@ -2392,22 +2392,22 @@
   (have u3 := (nat-nodup-app-right _ _ u2))
   (have u4 := (nat-nodup-app-right _ _ u3))
   (have u5 := (nat-nodup-app-right _ _ u4))
-  (cases a1 (tbl-any (adm-comp (:id e)) (:comps w)))
+  (cases a1 (tbl-any (adm-comp (:base w) (:id e)) (:comps w)))
   (case [true]
-    (have m := (any-has-id CompRow comp-id (adm-comp (:id e)) (:id e)
-                 (fn [c :- CompRow, hc :- (= (adm-comp (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:comps w) a1))
+    (have m := (any-has-id CompRow comp-id (adm-comp (:base w) (:id e)) (:id e)
+                 (fn [c :- CompRow, hc :- (= (adm-comp (:base w) (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:comps w) a1))
     (exact (False.elim (not-both (edge-id e) _ _ u1 m (mem-app-r _ _ _ (mem-app-r _ _ _ (mem-app-r _ _ _ (mem-app-l _ _ _ he))))))))
   (case [false]
-    (cases a2 (tbl-any (adm-source (:id e)) (:sources w)))
+    (cases a2 (tbl-any (adm-source (:base w) (:id e)) (:sources w)))
     (case [true]
-      (have m := (any-has-id SourceRow source-id (adm-source (:id e)) (:id e)
-                   (fn [c :- SourceRow, hc :- (= (adm-source (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:sources w) a2))
+      (have m := (any-has-id SourceRow source-id (adm-source (:base w) (:id e)) (:id e)
+                   (fn [c :- SourceRow, hc :- (= (adm-source (:base w) (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:sources w) a2))
       (exact (False.elim (not-both (edge-id e) _ _ u4 m (mem-app-l _ _ _ he)))))
     (case [false]
-      (cases a3 (tbl-any (adm-task (:id e)) (:tasks w)))
+      (cases a3 (tbl-any (adm-task (:base w) (:id e)) (:tasks w)))
       (case [true]
-        (have m := (any-has-id TaskRow task-id (adm-task (:id e)) (:id e)
-                     (fn [c :- TaskRow, hc :- (= (adm-task (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:tasks w) a3))
+        (have m := (any-has-id TaskRow task-id (adm-task (:base w) (:id e)) (:id e)
+                     (fn [c :- TaskRow, hc :- (= (adm-task (:base w) (:id e) c) true)] (and-beq (:id c) (:id e) _ hc)) (:tasks w) a3))
         (exact (False.elim (not-both (edge-id e) _ _ u2 m (mem-app-r _ _ _ (mem-app-r _ _ _ (mem-app-l _ _ _ he)))))))
       (case [false] (simp only [admitted a1 a2 a3 Bool.or_self])))))
 
@@ -2562,30 +2562,30 @@
       (simp only [tbl-upd hx]) (rw [e (hfg h hq)]))))
 
 (a/theorem demote-row-idle-upd [w :- World, cid :- Nat, c :- CompRow, vs :- (List Valid)]
-  (=> (= (well-formed w) true) (= (comp-find w cid) (Option.some CompRow c)) (= (demote-idle c) true)
-      (= (comp-upd w cid (comp-demote-row vs)) (comp-upd w cid (comp-make-idle vs))))
+  (=> (= (well-formed w) true) (= (comp-find w cid) (Option.some CompRow c)) (= (demote-idle (:base w) c) true)
+      (= (comp-upd w cid (comp-demote-row (:base w) vs)) (comp-upd w cid (comp-make-idle vs))))
   (intros h hf hd)
   (have hm := (tbl-find-mem CompRow comp-id cid c (:comps w) hf))
   (have ei (= (comp-id c) cid)) (exact (tbl-find-id CompRow comp-id cid c (:comps w) hf))
-  (have u := (uniq-all CompRow comp-id demote-idle c (:comps w) (comps-nodup w h) hm hd))
+  (have u := (uniq-all CompRow comp-id (demote-idle (:base w)) c (:comps w) (comps-nodup w h) hm hd))
   (rw [ei] at u)
   (simp only [comp-upd])
-  (rw [(tbl-upd-congr CompRow comp-id cid (comp-demote-row vs) (comp-make-idle vs) demote-idle
-         (fn [r :- CompRow, hr :- (= (demote-idle r) true)] (comp-demote-row-idle vs r hr)) (:comps w) u)]))
+  (rw [(tbl-upd-congr CompRow comp-id cid (comp-demote-row (:base w) vs) (comp-make-idle vs) (demote-idle (:base w))
+         (fn [r :- CompRow, hr :- (= (demote-idle (:base w) r) true)] (comp-demote-row-idle (:base w) vs r hr)) (:comps w) u)]))
 
-(a/defn demote-tomb [c :- CompRow] Bool (Bool.not (demote-idle c)))
+(a/defn demote-tomb [b :- Nat, c :- CompRow] Bool (Bool.not (demote-idle b c)))
 (a/theorem demote-row-tomb-upd [w :- World, cid :- Nat, c :- CompRow, vs :- (List Valid)]
-  (=> (= (well-formed w) true) (= (comp-find w cid) (Option.some CompRow c)) (= (demote-idle c) false)
-      (= (comp-upd w cid (comp-demote-row vs)) (comp-upd w cid comp-tomb-row)))
+  (=> (= (well-formed w) true) (= (comp-find w cid) (Option.some CompRow c)) (= (demote-idle (:base w) c) false)
+      (= (comp-upd w cid (comp-demote-row (:base w) vs)) (comp-upd w cid comp-tomb-row)))
   (intros h hf hd)
   (have hm := (tbl-find-mem CompRow comp-id cid c (:comps w) hf))
   (have ei (= (comp-id c) cid)) (exact (tbl-find-id CompRow comp-id cid c (:comps w) hf))
-  (have hd2 (= (demote-tomb c) true)) (simp only [demote-tomb hd Bool.not_false])
-  (have u := (uniq-all CompRow comp-id demote-tomb c (:comps w) (comps-nodup w h) hm hd2))
+  (have hd2 (= (demote-tomb (:base w) c) true)) (simp only [demote-tomb hd Bool.not_false])
+  (have u := (uniq-all CompRow comp-id (demote-tomb (:base w)) c (:comps w) (comps-nodup w h) hm hd2))
   (rw [ei] at u)
   (simp only [comp-upd])
-  (rw [(tbl-upd-congr CompRow comp-id cid (comp-demote-row vs) comp-tomb-row demote-tomb
-         (fn [r :- CompRow, hr :- (= (demote-tomb r) true)] (comp-demote-row-tomb vs r (bnot-true _ hr))) (:comps w) u)]))
+  (rw [(tbl-upd-congr CompRow comp-id cid (comp-demote-row (:base w) vs) comp-tomb-row (demote-tomb (:base w))
+         (fn [r :- CompRow, hr :- (= (demote-tomb (:base w) r) true)] (comp-demote-row-tomb (:base w) vs r (bnot-true _ hr))) (:comps w) u)]))
 
 (a/theorem lexical-head-preserves-i9-res [w :- World, rid :- Nat, b :- LexicalBoundary, held :- Bool, index :- Nat]
   (=> (= (i9-res w) true) (= (i9-res (run-upd w rid (run-boundary b held index))) true))
