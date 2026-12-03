@@ -144,15 +144,15 @@
       (i15-settle-loop (settle-fuel w) (i15-settle-one g w d changed) next (settle-next w next d)))
     g))
 
-(a/defn i15-complete-event [g :- I15Ghost, w :- World, st :- Nat, res :- RunResult] I15Ghost
+(a/defn i15-complete-event [g :- I15Ghost, w :- World, st :- Nat, res :- RunResult, chg :- Bool] I15Ghost
   (match (tok-run w st) none g
     (some r) (match (comp-find w (:of r))
       (some c) (if (Nat.beq (:epoch r) (:epoch c))
                  (i15-settle-event (i15-publish g r c res)
                    (drop-edges (cancel-res (comp-upd (run-upd w (:id r) run-complete-row)
-                                                    (:id c) (comp-result-row res (:epoch r))) r)
+                                                    (:id c) (comp-result-row res chg (:epoch r))) r)
                                (keep-completed-edge c))
-                   (:id c) (Bool.not (res-same res (:result c))))
+                   (:id c) (Bool.not (res-keep chg res (:result c))))
                  (i15-publish g r c res))
       none (match (task-find w (:of r)) none g
              (some k) (i15-ordered-deliveries (fire-edge res) g
@@ -194,7 +194,7 @@
       (await st ds m k fresh mine) (i15-await-event g w st ds m k mine)
       (track st x k fresh) (i15-track-event g w st x)
       (dispatch-comp c fresh) (i15-dispatch-event g w (:world out) c fresh)
-      (complete st tag val) (i15-complete-event g w st (RunResult.mk tag val))
+      (complete st tag val chg) (i15-complete-event g w st (RunResult.mk tag val) chg)
       _ g)
     g))
 

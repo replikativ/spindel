@@ -117,7 +117,7 @@
 ;; basis) ended with result none and no run, against I10 ("a task has a run until it
 ;; completes"). The model now refuses such a malformed item (`complete-refused`).
 (deftest complete-tag-none-refused
-  (let [items (into base [[21 6] [15 6 1 14 [] false] [20 6 1 3] [21 15] [20 15 0 5]])
+  (let [items (into base [[21 6] [15 6 1 14 [] false] [20 6 1 3 false] [21 15] [20 15 0 5 false]])
         n (count items)
         w (reduce (fn [w [i it]]
                     (let [o (en/world-step w it)]
@@ -145,11 +145,11 @@
    [17 10 12]           ; start 10: run 12, run scope 13
    [21 12]
    [3 12 7 0 14]        ; run 12 tracks signal 7 (dep edge 14)
-   [20 12 1 5]          ; run 12 completes
+   [20 12 1 5 false]          ; run 12 completes
    [5 11]               ; unobserve: 10 is demoted (validity [(7, 0)])
    [25 3 9]             ; deliver 3: run 5 resumes
    [21 5]
-   [20 5 1 0]           ; task 4 completes: run 5 retires, scope 6 and signal 7 close
+   [20 5 1 0 false]           ; task 4 completes: run 5 retires, scope 6 and signal 7 close
    [4 10 1 15]])        ; observe 10 again: reactivation takes no edge onto the closed signal 7 (Z#51)
 
 (deftest literal-i5-reactivation-resolved

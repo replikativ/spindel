@@ -52,13 +52,13 @@
                          r (:next-id w) w (step! w [17 c r]) w (step! w [21 r])] [w c ob r]))
         [w c0 ob0 r0] (mk (reduce step! s/empty-world it/base))
         w (step! w [3 r0 3 1 (:next-id w)])
-        w (step! w [20 r0 1 5])]
+        w (step! w [20 r0 1 5 false])]
     (loop [i 0 w w prev c0 obs [ob0] cs [c0]]
       (if (= i n)
         [w prev obs cs]
         (let [[w c ob r] (mk w)
               w (reduce (fn [w _] (step! w [18 r [prev] 0 1 (:next-id w) []])) w (range m))
-              w (step! w [20 r 1 (+ 6 i)])]
+              w (step! w [20 r 1 (+ 6 i) false])]
           (recur (inc i) w c (conj obs ob) (conj cs c)))))))
 (deftest p6-validity-chain
   (let [[w top obs cs] (p6-chain 3 4)

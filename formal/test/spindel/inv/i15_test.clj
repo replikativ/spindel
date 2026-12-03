@@ -27,7 +27,7 @@
 (defn- coherent? [{:keys [world before ghost]}] (i15/i15-after before world (:results ghost)))
 
 (deftest stale-completion
-  (let [states (reductions step init (concat read-program [(t/write 3 5) (t/complete 6 s/res-ok 5)]))]
+  (let [states (reductions step init (concat read-program [(t/write 3 5) (t/complete 6 s/res-ok 5 false)]))]
     (is (every? coherent? states))
     (is (empty? (:results (:ghost (last states)))))
     (is (= 1 (:version (s/source-find (:world (last states)) 3))))))
@@ -50,7 +50,7 @@
    (t/create-source-top t/root s/sk-signal 41 4)
    (t/create-comp-top t/root 5 1 1)
    (t/observe 5 1 6) (t/start 5 7) (t/schedule 7)
-   (t/await* 7 [3 4] s/am-any 1 9 []) (t/complete 7 s/res-ok 31)])
+   (t/await* 7 [3 4] s/am-any 1 9 []) (t/complete 7 s/res-ok 31 false)])
 
 (deftest unfilled-loser-and-stale-delivered-edge
   (let [states (reductions step init await-any-program)
@@ -69,7 +69,7 @@
 
 (def skipped-read-program
   (into await-any-program [(t/write 3 31) (t/dispatch-comp 5 12)
-                           (t/schedule 12) (t/complete 12 s/res-ok 31)]))
+                           (t/schedule 12) (t/complete 12 s/res-ok 31 false)]))
 
 (deftest restart-releases-a-skipped-delivered-read
   (let [states (reductions step init skipped-read-program)
@@ -88,16 +88,16 @@
                   (t/create-source-top t/root s/sk-signal 30 4)
                   (t/create-comp-top t/root 5 1 1) (t/observe 5 1 6)
                   (t/start 5 7) (t/schedule 7)
-                  (t/track 7 3 10 9) (t/track 7 4 11 10) (t/complete 7 s/res-ok 50)
+                  (t/track 7 3 10 9) (t/track 7 4 11 10) (t/complete 7 s/res-ok 50 false)
                   (t/write 4 31) (t/write 4 32) (t/dispatch-comp 5 11)
-                  (t/schedule 11) (t/complete 11 s/res-ok 52)])
+                  (t/schedule 11) (t/complete 11 s/res-ok 52 false)])
         result (first (:results (:ghost (last states))))]
     (is (every? coherent? states))
     (is (= [[4 2 32] [3 0 20]] (mapv (juxt :debtor :version :value) (:reads result))))
     (is (< (:epoch (second (:reads result))) (:epoch result)))))
 
 (deftest model-replay-uses-body-evidence
-  (let [{:keys [world before]} (reduce step init (conj read-program (t/complete 6 s/res-ok 5)))
+  (let [{:keys [world before]} (reduce step init (conj read-program (t/complete 6 s/res-ok 5 false)))
         evidence {4 {:creditor 4 :epoch 1 :result [:ok 5]
                      :reads [{:debtor 3 :version 0 :epoch 1 :value 5}]}}]
     (is (replay/coherent? before world evidence))
@@ -105,7 +105,7 @@
 
 (def rewired-loser-program
   (into (pop skipped-read-program)
-        [(t/await* 12 [4 3] s/am-any 1 14 []) (t/complete 12 s/res-ok 41)]))
+        [(t/await* 12 [4 3] s/am-any 1 14 []) (t/complete 12 s/res-ok 41 false)]))
 
 (deftest revisited-await-member-that-loses-is-undelivered
   (let [states (reductions step init rewired-loser-program)
@@ -121,7 +121,7 @@
   [(t/create-source-top t/root s/sk-deferred 0 3) (t/deliver 3 42)
    (t/create-comp-top t/root 4 1 1) (t/observe 4 1 5)
    (t/start 4 6) (t/schedule 6)
-   (t/await* 6 [3] s/am-one 1 8 []) (t/complete 6 s/res-ok 42)])
+   (t/await* 6 [3] s/am-one 1 8 []) (t/complete 6 s/res-ok 42 false)])
 
 (deftest final-delivery-is-a-read-without-a-surviving-edge
   (let [states (reductions step init final-debtor-program)
@@ -147,7 +147,7 @@
   [(t/create-source-top t/root s/sk-deferred 0 3)
    (t/create-comp-top t/root 4 1 1) (t/observe 4 1 5) (t/start 4 6)
    (t/schedule 6) (t/await* 6 [3] s/am-one 1 8 []) (t/deliver 3 42)
-   (t/handle-drop 3) (t/schedule 6) (t/complete 6 s/res-ok 42)])
+   (t/handle-drop 3) (t/schedule 6) (t/complete 6 s/res-ok 42 false)])
 
 (deftest parked-final-delivery-keeps-its-payload
   (let [states (reductions step init parked-final-program)
@@ -163,7 +163,7 @@
   [(t/create-comp-top t/root 3 1 1) (t/create-comp-top t/root 4 2 2)
    (t/observe 4 1 5) (t/start 4 6) (t/schedule 6)
    (t/await* 6 [3] s/am-one 9 8 []) (t/start 3 10) (t/schedule 10)
-   (t/complete 10 s/res-ok 7) (t/schedule 6) (t/complete 6 s/res-ok 8)])
+   (t/complete 10 s/res-ok 7 false) (t/schedule 6) (t/complete 6 s/res-ok 8 false)])
 
 (deftest nested-settle-delivery-is-part-of-the-run-tape
   (let [states (reductions step init parked-settle-program)
@@ -178,8 +178,8 @@
   (let [items [(t/spawn-top t/root 1 3) (t/create-comp-top t/root 6 2 2)
                (t/observe 6 1 7) (t/start 6 8) (t/schedule 8)
                (t/await* 8 [3] s/am-one 1 10 []) (t/schedule 4)
-               (t/complete 4 s/res-err 29) (t/handle-drop 3) (t/schedule 8)
-               (t/complete 8 s/res-err 29)]
+               (t/complete 4 s/res-err 29 false) (t/handle-drop 3) (t/schedule 8)
+               (t/complete 8 s/res-err 29 false)]
         states (reductions step init items)
         {:keys [world ghost]} (last states)]
     (is (every? coherent? states))
@@ -188,4 +188,4 @@
                                              (:reads (first (:results ghost))))))))
 
 
-(def track-completion-program (conj read-program (t/complete 6 s/res-ok 5)))
+(def track-completion-program (conj read-program (t/complete 6 s/res-ok 5 false)))

@@ -134,9 +134,9 @@
 
 (tree/restate! GL '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold])
 
-(a/theorem i10-task-complete-body-mid [w :- World, r :- RunRow, res :- RunResult]
+(a/theorem i10-task-complete-body-mid [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (List.Mem r (:runs w)) (= (Nat.beq (:tag res) res-none) false) (= (i10-task w) true)
-      (= (i10-task (:world (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
+      (= (i10-task (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg))) true))
   (intros hm ht h)
   (have hs := (i10-task-well-formed w h))
   (have hs1 := (well-formed-run-upd w (:id r) run-complete-row run-complete-row-id hs))
@@ -161,16 +161,16 @@
     (case [true]
       (simp only [complete-body hc he complete-comp])
       (exact (i10-task-settle _ (:id c) _ (i10-task-drop-edges _ (keep-completed-edge c) (i10-task-cancel-res _ r
-               (i10-task-comp-upd _ (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) hg))))))))
+               (i10-task-comp-upd _ (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                 (comp-result-row-pending res chg (:epoch r)) hg))))))))
 
 (tree/restate! GL '[well-formed-retire-after well-formed-run-cascade well-formed-finalize-if-final])
 
-(a/theorem i10-task-complete-raw-hand [w :- World, r :- RunRow, res :- RunResult]
-  (=> (List.Mem r (:runs w)) (= (Nat.beq (:tag res) res-none) false) (= (i10-task w) true) (= (i10-task (complete-raw w r res)) true))
+(a/theorem i10-task-complete-raw-hand [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (List.Mem r (:runs w)) (= (Nat.beq (:tag res) res-none) false) (= (i10-task w) true) (= (i10-task (complete-raw w r res chg)) true))
   (intros hm ht h)
   (simp only [complete-raw])
-  (exact (i10-task-finalize-if-final _ (:of r) (i10-task-run-cascade _ _ (i10-task-retire-after _ (:id r) (i10-task-complete-body-mid w r res hm ht h))))))
+  (exact (i10-task-finalize-if-final _ (:of r) (i10-task-run-cascade _ _ (i10-task-retire-after _ (:id r) (i10-task-complete-body-mid w r res chg hm ht h))))))
 
 ;; ---- the raw step, and Rule R (the filter keeps every run that is not done: normalized, they are live)
 

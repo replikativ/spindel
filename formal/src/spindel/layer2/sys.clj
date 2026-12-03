@@ -188,7 +188,7 @@
     (start c fresh) false
     (await st ds m k fresh mine) false
     (dispatch-comp c fresh) false
-    (complete st tag val) false
+    (complete st tag val chg) false
     (schedule r) false
     (host-await d fresh) false
     (host-unawait e) false

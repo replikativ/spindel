@@ -1246,18 +1246,18 @@
   (exact (run-retirable-intro k w hs rest)))
 
 ;; T12 (complete-raw) with acts-parked: the run becomes done; cleanup or a retire job at the end of the cascade
-(a/theorem i1-runs-complete-raw [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (tbl-any (act-of-run (:id r)) (:acts w)) false) (= (acts-parked w) true) (= (i1-runs w) true) (= (i1-runs (complete-raw w r res)) true))
+(a/theorem i1-runs-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (tbl-any (act-of-run (:id r)) (:acts w)) false) (= (acts-parked w) true) (= (i1-runs w) true) (= (i1-runs (complete-raw w r res chg)) true))
   (intros hn hga h)
   (have h0 := (i1-runs-exempt-run-upd-x (List.nil Nat) w (:id r) run-complete-row run-complete-row-id rkr0-complete h))
-  (have h1 := (i1-runs-exempt-complete-body (List.cons Nat (:id r) (List.nil Nat)) _ r res h0))
+  (have h1 := (i1-runs-exempt-complete-body (List.cons Nat (:id r) (List.nil Nat)) _ r res chg h0))
   (have g0 := (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hn hga))
-  (have g1 := (acts-parked-complete-body _ r res g0))
+  (have g1 := (acts-parked-complete-body _ r res chg g0))
   (have g2 := (acts-parked-retire-after _ (:id r) g1))
   (have hs1 := (i1-runs-exempt-well-formed _ _ h1))
   (simp only [complete-raw])
   (apply (i1-runs-exempt-finalize-if-final (List.nil Nat) _ (:of r)))
-  (cases hf (run-find (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)))
+  (cases hf (run-find (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)))
   (case [none]
     (simp only [retire-after hf])
     (exact (i1-runs-exempt-run-cascade (List.nil Nat) _ _ (i1-runs-exempt-disch (:id r) (List.nil Nat) _ h1 (ne-of-none _ (:id r) hf)))))
@@ -1267,10 +1267,10 @@
       (simp only [retire-after hf hr])
       (exact (i1-runs-exempt-run-cascade (List.nil Nat) _ _ (i1-runs-exempt-cleanup-set (List.nil Nat) _ (:id r) _ h1))))
     (case [true]
-      (have g3 (= (acts-parked (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r))) true)) (exact g2)
+      (have g3 (= (acts-parked (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r))) true)) (exact g2)
       (simp only [retire-after hf hr] at g3)
       (simp only [retire-after hf hr])
-      (have hd := (jobs-nil _ (cascade-done-acts-parked _ (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res))
+      (have hd := (jobs-nil _ (cascade-done-acts-parked _ (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg))
                                                            (List.cons Job (Job.jretire (:id r)) (List.nil Job))) g3)))
       (have ne := (track-cascade (:id r) _ _ _ (run-retirable-of-find _ (:id r) r1 hs1 hf hr) (Or.inr (jr-last (:id r) _)) hd))
       (exact (i1-runs-exempt-disch (:id r) (List.nil Nat) _ (i1-runs-exempt-run-cascade (List.cons Nat (:id r) (List.nil Nat)) _ _ h1) ne)))))
@@ -1289,7 +1289,7 @@
     (case [none] (simp only [retire-one hf hf1]) (exact hp))
     (case [some r1]
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
-      (case [true] (simp only [retire-one hf hf1 ha]) (exact (i1-runs-complete-raw _ r1 _ (retire-r1-noact w r r1 rid hf hf1) gp hp)))
+      (case [true] (simp only [retire-one hf hf1 ha]) (exact (i1-runs-complete-raw _ r1 _ _ (retire-r1-noact w r r1 rid hf hf1) gp hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (i1-runs-exempt-run-cascade (List.nil Nat) _ _ hp))))))
 (a/theorem i1-runs-t28-retire-local [w :- World, v :- Nat]
   (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (i1-runs (:world (t28-retire-local w v))) true))

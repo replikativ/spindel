@@ -69,7 +69,7 @@
    (start c fresh) false
    (await st ds m k fresh mine) false
    (dispatch-comp c fresh) false
-   (complete st tag val) false
+   (complete st tag val chg) false
    (schedule r) false
    (host-await d fresh) true
    (host-unawait e) true
@@ -271,7 +271,7 @@
         k1 (:next-id w), w (fixture/accepted-step w [15 st 1 k1 [] false])
         k2 (:next-id w), w (fixture/accepted-step w [15 st 2 k2 [] false])
         a (:next-id w), w (fixture/accepted-step w [18 st [k1 k2] s/am-any 511 a [k1 k2]])
-        w (fixture/accepted-step w [21 (inc k1)]), item [20 (:stamp (row w :runs (inc k1))) s/res-ok 1]]
+        w (fixture/accepted-step w [21 (inc k1)]), item [20 (:stamp (row w :runs (inc k1))) s/res-ok 1 false]]
     {:w w :f f :rid rid :k1 k1 :k2 k2 :a a :item item}))
 (defn loser-jobs [w0 w1]
   (rule/cancel-jobs (vec (mapcat #(engine/loser-runs w1 %)
@@ -344,7 +344,7 @@
     (is (not-any? #(= k2 (:debtor %)) (:edges after)))
     (is (not-any? #(and (= (:run (row after :tasks k2)) (:id %)) (retain/run-alive %)) (:runs after)))
     (let [normal (fixture/accepted-step w item), running (fixture/accepted-step normal [21 rid])
-          ended (fixture/accepted-step running [20 (:stamp (row running :runs rid)) s/res-ok 0])]
+          ended (fixture/accepted-step running [20 (:stamp (row running :runs rid)) s/res-ok 0 false])]
       (is (nil? (row ended :runs rid)))
       (is (false? (engine/any-resolved ended old))))
     (let [{cw :w cr :rid} (fixture/fixture :comp), generic-old (assoc old :run cr)]

@@ -241,7 +241,7 @@
   (start [c Nat] [fresh Nat])                                      ; T5
   (await [st Nat] [ds (List Nat)] [mode Nat] [k Nat] [fresh Nat] [mine (List Nat)]) ; T6
   (dispatch-comp [c Nat] [fresh Nat])                              ; T11
-  (complete [st Nat] [tag Nat] [val Nat])                          ; T12
+  (complete [st Nat] [tag Nat] [val Nat] [chg Bool])               ; T12 (chg: the engine recorded :changed)
   (schedule [r Nat])                                               ; scheduling choice (D0)
   (host-await [d Nat] [fresh Nat])                                 ; T22
   (host-unawait [e Nat])                                           ; T22
@@ -1445,7 +1445,7 @@
     (start c fresh) true
     (await st ds m k fresh mine) (run-tok-ok w st)
     (dispatch-comp c fresh) true
-    (complete st tag val) (run-tok-ok w st)
+    (complete st tag val chg) (run-tok-ok w st)
     (schedule r) true
     (host-await d fresh) true
     (host-unawait e) true

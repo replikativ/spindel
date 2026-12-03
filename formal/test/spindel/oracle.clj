@@ -571,11 +571,12 @@
                   k (if (or (nil? cont) (= :restart cont)) 0 cont)
                   fresh (if (and e (not (s/edge-has w e))) e (:next-id w))]
               {:item (item :track rid x k fresh)}))
-   ;; [:complete r tag] without a value (sample 1): the value from the committed entity
+   ;; [:complete r tag] without a value (sample 1): the value from the committed entity; no
+   ;; recorded decision (chg false)
    :complete (fn [{:keys [post]} [rid tag v]]
                (let [x (:of (row-of post :runs rid))
                      res (or (:result (row-of post :comps x)) (:result (row-of post :tasks x)))]
-                 {:item (item :complete rid (item-codes tag) (or v (second res) 0))}))
+                 {:item (item :complete rid (item-codes tag) (or v (second res) 0) false)}))
    ;; [:await r ds mode a]: cont from the committed activation (0 when the fast path removed
    ;; it); `mine` = the task debtors owned by r's scope (the engine's loser rule)
    :await (fn [{:keys [w post]} [rid ds mode aid]]
@@ -650,18 +651,26 @@
 
 ;; §11.4 recorded comparison outcomes. Where the engine decides by comparing user values, its item
 ;; ends with the outcome of that one comparison, :equal or :changed, and still carries the raw
-;; identity IDs. The model's own decision compares Nats (T12 `res-same`, T3/T4 `nat-list-eq`). On
-;; :equal the adapter hands it the entity's own pre-transition Nats from the model world before the
-;; item, so the model decides as the engine did without comparing values; on :changed the raw IDs,
-;; which differ from the entity's (the engine's comparisons are reflexive on identical objects).
+;; identity IDs. On :equal the adapter hands the model the entity's own pre-transition Nats from the
+;; model world before the item, so the model's Nat comparison (T3/T4 `nat-list-eq`, T12 `res-same`)
+;; agrees with the engine without comparing values. T12 also takes the decision itself (the item's
+;; `chg`, `res-keep`): value IDs are identities, and distinct objects can share one (the engine's
+;; control signals 1/2, a JS NaN), so a :changed completion may carry the cached value's ID.
 ;; The engine's equality is trusted: a comparison that answered wrongly is invisible here.
+;; Recorded outcomes are a table-format feature (`adapt` refuses them in the :legacy format).
 
 (defn- complete-outcome
-  "`[:complete r tag v ev]`, a current computation run: ev is the cutoff's outcome. :equal
-  completes with the cached value of r's computation (r's creditor) in the model world before."
-  [{:keys [w]} [rid tag v ev]]
-  (let [cached (when (= :equal ev) (some->> (s/run-find w rid) :of (s/comp-find w) :result :val))]
-    {:item (item :complete rid tag (if (some? cached) cached v))}))
+  "`[:complete r tag v ctl ev]`: every T12 item of the current engine. ctl is the control channel
+  (1 the engine's cancelled signal, 2 its closed signal, else 0; v is then the value's own identity
+  ID), ev the cutoff's outcome for a current computation run (:equal / :changed, a comparison that
+  threw counts as :changed) or :none (a task run, a stale computation run: no comparison).
+  `[:complete r tag v ev]` (round-3 table items, ctl 0). The model's value is the cached value of
+  r's computation in the model world before on :equal, else ctl when it is a control signal, else
+  v; its `chg` is ev = :changed."
+  [{:keys [w]} [rid tag v & more]]
+  (let [[ctl ev] (if (= 2 (count more)) more [0 (first more)])
+        cached (when (= :equal ev) (some->> (s/run-find w rid) :of (s/comp-find w) :result :val))]
+    {:item (item :complete rid tag (cond (some? cached) cached (pos? ctl) ctl :else v) (= :changed ev))}))
 
 (defn- create-comp-outcome
   "`[:create-comp r c inputs body ev]`, an adoption in a computation run: ev is the outcome of the
@@ -697,8 +706,14 @@
     (cond
       ;; an item ending in a recorded outcome (§11.4), before the arity match: a marked re-spawn
       ;; has the arity of a fork-local one
-      (and (outcome-adapters tag) (#{:equal :changed} (peek args)))
-      ((outcome-adapters tag) ctx args)
+      (and (outcome-adapters tag) (#{:equal :changed :none} (peek args)))
+      (if (= fmt :legacy)
+        (throw (ex-info (str "a recorded comparison outcome is a table-format feature; " (pr-str (into [tag] args))
+                             " is in a log read as :legacy")
+                        {:format fmt :item (into [tag] args)}))
+        ((outcome-adapters tag) ctx args))
+      ;; an unmarked T12 item `[:complete r tag v]` (logs before the recorded decision): chg false
+      (and (= mtag :complete) (= 3 (count args))) {:item (into [(:idx c)] (conj (mapv payload args) false))}
       (and (#{:create-comp :create-comp-top} mtag) (= 4 (count args)) (not (sequential? (nth args 2))))
       ((inputs-list mtag) ctx args)
       (and c (= (count args) (:arity c))) {:item (into [(:idx c)] (map payload args))}

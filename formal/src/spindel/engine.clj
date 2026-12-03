@@ -1454,16 +1454,21 @@
   (RunRow.mk (:id r) (:of r) (:stamp r) (:epoch r) (:scope r) act-done (:mode r) false
              (:effect-index r) (:finalizers r) (:resources r)))
 (a/theorem run-complete-row-id [r :- RunRow] (= (run-id (run-complete-row r)) (run-id r)) (rfl))
+;; T12's cutoff (§3.4 `=`): the item carries the engine's recorded decision `chg` (:changed). The
+;; result is kept (no version bump, settle unchanged) when the engine did not record a change and the
+;; opaque value Nats agree. Value Nats are identities (§11.4): two distinct objects can share one
+;; (the engine's control signals 1/2, a JS NaN), so `chg` alone can say changed.
 (a/defn res-same [a :- RunResult, b :- RunResult] Bool (Bool.and (Nat.beq (:tag a) (:tag b)) (Nat.beq (:val a) (:val b))))
-;; current run: result, version (+1 when it differs, `=` on the opaque value), done-epoch; the
+(a/defn res-keep [chg :- Bool, a :- RunResult, b :- RunResult] Bool (Bool.and (Bool.not chg) (res-same a b)))
+;; current run: result, version (+1 unless kept, `res-keep`), done-epoch; the
 ;; adoption ends with the run (Z#21: baselines discarded)
-(a/defn comp-result-row [res :- RunResult, ep :- Nat, c :- CompRow] CompRow
+(a/defn comp-result-row [res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) ep
-              (:pending c) (:rank c) (if (res-same res (:result c)) (:version c) (+ (:version c) 1)) res (:idle c)
+              (:pending c) (:rank c) (if (res-keep chg res (:result c)) (:version c) (+ (:version c) 1)) res (:idle c)
               (:validity c) (tbl-filter (creation-revisited c) (:basis c)) (List.nil Created) (List.nil AdoptBase) (:handles c) (:tomb c) (:restart c)
               (List.nil Nat) (List.nil PrefixRead) (:started c)))
-(a/theorem comp-result-row-id [res :- RunResult, ep :- Nat, c :- CompRow] (= (comp-id (comp-result-row res ep c)) (comp-id c)) (rfl))
-(a/theorem comp-result-row-pending [res :- RunResult, ep :- Nat, c :- CompRow] (= (:pending (comp-result-row res ep c)) (:pending c)) (rfl))
+(a/theorem comp-result-row-id [res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow] (= (comp-id (comp-result-row res chg ep c)) (comp-id c)) (rfl))
+(a/theorem comp-result-row-pending [res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow] (= (:pending (comp-result-row res chg ep c)) (:pending c)) (rfl))
 (a/defn task-result-row [res :- RunResult, t :- TaskRow] TaskRow (TaskRow.mk (:id t) (:owner t) (:run t) res (:handles t) (:inputs t) (:local t)))
 (a/theorem task-result-row-id [res :- RunResult, t :- TaskRow] (= (task-id (task-result-row res t)) (task-id t)) (rfl))
 
@@ -1478,43 +1483,43 @@
 ;; the edges a completed task fires: `on-task` (rule.clj), its wait creditors (activations
 ;; and host waits) and the dep edges of computations awaiting it
 
-(a/defn complete-comp [w :- World, r :- RunRow, c :- CompRow, res :- RunResult] Casc
-  (Casc.mk (settle (drop-edges (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r)
+(a/defn complete-comp [w :- World, r :- RunRow, c :- CompRow, res :- RunResult, chg :- Bool] Casc
+  (Casc.mk (settle (drop-edges (cancel-res (comp-upd w (:id c) (comp-result-row res chg (:epoch r))) r)
                               (keep-completed-edge c)) (:id c)
-                   (Bool.not (res-same res (:result c))))
+                   (Bool.not (res-keep chg res (:result c))))
            (cancel-jobs (released-runs w c))))
 (a/defn complete-task [w :- World, r :- RunRow, k :- Nat, res :- RunResult] Casc
   (Casc.mk (nat-fold (fire-edge res) (cancel-res (task-upd w k (task-result-row res)) r)
                      (tbl-scan edge-id (on-task k) (:edges w)))
            (cancel-jobs (owned-runs w (scope-subtree w (:scope r))))))
 ;; R done; by kind of entity; a stale computation run's result is discarded (W#1)
-(a/defn complete-body [w :- World, r :- RunRow, res :- RunResult] Casc
+(a/defn complete-body [w :- World, r :- RunRow, res :- RunResult, chg :- Bool] Casc
   (match (comp-find w (:of r))
     none (match (task-find w (:of r))
            none (Casc.mk w (List.nil Job))
            (some k) (complete-task w r (:id k) res))
-    (some c) (if (Nat.beq (:epoch r) (:epoch c)) (complete-comp w r c res) (Casc.mk w (List.nil Job)))))
+    (some c) (if (Nat.beq (:epoch r) (:epoch c)) (complete-comp w r c res chg) (Casc.mk w (List.nil Job)))))
 ;; then: cleanup[R] unless retirable, the cancels and T13 (cascade), T10 on the entity when it
 ;; is final (a completed task; a final computation)
 (a/defn retire-after [w :- World, rid :- Nat] World
   (match (run-find w rid)
     none w
     (some r) (if (retirable r) w (cleanup-set w rid (cleanup-rows-of w r)))))
-(a/defn complete-raw [w :- World, r :- RunRow, res :- RunResult] World
+(a/defn complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool] World
   (finalize-if-final
-    (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r))
-                 (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res))
+    (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r))
+                 (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg))
                               (List.cons Job (Job.jretire (:id r)) (List.nil Job))))
     (:of r)))
 
 (a/defn run-normal [r :- RunRow] Bool (Bool.and (run-alive r) (Nat.beq (:mode r) mode-normal)))
-(a/defn t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat] Outcome
+(a/defn t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (run-normal r) (accept (complete-raw w r (RunResult.mk tag v))) (refuse w))))
+    (some r) (if (run-normal r) (accept (complete-raw w r (RunResult.mk tag v) chg)) (refuse w))))
 
-(a/theorem well-formed-complete-body [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (well-formed w) true) (= (well-formed (:world (complete-body w r res))) true))
+(a/theorem well-formed-complete-body [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (:world (complete-body w r res chg))) true))
   (intro h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -1530,8 +1535,8 @@
     (case [true]
       (simp only [complete-body hc he complete-comp])
       (exact (well-formed-settle _ (:id c) _ (well-formed-drop-edges _ (keep-completed-edge c)
-               (well-formed-cancel-res _ r (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r))
-                 (comp-result-row-id res (:epoch r)) (comp-result-row-pending res (:epoch r)) h))))))))
+               (well-formed-cancel-res _ r (well-formed-comp-upd w (:id c) (comp-result-row res chg (:epoch r))
+                 (comp-result-row-id res chg (:epoch r)) (comp-result-row-pending res chg (:epoch r)) h))))))))
 
 (a/theorem well-formed-retire-after [w :- World, rid :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (retire-after w rid)) true))
@@ -1542,24 +1547,24 @@
   (simp only [retire-after hr ht]) (exact (well-formed-cleanup-set w rid _ h))
   (simp only [retire-after hr ht]) (exact h))
 
-(a/theorem well-formed-complete-raw [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (well-formed w) true) (= (well-formed (complete-raw w r res)) true))
+(a/theorem well-formed-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (complete-raw w r res chg)) true))
   (intro h)
   (have h0 := (well-formed-run-upd w (:id r) run-complete-row run-complete-row-id h))
   (simp only [complete-raw])
-  (exact (well-formed-finalize-if-final _ (:of r) (well-formed-run-cascade _ _ (well-formed-retire-after _ (:id r) (well-formed-complete-body _ r res h0))))))
+  (exact (well-formed-finalize-if-final _ (:of r) (well-formed-run-cascade _ _ (well-formed-retire-after _ (:id r) (well-formed-complete-body _ r res chg h0))))))
 
-(a/theorem well-formed-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (well-formed w) true) (= (well-formed (:world (t12-complete w st tag v))) true))
+(a/theorem well-formed-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t12-complete w st tag v chg))) true))
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
-  (simp only [t12-complete ht hn accept]) (exact (well-formed-complete-raw w r _ h)))
+  (simp only [t12-complete ht hn accept]) (exact (well-formed-complete-raw w r _ chg h)))
 
-(a/theorem t12-complete-refuse [w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (:accepted (t12-complete w st tag v)) false) (= (:world (t12-complete w st tag v)) w))
+(a/theorem t12-complete-refuse [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (:accepted (t12-complete w st tag v chg)) false) (= (:world (t12-complete w st tag v chg)) w))
   (intro ha)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse])
@@ -3705,7 +3710,7 @@
     (some r) (match (run-find (retire-pre w r) rid)
                none (retire-pre w r)
                (some r1) (if (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1))
-                             (complete-raw (retire-pre w r) r1 (task-final-res (retire-pre w r) (:of r1) (RunResult.mk res-err v)))
+                             (complete-raw (retire-pre w r) r1 (task-final-res (retire-pre w r) (:of r1) (RunResult.mk res-err v)) false)
                              (t13-retire (retire-pre w r) rid)))))
 (a/defn t28-retire-local [w :- World, v :- Nat] Outcome
   (if (tbl-any (run-of-local w) (:runs w))
@@ -3735,7 +3740,7 @@
     (case [none] (simp only [retire-one hf hf1]) (exact hp))
     (case [some r1]
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
-      (case [true] (simp only [retire-one hf hf1 ha]) (exact (well-formed-complete-raw _ r1 _ hp)))
+      (case [true] (simp only [retire-one hf hf1 ha]) (exact (well-formed-complete-raw _ r1 _ _ hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (well-formed-run-cascade _ _ hp))))))
 (a/theorem well-formed-t28-retire-local [w :- World, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t28-retire-local w v))) true))
@@ -3773,7 +3778,7 @@
     (start c fresh) (t5-start w c fresh)
     (await st ds m k fresh mine) (if (await-refused w st ds m) (refuse w) (t6-await w st ds m k fresh mine))
     (dispatch-comp c fresh) (t11-dispatch w c fresh)
-    (complete st tag val) (if (complete-refused w st tag) (refuse w) (t12-complete w st tag val))
+    (complete st tag val chg) (if (complete-refused w st tag) (refuse w) (t12-complete w st tag val chg))
     (schedule r) (t-schedule w r)
     (host-await d fresh) (if (host-await-refused w d) (refuse w) (t22-host-await w d fresh))
     (host-unawait e) (t22-host-unawait w e)
@@ -3833,7 +3838,7 @@
     (start c fresh) false
     (await st ds m k fresh mine) false
     (dispatch-comp c fresh) false
-    (complete st tag val) false
+    (complete st tag val chg) false
     (schedule r) false
     (host-await d fresh) true
     (host-unawait e) true
@@ -3930,8 +3935,8 @@
   (simp only [hc]) (exact (well-formed-t6-await w _ _ _ _ _ _ h))
   (simp only [hc refuse]) (exact h)
   (exact (well-formed-t11-dispatch w _ _ h))
-  (rename_i st tag v) (cases hc (complete-refused w st tag))
-  (simp only [hc]) (exact (well-formed-t12-complete w _ _ _ h))
+  (rename_i st tag v chg) (cases hc (complete-refused w st tag))
+  (simp only [hc]) (exact (well-formed-t12-complete w _ _ _ _ h))
   (simp only [hc refuse]) (exact h)
   (exact (well-formed-t-schedule w _ h))
   (rename_i d fresh) (cases hc (host-await-refused w d))
@@ -4033,8 +4038,8 @@
   (simp only [hc] at ha) (simp only [hc]) (exact (t6-await-refuse w _ _ _ _ _ _ ha))
   (simp only [hc refuse])
   (exact (t11-dispatch-refuse w _ _ ha))
-  (rename_i st tag v) (cases hc (complete-refused w st tag))
-  (simp only [hc] at ha) (simp only [hc]) (exact (t12-complete-refuse w _ _ _ ha))
+  (rename_i st tag v chg) (cases hc (complete-refused w st tag))
+  (simp only [hc] at ha) (simp only [hc]) (exact (t12-complete-refuse w _ _ _ _ ha))
   (simp only [hc refuse])
   (exact (t-schedule-refuse w _ ha))
   (rename_i d fresh) (cases hc (host-await-refused w d))

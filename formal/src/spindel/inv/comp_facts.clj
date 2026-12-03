@@ -1180,24 +1180,24 @@
 (a/defn comp-facts-cce [w :- World, r :- RunRow] Bool
   (match (comp-find w (:of r)) none false (some c) (Nat.beq (:epoch r) (:epoch c))))
 
-(a/theorem comp-facts-result-c [rs :- (List RunRow), n :- Nat, c :- CompRow, ep :- Nat, res :- RunResult]
+(a/theorem comp-facts-result-c [rs :- (List RunRow), n :- Nat, c :- CompRow, ep :- Nat, res :- RunResult, chg :- Bool]
   (=> (= (comp-facts-c rs n (gdkey c)) true) (= ep (:epoch c)) (= (tbl-all (comp-facts-noal (:id c) (:epoch c)) rs) true)
-      (= (comp-facts-c rs n (gdkey (comp-result-row res ep c))) true))
+      (= (comp-facts-c rs n (gdkey (comp-result-row res chg ep c))) true))
   (intros hc he hn)
   (have p := (comp-facts-c-parts _ _ _ hc))
   (have dl := (And.left p)) (simp only [comp-facts-dle gdkey Bool.and_eq_true] at dl)
-  (have g1 (= (comp-facts-dle (gdkey (comp-result-row res ep c))) true))
+  (have g1 (= (comp-facts-dle (gdkey (comp-result-row res chg ep c))) true))
   (simp only [comp-facts-dle gdkey comp-result-row he comp-facts-ble-refl (And.right dl) Bool.and_self])
-  (have g4 (= (comp-facts-cde rs (gdkey (comp-result-row res ep c))) true))
+  (have g4 (= (comp-facts-cde rs (gdkey (comp-result-row res chg ep c))) true))
   (simp only [comp-facts-cde gdkey comp-result-row he Nat.beq_refl Bool.not_true Bool.false_or])
   (apply (tbl-all-mono RunRow _ _ _ rs hn))
   (intros q hq) (simp only [comp-facts-noal] at hq) (simp only [comp-facts-ncur]) (exact hq)
   (exact (comp-facts-c-intro _ _ _ g1 (And.left (And.right p)) (And.left (And.right (And.right p))) g4)))
 
 (tree/restate! GD '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-nat-fold well-formed-fire-edge well-formed-task-upd])
-(a/theorem comp-facts-complete-body [w :- World, r :- RunRow, res :- RunResult]
+(a/theorem comp-facts-complete-body [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true) (= (comp-facts w) true)
-      (= (comp-facts (:world (complete-body w r res))) true))
+      (= (comp-facts (:world (complete-body w r res chg))) true))
   (intros hpre h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -1220,16 +1220,16 @@
       (have p := (gdk-parts _ _ _ (comp-facts-rest-of w h)))
       (have q := (And.right p)) (rw [all-gdkeys] at q)
       (have hc0 := (tbl-all-mem CompRow (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey x))) c (:comps w) q mc))
-      (have u := (comp-facts-same-id w c (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey (comp-result-row res (:epoch r) x)))) hs mc
-                   (comp-facts-result-c (:runs w) (:next-id w) c (:epoch r) res hc0 ee hn)))
-      (have r1 (= (comp-facts-rest (comp-upd w (:id c) (comp-result-row res (:epoch r)))) true))
-      (show (= (gdk (gdkeys (tbl-upd comp-id (:id c) (comp-result-row res (:epoch r)) (:comps w))) (:runs w) (:next-id w)) true))
+      (have u := (comp-facts-same-id w c (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey (comp-result-row res chg (:epoch r) x)))) hs mc
+                   (comp-facts-result-c (:runs w) (:next-id w) c (:epoch r) res chg hc0 ee hn)))
+      (have r1 (= (comp-facts-rest (comp-upd w (:id c) (comp-result-row res chg (:epoch r)))) true))
+      (show (= (gdk (gdkeys (tbl-upd comp-id (:id c) (comp-result-row res chg (:epoch r)) (:comps w))) (:runs w) (:next-id w)) true))
       (simp only [gdk (And.left p) Bool.true_and])
       (rw [all-gdkeys])
-      (exact (comp-facts-upd-same (:id c) (comp-result-row res (:epoch r)) _ _
+      (exact (comp-facts-upd-same (:id c) (comp-result-row res chg (:epoch r)) _ _
                (fn [x :- CompRow, hx :- (= (comp-facts-c (:runs w) (:next-id w) (gdkey x)) true)] hx) (:comps w) q u))
-      (have h1 := (comp-facts-intro _ (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                                (comp-result-row-pending res (:epoch r)) hs) r1))
+      (have h1 := (comp-facts-intro _ (well-formed-comp-upd w (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                                (comp-result-row-pending res chg (:epoch r)) hs) r1))
       (simp only [complete-body hc he complete-comp])
       (exact (comp-facts-settle _ (:id c) _ (comp-facts-drop-edges _ (keep-completed-edge c) (comp-facts-cancel-res _ r h1)))))))
 
@@ -1284,8 +1284,8 @@
           (rw [e2] at hi) (simp [Nat.beq_refl] at hi))))))
 
 (tree/restate! GD '[well-formed-finalize-if-final well-formed-retire-after well-formed-run-cascade])
-(a/theorem comp-facts-complete-raw [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-u1 r) (:runs w))) true) (= (comp-facts w) true) (= (comp-facts (complete-raw w r res)) true))
+(a/theorem comp-facts-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-u1 r) (:runs w))) true) (= (comp-facts w) true) (= (comp-facts (complete-raw w r res chg)) true))
   (intros hpre h)
   (have h0 := (comp-facts-run-upd-m w (:id r) run-complete-row run-complete-row-id run-complete-row-grm h))
   (have ce (= (comp-facts-cce (run-upd w (:id r) run-complete-row) r) (comp-facts-cce w r))) (rfl)
@@ -1298,7 +1298,7 @@
     (simp only [ce hc Bool.not_true Bool.false_or])
     (exact (comp-facts-noal-upd r (:runs w) hpre)))
   (simp only [complete-raw])
-  (exact (comp-facts-finalize-if-final _ (:of r) (comp-facts-run-cascade _ _ (comp-facts-retire-after _ (:id r) (comp-facts-complete-body _ r res p2 h0))))))
+  (exact (comp-facts-finalize-if-final _ (:of r) (comp-facts-run-cascade _ _ (comp-facts-retire-after _ (:id r) (comp-facts-complete-body _ r res chg p2 h0))))))
 (tree/restate! GD '[well-formed-retire-pre well-formed-run-cascade])
 (a/theorem comp-facts-retire-one [v :- Nat, w :- World, rid :- Nat]
   (=> (= (comp-facts w) true) (= (comp-facts (retire-one v w rid)) true))
@@ -1318,18 +1318,18 @@
       (case [true] (simp only [retire-one hf hf1 ha]) (have hnc := (local-run-nocomp _ r1 (comp-facts-well-formed _ hp) (bool-and-right _ _ ha)))
       (have pre (= (Bool.or (Bool.not (comp-facts-cce (retire-pre w r) r1)) (tbl-all (comp-facts-u1 r1) (:runs (retire-pre w r)))) true))
       (simp only [comp-facts-cce hnc Bool.not_false Bool.true_or])
-      (exact (comp-facts-complete-raw _ r1 _ pre hp)))
+      (exact (comp-facts-complete-raw _ r1 _ _ pre hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (comp-facts-run-cascade _ _ hp))))))
 
-(a/theorem comp-facts-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (i10-current w) true) (= (comp-facts w) true) (= (comp-facts (:world (t12-complete w st tag v))) true))
+(a/theorem comp-facts-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (i10-current w) true) (= (comp-facts w) true) (= (comp-facts (:world (t12-complete w st tag v chg))) true))
   (intros hg h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
   (simp only [t12-complete ht hn accept])
-  (exact (comp-facts-complete-raw w r _ (comp-facts-u1-of-i10-current w r hg (And.left (tok-facts w st r ht))) h)))
+  (exact (comp-facts-complete-raw w r _ chg (comp-facts-u1-of-i10-current w r hg (And.left (tok-facts w st r ht))) h)))
 
 ;; ---- reactivation (done-epoch := epoch on an idle computation): no alive run (i7-idle's a7, threaded)
 (a/theorem comp-facts-noal-idle [w :- World, c :- CompRow]

@@ -31,15 +31,15 @@
 ;; 2 + |edges| (every pop comes from a distinct marked edge, unmarked by its debtor's settle).
 (def settle-dup
   (into it/base
-        [[14 2 14 [1] 1] [4 14 1 15] [17 14 16] [21 16] [3 16 3 1 18] [20 16 1 5]   ; 14 tracks signal 3
+        [[14 2 14 [1] 1] [4 14 1 15] [17 14 16] [21 16] [3 16 3 1 18] [20 16 1 5 false]   ; 14 tracks signal 3
          [14 2 19 [1] 1] [4 19 1 20] [17 19 21] [21 21]
          [18 21 [14] 0 1 23 []] [18 21 [14] 0 1 25 []] [18 21 [14] 0 1 27 []] [18 21 [14] 0 1 29 []]
          [18 21 [14] 0 1 31 []] [18 21 [14] 0 1 33 []] [18 21 [14] 0 1 35 []] [18 21 [14] 0 1 37 []]
-         [20 21 1 6]                                                                  ; 19: eight dep edges on 14
-         [14 2 39 [1] 1] [4 39 1 40] [17 39 41] [21 41] [18 41 [19] 0 1 43 []] [20 41 1 7]   ; 39 awaits 19
-         [14 2 45 [1] 1] [4 45 1 46] [17 45 47] [21 47] [18 47 [39] 0 1 49 []] [20 47 1 8]   ; 45 awaits 39
+         [20 21 1 6 false]                                                                  ; 19: eight dep edges on 14
+         [14 2 39 [1] 1] [4 39 1 40] [17 39 41] [21 41] [18 41 [19] 0 1 43 []] [20 41 1 7 false]   ; 39 awaits 19
+         [14 2 45 [1] 1] [4 45 1 46] [17 45 47] [21 47] [18 47 [39] 0 1 49 []] [20 47 1 8 false]   ; 45 awaits 39
          [2 3 0]                                                                      ; write: mark
-         [19 14 51] [21 51] [3 51 3 1 53] [20 51 1 5]]))                              ; 14 re-runs, same result
+         [19 14 51] [21 51] [3 51 3 1 53] [20 51 1 5 false]]))                              ; 14 re-runs, same result
 
 (deftest settle-fuel-duplicates
   (let [w (reduce (fn [w item]
@@ -60,12 +60,12 @@
 ;; their old results (stale). The fuel now counts the validity entries.
 (def react-dup
   (into it/base
-        [[14 2 14 [1] 1] [4 14 1 15] [17 14 16] [21 16] [3 16 3 1 18] [20 16 1 5]   ; 14 tracks 3
-         [14 2 19 [1] 1] [4 19 1 20] [17 19 21] [21 21] [18 21 [14] 0 1 23 []] [20 21 1 6]  ; 19 awaits 14
+        [[14 2 14 [1] 1] [4 14 1 15] [17 14 16] [21 16] [3 16 3 1 18] [20 16 1 5 false]   ; 14 tracks 3
+         [14 2 19 [1] 1] [4 19 1 20] [17 19 21] [21 21] [18 21 [14] 0 1 23 []] [20 21 1 6 false]  ; 19 awaits 14
          [14 2 25 [1] 1] [4 25 1 26] [17 25 27] [21 27]
          [18 27 [19] 0 1 29 []] [18 27 [19] 0 1 31 []] [18 27 [19] 0 1 33 []] [18 27 [19] 0 1 35 []]
          [18 27 [19] 0 1 37 []] [18 27 [19] 0 1 39 []] [18 27 [19] 0 1 41 []] [18 27 [19] 0 1 43 []]
-         [20 27 1 7]                                                                  ; 25: eight edges on 19
+         [20 27 1 7 false]                                                                  ; 25: eight edges on 19
          [5 26] [5 20] [5 15]                                                         ; all three demoted
          [4 25 1 45]]))                                                               ; reactivation of 25
 
@@ -98,10 +98,10 @@
   (into it/base
         [[1 2 0 0 14] [1 2 0 0 15]                                          ; signals 14, 15
          [14 2 16 [1] 1] [4 16 1 17] [17 16 18] [21 18]
-         [18 18 [14 15] 1 1 20 []] [20 18 1 5]                              ; 16: await-all [14 15] (edges 21, 22), live
-         [14 2 23 [1] 1] [4 23 1 24] [17 23 25] [21 25] [18 25 [16] 0 1 27 []] [20 25 1 6]  ; 23 awaits 16 (edge 28)
+         [18 18 [14 15] 1 1 20 []] [20 18 1 5 false]                              ; 16: await-all [14 15] (edges 21, 22), live
+         [14 2 23 [1] 1] [4 23 1 24] [17 23 25] [21 25] [18 25 [16] 0 1 27 []] [20 25 1 6 false]  ; 23 awaits 16 (edge 28)
          [2 14 7] [2 15 8]                                                  ; both edges of 16 fired; 28 marked
-         [19 16 29] [21 29] [20 29 1 5]]))                                  ; 16 restarts (entry 21), completes: live
+         [19 16 29] [21 29] [20 29 1 5 false]]))                                  ; 16 restarts (entry 21), completes: live
 
 (defn- find-row [w t id] (first (filter #(= id (:id %)) (get w t))))
 (defn- cone [w c0]
@@ -141,7 +141,7 @@
     ;; A separate branch revisits 21 before completing. Keep a non-vacuous
     ;; L5 check for a dependent waiting on a dirty, eligible computation.
     (let [w3 (reduce (fn [w item] (let [o (en/world-step w item)] (is (true? (:accepted o)) (pr-str item)) (:world o)))
-                     pre [[3 29 14 1 0] [20 29 1 5] [2 15 9] [2 14 10] [21 6] [20 6 1 1] [21 9] [20 9 1 1]])   ; write 14, quiesce
+                     pre [[3 29 14 1 0] [20 29 1 5 false] [2 15 9] [2 14 10] [21 6] [20 6 1 1 false] [21 9] [20 9 1 1 false]])   ; write 14, quiesce
           c16 (find-row w3 :comps 16)]
       (is (true? (:marked (find-row w3 :edges 28))) "a write to 14 fires E: 16 invalidated, 28 marked")
       (is (and (not (live? c16)) (en/needs-run w3 c16) (en/eligible w3 c16)) "16 is dirty, needs-run and eligible")

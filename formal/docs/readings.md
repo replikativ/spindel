@@ -711,6 +711,19 @@ to 8 allocated ids in one item is absorbed rather than reported. Generated runs 
 `align` is not used there. Assessment: **sound** for the legacy samples, and the reason new samples
 should carry the allocator trace.
 
+**O-6.** T12's `=` cutoff (§3.4) is the engine's recorded decision, not a comparison of value IDs. The
+model item is `complete st tag val chg` with `chg` = the engine recorded `:changed`; the current
+computation run keeps its version and settles unchanged iff `res-keep chg res old` (not `chg` and the
+value Nats agree, `formal/src/spindel/engine.clj` `res-keep`). Value IDs are identities (§11.4), so two
+distinct objects can share one: the engine's cancelled and closed signals (IDs 1 and 2, the item's
+control field `ctl`), and a JS NaN, which `=` does not equate with itself. `[:complete r tag v ctl ev]`
+adapts to `val` = the model's cached value of r's computation when `ev = :equal`, else `ctl` when it is
+a control signal, else `v`; `chg = (ev = :changed)`; `ev = :none` (task and stale runs) gives
+`chg = false`, which those runs ignore. Unmarked items of older logs take `chg = false`. Outcomes are a
+table-format feature: a marked item in a log read as `:legacy` is a format error. Assessment:
+**sound**; the engine's equality is trusted (§11.4), and a wrong decision is visible only downstream
+(version, cache identity, deliveries).
+
 ---
 
 ## Findings referred to above

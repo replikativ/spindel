@@ -1810,7 +1810,7 @@
           well-formed-t15-resource-ack         {well-formed-run-cascade [(acts-parked-ack-raw w z (:owner zr) hu hga)]}
           well-formed-t-slice-exit     {well-formed-run-cascade [(acts-parked-run-upd-free w rid run-fin-pop-end run-fin-pop-end-id (slice-exit-free w rid r hf hg hga) hga)]}
           well-formed-t12-complete              {well-formed-complete-raw [(acts-parked-free-of-tok w st r hga ht) hga]}
-          well-formed-complete-raw     {well-formed-run-cascade [(acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hn hga)))]}
+          well-formed-complete-raw     {well-formed-run-cascade [(acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res chg (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hn hga)))]}
           well-formed-retire-one       {well-formed-complete-raw [(retire-r1-noact w r r1 rid hf hf1) (acts-parked-retire-pre w r hga)]
                                 well-formed-run-cascade [(acts-parked-retire-pre w r hga)]}
           well-formed-cancel-pred {well-formed-cancel-predecessor [hga]

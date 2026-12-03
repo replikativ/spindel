@@ -708,9 +708,9 @@
              (:runs w) (And.right hz)))))
 
 (tree/restate! GSV '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold])
-(a/theorem savepoint-owner-alive-complete-body-mid [w :- World, r :- RunRow, res :- RunResult]
+(a/theorem savepoint-owner-alive-complete-body-mid [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (List.Mem r (:runs w)) (= (Bool.or (comp-has w (:of r)) (task-has w (:of r))) true) (= (savepoint-owner-alive w) true)
-      (= (savepoint-owner-alive (:world (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
+      (= (savepoint-owner-alive (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg))) true))
   (intros hm he h)
   (have hs := (savepoint-owner-alive-well-formed w h))
   (have hs1 := (well-formed-run-upd w (:id r) run-complete-row run-complete-row-id hs))
@@ -736,17 +736,17 @@
     (case [true]
       (simp only [complete-body hc hq complete-comp])
       (exact (savepoint-owner-alive-settle _ (:id c) _ (savepoint-owner-alive-drop-edges _ (keep-completed-edge c) (savepoint-owner-alive-cancel-res _ r
-               (savepoint-owner-alive-comp-upd _ (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) g))))))))
+               (savepoint-owner-alive-comp-upd _ (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                 (comp-result-row-pending res chg (:epoch r)) g))))))))
 
 (tree/restate! GSV '[well-formed-retire-after well-formed-run-cascade well-formed-finalize-if-final])
-(a/theorem savepoint-owner-alive-complete-raw [w :- World, r :- RunRow, res :- RunResult]
+(a/theorem savepoint-owner-alive-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (List.Mem r (:runs w)) (= (Bool.or (comp-has w (:of r)) (task-has w (:of r))) true) (= (savepoint-owner-alive w) true)
-      (= (savepoint-owner-alive (complete-raw w r res)) true))
+      (= (savepoint-owner-alive (complete-raw w r res chg)) true))
   (intros hm he h)
   (simp only [complete-raw])
   (exact (savepoint-owner-alive-finalize-if-final _ (:of r) (savepoint-owner-alive-run-cascade _ _ (savepoint-owner-alive-retire-after _ (:id r)
-           (savepoint-owner-alive-complete-body-mid w r res hm he h))))))
+           (savepoint-owner-alive-complete-body-mid w r res chg hm he h))))))
 
 ;; ---- T17: arm, then the generic park
 (tree/restate! GSV '[well-formed-take-park])

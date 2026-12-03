@@ -73,7 +73,7 @@
 (defn start [c fresh] [17 c fresh])
 (defn await* [st ds mode k fresh mine] [18 st (vec ds) mode k fresh (vec mine)])
 (defn dispatch-comp [c fresh] [19 c fresh])
-(defn complete [st tag v] [20 st tag v])
+(defn complete [st tag v chg] [20 st tag v chg])
 (defn schedule [r] [21 r])
 (defn host-await [d fresh] [22 d fresh])
 (defn host-unawait [e] [23 e])
@@ -165,7 +165,7 @@
     (step! w (fire edge s/res-ok 42) :refused)
     (step! w (fire edge s/res-err 1) :refused)
     (let [scheduled (step! started (schedule crun))
-          settled (step! scheduled (complete (stamp scheduled crun) s/res-ok 42))
+          settled (step! scheduled (complete (stamp scheduled crun) s/res-ok 42 false))
           cancelled (r/t14-cancel started crun false)]
       (is (= s/act-active (:act (find-row settled :runs rid))))
       (is (:accepted cancelled))
@@ -182,7 +182,7 @@
         w (step! w (schedule first-run))
         token (stamp w first-run)
         w (step! w (track token signal s/cont-restart (:next-id w)))
-        w (step! w (complete token s/res-ok 42))
+        w (step! w (complete token s/res-ok 42 false))
         debtor (:next-id w)
         w (step! w (create-comp-top root debtor [] 0))
         [task task-run w] (task-with-slice w)
@@ -219,7 +219,7 @@
       (let [[k2 rk2 w2] [(:next-id w) (inc (:next-id w)) (step! w (spawn-top root 8 (:next-id w)))]]
         (step! w2 (schedule rk2) :refused)))
     (testing "T12 on a task: result, run retired (Z#25: K.run cleared), its scope removed"
-      (let [w2 (step! w (complete (stamp w rk) s/res-ok 42))]
+      (let [w2 (step! w (complete (stamp w rk) s/res-ok 42 false))]
         (is (= [s/res-ok 42] ((juxt :tag :val) (:result (find-row w2 :tasks k)))))
         (is (nil? (find-row w2 :runs rk)))
         (is (= 0 (:run (find-row w2 :tasks k))))
@@ -237,7 +237,7 @@
     (is (= [(s/->Member (inc a) 0)] (vec (:members (find-row w :acts a)))) "edge id = act + 1")
     (testing "the child runs and completes; its wait creditor resumes"
       (let [w (step! w (schedule (inc c)))
-            w (step! w (complete (stamp w (inc c)) s/res-ok 5))]
+            w (step! w (complete (stamp w (inc c)) s/res-ok 5 false))]
         (is (nil? (find-row w :acts a)) "activation removed on resume")
         (is (nil? (find-row w :edges (inc a))) "wait member consumed")
         (is (= s/act-active (:act (find-row w :runs rk))))))))
@@ -256,7 +256,7 @@
         (is (= (+ a 2) (:next-id w)) "only one edge allocated")))
     (testing "one fire fills both slots and resumes"
       (let [w (step! w (schedule (inc c)))
-            w (step! w (complete (stamp w (inc c)) s/res-ok 5))]
+            w (step! w (complete (stamp w (inc c)) s/res-ok 5 false))]
         (is (nil? (find-row w :acts a)))
         (is (= s/act-active (:act (find-row w :runs rk))))))))
 
@@ -270,7 +270,7 @@
         a (:next-id w)
         w (step! w (await* (stamp w rk) [k1 k2] s/am-any 77 a [k1 k2]))
         w (step! w (schedule (inc k1)))
-        w (step! w (complete (stamp w (inc k1)) s/res-ok 1))]
+        w (step! w (complete (stamp w (inc k1)) s/res-ok 1 false))]
     (is (nil? (find-row w :acts a)) "any resumes on the first fill")
     (is (= s/act-active (:act (find-row w :runs rk))))
     (is (empty? (filter #(= k2 (:debtor %)) (:edges w))) "loser wait edge removed")
@@ -294,7 +294,7 @@
         _ (is (= [rc rc 1 0] ((juxt :run :stamp :epoch :effect-index)
                               (merge (find-row w :comps c) (select-keys (find-row w :runs rc) [:stamp :effect-index])))))
         w (step! w (track (stamp w rc) x 9 (:next-id w)))
-        w (step! w (complete (stamp w rc) s/res-ok 3))]
+        w (step! w (complete (stamp w rc) s/res-ok 3 false))]
     (is (true? (st/comp-live (find-row w :comps c))))
     (testing "adoption: equal inputs, nothing changes (Z#29: handles unchanged)"
       (let [w2 (step! w (create-comp-top root c 10 100))]
@@ -328,10 +328,10 @@
     (testing "a write before completion: invalidation, the running run is stale; its completion is discarded"
       (let [w2 (step! w (write x 5))
             _ (is (= 2 (:epoch (find-row w2 :comps c))))
-            w3 (step! w2 (complete (stamp w2 rc) s/res-ok 1))]
+            w3 (step! w2 (complete (stamp w2 rc) s/res-ok 1 false))]
         (is (= s/res-none (:tag (:result (find-row w3 :comps c)))) "stale result discarded")
         (is (nil? (find-row w3 :runs rc)) "the stale run retires")))
-    (let [w (step! w (complete (stamp w rc) s/res-ok 1))
+    (let [w (step! w (complete (stamp w rc) s/res-ok 1 false))
           w (step! w (write x 5))
           _ (is (= s/ph-fired (:phase (find-row w :edges ed))))
           rn (:next-id w)
@@ -348,7 +348,7 @@
             e2 (:next-id w)
             w (step! w (track (stamp w rc) x 9 e2))
             _ (is (= s/cont-restart (:cont (find-row w :edges e2))))
-            w (step! w (complete (stamp w rc) s/res-ok 1))
+            w (step! w (complete (stamp w rc) s/res-ok 1 false))
             w (step! w (write x 6))
             rn (:next-id w)
             w2 (step! w (dispatch-comp c rn))]
@@ -377,12 +377,12 @@
         w (step! w (start d rd))
         w (step! w (schedule rd))
         w (step! w (track (stamp w rd) x 9 (:next-id w)))
-        w (step! w (complete (stamp w rd) s/res-ok 7))]
+        w (step! w (complete (stamp w rd) s/res-ok 7 false))]
     (is (nil? (find-row w :acts a)) "changed settle of D delivers to C's member")
     (is (= s/act-active (:act (find-row w :runs rc))))
     (is (= [true 1] ((juxt :has-seen :seen) (find-row w :edges (inc a)))) "the member consumed D's version 1")
     (let [w (step! w (schedule rc))
-          w (step! w (complete (stamp w rc) s/res-ok 8))]
+          w (step! w (complete (stamp w rc) s/res-ok 8 false))]
       (is (true? (st/comp-live (find-row w :comps c))))
       (testing "write: C's edge on D is marked, D re-runs, completes unchanged, C settles live"
         (let [w (step! w (write x 1))
@@ -392,7 +392,7 @@
               w (step! w (dispatch-comp d rd2))
               _ (is (= 1 (:effect-index (find-row w :runs rd2))) "resumed after the track site")
               w (step! w (schedule rd2))
-              w (step! w (complete (stamp w rd2) s/res-ok 7))]
+              w (step! w (complete (stamp w rd2) s/res-ok 7 false))]
           (is (= 0 (:pending (find-row w :comps c))))
           (is (= 1 (:version (find-row w :comps d))) "unchanged: no version step")
           (is (true? (st/comp-live (find-row w :comps c))) "unchanged settle: C live again without running"))))))
@@ -403,7 +403,7 @@
         h (:next-id w)
         w (step! w (host-await k h))
         _ (is (= [s/ek-wait 0 k] ((juxt :kind :creditor :debtor) (find-row w :edges h))) "a pending host wait (root 7)")
-        w (step! w (complete (stamp w rk) s/res-ok 3))]
+        w (step! w (complete (stamp w rk) s/res-ok 3 false))]
     (is (nil? (find-row w :edges h)) "consumed when the task completes")
     (let [h2 (:next-id w)
           w (step! w (host-await k h2))]
@@ -519,7 +519,7 @@
         w (step! w (track (stamp w rk) sg 1 (:next-id w)))
         w (step! w (finally-enter (stamp w rk)))
         _ (is (= [1 0] (mapv :at (:finalizers (find-row w :runs rk)))) "innermost first")
-        _ (step! w (complete (stamp w rk) s/res-ok 1) :refused)         ; Z#43: open regions
+        _ (step! w (complete (stamp w rk) s/res-ok 1 false) :refused)         ; Z#43: open regions
         a (:next-id w)
         w (step! w (await* (stamp w rk) [y] s/am-one 1 a []))
         _ (step! w (finalize rk) :refused)
@@ -616,11 +616,11 @@
         w (step! w (spawn (stamp w rk) 9 b))
         w (step! w (await* (stamp w rk) [b] s/am-one 1 (:next-id w) [b]))
         w (step! w (schedule (inc b)))
-        w (step! w (complete (stamp w (inc b)) s/res-ok 5))
+        w (step! w (complete (stamp w (inc b)) s/res-ok 5 false))
         _ (is (= [sk 0] ((juxt :owner :run) (find-row w :tasks b))) "retired: K.run cleared, owner kept")
         _ (is (true? (inv/lit-i1-scope w)))
         w (step! w (schedule rk))
-        w (step! w (complete (stamp w rk) s/res-ok 6))]
+        w (step! w (complete (stamp w rk) s/res-ok 6 false))]
     (is (nil? (find-row w :scopes sk)) "rk's run scope goes at rk's retirement")
     (is (= [0 1] ((juxt :owner :handles) (find-row w :tasks b))) "the held child is detached")
     (is (true? (inv/lit-i1-scope w)))
@@ -696,11 +696,11 @@
         w (step! w (await* (stamp w ra) [(if a-on-deferred? y d)] s/am-one 1 (:next-id w) []))
         rb (:next-id w) w (step! w (start b rb)) w (step! w (schedule rb))
         w (step! w (track (stamp w rb) z 1 (:next-id w)))
-        w (step! w (complete (stamp w rb) s/res-ok 1))
+        w (step! w (complete (stamp w rb) s/res-ok 1 false))
         rc (:next-id w) w (step! w (start c rc)) w (step! w (schedule rc))
         w (step! w (track (stamp w rc) x 1 (:next-id w)))
         w (step! w (await* (stamp w rc) [b] s/am-one 1 (:next-id w) []))
-        w (step! w (complete (stamp w rc) s/res-ok 2))
+        w (step! w (complete (stamp w rc) s/res-ok 2 false))
         w (step! w (write z 1))
         rb2 (:next-id w) w (step! w (dispatch-comp b rb2)) w (step! w (schedule rb2))
         w (step! w (await* (stamp w rb2) [a] s/am-one 1 (:next-id w) []))
@@ -727,7 +727,7 @@
         (is (= s/act-active (:act (find-row w2 :runs rk))))
         (is (nil? (find-row w2 :acts (inc z))))
         (is (= s/rp-fired (:phase (find-row w2 :res z))))
-        (let [w3 (step! (step! w2 (schedule rk)) (complete (stamp (step! w2 (schedule rk)) rk) s/res-ok 3))]
+        (let [w3 (step! (step! w2 (schedule rk)) (complete (stamp (step! w2 (schedule rk)) rk) s/res-ok 3 false))]
           (is (some? (find-row w3 :runs rk)) "done, but the resource is outstanding")
           (is (nil? (find-row (step! w3 (resource-ack z)) :runs rk)) "T15 retires it within the item"))))
     (testing "T15 any time after T14 put the resource in cancelling (Z#55)"
@@ -867,7 +867,7 @@
                mode (if (= 1 (count ds)) (.nextInt rng 3) (inc (.nextInt rng 2)))]
            (await* (st) ds mode (inc v) fresh (filter (set (map :id (:tasks w))) ds)))
       19 (dispatch-comp (cmp) fresh)
-      20 (complete (st) s/res-ok v)
+      20 (complete (st) s/res-ok v false)
       21 (schedule (if (seq runnable) (pick runnable) (pick (map :id (:runs w)))))
       22 (host-await (debtor) fresh)
       23 (host-unawait (pick edges))
@@ -877,7 +877,7 @@
       27 (take* (st) (of-kind (if (zero? (.nextInt rng 2)) s/sk-mailbox s/sk-semaphore)) (inc v) fresh)
       28 (release (of-kind s/sk-semaphore))
       29 (if (and (seq unwinding) (seq slice-runs) (not= s/mode-unwinding (:mode (first slice-runs))))
-           (complete (:stamp (first slice-runs)) s/res-ok v)      ; free the slice for a cleanup slice
+           (complete (:stamp (first slice-runs)) s/res-ok v false)      ; free the slice for a cleanup slice
            (finalize (if (seq unwinding) (pick unwinding) (pick (map :id (:runs w))))))
       30 (cancel (if (seq task-runs) (pick task-runs) (pick (map :id (:runs w)))))
       31 (release-world)
@@ -1116,7 +1116,7 @@
         _ (step! w (await* st [sg d] s/am-all 1 (:next-id w) []) :refused)
         _ (step! w (take* st mb 1 (:next-id w)) :refused)
         _ (step! w (arm st s/rk-timer 1 (:next-id w)) :refused)
-        _ (step! w (complete st s/res-ok 1) :refused)                    ; the clause is open
+        _ (step! w (complete st s/res-ok 1 false) :refused)                    ; the clause is open
         _ (step! w (finally-exit st) :refused)                           ; no region at the head
         _ (step! w (await* st [sg] s/am-one 1 (:next-id w) []) :refused)
         _ (step! w (await* st [sg d] s/am-any 1 (:next-id w) []) :refused)
@@ -1173,7 +1173,7 @@
         z (:id (first (:res w)))
         w1 (:world (en/world-step w (resource-fire z 1 0)))
         w2 (:world (en/world-step w1 (schedule r)))
-        w3 (:world (en/world-step w2 (complete (stamp w2 r) 1 5)))]
+        w3 (:world (en/world-step w2 (complete (stamp w2 r) 1 5 false)))]
     (is (every? second log))
     (when (find-row w3 :runs r)
       (is (= s/act-done (:act (find-row w3 :runs r))))
@@ -1279,7 +1279,7 @@
             (is (= [false false false] (sc w))))
         w (step! w (deliver d 5))
         w (step! w (schedule rc))
-        w (step! w (complete (stamp w rc) s/res-ok 1))
+        w (step! w (complete (stamp w rc) s/res-ok 1 false))
         _ (testing "C done and retired, its run scope still present (G is held): not complete"
             (is (= [true true] ((juxt #(= s/res-ok (:tag (:result %))) #(zero? (:run %))) (find-row w :tasks c))))
             (is (some? (find-row w :scopes (+ c 2))))
@@ -1290,7 +1290,7 @@
             (is (false? (lg/task-complete w g))))
         w (step! w (schedule rp))
         w (step! w (close-scope e))
-        w (step! w (complete (stamp w rp) s/res-ok 2))
+        w (step! w (complete (stamp w rp) s/res-ok 2 false))
         _ (testing "condition 3, P done and retired, its run scope kept by the subtree: not complete"
             (is (= [true true] ((juxt #(= s/res-ok (:tag (:result %))) #(zero? (:run %))) (find-row w :tasks p))))
             (is (= [false false false] (tc w)))
