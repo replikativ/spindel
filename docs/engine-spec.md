@@ -2118,12 +2118,13 @@ add the push link to the marker and to F1.
   writes and the child's close request: the guard (child sealed, quiescent,
   born, not released; parent live: not released, not shut, no close
   requested, not sealed), the diff and the resolver, the writes (T2 each,
-  in id order) and the close request. The merge commits with that item: a
-  `true` result means every adopted write is in the parent's log and the
-  child takes no further change (a world with a close requested refuses
-  `unseal`). Physical close of the child (T21 in it, its cleanup, its
-  owner's acknowledgement) completes later, asynchronously, like any
-  requested close.
+  in id order) and the close request. Synchronous parent watches run under
+  both gates after all writes and the child's close request. The merge
+  commits with that item: a `true` result means every adopted write is in the
+  parent's log and the child takes no further change (a world with a close
+  requested refuses `unseal`). Physical close of the child (T21 in it, its
+  cleanup and its owner's acknowledgement) completes later, asynchronously,
+  like any requested close.
 
 ### Managed store settlement
 

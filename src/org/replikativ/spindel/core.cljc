@@ -5731,22 +5731,21 @@
         (finally (aset c 6 occupied) (set-active! run))))))
 
 (defn- write-row!
-  "T2 on the open source row `x` of `w`; `ref` is what its watches receive.
-   `ds` are the write's deltas, nil when unknown (§4.4)."
-  ([w x ref v] (write-row! w x ref v nil))
-  ([w x ref v ds]
-   (let [old (g x rw/X-VALUE)
-         ver (inc (gl x rw/VERSION))]
-     (s! x rw/X-VALUE v)
-     (s! x rw/VERSION ver)
-     (log-deltas! x ver ds)
-     (let [outs (acopy (g x rw/OUTS))]
-       (dotimes [i (acount outs)]
-         (let [e (rv w (anth outs i)) k (gl e rw/E-KIND)]
-           (cond (== k rw/EK-DEP) (fire-dep! w e)
-                 (== k rw/EK-OBSERVE) (deliver-observe! w e)))))
-     (when-not (gone? w x) (commit! w [:write (g x rw/ID) [:opaque v]]))
-     (notify-watches! w (g x rw/ID) ref old v))))
+  "T2 on the open source row `x` of `w`. Returns the old value for watch
+   delivery. `ds` are the write's deltas, nil when unknown (§4.4)."
+  [w x v ds]
+  (let [old (g x rw/X-VALUE)
+        ver (inc (gl x rw/VERSION))]
+    (s! x rw/X-VALUE v)
+    (s! x rw/VERSION ver)
+    (log-deltas! x ver ds)
+    (let [outs (acopy (g x rw/OUTS))]
+      (dotimes [i (acount outs)]
+        (let [e (rv w (anth outs i)) k (gl e rw/E-KIND)]
+          (cond (== k rw/EK-DEP) (fire-dep! w e)
+                (== k rw/EK-OBSERVE) (deliver-observe! w e)))))
+    (when-not (gone? w x) (commit! w [:write (g x rw/ID) [:opaque v]]))
+    old))
 
 (defn- write-d!
   "T2 with the write's deltas (nil when unknown)."
@@ -5757,7 +5756,7 @@
          (let [x (row-of h) w (processing-world*)]
            (if (or (closed? x) (not (kind-ok? x :write)) (host-shut? w))
              (refuse! w [:write (g x rw/ID) [:opaque v]])
-             (write-row! w x h v ds))))
+             (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))
   v)
 
 (defn write!
@@ -7986,12 +7985,17 @@
             ;; the child commits in between
             (try
               (if-let [es (merge-entries parent child resolve)]
-                (do (doseq [[basis v] es]
-                      (let [x (rv parent basis)
-                            ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
-                        (write-row! parent x ref v)))
-                    (request-close! child nil)
-                    true)
+                (let [notices (mapv (fn [[basis v]]
+                                      (let [x (rv parent basis)
+                                            r (g x rw/HREF)
+                                            ref (if (instance? Handle r) r (some-> r hs/deref-weak))]
+                                        [(g x rw/ID) ref (write-row! parent x v nil) v]))
+                                    es)]
+                  ;; A watch can reenter the child's held gate. First record
+                  ;; its close request, which prevents it from being unsealed.
+                  (request-close! child nil)
+                  (doseq [[id ref old v] notices] (notify-watches! parent id ref old v))
+                  true)
                 false)
               (finally
                 (release-second-gate! child)
