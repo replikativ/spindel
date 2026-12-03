@@ -3370,7 +3370,6 @@
 (defn- gput! [^objects gen ^long i ^long v]
   (aset gen i #?(:clj (Long/valueOf v) :cljs v)))
 
-
 ;; identity sentinels (a CLJS keyword is not guaranteed identical? to itself)
 (def ^:private unbound-slot (object-array 0))  ; an own alias that has not acquired
 (def ^:private released-slot (object-array 0)) ; `release!` invalidated the object
@@ -3663,7 +3662,6 @@
                                   true))
         (when (gen-spend! gen)
           (hs/mpsc-add! (g w rw/W-INGRESS) (fn [] (gen-drop! w gen))))))))
-
 
 (defn- inherited-id?
   "Whether an entity was created here or in an ancestor before the fork cut.

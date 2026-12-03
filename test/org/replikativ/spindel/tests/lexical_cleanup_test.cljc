@@ -1005,7 +1005,7 @@
           (if (= mode :cleaner)
             (do (is (= 1 (count @actions))) ((first @actions)) ((first @actions)))
             (do (is (true? (:spindel/released (ex-data (try (core/value-async s (fn [_ _])) nil
-                                                             (catch #?(:clj Throwable :cljs :default) e e))))))
+                                                            (catch #?(:clj Throwable :cljs :default) e e))))))
                 (is (nil? (core/release! s)) "idempotent")))
           (flush!)
           (is (nil? (handles w)))
