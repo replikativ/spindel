@@ -114,7 +114,7 @@
   [w fork-id parent-hk rec]
   (let [hk (random-uuid)
         e (atom {:key hk :world (weak w) :fork-id fork-id :parent parent-hk :record rec
-                 :systems {} :handles {} :overlays {} :pending {} :pending-cleanup []
+                 :systems {} :handles {} :overlays {} :pending {} :obligations {}
                  :complete? false})]
     (swap! holders assoc hk e)
     #?(:clj (.put ^java.util.Map world-holders w hk) :cljs (.set world-holders w hk))
@@ -130,12 +130,32 @@
    no cleanup still to run (§2.2 retention)."
   [hk]
   (when-let [e (entry hk)]
-    (let [m @e]
-      (when (and (or (:complete? m) (some-> (deref-weak (:world m)) core/complete?))
-                 (empty? (:pending-cleanup m))
-                 (empty? (:cleanup-owed m))
-                 (not-any? #(= hk (:child @%)) (vals @settlements)))
-        (drop-holder! hk)))))
+    (locking claim-lock
+      (let [m @e
+            rec (:record m)]
+        (when (and (or (nil? rec) (:acknowledged? @rec))
+                   (empty? (:obligations m))
+                   (or (:complete? m) (some-> (deref-weak (:world m)) core/complete?)
+                       (nil? (entry-world e))))
+          (drop-holder! hk))))))
+
+;; A join installs a one-shot signal on its exact holder. Notify its ancestor
+;; joins as well, since a descendant may be the outstanding writer.
+(defn- signal-progress! [hk]
+  #?(:clj
+     (loop [hk hk]
+       (when-let [e (entry hk)]
+         (locking e
+           (when-let [signal (::progress @e)]
+             (swap! e dissoc ::progress)
+             (deliver signal true)))
+         (recur (:parent @e))))))
+
+(defn- observe-progress! [rec]
+  (add-watch rec ::progress
+             (fn [_ _ old new]
+               (when (not= old new) (signal-progress! (:parent new)))))
+  rec)
 
 (defn- parent-live? [r]
   (let [pe (entry (:parent r))
@@ -159,7 +179,9 @@
 (defn- world-completed! [hk]
   (some-> (entry hk) (swap! assoc :complete? true))
   ;; the records name the parent by key: they are found after its holder went
-  (doseq [rec (records-where :parent hk)] (parent-ended! rec :parent-ended))
+  (doseq [rec (records-where :parent hk)]
+    (try (parent-ended! rec :parent-ended)
+         (catch #?(:clj Throwable :cljs :default) _ nil)))
   (finish-pending-cleanup! hk)
   (maybe-drop-holder! hk))
 
@@ -380,8 +402,10 @@
    `:hook-status`, `:hook-error`, `:cleanup` and the rest of the record's
    data."
   [fork]
-  (let [r @(:record fork)]
-    (assoc (record-data r) :hook-error (:hook-error r))))
+  (let [r @(:record fork)
+        children (some-> (entry (:child r)) deref :obligations keys seq)]
+    (cond-> (assoc (record-data r) :hook-error (:hook-error r))
+      children (assoc :pending-children (set children)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Settlement records: claims and transitions
@@ -415,6 +439,9 @@
       (refusal ::parent-ended "the parent's runtime ended: the fork cannot merge (F4)" {:fork/id id})
       (and merging? (some-> (entry (:parent r)) deref :record deref :status (not= :open)))
       (refusal ::parent-not-open "the parent's settlement is not open (F4)" {:fork/id id})
+      (and (#{:merge :transfer :partition} op)
+           (some #(= :constructing (:status @%)) (vals (:obligations @(entry (:child r))))))
+      (refusal ::open-children "a fork of this fork is under construction" {:fork/id id})
       (and (#{:merge :transfer :partition} op) (seq (unsettled-children r)))
       (refusal ::open-children "the fork has unsettled forks: settle them first (F4)"
                {:fork/id id :children (mapv #(:fork/id @%) (unsettled-children r))})
@@ -452,6 +479,38 @@
     (when ended? (run-later! #(discard-internal! rec (::parent-ended @rec))))))
 
 (defn- prior-status [r] (get-in r [::prior :status] :open))
+
+(defn- leaf-records [rec]
+  (if (= :partitioned (:status @rec))
+    (mapcat leaf-records (vals (::leaf-records @rec)))
+    [rec]))
+
+(defn- acknowledge-partitions! [rec]
+  (when (and (= :partitioned (:status @rec)) (not (:acknowledged? @rec)))
+    (let [leaves (vals (::leaf-records @rec))]
+      (doseq [leaf leaves] (acknowledge-partitions! leaf))
+      (when (every? #(:acknowledged? @%) leaves)
+        (swap! rec assoc :acknowledged? true)))))
+
+(defn- acknowledge!
+  "The parent retains the physical fork through its last leaf's cleanup and
+   host acknowledgement, independently of the terminal decision registry."
+  [rec]
+  (let [r @rec
+        ch (:child r)
+        physical (:record @(entry ch))
+        parent (entry (:parent r))
+        finished? (locking claim-lock
+                    (swap! rec assoc :acknowledged? true)
+                    (acknowledge-partitions! physical)
+                    (when (:acknowledged? @physical)
+                      (swap! parent update :obligations dissoc (:fork/id @physical))
+                      true))]
+    (when finished?
+      (signal-progress! (:parent r))
+      (maybe-drop-holder! ch)
+      (finish-pending-cleanup! (:parent r))
+      (maybe-drop-holder! (:parent r)))))
 
 (defn- leaf-settled! [rec]
   (when-let [pid (:partition-of @rec)]
@@ -683,12 +742,16 @@
         the record's data at creation and at every change of status, plan,
         done set and branches (F6a), and `:on-discard` runs when the layer
         discards the fork by itself (its parent's world ended, or a discard of
-        its parent cascaded). `:init-state` is passed to the engine fork
+        its parent cascaded). `:before-cleanup` is a standing host action
+        called with {:fork/id :operation :reason} after world completion and
+        child settlement, before the physical fork's stores are cleaned. Its
+        successful return is shared by all leaves; throw to request retry.
+        `:init-state` is passed to the engine fork
         unchanged (`core/fork!`: `(f state {:world-id id})`, the child's initial
         world state, seen by its first entry); not with another `:owner`.
         Refused in an unmanaged world and when `parent` is a fork whose
         settlement is not `:open`."
-       [parent {:keys [owner bases meta journal on-discard init-state]}]
+       [parent {:keys [owner bases meta journal on-discard before-cleanup init-state]}]
        (host-only! "fork!")
        (let [phk (holder-for-write! parent "fork!")
              pe (entry phk)
@@ -701,12 +764,17 @@
                                           owner (assoc :owner owner)
                                           init-state (assoc :init-state init-state)))
                id (random-uuid)
-               rec (atom {:fork/id id :parent phk :parent-fork (:fork-id @pe) :status :open
+               rec (atom {:fork/id id :parent phk :parent-fork (:fork-id @pe) :status :constructing
                           :parent-world-id (core/world-id parent) :child-world-id (core/world-id child)
                           :plan nil :done #{} :cleaned #{} :children #{} :owner nil :meta meta
-                          ::journal journal ::on-discard on-discard})
+                          ::journal journal ::on-discard on-discard ::before-cleanup before-cleanup})
                chk (volatile! nil)]
            (try
+             (locking claim-lock
+               (when (or (not (identical? pe (entry phk))) (:complete? @pe) (core/complete? parent))
+                 (throw (refusal ::parent-ended "fork!: the parent completed during construction" {})))
+               (check-record-open! prec "fork!")
+               (swap! pe assoc-in [:obligations id] (observe-progress! rec)))
              (let [pm @pe
                    syss (into {} (map (fn [[sid {m :meta}]]
                                         [sid {:base (or (get bases sid) (base-of pm sid)) :meta m}]))
@@ -716,19 +784,29 @@
                (swap! rec assoc :child hk)
                (core/swap-world! child #(-> % (assoc ::holder hk) (assoc ::systems syss)))
                (swap! (entry hk) assoc :systems syss)
-               (locking claim-lock
-                 (when prec
-                   (check-record-open! prec "fork!")
-                   (swap! prec update :children conj id))
-                 (swap! settlements assoc id rec))
-               (journal! rec :created)
+               (journal! rec :created (assoc @rec :status :open))
+               ;; The constructor already holds an obligation. Once creation
+               ;; was journaled it must publish, even when a parent ended
+               ;; during the write. The admitted child then owes a discard.
+               (let [ended (locking claim-lock
+                             (let [reason (or (::parent-ended @rec)
+                                              (when (or (:complete? @pe) (core/complete? parent)) :parent-ended))]
+                               (when (and prec (unsettled? (:fork/id @prec))) (swap! prec update :children conj id))
+                               (swap! rec #(cond-> (assoc % :status :open) reason (assoc ::parent-ended reason)))
+                               (swap! settlements assoc id rec)
+                               reason))]
+                 (when ended (run-later! #(parent-ended! rec ended))))
                (->Fork id child rec))
              (catch Throwable t
                (locking claim-lock
                  (swap! settlements dissoc id)
+                 (swap! pe update :obligations dissoc id)
                  (when prec (swap! prec update :children disj id)))
                (try (core/release-world! child) (catch Throwable _ nil))
                (when @chk (drop-holder! @chk))
+               (signal-progress! phk)
+               (finish-pending-cleanup! phk)
+               (maybe-drop-holder! phk)
                (throw t))))))
 
      ;; ------------------------------------------------------------------------
@@ -877,31 +955,84 @@
                  (swap! rec update :cleaned conj sid)
                  (journal! rec :cleaned))
                (swap! rec assoc :cleanup :done)
-               (swap! e update :cleanup-owed disj (:fork/id r))
                nil
                (catch Throwable t
                  ;; the holder keeps the overlays and policies the retry needs
-                 (swap! e update :cleanup-owed (fnil conj #{}) (:fork/id r))
                  (swap! rec assoc :cleanup :failed :last-error t)
                  t))))))
 
-     (defn- defer-cleanup!
-       "Cleanup waits for the child world to complete (§2.5): it runs from
-        `world-completed!`, or now if the world completed meanwhile."
+     (defn- host-cleanup!
+       "Leaves share a physical fork and one host acknowledgement. A concurrent
+        leaf can wait for the same attempt outside the layer lock."
+       [e r]
+       (let [physical (:record @e)]
+         (when-let [f (::before-cleanup @physical)]
+           (let [attempt (promise)
+                 current (locking claim-lock
+                           (or (::host-attempt @physical)
+                               (do (swap! physical assoc ::host-attempt attempt) attempt)))]
+             (when (identical? attempt current)
+               (try
+                 (f {:fork/id (:fork/id @physical) :operation (:operation r) :reason (:reason r)})
+                 (deliver attempt nil)
+                 (catch Throwable t
+                   (deliver attempt t)
+                   (locking claim-lock (swap! physical dissoc ::host-attempt)))))
+             (when-let [error @current] (throw error))))))
+
+     (defn- ready-to-clean? [e]
+       (and (empty? (:obligations @e))
+            (or (:complete? @e) (some-> (entry-world e) core/complete?) (nil? (entry-world e)))))
+
+     (defn- clean-when-ready!
+       "Returns a per-system failure (the existing incomplete-discard
+        contract). A host failure is retryable after the decision."
        [rec]
-       (let [r @rec
-             e (entry (:child r))]
-         (swap! rec assoc :cleanup :pending)
-         (swap! e update :pending-cleanup conj rec)
-         (when (or (:complete? @e) (some-> (entry-world e) core/complete?))
-           (finish-pending-cleanup! (:child r)))))
+       (let [e (entry (:child @rec))]
+         (if-not (ready-to-clean? e)
+           (do (swap! rec assoc :cleanup :pending) nil)
+           (when (try (host-cleanup! e @rec) true
+                      (catch Throwable t
+                        (swap! rec assoc :cleanup :failed :last-error t)
+                        false))
+             (run-cleanup! rec)))))
+
+     (defn- advance-terminal!
+       "Advance one terminal fork after its journal step. Physical cleanup
+        precedes hooks. A wake from world or child completion never retries
+        a failure without an explicit recovery request."
+       [rec retry?]
+       (when (locking claim-lock
+               (let [r @rec]
+                 (when (and (::committed r) (not (:acknowledged? r))
+                            (not (::advancing r)))
+                   (swap! rec assoc ::advancing true)
+                   true)))
+         (try
+           (when (and (or (= :pending (:cleanup @rec))
+                          (and retry? (= :failed (:cleanup @rec))))
+                      (ready-to-clean? (entry (:child @rec))))
+             (clean-when-ready! rec)
+             (journal-quietly! rec :cleanup))
+           (when (= :done (:cleanup @rec))
+             (when (or (= :pending (:hook-status @rec))
+                       (and retry? (= :failed (:hook-status @rec))))
+               (run-hook! rec))
+             (when (contains? #{nil :completed} (:hook-status @rec))
+               (acknowledge! rec)))
+           (finally
+             (swap! rec dissoc ::advancing)
+             ;; A child/world wake can race the check before we release this
+             ;; single-flight claim.
+             (when (and (= :pending (:cleanup @rec))
+                        (ready-to-clean? (entry (:child @rec))))
+               (advance-terminal! rec false))))))
 
      (defn- finish-pending-cleanup! [hk]
-       (when-let [e (entry hk)]
-         (let [[old _] (swap-vals! e assoc :pending-cleanup [])]
-           (doseq [rec (:pending-cleanup old)]
-             (run-cleanup! rec)
-             (journal-quietly! rec :cleanup)))))
+       (when-let [rec (some-> (entry hk) deref :record)]
+         (doseq [r (leaf-records rec)]
+           (when (= :pending (:cleanup @r))
+             (run-later! #(advance-terminal! r false))))))
 
      (defn- merge-plan [r ce]
        (let [rank (fn [sid] [(or (get-in ce [:systems sid :meta :merge-rank]) Long/MAX_VALUE) (str sid)])
@@ -972,14 +1103,13 @@
          (let [rep (close! child opts)]
            (when rep (swap! rec assoc :close-report rep))))
        (let [hook-payload (payload @rec (:operation @rec))]
-         (if (core/complete? child)
-           (let [t (run-cleanup! rec)]
-             (when (and t (= :discard (:operation @rec)))
-               (throw (incomplete! rec t))))
-           (defer-cleanup! rec))
+         (let [t (clean-when-ready! rec)]
+           (when (and t (= :discard (:operation @rec)))
+             (throw (incomplete! rec t))))
          (arm-hooks! rec hook hook-payload st)
          (terminal! rec st)
-         (run-hook! rec)
+         (swap! rec assoc ::committed true)
+         (advance-terminal! rec false)
          (status {:record rec})))
 
      (defn- check-precheck! [rec opts]
@@ -1064,9 +1194,14 @@
                (run-merge! fork opts)))))
 
      (defn- discard-children! [rec]
-       (doseq [c (unsettled-children @rec)]
-         (try (parent-ended! c :parent-discarded)
-              (catch Throwable _ nil))))
+       (let [children (locking claim-lock
+                        (doseq [child (some-> (entry (:child @rec)) deref :obligations vals)
+                                :when (= :constructing (:status @child))]
+                          (swap! child assoc ::parent-ended :parent-discarded))
+                        (vec (unsettled-children @rec)))]
+         (doseq [c children]
+           (try (parent-ended! c :parent-discarded)
+                (catch Throwable _ nil)))))
 
      (defn- run-discard! [fork opts]
        (let [rec (:record fork)
@@ -1076,7 +1211,7 @@
                 (let-go! rec {:status (prior-status @rec) :phase nil :last-error t})
                 (throw t)))
          (discard-children! rec)
-         (let [live? (not (or (core/complete? child) (released? child)))]
+         (let [live? (and child (not (or (core/complete? child) (released? child))))]
            (swap! rec assoc :phase :mutating :reason (or (::reason opts) :discarded))
            (journal-quietly! rec :plan)
            (finish! rec child opts live? :discarded (or (:on-discard opts) (::on-discard @rec))))))
@@ -1089,16 +1224,8 @@
              child (entry-world (entry (:child r)))
              opts {::internal true ::reason reason :on-discard (::on-discard r)}]
          (claim! rec :discard opts)
-         (swap! rec assoc ::resume (select-keys opts [:on-discard]))
-         (if child
-           (run-discard! (->Fork (:fork/id r) child rec) opts)
-           ;; the child world was collected: nothing runs, clean what is held
-           (do (swap! rec assoc :phase :mutating :reason reason)
-               (when-let [t (run-cleanup! rec)] (throw (incomplete! rec t)))
-               (let [p (payload @rec :discard)]
-                 (arm-hooks! rec (::on-discard r) p :discarded)
-                 (terminal! rec :discarded))
-               (run-hook! rec)))))
+         (swap! rec assoc ::cascade-claimed true ::resume (select-keys opts [:on-discard]))
+         (run-discard! (->Fork (:fork/id r) child rec) opts)))
 
      (defn discard!
        "Discards `fork` (F3): its unsettled forks first, then the close (as for
@@ -1129,10 +1256,31 @@
            (when (and (:owner r) (not= (:owner opts) (:owner r)))
              (throw (refusal ::not-owner "the fork was transferred: its owner settles it"
                              {:fork/id (:fork/id r) :owner (:owner r)})))
-           (when (or (::retrying r) (= :settling (:status r)))
+           (when (or (::retrying r) (::advancing r) (= :settling (:status r)))
              (throw (refusal ::settling "another settlement or retry holds the fork" {:fork/id (:fork/id r)})))
            (swap! rec assoc ::retrying true)
            r)))
+
+     (declare recover!)
+
+     (defn- drive-obligation! [rec]
+       (let [r @rec
+             fork (->Fork (:fork/id r) (entry-world (entry (:child r))) rec)]
+         (try
+           (case (:status r)
+             :partitioned (doseq [leaf (vals (::leaf-records r)) :when (not (:acknowledged? @leaf))]
+                            (drive-obligation! leaf))
+             (:open :transferred) (parent-ended! rec :parent-ended)
+             :incomplete (if (= :merge (:operation r))
+                           (parent-ended! rec :parent-ended)
+                           (when (or (nil? (:owner r)) (::cascade-claimed r))
+                             (recover! fork {:owner (:owner r)})))
+             (:merged :discarded) (when (or (nil? (:owner r)) (::cascade-claimed r))
+                                    (recover! fork {:owner (:owner r)}))
+             nil)
+           ;; Progress elsewhere or a failed attempt remains visible in the
+           ;; retained record. Continue with independent siblings.
+           (catch Exception _ nil))))
 
      (defn recover!
        "Resumes `fork`'s `:incomplete` settlement in this process: a merge from
@@ -1157,17 +1305,100 @@
                          (catch Throwable t (throw (incomplete! rec t))))
                     (finish! rec child ropts (not (core/complete? child)) :merged (:on-merge ropts)))
                 (finish! rec child ropts false :discarded (:on-discard ropts))))
-            (if (or (= :failed (:cleanup r)) (= :failed (:hook-status r)))
+            (if (and (#{:merged :discarded} (:status r)) (not (:acknowledged? r)))
               (do (retry-claim! rec opts)
                   (try
-                    (when (= :failed (:cleanup @rec))
-                      (run-cleanup! rec)
-                      (journal-quietly! rec :cleanup))
-                    (when (= :failed (:hook-status @rec)) (run-hook! rec))
+                    (doseq [child (some-> (entry (:child r)) deref :obligations vals)]
+                      (drive-obligation! child))
+                    (advance-terminal! rec true)
                     (finally (swap! rec dissoc ::retrying)))
-                  (maybe-drop-holder! (:child r))
                   (status fork))
               (status fork))))))
+
+     (defn- recovery-required? [rec]
+       (let [r @rec
+             dependencies (if (= :partitioned (:status r))
+                            (remove #(:acknowledged? @%) (vals (::leaf-records r)))
+                            (some-> (entry (:child r)) deref :obligations vals))]
+         (and (not (::advancing r)) (not (::retrying r))
+              (or (= :incomplete (:status r))
+                  (and (::committed r) (or (= :failed (:cleanup r))
+                                           (= :failed (:hook-status r))))
+                  (and (seq dependencies)
+                       (or (= :partitioned (:status r)) (= :pending (:cleanup r)))
+                       (every? recovery-required? dependencies))))))
+
+     (defn- remaining-ms [deadline]
+       (max 0 (quot (- deadline (System/nanoTime)) 1000000)))
+
+     (defn- bounded-drive!
+       "A slow host callback can outlive its caller's deadline. Repeated joins
+        share that worker until its actual return."
+       [owner key deadline f]
+       (let [attempt (promise)
+             current (locking claim-lock
+                       (or (key @owner)
+                           (do (swap! owner assoc key attempt) attempt)))]
+         (when (identical? current attempt)
+           (future
+             (let [error (try (f) nil (catch Throwable t t))]
+               (locking claim-lock
+                 (swap! owner dissoc key)
+                 (deliver attempt error)))))
+         (when-let [error (deref current (remaining-ms deadline) nil)]
+           (throw error))))
+
+     (defn- await-progress! [e deadline records]
+       (loop []
+         (let [signal (locking e
+                        (or (::progress @e)
+                            (::progress (swap! e assoc ::progress (promise)))))
+               remaining (remaining-ms deadline)
+               wait? (locking claim-lock
+                       (let [open (seq (remove #(:acknowledged? @%) (records)))]
+                         (and open (not-every? recovery-required? open))))]
+           (when (and (pos? remaining) wait? (deref signal remaining nil))
+             (recur)))))
+
+     (defn await-settlement!
+       "Recover an incomplete or terminal fork and join its in-flight physical
+        settlement up to deadline-ms. Returns status, including :acknowledged?
+        when its stores and final hooks have finished. The owner's recovery
+        rules apply as for recover!."
+       ([fork deadline-ms] (await-settlement! fork deadline-ms nil))
+       ([fork deadline-ms opts]
+        (host-only! "await-settlement!")
+        (let [rec (:record fork)
+              r @rec
+              deadline (+ (System/nanoTime) (* 1000000 (long deadline-ms)))]
+          (when (and (not (:acknowledged? r)) (:owner r) (not= (:owner r) (:owner opts)))
+            (throw (refusal ::not-owner "the fork was transferred: its owner recovers it"
+                            {:fork/id (:fork/id r) :owner (:owner r)})))
+          (when-let [e (entry (:parent r))]
+            (when-not (:acknowledged? r)
+              (bounded-drive! rec ::drain deadline
+                              #(try (recover! fork opts)
+                                    (catch clojure.lang.ExceptionInfo ex
+                                      (when-not (= ::settling (:type (ex-data ex))) (throw ex)))))
+              (await-progress! e deadline (fn [] [rec]))))
+          (status fork))))
+
+     (defn await-child-settlements!
+       "After world completion, drive its direct children's retained settlement
+        obligations and join up to deadline-ms. Nil acknowledges all children.
+        Otherwise returns {fork-id status}; a later call may retry."
+       [world deadline-ms]
+       (host-only! "await-child-settlements!")
+       (when-not (core/complete? world)
+         (throw (refusal ::runtime-live "await-child-settlements!: the world is still running" {})))
+       (when-let [e (entry (own-holder world))]
+         (let [deadline (+ (System/nanoTime) (* 1000000 (long deadline-ms)))
+               children #(vals (:obligations @e))]
+           (when (seq (children))
+             (bounded-drive! e ::child-drain deadline #(doseq [rec (children)] (drive-obligation! rec)))
+             (await-progress! e deadline children))
+           (locking claim-lock
+             (not-empty (into {} (map (fn [[id rec]] [id (status {:record rec})])) (:obligations @e)))))))
 
      ;; ------------------------------------------------------------------------
      ;; Transfer and partition (F3; forks whose runtime ended)
@@ -1274,7 +1505,7 @@
                              (let [ended (::parent-ended @rec)]
                                (doseq [[_ a] made]
                                  (when ended (swap! a assoc ::parent-ended ended))
-                                 (swap! settlements assoc (:fork/id @a) a))
+                                 (swap! settlements assoc (:fork/id @a) (observe-progress! a)))
                                (swap! rec #(-> % (merge {:status :partitioned :phase nil :operation nil :leaf-spec leaves
                                                          :leaves (into #{} (map (comp :fork/id deref)) (vals made))
                                                          ::leaf-records made})
@@ -1310,7 +1541,8 @@
                  (locking claim-lock
                    (let [r @rec st (:status r) id (:fork/id r)]
                      (cond
-                       (= :settling st)
+                       (or (= :settling st)
+                           (some-> (entry hk) deref :obligations seq))
                        (throw (refusal ::settling "abandon!: another settlement holds the fork"
                                        {:fork/id id :operation (:operation r)}))
                        (= :partitioned st)
@@ -1324,8 +1556,11 @@
                        (swap! p update :children disj id))))
                  (journal-quietly! rec :abandoned)
                  (leaf-settled! rec)
-                 ;; leaves share their partition's child holder: it goes with the last record naming it
-                 (when (not-any? #(= hk (:child @%)) (vals @settlements))
-                   (drop-holder! hk))))]
+                 (acknowledge! rec)
+                 ;; Abandon may forget a live world, once the last leaf and
+                 ;; any already-terminal child have released its holder.
+                 (when-let [e (entry hk)]
+                   (when (and (:acknowledged? @(:record @e)) (empty? (:obligations @e)))
+                     (drop-holder! hk)))))]
        (abandon-rec! (:record fork))
        (status fork))))
