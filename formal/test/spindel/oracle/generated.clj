@@ -3,6 +3,7 @@
    clojure -M:oracle '{:seed 20261129 :count 10000}'
    clojure -M:oracle '{:determinism? true :count 1000}'
    clojure -M:oracle '{:pool :cycle :count 32}'
+   clojure -M:oracle '{:await-allocator? true}'
    `:pool` picks the program generator's fragment pool: :default
    (`program/fragments`), :cycle (`program/cycle-fragments`) or :savepoint
    (`program/savepoint-fragments`, also in the default pool); `:fragments`
@@ -11,6 +12,8 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
+            [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.testing.verify :as verify]
             [spindel.oracle :as oracle]
             [spindel.oracle.generated.driver :as driver]
             [spindel.oracle.generated.program :as program]
@@ -393,6 +396,33 @@
                 (prn (select-keys (summary (inc done) stats :running) [:status :programs :schedules :seconds :programs-per-second])))
               (recur (inc done) stats))))))))
 
+(defn- check-delivered-duplicate-await []
+  (let [w (core/world {:verify? true :slice-ms nil :budget 4096
+                       :hook (verify/projecting-hook)})]
+    (try
+      (let [result (binding [core/*world* w]
+                     (let [d (core/deferred)]
+                       (core/deliver! d 7)
+                       (core/value (task (core/await-all [d d])) 2000 ::timeout)))]
+        (core/host-call! w (constantly nil))
+        (let [log (verify/log w)
+              awaits (filter #(= :await (first (:item %))) log)
+              ;; The single world owns its allocator from the first commit.
+              {:keys [divergences skipped resyncs skipped-ids]}
+              (oracle/replay log :strict? true :logged-only? true :fail-fast? true)]
+          (cond
+            (not= [7 7] result) {:reason :result :actual result}
+            (not (and (= 1 (count awaits))
+                      (:accepted (first awaits))
+                      (get-in (first awaits) [:proj :next-id])))
+            {:reason :missing-await-projection :awaits (vec awaits)}
+            (seq divergences) {:reason :replay :divergence (dissoc (first divergences) :diffs-all)}
+            (or (seq skipped) (pos? resyncs) (pos? skipped-ids))
+            {:reason :incomplete-replay :skipped skipped :resyncs resyncs :skipped-ids skipped-ids})))
+      (finally
+        (core/release-world! w)
+        (core/await-complete w 2000 ::timeout)))))
+
 (defn -main [& [arg]]
   (let [options (if arg (edn/read-string arg) {})
         summary (cond
@@ -413,7 +443,12 @@
                         r (runner program schedule (+ (System/nanoTime) 30000000000))]
                     {:status (if (:failure r) :divergence :pass)
                      :failure (:failure r) :commits (:commits r)})
-                  :else (gate options))]
+                  :else
+                  (if-let [failure (check-delivered-duplicate-await)]
+                    {:status :divergence :case :delivered-duplicate-await :failure failure}
+                    (if (:await-allocator? options)
+                      {:status :pass :case :delivered-duplicate-await}
+                      (gate options))))]
     (prn summary)
     (when-not (= :pass (:status summary))
       (System/exit 1))))
