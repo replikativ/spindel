@@ -253,7 +253,10 @@
 (def ^:const W-RUN-ROWS 70) ; the unretired runs W-RUNS counts, id -> run (host map, made on first use): T21 enumerates them
 (def ^:const W-HOST-CBS 71) ; host callbacks of the host edges this world made, edge id -> fn (host map, made on first use; never inherited, Z#45)
 (def ^:const W-ANCHOR 72) ; [world family]: what this world's handles reach it through; its completion after release clears the world (no world in a row)
-(def ^:const W-SIZE 73)
+(def ^:const W-T21 73) ; T21 started: inherited rows are no longer admitted (A1), set before its Rule R
+(def ^:const W-FINISHED 74) ; finished (MVCC token ended): copies, merge bases and lineage maps relinquished (SF2)
+(def ^:const W-CUT 75) ; verify only: the IDs of the computations, tasks and sources visible at the cut
+(def ^:const W-SIZE 76)
 
 ;; Scope
 (def ^:const S-PARENT 2)
@@ -282,7 +285,7 @@
 (def ^:const VERSION 8)
 (def ^:const KEY 9)          ; creation key in the creator's basis
 (def ^:const AT 10)          ; creation site index in the creator's run
-(def ^:const HREF 11)        ; weak reference to the row's live host handle (M3c)
+(def ^:const HREF 11)        ; own rows: the current handle generation (fork = snapshot, Z#29)
 
 ;; Computation
 (def ^:const C-INPUTS 12)

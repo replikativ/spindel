@@ -14,15 +14,26 @@
    :pins          distinct rows `w` pins
    :watches       entries in `w`'s weak watch index (tokens without
                   callbacks included; may include entries awaiting removal)
-   :handles       logical handle allowances of registered computations,
-                  tasks and sources, inherited ones included
+   :handles       unended handle generations of the computations, tasks
+                  and sources `w` created (an inherited row's count is
+                  frozen at the cut and not counted)
    :rows-by-kind  registered rows by :scope, :computation, :task, :run,
                   :source, :edge, :activation and :resource, the root scope
                   included; absent kinds are omitted
+   :inherited-rows-by-kind
+                  the computations, tasks and sources among them that `w`
+                  inherited at its cut (fork = snapshot: kept until T21)
+   :copies        inherited rows `w` copied to change them (kept until it
+                  finishes)
+   :merge-bases   fork-time baselines of a mergeable fork's changed sources
+   :saved-versions
+                  row versions `w` saved for its live forks
+   :lineage-depth ancestors whose cuts `w` reads through
    :complete?     as `complete?`
 
-   :handles and :rows-by-kind need the row registry of a world made with
-   `:verify-rows? true` (or `:verify? true`); otherwise they are nil.
+   :handles, :rows-by-kind and :inherited-rows-by-kind need the row
+   registry of a world made with `:verify-rows? true` (or `:verify? true`);
+   otherwise they are nil.
 
    The read submits no item and drains no work, so it samples a released
    world with pending cleanup as readily as a complete one. It may be called
