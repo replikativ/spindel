@@ -329,10 +329,18 @@
    savepoint instances inherit these modes. A turn ends after `:budget`
    units (ingress items, slices and host callbacks, one unit each) or,
    checked between units, once `:slice-ms` milliseconds have passed (H2;
-   nil: no time slice; default 5 on JS, none on the JVM)."
+   nil: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
+   runs the world's drainer and default offloads; it must run every
+   submission asynchronously, never on the submitting thread's stack (H2):
+   a pool with a CallerRunsPolicy is refused."
   ([] (world {}))
   ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
+   #?(:clj (when (and (instance? java.util.concurrent.ThreadPoolExecutor executor)
+                      (instance? java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy
+                                 (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor executor)))
+             (throw (ex-info "world: a CallerRunsPolicy executor would run submissions on the caller (H2)"
+                             {:spindel/invalid :executor}))))
    (prohibit-initializer-reentry!)
    (let [w (rw/new-row nil nil rw/W-SIZE)
          next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
@@ -4819,20 +4827,38 @@
    claim belongs to this submission until its runnable starts, once: an
    executor that refuses the runnable (or runs it and then throws) makes it
    run on a fresh thread (hs/execute-surely!), and a second start finds the
-   claim taken, so it never clears a later submission's claim."
+   claim taken, so it never clears a later submission's claim.
+
+   The world's executor runs every submission asynchronously, never on the
+   submitting thread's stack (H2). JVM: a drainer started on the submitting
+   thread inside `execute` does not drain there (the caller may still owe
+   after-gate work its drain would wait behind); it runs on a fresh thread,
+   and this submission throws `{:spindel/invalid :executor}`."
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
     (when (and (work-pending? w) (hs/flag-cas! sched false true))
-      (let [claim (hs/flag true)]
+      (let [claim (hs/flag true)
+            ;; JVM: the submitting thread while it is inside `execute`, then
+            ;; nil, or ::inline once the drainer started on its stack
+            #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
+            drain (fn [] (when (hs/flag-cas! claim true false)
+                           (hs/flag-set! sched false)
+                           (process! w)))
+            run #?(:clj (fn []
+                          (let [t (Thread/currentThread)]
+                            (when-not (and (identical? t (.get on)) (.compareAndSet on t ::inline))
+                              (drain))))
+                   :cljs drain)]
         (try
-          (hs/execute-surely! (g w rw/W-EXEC)
-                              (fn [] (when (hs/flag-cas! claim true false)
-                                       (hs/flag-set! sched false)
-                                       (process! w))))
+          (hs/execute-surely! (g w rw/W-EXEC) run)
           (catch #?(:clj Throwable :cljs :default) t
             ;; no thread could be started: give back a claim still ours
             (when (hs/flag-cas! claim true false) (hs/flag-set! sched false))
-            (throw t)))))))
+            (throw t)))
+        #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
+                  (hs/fresh-thread! drain)
+                  (throw (ex-info "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)"
+                                  {:spindel/invalid :executor}))))))))
 
 (defn released-ex [] (control-ex "world released" {:spindel/released true}))
 

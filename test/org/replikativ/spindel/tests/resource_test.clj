@@ -180,12 +180,11 @@
         (is (= :ran (core/value t 5000 ::timeout)))))))
 
 (deftest offload-runs-outside-the-gate-on-an-inline-executor
-  ;; §4.3: offload runs outside every world. An executor that runs it in the
-  ;; caller (as :pool, or as the world's executor) is submitted after the
-  ;; gate, as await-op's start.
+  ;; §4.3: offload runs outside every world. A :pool that runs it in the
+  ;; caller is submitted after the gate, as await-op's start. (A world's own
+  ;; executor runs submissions asynchronously, H2.)
   (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))]
-    (doseq [[label w opts] [[:pool (core/world) {:pool inline}]
-                            [:world-executor (core/world {:executor inline}) {}]]]
+    (doseq [[label w opts] [[:pool (core/world) {:pool inline}]]]
       (testing (name label)
         (let [held (promise)]
           (binding [core/*world* w]

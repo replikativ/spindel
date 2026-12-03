@@ -253,6 +253,13 @@
      :cljs (macrotask! f))
   nil)
 
+#?(:clj
+   (defn fresh-thread!
+     "Runs `f` on a fresh daemon platform thread (the handoff fallback)."
+     [f]
+     (.start (doto (Thread. ^Runnable f "spindel-handoff") (.setDaemon true)))
+     nil))
+
 (defn execute-surely!
   "Runs `f` later, also when the executor refuses it. JVM: when `ex` throws
    instead of accepting `f` (rejection, shutdown, or an executor that ran or
@@ -261,8 +268,7 @@
    when no thread can be started."
   [ex f]
   #?(:clj (try (.execute ^java.util.concurrent.Executor ex ^Runnable f)
-               (catch Throwable _
-                 (.start (doto (Thread. ^Runnable f "spindel-handoff") (.setDaemon true)))))
+               (catch Throwable _ (fresh-thread! f)))
      :cljs (macrotask! f))
   nil)
 

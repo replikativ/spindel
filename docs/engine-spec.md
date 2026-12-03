@@ -1179,10 +1179,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     Such an operation is enqueued, handed to the world's drainer and returns
     without waiting for its item: it has queued-result semantics, the ones
     of a non-inline world.
-    - **Condition:** this keeps turns off the caller only when the world's
-      executor runs handoffs asynchronously and accepts them. An executor
-      that runs them in the caller defeats it; one that refuses them gets the
-      fallback runner (Handoff, below).
+    - **Condition:** this keeps turns off the caller because the world's
+      executor runs handoffs asynchronously (the executor contract, Handoff
+      below); an executor that refuses them gets the fallback runner.
     - **A thread inside a gate** (a slice, an item or a callback) ignores the
       setting: H1's held-gate path, H3's callback delivery, H4's
       cross-world routing and B7 are unchanged. The setting is the thread's,
@@ -1247,6 +1246,21 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       submission's claim (Z#79).
     - A holder hands off after releasing the gate also when its own item
       throws: a drainer that lost the gate meanwhile relies on it.
+    - A turn hands off before it starts its after-gate actions, which may
+      block their thread (an offload or op start on a direct `:pool`), so
+      queued ingress such an action waits for is drained meanwhile.
+    - **Executor contract.** The world's executor runs each submission (a
+      drainer, a default offload, an op start) asynchronously: `execute`
+      neither runs it on the calling thread's stack nor waits for it. A
+      drainer run inside `execute` would hold the caller's after-gate
+      actions behind its own turns, and a turn there may wait for one of
+      them. JVM: a drainer started on the submitting thread inside
+      `execute` is detected; it runs on a fresh platform thread instead, and
+      the submission throws `{:spindel/invalid :executor}`. A pool with a
+      `CallerRunsPolicy` is refused at world creation. An executor that runs
+      the submission on another thread and waits for it is not detected. An
+      offload `:pool` is not the world's executor: it may run its function
+      in the caller, after the gate.
   - No host thread ever blocks on a world.
   - **Throws belong to their caller (Z#78).** An item that its own caller
     processes inline throws to that caller. A queued item processed by
