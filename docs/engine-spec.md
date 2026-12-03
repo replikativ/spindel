@@ -701,7 +701,11 @@ world (a transferred child), between two of the item's ids.
 at a time from the shared counter, so on a parallel executor a sibling world's
 allocation can fall inside an item. Allocating each item's ids as one block
 (one `getAndAdd` of the item's exact count) is scheduled as a separate engine
-change.
+change. A block is necessary, not sufficient: the model's results apply to an
+engine run only when the engine's transitions also match the model's in the
+number of ids, their roles and their assignment order. Two serial mismatches
+are known (T6 id counting, T8 nested restoration order; L2-1b), and their
+readings are chosen in that change.
 
 **Finalizer state (Z#66 slice 1).** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
@@ -2392,11 +2396,13 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      still open.
    - The engine writes a test-only commit log. Each item carries the stamps
      and ids the engine allocated, and the model checks their freshness.
-     The replay compares ids exactly, so it checks per-item contiguity (§2,
-     Ids) on the items it replays. The generated programs run on a
-     controlled executor that serializes allocation; the recorded samples
-     are fixed logs whose items took contiguous ids, which does not certify
-     that their execution was serialized (formal/docs/readings.md L2-1b).
+     The replay compares ids exactly where it reads them. The generated
+     programs run on a controlled executor that serializes allocation. For
+     the recorded samples, the recorded fields agree with replay and the
+     scanned arms show the stated triples (formal/docs/readings.md L2-1b).
+     A recording exposes an allocation gap only when the gap changes a
+     checked field or an allocator cut, so the samples do not certify
+     per-item contiguity (§2, Ids) or serialized execution.
      The commit observer (the verify hook) runs after the transition is
      complete (T21: with the world released) and is isolated: its throw is
      reported and interrupts no transition (T21 and a fork's publication

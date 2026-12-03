@@ -58,9 +58,11 @@ system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 ordering and physical slot assignment are outside its conclusions.
 
 The model gives each item's ids as one contiguous block (gaps only between items), and the completion predicate
-(k + 2) and the publication's wait edge (z + 2) rely on it. The engine does not yet guarantee this on a parallel
-executor: it draws an item's ids one at a time, so a sibling's allocation can fall inside an item. That is an open
-engine obligation with a scheduled fix (block allocation per item; `docs/readings.md` L2-1b, "Trust boundary" below).
+(k + 2) and the publication's wait edge (z + 2) rely on it. The theorems apply to an engine run only when the
+engine's transitions match the model's in the number of ids, their roles and their assignment order. That
+correspondence is open (`docs/readings.md` L2-1b, "Trust boundary" below). The engine draws an item's ids one at a
+time, so a sibling's allocation can fall inside an item. Even with contiguous blocks, two serial mismatches are known
+(T6 id counting, T8 nested restoration order).
 
 **Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every MVCC state reachable by
 `MReach` (whose premises are assumptions on the engine, not derived from `SysReach`), every active
@@ -555,15 +557,25 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
-- **Ids: one contiguous block per item; engine obligation open** (`docs/readings.md` L2-1b). Ids are fresh and
-  unique in the family. Each item's ids form one contiguous block in the item's stated order (T4: task, run, run
-  scope; T17: resource, activation, wait edge); gaps between items are allowed (`skip`). The model relies on the
-  block: a task's completion reads its run scope at k + 2 (`ledger/task-srow`), a publication names its wait edge
-  z + 2. The engine does not yet guarantee it: it draws an item's ids one at a time from the family's shared counter,
-  so on a parallel executor a sibling world's allocation can fall inside an item. Block allocation (one `getAndAdd`
-  of the item's exact count) is scheduled as a separate engine PR. Until then the theorems carry over to engine runs
-  whose items took contiguous ids. The oracle compares exact ids: it checks contiguity on the controlled executor of
-  the generated programs and on the fixed recorded samples, which does not certify serialized execution.
+- **Ids: model-engine correspondence open** (`docs/readings.md` L2-1b). Ids are fresh and unique in the family.
+  Each item's ids form one contiguous block in the item's stated order (T4: task, run, run scope; T17: resource,
+  activation, wait edge); gaps between items are allowed (`skip`). The model relies on the block: a task's
+  completion reads its run scope at k + 2 (`ledger/task-srow`), a publication names its wait edge z + 2.
+  Contiguity is necessary but not sufficient. The theorems carry over to an engine run only when each of the
+  engine's transitions matches the model's in the number of ids it takes, their roles and the order in which they
+  are assigned. That correspondence is open. Two gaps are known:
+  - *Parallel executors.* The engine draws an item's ids one at a time from the family's shared counter, so a
+    sibling world's allocation can fall inside an item.
+  - *Serial runs with contiguous blocks.* T6 counting: a task's `await-all [d d]` on a delivered deferred takes a
+    consumed id per slot where the model takes one per distinct debtor, and a task awaiting a signal takes no
+    member id where the model allocates a transient wait edge. T8 nested restoration order: the engine restores a
+    validated debtor's edges before its caller's (debtor-first, as spec §3.4 states), and the model restores the
+    caller's first.
+
+  These are correspondence gaps, not counterexamples to the kernel theorems. Block allocation and a chosen spec
+  reading for each serial mismatch are the follow-up engine PR. The oracle compares exact ids where it reads them:
+  on the controlled executor of the generated programs and on the fields the fixed recorded samples carry. It does
+  not certify serialized execution, and it has not compared the two serial examples.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
   (1,133 steps of 54 samples covering 44 of the 52 `Item` kinds, `rerun` included; worlds below 6k

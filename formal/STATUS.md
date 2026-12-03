@@ -20,8 +20,10 @@ engine, checked by the oracle. The oracle's family replay raises a world's alloc
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
 spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
 checks, gate ordering and physical slot assignment are outside its conclusions. The model gives each item's
-ids as one contiguous block (gaps only between items); the engine does not yet guarantee that on a parallel
-executor (docs/readings.md L2-1b: open, engine fix scheduled).
+ids as one contiguous block (gaps only between items). The theorems carry over to an engine run only when the
+engine's transitions match the model's in id count, roles and assignment order; that correspondence is open
+(docs/readings.md L2-1b): the engine does not yet allocate per-item blocks on a parallel executor, and two serial
+mismatches are known (T6 id counting, T8 nested restoration order).
 
 | status | rows |
 |---|---:|
@@ -69,8 +71,8 @@ executor (docs/readings.md L2-1b: open, engine fix scheduled).
 | 2026-12-02 | `3acf80a0` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 200 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 154 s; at load 13-22 | pass: strict replay |
 | 2026-12-02 | `3acf80a0` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules | pass: identical journals |
 | 2026-12-02 | `13368fc4` | formal suite (#413 round 3: L2-1b open, engine fix scheduled; body-fork pre-counter in traced replay) | `clojure -M:test`: 415 tests, 211,584 assertions; 19,282 kernel-checked theorems | pass, including `body-fork-pre-counter` (sample 43 with pre-counters 21 and 17; against the oracle of 59ca27e7 the correct body-fork counter diverges) and `spindel.status-test` |
-| 2026-12-02 | `13368fc4` | oracle (spec §0) with body forks (`:fork-effect`) | `clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 145 s (12 `:fork-effect` fragments, 36 `[:fork r c]` commits); savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 110 s; the fragment alone `{:fragments [:fork-effect] :seed 20261250 :count 32}`: 32 programs, 96 schedules, 219 `[:fork r c]` commits; at load 15-30 | pass: strict replay, body-fork child ids checked against the traced pre-item counter |
-| 2026-12-02 | `13368fc4` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules (20 `:fork-effect` fragments) | pass: identical journals |
+| 2026-12-02 | `13368fc4` | oracle (spec §0) with body forks (`:fork-effect`) | `clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 145 s (12 `:fork-effect` fragments, 36 `[:fork r c]` commits); savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 110 s; the fragment alone `{:fragments [:fork-effect] :seed 20261250 :count 32}`: 32 programs, 96 schedules, 219 `[:fork r c]` commits; at load 15-30 | pass: strict replay. Body-fork coverage comes from the default pool and the fragment run only: there, body-fork child ids are checked against the traced pre-item counter. The savepoint pool cannot select `:fork-effect` |
+| 2026-12-02 | `13368fc4` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules (20 `:fork-effect` fragments executed) | pass: identical journals (repeated journals compared; no body-fork id coverage claimed for this gate) |
 | 2026-12-02 | `725ba696` | formal suite (#413: fork effect owned by the forking world; its ids-opaque reading of L2-1b was withdrawn in round 3: L2-1b open, engine fix scheduled) | `clojure -M:test`: 414 tests, 211,574 assertions; 19,282 kernel-checked theorems | pass, including `spindel.trust-test` (re-pinned: SysReach.fork-effect, SysReach.rec, fork-effect-cell, sys-fork-effect, sys-fork-effect-g) and `fork-owner-is-a-world` |
 | 2026-12-02 | `725ba696` | oracle (spec §0) | `clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 293 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 173 s; at load 22-31 | pass: strict replay |
 | 2026-12-02 | `725ba696` | replay determinism | `clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules | pass: identical journals |
