@@ -56,9 +56,13 @@ the remaining obligations for formal acceptance.
     computation run's scope has none;
   - Z#27: pending host waits are roots (T22);
   - Z#28: T6 always allocates the activation id, even on the fast path;
-  - Z#29: `handles` counts live handle objects. A row has at most one; an
-    adoption reuses it while it is live and adds 1 only when it makes a new
-    one (item `handle-new`), and T19 is its collection or explicit release;
+  - Z#29 (fork = snapshot, 2026-12-03): `handles` counts the unended
+    *generations* of a row in its creating world. A generation has one
+    carrier, shared by every alias that joined it there; `handle-new` starts
+    one (after the predecessor's `handle-drop`, so the count is 0 or 1) and
+    T19 ends one: the carrier's collection, or the explicit release of every
+    alias that joined it. A derived world never counts an inherited row: its
+    `handles` is frozen at the cut and not read;
   - Z#30: a settle fires every dep out-edge whose consumed version differs
     from the debtor's version (covers a debtor that completed changed while
     pending and then settles through the unchanged path);
@@ -273,7 +277,11 @@ the remaining obligations for formal acceptance.
     was thrown into the draining thread (foerster: `release-world!` threw an
     observer's refusal).
   - Z#74 (§9, L12, R2, R6; C2, model `formal/c2-merge` sys.clj; user decision
-    2026-11-17, option C): **seal, diff, resolver merge, transfer.**
+    2026-11-17, option C; eligibility amended 2026-12-03): **seal, diff,
+    resolver merge, transfer.** A changed source merges when the parent's
+    source is an open signal not removed in the parent (one predicate in
+    every mode); the batch's writes all apply before any watch they notify
+    runs.
     `seal(W)` refuses host admissions (task and computation starts from the
     host, observe) and every host source change (write, swap, deliver, post,
     semaphore release, append, close, rerun) until `unseal(W)`; bodies and
@@ -450,22 +458,30 @@ first-class.
   history (I11b).
 - A row loses its retention in the commit that removes its last reason. There
   is no deferred sweep.
-- Host reachability (GC of handles) decides only about rows that have *no*
-  engine reason:
+- Host reachability (GC of handles) decides only about *own* rows (rows the
+  world created) that have *no* engine reason:
   - idle caches, which may be recomputed;
   - unreferenced sources, which can no longer be written;
   - completed results and publications held by the host.
-- A collected signal or cell handle drops its world's allowance (T19
-  through its source token) in every mode: a fork's forwarding entry is
-  physical storage, so the fork's copy of a source does not go with its
-  handle, and validation (§3.4) counts the allowance by the same rule.
-- Known mode difference: production keeps no row registry, so T19 never
-  runs on any other collected handle, and T21 cannot find a computation that is
-  already idle and held only by handles. Such a computation is not removed
-  (§3.3 step 2), so the rows it still owns are not detached and its surviving
-  sources are not closed. Verify mode does both. Computations demoted at or
-  after T21 are removed in both modes: once the wind-down starts, handle
-  counts keep no computation.
+  An inherited row's retention ends when its world's admission ends (T21);
+  its storage when the world finishes (F5).
+- **Fork = snapshot (2026-12-03).** Handle collection reclaims only own
+  rows. A derived world never drops, removes or hides an inherited row; it
+  keeps its copies until it finishes (F5). `release!` is local to the
+  handle object; no grant, hidden row or revocation crosses worlds.
+- The collected carrier of a signal's or cell's generation ends it (T19) in
+  every mode.
+- Known mode difference (own rows): production keeps no row registry, so a
+  computation's, task's, deferred's or mailbox's generation is its own
+  carrier, reachable from its row: collection never ends it (only the
+  explicit release of every alias that joined it does), and a `Ref` that
+  reaches the row can join it. T21 cannot find a computation that is
+  already idle and held only by handles, own or inherited. Such a
+  computation is not removed (§3.3 step 2), so the rows it still owns are
+  not detached and its surviving sources are not closed. Verify mode does
+  both. Computations demoted at or after T21 are removed in both modes:
+  once the wind-down starts, neither handles nor inheritance keep a
+  computation.
 
 **G2 – resources.**
 - Every run and resource has exactly one owner.
@@ -891,7 +907,7 @@ As the last part of every transition, before it commits (§5.1):
       - its current and stale runs are cancelled;
       - its `dep` edges are removed and its prefix candidate sets are cleared;
       - the tasks in its `basis` are cancelled;
-      - if it has a result or `handles > 0`, it becomes `idle`, with
+      - if it has a result or is `held` (§3.4), it becomes `idle`, with
         `validity` taken from the removed edges' `(debtor, version)`, where
         `version` is the debtor version the edge last consumed. An edge that
         never consumed one makes the validity fail (Z#24). Without a result
@@ -925,17 +941,29 @@ filter in step 3 then gives I3, and L1 follows.
 
 ### 3.4 Rows without engine reason
 
+**Inherited rows (2026-12-03).** In a derived world `W` (a fork, a basis or
+an instance), a computation, task or source `x` is *inherited* iff `W` did
+not create it (its creator is an ancestor and it was visible at `W`'s cut);
+every other row is `W`'s *own*. `held_W(x) := (own ∧ handles(x) > 0) ∨
+(inherited ∧ T21 has not started in W)`; it replaces `handles > 0` below. An
+inherited row is admitted until T21, even with `refs = handles = 0`; its
+`handles` is frozen at the cut, never read or written in `W`. A row removed
+before the cut was not visible at it and stays removed. Deactivation is not
+removal: an inherited computation outside `live` is demoted (§3.3 step 1.3)
+and becomes idle, never removed, until T21. Scopes, runs, edges,
+activations and resources keep their lifecycle.
+
 - **An idle computation** keeps only `{result, version, validity, inputs,
   body}`. A fresh one has no result and is kept for its handle (Z#2).
   - It *may* be dropped at any time (implementation policy).
-  - It *must* be dropped when `handles = 0`, unless it is the tombstone of
+  - It *must* be dropped when it is not `held`, unless it is the tombstone of
     a run in cleanup (§3.2), which keeps it until its last unretired run
     retires.
-- **A source** with `handles > 0` is admitted, whether referenced or not
+- **A source** that is `held` is admitted, whether referenced or not
   (Z#5); a referenced one is also in `live`. It remains because the host
   may still write it. It is removed at `handles = 0` (T19). A source cannot
   be recomputed, so it is never dropped by policy.
-- **A completed task with `handles > 0`** keeps only its result.
+- **A completed, `held` task** keeps only its result.
 - **A publication with `handles > 0`** keeps its basis pages (§8.2). While
   its edge is armed it is a root (§3.1); once the edge is gone it keeps
   only its basis.
@@ -946,10 +974,12 @@ filter in step 3 then gives I3, and L1 follows.
    A debtor that is dirty, or has a run in progress, counts as **changed**.
    Validation therefore never waits.
 2. `C` is valid iff every debtor still exists with the recorded version.
-   Existence is the validating world's: Rule R has not removed the debtor
-   there (a source keeps a handle or a reference). It is read without
-   copying, so a fork never copies a removed debtor to find it gone, and
-   checking stops at the first debtor that fails.
+   Existence is the validating world's: the debtor is not removed there
+   (own rows by Rule R; inherited rows only before the cut). A validity
+   entry holds its debtor, so a cut keeps every debtor of every idle
+   computation it can see. It is read without copying, so a fork never
+   copies a removed debtor to find it gone, and checking stops at the
+   first debtor that fails.
 3. **Valid, and the demand is reactive** (`observe` or `dep`):
    - `C` is reactivated: `idle := false` and `done-epoch := epoch`;
    - it gets `dep` edges on its `validity` debtors whose `cont` is
@@ -1432,9 +1462,9 @@ Transitions are built from a small set of primitive table edits (§11).
 | T16 | `open-scope` / `close-scope(S)` | **Close** cancels all work owned by `S` and its subtree, and closes the explicit child scopes in that subtree (W#9). It closes every source they own; such sources are detached by Rule R step 3 if their owner is removed. A closed source is final and read-only, and survives only through its own reasons (R#15). Closing wakes the waiters of a source without a value with `err ::closed` (Z#53). A scope row is removed once its subtree has no rows other than closed scopes. |
 | T17 | `arm(R, Z)` | Adds an outstanding resource owned by `R`, with `at = R.effect-index`. A resource effect (`offload`, `sleep`) is one body effect: T17 and T6 on `Z` in one commit, allocating `Z`, its activation and its `wait` edge in that order; `effect-index` advances once (Z#55). |
 | T18 | `resource-fire(Z, v)` | **Requires:** `Z` is `armed` (Z#14). `armed` becomes `fired`, exactly once, and every armed `wait` edge with debtor `Z` fires (T9) (Z#6). `Z` remains outstanding until its acknowledgement (T15). |
-| T19 | `handle-drop(H)` | `handles -= 1`; Rule R applies §3.4. A publication handle reaching 0 abandons it (S7). |
+| T19 | `handle-drop(H)` | Ends the live generation of `H`'s own row in `H`'s world (`handles -= 1`; Rule R applies §3.4). It is no item for an inherited row or an ended generation. A publication handle reaching 0 abandons it (S7). `release!` also marks the handle object released: later operations through it fail `::released`, in every world, while other aliases work on. |
 | T20 | `pin` / `unpin` | Increments or decrements the row's pin count (Z#16). An `unpin` at count 0 is refused. A row is a root while its count is > 0. |
-| T21 | `release-world` | **At target ingress:** processing the close request sets `released := true`. **Roots revoked:** `observe` callbacks and pending host waits (T22) receive `::released` and their edges are removed (an observe registration's `::released` replaces a value still pending for it, at its place in the callback queue, H3), pins are dropped, `pending-activation` is abandoned. **Host admissions revoked:** remaining handles become released handles, whose operations fail with `::released`, and their rows are removed. **Still admitted (Z#56, Z#66):** B8 cleanup effects, existing/new explicit cleanup waits inside finalizers, their sealed completions, outstanding resource acknowledgements, and resuming, abandoning or disposing of the world's own publications, which do nothing once T21 has ended them (§8.2). **Wind-down (2026-12-01, option C):** then every run is cancelled and every open explicit scope closed, with two exceptions for cleanup already under way when T21 starts: a run cancelled earlier (unwinding through its finalizers) is not cancelled again (a run that completed but has not retired is cancelled: T14 cancels its unfinished operations, C1); and the scopes of a done run, or of a run executing a finally clause, are not closed, so their finalizers' cleanup waits and writes (Z#56/Z#66) go on; they close at that run's retirement (T13 step 2). A run executing a finally clause is not exempt from cancellation: T14 cancels it like any other run, keeping its executing or waiting finalizer boundary (so the finalizer runs to completion), and cancels the tasks of its run-scope subtree (C1 R4), as any cancellation does. In order: T16 closes the root scope, which remains the administrative allowance (I11a); then T16 closes every other open explicit scope in ascending scope ID (scopes in computation runs, scopes under the run scopes of tasks a computation owns); then T14 cancels every run not yet done in ascending run ID (computation runs, the tasks of computations and their children). A run parked at a savepoint is cancelled like any other: T14 removes its savepoint edge and its resource joins; its publication survives as a snapshot (§8.2: no longer pending, its basis an anchor until S9). So no run outlives T21 other than cleanup, and root 6 is empty after it. The wind-down runs in the world's gate, after `first-entry!` (§8.1 F6: a fork's fork-local runs are retired before it), so a fork's inherited copies of its parent's parked runs, dormant savepoints included, are cancelled with it while the parent's publications stay pending. Request return does not certify terminal close. **Completion (C1):** the world is *complete* once it is released, none of its runs is unretired (`runs`: +1 at run creation, −1 at T13, every task and computation run, cleanup included) and every child world it owns is complete or was collected (`kids`: one exactly-once token per accepted child, +1 at ownership, −1 when the child completes or is collected; never inherited). After the wind-down only cleanup remains, so a released world completes once its finalizers, resources and owned children are done. Completion runs the host terminal subscriptions (`on-complete`, admitted after release and never revoked) after the gate and acknowledges the owner's token. A pending close or counted scope processes its acknowledgement through owner ingress. An open owner's uncounted token is acknowledged directly at a cut ordered with the first close request. A pending holder publication retains its accepted token until acknowledgement. The terminal operation delivers the ordered report (§9). A fork copies its parent's `runs` (it inherits every unretired run) and acknowledges at its first turn the inherited resources that were cancelling or fired but unacknowledged (they have no counterpart in it); discard of an unborn instance immediately satisfies `complete?` and `on-complete` (E4). Its physical close operation still waits for all accepted child acknowledgements. A released marker or emptied owner list is not completion. |
+| T21 | `release-world` | **At target ingress:** processing the close request sets `released := true`. **Roots revoked:** `observe` callbacks and pending host waits (T22) receive `::released` and their edges are removed (an observe registration's `::released` replaces a value still pending for it, at its place in the callback queue, H3), pins are dropped, `pending-activation` is abandoned. **Host admissions revoked:** remaining handles become released handles, whose operations fail with `::released`, and their rows are removed: own rows lose their counts, inherited rows their admission (§3.4), so ordinary Rule R, with its detach and close, applies to both; inherited rows' storage stays until the world finishes (F5). **Still admitted (Z#56, Z#66):** B8 cleanup effects, existing/new explicit cleanup waits inside finalizers, their sealed completions, outstanding resource acknowledgements, and resuming, abandoning or disposing of the world's own publications, which do nothing once T21 has ended them (§8.2). **Wind-down (2026-12-01, option C):** then every run is cancelled and every open explicit scope closed, with two exceptions for cleanup already under way when T21 starts: a run cancelled earlier (unwinding through its finalizers) is not cancelled again (a run that completed but has not retired is cancelled: T14 cancels its unfinished operations, C1); and the scopes of a done run, or of a run executing a finally clause, are not closed, so their finalizers' cleanup waits and writes (Z#56/Z#66) go on; they close at that run's retirement (T13 step 2). A run executing a finally clause is not exempt from cancellation: T14 cancels it like any other run, keeping its executing or waiting finalizer boundary (so the finalizer runs to completion), and cancels the tasks of its run-scope subtree (C1 R4), as any cancellation does. In order: T16 closes the root scope, which remains the administrative allowance (I11a); then T16 closes every other open explicit scope in ascending scope ID (scopes in computation runs, scopes under the run scopes of tasks a computation owns); then T14 cancels every run not yet done in ascending run ID (computation runs, the tasks of computations and their children). A run parked at a savepoint is cancelled like any other: T14 removes its savepoint edge and its resource joins; its publication survives as a snapshot (§8.2: no longer pending, its basis an anchor until S9). So no run outlives T21 other than cleanup, and root 6 is empty after it. The wind-down runs in the world's gate, after `first-entry!` (§8.1 F6: a fork's fork-local runs are retired before it), so a fork's inherited copies of its parent's parked runs, dormant savepoints included, are cancelled with it while the parent's publications stay pending. Request return does not certify terminal close. **Completion (C1):** the world is *complete* once it is released, none of its runs is unretired (`runs`: +1 at run creation, −1 at T13, every task and computation run, cleanup included) and every child world it owns is complete or was collected (`kids`: one exactly-once token per accepted child, +1 at ownership, −1 when the child completes or is collected; never inherited). After the wind-down only cleanup remains, so a released world completes once its finalizers, resources and owned children are done. Completion runs the host terminal subscriptions (`on-complete`, admitted after release and never revoked) after the gate and acknowledges the owner's token. A pending close or counted scope processes its acknowledgement through owner ingress. An open owner's uncounted token is acknowledged directly at a cut ordered with the first close request. A pending holder publication retains its accepted token until acknowledgement. The terminal operation delivers the ordered report (§9). A fork copies its parent's `runs` (it inherits every unretired run) and acknowledges at its first turn the inherited resources that were cancelling or fired but unacknowledged (they have no counterpart in it); discard of an unborn instance immediately satisfies `complete?` and `on-complete` (E4). Its physical close operation still waits for all accepted child acknowledgements. A released marker or emptied owner list is not completion. |
 | T22 | `host-await(d)` / `host-unawait(E)` (Z#27) | **Await:** requires a public awaitable handle. A private resource keeps its T17 activation waiter and cannot acquire a host wait. Adds a `wait` edge with creditor host on `d` (demanding it, T5/T11), and validates `d` if it is idle. A root while it exists. **Fire:** when `d` settles or becomes final, the edge is consumed and the host promise receives the result. **Unawait:** a host that stops waiting removes the edge. |
 | T27 | `rerun(C)` (host) | A write to `C`'s rerun source (§4.1). **`C` idle:** its validity becomes invalid, so the next demand replaces it: T11 if `C` has started, otherwise T5 (a computation never demanded has no run to replace). **Otherwise:** the epoch step of §4.5 step 3, `restart := true` (the next run starts from the body, not at a fired edge), `C`'s creditors are marked, and `C` is scheduled if demanded. |
 | T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:spindel/fork-local true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion (Z#70) and W1 are re-checked. `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
@@ -1549,7 +1579,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 | I9 | **Unwinding:** a run with `mode = unwinding` has no ordinary activations and no `savepoint` edges. Its ordinary resources are `cancelling` or `fired`. Its sole permitted suspension is an explicit sealed cleanup waiter (Z#66), which grants no ordinary activation or demand. |
 | I10 | **Runs:** a computation has at most one current run, and every other run of it is stale and retiring. A task has exactly one run until it completes. At most one run in the world has `slice = true` (D0). |
 | I11a | **Retention is reachable from obligations (A#4, X#12):** every row is either part of the fixed per-world administrative allowance (the root scope and the world record), or reachable by the edges of §3.2 from an outstanding obligation, a cleanup entry or a §3.4 admission, or a finalizer ref of a reachable run (Z#3). The **obligations** are: open explicit scopes; runs with `act ≠ done`; outstanding resources; open/active finalizer boundaries and pending cleanup waiters (including normal entry); pending world close and owned-child acknowledgements (Z#66 slice 2); `observe` edges; pins; host handles; `pending-activation`. |
-| I11b | **Bounded fan-out (W#13):** no table is keyed by history. Each row's references are bounded by its current content: <br>• a computation's edges, `basis` and adoption are bounded by its last two runs' effect indices. Each candidate lasts at most one run. T11 replacement and current T12 completion both release its unrevisited entries, bounding even a chain of interrupted runs; <br>• an activation's members by its `ds`; <br>• a run's finalizers/boundaries by lexical nesting depth, with at most one current cleanup waiter per run; <br>• an operation's subscriptions and a closing world's child obligations by currently pending observers/owned children, never past registrations; ordered failures by the current close report, cleared from runs at retirement (Z#66); <br>• a source's delta log by `B`; <br>• a mailbox's queue by (posted − taken); <br>• a world's lineage (§8.1) by its fork depth: one `[ancestor, cut]` pair per fork on its path, shared with every descendant of that ancestor. This is the one bound not by current content (decision 2026-11-14). <br>Combined with I11a, retained rows are a function of the obligations' current content. The constant factor is measured by the census gate. Physical pages are bounded separately (F5). |
+| I11b | **Bounded fan-out (W#13):** no table is keyed by history. A derived world's inherited rows are bounded by its cut. Each row's references are bounded by its current content: <br>• a computation's edges, `basis` and adoption are bounded by its last two runs' effect indices. Each candidate lasts at most one run. T11 replacement and current T12 completion both release its unrevisited entries, bounding even a chain of interrupted runs; <br>• an activation's members by its `ds`; <br>• a run's finalizers/boundaries by lexical nesting depth, with at most one current cleanup waiter per run; <br>• an operation's subscriptions and a closing world's child obligations by currently pending observers/owned children, never past registrations; ordered failures by the current close report, cleared from runs at retirement (Z#66); <br>• a source's delta log by `B`; <br>• a mailbox's queue by (posted − taken); <br>• a world's lineage (§8.1) by its fork depth: one `[ancestor, cut]` pair per fork on its path, shared with every descendant of that ancestor. This is the one bound not by current content (decision 2026-11-14). <br>Combined with I11a, retained rows are a function of the obligations' current content. The constant factor is measured by the census gate. Physical pages are bounded separately (F5). |
 | I12 | **Rank (A#6):** for every `dep` edge between computations, `rank(creditor) > rank(debtor)`. **Adding an edge** that would violate this raises the creditor's rank and propagates the raise to its creditors. **A cycle:** if the propagation reaches the edge's debtor, the transition refuses with `::cycle`. The model proves the rank order. Its graph precheck for a computation creditor reports a cycle exactly when the proposed debtor reaches the creditor along dep edges. The model's separate rank-raise loop has a budget of `1 + #comps × (1 + #edges)` pops after insertion. Proving that this budget suffices and relating the precheck to the engine's `::cycle` outcome remain open. |
 | I13 | **Coherence as guards (A#5, W#1):** T9 delivers a coherent result from a computation only if that computation is `live`. T14 separately notifies wait creditors of cancellation. T12 sets a result only for a current run. |
 | I14 | **Validity is acyclic (Z#60):** the graph whose nodes are idle computations and whose edges go from each to the computation debtors in its `validity` has no cycle. Validation (§3.4) relies on it to terminate. Witness: validity entries strictly decrease in the lexicographic pair (demotion pass, rank at demotion). Demotions in one Rule R pass share their pass and are ordered by I12; a later pass is later; I12 raises happen only in allocating steps, so they never reorder entries recorded in one pass. Rank alone is not a witness: a still-live debtor can be raised after its creditor's demotion (proved in the model, together with "no dep edge has an idle debtor"). |
@@ -1698,12 +1728,19 @@ The child `W′` gets:
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
-  with `:spindel/invalid :lineage`. World and row IDs are unique only within
-  a family: every operation that takes a handle, a world reference or a
-  second world checks the family by identity before it compares IDs
-  (2026-12-03). A T19 receipt is local to its world and
-  inherited only if its drop precedes the fork cut, like the decrement it
-  records. Publication operations in a slice
+  with `:spindel/invalid :lineage`. World and row IDs are unique within a family. Operations check family identity
+  before comparing IDs. A handle names the creator's row,
+  whichever world's image it was made from (F1), so it rebinds into every
+  world that inherited the row. A row Rule R removed is refused to every
+  handle operation with `::released` (a body may still hold a handle whose
+  allowance T19 dropped); a released world keeps T21's rules for the
+  handles it revoked (items refused in the item, Z#40 effects reaching
+  nobody). A handle of a row `W` inherited acts on `W`'s image until `W`
+  ends. One removed before the cut fails `::released` at its first
+  operation. A `Ref` is not an allowance: resolved in the row's creating
+  world, its alias joins a live generation, or at its first operation
+  starts one iff the row has an engine reason (`refs > 0`) and is not
+  removed, else fails `::released`. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the
   resource has no authority to resume, abandon, consume or dispose of the
   ancestor's publication and receives `::forked`.
@@ -1805,7 +1842,11 @@ not.
 **Fork rules:**
 - **F1:** `W′` holds no reference to `W`'s live context: only ids, its
   lineage (tokens, copy maps); it reads `W`'s rows through
-  clones and versions, never the live row.
+  clones and versions, never the live row. A live copy keeps its origin row
+  (the creator's own row it was copied from, not its world) alive: held,
+  never read, so a handle of the copy names the creator's row and every
+  world that inherited the row resolves its own image from it (S1 of the
+  2026-12-03 review).
 - **F2 (R#20, W#10):** marker `M` is removed when `W′` is released. `W′` is
   released when:
   - `M`'s owner scope closes (T21 closes every open explicit scope that does
@@ -1836,7 +1877,16 @@ not.
   retire independently of the parent's pending physical operation (Z#66).
 - **F5:** the layer-1 invariants hold in every world. Physical storage is
   bounded by Σ over live worlds of their own rows and copies, plus the
-  versions that live forks and anchors (publications) can read. The owner's version index (its forks'
+  versions that live forks and anchors (publications) can read, plus the
+  origin rows of live copies (a live copy keeps its origin row, not its
+  world, alive, F1), plus the copies of inherited rows each live world
+  wrote or bookkept, until it finishes, plus the debtors of the idle
+  computations a live world can see. At finish a world relinquishes its
+  copies, merge bases and lineage maps and tokens; captured maps of its
+  descendants and a basis's claims are theirs. Census keys: `:copies`,
+  `:merge-bases`, `:saved-versions`, `:lineage-depth`,
+  `:inherited-rows-by-kind`.
+  The owner's version index (its forks'
   token cells and the rows they list) holds at most one entry per saved
   version, plus stale entries of ended forks whose prune is still queued
   (bounded by those forks' listings), so it is within this bound once the
@@ -1944,8 +1994,9 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
       its family, so neither the family's atom maintenance nor any handoff
       runs the work it copied;
     - it is frozen: every host admission to it is refused
-      (`::spindel/invalid :frozen`), `activate`, world-state changes, sent
-      items and spawns included. Its family membership, atom sweeps and
+      (`::spindel/invalid :frozen`), `activate`, world-state and handler
+      changes, sent items and spawns included, and so are release and close
+      requests (S9 ends it, not T21). Its family membership, atom sweeps and
       collection action are those of any world.
   - `P` is host data. It pins only its basis pages and retains `E_sp`.
 - **S2 – in-place resume** (affine; the current API). The handler fires

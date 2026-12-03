@@ -1283,7 +1283,7 @@
   (have k1 := (Nat.eq_of_beq_eq_true (And.left p)))
   (simp only [hk-dok not-host host-cred])
   (rw [k1]))
-(tree/restate! HMK '[well-formed-set-pending-act well-formed-set-pins well-formed-drop-edges well-formed-set-released])
+(tree/restate! HMK '[well-formed-set-pending-act well-formed-set-pins well-formed-drop-edges well-formed-set-released well-formed-set-base])
 (a/theorem marks-waiting-revoke-roots [hxm :- (List Nat), w :- World]
   (=> (= (marks-waiting hxm w) true) (= (marks-waiting hxm (revoke-roots w)) true))
   (intro h)
@@ -1293,7 +1293,7 @@
                (fn [e :- EdgeRow, he :- (= (hk-e hxm (:comps (set-released w true)) e) true)] (hk-dok-host hxm (:comps (set-released w true)) e he))
                (:edges (set-released w true)) r))
   (simp only [revoke-roots])
-  (exact (marks-waiting-set-pending-act hxm _ 0 (marks-waiting-set-pins hxm _ _ (marks-waiting-drop-edges hxm (set-released w true) not-host p h1)))))
+  (exact (marks-waiting-set-base hxm _ 0 (marks-waiting-set-pending-act hxm _ 0 (marks-waiting-set-pins hxm _ _ (marks-waiting-drop-edges hxm (set-released w true) not-host p h1))))))
 
 ;; ---- reactivation: comp-react-row on an idle computation (no marked edge on it is justified by waiting)
 (a/theorem marks-waiting-comp-react [hxm :- (List Nat), w :- World, c :- CompRow]

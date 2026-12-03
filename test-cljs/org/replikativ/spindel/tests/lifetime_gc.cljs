@@ -106,17 +106,26 @@
                           (fn [] (core/release-world! child)
                             (core/release-world! p) (next))))))
 
-(defn- neutral-fixture [p]
+(defn- neutral-fixture [p pinned?]
   (let [s (binding [core/*world* p] (core/signal :value))]
     (add-watch s :self (fn [& _] (core/handle? s)))
+    (when pinned? (core/pin! s))
     {:ref (core/world-ref s) :source (hs/weak s)}))
 
-(defn- neutral-reference [next]
-  (let [p (core/world) {:keys [ref source]} (neutral-fixture p)]
-    (until "world-neutral reference releases source watch cycle"
+(defn- neutral-reference [pinned? next]
+  (let [p (core/world)
+        {:keys [ref source]} (neutral-fixture p pinned?)
+        finish #(do (core/release-world! p) (next))]
+    (until (str "world-neutral reference releases source watch cycle, pinned=" pinned?)
            #(nil? (hs/deref-weak source))
-           #(expect-value (core/resolve-ref p ref) :value
-                          (fn [] (core/release-world! p) (next))))))
+           (fn []
+             (let [alias (core/resolve-ref p ref)]
+               (if pinned?
+                 (expect-value alias :value finish)
+                 (do (assert (:spindel/released
+                              (ex-data (try (core/value-async alias (fn [_ _])) nil
+                                            (catch :default e e)))))
+                     (finish))))))))
 
 (defn- static-vnode []
   (el/aside (el/span "static child")))
@@ -187,7 +196,7 @@
   (when-not (exists? js/gc) (throw (js/Error. "Run node with --expose-gc")))
   (let [done (fn [] (detached-census #(println "LIFETIME GC OK")))
         constant (fn [] (constant-placement (fn [] (detached-close (fn [] (pending-withdrawal done))))))
-        neutral (fn [] (neutral-reference constant))
+        neutral (fn [] (neutral-reference false #(neutral-reference true constant)))
         isolated (fn [] (parent-isolation neutral))
         alias (fn [] (surviving-alias isolated))
         churn (fn [] (token-churn alias))

@@ -2197,7 +2197,7 @@
   (simp only [xr14 ic32 Bool.not_true Bool.false_or] at xc3)
   (have rc3 := (Nat.eq_of_beq_eq_true xc3))
   (have hin := (inx-of (end-basis (drop-edges W2 (not-dep-of x)) x) x (comp-rank W2 x) c3 hs3 (i12-ranks-ranks _ k3) hf3 rc3))
-  (cases hdi (demote-idle c3))
+  (cases hdi (demote-idle (:base (end-basis (drop-edges W2 (not-dep-of x)) x)) c3))
   (case [true]
     (rw [(demote-row-idle-upd _ x c3 _ hs3 hf3 hdi)])
     (have r (= (i14-validity-rule-r-rest S R (comp-upd (end-basis (drop-edges W2 (not-dep-of x)) x) x (comp-make-idle (validity-of W2 x)))) true))

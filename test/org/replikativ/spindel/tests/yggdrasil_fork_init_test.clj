@@ -31,21 +31,31 @@
                    (.add parked r))))
           w (core/world {:executor ex :inline? false})
           kb (dh-system "kb")
+          gate (rw/g w rw/W-LOCK)
           seen (atom [])
           queued #(count (seq (aget ^objects w rw/W-INGRESS)))]
       (ygg/register! w kb {})
       (swap! (:generation (aget ^objects w rw/W-FAMILY)) inc)   ; stale for every copy
       (with-redefs [hs/metadata-later! (fn ([f] (on-thread "test-maintenance" f))
                                          ([f _] (on-thread "test-maintenance" f)))]
-        (reset! mode :park)
-        ;; the task's creation and the fork are processed in one turn, so the
-        ;; child inherits the task as runnable work
-        (binding [core/*world* w]
-          (task (let [cw (core/current-world)]
-                  (swap! seen conj [(core/world-id cw) (core/world-state cw) (.getName (Thread/currentThread))]))))
-        (let [fut (future (ygg/fork! w {:init-state (fn [st {:keys [world-id]}] (assoc st ::k world-id))}))]
-          (is (wait-until #(= 2 (queued))) "the task's creation and the fork are queued")
-          (reset! mode :inline)
+        ;; register! can return while its drainer still owns the gate.
+        ;; Hold the gate until the task and fork are both in ingress.
+        (hs/lock! gate)
+        (let [fut (try
+                    (reset! mode :park)
+                    (let [spawn (future
+                                  (binding [core/*world* w]
+                                    (task (let [cw (core/current-world)]
+                                            (swap! seen conj [(core/world-id cw) (core/world-state cw)
+                                                              (.getName (Thread/currentThread))])))))]
+                      (is (core/handle? (deref spawn 5000 ::timeout)) "the task's creation is queued"))
+                    (let [fork (future (ygg/fork! w {:init-state (fn [st {:keys [world-id]}]
+                                                                   (assoc st ::k world-id))}))]
+                      (is (wait-until #(= 2 (queued))) "the task's creation and the fork are queued")
+                      fork)
+                    (finally
+                      (reset! mode :inline)
+                      (hs/unlock! gate)))]
           (loop [] (when-let [r (.poll parked)] (.run ^Runnable r) (recur)))
           (let [f (deref fut 5000 ::timeout)
                 c (:world f)

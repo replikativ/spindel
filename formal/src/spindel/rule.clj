@@ -276,16 +276,17 @@
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (List.nil Created)
               (List.nil Created) (List.nil AdoptBase) (:handles c) true (:restart c)
               (List.nil Nat) (List.nil PrefixRead) (:started c)))
-;; idle when it has a result or a handle (Z#2), else the tombstone
-(a/defn demote-idle [c :- CompRow] Bool
-  (Bool.or (Bool.not (Nat.beq (:tag (:result c)) res-none)) (Nat.blt 0 (:handles c))))
+;; idle when it has a result or is held (Z#2: a handle; fork = snapshot: inherited at the cut b, id < b, until
+;; T21), else the tombstone. An inherited computation outside live is demoted to idle, never removed.
+(a/defn demote-idle [b :- Nat, c :- CompRow] Bool
+  (Bool.or (Bool.not (Nat.beq (:tag (:result c)) res-none)) (held b (:id c) (:handles c))))
 ;; field by field (`comp-make-idle` when `demote-idle`, else `comp-tomb-row`), so every field the two
 ;; share is definitionally the old one
-(a/defn comp-demote-row [vs :- (List Valid), c :- CompRow] CompRow
-  (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (if (demote-idle c) 0 (:run c)) (:epoch c) (:done-epoch c)
-              (:pending c) (:rank c) (:version c) (:result c) (demote-idle c)
-              (if (demote-idle c) vs (List.nil Valid)) (List.nil Created)
-              (List.nil Created) (List.nil AdoptBase) (:handles c) (Bool.not (demote-idle c)) (:restart c)
+(a/defn comp-demote-row [b :- Nat, vs :- (List Valid), c :- CompRow] CompRow
+  (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (if (demote-idle b c) 0 (:run c)) (:epoch c) (:done-epoch c)
+              (:pending c) (:rank c) (:version c) (:result c) (demote-idle b c)
+              (if (demote-idle b c) vs (List.nil Valid)) (List.nil Created)
+              (List.nil Created) (List.nil AdoptBase) (:handles c) (Bool.not (demote-idle b c)) (:restart c)
               (List.nil Nat) (List.nil PrefixRead) (:started c)))
 (a/defn source-close-row [s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) false (:handles s) (:queue s)
@@ -305,15 +306,19 @@
 (a/theorem comp-clear-run-pending [c :- CompRow] (= (:pending (comp-clear-run c)) (:pending c)) (rfl))
 (a/theorem comp-make-idle-id [vs :- (List Valid), c :- CompRow] (= (comp-id (comp-make-idle vs c)) (comp-id c)) (rfl))
 (a/theorem comp-make-idle-pending [vs :- (List Valid), c :- CompRow] (= (:pending (comp-make-idle vs c)) (:pending c)) (rfl))
-(a/theorem comp-demote-row-id [vs :- (List Valid), c :- CompRow] (= (comp-id (comp-demote-row vs c)) (comp-id c)) (rfl))
-(a/theorem comp-demote-row-pending [vs :- (List Valid), c :- CompRow] (= (:pending (comp-demote-row vs c)) (:pending c)) (rfl))
+(a/theorem comp-demote-row-id [b :- Nat, vs :- (List Valid), c :- CompRow] (= (comp-id (comp-demote-row b vs c)) (comp-id c)) (rfl))
+(a/theorem comp-demote-row-pending [b :- Nat, vs :- (List Valid), c :- CompRow] (= (:pending (comp-demote-row b vs c)) (:pending c)) (rfl))
 ;; the two shapes
-(a/theorem comp-demote-row-idle [vs :- (List Valid), c :- CompRow]
-  (=> (= (demote-idle c) true) (= (comp-demote-row vs c) (comp-make-idle vs c)))
+(a/theorem comp-demote-row-idle [b :- Nat, vs :- (List Valid), c :- CompRow]
+  (=> (= (demote-idle b c) true) (= (comp-demote-row b vs c) (comp-make-idle vs c)))
   (intro h) (simp only [comp-demote-row comp-make-idle h Bool.not_true]))
-(a/theorem comp-demote-row-tomb [vs :- (List Valid), c :- CompRow]
-  (=> (= (demote-idle c) false) (= (comp-demote-row vs c) (comp-tomb-row c)))
+(a/theorem comp-demote-row-tomb [b :- Nat, vs :- (List Valid), c :- CompRow]
+  (=> (= (demote-idle b c) false) (= (comp-demote-row b vs c) (comp-tomb-row c)))
   (intro h) (simp only [comp-demote-row comp-tomb-row h Bool.not_false]))
+;; Theorem (fork = snapshot, step 1.3): a computation inherited at the cut b (id < b) is demoted to idle
+(a/theorem demote-idle-inherited [b :- Nat, c :- CompRow]
+  (=> (= (Nat.blt (:id c) b) true) (= (demote-idle b c) true))
+  (intro h) (simp only [demote-idle held h Bool.or_true]))
 (a/theorem source-close-row-id [s :- SourceRow] (= (source-id (source-close-row s)) (source-id s)) (rfl))
 (a/theorem source-detach-row-id [s :- SourceRow] (= (source-id (source-detach-row s)) (source-id s)) (rfl))
 (a/theorem task-detach-row-id [t :- TaskRow] (= (task-id (task-detach-row t)) (task-id t)) (rfl))
@@ -981,16 +986,20 @@
     (valid-list w (tbl-filter (dep-of x) (:edges w)))))
 (a/defn not-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.not (dep-of c e)))
 
-;; kept: a result or handles > 0 (Z#2): idle; or the body entity of a cleanup entry: a tombstone
-;; (`comp-demote-row`, C1 Q6)
+;; kept: a result or held (Z#2: handles > 0; fork = snapshot: inherited, id < base): idle; or the body entity of
+;; a cleanup entry: a tombstone (`comp-demote-row`, C1 Q6)
 (a/defn demote-keep [w :- World, c :- CompRow] Bool
   (Bool.or (Bool.not (Nat.beq (:tag (:result c)) res-none))
-           (Bool.or (Nat.blt 0 (:handles c)) (reach-mem (:id c) (cleanup-rows w)))))
+           (Bool.or (held (:base w) (:id c) (:handles c)) (reach-mem (:id c) (cleanup-rows w)))))
+;; Theorem (fork = snapshot, step 1.3): an inherited computation is kept by the demotion (never removed)
+(a/theorem demote-keep-inherited [w :- World, c :- CompRow]
+  (=> (= (inherited w (:id c)) true) (= (demote-keep w c) true))
+  (intro h) (simp only [inherited] at h) (simp only [demote-keep held h Bool.or_true Bool.true_or]))
 (a/defn demote-finish [w :- World, cid :- Nat, vs :- (List Valid)] World
   (match (comp-find w cid)
     none w
     (some c) (if (demote-keep w c)
-                 (comp-upd w cid (comp-demote-row vs))
+                 (comp-upd w cid (comp-demote-row (:base w) vs))
                  (comp-del (drop-edges w (edge-avoids cid)) cid))))
 ;; C0: the streams in C's basis end with the demotion (close-source realizes the tail as the end),
 ;; after C's dep edges are gone, as the engine's demote! (like its basis tasks, cancelled above)
@@ -1023,7 +1032,7 @@
   (simp only [demote-finish hf hk])
   (exact (well-formed-comp-del-unref _ cid (drop-edges-avoids w cid) (well-formed-drop-edges w (edge-avoids cid) h)))
   (simp only [demote-finish hf hk])
-  (exact (well-formed-comp-upd w cid (comp-demote-row vs) (comp-demote-row-id vs) (comp-demote-row-pending vs) h)))
+  (exact (well-formed-comp-upd w cid (comp-demote-row (:base w) vs) (comp-demote-row-id (:base w) vs) (comp-demote-row-pending (:base w) vs) h)))
 
 (a/theorem well-formed-demote-epoch [w :- World, cid :- Nat, b :- Bool]
   (=> (= (well-formed w) true) (= (well-formed (demote-epoch w cid b)) true))

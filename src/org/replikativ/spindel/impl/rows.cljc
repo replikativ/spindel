@@ -106,18 +106,40 @@
 
 (defn new-row
   "A row of `size` fields plus three trailing slots: the ID of the world that
-   created it (copies keep it; handle lineage, §8.1), its saved versions, and
-   its owner epoch (always the last slot)."
+   created it (a fork's copy holds its origin row there instead; handle
+   lineage, §8.1), its saved versions, and its owner epoch (always the last
+   slot)."
   ^objects [epoch creator ^long size]
   (let [a (object-array (+ 3 size))]
     (aset a size creator)
     (aset a (+ 2 size) epoch)
     a))
 
+#?(:clj (def ^:private ^Class objects-class (class (object-array 0))))
+
+(defn- row? [x]
+  #?(:clj (instance? objects-class x) :cljs (array? x)))
+
+(defn origin
+  "The creator's own row for row `a`: `a` itself when the creating world
+   made it, else (a fork's copy, or an image of one) the row it was copied
+   from in its creator. Held, never read: every world that inherited the row
+   resolves its own image from it (§8.1, F1)."
+  ^objects [^objects a]
+  (let [c (aget a (- (alength a) 3))]
+    (if (row? c) c a)))
+
+(defn set-origin!
+  "Fork copy `c` of row `r` (the reference it was resolved from) keeps the
+   creator's own row: its creator slot points there."
+  [^objects c ^objects r]
+  (aset c (- (alength c) 3) (origin r)))
+
 (defn creator
   "The ID of the world that created row `a` (nil for a world row)."
   [^objects a]
-  (aget a (- (alength a) 3)))
+  (let [c (aget a (- (alength a) 3))]
+    (if (row? c) (aget ^objects c (- (alength ^objects c) 3)) c)))
 
 (defn stamp
   "The owner epoch of row `a`."
@@ -241,7 +263,10 @@
 (def ^:const W-RUN-ROWS 70) ; the unretired runs W-RUNS counts, id -> run (host map, made on first use): T21 enumerates them
 (def ^:const W-HOST-CBS 71) ; host callbacks of the host edges this world made, edge id -> fn (host map, made on first use; never inherited, Z#45)
 (def ^:const W-ANCHOR 72) ; [world family]: what this world's handles reach it through; its completion after release clears the world (no world in a row)
-(def ^:const W-SIZE 73)
+(def ^:const W-T21 73) ; T21 started: inherited rows are no longer admitted (A1), set before its Rule R
+(def ^:const W-FINISHED 74) ; finished (MVCC token ended): copies, merge bases and lineage maps relinquished (SF2)
+(def ^:const W-CUT 75) ; verify only: the IDs of the computations, tasks and sources visible at the cut
+(def ^:const W-SIZE 76)
 
 ;; Scope
 (def ^:const S-PARENT 2)
@@ -261,7 +286,7 @@
 (def ^:const S-SIZE 16)
 
 ;; Debtor rows (computation, source, task)
-(def ^:const WORLD 2)
+(def ^:const REMOVED 2)       ; set when Rule R removes the row (every mode): handles refuse it
 (def ^:const OUTS 3)         ; edges with this row as debtor
 (def ^:const REFS 4)         ; retention count: out-edges + basis memberships + pins (§10.10)
 (def ^:const HOT 5)          ; demand: observe/wait edges + dep edges of hot creditors (Q2)
@@ -270,7 +295,7 @@
 (def ^:const VERSION 8)
 (def ^:const KEY 9)          ; creation key in the creator's basis
 (def ^:const AT 10)          ; creation site index in the creator's run
-(def ^:const HREF 11)        ; weak reference to the row's live host handle (M3c)
+(def ^:const HREF 11)        ; own rows: the current handle generation (fork = snapshot, Z#29)
 
 ;; Computation
 (def ^:const C-INPUTS 12)

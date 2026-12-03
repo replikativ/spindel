@@ -59,10 +59,11 @@
   the scopes' CURRENT parent fields (`anc-close`: the run scope's chain of Z#38/Z#52, read at
   every Rule R pass, not stored; `scope-anc-filter`/`anc-close-filter`: the filter keeps it).
 
-  §3.4 `admitted w y` (Z#2, Z#5): a computation with handles > 0 that is idle or fresh
-  (done-epoch = none) (policy: keep while handles > 0; it must go at 0, may go earlier, we
-  never drop by policy); every source with handles > 0; a completed task (result tag /=
-  none) with handles > 0. Own publications are host data outside `all-ids` (§8.2) and admit nothing. Field
+  §3.4 `admitted w y` (Z#2, Z#5): a computation that is held (`held`) and idle or fresh
+  (done-epoch = none) (policy: keep while held; it must go when no longer held, may go earlier, we
+  never drop by policy); every held source; a completed task (result tag /= none) that is held.
+  Held (fork = snapshot): handles > 0, or the row was inherited at the world's cut (id < `base`,
+  until T21). Own publications are host data outside `all-ids` (§8.2) and admit nothing. Field
   trimming (an idle
   computation keeps only some fields) is not modelled.
 
@@ -302,18 +303,18 @@
 (a/defn storage-with [w :- World, lv :- (List Nat)] (List Nat) (anc-close w (storage-gather w lv)))
 (a/defn storage [w :- World] (List Nat) (storage-with w (live-list w)))
 
-(a/defn adm-comp [y :- Nat, c :- CompRow] Bool
+(a/defn adm-comp [b :- Nat, y :- Nat, c :- CompRow] Bool
   (Bool.and (Nat.beq (:id c) y)
-            (Bool.and (Bool.or (:idle c) (Nat.beq (:done-epoch c) 0)) (Nat.blt 0 (:handles c)))))
-(a/defn adm-source [y :- Nat, x :- SourceRow] Bool
-  (Bool.and (Nat.beq (:id x) y) (Nat.blt 0 (:handles x))))
-(a/defn adm-task [y :- Nat, t :- TaskRow] Bool
+            (Bool.and (Bool.or (:idle c) (Nat.beq (:done-epoch c) 0)) (held b y (:handles c)))))
+(a/defn adm-source [b :- Nat, y :- Nat, x :- SourceRow] Bool
+  (Bool.and (Nat.beq (:id x) y) (held b y (:handles x))))
+(a/defn adm-task [b :- Nat, y :- Nat, t :- TaskRow] Bool
   (Bool.and (Nat.beq (:id t) y)
-            (Bool.and (Bool.not (Nat.beq (:tag (:result t)) res-none)) (Nat.blt 0 (:handles t)))))
+            (Bool.and (Bool.not (Nat.beq (:tag (:result t)) res-none)) (held b y (:handles t)))))
 (a/defn admitted [w :- World, y :- Nat] Bool
-  (Bool.or (tbl-any (adm-comp y) (:comps w))
-  (Bool.or (tbl-any (adm-source y) (:sources w))
-           (tbl-any (adm-task y) (:tasks w)))))
+  (Bool.or (tbl-any (adm-comp (:base w) y) (:comps w))
+  (Bool.or (tbl-any (adm-source (:base w) y) (:sources w))
+           (tbl-any (adm-task (:base w) y) (:tasks w)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Rule R step 3: the filter
@@ -330,7 +331,7 @@
             (tbl-keep K source-id (:sources w)) (tbl-keep K edge-id (:edges w))
             (tbl-keep K act-id (:acts w)) (tbl-keep K resource-id (:res w))
             (:cleanup w) (tbl-keep K pub-id (:pubs w)) (:pins w) (tbl-keep K fork-id (:forks w))
-            (:pending-act w) (:released w) (:next-id w) (:close-failures w)))
+            (:pending-act w) (:released w) (:next-id w) (:close-failures w) (:base w)))
 
 ;; live is computed once and shared by the keep set
 (a/defn rule-r-filter-with-live [w :- World, lv :- (List Nat)] World
@@ -551,6 +552,7 @@
      (~'= (~(keyword field) (~'filter-world ~'K ~'w)) (~(keyword field) ~'w))
      (~'rfl)))
 (deffw-same cleanup x) (deffw-same pins x) (deffw-same pending-act x) (deffw-same released x) (deffw-same next-id x)
+(deffw-same base x)
 
 ;; membership in a row's contribution is membership in retain-succ of its id
 (defmacro ^:private defsucc-of [table row field idf contrib]
@@ -1081,16 +1083,57 @@
 
 (a/theorem admitted-filter [w :- World, K :- (=> Nat Bool), y :- Nat]
   (= (admitted (filter-world K w) y) (Bool.and (K y) (admitted w y)))
-  (have a1 := (any-keep-id CompRow K comp-id (adm-comp y) y (:comps w)
-                (fn [r :- CompRow, h :- (= (adm-comp y r) true)] (adm-id y (:id r) (Bool.and (Bool.or (:idle r) (Nat.beq (:done-epoch r) 0)) (Nat.blt 0 (:handles r))) h))))
-  (have a2 := (any-keep-id SourceRow K source-id (adm-source y) y (:sources w)
-                (fn [r :- SourceRow, h :- (= (adm-source y r) true)] (adm-id y (:id r) (Nat.blt 0 (:handles r)) h))))
-  (have a3 := (any-keep-id TaskRow K task-id (adm-task y) y (:tasks w)
-                (fn [r :- TaskRow, h :- (= (adm-task y r) true)]
-                  (adm-id y (:id r) (Bool.and (Bool.not (Nat.beq (:tag (:result r)) res-none)) (Nat.blt 0 (:handles r))) h))))
-  (simp only [admitted fw-comps fw-sources fw-tasks a1 a2 a3])
+  (have a1 := (any-keep-id CompRow K comp-id (adm-comp (:base w) y) y (:comps w)
+                (fn [r :- CompRow, h :- (= (adm-comp (:base w) y r) true)] (adm-id y (:id r) (Bool.and (Bool.or (:idle r) (Nat.beq (:done-epoch r) 0)) (held (:base w) y (:handles r))) h))))
+  (have a2 := (any-keep-id SourceRow K source-id (adm-source (:base w) y) y (:sources w)
+                (fn [r :- SourceRow, h :- (= (adm-source (:base w) y r) true)] (adm-id y (:id r) (held (:base w) y (:handles r)) h))))
+  (have a3 := (any-keep-id TaskRow K task-id (adm-task (:base w) y) y (:tasks w)
+                (fn [r :- TaskRow, h :- (= (adm-task (:base w) y r) true)]
+                  (adm-id y (:id r) (Bool.and (Bool.not (Nat.beq (:tag (:result r)) res-none)) (held (:base w) y (:handles r))) h))))
+  (simp only [admitted fw-comps fw-sources fw-tasks fw-base a1 a2 a3])
   (cases hk (K y))
   (all_goals (simp)))
+
+(a/theorem adm-any-mem [A :- Type, p :- (=> A Bool), x :- A, xs :- (List A)]
+  (=> (List.Mem x xs) (= (p x) true) (= (tbl-any p xs) true))
+  (induction xs)
+  (case' [cons h t ih])
+  (case' [nil])
+  (intro hm) (cases hm)
+  (intros hm hp)
+  (cases hm)
+  (simp only [tbl-any hp Bool.true_or])
+  (rename_i hm2)
+  (simp only [tbl-any (ih hm2 hp) Bool.or_true]))
+
+;; Theorem (fork = snapshot, §3.4): a row inherited at the cut (id < base) is admitted while it is visible:
+;; a computation that is idle or fresh, any source, a task with a result. So Rule R's filter keeps it
+;; (`keep-of-admitted`) whatever its handle count, until T21 sets base to 0.
+(a/theorem admitted-inherited-comp [w :- World, c :- CompRow]
+  (=> (List.Mem c (:comps w)) (= (Bool.or (:idle c) (Nat.beq (:done-epoch c) 0)) true) (= (inherited w (:id c)) true)
+      (= (admitted w (:id c)) true))
+  (intros hm hi hb)
+  (simp only [inherited] at hb)
+  (have p (= (adm-comp (:base w) (:id c) c) true))
+  (simp only [adm-comp held hi hb Nat.beq_refl Bool.or_true Bool.and_self])
+  (simp only [admitted (adm-any-mem CompRow (adm-comp (:base w) (:id c)) c (:comps w) hm p) Bool.true_or]))
+(a/theorem admitted-inherited-source [w :- World, x :- SourceRow]
+  (=> (List.Mem x (:sources w)) (= (inherited w (:id x)) true) (= (admitted w (:id x)) true))
+  (intros hm hb)
+  (simp only [inherited] at hb)
+  (have p (= (adm-source (:base w) (:id x) x) true))
+  (simp only [adm-source held hb Nat.beq_refl Bool.or_true Bool.and_self])
+  (simp only [admitted (adm-any-mem SourceRow (adm-source (:base w) (:id x)) x (:sources w) hm p) Bool.true_or Bool.or_true]))
+(a/theorem admitted-inherited-task [w :- World, t :- TaskRow]
+  (=> (List.Mem t (:tasks w)) (= (Nat.beq (:tag (:result t)) res-none) false) (= (inherited w (:id t)) true)
+      (= (admitted w (:id t)) true))
+  (intros hm hr hb)
+  (simp only [inherited] at hb)
+  (have p (= (adm-task (:base w) (:id t) t) true))
+  (simp only [adm-task held hr hb Nat.beq_refl Bool.not_false Bool.or_true Bool.and_self])
+  (simp only [admitted (adm-any-mem TaskRow (adm-task (:base w) (:id t)) t (:tasks w) hm p) Bool.or_true]))
+(a/theorem keep-of-admitted [w :- World, y :- Nat] (=> (= (admitted w y) true) (= (keep-fn w y) true))
+  (intro h) (simp only [keep-fn keep-with h Bool.true_or Bool.or_true]))
 
 (a/theorem rule-r-filter-eq [w :- World] (= (rule-r-filter w) (filter-world (keep-fn w) w)) (rfl))
 

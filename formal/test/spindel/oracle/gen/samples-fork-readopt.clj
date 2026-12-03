@@ -1,11 +1,10 @@
 ;; Readoption in a fork (Z#29, §8.1): oracle log sample 80.
 ;;
 ;; 80  root, child: the root's computation tracks a signal and awaits a child computation `a`. A host fork; the
-;;     child observes its copy and writes the signal: its rerun readopts the inherited `a`. The copy has no handle
-;;     object in the child (handles are per world), so the child's readoption makes one, which takes over the
-;;     inherited count: `a` keeps one handle and no `[:handle-new]` item. The child then writes a value at which
-;;     the computation no longer creates `a`: T12 releases it, and once the child's handle is collected
-;;     (`[:handle-drop a]`) it is removed in the child. The root keeps its own `a`.
+;;     child observes its copy and writes the signal: its rerun readopts the inherited `a`. Fork = snapshot: `a`
+;;     was inherited at the cut, so the child holds it by the cut (its count projected as 0) and no handle item is
+;;     logged for it. The child then writes a value at which the computation no longer creates `a`: Rule R demotes
+;;     it to idle and keeps it until the child's T21 (`[:release-world]`), which ends the cut. The root keeps its own `a`.
 ;;
 ;; From the repository root (one -Xmx1g JVM):
 ;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-fork-readopt.clj

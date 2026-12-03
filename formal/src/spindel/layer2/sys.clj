@@ -304,23 +304,196 @@
   (simp [raw then-cancel-losers host-guarded-transition host-item-refused host-item transition t-inherit hr refuse])
   (simp only [inherit-world (step-refuse w (Item.inherit z) ha) refuse]))
 
+;; ---- Fork = snapshot: the cut. A derived world's partition `base` is the allocator at its derivation (every copied
+;; id lies below it, the derived world allocates at or above it), set before its first normalization or T28. Its
+;; inherited rows (id < base) are held (§3.4, `admitted`, step 1.3's `demote-keep`/`demote-idle`) until T21 sets base
+;; to 0 (`revoke-roots`). Setting it only adds admissions: every row's id is below the allocator (I2), so a row held
+;; before is held after (`admitted-cut`), and I3 and I11a, the parts that read admissions, follow; no other part reads
+;; base. A released world is not derived from (its derivation is the identity, `derive-world-released`).
+(a/theorem cut-any-mono [A :- Type, p :- (=> A Bool), q :- (=> A Bool), xs :- (List A)]
+  (=> (forall [r :- A] (=> (List.Mem r xs) (= (p r) true) (= (q r) true))) (= (tbl-any p xs) true) (= (tbl-any q xs) true))
+  (induction xs)
+  (case' [cons h t ih])
+  (case' [nil])
+  (intros hpq ha) (simp [tbl-any] at ha)
+  (intros hpq ha)
+  (simp only [tbl-any Bool.or_eq_true] at ha)
+  (cases ha)
+  (case [inl a1] (simp only [tbl-any (hpq h (List.Mem.head t) a1) Bool.true_or]))
+  (case [inr a2]
+    (simp only [tbl-any (ih (fn [r :- A, m :- (List.Mem r t), pr :- (= (p r) true)] (hpq r (List.Mem.tail h m) pr)) a2) Bool.or_true])))
+(a/theorem cut-id-below [w :- World, x :- Nat]
+  (=> (= (well-formed w) true) (= (nat-mem x (all-ids w)) true) (= (Nat.blt x (:next-id w)) true))
+  (intros wf m) (exact (rir _ _ (all-nat-mem (id-in-range (:next-id w)) x (all-ids w) (ids-below-of w wf) m))))
+(a/theorem cut-held [b :- Nat, n :- Nat, y :- Nat, h :- Nat]
+  (=> (= (Nat.blt y n) true) (= (held n y h) true))
+  (intro hy) (simp only [held hy Bool.or_true]))
+(a/theorem cut-eq-below [w :- World, y :- Nat, i :- Nat]
+  (=> (= (well-formed w) true) (= (nat-mem i (all-ids w)) true) (= (Nat.beq i y) true) (= (Nat.blt y (:next-id w)) true))
+  (intros wf m e)
+  (have ey := (Nat.eq_of_beq_eq_true e))
+  (rw [← ey]) (exact (cut-id-below w i wf m)))
+(a/theorem adm-comp-cut [w :- World, y :- Nat, r :- CompRow]
+  (=> (= (well-formed w) true) (List.Mem r (:comps w)) (= (adm-comp (:base w) y r) true) (= (adm-comp (:next-id w) y r) true))
+  (intros wf hm ha)
+  (have m2 := (mem-ids-has CompRow comp-id r (:comps w) hm))
+  (have m3 (= (nat-mem (comp-id r) (all-ids w)) true)) (simp only [all-ids nat-mem-app m2 Bool.true_or Bool.or_true])
+  (simp only [adm-comp Bool.and_eq_true] at ha)
+  (have lt := (cut-eq-below w y (comp-id r) wf m3 (And.left ha)))
+  (simp only [adm-comp (And.left ha) (And.left (And.right ha)) (cut-held (:base w) (:next-id w) y (:handles r) lt) Bool.and_self]))
+(a/theorem adm-source-cut [w :- World, y :- Nat, r :- SourceRow]
+  (=> (= (well-formed w) true) (List.Mem r (:sources w)) (= (adm-source (:base w) y r) true) (= (adm-source (:next-id w) y r) true))
+  (intros wf hm ha)
+  (have m2 := (mem-ids-has SourceRow source-id r (:sources w) hm))
+  (have m3 (= (nat-mem (source-id r) (all-ids w)) true)) (simp only [all-ids nat-mem-app m2 Bool.true_or Bool.or_true])
+  (simp only [adm-source Bool.and_eq_true] at ha)
+  (have lt := (cut-eq-below w y (source-id r) wf m3 (And.left ha)))
+  (simp only [adm-source (And.left ha) (cut-held (:base w) (:next-id w) y (:handles r) lt) Bool.and_self]))
+(a/theorem adm-task-cut [w :- World, y :- Nat, r :- TaskRow]
+  (=> (= (well-formed w) true) (List.Mem r (:tasks w)) (= (adm-task (:base w) y r) true) (= (adm-task (:next-id w) y r) true))
+  (intros wf hm ha)
+  (have m2 := (mem-ids-has TaskRow task-id r (:tasks w) hm))
+  (have m3 (= (nat-mem (task-id r) (all-ids w)) true)) (simp only [all-ids nat-mem-app m2 Bool.true_or Bool.or_true])
+  (simp only [adm-task Bool.and_eq_true] at ha)
+  (have lt := (cut-eq-below w y (task-id r) wf m3 (And.left ha)))
+  (simp only [adm-task (And.left ha) (And.left (And.right ha)) (cut-held (:base w) (:next-id w) y (:handles r) lt) Bool.and_self]))
+;; Theorem (fork = snapshot): the cut only adds admissions
+(a/theorem admitted-cut [w :- World, y :- Nat]
+  (=> (= (well-formed w) true) (= (admitted w y) true) (= (admitted (set-base w (:next-id w)) y) true))
+  (intros wf ha)
+  (have ac := (fn [q :- (= (tbl-any (adm-comp (:base w) y) (:comps w)) true)]
+                (cut-any-mono CompRow _ _ (:comps w) (fn [r :- CompRow, m :- (List.Mem r (:comps w)), p :- (= (adm-comp (:base w) y r) true)] (adm-comp-cut w y r wf m p)) q)))
+  (have as := (fn [q :- (= (tbl-any (adm-source (:base w) y) (:sources w)) true)]
+                (cut-any-mono SourceRow _ _ (:sources w) (fn [r :- SourceRow, m :- (List.Mem r (:sources w)), p :- (= (adm-source (:base w) y r) true)] (adm-source-cut w y r wf m p)) q)))
+  (have at := (fn [q :- (= (tbl-any (adm-task (:base w) y) (:tasks w)) true)]
+                (cut-any-mono TaskRow _ _ (:tasks w) (fn [r :- TaskRow, m :- (List.Mem r (:tasks w)), p :- (= (adm-task (:base w) y r) true)] (adm-task-cut w y r wf m p)) q)))
+  (simp only [admitted Bool.or_eq_true] at ha)
+  (change (= (Bool.or (tbl-any (adm-comp (:next-id w) y) (:comps w))
+               (Bool.or (tbl-any (adm-source (:next-id w) y) (:sources w)) (tbl-any (adm-task (:next-id w) y) (:tasks w)))) true))
+  (cases ha)
+  (case [inl a1] (simp only [(ac a1) Bool.true_or]))
+  (case [inr b1]
+    (cases b1)
+    (case [inl a2] (simp only [(as a2) Bool.true_or Bool.or_true]))
+    (case [inr a3] (simp only [(at a3) Bool.or_true]))))
+(a/theorem cut-or3 [a :- Bool, b :- Bool, x :- Bool, x2 :- Bool, d :- Bool]
+  (=> (=> (= x true) (= x2 true)) (= (Bool.or a (Bool.or b (Bool.or x d))) true) (= (Bool.or a (Bool.or b (Bool.or x2 d))) true))
+  (intros hx h)
+  (cases x2)
+  (case [true] (simp only [Bool.true_or Bool.or_true]))
+  (case [false] (cases x) (case [false] (exact h)) (case [true] (have e := (hx (rfl))) (cases e))))
+(a/theorem cut-or4 [a :- Bool, b :- Bool, c :- Bool, x :- Bool, x2 :- Bool, d :- Bool]
+  (=> (=> (= x true) (= x2 true)) (= (Bool.or a (Bool.or b (Bool.or c (Bool.or x d)))) true)
+      (= (Bool.or a (Bool.or b (Bool.or c (Bool.or x2 d)))) true))
+  (intros hx h)
+  (cases x2)
+  (case [true] (simp only [Bool.true_or Bool.or_true]))
+  (case [false] (cases x) (case [false] (exact h)) (case [true] (have e := (hx (rfl))) (cases e))))
+;; I3 and I11a read the admissions: they only grow
+(a/theorem i3-cut [w :- World]
+  (=> (= (well-formed w) true) (= (i3 w) true) (= (i3 (set-base w (:next-id w))) true))
+  (intros wf h)
+  (exact (tbl-all-mono Nat (keep-fn w) (keep-fn (set-base w (:next-id w)))
+           (fn [y :- Nat, hk :- (= (keep-fn w y) true)]
+             (cut-or3 (reach-mem y (live-list w)) (reach-mem y (cleanup-rows w)) (admitted w y) (admitted (set-base w (:next-id w)) y)
+                      (reach-mem y (storage w)) (admitted-cut w y wf) hk))
+           (all-ids w) h)))
+(a/theorem i11a-cut [w :- World]
+  (=> (= (well-formed w) true) (= (inv-i11a w) true) (= (inv-i11a (set-base w (:next-id w))) true))
+  (intros wf h)
+  (simp only [inv-i11a Bool.and_eq_true] at h)
+  (have a2 (= (tbl-all (obl-ok (set-base w (:next-id w)) (:visited (obl-reach w))) (all-ids w)) true))
+  (exact (tbl-all-mono Nat (obl-ok w (:visited (obl-reach w))) (obl-ok (set-base w (:next-id w)) (:visited (obl-reach w)))
+           (fn [y :- Nat, ho :- (= (obl-ok w (:visited (obl-reach w)) y) true)]
+             (cut-or4 (Nat.beq y (root-scope-id)) (Nat.beq y (world-record-id)) (reach-mem y (:visited (obl-reach w)))
+                      (admitted w y) (admitted (set-base w (:next-id w)) y) (reach-mem y (storage-with w (:visited (obl-reach w))))
+                      (admitted-cut w y wf) ho))
+           (all-ids w) (And.right h)))
+  (change (= (Bool.and (:converged (obl-reach w)) (tbl-all (obl-ok (set-base w (:next-id w)) (:visited (obl-reach w))) (all-ids w))) true))
+  (simp only [(And.left h) a2 Bool.and_self]))
+;; the chain: only I11a reads base
+(a/theorem chain-to-i11a-cut [w :- World]
+  (=> (= (chain-to-i11a w) true) (= (chain-to-i11a (set-base w (:next-id w))) true))
+  (intro h)
+  (have p := (chain-to-i11a-parts w h))
+  (have wf := (root-scope-reserved-well-formed w (And.left (And.right p))))
+  (have g := (i11a-cut w wf (And.right (And.right p))))
+  (change (= (Bool.and (chain-to-i10-current w) (Bool.and (root-scope-reserved w) (inv-i11a (set-base w (:next-id w))))) true))
+  (simp only [(And.left p) (And.left (And.right p)) g Bool.and_self]))
+(defmacro ^:private defcut-link [nm prev]
+  `(a/theorem ~(symbol (str nm "-cut")) [~'w :- ~'World]
+     (~'=> (~'= (~nm ~'w) ~'true) (~'= (~nm (~'set-base ~'w (:next-id ~'w))) ~'true))
+     (~'intro ~'h) (~'simp ~'only [~nm ~'Bool.and_eq_true] ~'at ~'h) (~'simp ~'only [~nm ~'Bool.and_eq_true])
+     (~'exact (~'And.intro (~(symbol (str prev "-cut")) ~'w (~'And.left ~'h)) (~'And.right ~'h)))))
+(defcut-link chain-to-i1-scopes chain-to-i11a)
+(defcut-link chain-to-i5-dep-final chain-to-i1-scopes)
+(defcut-link chain-to-i1-detached-closed chain-to-i5-dep-final)
+(defcut-link chain-to-i1-runs chain-to-i1-detached-closed)
+(defcut-link chain-to-i8-closed chain-to-i1-runs)
+(defcut-link chain-to-comp-facts chain-to-i8-closed)
+(defcut-link chain-to-i14-ordered chain-to-comp-facts)
+(defcut-link chain-to-marks-waiting chain-to-i14-ordered)
+(defcut-link chain-to-edge-kinds chain-to-marks-waiting)
+(defcut-link chain chain-to-edge-kinds)
+(a/theorem inv-set-base-cut [w :- World]
+  (=> (= (inv w) true) (= (inv (set-base w (:next-id w))) true))
+  (intro h)
+  (have p := (inv-top-parts w h))
+  (have wf := (chain-to-marks-waiting-well-formed w (inv-chain-to-marks-waiting w h)))
+  (have c := (chain-cut w (And.left p)))
+  (have i := (i3-cut w wf (And.right (And.right (And.right (And.right p))))))
+  (change (= (Bool.and (chain (set-base w (:next-id w))) (Bool.and (i5-seen w) (Bool.and (inv-i9 w) (Bool.and (inv-i10-slice w) (i3 (set-base w (:next-id w))))))) true))
+  (simp only [c i (And.left (And.right p)) (And.left (And.right (And.right p))) (And.left (And.right (And.right (And.right p)))) Bool.and_self]))
+(a/theorem quiet-world-inv-set-base-cut [w :- World]
+  (=> (= (:released w) false) (= (quiet-world-inv w) true) (= (quiet-world-inv (set-base w (:next-id w))) true))
+  (intros hr h)
+  (simp only [quiet-world-inv Bool.and_eq_true] at h)
+  (have p := h)
+  (have wf := (chain-to-marks-waiting-well-formed w (And.left p)))
+  (have c := (chain-to-marks-waiting-cut w (And.left p)))
+  (have k := (host-roots-revoked-rest-open (set-base w (:next-id w)) hr (host-roots-revoked-rest-k0 w (And.left (And.right p)))))
+  (have i := (i3-cut w wf (And.left (And.right (And.right (And.right p))))))
+  (change (= (Bool.and (chain-to-marks-waiting (set-base w (:next-id w))) (Bool.and (host-roots-revoked-rest (set-base w (:next-id w)))
+               (Bool.and (cleanup-runs-exist-rest w) (Bool.and (i3 (set-base w (:next-id w)))
+                 (Bool.and (open-scopes-have-runs-rest w) (Bool.and (savepoint-owner-alive-rest w) (savepoints-revoked-rest w))))))) true))
+  (simp only [c k i (And.left (And.right (And.right p))) (And.left (And.right (And.right (And.right (And.right p)))))
+              (And.left (And.right (And.right (And.right (And.right (And.right p))))))
+              (And.right (And.right (And.right (And.right (And.right (And.right p)))))) Bool.and_self]))
+
+;; the cut of a derivation: base := the allocator (a released world is not derived from: unchanged)
+(a/defn cut-world [w :- World] World (if (:released w) w (set-base w (:next-id w))))
+(a/theorem inv-cut-world [w :- World] (=> (= (inv w) true) (= (inv (cut-world w)) true))
+  (intro h) (cases hr (:released w))
+  (case [false] (simp only [cut-world hr]) (exact (inv-set-base-cut w h)))
+  (case [true] (simp only [cut-world hr]) (exact h)))
+(a/theorem quiet-world-inv-cut-world [w :- World] (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (cut-world w)) true))
+  (intro h) (cases hr (:released w))
+  (case [false] (simp only [cut-world hr]) (exact (quiet-world-inv-set-base-cut w hr h)))
+  (case [true] (simp only [cut-world hr]) (exact h)))
+(a/theorem cut-world-released [w :- World] (=> (= (:released w) true) (= (cut-world w) w))
+  (intro hr) (simp only [cut-world hr]))
+;; Theorem (fork = snapshot): an unreleased world's derivation cuts at its allocator
+(a/theorem cut-world-base [w :- World] (=> (= (:released w) false) (= (:base (cut-world w)) (:next-id w)))
+  (intro hr) (simp only [cut-world hr set-base]))
+
 ;; §8.1 F6 (Z#77): a derived world that holds runs of fork-local tasks retires them at its first entry (T28) and
 ;; only then collects what only the parent's roots held (`retire-cell`: `[:retire-local]`, then `inherit`); its
-;; world at creation is the base unchanged. Any other derived world starts with `inherit` at once.
-(a/defn derive-world [w :- World, z :- Nat] World (if (has-local w) w (inherit-world w z)))
+;; world at creation is the base with the cut set (`cut-world`). Any other derived world starts with `inherit` at once,
+;; after the cut. `inherit` zeroes the inherited rows' handle counts (spindel.engine `inherit-zero`).
+(a/defn derive-world [w :- World, z :- Nat] World (if (has-local w) (cut-world w) (inherit-world (cut-world w) z)))
 (a/theorem inv-derive-world [w :- World, z :- Nat] (=> (= (inv w) true) (= (inv (derive-world w z)) true))
   (intro h) (cases hl (has-local w))
-  (case [true] (simp only [derive-world hl]) (exact h))
-  (case [false] (simp only [derive-world hl]) (exact (inv-inherit-world w z h))))
+  (case [true] (simp only [derive-world hl]) (exact (inv-cut-world w h)))
+  (case [false] (simp only [derive-world hl]) (exact (inv-inherit-world _ z (inv-cut-world w h)))))
 (a/theorem quiet-world-inv-derive-world [w :- World, z :- Nat]
   (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (derive-world w z)) true))
   (intro h) (cases hl (has-local w))
-  (case [true] (simp only [derive-world hl]) (exact h))
-  (case [false] (simp only [derive-world hl]) (exact (quiet-world-inv-inherit-world w z h))))
+  (case [true] (simp only [derive-world hl]) (exact (quiet-world-inv-cut-world w h)))
+  (case [false] (simp only [derive-world hl]) (exact (quiet-world-inv-inherit-world _ z (quiet-world-inv-cut-world w h)))))
 (a/theorem derive-world-released [w :- World, z :- Nat] (=> (= (:released w) true) (= (derive-world w z) w))
   (intro hr) (cases hl (has-local w))
-  (case [true] (simp only [derive-world hl]))
-  (case [false] (simp only [derive-world hl (inherit-world-released w z hr)])))
+  (case [true] (simp only [derive-world hl (cut-world-released w hr)]))
+  (case [false] (simp only [derive-world hl (cut-world-released w hr) (inherit-world-released w z hr)])))
 
 (a/defn fork-cell [c :- Cell, k :- Nat, owner-world :- Nat, mergeable :- Bool] Cell
   (Cell.mk (derive-world (:world c) 0) true k owner-world (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (:world c)) (derive-world (:world c) 0) mergeable true))

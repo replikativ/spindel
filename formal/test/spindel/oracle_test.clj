@@ -1089,9 +1089,10 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Readoption in a fork (Z#29, §8.1), sample 80 (generator oracle/gen/samples-fork-readopt.clj): the child's rerun
-;; readopts a computation it inherited. The copy has no handle object in the child, so the child's readoption makes
-;; one that takes over the inherited count (handles stay 1, no `[:handle-new]`, as the model's T3); once the child
-;; no longer creates it and its handle is collected, `[:handle-drop]` takes the count to 0 and the child removes it.
+;; readopts a computation it inherited. Fork = snapshot: an inherited row carries no handle in the child (projected
+;; 0) and is held by the cut until T21, so the readoption adds no `[:handle-new]` and no `[:handle-drop]` is
+;; logged for it; once the child no longer creates it, Rule R demotes it to idle and keeps it (admitted by the cut),
+;; and the child's T21 ends the cut, so it goes with the release.
 (deftest sample-80-fork-readoption
   (let [r (log "80-root")
         c (log "80-child")
@@ -1102,12 +1103,13 @@
       (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample 80 " k)))
     (let [[a] (keep #(when (= :create-comp (first (:item %))) (nth (:item %) 2)) r)
           [ra] (keep #(when (= :create-comp (first (:item %))) %) c)
-          drop (first (filter #(= [:handle-drop a] (:item %)) c))]
+          before-release (last (take-while #(not= [:release-world] (:item %)) c))
+          release (first (filter #(= [:release-world] (:item %)) c))]
       (is (= a (nth (:item ra) 2)) "80: the child readopts the inherited computation")
-      (is (= 1 (get-in (:proj ra) [:comps a :handles])) "80: one handle after the readoption")
-      (is (not-any? #(= :handle-new (first (:item %))) c) "80: no handle-new")
-      (is (some? drop) "80: the child's handle is collected")
-      (is (nil? (get-in (:proj drop) [:comps a])) "80: and the child removes the computation"))
+      (is (= 0 (get-in (:proj ra) [:comps a :handles])) "80: an inherited row carries no handle")
+      (is (not-any? #(#{:handle-new :handle-drop} (first (:item %))) c) "80: no handle item on an inherited row")
+      (is (true? (get-in (:proj before-release) [:comps a :idle])) "80: no longer created, it is demoted to idle and kept")
+      (is (nil? (get-in (:proj release) [:comps a])) "80: T21 ends the cut: it goes"))
     (doseq [n ["80-root" "80-child"]]
       (is (= [] (o/roundtrip (log n))) (str "sample " n)))))
 

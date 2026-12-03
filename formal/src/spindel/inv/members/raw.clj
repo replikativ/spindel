@@ -95,6 +95,7 @@
   (have k1 := (Nat.eq_of_beq_eq_true (And.left p)))
   (simp only [hk-dok not-host host-cred])
   (rw [k1]))
+(tree/restate! H3 '[well-formed-set-base])
 (a/theorem current-members-revoke-roots [xm :- (List Nat), hx :- (List Nat), w :- World]
   (=> (= (marks-waiting hx w) true) (= (edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (revoke-roots w)) true))
   (intros hk he h)
@@ -109,7 +110,7 @@
                                       (= (current-members-free xm (set-released w true) (:id e)) true))))
   (intros e me hp) (exact (current-members-host-free xm (set-released w true) e e1 h1 me hp))
   (simp only [revoke-roots])
-  (exact (current-members-set-pending-act xm _ 0 (current-members-set-pins xm _ _ (current-members-drop-edges xm (set-released w true) not-host p fr h1)))))
+  (exact (current-members-set-base xm _ 0 (current-members-set-pending-act xm _ 0 (current-members-set-pins xm _ _ (current-members-drop-edges xm (set-released w true) not-host p fr h1))))))
 (tree/restate! H3 '[well-formed-zero-handles well-formed-done-res-cancel well-formed-nat-fold])
 ;; T21's wind-down closes (local closes, no cascade: the cancels are the cascade's jobs), carrying marks-waiting
 (a/theorem current-members-close-scope-keep [xm :- (List Nat), hx :- (List Nat), keep :- (List Nat), w :- World, s :- Nat]
@@ -157,7 +158,7 @@
 ;; ===========================================================================
 ;; The assembly: every item keeps current-members (transition), through the host guard (host-guarded-transition) and post (raw)
 ;; ===========================================================================
-(tree/restate! H3 '[well-formed-t1-create-nonstream well-formed-t1-create-nonstream-top well-formed-t19 well-formed-t20-pin well-formed-t20-unpin well-formed-t3-create well-formed-t3-create-top well-formed-t4-spawn well-formed-t4-spawn-top well-formed-t5-start well-formed-t-schedule
+(tree/restate! H3 '[well-formed-t1-create-nonstream well-formed-t1-create-nonstream-top well-formed-t19 well-formed-t-handle-drop well-formed-t-handle-new-own well-formed-t20-pin well-formed-t20-unpin well-formed-t3-create well-formed-t3-create-top well-formed-t4-spawn well-formed-t4-spawn-top well-formed-t5-start well-formed-t-schedule
             well-formed-t-handle-new well-formed-t-post well-formed-t-release well-formed-t-finalize well-formed-t-open-scope well-formed-t-detach well-formed-t-finally-enter
             well-formed-t-finally-exit well-formed-t-finally-leave
             well-formed-t1-create-source well-formed-t1-create-source-top well-formed-t-create-link well-formed-t-create-link-top well-formed-t-link-demand well-formed-require-root-open
@@ -311,7 +312,7 @@
     (case [false] (simp only [hc]) (exact (current-members-t17-arm xm w _ _ _ _ hgr hgd h)))
     (case [true] (simp only [hc refuse]) (exact h)))
   (case [resource-fire z tag val] (simp only [transition]) (exact (current-members-t18-resource-fire xm w _ _ _ h)))
-  (case [handle-drop x] (simp only [transition]) (exact (current-members-t19 xm w _ h)))
+  (case [handle-drop x] (simp only [transition]) (exact (current-members-t-handle-drop xm w _ h)))
   (case [pin x] (simp only [transition]) (cases hr (world-released w))
     (case [true] (simp only [hr refuse]) (exact h))
     (case [false] (simp only [hr]) (exact (current-members-t20-pin xm w _ h))))
@@ -342,7 +343,7 @@
   (case [host-unawait e] (simp only [transition]) (exact (current-members-t22-host-unawait xm w _ h)))
   (case [handle-new x] (simp only [transition]) (cases hr (world-released w))
     (case [true] (simp only [hr refuse]) (exact h))
-    (case [false] (simp only [hr]) (exact (current-members-t-handle-new xm w _ h))))
+    (case [false] (simp only [hr]) (exact (current-members-t-handle-new-own xm w _ h))))
   (case [deliver x v] (simp only [transition]) (exact (current-members-t-deliver xm (List.nil Nat) w _ _ hk h)))
   (case [post x v] (simp only [transition]) (exact (current-members-t-post xm w _ _ h)))
   (case [take st x k fresh] (simp only [transition]) (cases hc (take-refused w st x))

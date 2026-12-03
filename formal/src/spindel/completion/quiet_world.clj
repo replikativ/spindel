@@ -532,12 +532,15 @@
   (case [cons a t ih]
     (intro h) (simp only [tbl-all Bool.and_eq_true] at h)
     (simp only [tbl-any (hpq a (And.left h)) (ih (And.right h)) Bool.or_self])))
-(a/theorem adm-comp-h0 [y :- Nat, c :- CompRow] (=> (= (h0-c c) true) (= (adm-comp y c) false))
-  (intro z) (have e := (beq0-eq _ z)) (simp [adm-comp e]) (intros) (rfl))
-(a/theorem adm-task-h0 [y :- Nat, t :- TaskRow] (=> (= (h0-t t) true) (= (adm-task y t) false))
-  (intro z) (have e := (beq0-eq _ z)) (simp [adm-task e]) (intros) (rfl))
-(a/theorem adm-source-h0 [y :- Nat, s :- SourceRow] (=> (= (h0-s s) true) (= (adm-source y s) false))
-  (intro z) (have e := (beq0-eq _ z)) (simp [adm-source e]) (intros) (rfl))
+;; with no cut (base 0, T21) and no handle nothing is held
+(a/theorem held-h0 [y :- Nat, h :- Nat] (=> (= h 0) (= (held 0 y h) false))
+  (intro e) (rw [e]))
+(a/theorem adm-comp-h0 [y :- Nat, c :- CompRow] (=> (= (h0-c c) true) (= (adm-comp 0 y c) false))
+  (intro z) (simp only [adm-comp (held-h0 y _ (beq0-eq _ z)) Bool.and_false]))
+(a/theorem adm-task-h0 [y :- Nat, t :- TaskRow] (=> (= (h0-t t) true) (= (adm-task 0 y t) false))
+  (intro z) (simp only [adm-task (held-h0 y _ (beq0-eq _ z)) Bool.and_false]))
+(a/theorem adm-source-h0 [y :- Nat, s :- SourceRow] (=> (= (h0-s s) true) (= (adm-source 0 y s) false))
+  (intro z) (simp only [adm-source (held-h0 y _ (beq0-eq _ z)) Bool.and_false]))
 (a/theorem keep-scope [w :- World, y :- Nat]
   (=> (= (qh w) true) (= (keep-fn w y) true) (= (scope-has w y) true))
   (intros h hk)
@@ -547,16 +550,17 @@
   (have hz := (And.right (And.right (And.right k))))
   (simp only [hz-all Bool.and_eq_true] at hz)
   (have cn := (cleanup-nil w (And.left (And.right (And.right qi))) (And.right (And.right q))))
-  (have a1 := (any-none CompRow h0-c (adm-comp y) (:comps w) (adm-comp-h0 y) (And.left hz)))
-  (have a2 := (any-none TaskRow h0-t (adm-task y) (:tasks w) (adm-task-h0 y) (And.left (And.right hz))))
-  (have a3 := (any-none SourceRow h0-s (adm-source y) (:sources w) (adm-source-h0 y) (And.right (And.right hz))))
+  (have eb := (beq0-eq _ (And.right (And.right (And.right hz)))))
+  (have a1 := (any-none CompRow h0-c (adm-comp 0 y) (:comps w) (adm-comp-h0 y) (And.left hz)))
+  (have a2 := (any-none TaskRow h0-t (adm-task 0 y) (:tasks w) (adm-task-h0 y) (And.left (And.right hz))))
+  (have a3 := (any-none SourceRow h0-s (adm-source 0 y) (:sources w) (adm-source-h0 y) (And.left (And.right (And.right hz)))))
   (have rn := (And.right (And.right q)))
   (simp only [keep-fn keep-with Bool.or_eq_true] at hk)
   (cases hk)
   (case [inl a] (exact (reach-scope w y h (Iff.mp (in-live-iff w y (live-converged-all w)) a))))
   (case [inr b]
     (have ef := (qh-forks w h))
-    (simp [cleanup-rows cn cleanup-rows-in admitted a1 a2 a3 tbl-any storage storage-with storage-gather storage-seeds
+    (simp [cleanup-rows cn cleanup-rows-in admitted eb a1 a2 a3 tbl-any storage storage-with storage-gather storage-seeds
            ef fork-keep rn tbl-gather anc-close anc-all reach-mem] at b)))
 
 ;; Theorem (closure): a quiet world with quiet-world-inv holds only scopes: no computation (tombstones
@@ -728,16 +732,17 @@
   (have hz := (And.right (And.right (And.right k))))
   (simp only [hz-all Bool.and_eq_true] at hz)
   (have cn := (cleanup-nil w (And.left (And.right (And.right qi))) (And.right (And.right q))))
-  (have a1 := (any-none CompRow h0-c (adm-comp y) (:comps w) (adm-comp-h0 y) (And.left hz)))
-  (have a2 := (any-none TaskRow h0-t (adm-task y) (:tasks w) (adm-task-h0 y) (And.left (And.right hz))))
-  (have a3 := (any-none SourceRow h0-s (adm-source y) (:sources w) (adm-source-h0 y) (And.right (And.right hz))))
+  (have eb := (beq0-eq _ (And.right (And.right (And.right hz)))))
+  (have a1 := (any-none CompRow h0-c (adm-comp 0 y) (:comps w) (adm-comp-h0 y) (And.left hz)))
+  (have a2 := (any-none TaskRow h0-t (adm-task 0 y) (:tasks w) (adm-task-h0 y) (And.left (And.right hz))))
+  (have a3 := (any-none SourceRow h0-s (adm-source 0 y) (:sources w) (adm-source-h0 y) (And.left (And.right (And.right hz)))))
   (have rn := (And.right (And.right q)))
   (simp only [keep-fn keep-with Bool.or_eq_true] at hk)
   (cases hk)
   (case [inl a] (exact (Iff.mp (in-live-iff w y (live-converged-all w)) a)))
   (case [inr b]
     (have ef := (qh-forks w h))
-    (simp [cleanup-rows cn cleanup-rows-in admitted a1 a2 a3 tbl-any storage storage-with storage-gather storage-seeds
+    (simp [cleanup-rows cn cleanup-rows-in admitted eb a1 a2 a3 tbl-any storage storage-with storage-gather storage-seeds
            ef fork-keep rn tbl-gather anc-close anc-all reach-mem] at b)))
 ;; live is the root scope
 (a/theorem live-root [w :- World, y :- Nat]
@@ -837,7 +842,7 @@
     (have wf := (acts-parked-well-formed w (And.left (chain-start-parts w chain))))
     (have zero (= (stays-released true (zero-handles (revoke-roots w))) true))
     (apply (stays-released-intro true _ (well-formed-zero-handles _ (well-formed-revoke-roots w wf))))
-    (simp only [stays-released-rest zero-handles-rel revoke-roots set-released Bool.or_true])
+    (simp only [stays-released-rest zero-handles-rel revoke-roots set-base set-pending-act set-pins set-released Bool.or_true])
     (have closing (= (stays-released true (release-world-raw w)) true))
     (simp only [release-world-raw])
     (exact (stays-released-run-cascade true _ _ (stays-released-wind-close true w _
@@ -853,6 +858,24 @@
     (have flag := (stays-released-rest-of true _ after))
     (simp only [stays-released-rest Bool.not_true Bool.false_or] at flag)
     (exact flag)))
+
+;; Fork = snapshot: once released (by T21) no row is inherited any more: K holds base = 0 (T21's revoke sets it;
+;; no later step changes it). An E4-released unborn instance keeps its cut (layer 2's `release-unborn`); K is not
+;; claimed for it (qsinv's `cq`).
+(a/theorem released-base-zero [w :- World]
+  (=> (= (host-roots-revoked-rest w) true) (= (:released w) true) (= (:base w) 0))
+  (intros h hr)
+  (have k := (k-parts w h hr))
+  (have hz := (And.right (And.right (And.right k))))
+  (simp only [hz-all Bool.and_eq_true] at hz)
+  (exact (beq0-eq _ (And.right (And.right (And.right hz))))))
+;; Theorem (fork = snapshot): T21 ends the inherited rows' admission: after the T21 step the cut is 0, so
+;; ordinary Rule R (detach, close) applies to them
+(a/theorem t21-base-zero [w :- World]
+  (=> (= (chain-start w) true) (= (host-roots-revoked-rest w) true)
+      (= (:base (:world (world-step w Item.release-world))) 0))
+  (intros chain h)
+  (exact (released-base-zero _ (step-k w Item.release-world chain h) (step-t21-released w chain))))
 
 (a/theorem released-trace-suffix [worlds :- (=> Nat World), items :- (=> Nat Item),
                                   start :- Nat, n :- Nat]

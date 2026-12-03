@@ -200,3 +200,26 @@
          (core/deliver! d :d)
          (is (true? (core/await-joined k 2000 ::timeout)))))
      (binding [core/*world* b] (core/deliver! gate :go)))))
+
+(deftest a-join-in-a-complete-fork-reads-no-forgotten-version
+  ;; production mode (no row registry): a top-level task settled in the
+  ;; parent, aliased into a fork that never touches it. The fork completes
+  ;; unshared, so its MVCC token ends; the parent's next write to the task
+  ;; row (a pin) saves no version for it. A join on the fork's alias must be
+  ;; answered from the complete world, not from a version of the row.
+  (let [w (core/world)
+        t (binding [core/*world* w] (task :done))]
+    (is (true? (core/await-joined t 2000 ::timeout)) "complete in the parent")
+    (let [child (core/fork! w)
+          alias (core/in-world child t)]
+      (core/release-world! child)
+      (is (true? (core/await-complete child 2000 false)))
+      (is (true? (aget ^objects child rw/W-FINISHED)) "the fork finished")
+      (is (every? #(= 2 (count %)) (aget ^objects child rw/W-LINEAGE))
+          "its token and copy maps are relinquished")
+      (core/pin! t)
+      (let [p (promise)]
+        (core/on-joined alias #(deliver p true))
+        (is (true? (deref p 2000 ::timeout)) "the terminal callback runs"))
+      (core/unpin! t))
+    (core/release-world! w)))

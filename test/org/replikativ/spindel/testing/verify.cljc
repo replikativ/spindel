@@ -314,13 +314,25 @@
                      (check! :rule-r w (violations w))))
          :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))})
 
+(defn- inherited?
+  "Fork = snapshot: `w` did not create `row` (it inherited it at a cut)."
+  [w row]
+  (not= (rw/creator row) (f w rw/ID)))
+
+(defn- held?
+  "§3.4 `held_W`: an own row with handles, or an inherited one until T21."
+  [w row]
+  (if (inherited? w row)
+    (not (f w rw/W-T21))
+    (pos? (long (f row rw/HANDLES)))))
+
 (defn- admitted?
   "§3.4: rows kept without engine reason."
-  [row]
+  [w row]
   (condp == (t row)
-    rw/T-COMP (and (f row rw/C-IDLE) (pos? (long (f row rw/HANDLES))))
-    rw/T-SOURCE (pos? (long (f row rw/HANDLES)))
-    rw/T-TASK (and (f row rw/K-DONE) (pos? (long (f row rw/HANDLES))))
+    rw/T-COMP (and (f row rw/C-IDLE) (held? w row))
+    rw/T-SOURCE (held? w row)
+    rw/T-TASK (and (f row rw/K-DONE) (held? w row))
     ;; a closed scope stays until its subtree is empty (Z#18)
     rw/T-SCOPE (not (f row rw/S-OPEN))
     ;; a run whose slice is still on the host stack retires at slice exit (T13)
@@ -358,7 +370,7 @@
     (into
      (vec (for [row (rows w)
                 :when (not (hs/mget lv row))
-                :when (not (admitted? row))]
+                :when (not (admitted? w row))]
             {:type (t row) :id (f row rw/ID)
              :idle (when (== rw/T-COMP (t row)) (f row rw/C-IDLE))}))
      (concat
@@ -368,6 +380,13 @@
               :when (row-array? row)
               :when (not (hs/mget reg (f row rw/ID)))]
           {:type (t row) :id (f row rw/ID) :removed true}))
+      ;; fork = snapshot: an inherited computation, task or source visible
+      ;; at the cut stays until T21
+      (when-not (or (f w rw/W-T21) (f w rw/W-FINISHED))
+        (let [reg (f w rw/W-REG)]
+          (for [id (sort (f w rw/W-CUT))
+                :when (not (hs/mget reg id))]
+            {:id id :inherited-removed true})))
       ;; §3.3 step 2 (W#6, X#5, Z#23, Z#25): a surviving task, source or
       ;; computation never names a removed computation as its owner (I1)
       (let [reg (f w rw/W-REG)]
@@ -478,6 +497,12 @@
     (when (or (not= rw/T-SCOPE (t x)) (some? (hs/mget (f w rw/W-REG) (id x))))
       (id x))))
 
+(defn- handles
+  "An inherited row's count is frozen at the cut and never read: projected
+   as 0, as the model zeroes it at `derive-world` (its admission is the cut)."
+  [w row]
+  (if (inherited? w row) 0 (f row rw/HANDLES)))
+
 (defn projection
   "{table {id row-map}} with §2 field names; nil is none."
   [w]
@@ -500,7 +525,7 @@
                           :inputs (mapv #(identity! w %) (f k rw/K-INPUTS))
                           :result (when (f k rw/K-DONE)
                                     [(if (f k rw/K-ERR) :err :ok) (intern! w (f k rw/K-RESULT))])
-                          :handles (f k rw/HANDLES)
+                          :handles (handles w k)
                           :local (boolean (f k rw/K-LOCAL))}))   ; Z#77
      :comps (tbl rw/T-COMP
                  (fn [c] {:owner (let [o (f c rw/OWNER)] (if (number? o) o (owner-id w o))) :inputs (mapv #(identity! w %) (f c rw/C-INPUTS))
@@ -517,7 +542,7 @@
                                        :baselines (mapv (fn [e] [(f e rw/E-AT) (id (f e rw/E-DEBTOR))
                                                                  (intern! w (f e rw/E-BASE))])
                                                         (f c rw/C-ADOPT-BASE))})
-                          :handles (f c rw/HANDLES)}))
+                          :handles (handles w c)}))
      :runs (tbl rw/T-RUN
                 (fn [r] {:of (id (f r rw/R-OF)) :stamp (id r) :epoch (f r rw/R-EPOCH)
                          :scope (f r rw/R-SCOPE)
@@ -546,7 +571,7 @@
                                                    (== kind rw/SRC-SEMAPHORE) (f x rw/X-VALUE)
                                                    :else (intern! w (f x rw/X-VALUE)))
                                       :version (f x rw/VERSION)
-                                      :open (f x rw/X-OPEN) :handles (f x rw/HANDLES)}
+                                      :open (f x rw/X-OPEN) :handles (handles w x)}
                                ;; C0: a link's realizer task, pull/push, and its next link once realized
                                (== kind rw/SRC-LINK)
                                (assoc :rtask (id (f x rw/X-RTASK))

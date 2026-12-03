@@ -17,7 +17,8 @@
             ran? (atom false)
             initial {:worlds 1 :runs 0 :pins 0 :watches 0 :handles nil
                      :token-index {:cells 0 :listed 0 :versions 0}
-                     :rows-by-kind nil :complete? false}]
+                     :rows-by-kind nil :inherited-rows-by-kind nil :copies 0
+                     :merge-bases 0 :saved-versions 0 :lineage-depth 0 :complete? false}]
         (core/send-world! w #(reset! ran? true))
         (is (= initial (diag/census w)))
         (is (false? @ran?))
@@ -82,11 +83,16 @@
                                         #(try (diag/census child)
                                               (catch #?(:clj Exception :cljs :default) e
                                                 (:spindel/invalid (ex-data e)))))))
-        ;; the version index is the owner's own: w lists the child's cell
-        (is (= (assoc (diag/census w) :watches 0 :token-index {:cells 0 :listed 0 :versions 0})
-               (diag/census child)))
+        (let [row-keys [:worlds :runs :pins :rows-by-kind :copies :merge-bases :complete?]]
+          (is (= (select-keys (diag/census w) row-keys) (select-keys (diag/census child) row-keys))))
+        (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census child))))
         (is (= 2 (:worlds (diag/census w))))
-        (is (= 1 (:handles (diag/census child))))
+        ;; fork = snapshot: the child inherited the source; its count is frozen
+        ;; at the cut and not one of the child's generations
+        (is (= 1 (:handles (diag/census w))))
+        (is (= 0 (:handles (diag/census child))))
+        (is (= {:source 1} (:inherited-rows-by-kind (diag/census child))))
+        (is (= 1 (:lineage-depth (diag/census child))))
         (let [child-source (core/signal child 1)]
           (is (= {:scope 1 :source 2} (:rows-by-kind (diag/census child))))
           (is (= {:scope 1 :source 1} (:rows-by-kind (diag/census w))))
@@ -107,7 +113,7 @@
         (let [c (diag/census w)]
           (is (= {:worlds 0 :runs 0 :pins 0 :watches 0 :handles 0
                   :rows-by-kind {:scope 1} :complete? true}
-                 (dissoc c :token-index)))
+                 (select-keys c [:worlds :runs :pins :watches :handles :rows-by-kind :complete?])))
           (is (<= (:listed (:token-index c)) (:versions (:token-index c)))))))))
 
 (deftest released-world-census-reports-pending-cleanup

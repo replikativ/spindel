@@ -13,7 +13,7 @@
 ;; Families in creation order: with a world's ID, the total order in which a
 ;; thread acquires the gates of a two-world operation (spec H2).
 (defonce ^:private family-seq (atom 0))
-(defrecord Capsule [callbacks owners death])
+(defrecord Capsule [callbacks owners])
 (defrecord Owner [id capsules weak-capsules])
 
 (defn family []
@@ -42,36 +42,30 @@
     (hs/on-collect! o #(forget-owner! id weak-capsules))
     o))
 
-(defn- capsule [idx id on-death]
-  (let [death (atom on-death)
-        c (->Capsule (atom {}) (hs/vmap) death)
+(defn- capsule [idx id]
+  (let [c (->Capsule (atom {}) (hs/vmap))
         wc (hs/weak c)]
-    (hs/on-collect! c #(do (locked (fn [] (remove-exact! idx id wc)))
-                           (when-let [f @death] (f))))
+    (hs/on-collect! c #(locked (fn [] (remove-exact! idx id wc))))
     [c wc]))
 
 (defn source-token!
-  "Share the canonical source capsule. Attach it to the Handle cell BEFORE
-   publishing its weak entry. No row resolution or world gate is needed.
-   `death` (optional) makes the capsule's collection action; it is called
-   only for a capsule that has none yet."
-  ([idx id cell] (source-token! idx id cell nil))
-  ([idx id ^objects cell death]
-   (locked #(if-let [c (some-> (hs/mget idx id) hs/deref-weak)]
-              (do (aset cell 1 c)
-                  (when (and death (nil? @(:death c))) (reset! (:death c) (death)))
-                  c)
-              (let [[c wc] (capsule idx id (when death (death)))]
-                (aset cell 1 c)
-                (hs/mput! idx id wc)
-                c)))))
+  "Share the canonical source capsule (watch callbacks only: it carries no
+   allowance). Attach it to the Handle cell BEFORE publishing its weak
+   entry. No row resolution or world gate is needed."
+  [idx id ^objects cell]
+  (locked #(if-let [c (some-> (hs/mget idx id) hs/deref-weak)]
+             (do (aset cell 1 c) c)
+             (let [[c wc] (capsule idx id)]
+               (aset cell 1 c)
+               (hs/mput! idx id wc)
+               c))))
 
 (defn owned-token!
   "An atom, or a Handle accessing a foreign slice, strongly owns this
    world's canonical capsule. Membership in the capsule is weak."
   [idx world-id id o]
   (locked #(let [[c wc] (if-let [c (some-> (hs/mget idx id) hs/deref-weak)]
-                          [c (hs/mget idx id)] (capsule idx id nil))]
+                          [c (hs/mget idx id)] (capsule idx id))]
              (hs/mput! (:capsules o) world-id c)
              (hs/mput! (:weak-capsules o) world-id wc)
              (hs/mput! (:owners c) (:id o) (hs/weak o))
@@ -180,6 +174,3 @@
   (locked #(cond-> {:worlds (hs/msize (:worlds family)) :watch-index (hs/msize idx)}
              o (assoc :owner-capsules (hs/msize (:capsules o))
                       :owner-memberships (hs/msize (:weak-capsules o))))))
-
-(defn live-token? [idx id]
-  (locked #(boolean (some-> (hs/mget idx id) hs/deref-weak))))

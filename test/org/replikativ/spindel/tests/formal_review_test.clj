@@ -63,9 +63,9 @@
        (run! #(deref % 1000 ::timeout) [op1 op2])
        (is (true? (core/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
-       (is (not (#'core/dropped-at-cut? w (.-receipt ^org.replikativ.spindel.core.Handle s)))
-           "the refused handle drop did not claim its receipt")
-       (is (= [[:release-world true] [:write false] [:spawn-top false] [:handle-drop false]]
+       ;; A3: the write was through the handle object `release!` invalidated
+       ;; meanwhile, so its item fails ::released before T21's refusal
+       (is (= [[:release-world true] [:spawn-top false] [:handle-drop false]]
               (mapv (juxt (comp first :item) :accepted)
                     (drop-while #(not= :release-world (first (:item %))) (verify/log w)))))))))
 

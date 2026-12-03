@@ -794,10 +794,10 @@
   (exact (alive-run-latest-comp-del-unref _ cid (drop-edges-avoids w cid) (alive-run-latest-drop-edges w (edge-avoids cid) h)))
   (simp only [demote-finish hf hk])
   (have r0 := (alive-run-latest-rest-of w h)) (simp only [alive-run-latest-rest] at r0)
-  (have r1 (= (alive-run-latest-rest (comp-upd w cid (comp-demote-row vs))) true))
+  (have r1 (= (alive-run-latest-rest (comp-upd w cid (comp-demote-row (:base w) vs))) true))
   (simp only [alive-run-latest-rest comp-upd set-comps])
-  (exact (alive-run-latest-k-clear _ cid (comp-demote-row vs) (comp-demote-row-id vs) _ _ hna r0))
-  (exact (alive-run-latest-intro _ (well-formed-comp-upd w cid (comp-demote-row vs) (comp-demote-row-id vs) (comp-demote-row-pending vs) (alive-run-latest-well-formed w h)) r1)))
+  (exact (alive-run-latest-k-clear _ cid (comp-demote-row (:base w) vs) (comp-demote-row-id (:base w) vs) _ _ hna r0))
+  (exact (alive-run-latest-intro _ (well-formed-comp-upd w cid (comp-demote-row (:base w) vs) (comp-demote-row-id (:base w) vs) (comp-demote-row-pending (:base w) vs) (alive-run-latest-well-formed w h)) r1)))
 (tree/restate! AR '[well-formed-run-cascade well-formed-demote-epoch well-formed-drop-edges well-formed-end-basis])
 (a/theorem alive-run-latest-demote [w :- World, cid :- Nat]
   (=> (= (acts-alive w) true) (= (alive-run-latest w) true) (= (alive-run-latest (demote w cid)) true))

@@ -160,7 +160,7 @@
 (defn act [id run members] (s/->ActRow id run s/am-one (vec (map-indexed (fn [i m] (s/->Member m i)) members)) [] (count members) 0 []))
 (defn world [m] (s/map->World (merge {:scopes [] :comps [] :tasks [] :runs [] :sources [] :edges [] :acts []
                                        :res [] :cleanup [] :pubs [] :pins [] :forks [] :pending-act 0
-                                       :released false :close-failures [] :next-id 100} m)))
+                                       :released false :close-failures [] :next-id 100 :base 0} m)))
 
 ;; ---------------------------------------------------------------------------
 ;; A world with every row of §3.2 and §3.4

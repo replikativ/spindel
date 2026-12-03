@@ -1260,8 +1260,8 @@
   (rw [e]))
 
 (a/theorem comp-make-idle-inactive [vs :- (List Valid), c :- CompRow] (= (comp-active (comp-make-idle vs c)) false) (rfl))
-(a/theorem comp-demote-row-inactive [vs :- (List Valid), c :- CompRow] (= (comp-active (comp-demote-row vs c)) false)
-  (cases h (demote-idle c)) (all_goals (simp only [comp-demote-row h comp-active Bool.or_true Bool.true_or Bool.not_true Bool.not_false Bool.or_false Bool.false_or])))
+(a/theorem comp-demote-row-inactive [b :- Nat, vs :- (List Valid), c :- CompRow] (= (comp-active (comp-demote-row b vs c)) false)
+  (cases h (demote-idle b c)) (all_goals (simp only [comp-demote-row h comp-active Bool.or_true Bool.true_or Bool.not_true Bool.not_false Bool.or_false Bool.false_or])))
 
 (a/theorem round-bound-demote-finish [a :- Nat, k :- Nat, w :- World, cid :- Nat, vs :- (List Valid)]
   (=> (= (round-bound a k w) true) (= (round-bound a k (demote-finish w cid vs)) true))
@@ -1273,11 +1273,11 @@
     (cases hk (demote-keep w c))
     (case [true]
       (simp only [demote-finish hf hk])
-      (have l (<= (act-cnt (comp-upd w cid (comp-demote-row vs))) (act-cnt w)))
+      (have l (<= (act-cnt (comp-upd w cid (comp-demote-row (:base w) vs))) (act-cnt w)))
       (simp only [act-cnt comp-upd set-comps])
-      (exact (count-upd-false-le CompRow comp-id cid (comp-demote-row vs) comp-active (comp-demote-row-inactive vs) (:comps w)))
+      (exact (count-upd-false-le CompRow comp-id cid (comp-demote-row (:base w) vs) comp-active (comp-demote-row-inactive (:base w) vs) (:comps w)))
       (exact (round-bound-intro a k _
-               (well-formed-comp-upd w cid (comp-demote-row vs) (comp-demote-row-id vs) (comp-demote-row-pending vs) (And.left p))
+               (well-formed-comp-upd w cid (comp-demote-row (:base w) vs) (comp-demote-row-id (:base w) vs) (comp-demote-row-pending (:base w) vs) (And.left p))
                (And.left (And.right p)) (And.left (And.right (And.right p)))
                (Nat.le_trans l (And.right (And.right (And.right p)))))))
     (case [false]
@@ -1428,7 +1428,7 @@
     (cases hk (demote-keep w c))
     (case [true]
       (simp only [demote-finish hf hk act-cnt comp-upd set-comps])
-      (exact (count-upd-false-lt CompRow comp-id x (comp-demote-row vs) comp-active (comp-demote-row-inactive vs) c (:comps w) hf hfind)))
+      (exact (count-upd-false-lt CompRow comp-id x (comp-demote-row (:base w) vs) comp-active (comp-demote-row-inactive (:base w) vs) c (:comps w) hf hfind)))
     (case [false]
       (simp only [demote-finish hf hk])
       (have h2 := (well-formed-drop-edges w (edge-avoids x) h))

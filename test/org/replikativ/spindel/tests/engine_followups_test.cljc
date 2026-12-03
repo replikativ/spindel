@@ -26,79 +26,64 @@
         target (binding [v/*world* w] (task (v/savepoint :p nil)))]
     [pub target]))
 
-(defn check-receipt-cuts [run]
+(defn check-release-is-handle-local [run]
+  ;; fork = snapshot: `release!` of the creator's handle ends its generation
+  ;; in the creating world (also from a body in a fork, through the
+  ;; creating world's ingress); forks before and after keep the row they
+  ;; inherited, and their aliases work on
   (doseq [drop-in [:home :fork]]
     (with-turns
       (fn [flush!]
         (let [w (v/world {:verify? true :slice-ms 0})
-              cleaners (atom [])
-              old (with-redefs [hs/on-collect! (fn [_ f] (swap! cleaners conj f))]
-                    (v/deferred w))
-              row (v/row-of old)
-              id (rw/g row rw/ID)
-              href (rw/g row rw/HREF)
-              deref-weak hs/deref-weak
-              h (v/host-call! w #(with-redefs [hs/deref-weak (fn [ref] (when-not (identical? ref href) (deref-weak ref)))]
-                                   (#'v/handle! w row)))
+              h (v/deferred w)
+              _ (flush!)
+              id (#'v/handle-row-id h)
               source (if (= drop-in :home) w (v/fork! w))
               before (v/fork! source)
+              alias (v/in-world before h)
               drop-it #(v/release! h)]
           (try
-            (is (= 2 (handles w id)))
+            (is (= 1 (handles w id)))
             (if (= drop-in :home) (drop-it) (run source drop-it))
             (flush!)
-            (is (= 1 (handles source id)))
-            (let [after (v/fork! source)
-                  [pub _] (published source)
-                  _ (flush! pub some?)
-                  instance (v/activate! (v/instantiate @pub) :start)]
-              (run before drop-it)
-              (run after drop-it)
-              (run instance drop-it)
-              (flush!)
-              (is (= 1 (handles before id)))
-              (is (= 1 (handles after id)))
-              (is (= 1 (handles instance id)))
-              ((first @cleaners))
-              (flush!)
-              (is (= (when (= drop-in :fork) 1) (handles w id)))
-              (is (= 1 (handles after id)))
-              (v/dispose! @pub)
-              (v/discard! instance))
-            (finally (v/release-world! w) (flush! w) (hs/fence! old) (hs/fence! h))))))))
+            (is (nil? (handles w id)) "the creating world removed its row")
+            (is (= 1 (handles before id)) "an earlier fork keeps its row")
+            (v/deliver! alias :kept)
+            (flush!)
+            (is (= [:kept false] @(result alias)))
+            (is (true? (:spindel/released (failure #(v/value-async h (fn [_ _]))))))
+            (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
 
-(deftest receipt-cuts
-  (check-receipt-cuts (fn [w f] (binding [v/*world* w] (task (f))))))
+(deftest release-is-handle-local
+  (check-release-is-handle-local (fn [w f] (binding [v/*world* w] (task (f))))))
 
-(deftest ref-aliases-share-the-handle-drop
-  (doseq [drop-alias [:release :collect]]
+(deftest ref-aliases-share-the-generation
+  ;; A2: a ref's alias joins the live generation; it ends when every
+  ;; joined alias was released, or when the shared carrier is collected;
+  ;; a late collection action does nothing
+  (doseq [end [:release :collect]]
     (with-turns
       (fn [flush!]
         (let [w (v/world {:verify? true :slice-ms 0})
               cleaners (atom [])
               register (fn [_ f] (swap! cleaners conj f))
-              old (with-redefs [hs/on-collect! register] (v/deferred w))
-              row (v/row-of old)
-              id (rw/g row rw/ID)
-              href (rw/g row rw/HREF)
-              deref-weak hs/deref-weak
-              h (v/host-call! w #(with-redefs [hs/deref-weak (fn [ref] (when-not (identical? ref href) (deref-weak ref)))]
-                                   (#'v/handle! w row)))
-              alias (with-redefs [hs/on-collect! register] (v/resolve-ref w (v/world-ref h)))
+              h (with-redefs [hs/on-collect! register] (let [h (v/deferred w)] (flush!) h))
+              id (#'v/handle-row-id h)
+              alias (v/resolve-ref w (v/world-ref h))
               drops #(filter (fn [entry] (= [:handle-drop id] (:item entry))) (rw/g w rw/W-LOG))]
           (try
-            (is (= 2 (handles w id)))
+            (is (= 1 (count @cleaners)) "one carrier action")
+            (is (= 1 (handles w id)))
             (v/release! h)
             (flush!)
-            (is (= 1 (handles w id)))
-            (case drop-alias :release (v/release! alias) :collect ((second @cleaners)))
+            (is (= 1 (handles w id)) "the joined alias keeps the generation")
+            (case end :release (v/release! alias) :collect ((first @cleaners)))
             (flush!)
-            (is (= 1 (handles w id)) (name drop-alias))
+            (is (nil? (handles w id)) (name end))
             ((first @cleaners))
             (flush!)
-            (is (nil? (handles w id)))
-            (is (= [true true] (mapv :accepted (drops))) (name drop-alias))
-            (finally (v/release-world! w) (flush! w) (hs/fence! [old h alias]))))))))
+            (is (= [true] (mapv :accepted (drops))) (name end))
+            (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
 
 #?(:clj
    (defn check-pending-release [run]
@@ -121,7 +106,8 @@
          (try
            (is (= :released (v/value (run w issue) 3000 ::timeout)) (name kind))
            (let [h (deref wrapper 3000 ::timeout)
-                 id (v/host-call! w #(rw/g (v/row-of h) rw/ID))]
+                 ;; the released handle's removed row is refused to row-of
+                 id (#'v/handle-row-id h)]
              (is (nil? (v/host-call! w #(handles w id))) (name kind)))
            (finally (v/release-world! w)))))))
 

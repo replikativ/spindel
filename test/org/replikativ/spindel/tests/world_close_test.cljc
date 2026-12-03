@@ -447,25 +447,27 @@
          (is (thrown? AssertionError (#'v/maybe-complete! w)))
          (finally (rw/s! w rw/W-RELEASED false) (v/release-world! w))))))
 
-(deftest released-savepoint-basis-cannot-create-an-instance
+(deftest a-savepoint-basis-cannot-be-released
+  ;; S1, S9: the basis is frozen and an anchor until its publication is
+  ;; disposed. A release request is refused, so the publication keeps
+  ;; instantiating it; once disposed it creates no instance.
   (with-turns
     (fn [flush!]
       (let [w (v/world {:slice-ms 0}) pub (atom nil)
             _ (v/install-handlers! w {:p #(reset! pub %)})
-            publisher (binding [v/*world* w] (task (v/savepoint :p nil)))]
+            publisher (binding [v/*world* w] (task (v/savepoint :p nil)))
+            refusal #(try (%) nil (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e))))]
         (flush! pub some?)
-        (v/release-world! (:basis @pub))
-        (flush! (:basis @pub))
-        (doseq [create [#(v/instantiate @pub) #(v/consume @pub 1)]]
-          (let [refused? #(try (create) false (catch #?(:clj Exception :cljs :default) e (:spindel/released (ex-data e))))]
-            ;; JVM: consume is a host call; a turn queued meanwhile (verify
-            ;; mode's T19 on a collected handle) runs only when turns are pumped
-            #?(:clj (let [r (atom nil)]
-                      (future (reset! r [(refused?)]))
-                      (flush! r some?)
-                      (is (first @r)))
-               :cljs (is (refused?)))))
+        (let [b (:basis @pub)]
+          (is (= :frozen (refusal #(v/release-world! b))))
+          (is (= :frozen (refusal #(v/discard! b))))
+          (is (not (v/released? b)) "the basis stays an anchor"))
+        (let [i (v/instantiate @pub)]
+          (is (not (v/released? i)) "the publication instantiates its basis")
+          (v/release-world! i)
+          (flush! i))
         (v/dispose! @pub)
+        (is (= :disposed (refusal #(v/instantiate @pub))) "a disposed publication creates no instance")
         (v/release-world! w)
         (flush! w)
         (host/fence! publisher)))))
