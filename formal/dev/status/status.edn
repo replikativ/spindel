@@ -122,6 +122,15 @@ mismatches are known (T6 id counting, T8 nested restoration order)."
   {:date "2026-12-02" :commit "3acf80a0" :gate "replay determinism"
    :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
    :result "pass: identical journals"}
+  {:date "2026-12-02" :commit "936eb75d" :gate "formal suite (#413 round 4, docs only: contiguity necessary, not sufficient; T6/T8 serial mismatches named under L2-1b; spec §11 sample claim narrowed)"
+   :run "`clojure -J-Xmx3g -M:test`: 415 tests, 211,584 assertions"
+   :result "pass, including `spindel.status-test`"}
+  {:date "2026-12-02" :commit "936eb75d" :gate "oracle (spec §0)"
+   :run "`clojure -J-Xmx3g -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 180 s (12 `:fork-effect` fragments, 36 `[:fork r c]` commits); at load 18-23"
+   :result "pass: strict replay; body-fork child ids checked against the traced pre-item counter (this pool and the forced fragment are the gates that cover body forks)"}
+  {:date "2026-12-02" :commit "936eb75d" :gate "replay determinism"
+   :run "`clojure -J-Xmx3g -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules (20 `:fork-effect` fragments executed)"
+   :result "pass: identical journals (repeated journals compared; no body-fork id coverage claimed for this gate)"}
   {:date "2026-12-02" :commit "13368fc4" :gate "formal suite (#413 round 3: L2-1b open, engine fix scheduled; body-fork pre-counter in traced replay)"
    :run "`clojure -M:test`: 415 tests, 211,584 assertions; 19,282 kernel-checked theorems"
    :result "pass, including `body-fork-pre-counter` (sample 43 with pre-counters 21 and 17; against the oracle of 59ca27e7 the correct body-fork counter diverges) and `spindel.status-test`"}
