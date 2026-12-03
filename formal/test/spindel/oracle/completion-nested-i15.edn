@@ -340,7 +340,7 @@
      :debtor 3}},
    :cleanup {}},
   :witnesses {}}
- {:item [:complete 6 1 10 :changed],
+ {:item [:complete 6 1 10 0 :changed],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -670,7 +670,7 @@
       :value 3,
       :tag :ok,
       :immutable false}]}}}
- {:item [:complete 9 1 12 :equal],
+ {:item [:complete 9 1 12 0 :equal],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},

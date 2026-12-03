@@ -13,12 +13,23 @@
 ;;   creation-captures.edn        a computation re-creating a child computation and a task with a
 ;;                                fresh but equal String capture (:equal adoption, :equal
 ;;                                re-spawn), and with a different one (:changed adoption).
+;;   completion-closed.edn        a fresh (core/closed-ex) per run, with the I15 delivery witnesses:
+;;                                distinct objects on the control channel (ctl 2, value 2), both
+;;                                completions :changed (the model takes the recorded decision).
+;;   completion-cancelled.edn     the same with (core/cancelled-ex :test) (ctl 1, value 1).
+;;   completion-throwing-lazy.edn   a fresh lazy seq whose realization throws: the rerun's cutoff
+;;                                throws, a failed cutoff publishes as :changed.
+;;   completion-throwing-equals.edn an object whose equals throws: the same.
+;;   completion-replaced-cache.edn  fault injection: an :equal rerun whose cache the engine
+;;                                replaced by the equal raw result before its log entry (replay
+;;                                diverges at that completion, I15 reports it).
 ;;
 ;; Regenerate from the repository root with the :test classpath:
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
 (ns samples-completion
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin task track await]]
+            [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
@@ -62,3 +73,32 @@
       (core/write! s 1)   ; a different capture: :changed
       (core/write! s 2)   ; an equal, fresh capture: :equal, and the task re-spawned
       (spit-log "creation-captures.edn" w))))
+
+(record "completion-closed.edn" #(core/closed-ex) #(core/closed-ex) (verify/delivery-coherence-hook nil))
+(record "completion-cancelled.edn" #(core/cancelled-ex :test) #(core/cancelled-ex :test)
+        (verify/delivery-coherence-hook nil))
+(record "completion-throwing-lazy.edn" #(map (fn [_] (throw (ex-info "realize" {}))) [1])
+        #(map (fn [_] (throw (ex-info "realize" {}))) [1]))
+(record "completion-throwing-equals.edn" #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {}))))
+        #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {})))))
+
+;; fault injection: before the :equal rerun's log entry, the computation's cache is replaced by
+;; the raw result, a distinct String equal to the cached one
+(let [w (core/world {:verify? true :hook (verify/delivery-coherence-hook nil)})
+      raw (atom nil)
+      log! core/log-commit!
+      override (fn [w item]
+                 (when (and (= :complete (first item)) (= :equal (peek item)))
+                   (let [^objects run (#'core/processing-run*)
+                         ^objects comp (aget run rw/R-OF)]
+                     (aset comp rw/C-RESULT @raw)))
+                 (log! w item))]
+  (binding [core/*world* w]
+    (let [s (core/signal 0)
+          c (spin (track s) (let [x (String. "same")] (reset! raw x) x))]
+      (core/observe! c (fn [_ _]))
+      (core/value c 2000 :timeout)
+      (with-redefs [core/log-commit! override] (core/write! s 1))
+      (core/value c 2000 :timeout)
+      (spit-log "completion-replaced-cache.edn" w))))
+
