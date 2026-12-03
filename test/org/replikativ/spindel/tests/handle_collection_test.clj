@@ -249,3 +249,43 @@
               (is (= [1 2] @seen2) "the tracked signal lives on"))
             (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
         (core/release-world! w)))))
+
+(defn- transient-alias-write!
+  "A fork's own `in-world` alias of `s` writes it and is dropped: returns a
+   weak reference to it and the fork's row. Its own frame, so no stack slot
+   keeps the alias."
+  [child s v]
+  (let [a (core/in-world child s)]
+    (core/write! a v)
+    [(hs/weak a) (core/host-call! child #(core/row-of a))]))
+
+(deftest ^:gap a-collected-fork-alias-leaves-the-lineage-handle-resolvable
+  ;; The #414 probe (awaiting a decision: it reverses tested semantics). A
+  ;; fork's `in-world` alias of the root's signal writes it and is collected.
+  ;; Today its collection drops the allowance the fork inherited for the
+  ;; handle (the alias is the fork's incarnation of it), Rule R removes the
+  ;; fork's row, and a second `in-world` from the root's live handle is
+  ;; refused (::released). Wanted: a live handle anywhere in the lineage
+  ;; stays resolvable, with the fork's write kept. Run on demand (`-i :gap`).
+  (doseq [opts [{} {:verify? true} {:verify-rows? true}]]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
+            s (binding [core/*world* w] (core/signal 7))
+            child (core/fork! w)
+            [wa row] (transient-alias-write! child s 8)]
+        (loop [n 0]
+          (when (and (< n 100) (some? (hs/deref-weak wa)))
+            (System/gc) (Thread/sleep 20) (recur (inc n))))
+        (is (nil? (hs/deref-weak wa)) "the alias was collected")
+        (Thread/sleep 50)                       ; a capsule's drop job, had one been queued
+        (is (= 1 (core/host-call! child #(aget ^objects row rw/HANDLES))) "the inherited allowance stays")
+        (let [b (core/in-world child s)]
+          (is (= 8 (core/value b 3000 ::timeout)) "the fork's write is kept")
+          (core/write! b 9)
+          (is (= 90 (binding [core/*world* child]
+                      (core/value (spin (* 10 (iv/get-new (core/track b)))) 3000 ::timeout)))))
+        (is (= 7 (core/value s 3000 ::timeout)) "the root is untouched")
+        (is (empty? @div) (str "divergences: " (vec (take 2 @div))))
+        (core/release-world! child)
+        (core/release-world! w)))))
