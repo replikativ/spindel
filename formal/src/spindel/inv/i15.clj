@@ -52,7 +52,7 @@
 (a/theorem i15-react-keeps-result [c :- CompRow]
   (= (:result (comp-react-row c)) (:result c)) (rfl))
 (a/theorem i15-demote-keeps-result [c :- CompRow, vs :- (List Valid)]
-  (= (:result (comp-demote-row vs c)) (:result c)) (rfl))
+  (forall [b :- Nat] (= (:result (comp-demote-row b vs c)) (:result c))) (intro b) (rfl))
 
 (a/defn i15-validated-entry [before :- World, after :- World, v :- Valid] Bool
   (Bool.and (Nat.beq (:version v) (deb-version before (:debtor v)))
@@ -221,9 +221,9 @@
 (a/theorem i15-dirty-demotion-refutes [w :- World, ps :- (List I15Result), c :- CompRow]
   (=> (= (Nat.beq (:tag (:result c)) res-none) false)
       (= (Nat.beq (:done-epoch c) (:epoch c)) false)
-      (= (i15-row w ps (comp-demote-row (List.nil Valid) c)) false))
+      (= (i15-row w ps (comp-demote-row (:base w) (List.nil Valid) c)) false))
   (intros hresult hepoch)
-  (apply (i15-dirty-cache-fails w ps (comp-demote-row (List.nil Valid) c)))
+  (apply (i15-dirty-cache-fails w ps (comp-demote-row (:base w) (List.nil Valid) c)))
   (simp only [i15-idle-cache comp-demote-row demote-idle hresult Bool.not_false Bool.true_or
               tbl-all Bool.and_self])
   (exact hepoch))
@@ -237,9 +237,9 @@
 
 (a/theorem i15-invalid-demotion-no-cache [w :- World, x :- Nat, c :- CompRow]
   (=> (= (dirty-cache w x) true)
-      (= (i15-idle-cache (comp-demote-row (validity-of w x) c)) false))
+      (= (i15-idle-cache (comp-demote-row (:base w) (validity-of w x) c)) false))
   (intro h)
-  (cases hi (demote-idle c))
+  (cases hi (demote-idle (:base w) c))
   (all_goals (simp only [i15-idle-cache comp-demote-row hi (i15-dirty-demotion-invalid w x h)
                          tbl-all Nat.beq_refl Bool.not_true Bool.false_and Bool.and_false])))
 

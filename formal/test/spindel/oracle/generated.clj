@@ -82,7 +82,7 @@
                          {:kind :tooling :event :missing-refusal-cut :world k :commit i :item item}))
                      (map-indexed vector log))))
          family)
-   (let [model (binding [oracle/*legacy-absent* #{}]
+   (let [model (binding [oracle/*legacy-absent* #{} oracle/*legacy-cut-handles* false]
                  (oracle/replay-family family :strict? true :fail-fast? true :logged-only? true :i15? true
                                        :checked-step checked-step :close-events close-events))]
      (or

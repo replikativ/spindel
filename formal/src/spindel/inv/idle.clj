@@ -2046,12 +2046,12 @@
 (a/theorem comp-make-idle-clean [vs :- (List Valid), c :- CompRow] (= (clean-one (comp-make-idle vs c)) true)
   (rfl))
 ;; the demotion's row (C1 Q6): idle and clean, or a tombstone (not idle)
-(a/theorem comp-demote-row-clean [vs :- (List Valid), c :- CompRow] (= (clean-one (comp-demote-row vs c)) true)
-  (cases h (demote-idle c))
+(a/theorem comp-demote-row-clean [b :- Nat, vs :- (List Valid), c :- CompRow] (= (clean-one (comp-demote-row b vs c)) true)
+  (cases h (demote-idle b c))
   (case [false] (simp only [clean-one comp-demote-row h Bool.not_false Bool.true_or]))
   (case [true]
-    (change (= (Bool.or (Bool.not (demote-idle c))
-                 (Bool.and (Nat.beq (if (demote-idle c) 0 (:run c)) 0) true)) true))
+    (change (= (Bool.or (Bool.not (demote-idle b c))
+                 (Bool.and (Nat.beq (if (demote-idle b c) 0 (:run c)) 0) true)) true))
     (rw [h])
     (try (rfl))))
 
@@ -2183,8 +2183,8 @@
   (exact (i7-idle-comp-del-unref _ cid (drop-edges-avoids w cid) (i7-idle-drop-edges w (edge-avoids cid) h)))
   (simp only [demote-finish hf hk])
   (have hnc := (no-cred-of w cid (i7-idle-well-formed w h) (i7-idle-rest-of w h) (comp-find-has w cid c hf) hnd))
-  (exact (i7-idle-intro _ (well-formed-comp-upd w cid (comp-demote-row vs) (comp-demote-row-id vs) (comp-demote-row-pending vs) (i7-idle-well-formed w h))
-           (i7-idle-keys-ok-sleep cid (comp-demote-row vs) (comp-demote-row-id vs) (comp-demote-row-clean vs) (:comps w) (:runs w) (:edges w)
+  (exact (i7-idle-intro _ (well-formed-comp-upd w cid (comp-demote-row (:base w) vs) (comp-demote-row-id (:base w) vs) (comp-demote-row-pending (:base w) vs) (i7-idle-well-formed w h))
+           (i7-idle-keys-ok-sleep cid (comp-demote-row (:base w) vs) (comp-demote-row-id (:base w) vs) (comp-demote-row-clean (:base w) vs) (:comps w) (:runs w) (:edges w)
              hna hnc (i7-idle-rest-of w h)))))
 
 (a/theorem runs-demote-epoch [w :- World, cid :- Nat, b :- Bool] (= (:runs (demote-epoch w cid b)) (:runs w))

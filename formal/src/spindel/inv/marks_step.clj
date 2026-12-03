@@ -1526,7 +1526,7 @@
   (exact (marks-waiting-comp-del-unref _ _ x (drop-edges-avoids _ x)
            (marks-waiting-drop-edges _ _ (edge-avoids x) (hk-dok-avoid S R hxm _ x hx hR v3e nc h3e) h3e)))
   (simp only [demote-finish hf3 hkp])
-  (exact (marks-waiting-comp-upd-xm _ _ x (comp-demote-row (validity-of (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) x)) (comp-demote-row-id _) (comp-demote-row-pending _) hX h3e)))
+  (exact (marks-waiting-comp-upd-xm _ _ x (comp-demote-row _ (validity-of (demote-epoch (run-cascade W (cancel-jobs (demote-cancels W c))) x (demote-cur W c)) x)) (comp-demote-row-id _ _) (comp-demote-row-pending _ _) hX h3e)))
 (a/theorem marks-waiting-demote-fold [S :- (List Nat), hxm :- (List Nat), R :- (List Nat)]
   (forall [W :- World] (=> (= (tbl-all (rm-in S) R) true) (= (i12-ranks W) true) (= (i14-validity-rule-r S R W) true)
                            (= (marks-waiting (List.append Nat S hxm) W) true) (= (marks-waiting (List.append Nat S hxm) (nat-fold demote W R)) true)))

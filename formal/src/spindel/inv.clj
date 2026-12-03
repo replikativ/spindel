@@ -359,6 +359,7 @@
   set-pubs [v :- (List PubRow)] (set-pubs w v)
   set-pending-act [v :- Nat] (set-pending-act w v)
   set-released [v :- Bool] (set-released w v)
+  set-base [v :- Nat] (set-base w v)
   set-edges [v :- (List EdgeRow)] (set-edges w v)
   set-comps [v :- (List CompRow)] (set-comps w v)
   set-next-id [v :- Nat] (set-next-id w v)
@@ -1484,6 +1485,18 @@
   (cases ht (:tomb c))
   (all_goals (simp only [t-handle-new hc hh ht refuse accept sl-comp-upd]))
   (all_goals (exact h)))
+(a/theorem sl-t-handle-new-own [x :- Nat, w :- World, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-handle-new-own w y))) true))
+  (intro h)
+  (cases hi (inherited w y))
+  (simp only [t-handle-new-own hi]) (exact (sl-t-handle-new x w y h))
+  (simp only [t-handle-new-own hi refuse]) (exact h))
+(a/theorem sl-t-handle-drop [x :- Nat, w :- World, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-handle-drop w y))) true))
+  (intro h)
+  (cases hi (inherited w y))
+  (simp only [t-handle-drop hi]) (exact (sl-t19 x w y h))
+  (simp only [t-handle-drop hi refuse]) (exact h))
 
 (a/theorem sl-t-deliver [x :- Nat, w :- World, s :- Nat, v :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-deliver w s v))) true))
@@ -1648,6 +1661,17 @@
   (intros w2 y) (simp only [pub-zero-handles sl-pub-upd])
   (exact (sl-fold-frame x pub-zero-handles hp _ _ (sl-fold-frame x source-zero-handles hs _ _
            (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h))))))
+(a/theorem sl-inherit-zero [x :- Nat, w :- World]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (inherit-zero w)) true))
+  (intro h) (simp only [inherit-zero])
+  (have hc (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (comp-zero-handles w2 y)) (i10-slice-at x w2))))
+  (intros w2 y) (simp only [comp-zero-handles sl-comp-upd])
+  (have ht (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (task-zero-handles w2 y)) (i10-slice-at x w2))))
+  (intros w2 y) (simp only [task-zero-handles sl-task-upd])
+  (have hs (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (source-zero-handles w2 y)) (i10-slice-at x w2))))
+  (intros w2 y) (simp only [source-zero-handles sl-source-upd])
+  (exact (sl-fold-frame x source-zero-handles hs _ _
+           (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h)))))
 
 (a/theorem sl-close-scope-keep [x :- Nat, ks :- (List Nat), w :- World, s :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (close-scope-keep ks w s)) true))
@@ -1671,8 +1695,8 @@
   (simp only [t21-release-world hr accept release-world-raw wind-close wind-start])
   (exact (sl-run-cascade x _ _ (nat-fold-pres (i10-slice-at x) _ (sl-close-scope-keep x _) _ _
            (nat-fold-pres (i10-slice-at x) done-res-cancel (sl-done-res-cancel x) _ _ (sl-zero-handles x _
-           (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
-             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h)))))))))
+           (Eq.trans (sl-set-base x _ _) (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
+             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; Item.inherit: set-pubs and set-pending-act only
@@ -1680,7 +1704,7 @@
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-inherit w z))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pubs x w _) h)))
+  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pubs x _ _) (sl-inherit-zero x w h))))
   (simp only [t-inherit hr refuse]) (exact h))
 
 (a/theorem sl-t1-create-nonstream [x :- Nat, w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
@@ -1935,7 +1959,7 @@
   (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t17-arm _ w _ _ _ _ hx)))
   (simp only [hc refuse]) (exact h)
   (exact (i10-slice-intro _ _ (sl-t18-resource-fire _ w _ _ _ hx)))
-  (exact (i10-slice-intro _ _ (sl-t19 _ w _ hx)))
+  (exact (i10-slice-intro _ _ (sl-t-handle-drop _ w _ hx)))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t20-pin _ w _ hx)))
   (simp only [hc refuse]) (exact h)
@@ -1968,7 +1992,7 @@
   (simp only [hc refuse]) (exact h)
   (exact (i10-slice-intro _ _ (sl-t22-host-unawait _ w _ hx)))
   (cases hc (world-released w))
-  (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t-handle-new _ w _ hx)))
+  (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t-handle-new-own _ w _ hx)))
   (simp only [hc refuse]) (exact h)
   (exact (i10-slice-intro _ _ (sl-t-deliver _ w _ _ hx)))
   (exact (i10-slice-intro _ _ (sl-t-post _ w _ _ hx)))
@@ -2166,6 +2190,7 @@
   set-pubs [v :- (List PubRow)] (set-pubs w v)
   set-pending-act [v :- Nat] (set-pending-act w v)
   set-released [v :- Bool] (set-released w v)
+  set-base [v :- Nat] (set-base w v)
   set-edges [v :- (List EdgeRow)] (set-edges w v)
   set-comps [v :- (List CompRow)] (set-comps w v)
   set-next-id [v :- Nat] (set-next-id w v)
@@ -3521,6 +3546,18 @@
   (cases ht (:tomb c))
   (all_goals (simp only [t-handle-new hc hh ht refuse accept s9-comp-upd]))
   (all_goals (exact h)))
+(a/theorem s9-t-handle-new-own [w :- World, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-handle-new-own w y))) true))
+  (intro h)
+  (cases hi (inherited w y))
+  (simp only [t-handle-new-own hi]) (exact (s9-t-handle-new w y h))
+  (simp only [t-handle-new-own hi refuse]) (exact h))
+(a/theorem s9-t-handle-drop [w :- World, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-handle-drop w y))) true))
+  (intro h)
+  (cases hi (inherited w y))
+  (simp only [t-handle-drop hi]) (exact (s9-t19 w y h))
+  (simp only [t-handle-drop hi refuse]) (exact h))
 
 (a/theorem s9-t-deliver [w :- World, s :- Nat, v :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-deliver w s v))) true))
@@ -3699,6 +3736,17 @@
   (intros w2 y) (simp only [pub-zero-handles s9-pub-upd])
   (exact (s9-fold-frame pub-zero-handles hp _ _ (s9-fold-frame source-zero-handles hs _ _
            (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h))))))
+(a/theorem s9-inherit-zero [w :- World]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (inherit-zero w)) true))
+  (intro h) (simp only [inherit-zero])
+  (have hc (forall [w2 :- World, y :- Nat] (= (inv-i9 (comp-zero-handles w2 y)) (inv-i9 w2))))
+  (intros w2 y) (simp only [comp-zero-handles s9-comp-upd])
+  (have ht (forall [w2 :- World, y :- Nat] (= (inv-i9 (task-zero-handles w2 y)) (inv-i9 w2))))
+  (intros w2 y) (simp only [task-zero-handles s9-task-upd])
+  (have hs (forall [w2 :- World, y :- Nat] (= (inv-i9 (source-zero-handles w2 y)) (inv-i9 w2))))
+  (intros w2 y) (simp only [source-zero-handles s9-source-upd])
+  (exact (s9-fold-frame source-zero-handles hs _ _
+           (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h)))))
 
 (a/theorem s9-close-scope-keep [ks :- (List Nat), w :- World, s :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (close-scope-keep ks w s)) true))
@@ -3722,15 +3770,15 @@
   (simp only [t21-release-world hr accept release-world-raw wind-close wind-start])
   (exact (s9-run-cascade _ _ (nat-fold-pres inv-i9 _ (s9-close-scope-keep _) _ _
            (nat-fold-pres inv-i9 done-res-cancel s9-done-res-cancel _ _ (s9-zero-handles _
-           (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
-             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h)))))))))
+           (Eq.trans (s9-set-base _ _) (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
+             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem s9-t-inherit [w :- World, z :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-inherit w z))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pubs w _) h)))
+  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pubs _ _) (s9-inherit-zero w h))))
   (simp only [t-inherit hr refuse]) (exact h))
 
 (a/theorem s9-t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
@@ -3924,7 +3972,7 @@
   (simp only [hc]) (exact (s9-t17-arm w _ _ _ _ hs h))
   (simp only [hc refuse]) (exact h)
   (exact (s9-t18-resource-fire w _ _ _ h))
-  (exact (s9-t19 w _ h))
+  (exact (s9-t-handle-drop w _ h))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc]) (exact (s9-t20-pin w _ h))
   (simp only [hc refuse]) (exact h)
@@ -3957,7 +4005,7 @@
   (simp only [hc refuse]) (exact h)
   (exact (s9-t22-host-unawait w _ h))
   (cases hc (world-released w))
-  (simp only [hc]) (exact (s9-t-handle-new w _ h))
+  (simp only [hc]) (exact (s9-t-handle-new-own w _ h))
   (simp only [hc refuse]) (exact h)
   (exact (s9-t-deliver w _ _ h))
   (exact (s9-t-post w _ _ h))

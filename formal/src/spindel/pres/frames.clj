@@ -21,7 +21,7 @@
   hand-written `nil` cell or a hand-written frame lemma.
 
   Fields are named as in `World` (state.clj): scopes comps tasks runs sources edges acts res cleanup
-  pubs pins forks pending-act released next-id."
+  pubs pins forks pending-act released next-id close-failures base."
   (:require [ansatz.core :as a]
             [clojure.string :as str]
             [spindel.state :refer :all]
@@ -30,13 +30,13 @@
             [spindel.engine :refer :all]))
 
 (def world-fields
-  '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id close-failures])
+  '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id close-failures base])
 
 (def ^:private field-types
   '{scopes (List ScopeRow) comps (List CompRow) tasks (List TaskRow) runs (List RunRow)
     sources (List SourceRow) edges (List EdgeRow) acts (List ActRow) res (List ResRow)
     cleanup (List CleanupRow) pubs (List PubRow) pins (List Nat) forks (List ForkRow)
-    pending-act Nat released Bool next-id Nat close-failures (List CloseFailure)})
+    pending-act Nat released Bool next-id Nat close-failures (List CloseFailure) base Nat})
 
 (defn- setter [f] (symbol (str "set-" f)))
 (defn- proj [f x] (list (keyword f) x))
@@ -106,6 +106,7 @@
 (defwrites well-formed-set-pubs set-pubs [w :- World, v :- (List PubRow)] (set-pubs w v) [pubs])
 (defwrites well-formed-set-pending-act set-pending-act [w :- World, v :- Nat] (set-pending-act w v) [pending-act])
 (defwrites well-formed-set-released set-released [w :- World, v :- Bool] (set-released w v) [released])
+(defwrites well-formed-set-base set-base [w :- World, v :- Nat] (set-base w v) [base])
 
 ;; edge edits that adjust the creditor's pending count: edges and computations
 (defwrites well-formed-mark-edge mark-edge [w :- World, x :- Nat] (mark-edge w x) [comps edges]
