@@ -9,6 +9,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.diagnostics :as diag]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify])
@@ -57,7 +58,17 @@
                                                    BigInteger/TEN)
    :proxy-ex-info-loud-data #(proxy [clojure.lang.ExceptionInfo] ["payload" {}] (getData [] (loud "getData")))
    :folded-sorted-map folded-sorted-map
-   :nested-lazy #(vector (map inc [1 2 3]))})
+   :nested-lazy #(vector (map inc [1 2 3]))
+   ;; round 3: look-alikes of the engine-made errors, of the class the
+   ;; engine's own are (a proxy of ExceptionInfo) and with their data; only
+   ;; provenance makes an engine error (§11.4)
+   :foreign-cancelled #(proxy [clojure.lang.ExceptionInfo] ["cancelled" {:spindel/cancelled ::x}]
+                         (fillInStackTrace [] this) (getData [] (loud "getData")))
+   :foreign-closed #(proxy [clojure.lang.ExceptionInfo] ["source closed" {:spindel/closed true}]
+                      (fillInStackTrace [] this) (getData [] (loud "getData")))
+   :foreign-lexical #(proxy [clojure.lang.ExceptionInfo]
+                            ["lexical cleanup failed" {:spindel/cleanup-failures []} (ex-info "cause" {})]
+                       (getData [] (loud "getData")) (getCause [] (loud "getCause")))})
 
 (defn- outcome [f]
   (try (f) (catch Throwable t [:threw (.getSimpleName (class t)) (ex-message t)])))
@@ -101,7 +112,10 @@
 (def ^:private throwables
   {:ex-info-with-loud-data #(ex-info "payload" (loud-map))
    :proxy-ex-info-loud-data #(proxy [clojure.lang.ExceptionInfo] ["payload" {}] (getData [] (loud "getData")))
-   :user-cancellation-data #(ex-info "user" {:spindel/cancelled true})})
+   :user-cancellation-data #(ex-info "user" {:spindel/cancelled true})
+   :foreign-cancelled (:foreign-cancelled payloads)
+   :foreign-closed (:foreign-closed payloads)
+   :foreign-lexical (:foreign-lexical payloads)})
 
 (defn- throw-outcome
   "A body error through `finally` (Z#66 journal items), with and without a
@@ -123,6 +137,7 @@
         (is (= [production production production] all))))))
 
 (defn- ids [w] #(core/host-call! w (fn [] (core/intern-opaque! w %))))
+(defn- identity-ids [w] #(core/host-call! w (fn [] (core/intern-identity! w %))))
 
 (deftest value-ids-are-identities
   (let [w (core/world {:verify? true})
@@ -141,16 +156,24 @@
 
 (deftest control-signals-have-their-own-channel
   (let [w (core/world {:verify? true})
-        n (ids w)]
-    (is (= 1 (n (core/cancelled-ex :x)) (n (core/cancelled-ex ::other))))
-    (is (= 2 (n (core/closed-ex)) (n (core/closed-ex))))
-    (testing "no user value reaches the reserved IDs"
+        n (ids w)
+        identity-of (identity-ids w)]
+    (testing "in a value position the engine's signals are the model's constants"
+      (is (= 1 (n (core/cancelled-ex :x)) (n (core/cancelled-ex ::other))))
+      (is (= 2 (n (core/closed-ex)) (n (core/closed-ex)))))
+    (testing "fresh control objects keep their own identity IDs"
+      (let [a (core/closed-ex) b (core/closed-ex)]
+        (is (< 2 (identity-of a)))
+        (is (not= (identity-of a) (identity-of b)))
+        (is (= (identity-of a) (identity-of a)))))
+    (testing "no user value reaches the control channel: provenance, not class or data"
       (is (< 2 (n ::core/cancelled)))
       (is (< 2 (n ::core/closed)))
       (is (< 2 (n (ex-info "user" {:spindel/cancelled true}))))
-      ;; the shape of the engine's other control signals, a proxy of ExceptionInfo alone
       (is (< 2 (n (proxy [clojure.lang.ExceptionInfo] ["user" {:spindel/closed true}]))))
-      (is (< 2 (n ((:proxy-ex-info-loud-data payloads))))))))
+      (is (< 2 (n (reify clojure.lang.IExceptionInfo (getData [_] {:spindel/closed true})))))
+      (doseq [k [:foreign-cancelled :foreign-closed :foreign-lexical :proxy-ex-info-loud-data]]
+        (is (< 2 (n ((payloads k)))) (name k))))))
 
 (deftest interned-values-are-held-weakly
   (let [w (core/world {:verify? true})
@@ -185,8 +208,9 @@
           (is (= [[2 3 4]] @seen) "equal: one delivery")
           (is (identical? first-lazy (core/value lazy 1000 ::timeout)) "the cache kept its object"))
         (let [by-run (group-by second (items w :complete))
-              outcomes (frequencies (map #(get % 4) (items w :complete)))]
-          (is (= {:changed 3 :equal 1 nil 1} outcomes))
+              outcomes (frequencies (map #(get % 5) (items w :complete)))]
+          (is (= {:changed 3 :equal 1 :none 1} outcomes))
+          (is (every? #(= 0 (nth % 4)) (apply concat (vals by-run))) "no control channel")
           (is (every? #(nat-int? (nth % 3)) (apply concat (vals by-run)))))))))
 
 (deftest a-creation-records-the-capture-comparison
@@ -207,3 +231,105 @@
           (is (= [:changed :equal] (mapv peek creates)))
           (is (apply not= (map #(nth % 3) creates)) "distinct capture identities")
           (is (= 1 (count respawns))))))))
+
+(deftest a-completion-carries-the-control-channel
+  ;; a computation returning a fresh engine closed (cancelled) signal per
+  ;; rerun: distinct objects, so the cutoff publishes each (:changed); the
+  ;; item keeps each object's identity and carries the channel separately
+  (doseq [[mk ctl] [[core/closed-ex 2] [#(core/cancelled-ex :test) 1]]]
+    (let [w (core/world {:verify? true}) seen (atom [])]
+      (binding [core/*world* w]
+        (let [s (core/signal 0)
+              c (spin (track s) (mk))]
+          (core/observe! c (fn [v _] (swap! seen conj v)))
+          (core/write! s 1)
+          (is (= 2 (count @seen)) "both published")
+          (is (not (identical? (first @seen) (second @seen))))
+          (let [cs (items w :complete)]
+            (is (= [[1 ctl :changed] [1 ctl :changed]] (mapv #(vector (nth % 2) (nth % 4) (nth % 5)) cs)))
+            (is (apply not= (map #(nth % 3) cs)) "distinct identities")))))))
+
+(defn- cutoff-outcome
+  "A computation tracking a signal returns a fresh payload per run whose
+   comparison throws (round 3: a lazy sequence whose realization throws, an
+   object whose equals throws); after one write: deliveries (by position
+   among the payloads made), the value read, and in verify mode the
+   recorded outcomes."
+  [opts payload]
+  (let [w (core/world opts) made (atom []) seen (atom [])
+        mk (case payload
+             :lazy #(lazy-seq (throw (ex-info "forced" {})))
+             :equals #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {})))))]
+    (binding [core/*world* w]
+      (let [s (core/signal 0)
+            c (spin (track s) (let [x (mk)] (swap! made conj x) x))]
+        (core/observe! c (fn [v err?] (swap! seen conj [(index-of @made v) err?])))
+        (let [initial (index-of @made (core/value c 1000 ::timeout))
+              written (outcome #(do (core/write! s 1) :accepted))
+              after (outcome #(index-of @made (core/value c 1000 ::timeout)))]
+          [initial written after @seen (count @made)
+           (when (:verify? opts) (mapv #(nth % 5) (items w :complete)))])))))
+
+(deftest a-throwing-cutoff-publishes-the-new-result
+  ;; §3.4: a comparison that throws is a failed cutoff: the new result
+  ;; publishes as changed in one transition, delivered once
+  (doseq [payload [:lazy :equals] opts modes]
+    (testing [payload opts]
+      (is (= [0 :accepted 1 [[0 false] [1 false]] 2 (when (:verify? opts) [:changed :changed])]
+             (cutoff-outcome opts payload))))))
+
+(deftest the-interner-is-atomic-across-a-family
+  ;; round 3: a parent and its fork share the interner; two first lookups of
+  ;; one object, both past the miss, then parent first: one ID for both
+  (let [parent (core/world {:verify? true})
+        child (core/fork! parent)
+        x (Object.)
+        both (java.util.concurrent.CyclicBarrier. 2)
+        parent-put (promise)
+        get-id hs/wid-get]
+    (try
+      (with-redefs [hs/wid-get (fn [m k]
+                                 (let [id (get-id m k)]
+                                   (when (identical? k x)
+                                     (.await both 3 java.util.concurrent.TimeUnit/SECONDS)
+                                     (when-not (identical? parent (core/processing-world))
+                                       (deref parent-put 3000 :timeout)))
+                                   id))]
+        (let [a (future (let [id (core/host-call! parent #(core/intern-identity! parent x))]
+                          (deliver parent-put id)
+                          id))
+              b (future (core/host-call! child #(core/intern-identity! child x)))
+              ia (deref a 5000 :timeout) ib (deref b 5000 :timeout)]
+          (is (nat-int? ia))
+          (is (= ia ib) "one ID for the object across the family")))
+      (is (= @parent-put (core/host-call! parent #(core/intern-identity! parent x))))
+      (finally (core/release-world! child) (core/release-world! parent)))))
+
+(deftest i15-witnesses-the-cache-of-before-the-completion
+  ;; round 3: an :equal outcome keeps the cache; the witness is read before
+  ;; T12, so a cache replaced before the hook runs is not its own witness
+  (doseq [[label mk-hook body] [[:producer-journal verify/coherence-hook #(verify/body-result (String. "same") [])]
+                                [:delivery-receipts #(verify/delivery-coherence-hook nil) #(String. "same")]]]
+    (let [w (core/world {:verify? true :hook (mk-hook)})
+          raw (atom nil)
+          log! core/log-commit!
+          corrupt (fn [w item]
+                    (when (and (= :complete (first item)) (= :equal (peek item)))
+                      (let [^objects run (#'core/processing-run*)]
+                        (aset ^objects (aget run rw/R-OF) rw/C-RESULT @raw)))
+                    (log! w item))]
+      (binding [core/*world* w]
+        (let [s (core/signal 0)
+              c (spin (track s) (let [x (body)] (reset! raw x) x))]
+          (core/observe! c (fn [_ _]))
+          (let [original (core/value c 1000 ::timeout)]
+            (with-redefs [core/log-commit! corrupt] (core/write! s 1))
+            (let [entry (last (filter #(= :complete (first (:item %))) (verify/log w)))
+                  cid (aget ^objects (core/row-of c) rw/ID)
+                  witness (get-in entry [:witnesses cid :result])]
+              (testing label
+                (is (= :equal (peek (:item entry))))
+                (is (not (identical? original (core/value c 1000 ::timeout))) "the cache was replaced")
+                (is (some? witness))
+                (is (not= (get-in entry [:proj :comps cid :result]) witness)
+                    "the witness is the kept cache, not the replaced one")))))))))

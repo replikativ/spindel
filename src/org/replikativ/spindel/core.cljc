@@ -19,7 +19,6 @@
             [is.simm.partial-cps.runtime :as pr]
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
             #?(:clj [org.replikativ.spindel.impl.cps :as ms]))
-  #?(:clj (:import (org.replikativ.spindel.impl.host CancelledSignal ClosedSignal LexicalFailure)))
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]]
                             [org.replikativ.spindel.core :refer [gated commit! receipt-commit! rv ingress-body]])))
 
@@ -330,9 +329,18 @@
    units (ingress items, slices and host callbacks, one unit each) or,
    checked between units, once `:slice-ms` milliseconds have passed (H2;
    nil: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
-   runs the world's drainer and default offloads; it must run every
-   submission asynchronously, never on the submitting thread's stack (H2):
-   a pool with a CallerRunsPolicy is refused."
+   runs the world's drainer, default offloads and op starts; it must run
+   every submission asynchronously, never on the submitting thread's stack
+   (H2). Runtime detection covers the drainer only: a pool with a
+   CallerRunsPolicy is refused here, and a drainer started on the
+   submitting thread inside `execute` is moved to a fresh thread while the
+   submission throws `{:spindel/invalid :executor}`; offloads and op starts
+   run in `execute`, or an executor that waits for its submissions, are not
+   detected. Capacity (H2): work that waits for this world's progress
+   (after-gate callbacks, an offload function, also on a direct `:pool`)
+   must not occupy a worker the next drain needs; a single-worker executor
+   leaves no worker for it, the default (a virtual thread per submission)
+   always does."
   ([] (world {}))
   ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
@@ -383,9 +391,10 @@
        (s! w rw/W-REG (hs/lmap)))
      (when verify?
        (s! w rw/W-LOG (alist))
-       ;; intern-opaque!: [strong weak counter]; reserved 1 cancelled, 2 closed
-       (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)
-                                      [(java.util.IdentityHashMap.) (hs/weak-id-map) n])
+       ;; intern-identity!: [strong weak counter], shared by the family's
+       ;; forks; IDs start after 1 and 2 (the model's cancelled and closed)
+       (s! w rw/W-INTERN #?(:clj [(java.util.concurrent.ConcurrentHashMap.) (hs/weak-id-map)
+                                  (java.util.concurrent.atomic.AtomicLong. 2)]
                             :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
@@ -440,14 +449,11 @@
      [w & body]
      `(host! ~w (fn [] ~@body))))
 
-;; Engine-made errors the verification journal classifies (§11.4) without
-;; reading them: the cancelled and closed signals (their reserved IDs) and the
-;; lexical cleanup-failure wrapper (Z#66). JVM: each is a proxy that also
-;; implements one of the marker interfaces of impl/host, so its class is the
-;; engine's own (a proxy of ExceptionInfo alone has another class). JS: an
-;; engine-owned WeakMap records the kind of each such object; a lookup runs
-;; no Proxy trap.
-#?(:cljs (def ^:private engine-made (js/WeakMap.)))
+;; Engine-made errors the verification journal recognizes (§11.4) without
+;; reading them: the cancelled and closed signals (the control channel) and
+;; the lexical cleanup-failure wrapper (Z#66). Recognized by provenance: the
+;; engine registers each one it makes (`hs/engine-made!`, a weak identity
+;; set on both platforms), never by class, interface or data.
 
 #?(:cljs
    (defn- traceless-ex-info
@@ -472,47 +478,42 @@
 (defn cancelled-ex
   "The error a cancelled entity's creditors and cleanup slices receive."
   [reason]
-  #?(:clj (proxy [clojure.lang.ExceptionInfo CancelledSignal] ["cancelled" {:spindel/cancelled reason}]
-            (fillInStackTrace [] this))
-     :cljs (let [e (traceless-ex-info "cancelled" {:spindel/cancelled reason})]
-             (.set engine-made e :cancelled)
-             e)))
+  (hs/engine-made! (control-ex "cancelled" {:spindel/cancelled reason}) :cancelled))
 
 (defn cancelled? [t] (some? (:spindel/cancelled (ex-data t))))
 
 (defn closed-ex
   "The error a waiter on a closed source without a value receives (Z#53)."
   []
-  #?(:clj (proxy [clojure.lang.ExceptionInfo ClosedSignal] ["source closed" {:spindel/closed true}]
-            (fillInStackTrace [] this))
-     :cljs (let [e (traceless-ex-info "source closed" {:spindel/closed true})]
-             (.set engine-made e :closed)
-             e)))
+  (hs/engine-made! (control-ex "source closed" {:spindel/closed true}) :closed))
 
 (defn- control-id
   "§11.4 control channel: 1 for an engine cancelled signal, 2 for an engine
-   closed signal, else nil. Decided by the engine's own class (JVM) or
-   registry (JS): the value itself is not read."
+   closed signal, else nil. Decided by provenance (`hs/engine-kind`): the
+   value itself is not read."
   [x]
-  #?(:clj (cond (instance? CancelledSignal x) 1 (instance? ClosedSignal x) 2)
-     :cljs (let [k (.get engine-made x)]
-             (cond (keyword-identical? k :cancelled) 1 (keyword-identical? k :closed) 2))))
+  ;; `=` on the registered kind (an engine keyword or nil): CLJS keywords
+  ;; are not interned objects
+  (let [k (hs/engine-kind x)]
+    (cond (= k :cancelled) 1 (= k :closed) 2)))
 
 (defn- lexical-failure
   "Z#66: the error that carries a body failure (its cause) and the cleanup
    failures after it (`:spindel/cleanup-failures`)."
   [failures cause]
-  #?(:clj (proxy [clojure.lang.ExceptionInfo LexicalFailure]
-                 ["lexical cleanup failed" {:spindel/cleanup-failures failures} cause])
-     :cljs (let [e (ex-info "lexical cleanup failed" {:spindel/cleanup-failures failures} cause)]
-             (.set engine-made e :lexical)
-             e)))
+  (hs/engine-made! (ex-info "lexical cleanup failed" {:spindel/cleanup-failures failures} cause) :lexical))
 
 (defn- lexical-failure?
-  "Whether `x` is the engine's lexical failure wrapper (not read)."
+  "Whether `x` is the engine's lexical failure wrapper (provenance; not read)."
   [x]
-  #?(:clj (instance? LexicalFailure x)
-     :cljs (keyword-identical? :lexical (.get engine-made x))))
+  (= :lexical (hs/engine-kind x)))
+
+(defn- lexical-parts
+  "The engine-owned fields of the engine's lexical failure wrapper `x`:
+   [cause failures]. Only called on a registered wrapper, whose data map and
+   cause the engine set (no user method runs)."
+  [x]
+  [(ex-cause x) (:spindel/cleanup-failures (ex-data x))])
 
 #?(:clj
    (defmacro ^:no-doc rv
@@ -855,39 +856,63 @@
 
 (defn ^:no-doc logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
-(defn ^:no-doc intern-opaque!
-  "Verify mode: the Nat for an opaque value (§11.4). nil is 0, the engine's
-   cancelled and closed signals are 1 and 2 (`control-id`), and every other
+#?(:cljs (def ^:private neg-zero (js-obj)))
+
+(defn ^:no-doc intern-identity!
+  "Verify mode: the identity Nat of a value (§11.4). nil is 0; every other
    value interns by identity: it is never hashed, compared, traversed or
    forced, so no user code runs. Objects are held weakly, except JVM
    keywords: they are interned objects, and a strong hold keeps their ID
    independent of collection. JS primitives have no identity and key by
-   value (a Map, SameValueZero)."
+   value under SameValue (`Object.is`: -0 and 0 differ, NaN is one value).
+   Lookup and allocation are one atomic step on the family's interner,
+   which a fork shares with its parent (inherited IDs agree across the
+   family's projections)."
   [w x]
   (if (nil? x)
     0
-    (or (control-id x)
-        (let [[strong weak n] (g w rw/W-INTERN)
-              next! #?(:clj #(let [^longs n n] (aset n 0 (inc (aget n 0)))) :cljs #(vswap! n inc))]
-          #?(:clj (if (identical? clojure.lang.Keyword (class x))
-                    (or (.get ^java.util.IdentityHashMap strong x)
-                        (let [v (next!)] (.put ^java.util.IdentityHashMap strong x v) v))
-                    (or (hs/wid-get weak x) (let [v (next!)] (hs/wid-put! weak x v) v)))
-             :cljs (let [t (js* "typeof ~{}" x)]
-                     (if (or (identical? t "object") (identical? t "function"))
-                       (or (.get weak x) (let [v (next!)] (.set weak x v) v))
-                       (or (.get strong x) (let [v (next!)] (.set strong x v) v)))))))))
+    (let [[strong weak n] (g w rw/W-INTERN)]
+      #?(:clj (let [make #(.incrementAndGet ^java.util.concurrent.atomic.AtomicLong n)]
+                (if (identical? clojure.lang.Keyword (class x))
+                  (.computeIfAbsent ^java.util.concurrent.ConcurrentHashMap strong x
+                                    (reify java.util.function.Function (apply [_ _] (make))))
+                  (or (hs/wid-get weak x) (hs/wid-intern! weak x make))))
+         :cljs (let [t (js* "typeof ~{}" x)
+                     make #(vswap! n inc)]
+                 (if (or (identical? t "object") (identical? t "function"))
+                   (hs/wid-intern! weak x make)
+                   ;; a Map keys by SameValueZero: -0 gets its own key
+                   (let [k (if (and (identical? t "number") (js/Object.is x -0)) neg-zero x)
+                         v (.get strong k)]
+                     (if (some? v) v (let [v (make)] (.set strong k v) v)))))))))
+
+(defn ^:no-doc intern-opaque!
+  "Verify mode: the Nat of a value in a value position (§11.4, the model's
+   values): 1 for the engine's cancelled signal and 2 for its closed signal
+   (`control-id`, the model's constants), else its identity
+   (`intern-identity!`)."
+  [w x]
+  (or (control-id x) (intern-identity! w x)))
 
 (defn- coherence-evidence! [w event & args]
   (when-let [hook (::coherence (meta (g w rw/W-HOOK)))]
     (try (apply hook w event args)
          (catch #?(:clj Throwable :cljs :default) t (report! "coherence observer" t)))))
 
-(defn- opaque-item [w x]
+(defn- opaque-item
+  "An item's journal form: `[:opaque x]` a value (`intern-opaque!`),
+   `[:opaque-seq xs]` values element-wise, `[:identity x]` and
+   `[:identity-seq xs]` (captures) identities (`intern-identity!`),
+   `[:control x]` the control channel of x (0, 1 cancelled, 2 closed)."
+  [w x]
   (cond (and (vector? x) (= :opaque (first x)) (== 2 (count x))) (intern-opaque! w (second x))
-        ;; captures: element-wise, one identity ID per captured value
         (and (vector? x) (= :opaque-seq (first x)) (== 2 (count x)))
         (mapv #(intern-opaque! w %) (second x))
+        (and (vector? x) (= :identity (first x)) (== 2 (count x))) (intern-identity! w (second x))
+        ;; captures: element-wise, one identity ID per captured value
+        (and (vector? x) (= :identity-seq (first x)) (== 2 (count x)))
+        (mapv #(intern-identity! w %) (second x))
+        (and (vector? x) (= :control (first x)) (== 2 (count x))) (or (control-id (second x)) 0)
         (vector? x) (mapv #(opaque-item w %) x)
         :else x))
 
@@ -2068,6 +2093,16 @@
       (task-complete! w k)
       (release-ownership! w k))))
 
+(defn- cutoff-changed?
+  "T12's `=` cutoff (§3.4) for a current run of computation `x`: whether the
+   result `[v err?]` publishes. A comparison that throws is a failed cutoff:
+   the result publishes as changed."
+  [x v err?]
+  (or (nil? (g x rw/C-DONE-EPOCH))
+      (not= (boolean err?) (boolean (g x rw/C-ERR)))
+      (try (not= v (g x rw/C-RESULT))
+           (catch #?(:clj Throwable :cljs :default) _ true))))
+
 (defn- complete!
   "T12."
   [r v err?]
@@ -2076,37 +2111,39 @@
           x (rv w (g r rw/R-OF))]
       (when (and (logging? w) (comp? x))
         (coherence-evidence! w :complete r x [v err?]))
-      (s! r rw/R-ACT rw/ACT-DONE)
-      (run-ended! w r)
       (if (comp? x)
-        ;; §11.4: the item carries the raw produced result and, for a current
-        ;; run, the outcome of the cutoff's comparison (:equal / :changed):
-        ;; replay takes the outcome as evidence and never compares the values
-        (let [ev (when (current? x r)
-                   (let [changed? (or (nil? (g x rw/C-DONE-EPOCH))
-                                      (not= (boolean err?) (boolean (g x rw/C-ERR)))
-                                      (not= v (g x rw/C-RESULT)))]
-                     (when changed?
-                       (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                       (s! x rw/C-RESULT v)
-                       (s! x rw/C-ERR (boolean err?)))
-                     (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
-                     (release-prefix! w x)
-                     (release-adoption! w x)
-                     (if changed? :changed :equal)))]
+        ;; the cutoff runs user code (`=`): it is decided before the run is
+        ;; done, so a throw cannot leave a done run without its completion
+        (let [changed? (when (current? x r) (cutoff-changed? x v err?))]
+          (s! r rw/R-ACT rw/ACT-DONE)
+          (run-ended! w r)
+          (when (some? changed?)
+            (when changed?
+              (s! x rw/VERSION (inc (gl x rw/VERSION)))
+              (s! x rw/C-RESULT v)
+              (s! x rw/C-ERR (boolean err?)))
+            (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
+            (release-prefix! w x)
+            (release-adoption! w x))
           (when (live? x) (settle! w x))
           ;; T12 includes slice exit (the model folds it): retire now if allowed
           (s! r rw/R-SLICE false)
           (retire-check! w r)
-          (commit! w (cond-> [:complete (g r rw/ID) (if err? 2 1) [:opaque v]] ev (conj ev))))
+          ;; §11.4: the produced result's identity, its control channel, and
+          ;; for a current run the cutoff's outcome (:equal / :changed), which
+          ;; replay consumes and never recomputes; :none for a stale run
+          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v]
+                      (case changed? true :changed false :equal :none)]))
         (do
+          (s! r rw/R-ACT rw/ACT-DONE)
+          (run-ended! w r)
           ;; Q10: children not awaited and not detached are cancelled, in the
           ;; whole run-scope subtree (C1 R4)
           (when-let [s (rv w (g r rw/R-SROW))] (cancel-subtree! w s ::cancelled))
           (finish-task! w x v err?)
           (s! r rw/R-SLICE false)
           (retire-check! w r)
-          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:opaque v]])
+          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v] :none])
           ;; a realizer's completion realizes its link in the next item (C0)
           (when-let [l (g x rw/K-LINK)] (link-done! w (rv w l) v err?))))))
   nil)
@@ -2486,7 +2523,7 @@
    the engine's own wrapper is opened (§11.4: a user error is not read)."
   [[value error?]]
   (if (and error? (lexical-failure? value))
-    [(ex-cause value) (:spindel/cleanup-failures (ex-data value))]
+    (lexical-parts value)
     [value []]))
 
 (defn- engine-cancelled?
@@ -2571,8 +2608,8 @@
           (cond
             (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
             (and failed? body-failed?)
-            (let [prior (when (lexical-failure? body) (:spindel/cleanup-failures (ex-data body)))]
-              [(lexical-failure (conj (vec prior) failure) (if prior (ex-cause body) body)) true])
+            (let [[cause prior] (when (lexical-failure? body) (lexical-parts body))]
+              [(lexical-failure (conj (vec prior) failure) (if prior cause body)) true])
             failed? [failure true]
             :else [body body-failed?])]
       (let [index (leave-finalizer! [failure failed?] outcome request-cut)]
@@ -3664,7 +3701,7 @@
                                    (conj (frame-of c) key) r)]
             (aadd! (g w rw/W-RQ) child)
             (let [h (handle! w child)]
-              (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
+              (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]])
               h))
           (let [child (adopt! w r c key comp?)
                 at (next-at! r)]   ; after a [:reject] item (Z#83), which ticks nothing
@@ -3687,7 +3724,7 @@
                         (mark-from! w child)
                         (maybe-schedule! w child))))
                 ;; §11.4: the outcome of the capture comparison is the evidence
-                (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]
+                (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]
                             (if same? :equal :changed)])
                 ;; the item first: its projection is the readoption itself; a new
                 ;; handle (a dead one replaced) follows as its own [:handle-new]
@@ -3699,7 +3736,7 @@
                 (ref-inc! child)
                 (set-creator! child c)
                 (let [h (handle! w child)]
-                  (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
+                  (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]])
                   h)))))))
     (let [w (require-creation-world :spin *world*)
           h (top-handle w)
@@ -3710,12 +3747,12 @@
                          ;; admitted before T21, processed after it: refused, the handle
                          ;; stays unbound (its operations fail with ::released)
                          (if (host-released? w)
-                           (refuse! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0 [:opaque-seq inputs] [:opaque body]])
+                           (refuse! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0 [:identity-seq inputs] [:opaque body]])
                            (let [c (new-comp! w (rv w (g w rw/W-ROOT)) 0 0 inputs body 1)]
                              (s! c rw/C-BIND fr)
                              (bind-handle! h c)
                              (aadd! (g w rw/W-RQ) c)   ; outside live: Rule R makes it idle (§3.4)
-                             (commit! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) (g c rw/ID) [:opaque-seq inputs] [:opaque body]])))))
+                             (commit! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) (g c rw/ID) [:identity-seq inputs] [:opaque body]])))))
       h)))
 
 (defn- new-task! [w owner key at inputs body handles]
@@ -3782,7 +3819,7 @@
                (do (s! old rw/AT at)
                    ;; §11.4: the capture comparison accepted `old`; the item
                    ;; states that outcome as its evidence
-                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g old rw/ID) [:opaque-seq inputs] :equal])
+                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g old rw/ID) [:identity-seq inputs] :equal])
                    ;; the item first: its projection is the readoption itself; a new
                    ;; handle (a dead one replaced) follows as its own [:handle-new]
                    (handle! w old))
@@ -3794,7 +3831,7 @@
                  (set-creator! k x)
                  (start-task! w k (thread-frame))
                  (let [h (handle! w k)]
-                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]])
+                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]])
                    h))))
            (let [at (next-at! r)
                  s (current-scope! w r)
@@ -3805,7 +3842,7 @@
              (ref-inc! k)
              (start-task! w k (thread-frame))
              (let [h (handle! w k)]
-               (commit! w (cond-> [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]]
+               (commit! w (cond-> [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]]
                             local (conj true)))
                h)))))
      (let [w (require-creation-world :task *world*)
@@ -3819,7 +3856,7 @@
                            ;; admitted before T21, processed after it: refused, the handle
                            ;; stays unbound (its operations fail with ::released)
                             (if (host-released? w)
-                              (refuse! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] 0 [:opaque-seq inputs]]
+                              (refuse! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] 0 [:identity-seq inputs]]
                                            local (conj true)))
                               (let [k (new-task! w s 0 0 inputs body 1)]
                                 (when local (s! k rw/K-LOCAL true))
@@ -3827,7 +3864,7 @@
                                 (hs/oset-add! (gm s rw/S-TASKS) (id-of k) k)
                                 (ref-inc! k)
                                 (start-task! w k fr)
-                                (commit! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]]
+                                (commit! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]]
                                              local (conj true))))))))
        h))))
 
@@ -6541,7 +6578,11 @@
    outside every world (§4.3). `f` must not call into the world
    synchronously; it may enqueue ingress. It is submitted after the gate, as
    await-op's start: an executor that runs it in the caller still runs it
-   outside the world's processing."
+   outside the world's processing. H2 capacity: an `f` that waits for the
+   world's progress (an item it enqueued) needs the drain to run on another
+   worker than its own: a `:pool` of its own threads, or a world executor
+   with a worker to spare (not a single-worker pool, nor a direct `:pool`
+   on one)."
   [f opts k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]

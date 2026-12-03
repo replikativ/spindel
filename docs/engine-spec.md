@@ -936,7 +936,13 @@ it: they are maintained for live `dep` edges only (Z#60, I14).
 
 `version` increments on each completion whose result differs from the
 previous one. The comparison is `=`, evaluated inside the completing slice
-(D0). For values without value equality it falls back to `identical?`.
+(D0), before the run is marked done. For values without value equality it
+falls back to `identical?`. The cutoff assumes a finite, side-effect-free
+`=`; comparing infinite sequences stays unsupported (B9: a slice
+terminates). A comparison that throws is a failed cutoff: the new result
+publishes as changed (`version += 1`, delivered once), the computation
+completes normally in that one transition, and the journal records the
+outcome `:changed` (§11.4).
 
 ---
 
@@ -1250,9 +1256,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       submission's claim (Z#79).
     - A holder hands off after releasing the gate also when its own item
       throws: a drainer that lost the gate meanwhile relies on it.
-    - A turn hands off before it starts its after-gate actions, which may
-      block their thread (an offload or op start on a direct `:pool`), so
-      queued ingress such an action waits for is drained meanwhile.
+    - A turn hands off before it starts its after-gate actions (completion
+      callbacks, offload and op-start submissions), so a drain is scheduled
+      for the ingress they enqueue.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A
@@ -1261,10 +1267,32 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       them. JVM: a drainer started on the submitting thread inside
       `execute` is detected; it runs on a fresh platform thread instead, and
       the submission throws `{:spindel/invalid :executor}`. A pool with a
-      `CallerRunsPolicy` is refused at world creation. An executor that runs
-      the submission on another thread and waits for it is not detected. An
-      offload `:pool` is not the world's executor: it may run its function
-      in the caller, after the gate.
+      `CallerRunsPolicy` is refused at world creation. That is the whole
+      runtime check: it covers the drainer submission only. A default
+      offload or an op start submitted to an executor that runs it inside
+      `execute`, and an executor that runs a submission on another thread
+      and waits for it, are not detected.
+    - **Capacity contract (work that waits for its world).** After-gate
+      actions run on the thread that released the gate, which may be a
+      worker of the world's executor, after the next drain is scheduled
+      there. An offload's function runs on a worker of the executor it is
+      submitted to: the world's (default), or its `:pool`; a `:pool` that
+      runs its submission inside `execute` (a direct executor) runs it on
+      the after-gate thread itself. Such work must not wait for the progress
+      of its own world (an item it enqueued, a delivery from the world)
+      while it occupies a worker of that world's executor, unless the
+      executor has capacity for one drain beyond all such waiting work: the
+      scheduled drain may need the very worker the waiting work holds. A
+      single-worker executor (a one-thread fixed pool, a `ForkJoinPool` of
+      parallelism 1) satisfies the executor contract above; with it, work
+      that waits for its world strands the drain until the wait ends (a
+      bounded wait returns without the result). The default JVM executor
+      (a virtual thread per submission) always has that capacity. An
+      offload `:pool` other than the world's executor, which runs the
+      function on its own threads, keeps the function off the world's
+      workers. This is a contract, not a check: the engine dispatches
+      after-gate work on the releasing thread at no extra cost and does not
+      detect a violation.
   - No host thread ever blocks on a world.
   - **Throws belong to their caller (Z#78).** An item that its own caller
     processes inline throws to that caller. A queued item processed by
@@ -2377,36 +2405,50 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      reported and interrupts no transition (T21 and a fork's publication
      included). The verification harness records its own errors as
      divergences.
-   - **Value IDs.** An opaque value's ID is its identity. nil is 0. The
-     engine's cancellation and closed signals are 1 and 2; they are
-     recognized by the engine's own exception class (JS: an engine registry),
-     so no user value reaches 1 or 2. Every other value interns by identity,
-     held weakly (JVM keywords strongly, so their IDs do not depend on
-     collection; a JS primitive by its value). Logging never hashes,
-     compares, traverses or forces a value: it runs no user code beyond
-     what production runs, so accepted writes, watches, results and errors
-     behave alike in production, rows-only and verify worlds.
+   - **Value IDs.** An opaque value's ID is its identity. nil is 0. Every
+     value interns by identity, held weakly (JVM keywords strongly, so
+     their IDs do not depend on collection; a JS primitive by its value
+     under SameValue, `Object.is`). The interner is the family's: a fork
+     shares it with its parent, and lookup and allocation are one atomic
+     step, so concurrently processing worlds agree on inherited IDs.
+     Logging never hashes, compares, traverses or forces a value: it runs
+     no user code beyond what production runs, so accepted writes, watches,
+     results and errors behave alike in production, rows-only and verify
+     worlds.
+   - **Control channel.** The engine's cancellation and closed signals are
+     recognized by provenance: the engine registers each one it makes in
+     an engine-owned weak identity set, so no user value, of whatever class,
+     interface or data, is taken for one (likewise the lexical
+     cleanup-failure wrapper, Z#66, whose fields only the engine opens). In
+     a value position of an item and in the projection they are the
+     model's constants 1 and 2. A completion keeps the produced value's own
+     identity and carries the channel separately (below).
    - **Recorded outcomes.** Where the engine decides by comparing user
      values, its item records the outcome of that one comparison besides
-     the raw IDs: T12 of a current computation run
-     `[:complete R tag v :equal|:changed]` (the `=` cutoff, §3.4), an
-     adoption `[:create-comp R C inputs body :equal|:changed]` and a
-     re-spawn `[:spawn R body K inputs :equal]` (the capture comparison,
-     §5.2). Replay and the I15 witnesses take the outcome as evidence and
-     never repeat user equality: on `:equal` the model is given the
-     entity's own pre-transition value (the completing run's creditor's
-     cached result) or inputs, so it decides as the engine did; on
-     `:changed`, the raw IDs.
+     the raw IDs. T12: `[:complete R tag v ctl ev]`, with `v` the produced
+     value's identity, `ctl` its control channel (0, 1 cancelled, 2
+     closed) and `ev` the `=` cutoff's outcome for a current computation
+     run, `:equal` or `:changed` (a comparison that threw, §3.4), else
+     `:none`. An adoption `[:create-comp R C inputs body :equal|:changed]`
+     and a re-spawn `[:spawn R body K inputs :equal]` record the capture
+     comparison (§5.2); captures are identity IDs. Replay and the I15
+     witnesses take the outcome as evidence and never repeat user
+     equality. On `:equal` the model is given the entity's own
+     pre-transition value (the completing run's creditor's cached result,
+     read before the transition) or inputs, so it decides as the engine
+     did. On `:changed` it is given the raw IDs (the channel's constant
+     for a control signal), and T12 publishes as changed even when the
+     model's values coincide: two distinct control signals share the
+     constant, and a JS NaN, not `=` to itself, is one primitive value.
    - **Fault-injection boundary.** The oracle trusts the recorded equality
      outcome. A comparison that answers wrongly (an `=` that keeps an
      unequal value) is invisible to replay and to I15. What follows from the
      outcome is checked: the version, the identity of the cached result,
      deliveries, observers' seen versions and the rest of the state. A cache
      replaced despite `:equal`, or kept despite `:changed`, diverges.
-   - **Limits.** On JS a NaN primitive has no identity: a NaN result
-     recomputed as NaN (`:changed`, equal IDs) cannot be replayed. The
-     layer-1 model has no creation path (§8.2 P4): a path-only replacement
-     with identical inputs cannot be replayed either. Both diverge.
+   - **Limits.** The layer-1 model has no creation path (§8.2 P4): a
+     path-only replacement with identical inputs cannot be replayed; it
+     diverges.
    - Scheduling choices are items, so the model refuses inadmissible ones.
      A refusal counts as divergence.
    - After each commit:

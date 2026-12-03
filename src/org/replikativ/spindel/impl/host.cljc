@@ -23,19 +23,13 @@
   #?(:clj (mapv (fn [^java.util.Map$Entry e] [(.getKey e) (.getValue e)]) (.entrySet ^java.util.Map m))
      :cljs (mapv vec (es6-iterator-seq (.entries m)))))
 
-;; JVM marker interfaces of engine-made errors (core: the cancelled and closed
-;; signals, the lexical cleanup-failure wrapper). An engine error is a proxy
-;; that also implements one, so the verification journal tells them apart by
-;; class alone (§11.4). Here, not in core: reloading core keeps the classes.
-#?(:clj (definterface CancelledSignal))
-#?(:clj (definterface ClosedSignal))
-#?(:clj (definterface LexicalFailure))
-
 ;; A weak identity map: keys are held weakly and compared by identity, so a
-;; lookup never calls a key's own hashCode or equals (user code). JVM: a
-;; WeakHashMap compares by equals; here the key is wrapped in a weak
-;; reference carrying the identity hash, and collected keys are purged on the
-;; next access. JS: a WeakMap is one.
+;; lookup never calls a key's own hashCode or equals (user code). JVM: the
+;; key is wrapped in a weak reference carrying the identity hash, in a
+;; ConcurrentHashMap (worlds of a family intern concurrently); collected
+;; keys are purged on the next access. A lookup probes with a strong key
+;; (`IdProbe`) that matches the stored `WeakId` of the same referent.
+;; JS: a WeakMap is one (single-threaded).
 #?(:clj
    (deftype WeakId [^java.lang.ref.WeakReference ref ^int h]
      Object
@@ -46,36 +40,87 @@
                 (let [x (.get ref)]
                   (and (some? x) (identical? x (.get ^java.lang.ref.WeakReference (.-ref ^WeakId o))))))))))
 
-#?(:clj (deftype WeakIdMap [^java.util.HashMap m ^java.util.IdentityHashMap keys ^java.lang.ref.ReferenceQueue q]))
+#?(:clj
+   (deftype IdProbe [x ^int h]
+     Object
+     (hashCode [_] h)
+     (equals [_ o] (and (instance? WeakId o) (identical? x (.get ^java.lang.ref.WeakReference (.-ref ^WeakId o)))))))
+
+#?(:clj (deftype WeakIdMap [^java.util.concurrent.ConcurrentHashMap m
+                            ^java.util.concurrent.ConcurrentHashMap refs
+                            ^java.lang.ref.ReferenceQueue q]))
 
 (defn weak-id-map []
-  #?(:clj (WeakIdMap. (java.util.HashMap.) (java.util.IdentityHashMap.) (java.lang.ref.ReferenceQueue.))
+  #?(:clj (WeakIdMap. (java.util.concurrent.ConcurrentHashMap.) (java.util.concurrent.ConcurrentHashMap.)
+                      (java.lang.ref.ReferenceQueue.))
      :cljs (js/WeakMap.)))
 
 #?(:clj
    (defn- wid-purge! [^WeakIdMap wm]
      (loop []
        (when-let [r (.poll ^java.lang.ref.ReferenceQueue (.-q wm))]
-         (when-let [k (.remove ^java.util.IdentityHashMap (.-keys wm) r)]
-           (.remove ^java.util.HashMap (.-m wm) k))
+         (when-let [k (.remove ^java.util.concurrent.ConcurrentHashMap (.-refs wm) r)]
+           (.remove ^java.util.concurrent.ConcurrentHashMap (.-m wm) k))
          (recur)))))
+
+(defn- wid-lookup [wm x]
+  #?(:clj (let [^WeakIdMap wm wm]
+            (wid-purge! wm)
+            (.get ^java.util.concurrent.ConcurrentHashMap (.-m wm) (IdProbe. x (System/identityHashCode x))))
+     :cljs (.get wm x)))
 
 (defn wid-get
   "The value for the object `x` (not nil) in weak identity map `wm`."
   [wm x]
-  #?(:clj (let [^WeakIdMap wm wm]
-            (wid-purge! wm)
-            (.get ^java.util.HashMap (.-m wm) (WeakId. (java.lang.ref.WeakReference. x) (System/identityHashCode x))))
-     :cljs (.get wm x)))
+  (wid-lookup wm x))
+
+#?(:clj
+   (defn- wid-key [^WeakIdMap wm x]
+     (let [r (java.lang.ref.WeakReference. x (.-q wm))]
+       (WeakId. r (System/identityHashCode x)))))
 
 (defn wid-put! [wm x v]
   #?(:clj (let [^WeakIdMap wm wm
-                r (java.lang.ref.WeakReference. x (.-q wm))
-                k (WeakId. r (System/identityHashCode x))]
-            (.put ^java.util.IdentityHashMap (.-keys wm) r k)
-            (.put ^java.util.HashMap (.-m wm) k v))
+                ^WeakId k (wid-key wm x)]
+            (wid-purge! wm)
+            (.put ^java.util.concurrent.ConcurrentHashMap (.-refs wm) (.-ref k) k)
+            (.put ^java.util.concurrent.ConcurrentHashMap (.-m wm) k v))
      :cljs (.set wm x v))
   nil)
+
+(defn wid-intern!
+  "The value for `x` in `wm`, made by `(make)` and stored when `x` has none:
+   one atomic step, so concurrent first lookups of `x` agree (JVM)."
+  [wm x make]
+  #?(:clj (let [^WeakIdMap wm wm
+                ^WeakId k (wid-key wm x)]
+            (wid-purge! wm)
+            (.computeIfAbsent ^java.util.concurrent.ConcurrentHashMap (.-m wm) k
+                              (reify java.util.function.Function
+                                (apply [_ k]
+                                  (.put ^java.util.concurrent.ConcurrentHashMap (.-refs wm) (.-ref ^WeakId k) k)
+                                  (make)))))
+     :cljs (let [v (.get wm x)]
+             (if (some? v) v (let [v (make)] (.set wm x v) v)))))
+
+;; Provenance of engine-made objects (§11.4): the engine's control signals
+;; (cancelled, closed) and its lexical cleanup-failure wrapper are registered
+;; here when the engine makes them, kind by object. Recognition is a lookup
+;; by identity, so no method of the object runs and no user object (of any
+;; class, implementing any interface) is mistaken for one.
+(defonce ^:private engine-made (weak-id-map))
+
+(defn engine-made!
+  "Registers `x`, made by the engine, as kind `k` (:cancelled, :closed,
+   :lexical); returns `x`."
+  [x k]
+  (wid-put! engine-made x k)
+  x)
+
+(defn engine-kind
+  "The kind `x` was registered with by `engine-made!`, else nil."
+  [x]
+  (when (some? x) (wid-lookup engine-made x)))
 
 ;; ---------------------------------------------------------------------------
 ;; Lists (ArrayList / array): the operations rows.cljc's macros do not cover
