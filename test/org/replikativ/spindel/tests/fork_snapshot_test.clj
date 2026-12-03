@@ -418,3 +418,46 @@
         (is (empty? (rw/g c rw/W-FWD)) "its copies go")
         (is (every? #(= 2 (count %)) (rw/g c rw/W-LINEAGE)) "no map or token is kept")
         (core/release-world! p)))))
+
+(deftest a-fork-reads-its-cut-after-its-source-world-is-collected
+  (doseq [opts modes]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            owner (vworld opts div)]
+        (try
+          (let [{:keys [child ref id source-weak handle-weak token-weak]}
+                ;; Return no strong reference to the source world or its handle.
+                ((fn []
+                   (let [source (core/fork! owner)
+                         h (core/signal source :at-cut)
+                         ref (core/world-ref h)
+                         id (row-id source h)
+                         child (core/fork! source {:owner owner})
+                         close-report (promise)]
+                     (core/write! h :later)
+                     (is (= :later (core/value h 3000 ::timeout)))
+                     (core/observe-close! (core/close-world! owner source)
+                                          #(deliver close-report %))
+                     (is (= [] (deref close-report 3000 ::timeout)) "source physically closed")
+                     {:child child :ref ref :id id
+                      :source-weak (hs/weak source) :handle-weak (hs/weak h)
+                      :token-weak (hs/weak (nth (first (rw/g child rw/W-LINEAGE)) 3))})))]
+            (try
+              (is (gc-until #(and (nil? (hs/deref-weak source-weak))
+                                  (nil? (hs/deref-weak handle-weak))))
+                  (str "source world collected: " (nil? (hs/deref-weak source-weak))
+                       ", original handle collected: " (nil? (hs/deref-weak handle-weak))))
+              (is (not (copied? child id)) "child still has no local copy")
+              (let [h (core/resolve-ref child ref)]
+                (is (= :at-cut (core/value h 3000 ::timeout)))
+                (is (not (copied? child id)) "the first read did not copy")
+                (core/write! h :child)
+                (is (= :child (core/value h 3000 ::timeout)))
+                (is (copied? child id)))
+              (finally (core/release-world! child)))
+            (is (true? (core/await-complete child 3000 ::timeout)))
+            (is (true? (rw/g child rw/W-FINISHED)))
+            (is (empty? (rw/g child rw/W-FWD)))
+            (is (gc-until #(nil? (hs/deref-weak token-weak))) "finished child relinquished its token")
+            (is (empty? @div) (str (vec (take 2 @div)))))
+          (finally (core/release-world! owner)))))))
