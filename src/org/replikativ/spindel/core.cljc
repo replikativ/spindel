@@ -7567,7 +7567,7 @@
   "The total order of gates of two-world items: family creation sequence,
    then world ID (unique within a family)."
   [a b]
-  (let [fa (long (:seq (g a rw/W-FAMILY))) fb (long (:seq (g b rw/W-FAMILY)))]
+  (let [fa (long (:rank (g a rw/W-FAMILY))) fb (long (:rank (g b rw/W-FAMILY)))]
     (or (< fa fb) (and (== fa fb) (< (id-of a) (id-of b))))))
 
 (defn- second-gate!
@@ -7580,14 +7580,14 @@
   (let [lk (g hi rw/W-LOCK)
         held? (if (nested-entry?) (hs/try-lock! lk) (do (hs/lock! lk) true))]
     (when held?
-      (let [c (ctx) n (aget c 5)] (aset c 5 (num (if n (inc (long n)) 1)))))
+      (let [c (ctx) n (aget c 5)] (aset c 5 #?(:clj (num (if n (inc (long n)) 1)) :cljs (if n (inc n) 1)))))
     held?))
 
 (defn- release-second-gate!
   "Releases the second gate `second-gate!` took."
   [hi]
   (let [c (ctx) n (long (aget c 5))]
-    (aset c 5 (when (> n 1) (num (dec n)))))
+    (aset c 5 (when (> n 1) #?(:clj (num (dec n)) :cljs (dec n)))))
   (hs/unlock! (g hi rw/W-LOCK)))
 
 (defn- two-world-call!

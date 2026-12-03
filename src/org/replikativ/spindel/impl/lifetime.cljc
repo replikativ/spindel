@@ -9,7 +9,7 @@
 (defonce ^:private next-id (atom 0))
 (defn- fresh-id [] (swap! next-id inc))
 
-(defrecord Family [worlds generation joins ownership-lock seq])
+(defrecord Family [worlds generation joins ownership-lock rank])
 ;; Families in creation order: with a world's ID, the total order in which a
 ;; thread acquires the gates of a two-world operation (spec H2).
 (defonce ^:private family-seq (atom 0))
