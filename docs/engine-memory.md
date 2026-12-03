@@ -110,8 +110,8 @@ another. `host-call!` from inside a different world's gate is refused;
 `send-world!` enqueues the item and hands the target off after the current
 gate is left.
 
-**Metadata work.** Atom sweeps (§6), MVCC pruning (§4) and source-token
-drops run on a dedicated metadata executor (`hs/metadata-later!`: one daemon
+**Metadata work.** Atom sweeps (§6), MVCC pruning (§4) and the T19 of a
+collected signal's or cell's generation (§5) run on a dedicated metadata executor (`hs/metadata-later!`: one daemon
 thread named `spindel-metadata` on the JVM, `setTimeout` on CLJS). They take
 the gate only with `try-lock!`, reschedule themselves when it is busy, never
 drain engine work, and hand off after releasing the gate.
@@ -189,11 +189,10 @@ parent:
   write to each such row goes through `resolve-row`.
 
 The child gets the lineage entry
-`[parent-id cut ordinal token copy-map gate]`, consed onto the parent's
+`[parent-id cut ordinal token copy-map]`, consed onto the parent's
 lineage (nearest first). `cut` is the child's ID: parent rows with smaller
 IDs are inherited. `copy-map` is the parent's `W-FWD` at the fork (a
-persistent map, so this is a constant-time snapshot). `gate` is the parent's
-lock object, used as a weak key for handle-drop receipts (§5). The child
+persistent map, so this is a constant-time snapshot). The child
 gets fresh administration: its own lock, ingress, callback list, watch
 index, lifecycle and close fields, and an empty `W-FWD`. It gets copies of
 the queues `W-READY`, `W-RESUME`, `W-START`, `W-CLEANUP` and `W-RQ`, of
@@ -261,6 +260,16 @@ A token ends in one of two ways:
   pending and no resource is armed, unless the token was shared.
   `share-token!` (deriving a fork or an instance from the world) is sticky.
 
+**Finish relinquishes (fork = snapshot, SF2).** When the token finishes,
+the world also clears `W-FWD` (its copies of inherited rows), its merge
+bases and the inherited images of its registry, and strips `W-LINEAGE` to
+`[ancestor cut]` pairs (lineage checks still answer; no copy map or token
+stays referenced), and sets `W-FINISHED`. A descendant's captured maps and a
+basis's claims are theirs. An unborn instance (E4) also drops the run queues,
+roots, pins and dormant resources it copied and never ran. Until it finishes
+a world keeps every inherited row it wrote or bookkept: reads never copy
+(`peek-row`, `row-view-of`); only a mutation does (`rv`).
+
 When a cell dies, its owner prunes the versions of the rows listed on it
 (`prune-cell!`) as a metadata job under the owner's gate (`prune-later!`).
 Versions another live fork still reads are relisted on the newest live cell
@@ -270,54 +279,68 @@ row's versions whenever it saves a new one.
 ## 5. Handles and handle lineage
 
 A `Handle` holds its world's anchor (`W-ANCHOR`, `[world family]`, one per
-world, shared by all its handles), a three-slot cell (the row, the canonical
-source capsule (§7), handle metadata) and a drop receipt. A released world's
-completion clears the anchor's world (joins are accepted until then): every
-host operation through a handle of a released world fails with `::released`
-(`on-joined` on a completed one calls back at once), and a handle kept by a
-row, a body or a snapshot no longer reaches the world. A row has at most one live handle object,
-referenced from `HREF`:
+world, shared by all its handles) and a four-slot cell: the row (always the
+creator's own row, so an alias never keeps a fork's copy past its finish),
+the source capsule (§7, watch callbacks only), handle metadata, and the
+alias's *slot*. A released world's completion clears the anchor's world
+(joins are accepted until then): every host operation through a handle of a
+released world fails with `::released` (`on-joined` on a completed one calls
+back at once), and a handle kept by a row, a body or a snapshot no longer
+reaches the world.
 
-- strongly, in production worlds, for computations, tasks, deferreds,
-  mailboxes and other non-watchable sources: nothing depends on observing
-  the handle's collection, and the host GC frees the row together with its
-  handle;
-- weakly, for signals and cells, and for every row in a world with the
-  verification registry.
+**Generations (fork = snapshot, 2026-12-03).** An own row's allowance in
+its creating world is a sequence of generations (`[row world created
+released state carrier]`; state live, ended, applied). `HREF` holds the
+current one. Its *carrier* is held strongly only by the slots of the
+aliases that joined it, and its collection action holds the generation,
+never the carrier, so neither a `Ref`, a copy's origin pointer, the capsule
+nor a watch owner keeps it alive. In production a computation's, task's,
+deferred's or mailbox's generation is its own carrier, with no collection
+action (G1): only the explicit release of every alias that joined it ends
+it. Transitions take the generation's monitor:
 
-T19 on collection of a non-watchable row's handle is wired only where the
-engine keeps rows that have no engine reason, that is, in a world with the
-verification registry. For such a row the handle registers a cleaning action that enqueues T19
-through `host!`. Signal and cell aliases share one logical allowance through
-their canonical source capsule; its collection action drops the allowance
-(`source-token-drop!`) in every world, also in production: a fork keeps its
-copy of an inherited source in its forwarding map, so that row does not go
-with its handle, and cache validation (§3.4) counts the allowance the same
-way in every mode.
+- *join* (`in-world`, `resolve-ref`, readoption, a delivered position)
+  needs a live state and a reachable carrier, and counts `created`;
+- *spend* (`release!`) counts `released`; reaching `created` ends it;
+- the carrier's *collection* ends it;
+- *apply* (T19, `handles -= 1`, Rule R, `[:handle-drop]`) runs once,
+  under the creating world's gate: an explicit release in its own item
+  (through that world's ingress, never charged to another world's slice),
+  a collection as a metadata job (signals, cells) or a host item (registry
+  modes). A late job finds the generation applied.
 
-Handles are per world. A copied row has no handle object (`HREF` is
-cleared); the fork's first handle for it takes over the inherited handle
-count instead of adding one. Such a handle holds the copy (the fork's fast
-path); used from another world (`in-world`, `resolve-ref`, `world-ref`, an
-operation in another world's slice), it names the copy's origin, from which
-each world that inherited the row resolves its own image.
+Before a new generation starts (`[:handle-new]`), the gate applies the
+predecessor if it ended or its carrier was collected, so `handles` is 0 or
+1. An alias that found no live generation is *unbound*: its first
+operation, under the gate, joins one or starts one iff the row has an
+engine reason and is not removed, else fails `::released` (A4: a `Ref` is
+not an allowance). An alias of an inherited row has no slot: a derived
+world never counts, takes over or drops an inherited row's count, which is
+frozen at the cut. `release!` sets the slot to released: every later
+operation through that object fails `::released` in every world (`row-of`,
+`row-view-of`, `admit-kind!`, `in-world`, `world-ref`, the watch APIs),
+including an item admitted before and processed after it.
+
+**Stream positions.** A stream's tail and a realized link's next pointer
+are engine aliases, never returned: `position` and every delivery of a link
+value give a fresh public alias, so releasing a position invalidates only
+that object, and append, close and traversal go on.
 
 **Removed rows.** `unregister!` marks a debtor row it removes (`REMOVED`,
 in every mode, not only with the registry). `row-of` and `row-view-of`
 refuse a marked row to a handle with `::released`, so a body that still
-holds a handle whose allowance T19 dropped never relinks a row Rule R
-removed. A released world keeps T21's rules for the handles it revoked:
+holds another alias of a row whose last generation T19 ended never
+relinks a row Rule R removed. A fork never marks an inherited row before its
+T21; an inherited view can carry an ancestor's pre-cut removal. A released world keeps T21's rules for the handles it revoked:
 an item admitted before T21 is refused in its item, and a finalizer's
 effects reach nobody (Z#40, Z#68). A live row reached through
 a released handle is unaffected.
 
 **Lineage check.** A world may reach a row only if it created the row, or
 if an ancestor created it below the cut of the fork that leads to the world
-(`inherited-id?`, using the row's creator slot and `W-LINEAGE`). A drop
-receipt records, per world, the ordinal at which its handle was dropped
-(keyed by world ID for the creating world and by the gate object, weakly,
-for others). A fork inherits the drop only if it precedes the fork's cut
-(`dropped-at-cut?`).
+(`inherited-id?`, using the row's creator slot and `W-LINEAGE`). Within a
+world, a resolved row is inherited iff its creator is another world
+(`inherited-row?`, one slot read and a compare).
 
 **No world in a row.** A held snapshot never keeps a released world alive:
 release is how a world is freed. Rows are shared along a family
@@ -401,7 +424,8 @@ each family's ownership lock for ownership paths and cleanup joins.
 - **Capsules.** A world's watch index (`W-WATCHES`) maps a source or atom ID
   to a weak capsule holding watch callbacks. Handle aliases of one source
   share its canonical capsule (`source-token!`), attached to the handle cell
-  before the weak entry is published. An `Owner` (an atom wrapper, or a
+  before the weak entry is published. A capsule carries no allowance and has
+  no T19 action (a generation's carrier does, §5). An `Owner` (an atom wrapper, or a
   handle acting on a foreign world) holds capsules strongly per world;
   capsule membership is weak. A collected capsule removes its index entry.
   The watch index is never inherited: a fork starts with an empty one.
@@ -413,8 +437,10 @@ each family's ownership lock for ownership paths and cleanup joins.
 
 **Census.** `diagnostics/census` reads, under the receiver's gate, the
 family registry size, the receiver's unretired runs, pins and watch-index
-entries, and, in worlds with the verification registry, handle allowances
-and row counts by kind. It returns an immutable map of keywords, numbers,
+entries, the receiver's copies (`:copies`), merge bases, the versions it
+saved for its live forks (`:saved-versions`) and its lineage depth, and, in
+worlds with the verification registry, own handle generations, row counts
+by kind and the inherited rows among them (`:inherited-rows-by-kind`). It returns an immutable map of keywords, numbers,
 booleans and nil. It is refused while the calling thread processes another
 world (B7).
 
