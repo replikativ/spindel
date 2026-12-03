@@ -1452,7 +1452,7 @@
   (have h1 := (comp-facts-demand-reactive _ d (i7-idle-insert-edge-fresh w (observe-edge w d cb) (Eq.refl true) he hg7)
                 (comp-facts-insert-edge-fresh w (observe-edge w d cb) he h)))
   (simp only [t8-observe-any-kind hg accept observe-raw])
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [hr]) (exact h1)
   (simp only [hr]) (exact (comp-facts-fire-edge _ _ (:next-id w) h1)))
 

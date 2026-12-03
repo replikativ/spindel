@@ -2662,7 +2662,7 @@
 
 (a/theorem obs-slice-holder-ok [w :- World, d :- Nat, cb :- Nat, n :- Nat]
   (= (seen-ok w (edge-set-marked false (edge-set-id n (observe-edge w d cb)))) true)
-  (cases hr (deb-ready w d))
+  (cases hr (observe-ready w d))
   (all_goals (simp only [seen-ok edge-set-marked edge-set-id observe-edge hr Bool.not_false Bool.true_or Bool.or_true Nat.ble_eq Nat.le_refl]))
   (simp [Nat.le_refl]))
 

@@ -139,3 +139,26 @@
         (is (empty? (:skipped r)))
         (is (= (count l) (+ (:checked r) (:markers r))))))))
 
+;; ---- T8 initial delivery by kind (spec T8, Z#15)
+
+(defn- observe-edge-seen
+  "The seen version of the observe edge item `[:observe d cb e]` creates, in the engine projection
+  of that commit and of the log's last commit."
+  [l]
+  (let [i (first (keep-indexed #(when (= :observe (first (:item %2))) %1) l))
+        e (peek (:item (nth l i)))]
+    [(get-in (nth l i) [:proj :edges e :seen]) (get-in (peek l) [:proj :edges e :seen])]))
+
+(deftest t8-initial-delivery-by-kind
+  (doseq [[f [at-observe at-end]] {"observe-task-done.edn" [:some :some]
+                                   "observe-deferred-open.edn" [nil :some]
+                                   "observe-deferred-delivered.edn" [:some :some]}]
+    (testing f
+      (let [l (log f)
+            r (replay l)
+            [s0 s1] (observe-edge-seen l)]
+        (is (= at-observe (when (some? s0) :some)) "seen at registration")
+        (is (= at-end (when (some? s1) :some)) "seen at the end")
+        (is (empty? (:skipped r)))
+        (is (= (count l) (+ (:checked r) (:markers r))))
+        (is (empty? (:divergences r)))))))

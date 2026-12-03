@@ -420,7 +420,10 @@
                                 (and (:link-pull *deviations*) (= :link (kw-of source-kinds (:kind %)))
                                      (pos? (:version %)))
                                 (dissoc :pull)))
-     :edges (rows :edges #(cond-> % (and (:wait-at *deviations*) (not= :dep (:kind %))) (dissoc :at)))
+     ;; O-7: tasks carry no version (§2, the model's deb-version of a task is 0); the engine counts a
+     ;; task's completion in its own K.VERSION, which an observe edge on a completed task records
+     :edges (rows :edges #(cond-> % (and (:wait-at *deviations*) (not= :dep (:kind %))) (dissoc :at)
+                            (and (= :observe (:kind %)) (some? (:seen %)) (contains? (:tasks p) (:debtor %))) (assoc :seen 0)))
      :acts (rows :acts #(-> % (update :mode (partial kw-of act-modes)) (update :members (comp vec (partial sort-by second)))))
      :res (rows :res #(-> % (update :kind (partial kw-of res-kinds)) (update :phase (partial kw-of res-phases))))
      :cleanup (into (sorted-set) (keys (:cleanup p)))

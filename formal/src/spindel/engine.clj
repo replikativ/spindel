@@ -1963,11 +1963,11 @@
   (simp [t22-host-unawait hf hk accept] at ha))
 
 ;; ---- T8 observe with validation (§3.4) and the Z#15 initial delivery: the edge is
-;; registered (delivered at once for a source or live computation), d is demanded reactively
+;; registered (delivered at once when d can be read at once, `observe-ready`), d is demanded reactively
 ;; (a valid idle computation is reactivated, its edges get the next ids), and a d that became
 ;; live is delivered (seen = none -> its version)
 (a/defn observe-raw [w :- World, d :- Nat, cb :- Nat] World
-  (if (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d)
+  (if (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d)
       (fire-edge (deb-result (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d)
                  (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) (:next-id w))
       (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d)))
@@ -1985,7 +1985,7 @@
   (simp only [Bool.and_eq_true] at hg) (exact (And.right hg))
   (have h1 := (well-formed-demand-reactive _ d (well-formed-insert-edge-fresh w (observe-edge w d cb) he h)))
   (simp only [t8-observe-any-kind hg accept observe-raw])
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [hr]) (exact h1)
   (simp only [hr]) (exact (well-formed-fire-edge _ _ (:next-id w) h1)))
 

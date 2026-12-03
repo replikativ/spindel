@@ -23,6 +23,10 @@
 ;;   completion-replaced-cache.edn  fault injection: an :equal rerun whose cache the engine
 ;;                                replaced by the equal raw result before its log entry (replay
 ;;                                diverges at that completion, I15 reports it).
+;;   observe-task-done.edn        T8 on a completed task: delivered at registration.
+;;   observe-deferred-open.edn    T8 on an open deferred: not delivered at registration; its
+;;                                delivery is the first.
+;;   observe-deferred-delivered.edn  T8 on a delivered deferred: delivered at registration.
 ;;
 ;; Regenerate from the repository root with the :test classpath:
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
@@ -102,3 +106,21 @@
       (core/value c 2000 :timeout)
       (spit-log "completion-replaced-cache.edn" w))))
 
+(defn- observe-log [path setup]
+  (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
+    (binding [core/*world* w]
+      (setup)
+      (spit-log path w))))
+
+(observe-log "observe-task-done.edn"
+             #(let [k (task :done)]
+                (core/value k 2000 :timeout)
+                (core/observe! k (fn [_ _]))))
+(observe-log "observe-deferred-open.edn"
+             #(let [d (core/deferred)]
+                (core/observe! d (fn [_ _]))
+                (core/deliver! d 7)))
+(observe-log "observe-deferred-delivered.edn"
+             #(let [d (core/deferred)]
+                (core/deliver! d 7)
+                (core/observe! d (fn [_ _]))))

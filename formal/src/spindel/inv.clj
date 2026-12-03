@@ -1423,7 +1423,7 @@
   (simp only [t8-observe-any-kind hg refuse]) (exact h)
   (simp only [t8-observe-any-kind hg accept])
   (have h1 := (sl-demand-reactive x _ d (Eq.trans (sl-insert-edge-fresh x w (observe-edge w d cb)) h)))
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [observe-raw hr]) (exact h1)
   (simp only [observe-raw hr]) (exact (sl-fire-edge x _ _ _ h1)))
 
@@ -3460,7 +3460,7 @@
   (simp only [t8-observe-any-kind hg refuse]) (exact h)
   (simp only [t8-observe-any-kind hg accept])
   (have h1 := (s9-demand-reactive _ d (Eq.trans (s9-insert-edge-fresh w (observe-edge w d cb)) h)))
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [observe-raw hr]) (exact h1)
   (simp only [observe-raw hr]) (exact (s9-fire-edge _ _ _ h1)))
 
