@@ -174,4 +174,3 @@
   (locked #(cond-> {:worlds (hs/msize (:worlds family)) :watch-index (hs/msize idx)}
              o (assoc :owner-capsules (hs/msize (:capsules o))
                       :owner-memberships (hs/msize (:weak-capsules o))))))
-
