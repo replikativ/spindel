@@ -680,6 +680,33 @@ World  = { scopes  : S ↦ {parent: S?, kind: root|run|explicit, open: Bool}
                    subscribers, outcome}? }                 ; Z#66 slice 2: fresh world-local state
 ```
 
+**Ids (R#5; formal/docs/readings.md L2-1b).** Row ids, run stamps and world
+ids come from the family allocator. An id is fresh: it was never allocated
+before in the family, so it differs from every id that any world of the family
+holds, and it is never reused. An item that takes several ids takes them as
+one contiguous block, in the order its transition states (T4: task, run, run
+scope; T17: resource, activation, wait edge; a fork effect: the child's
+resource, activation and wait edge, then the child world). Between items the
+allocator may jump: the worlds of a family draw from one counter, so a world's
+next item may start above its previous item's last id (the model's `skip`).
+Per-item contiguity is relied on: a task's completion consults its run scope
+at k + 2 (Z#70, `spindel.ledger`), and T17's own publication names its wait
+edge as z + 2. The order of the ids one world holds is used by T11's tie-break
+by least edge id and Z#59's same-site cut, by the first armed waiter of a
+source (§4.3), by the innermost open explicit scope, and by the stable run
+order of close failures (§5.1). A renaming of ids does not stand in for
+contiguity: a sibling's id allocated inside an item can later be held by the
+world (a transferred child), between two of the item's ids.
+**Engine obligation, open (L2-1b):** the engine still draws an item's ids one
+at a time from the shared counter, so on a parallel executor a sibling world's
+allocation can fall inside an item. Allocating each item's ids as one block
+(one `getAndAdd` of the item's exact count) is scheduled as a separate engine
+change. A block is necessary, not sufficient: the model's results apply to an
+engine run only when the engine's transitions also match the model's in the
+number of ids, their roles and their assignment order. Two serial mismatches
+are known (T6 id counting, T8 nested restoration order; L2-1b), and their
+readings are chosen in that change.
+
 **Finalizer state (Z#66 slice 1).** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
 registered region active; only exit removes it, on either success or exception.
@@ -2264,17 +2291,45 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
    **Layer 2** (`spindel.layer2.top`): `SysReach` (the systems reachable from
    an initial one by the operations of `spindel.layer2.sys`, each with the
-   premises its theorems take, e.g. a fresh id for fork, fork effect and
-   instance) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
+   premises its theorems take, e.g. a fresh id and a never-allocated cell
+   index for fork, fork effect and instance, a never-used publication index
+   for publish) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
    - every live world and every live publication's basis satisfies `inv`;
    - completion soundness: a live complete cell is released, has no run,
      every kid is done and no marker remains;
    - every live world is quiet-compatible;
    - host joins are well formed.
 
-   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC family
-   state reachable from the initial one, every active world reads each id as
-   the value-copy model of layer 2 has it.
+   `sys-reach-fresh` is a one-state invariant: every live cell and every live
+   publication is marked used, no live cell is index 0, and index 0 is used
+   and its own parent, so `parent = 0` means a root world. That an index is
+   allocated at most once is not part of that theorem; it follows from the
+   transition rules: every allocating constructor requires an unused index,
+   and no operation clears the flag (drop and dispose keep it).
+   `sys-reach-inv` assumes one logical cell space with global ids; concrete
+   family-identity checks, gate ordering and physical slot assignment are
+   outside its conclusions.
+
+   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC state
+   reachable by `MReach` (whose premises are assumptions on the engine, not
+   derived from `SysReach`), every active physical world reads each id of its
+   ghost domain exactly as the ghost value-copy tables (`dom`/`tab`) of that
+   state have it. `spindel.layer2.mvcc-refinement` relates those tables to
+   layer 2 through a representation relation `mv-system-rep` (active
+   incomplete cells and live publication bases to physical slots). Given the
+   relation, `mv-related-cell-read` and `mv-related-publication-read` give
+   read correspondence. Two facts hold only of the one-world relation
+   `mv-world-rep`, with no cells or publications in their statements: the
+   empty world is represented at slot 0 (`mv-initial-world-rep`), and a
+   physical fork copy represents the source slot's world at the child slot
+   (`mv-related-fork-copy`). At system level, `mv-system-rep` is kept by
+   pruning (`mv-related-system-prune`) and by the drop or ready completion of
+   an unshared slot (`mv-related-system-drop`, `mv-related-system-finish`).
+   Its preservation by semantic fork, row edits, own-copy, creation, row
+   collection, release, publication, instantiation, merge and transfer (a
+   simulation between `SysReach` and `MReach`) is open, so no theorem yet says
+   that the engine's MVCC representation of a reachable layer-2 system reads
+   as that system.
 
 3. **Join.** The pre-Z#66 L2 argument uses the measure lemma on `μ(R)`
    and well-foundedness of ℕ × ℕ. That argument does not cover suspended
@@ -2339,8 +2394,17 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - The model and its proofs load together; namespaces are grouped by topic
      (2026-11-18); a definitions-only namespace for a fast oracle gate is
      still open.
-   - The engine writes a test-only commit log. Each item carries the stamps
-     and ids the engine allocated, and the model checks their freshness.
+   - The engine writes a test-only commit log. It records item-specific
+     stamps and ids, and replay checks the recorded fields against the model.
+     Ids an item draws but does not record (a body fork's transient carrier
+     resource, activation and edge) are not checked.
+     The replay compares ids exactly where it reads them. The generated
+     programs run on a controlled executor that serializes allocation. For
+     the recorded samples, the recorded fields agree with replay and the
+     scanned arms show the stated triples (formal/docs/readings.md L2-1b).
+     A recording exposes an allocation gap only when the gap changes a
+     checked field or an allocator cut, so the samples do not certify
+     per-item contiguity (§2, Ids) or serialized execution.
      The commit observer (the verify hook) runs after the transition is
      complete (T21: with the world released) and is isolated: its throw is
      reported and interrupts no transition (T21 and a fork's publication

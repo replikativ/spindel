@@ -2619,10 +2619,12 @@
 ;; ===========================================================================
 ;; MAIN THEOREMS
 
-;; OBLIGATION 1 (fork view) with 2 (barrier) and 3 (reclamation): in every family state the engine
-;; reaches, every active world (root, fork at any depth, savepoint instance) reads every id of its
-;; tables exactly as the value-copy model (spindel.layer2.sys) has it: what it wrote itself, else the
-;; state at its fork, never a newer write of an ancestor, never a missing version.
+;; OBLIGATION 1 (fork view) with 2 (barrier) and 3 (reclamation): in every state reachable by `MReach` (its
+;; premises are assumptions on the engine), every active physical world (root, fork at any depth, savepoint
+;; instance) reads each id of its ghost domain `dom` exactly as the ghost value-copy table `tab` has it: what
+;; it wrote itself, else the state at its fork, never a newer write of an ancestor, never a missing version.
+;; Relating `dom`/`tab` to layer 2's cells (spindel.layer2.sys) is spindel.layer2.mvcc-refinement's
+;; `mv-system-rep`, whose preservation is open.
 (a/theorem mv-refinement [s :- MSt, u :- Nat, i :- Nat]
   (=> (MReach mv-init s) (= ((:act s) u) true) (= (((:dom s) u) i) true)
       (= (mv-res (:h s) (:home s) u ((:fam s) u) i) (Option.some Nat (((:tab s) u) i))))

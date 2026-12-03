@@ -10,6 +10,9 @@
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
             [spindel.retain :as retain]
+            [spindel.trust :as trust]
+            [ansatz.surface.pp :as pp]
+            [clojure.string :as str]
             [spindel.layer2.top]))
 
 (def theorems
@@ -47,7 +50,14 @@
     sinv-unseal cinv-unseal qsinv-unseal jinv-unseal merge-seal-same
     ;; correctness stage 1: layer 2 on the top invariant `inv` (spindel.top), the system reachability
     inv-cstep inv-fire-ack inv-wake-one inv-wake-all inv-fork-effect-world inv-items-run inv-merge-world
-    sinv-live-inv sysinv-mk sys-reach-inv])
+    sinv-live-inv sysinv-mk sys-reach-inv
+    ;; index freshness (review 2026-12-03)
+    cfresh-put cfresh-mono cfresh-alloc cfresh-init cfresh-step cfresh-complete cfresh-fork cfresh-wake cfresh-skip
+    cfresh-accept cfresh-drop cfresh-fork-effect-g cfresh-resume cfresh-abandon cfresh-instantiate-g cfresh-activate
+    cfresh-merge cfresh-merge-release cfresh-seal cfresh-unseal cfresh-idle-release cfresh-release-unborn cfresh-join
+    cfresh-deliver cfresh-withdraw cfresh-reown cfresh-disown cfresh-xfer-reserve cfresh-xfer-move cfresh-own
+    cfresh-owned-done cfresh-drain cfresh-retire pfresh-none pfresh-publish pfresh-dispose
+    sys-reach-fresh reach-unused-cell-dead reach-cell-zero-dead reach-unused-pub-dead])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]
@@ -92,8 +102,8 @@
         w1 (:world (en/world-step w0 (it :schedule (:id r))))
         z (:next-id w1)
         w2 (:world (en/world-step w1 (sys/publish-item (:stamp r) 0 z)))
-        cells (fn [_] (sys/->Cell w2 true 1 s/root-scope-id [] false 0 [] false [] [] false false w2 false))
-        pubs (fn [_] (sys/->Pub 1 z (:id r) w2 true))
+        cells (fn [_] (sys/->Cell w2 true 1 1 [] false 0 [] false [] [] false false w2 false true))
+        pubs (fn [_] (sys/->Pub 1 z (:id r) w2 true true))
         ab (sys/sys-abandon cells pubs 0)]
     (is (true? (sys/pub-pending cells pubs 0)) "published: pending")
     (is (not= (:world (cells 1)) (:world (ab 1))) "abandon of a pending publication cancels its run")
@@ -105,6 +115,166 @@
     (let [rs (sys/sys-resume cells pubs 0 7)]
       (is (false? (sys/pub-pending rs pubs 0)) "a resume ends it too")
       (is (= (rs 1) ((sys/sys-abandon rs pubs 0) 1)) "and an abandon after it changes nothing"))))
+
+;; Review 2026-12-03: a publish is recorded only when its arm is accepted. The reviewer's cases: an empty world (no
+;; run with the stamp), a stale fresh id, a released world; each arm is refused, and the refused publish changes
+;; neither the cell nor the publications (no live publication without an armed savepoint, no instance that could
+;; never activate). The accepted control records a live, used, pending publication.
+(deftest publish-admission
+  (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
+        cell (fn [w] (sys/->Cell w true 0 0 [] false 0 [] false [] [] false false w false true))
+        no-pubs (fn [_] (sys/->Pub 0 0 0 s/empty-world false false))
+        w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
+        r (first (:runs w0))
+        w1 (:world (en/world-step w0 (it :schedule (:id r))))
+        wr (:world (en/world-step w1 (it :release-world)))
+        publish (fn [w st fresh]
+                  (let [cells (fn [_] (cell w))]
+                    {:arm (:accepted (en/world-step w (sys/publish-item st 0 fresh)))
+                     :cells (sys/sys-publish cells 1 st 0 fresh)
+                     :pubs (sys/pubs-publish cells no-pubs 1 0 st 0 fresh)
+                     :before cells}))]
+    (doseq [[label w st fresh] [[:empty-world s/empty-world 5 (:next-id s/empty-world)]
+                                [:stale-fresh-id w1 (:stamp r) (+ 3 (:next-id w1))]
+                                [:released-world wr (:stamp r) (:next-id wr)]]]
+      (let [{:keys [arm cells pubs before]} (publish w st fresh)]
+        (testing (name label)
+          (is (false? arm) "the arm is refused")
+          (is (= (before 1) (cells 1)) "the cell is unchanged")
+          (is (= (map no-pubs (range 3)) (map pubs (range 3))) "no publication is recorded")
+          (is (false? (:live (pubs 0)))))))
+    (let [{:keys [arm cells pubs]} (publish w1 (:stamp r) (:next-id w1))]
+      (is (true? arm) "control: the arm is accepted")
+      (is (= [true true (:next-id w1)] ((juxt :live :used :res) (pubs 0))) "a live, used publication")
+      (is (true? (sys/pub-pending cells pubs 0)) "its savepoint is armed"))))
+
+;; the refused retry: a second publish at a live publication's index while its run is parked. The arm is refused,
+;; so nothing changes (the unconditional insert of the base replaced the pending publication here)
+(deftest publish-refused-retry-changes-nothing
+  (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
+        w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
+        r (first (:runs w0))
+        w1 (:world (en/world-step w0 (it :schedule (:id r))))
+        z (:next-id w1)
+        c0 (fn [_] (sys/->Cell w1 true 0 0 [] false 0 [] false [] [] false false w1 false true))
+        no-pubs (fn [_] (sys/->Pub 0 0 0 s/empty-world false false))
+        c1 (sys/sys-publish c0 1 (:stamp r) 0 z)
+        p1 (sys/pubs-publish c0 no-pubs 1 0 (:stamp r) 0 z)
+        z2 (:next-id (:world (c1 1)))
+        c2 (sys/sys-publish c1 1 (:stamp r) 0 z2)
+        p2 (sys/pubs-publish c1 p1 1 0 (:stamp r) 0 z2)]
+    (is (true? (sys/pub-pending c1 p1 0)) "the first publication is pending")
+    (is (false? (:accepted (en/world-step (:world (c1 1)) (sys/publish-item (:stamp r) 0 z2)))) "the retry's arm is refused")
+    (is (= (p1 0) (p2 0)) "the publication is not overwritten")
+    (is (= (c1 1) (c2 1)))
+    (is (true? (sys/pub-pending c2 p2 0)) "it stays pending")))
+
+;; The allocation premises of `SysReach` (review 2026-12-03, PR #413). `sysreach-allocation-premises` pins that the
+;; constructors carry them; the `admits-*` functions restate each constructor's premises (with `:used`, and without
+;; it as the constructors stood before), so the tests below separate a fresh allocation from an overwrite by an
+;; otherwise admissible operation.
+(def ^:private cell-used ".15 Bool.false") ; Cell field 15 is `used`
+(def ^:private pub-used ".5 Bool.false")   ; Pub field 5 is `used`
+(defn- ctor-type [n] (pp/pp (trust/env) (.type (trust/lookup n))))
+(deftest sysreach-allocation-premises
+  (doseq [c '[SysReach.fork SysReach.fork-effect SysReach.instantiate]]
+    (is (str/includes? (ctor-type c) (str "@Eq.{1} Bool (cells m)" cell-used)) (str c ": the target cell index is unused")))
+  (is (str/includes? (ctor-type 'SysReach.publish) (str "@Eq.{1} Bool (pubs p)" pub-used)) "publish: the publication index is unused")
+  (is (str/includes? (ctor-type 'SysReach.init) (str "@Eq.{1} Bool (cells 0).15 Bool.true")) "init: index 0 is reserved"))
+
+(defn- kids-free? [cells m] (every? (fn [j] (not-any? #{m} (:kids (cells j)))) (range 10)))
+(defn- admits-fork-old? [cells k m]
+  (boolean (and (:live (cells k)) (kids-free? cells m) (not (:rpend (cells k))) (not (:released (:world (cells k)))))))
+(defn- admits-fork? [cells k m] (and (admits-fork-old? cells k m) (not (:used (cells m)))))
+(defn- admits-publish-old? [cells k] (boolean (and (:live (cells k)) (not (:rpend (cells k))))))
+(defn- admits-publish? [cells pubs k p] (and (admits-publish-old? cells k) (not (:used (pubs p)))))
+
+;; publish at a nonzero cell; after resume and reschedule the run arms again, an eligible second publish. Into the
+;; used index it would replace the first publication (`pubs-publish` itself does not check): the premise excludes it.
+;; Into a fresh index it is admitted, and the first publication stays.
+(deftest publish-index-admission
+  (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
+        w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
+        r (first (:runs w0))
+        w1 (:world (en/world-step w0 (it :schedule (:id r))))
+        free (sys/->Cell s/empty-world false 0 0 [] false 0 [] false [] [] false false s/empty-world false false)
+        c0 (fn [k] (case (long k) 0 (assoc free :used true) 1 (sys/->Cell w1 true 0 0 [] false 0 [] false [] [] false false w1 false true) free))
+        no-pubs (fn [_] (sys/->Pub 0 0 0 s/empty-world false false))
+        z (:next-id w1)
+        c1 (sys/sys-publish c0 1 (:stamp r) 0 z)
+        p1 (sys/pubs-publish c0 no-pubs 1 0 (:stamp r) 0 z)
+        c2 (-> (sys/sys-resume c1 p1 0 7) (sys/sys-step 1 (it :schedule (:id r))))
+        z2 (:next-id (:world (c2 1)))]
+    (is (true? (admits-publish? c0 no-pubs 1 0)) "the first publish: fresh index, admitted")
+    (is (= [true true 1 z] ((juxt :live :used :cell :res) (p1 0))))
+    (is (true? (:accepted (en/world-step (:world (c2 1)) (sys/publish-item (:stamp r) 0 z2)))) "the second arm is eligible")
+    (testing "into the used index 0"
+      (is (true? (admits-publish-old? c2 1)) "the constructor before the review admitted it")
+      (is (false? (admits-publish? c2 p1 1 0)) "the unused-index premise excludes it")
+      (is (= z2 (:res ((sys/pubs-publish c2 p1 1 0 (:stamp r) 0 z2) 0))) "it would have replaced the first publication"))
+    (testing "into the fresh index 1"
+      (let [p2 (sys/pubs-publish c2 p1 1 1 (:stamp r) 0 z2)]
+        (is (true? (admits-publish? c2 p1 1 1)))
+        (is (= [true true 1 z2] ((juxt :live :used :cell :res) (p2 1))))
+        (is (= (p1 0) (p2 0)) "the first publication stays")))
+    (is (true? (:used ((sys/pubs-dispose p1 0) 0))) "a disposed index stays used, so it stays excluded")))
+
+;; fork targets: a live root (the reviewer's trace) and a dropped cell satisfy every premise the constructor had
+;; before the review; the unused-index premise excludes both. A fresh target is admitted. Index 0 is reserved.
+(deftest fork-target-admission
+  (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
+        w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
+        root (fn [w] (sys/->Cell w true 0 0 [] false 0 [] false [] [] false false w false true))
+        free (sys/->Cell s/empty-world false 0 0 [] false 0 [] false [] [] false false s/empty-world false false)
+        cells0 (fn [k] (case (long k) 0 (assoc free :used true) 1 (root s/empty-world) 2 (root w0) free))
+        cells (sys/sys-drop (sys/sys-fork cells0 1 3 1 false) 3)
+        fuel [1 2 3 4 5]]
+    (is (= [false true] ((juxt :live :used) (cells 3))) "cell 3 was allocated and dropped")
+    (doseq [[label m] [["a live root" 2] ["a dropped cell" 3]]]
+      (testing label
+        (is (true? (admits-fork-old? cells 1 m)) "the constructor before the review admitted it")
+        (is (false? (admits-fork? cells 1 m)) "the unused-index premise excludes it")
+        (is (not= (cells m) ((sys/sys-fork cells 1 m 1 false) m)) "sys-fork itself would overwrite it")))
+    (is (false? (admits-fork? cells 1 0)) "index 0 is never allocated")
+    (is (true? (admits-fork? cells 1 4)) "a fresh target is admitted")
+    (let [f (sys/sys-fork cells 1 4 1 true)]
+      (is (= [true true 1 1] ((juxt :live :used :parent :owner) (f 4))))
+      (is (= (map cells [0 1 2 3 5]) (map f [0 1 2 3 5])) "no other cell changes")
+      (is (true? (sys/descendant f 1 4 fuel)) "the fork descends from its parent")
+      (is (false? (sys/descendant f 2 4 fuel)))
+      (is (false? (sys/descendant f 1 2 fuel)) "a root descends from no other world"))
+    (let [fe (sys/sys-fork-effect cells 2 4 (:stamp (first (:runs w0))) 0 7)]
+      (is (true? (admits-fork? cells 2 4)))
+      (is (= [true true 2 2] ((juxt :live :used :parent :owner) (fe 4))) "a fork effect allocates its child, owned by the forking world"))
+    (let [inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 2 99 0 w0 true true)) 0 5 2)]
+      (is (= [true true 2] ((juxt :live :used :parent) (inst 5))) "an instance too, its parent the publishing cell"))))
+
+;; `Cell.owner` is the owning world's cell index (transfer, `owned-under` and cleanup joins index the cell table
+;; with it); the owner scope is separate: a counted marker's scope is `sys-own`'s argument. Fork cell 1 into 3 with
+;; cell 2 live as well; the root scope id (2) differs from the owning world (1), so a scope passed as owner would
+;; make world 2 the owner. A fork effect takes no owner argument: its child is owned by the forking world.
+(deftest fork-owner-is-a-world
+  (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
+        w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
+        r (first (:runs w0))
+        w1 (:world (en/world-step w0 (it :schedule (:id r))))
+        sc (en/cur-scope w1 r)
+        root (fn [w] (sys/->Cell w true 0 0 [] false 0 [] false [] [] false false w false true))
+        free (sys/->Cell s/empty-world false 0 0 [] false 0 [] false [] [] false false s/empty-world false false)
+        cells (fn [k] (case (long k) 0 (assoc free :used true) 1 (root w1) 2 (root s/empty-world) free))
+        f (sys/sys-fork cells 1 3 1 false)]
+    (is (= 2 s/root-scope-id) "the scope id and the owning world differ")
+    (is (= 1 (:owner (f 3))))
+    (is (true? (sys/cleanup-owned-join f 1 1 3 [3])) "the owning world joins its child")
+    (is (false? (sys/cleanup-owned-join f 2 2 3 [3])) "another live world does not")
+    (is (not (str/includes? (ctor-type 'SysReach.fork-effect) "owner")) "the fork effect constructor takes no owner")
+    (testing "a counted fork effect: the cell owner is the forking world, the marker's owner the run's scope"
+      (let [fe (-> cells (sys/sys-fork-effect 1 4 (:stamp r) 0 7) (sys/sys-accept 1 4) (sys/sys-own 1 sc 4))]
+        (is (not= 1 sc))
+        (is (= 1 (:owner (fe 4))))
+        (is (= [sc] (mapv :owner (filter #(= 4 (:child %)) (:forks (:world (fe 1)))))))
+        (is (true? (sys/cleanup-owned-join fe 1 1 4 [4])))
+        (is (false? (sys/cleanup-owned-join fe 2 2 4 [4])))))))
 
 ;; Merge and idle release, run on the worlds of the fork sample 14 (the parent at the fork commit
 ;; is the basis; the child wrote signal 3 and is quiescent at the end of its log).
@@ -162,10 +332,10 @@
 (deftest c2-seal-and-merge-release
   (let [{:keys [basis parent child]} (fork-worlds)
         it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
-        cell (fn [w sealed] (sys/->Cell w true 1 s/root-scope-id [] false 0 [] false [] [] sealed false w false))
+        cell (fn [w sealed] (sys/->Cell w true 1 1 [] false 0 [] false [] [] sealed false w false true))
         cells (fn [mergeable?]
                 (let [initial (fn [k] (cell (if (#{1 3} k) basis s/empty-world) false))
-                      forked (sys/sys-fork initial 1 2 s/root-scope-id mergeable?)]
+                      forked (sys/sys-fork initial 1 2 1 mergeable?)]
                   (fn [k] (case (long k)
                             1 (assoc (forked k) :world parent)
                             2 (assoc (forked k) :world child)
@@ -199,7 +369,7 @@
 (deftest idle-release-fires-on-an-idle-world-only
   (let [{:keys [child]} (fork-worlds)
         it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
-        cell (fn [w] (sys/->Cell w true 1 s/root-scope-id [] false 0 [] false [] [] false false w false))
+        cell (fn [w] (sys/->Cell w true 1 1 [] false 0 [] false [] [] false false w false true))
         cells (fn [w] (fn [k] (cell (if (= k 2) w s/empty-world))))
         step (fn [w i] (let [o (en/world-step w i)] (is (:accepted o) (pr-str i)) (:world o)))
         ;; the host lets go: every handle dropped, every host edge removed
@@ -282,7 +452,7 @@
     (:world (en/world-step w3 (it :await st [(dec (:next-id w3))] s/am-one 1 (:next-id w3) [])))))
 
 (defn- c1-cell [w & {:keys [parent unborn pending] :or {parent 0 unborn false pending 0}}]
-  (sys/->Cell w true parent s/root-scope-id [] unborn pending [] false [] [] false false w false))
+  (sys/->Cell w true parent parent [] unborn pending [] false [] [] false false w false true))
 (defn- c1-cells [m] (fn [k] (get m k (c1-cell s/empty-world))))
 (defn- released [w] (:world (en/world-step w [(o/ctor-idx :release-world)])))
 
@@ -326,7 +496,7 @@
 (deftest c1-fork-discharge
   (let [w (released-busy)
         z (:id (first (:res w)))
-        cells (sys/sys-fork (c1-cells {1 (c1-cell w)}) 1 2 s/root-scope-id false)
+        cells (sys/sys-fork (c1-cells {1 (c1-cell w)}) 1 2 1 false)
         woken (sys/sys-wake cells 2)]
     (is (= s/rp-cancelling (:phase (first (:res w)))) "released with a cancelling offload")
     (is (some #{z} (:dormant (cells 2))) "inherited by the fork")
@@ -345,13 +515,13 @@
     (is (true? (:unborn (e4 3)))) (is (true? (:released (:world (e4 3)))) "E4: released, still unborn")
     (doseq [[label cells] [["an unborn instance" unborn] ["an E4-released instance" e4]]]
       (testing label
-        (let [f (sys/sys-fork cells 3 4 s/root-scope-id false)
-              fe (sys/sys-fork-effect cells 3 4 s/root-scope-id (:stamp r) 0 7)]
+        (let [f (sys/sys-fork cells 3 4 3 false)
+              fe (sys/sys-fork-effect cells 3 4 (:stamp r) 0 7)]
           (is (= [(cells 3) (cells 4)] [(f 3) (f 4)]) "host fork refused: no child, the source unchanged")
           (is (= [(cells 3) (cells 4)] [(fe 3) (fe 4)]) "fork effect refused"))))
     (testing "a born cell forks (both forms)"
-      (let [f (sys/sys-fork born 3 4 s/root-scope-id false)
-            fe (sys/sys-fork-effect born 3 4 s/root-scope-id (:stamp r) 0 7)]
+      (let [f (sys/sys-fork born 3 4 3 false)
+            fe (sys/sys-fork-effect born 3 4 (:stamp r) 0 7)]
         (is (= w (:world (f 4))) "the child starts from the parent's world")
         (is (= [3 3] [(:parent (f 4)) (:parent (fe 4))]))
         (is (= (born 3) (f 3) (fe 3)) "the parent unchanged")))))
@@ -438,9 +608,9 @@
         r (first (:runs w))
         k (:id (first (:tasks w)))
         cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 (sys/->TaskHandle 1 k))
-        f (sys/sys-fork cells 1 2 s/root-scope-id false)
-        fe (sys/sys-fork-effect cells 1 2 s/root-scope-id (:stamp r) 0 7)
-        inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 1 99 (:id r) w true)) 0 2 s/root-scope-id)]
+        f (sys/sys-fork cells 1 2 1 false)
+        fe (sys/sys-fork-effect cells 1 2 (:stamp r) 0 7)
+        inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 1 99 (:id r) w true true)) 0 2 1)]
     (is (= [k] (pj (cells 1))))
     (is (= [0 0 0] (map #(count (:joins (% 2))) [f fe inst])) "a fork, a fork effect and an instance start with none")
     (is (= [[k] [k] [k]] (map #(pj (% 1)) [f fe inst])) "the parent keeps its own")
@@ -478,7 +648,7 @@
         r (first (:runs w))
         sc (en/cur-scope w r)
         c0 (c1-cells {1 (c1-cell w)})
-        c1 (-> c0 (sys/sys-fork-effect 1 2 sc (:stamp r) 0 7) (sys/sys-accept 1 2) (sys/sys-own 1 sc 2))]
+        c1 (-> c0 (sys/sys-fork-effect 1 2 (:stamp r) 0 7) (sys/sys-accept 1 2) (sys/sys-own 1 sc 2))]
     {:w w :sc sc :mid (:next-id w) :cells c1}))
 
 (deftest c1c-owned-fork-holds-its-scope
@@ -529,7 +699,7 @@
   (let [{:keys [w sc mid cells]} (forked)
         [k items] (finish-task w)
         done (reduce (fn [cs i] (sys/sys-step cs 1 i)) cells items)
-        f (sys/sys-fork done 1 3 s/root-scope-id false)
+        f (sys/sys-fork done 1 3 1 false)
         rel (sys/sys-step f 3 [(o/ctor-idx :release-world)])
         dr (sys/sys-drain rel 3)]
     (is (= [mid] (:norm (f 3))) "the inherited marker is the child's W-NORMALIZE")
@@ -543,7 +713,7 @@
     (is (empty? (:norm (dr 3))))
     (is (= (dr 1) (rel 1) (done 1)) "the parent keeps its count")
     (testing "the parent's pending W-NORMALIZE is inherited too (a fork of the undrained child)"
-      (is (= [mid] (:norm ((sys/sys-fork rel 3 4 s/root-scope-id false) 4)))))
+      (is (= [mid] (:norm ((sys/sys-fork rel 3 4 3 false) 4)))))
     (testing "an unborn cell does not drain"
       (let [u (c1-cells {5 (assoc (c1-cell (:world (f 3)) :unborn true :pending 99) :norm [mid])})]
         (is (= (u 5) ((sys/sys-drain u 5) 5)))))))
@@ -551,7 +721,7 @@
 ;; C2 R6, the engine's protocol: reserve in the new owner, then move; a completion in between, a counted fork
 ;; or a cycle undoes or refuses it; lineage stays; unseal clears the flag unless released
 (deftest c2-transfer-protocol
-  (let [cell (fn [parent owner kids] (sys/->Cell s/empty-world true parent owner [] false 0 kids false [] [] false false s/empty-world false))
+  (let [cell (fn [parent owner kids] (sys/->Cell s/empty-world true parent owner [] false 0 kids false [] [] false false s/empty-world false true))
         cells (fn [k] (case (long k) 1 (cell 0 0 [2 3]) 2 (cell 1 1 []) 3 (cell 1 1 []) (cell 0 0 [])))
         fuel [1 2 3 4]
         root s/root-scope-id
