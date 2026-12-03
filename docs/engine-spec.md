@@ -2066,6 +2066,41 @@ add the push link to the marker and to F1.
   owner's acknowledgement) completes later, asynchronously, like any
   requested close.
 
+### Managed store settlement
+
+A managed fork reserves its parent holder before reading store bases and
+keeps that reservation through publication or construction rollback. A closing holder seals admission. A racing fork either registers
+before the seal or fails construction. An ordinary managed root also owns
+these obligations.
+
+Deleting a fork's stores requires three acknowledgements: the world has
+completed, its host users have physically exited, and each direct child has
+finished the cleanup and required hooks that can use those stores. Explicit
+discard, parent-ended discard and deferred cleanup obey the same rule. While
+an obligation is open the adapter retains the exact record, store handles and
+cleanup policy needed for retry. Observing a terminal merge or discard decision
+does not discharge the obligation. The outcome stands if a later hook fails. The adapter runs settlement hooks
+after successful physical cleanup, including when the world completed after
+the decision. A status observer can see the decision before the hook fires.
+
+The host supplies its local cleanup when it constructs the fork. Successful
+steps are retained on retry. A host action that can commit before throwing
+must tolerate replay. A root owner joins child settlements before releasing
+its own external stores. A deadline returns the outstanding child identities
+and their settlement state. Failure and timeout both leave the obligation open.
+
+Partition leaves share the physical holder and its host cleanup. Each leaf
+owes its required hooks. An explicit abandonment hands off intact stores for
+boot cleanup. It must preserve any in-process obligation that still needs
+those stores, including an in-flight constructor or a decided child whose
+hook requires recovery.
+
+The per-holder safety model for destructive settlement is in `formal/src/spindel/layer2/settlement.clj`.
+It assumes each child acknowledgement belongs to the registered incarnation
+and each host acknowledgement truthfully reports physical exit. Live-process
+retry can retain callbacks. Restart recovery needs durable, reconstructible
+actions from the host.
+
 ---
 
 ## 10. Implementation design (non-normative)
