@@ -727,6 +727,11 @@
     (cond (and (seq first-items) (not (t28-first? log))) :t28-missing
           (and derived? (empty? first-items) (t28-first? log)) :t28-unexpected)))
 
+(def body-fork-ids
+  "The ids a body fork `[:fork r c]` takes before its child's id c: the child's resource, activation and wait
+  edge (`fork-effect`, T17's order)."
+  3)
+
 (defn fork-effect
   "The world of `[:fork r c]`'s child before it is derived, from the parent's world before the fork commit:
   {:world :accepted}. The fork effect's items (layer 2's `fork-effect-world`)."
@@ -1215,11 +1220,14 @@
           (let [c (:bump a)
                 rr (when-let [r (:fork-run a)] (s/run-find w r))
                 sc (when rr (en/cur-scope w rr))
+                ;; the child's id: a host fork's is the item's first id; a body fork's follows the three ids of the
+                ;; child's resource, activation and wait edge (`fork-effect`, T17's order)
+                first-id (+ (or allocator-before (:next-id w)) (if (:fork-run a) body-fork-ids 0))
                 wc (skip-to w c)
                 w1 (if (and owned? rr (en/own-ok wc sc)) (ow/own-world wc sc c) (skip-to w (inc c)))
                 ds (if proj (diff proj (world->proj w1)) [])
                 div? (or (not (true? accepted))
-                         (if allocator-before (not= c allocator-before) (< c (:next-id w)))
+                         (if allocator-before (not= c first-id) (< c first-id))
                          (seq ds))]
             (recur (inc i) w1 (or proj prev)
                    (cond-> (keep (update acc :checked inc) w1)
@@ -1338,7 +1346,11 @@
             base (case kind
                    :root s/empty-world
                    (:fork-host :instance) (pw (inc at))
-                   :fork (:world (fork-effect (pw at) (second (:item (nth (:log (spec parent)) at))))))
+                   ;; the effect's ids start at the fork commit's allocator when the trace carries it (siblings
+                   ;; may allocate between the parent's previous commit and the fork)
+                   :fork (let [{:keys [item allocator-before]} (nth (:log (spec parent)) at)]
+                           (:world (fork-effect (cond-> (pw at) allocator-before (skip-to allocator-before))
+                                                (second item)))))
             z (if (= kind :instance) (peek (:item (nth (:log (spec parent)) at))) 0)
             init (if (= kind :root) base (derive-world base z))
             world-id (ids k)
