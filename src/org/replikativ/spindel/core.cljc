@@ -7235,7 +7235,9 @@
   (let [m (g w rw/W-OWNED-N)]
     (when-let [[s n] (get m sid)]
       (s! w rw/W-OWNED-N (if (== 1 (long n)) (not-empty (dissoc m sid)) (assoc m sid [s (dec (long n))])))
-      (when (== 1 (long n)) (when-let [s (rv w s)] (remove-scope-if-empty! w s)))
+      ;; a finished world's scopes are gone with its lineage (SF2)
+      (when (and (== 1 (long n)) (not (g w rw/W-FINISHED)))
+        (when-let [s (rv w s)] (remove-scope-if-empty! w s)))
       (commit! w [:owned-done sid cid])
       (maybe-complete! w))))
 
@@ -7302,7 +7304,11 @@
              (request-close! child nil)
              (throw e))))
     (if token
-      (dispatch-after! owner #(hold-child! owner (rv owner (g owner rw/W-ROOT)) child false))
+      ;; a released owner closes the child without reading its root scope:
+      ;; a finished owner no longer sees inherited rows (SF2)
+      (dispatch-after! owner #(if (g owner rw/W-RELEASED)
+                                (close-owned-child! owner child)
+                                (hold-child! owner (rv owner (g owner rw/W-ROOT)) child false)))
       (request-close! child nil))))
 
 (defn- dispatch-after!
