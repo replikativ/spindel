@@ -9,6 +9,7 @@
   after pruning every row, and on two mutants each check must reject."
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
+            [spindel.layer2.fork-write]
             [spindel.layer2.mvcc :as m]
             [spindel.layer2.mvcc-refinement]))
 
