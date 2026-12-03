@@ -650,40 +650,42 @@
 
 ;; the child's world: the fork effect's items, then the derived world's state (`derive-world`)
 (a/defn fork-effect-child [w :- World, st :- Nat, kont :- Nat, v :- Nat] World (derive-world (fork-effect-world w st kont v) 0))
-(a/defn fork-effect-cell [c :- Cell, k :- Nat, owner-world :- Nat, st :- Nat, kont :- Nat, v :- Nat] Cell
-  (Cell.mk (fork-effect-child (:world c) st kont v) true k owner-world
+;; the child's cell: parent and owner are both the forking cell `k` (the engine's `(fork)` effect calls
+;; `own-child!` in the forking world; the marker's owner scope is `sys-own`'s argument)
+(a/defn fork-effect-cell [c :- Cell, k :- Nat, st :- Nat, kont :- Nat, v :- Nat] Cell
+  (Cell.mk (fork-effect-child (:world c) st kont v) true k k
            (nat-app (res-ids (:res (:world c))) (:dormant c)) false 0 (List.nil Nat) false (List.nil Join) (marker-ids (:world c)) false (has-local (fork-effect-world (:world c) st kont v)) (fork-effect-child (:world c) st kont v) false true))
 
-(a/defn sys-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner-world :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+(a/defn sys-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> Nat Cell)
-  (if (:unborn (cells k)) cells (fupd cells m (fork-effect-cell (cells k) k owner-world st kont v))))
+  (if (:unborn (cells k)) cells (fupd cells m (fork-effect-cell (cells k) k st kont v))))
 
 ;; the fork effect in an unborn cell (E4-released or not) is refused
-(a/theorem fork-effect-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (= (:unborn (cells k)) true) (= (sys-fork-effect cells k m owner st kont v) cells))
+(a/theorem fork-effect-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (= (:unborn (cells k)) true) (= (sys-fork-effect cells k m st kont v) cells))
   (intro hu) (simp only [sys-fork-effect hu]))
 
-(a/theorem fork-effect-frame [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat,
+(a/theorem fork-effect-frame [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat,
                               j :- Nat]
-  (=> (Not (= j m)) (= (sys-fork-effect cells k m owner st kont v j) (cells j)))
+  (=> (Not (= j m)) (= (sys-fork-effect cells k m st kont v j) (cells j)))
   (intro hne)
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-fork-effect hu]))
   (case [false] (simp only [sys-fork-effect hu fupd (nbeq-ne j m hne)])))
 
-(a/theorem sinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (sinv cells) (= (:live (cells k)) true) (sinv (sys-fork-effect cells k m owner st kont v)))
+(a/theorem sinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (sinv cells) (= (:live (cells k)) true) (sinv (sys-fork-effect cells k m st kont v)))
   (intros hs hlk)
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-fork-effect hu]) (exact hs))
   (case [false]
-    (have hc (=> (= (:live (fork-effect-cell (cells k) k owner st kont v)) true)
-                 (= (inv (:world (fork-effect-cell (cells k) k owner st kont v))) true)))
+    (have hc (=> (= (:live (fork-effect-cell (cells k) k st kont v)) true)
+                 (= (inv (:world (fork-effect-cell (cells k) k st kont v))) true)))
     (intro hl)
     (simp only [fork-effect-cell fork-effect-child])
     (exact (inv-derive-world _ 0 (inv-fork-effect-world (:world (cells k)) st kont v (sinv-live-inv cells k hs hlk))))
     (simp only [sys-fork-effect hu])
-    (exact (sinv-put cells m (fork-effect-cell (cells k) k owner st kont v) hs hc))))
+    (exact (sinv-put cells m (fork-effect-cell (cells k) k st kont v) hs hc))))
 
 ;; ---------------------------------------------------------------------------
 ;; L5 (S1): publish. The run with stamp `st` in world k arms a savepoint resource `fresh`;
@@ -1457,15 +1459,15 @@
   (case [true] (simp only [sys-fork hu]) (exact hc))
   (case [false] (simp only [sys-fork hu]) (exact (cinv-fresh cells m (fork-cell (cells k) k owner mergeable) hc hf (rfl)))))
 
-(a/theorem cinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+(a/theorem cinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> (cinv cells) (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))
-      (cinv (sys-fork-effect cells k m owner st kont v)))
+      (cinv (sys-fork-effect cells k m st kont v)))
   (intros hc hf)
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-fork-effect hu]) (exact hc))
   (case [false]
     (simp only [sys-fork-effect hu])
-    (exact (cinv-fresh cells m (fork-effect-cell (cells k) k owner st kont v) hc hf (rfl)))))
+    (exact (cinv-fresh cells m (fork-effect-cell (cells k) k st kont v) hc hf (rfl)))))
 
 (a/theorem cinv-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (cinv cells) (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))
@@ -1907,14 +1909,14 @@
     (intro hl)
     (have c := (cq-born (cells k) (qsinv-live cells k hq hlk) hu))
     (simp only [cq fork-cell (quiet-world-inv-derive-world _ 0 c) Bool.false_and Bool.false_or])))
-(a/theorem qsinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (qsinv cells) (= (:live (cells k)) true) (qsinv (sys-fork-effect cells k m owner st kont v)))
+(a/theorem qsinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (qsinv cells) (= (:live (cells k)) true) (qsinv (sys-fork-effect cells k m st kont v)))
   (intros hq hlk)
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-fork-effect hu]) (exact hq))
   (case [false]
     (simp only [sys-fork-effect hu])
-    (apply (qsinv-put cells m (fork-effect-cell (cells k) k owner st kont v) hq))
+    (apply (qsinv-put cells m (fork-effect-cell (cells k) k st kont v) hq))
     (intro hl)
     (have c := (cq-born (cells k) (qsinv-live cells k hq hlk) hu))
     (simp only [cq fork-effect-cell fork-effect-child Bool.false_and Bool.false_or])
@@ -2216,12 +2218,12 @@
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-fork hu]) (exact h))
   (case [false] (simp only [sys-fork hu]) (apply (jinv-put cells m _ h)) (intro hl) (exact (jok-nil (fork-cell (cells k) k owner mergeable) (rfl)))))
-(a/theorem jinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (jinv cells) (jinv (sys-fork-effect cells k m owner st kont v)))
+(a/theorem jinv-fork-effect [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (jinv cells) (jinv (sys-fork-effect cells k m st kont v)))
   (intro h)
   (cases hu (:unborn (cells k)))
   (case [true] (simp only [sys-fork-effect hu]) (exact h))
-  (case [false] (simp only [sys-fork-effect hu]) (apply (jinv-put cells m _ h)) (intro hl) (exact (jok-nil (fork-effect-cell (cells k) k owner st kont v) (rfl)))))
+  (case [false] (simp only [sys-fork-effect hu]) (apply (jinv-put cells m _ h)) (intro hl) (exact (jok-nil (fork-effect-cell (cells k) k st kont v) (rfl)))))
 (a/theorem jinv-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (jinv cells) (jinv (sys-instantiate cells pubs p m owner)))
   (intro h) (simp only [sys-instantiate]) (apply (jinv-put cells m _ h)) (intro hl) (exact (jok-nil (inst-cell (pubs p) owner) (rfl))))
@@ -3048,15 +3050,15 @@
 
 ;; ---- refusals: the `(fork)` effect of a fork-local run; instantiate of a fork-local run's publication
 (a/defn fe-local [w :- World, st :- Nat] Bool (match (tok-run w st) none false (some r) (run-of-local w r)))
-(a/defn sys-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner-world :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+(a/defn sys-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
   (=> Nat Cell)
-  (if (fe-local (:world (cells k)) st) cells (sys-fork-effect cells k m owner-world st kont v)))
+  (if (fe-local (:world (cells k)) st) cells (sys-fork-effect cells k m st kont v)))
 (a/defn pub-local [b :- Pub] Bool (match (run-find (:basis b) (:run b)) none false (some r) (run-of-local (:basis b) r)))
 (a/defn sys-instantiate-g [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner-world :- Nat] (=> Nat Cell)
   (if (pub-local (pubs p)) cells (sys-instantiate cells pubs p m owner-world)))
 
-(a/theorem fork-effect-local-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (= (fe-local (:world (cells k)) st) true) (= (sys-fork-effect-g cells k m owner st kont v) cells))
+(a/theorem fork-effect-local-refused [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (= (fe-local (:world (cells k)) st) true) (= (sys-fork-effect-g cells k m st kont v) cells))
   (intro h) (simp only [sys-fork-effect-g h]))
 (a/theorem instantiate-local-refused [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (= (pub-local (pubs p)) true) (= (sys-instantiate-g cells pubs p m owner) cells))
@@ -3066,26 +3068,26 @@
   (=> (= (pub-local (pubs p)) false) (= (:world (sys-instantiate-g cells pubs p m owner m)) (inst-world (pubs p))))
   (intro h) (simp only [sys-instantiate-g h]) (exact (instantiate-copy cells pubs p m owner)))
 
-(a/theorem sinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (sinv cells) (= (:live (cells k)) true) (sinv (sys-fork-effect-g cells k m owner st kont v)))
+(a/theorem sinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (sinv cells) (= (:live (cells k)) true) (sinv (sys-fork-effect-g cells k m st kont v)))
   (intros hs hl) (cases h (fe-local (:world (cells k)) st))
   (case [true] (simp only [sys-fork-effect-g h]) (exact hs))
-  (case [false] (simp only [sys-fork-effect-g h]) (exact (sinv-fork-effect cells k m owner st kont v hs hl))))
-(a/theorem cinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (cinv cells) (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true)) (cinv (sys-fork-effect-g cells k m owner st kont v)))
+  (case [false] (simp only [sys-fork-effect-g h]) (exact (sinv-fork-effect cells k m st kont v hs hl))))
+(a/theorem cinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (cinv cells) (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true)) (cinv (sys-fork-effect-g cells k m st kont v)))
   (intros hc hf) (cases h (fe-local (:world (cells k)) st))
   (case [true] (simp only [sys-fork-effect-g h]) (exact hc))
-  (case [false] (simp only [sys-fork-effect-g h]) (exact (cinv-fork-effect cells k m owner st kont v hc hf))))
-(a/theorem qsinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (qsinv cells) (= (:live (cells k)) true) (qsinv (sys-fork-effect-g cells k m owner st kont v)))
+  (case [false] (simp only [sys-fork-effect-g h]) (exact (cinv-fork-effect cells k m st kont v hc hf))))
+(a/theorem qsinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (qsinv cells) (= (:live (cells k)) true) (qsinv (sys-fork-effect-g cells k m st kont v)))
   (intros hq hl) (cases h (fe-local (:world (cells k)) st))
   (case [true] (simp only [sys-fork-effect-g h]) (exact hq))
-  (case [false] (simp only [sys-fork-effect-g h]) (exact (qsinv-fork-effect cells k m owner st kont v hq hl))))
-(a/theorem jinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (jinv cells) (jinv (sys-fork-effect-g cells k m owner st kont v)))
+  (case [false] (simp only [sys-fork-effect-g h]) (exact (qsinv-fork-effect cells k m st kont v hq hl))))
+(a/theorem jinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (jinv cells) (jinv (sys-fork-effect-g cells k m st kont v)))
   (intro hj) (cases h (fe-local (:world (cells k)) st))
   (case [true] (simp only [sys-fork-effect-g h]) (exact hj))
-  (case [false] (simp only [sys-fork-effect-g h]) (exact (jinv-fork-effect cells k m owner st kont v hj))))
+  (case [false] (simp only [sys-fork-effect-g h]) (exact (jinv-fork-effect cells k m st kont v hj))))
 (a/theorem sinv-instantiate-g [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (sinv cells) (pinv pubs) (= (:live (pubs p)) true) (sinv (sys-instantiate-g cells pubs p m owner)))
   (intros hs hp hl) (cases h (pub-local (pubs p)))
@@ -3164,8 +3166,8 @@
   (case [false] (simp only [sys-accept hc]) (apply (rinv-keep cells k _ h)) (rfl) (rfl) (rfl)))
 (a/theorem rinv-drop [cells :- (=> Nat Cell), k :- Nat] (=> (rinv cells) (rinv (sys-drop cells k)))
   (intro h) (simp only [sys-drop]) (apply (rinv-keep cells k _ h)) (rfl) (rfl) (rfl))
-(a/theorem rinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (rinv cells) (rinv (sys-fork-effect-g cells k m owner st kont v)))
+(a/theorem rinv-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (rinv cells) (rinv (sys-fork-effect-g cells k m st kont v)))
   (intro h) (cases hl (fe-local (:world (cells k)) st))
   (case [true] (simp only [sys-fork-effect-g hl]) (exact h))
   (case [false] (simp only [sys-fork-effect-g hl]) (cases hu (:unborn (cells k)))
@@ -3379,8 +3381,8 @@
 (a/theorem cfresh-drop [cells :- (=> Nat Cell), k :- Nat] (=> (cfresh cells) (cfresh (sys-drop cells k)))
   (intro h) (simp only [sys-drop]) (apply (cfresh-mono cells k _ h))
   (intro hl) (simp only [drop-cell] at hl) (simp at hl) (rfl) (rfl))
-(a/theorem cfresh-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, owner :- Nat, st :- Nat, kont :- Nat, v :- Nat]
-  (=> (cfresh cells) (= (:used (cells m)) false) (cfresh (sys-fork-effect-g cells k m owner st kont v)))
+(a/theorem cfresh-fork-effect-g [cells :- (=> Nat Cell), k :- Nat, m :- Nat, st :- Nat, kont :- Nat, v :- Nat]
+  (=> (cfresh cells) (= (:used (cells m)) false) (cfresh (sys-fork-effect-g cells k m st kont v)))
   (intros h hu0) (cases hl (fe-local (:world (cells k)) st))
   (case [true] (simp only [sys-fork-effect-g hl]) (exact h))
   (case [false] (simp only [sys-fork-effect-g hl]) (cases hu (:unborn (cells k)))

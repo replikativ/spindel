@@ -49,14 +49,15 @@
   (intro h) (simp only [pinv]) (intros p hl) (rw [(h p)] at hl) (cases hl))
 
 ;; the systems reachable from an initial one (live cells are root worlds: parent 0, allocated, holding the empty
-;; world, none complete, no join; no live publication; cell index 0 reserved: allocated, not live, its own parent).
-;; `owner-world` of a fork, fork effect or instance is the owning world's cell index (`Cell.owner`), not a scope
+;; world, none complete, no join; no live publication; cell index 0 reserved: allocated, not live, its own parent)
 ;; by the operations of spindel.layer2.sys, each with the premises its theorems take: a fork, fork effect or
 ;; instance takes an id no cell has accepted, at a cell index never allocated (`used` false), from a live cell (a
 ;; live publication); a fork or fork effect is from a world that is not released (spec §8.1 F7, refusal at item
 ;; time; the engine refuses the host fork of a released world, and a release cancels every run, so no `(fork)`
 ;; effect follows it); a publication is made from a live cell, at a publication index never used; a disown is of a
-;; cell that is not complete
+;; cell that is not complete. `owner-world` of a fork or instance is the owning world's cell index (`Cell.owner`),
+;; not a scope. A fork effect takes no owner: its child is owned by the forking world `k` by construction
+;; (`fork-effect-cell`), as the engine's `(fork)` effect calls `own-child!` in the forking world.
 (a/inductive SysReach [] :in Prop :indices [cells (=> Nat Cell) pubs (=> Nat Pub)]
   (init [cells (=> Nat Cell)] [pubs (=> Nat Pub)]
         [h0 (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (:world (cells k)) empty-world)))]
@@ -75,7 +76,7 @@
   (accept [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [r (SysReach cells pubs)]  :where [(sys-accept cells k m) pubs])
   (complete [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-complete cells k) pubs])
   (drop [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)]  :where [(sys-drop cells k) pubs])
-  (fork-effect [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner-world Nat] [st Nat] [kont Nat] [v Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork-effect-g cells k m owner-world st kont v) pubs])
+  (fork-effect [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [st Nat] [kont Nat] [v Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork-effect-g cells k m st kont v) pubs])
   (publish [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [p Nat] [st Nat] [kont Nat] [fresh Nat] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hr0 (= (:rpend (cells k)) false)] [hpu (= (:used (pubs p)) false)] :where [(sys-publish cells k st kont fresh) (pubs-publish cells pubs k p st kont fresh)])
   (resume [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [v Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells (:cell (pubs p)))) false)] :where [(sys-resume cells pubs p v) pubs])
   (instantiate [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [p Nat] [m Nat] [owner-world Nat] [r (SysReach cells pubs)] [hlp (= (:live (pubs p)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hn (= (:used (cells m)) false)] :where [(sys-instantiate-g cells pubs p m owner-world) pubs])
@@ -134,10 +135,10 @@
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
     (exact (sysinv-mk _ _ (sinv-drop cells k S) Pp (cinv-drop cells k Cc) (qsinv-drop cells k Q) QP (jinv-drop cells k J))))
-  (case [fork-effect cells pubs k m owner st kont v r hl hf hr0 hnr hn ih]
+  (case [fork-effect cells pubs k m st kont v r hl hf hr0 hnr hn ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
-    (exact (sysinv-mk _ _ (sinv-fork-effect-g cells k m owner st kont v S hl) Pp (cinv-fork-effect-g cells k m owner st kont v Cc hf) (qsinv-fork-effect-g cells k m owner st kont v Q hl) QP (jinv-fork-effect-g cells k m owner st kont v J))))
+    (exact (sysinv-mk _ _ (sinv-fork-effect-g cells k m st kont v S hl) Pp (cinv-fork-effect-g cells k m st kont v Cc hf) (qsinv-fork-effect-g cells k m st kont v Q hl) QP (jinv-fork-effect-g cells k m st kont v J))))
   (case [publish cells pubs k p st kont fresh r hl hr0 hpu ih]
     (have S := (sysinv-s _ _ ih)) (have Pp := (sysinv-p _ _ ih)) (have Cc := (sysinv-c _ _ ih))
     (have Q := (sysinv-q _ _ ih)) (have QP := (sysinv-qp _ _ ih)) (have J := (sysinv-j _ _ ih))
@@ -248,7 +249,7 @@
   (case [accept cells pubs k m r ih] (exact (rinv-accept cells k m ih)))
   (case [complete cells pubs k r ih] (exact (rinv-complete cells k ih)))
   (case [drop cells pubs k r ih] (exact (rinv-drop cells k ih)))
-  (case [fork-effect cells pubs k m owner st kont v r hl hf hr0 hnr hn ih] (exact (rinv-fork-effect-g cells k m owner st kont v ih)))
+  (case [fork-effect cells pubs k m st kont v r hl hf hr0 hnr hn ih] (exact (rinv-fork-effect-g cells k m st kont v ih)))
   (case [publish cells pubs k p st kont fresh r hl hr0 hpu ih] (simp only [sys-publish]) (exact (rinv-step cells k _ ih hr0)))
   (case [resume cells pubs p v r hr0 ih] (exact (rinv-resume cells pubs p v ih hr0)))
   (case [instantiate cells pubs p m owner r hlp hf hn ih] (exact (rinv-instantiate-g cells pubs p m owner ih)))
@@ -292,8 +293,8 @@
   (case [accept cells pubs k m r ih] (exact (And.intro (cfresh-accept cells k m (And.left ih)) (And.right ih))))
   (case [complete cells pubs k r ih] (exact (And.intro (cfresh-complete cells k (And.left ih)) (And.right ih))))
   (case [drop cells pubs k r ih] (exact (And.intro (cfresh-drop cells k (And.left ih)) (And.right ih))))
-  (case [fork-effect cells pubs k m owner st kont v r hl hf hr0 hnr hn ih]
-    (exact (And.intro (cfresh-fork-effect-g cells k m owner st kont v (And.left ih) hn) (And.right ih))))
+  (case [fork-effect cells pubs k m st kont v r hl hf hr0 hnr hn ih]
+    (exact (And.intro (cfresh-fork-effect-g cells k m st kont v (And.left ih) hn) (And.right ih))))
   (case [publish cells pubs k p st kont fresh r hl hr0 hpu ih]
     (simp only [sys-publish])
     (exact (And.intro (cfresh-step cells k _ (And.left ih)) (pfresh-publish cells pubs k p st kont fresh (And.left ih) hl (And.right ih)))))

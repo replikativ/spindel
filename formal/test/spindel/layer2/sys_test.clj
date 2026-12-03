@@ -243,16 +243,16 @@
       (is (true? (sys/descendant f 1 4 fuel)) "the fork descends from its parent")
       (is (false? (sys/descendant f 2 4 fuel)))
       (is (false? (sys/descendant f 1 2 fuel)) "a root descends from no other world"))
-    (let [fe (sys/sys-fork-effect cells 2 4 2 (:stamp (first (:runs w0))) 0 7)]
+    (let [fe (sys/sys-fork-effect cells 2 4 (:stamp (first (:runs w0))) 0 7)]
       (is (true? (admits-fork? cells 2 4)))
-      (is (= [true true 2] ((juxt :live :used :parent) (fe 4))) "a fork effect allocates its child"))
+      (is (= [true true 2 2] ((juxt :live :used :parent :owner) (fe 4))) "a fork effect allocates its child, owned by the forking world"))
     (let [inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 2 99 0 w0 true true)) 0 5 2)]
       (is (= [true true 2] ((juxt :live :used :parent) (inst 5))) "an instance too, its parent the publishing cell"))))
 
 ;; `Cell.owner` is the owning world's cell index (transfer, `owned-under` and cleanup joins index the cell table
 ;; with it); the owner scope is separate: a counted marker's scope is `sys-own`'s argument. Fork cell 1 into 3 with
 ;; cell 2 live as well; the root scope id (2) differs from the owning world (1), so a scope passed as owner would
-;; make world 2 the owner.
+;; make world 2 the owner. A fork effect takes no owner argument: its child is owned by the forking world.
 (deftest fork-owner-is-a-world
   (let [it (fn [tag & fs] (into [(o/ctor-idx tag)] fs))
         w0 (:world (en/world-step s/empty-world (it :spawn-top s/root-scope-id 0 (:next-id s/empty-world) [] false)))
@@ -267,8 +267,9 @@
     (is (= 1 (:owner (f 3))))
     (is (true? (sys/cleanup-owned-join f 1 1 3 [3])) "the owning world joins its child")
     (is (false? (sys/cleanup-owned-join f 2 2 3 [3])) "another live world does not")
-    (testing "a counted fork effect: the cell owner is the world, the marker's owner the run's scope"
-      (let [fe (-> cells (sys/sys-fork-effect 1 4 1 (:stamp r) 0 7) (sys/sys-accept 1 4) (sys/sys-own 1 sc 4))]
+    (is (not (str/includes? (ctor-type 'SysReach.fork-effect) "owner")) "the fork effect constructor takes no owner")
+    (testing "a counted fork effect: the cell owner is the forking world, the marker's owner the run's scope"
+      (let [fe (-> cells (sys/sys-fork-effect 1 4 (:stamp r) 0 7) (sys/sys-accept 1 4) (sys/sys-own 1 sc 4))]
         (is (not= 1 sc))
         (is (= 1 (:owner (fe 4))))
         (is (= [sc] (mapv :owner (filter #(= 4 (:child %)) (:forks (:world (fe 1)))))))
@@ -515,12 +516,12 @@
     (doseq [[label cells] [["an unborn instance" unborn] ["an E4-released instance" e4]]]
       (testing label
         (let [f (sys/sys-fork cells 3 4 3 false)
-              fe (sys/sys-fork-effect cells 3 4 3 (:stamp r) 0 7)]
+              fe (sys/sys-fork-effect cells 3 4 (:stamp r) 0 7)]
           (is (= [(cells 3) (cells 4)] [(f 3) (f 4)]) "host fork refused: no child, the source unchanged")
           (is (= [(cells 3) (cells 4)] [(fe 3) (fe 4)]) "fork effect refused"))))
     (testing "a born cell forks (both forms)"
       (let [f (sys/sys-fork born 3 4 3 false)
-            fe (sys/sys-fork-effect born 3 4 3 (:stamp r) 0 7)]
+            fe (sys/sys-fork-effect born 3 4 (:stamp r) 0 7)]
         (is (= w (:world (f 4))) "the child starts from the parent's world")
         (is (= [3 3] [(:parent (f 4)) (:parent (fe 4))]))
         (is (= (born 3) (f 3) (fe 3)) "the parent unchanged")))))
@@ -608,7 +609,7 @@
         k (:id (first (:tasks w)))
         cells (sys/sys-join (c1-cells {1 (c1-cell w)}) 1 (sys/->TaskHandle 1 k))
         f (sys/sys-fork cells 1 2 1 false)
-        fe (sys/sys-fork-effect cells 1 2 1 (:stamp r) 0 7)
+        fe (sys/sys-fork-effect cells 1 2 (:stamp r) 0 7)
         inst (sys/sys-instantiate cells (fn [_] (sys/->Pub 1 99 (:id r) w true true)) 0 2 1)]
     (is (= [k] (pj (cells 1))))
     (is (= [0 0 0] (map #(count (:joins (% 2))) [f fe inst])) "a fork, a fork effect and an instance start with none")
@@ -647,7 +648,7 @@
         r (first (:runs w))
         sc (en/cur-scope w r)
         c0 (c1-cells {1 (c1-cell w)})
-        c1 (-> c0 (sys/sys-fork-effect 1 2 1 (:stamp r) 0 7) (sys/sys-accept 1 2) (sys/sys-own 1 sc 2))]
+        c1 (-> c0 (sys/sys-fork-effect 1 2 (:stamp r) 0 7) (sys/sys-accept 1 2) (sys/sys-own 1 sc 2))]
     {:w w :sc sc :mid (:next-id w) :cells c1}))
 
 (deftest c1c-owned-fork-holds-its-scope
