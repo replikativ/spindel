@@ -133,6 +133,55 @@
                 (is (= :discarded (:status (ygg/status result)))))))))
       (done! owner))))
 
+(deftest a-failed-constructor-retains-parent-stores-until-its-engine-child-exits
+  (with-stores
+    (let [w (root [(dh-system "root")])
+          outer (ygg/fork! w {})
+          parent (:world outer)
+          events (atom [])
+          engine-child (promise)
+          finish-fork (promise)
+          release-requested (promise)
+          finish-release (promise)
+          fork-world! core/fork!
+          release-world! core/release-world!
+          failure (ex-info "creation journal unavailable" {})]
+      (ygg/system parent "root")
+      (register-cleanup-witness! outer "outer" events)
+      (with-redefs [core/fork! (fn [world opts]
+                                 (let [child (fork-world! world opts)]
+                                   (deliver engine-child child)
+                                   (when-not (deref finish-fork 5000 false)
+                                     (throw (ex-info "test did not release the fork" {})))
+                                   child))
+                    core/release-world! (fn [world]
+                                          (when (identical? world (deref engine-child 0 nil))
+                                            (deliver release-requested true)
+                                            (deref finish-release 10000 nil))
+                                          (release-world! world))]
+        (let [constructor (future
+                            (try (ygg/fork! parent {:owner w :journal (fn [_] (throw failure))})
+                                 (catch Throwable t t)))
+              child (deref engine-child 5000 ::timeout)]
+          (try
+            (is (not= ::timeout child))
+            (is (= :pending (:cleanup (ygg/discard! outer {}))))
+            (is (core/complete? parent))
+            (is (some? (ygg/view child "root")) "an unmanaged engine child can still read the inherited store")
+            (is (empty? @events))
+            (deliver finish-fork true)
+            (is (identical? failure (deref constructor 5000 ::timeout)))
+            (is (= true (deref release-requested 5000 ::timeout)))
+            (is (false? (core/complete? child)))
+            (is (= :pending (:cleanup (ygg/await-settlement! outer 50))))
+            (is (empty? @events))
+            (finally
+              (deliver finish-fork true)
+              (deliver finish-release true)))))
+      (is (true? (:acknowledged? (ygg/await-settlement! outer 5000))))
+      (is (= [[:deleted "outer"]] @events))
+      (done! w))))
+
 (deftest abandoning-a-fork-keeps-a-decided-child-reachable-until-its-hook-succeeds
   (with-stores
     (let [w (root [(dh-system "root")])
@@ -178,6 +227,56 @@
              ((juxt :hook-status :acknowledged?) (ygg/await-settlement! f 5000 {:owner :proposal}))))
       (is (nil? (ygg/await-child-settlements! w 5000)))
       (is (= 2 @calls)))))
+
+(deftest false-is-a-settlement-owner
+  (with-stores
+    (let [w (root [(dh-system "root")])
+          f (ygg/fork! w {})
+          calls (atom 0)]
+      (close-world! (:world f))
+      (ygg/transfer! f false {})
+      (is (= :failed
+             (:hook-status (ygg/discard! f {:owner false
+                                            :on-discard (fn [_]
+                                                          (when (= 1 (swap! calls inc))
+                                                            (throw (ex-info "retry hook" {}))))}))))
+      (is (= ::ygg/not-owner (caught #(ygg/recover! f))))
+      (is (= ::ygg/not-owner (caught #(ygg/await-settlement! f 100))))
+      (is (= 1 @calls))
+      (is (true? (:acknowledged? (ygg/await-settlement! f 5000 {:owner false}))))
+      (done! w))))
+
+(deftest a-refused-cascade-does-not-own-a-later-explicit-discard
+  (with-stores
+    (let [w (root [(dh-system "root")])
+          outer (ygg/fork! w {})
+          reject-claim? (atom true)
+          claims (atom 0)
+          calls (atom 0)
+          f (ygg/fork! (:world outer)
+                       {:journal (fn [record]
+                                   (when (= :claimed (:phase record))
+                                     (swap! claims inc)
+                                     (when @reject-claim?
+                                       (throw (ex-info "reject cascade claim" {})))))})]
+      (close-world! (:world f))
+      (reset! reject-claim? false)
+      (ygg/transfer! f :proposal {})
+      (reset! reject-claim? true)
+      (ygg/discard! outer {:close (constantly :delayed)})
+      (is (= 1 @claims))
+      (is (= :transferred (:status (ygg/status f))))
+      (reset! reject-claim? false)
+      (is (= :failed
+             (:hook-status (ygg/discard! f {:owner :proposal
+                                            :on-discard (fn [_]
+                                                          (when (= 1 (swap! calls inc))
+                                                            (throw (ex-info "retry hook" {}))))}))))
+      (done! w)
+      (is (= #{(:id outer)} (set (keys (ygg/await-child-settlements! w 100)))))
+      (is (= 1 @calls))
+      (is (true? (:acknowledged? (ygg/await-settlement! f 5000 {:owner :proposal}))))
+      (is (nil? (ygg/await-child-settlements! w 5000))))))
 
 (deftest root-close-during-a-successful-creation-journal-settles-the-created-fork
   (with-stores
