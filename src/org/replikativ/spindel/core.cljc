@@ -7161,8 +7161,28 @@
   [w s a]
   (loop [x s]
     (cond (nil? x) false
-          (identical? x a) true
-          :else (recur (rv w (g x rw/S-PARENT))))))
+          (same-id? (id-of x) (id-of a)) true
+          :else (recur (when-let [parent (g x rw/S-PARENT)]
+                         (peek-row w parent))))))
+
+(defn owned-task?
+  "Whether `h` names a task in this world whose owner scope lies in the
+   current task run's scope tree. False outside a task body, for borrowed
+   or detached tasks, and for other values. This is a snapshot of ownership."
+  [h]
+  (let [w (processing-world*)
+        r (processing-run*)]
+    (boolean
+     (when (and r (handle? h) (identical? w (anchor-world h))
+                (task? (peek-row w (g r rw/R-OF))))
+       (when-let [scope (g r rw/R-SROW)]
+         (when-let [k (row-view-of w h)]
+           (when (task? k)
+             (when-let [owner (g k rw/OWNER)]
+               (when-not (fn? owner)
+                 (let [owner (peek-row w owner)]
+                   (and (== rw/T-SCOPE (gl owner rw/TYPE))
+                        (within? w owner scope))))))))))))
 
 (defn detach!
   "Q10: re-owns a running task to an outer scope `s` (an explicit scope, or

@@ -61,6 +61,52 @@
              "the child is gone; the outer task stays for its live handle")
          (is (= 6 (core/value t))))))))
 
+(deftest owned-task-uses-the-current-run-scope
+  (checked
+   (let [w (vworld)]
+     (try
+       (binding [core/*world* w]
+         (let [waiting (core/deferred)
+               borrowed (task (await waiting))
+               result
+               (task
+                (let [child (task :done)
+                      detached (task (await waiting))]
+                  (core/detach! detached (core/root-scope w))
+                  (core/with-scope
+                    (let [scoped (task :scoped)]
+                      (await child)
+                      [(core/owned-task? child)
+                       (core/owned-task? scoped)
+                       (core/owned-task? detached)
+                       (core/owned-task? borrowed)
+                       (core/owned-task? (spin :computation))]))))]
+           (is (= [true true false false false] (core/value result 5000 ::timeout)))
+           (is (false? (core/owned-task? borrowed)))))
+       (finally
+         (core/release-world! w)
+         (is (true? (core/await-complete w 5000 false))))))))
+
+(deftest owned-task-refuses-foreign-worlds-and-inherited-handles
+  (let [parent (core/world)
+        foreign (core/world)
+        blocker (core/deferred parent)
+        inherited (binding [core/*world* parent] (task (await blocker)))
+        foreign-task (binding [core/*world* foreign] (task :foreign))
+        fork (core/fork! parent)]
+    (try
+      (binding [core/*world* fork]
+        (let [local-alias (core/in-world fork inherited)
+              result (task [(core/owned-task? foreign-task)
+                            (core/owned-task? inherited)
+                            (core/owned-task? local-alias)
+                            (core/owned-task? (task :local))])]
+          (is (= [false false false true] (core/value result 5000 ::timeout)))))
+      (finally
+        (doseq [w [fork parent foreign]]
+          (core/release-world! w)
+          (is (true? (core/await-complete w 5000 false))))))))
+
 (deftest parked-task-on-deferred
   (checked
    (let [w (vworld)]
