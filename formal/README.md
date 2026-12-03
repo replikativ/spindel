@@ -48,11 +48,30 @@ system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
   quiet-compatible; the host joins are well formed.
 - `sys-reach-rinv` (Z#77, LOC3): in every reachable system, a cell whose fork-local retirement is
   pending has processed no item.
+- `sys-reach-fresh` (a one-state invariant): in every reachable system every live cell and every live
+  publication is marked used (the ghost flag `used`), no live cell is index 0, and cell index 0 is used and
+  its own parent, so `parent = 0` means a root world. That an index is allocated at most once follows from
+  the transition rules, not from the theorem: `SysReach`'s fork, fork effect, instance and publish take an
+  unused index, and no operation clears the flag (drop and dispose keep it).
 
-**Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every state of the MVCC
-row heap reachable by the engine's operations (write, own-copy, create, fork, instance, prune, finish,
-drop, collect), every active world reads every id exactly as the value-copy model has it. So layer 2's
-value copies are a sound abstraction of the way the engine shares rows between forks.
+`sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity checks, gate
+ordering and physical slot assignment are outside its conclusions.
+
+The layer-1 model takes the ids of a T4 or T17 item as one contiguous block (gaps only between items); a body
+fork's fourth id (the child world) is a spec requirement checked by traced replay, while the layer-2 fork
+constructor takes the child index as an independent argument. The completion predicate
+(k + 2) and the publication's wait edge (z + 2) rely on it. The theorems apply to an engine run only when the
+engine's transitions match the model's in the number of ids, their roles and their assignment order. That
+correspondence is open (`docs/readings.md` L2-1b, "Trust boundary" below). The engine draws an item's ids one at a
+time, so a sibling's allocation can fall inside an item. Even with contiguous blocks, two serial mismatches are known
+(T6 id counting, T8 nested restoration order).
+
+**Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every MVCC state reachable by
+`MReach` (whose premises are assumptions on the engine, not derived from `SysReach`), every active
+physical world reads each id of its ghost domain exactly as the ghost value-copy tables (`dom`/`tab`) of
+that state have it. These are MVCC's own ghost value-copy tables. Relating them to layer 2's cells and
+publication bases needs the representation relation of `spindel.layer2.mvcc-refinement`, whose
+preservation is open (see "Layer 2" below).
 
 ## How the step proof works
 
@@ -493,12 +512,15 @@ fork effect of a released world are excluded by a premise of `SysReach`'s `fork`
 released flag). `layer2.mvcc` refines its ghost value-copy tables.
 `layer2.mvcc-refinement` relates those tables to the row domains and encodings of active
 incomplete cells and live publication bases. Under `mv-system-rep`, `mv-related-cell-read`
-and `mv-related-publication-read` give physical read correspondence. The empty world has a
-representation, a physical fork copies it to the child, and pruning preserves the relation
-(`mv-initial-world-rep`, `mv-related-fork-copy`, `mv-related-system-prune`). A semantic drop or
-ready completion corresponds to deactivating its physical slot when the slot is unshared
-(`mv-related-system-drop`, `mv-related-system-finish`). Full simulation still needs the
-reachable slot separation invariant and the correspondence for row edits, release, and publication.
+and `mv-related-publication-read` give physical read correspondence. Two facts are about the
+one-world relation `mv-world-rep` only: the empty world is represented at slot 0
+(`mv-initial-world-rep`), and a physical fork copy represents the source slot's world at the child
+slot (`mv-related-fork-copy`). At system level, pruning preserves `mv-system-rep`
+(`mv-related-system-prune`), and a semantic drop or ready completion corresponds to deactivating
+its physical slot when the slot is unshared (`mv-related-system-drop`, `mv-related-system-finish`).
+Full simulation still needs the reachable slot separation invariant and the correspondence for
+semantic fork, row edits, own-copy, creation, collection, release, publication, instantiation,
+merge and transfer.
 
 ### Progress obligations
 
@@ -537,6 +559,25 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
+- **Ids: model-engine correspondence open** (`docs/readings.md` L2-1b). Ids are fresh and unique in the family.
+  Each item's ids form one contiguous block in the item's stated order (T4: task, run, run scope; T17: resource,
+  activation, wait edge); gaps between items are allowed (`skip`). The model relies on the block: a task's
+  completion reads its run scope at k + 2 (`ledger/task-srow`), a publication names its wait edge z + 2.
+  Contiguity is necessary but not sufficient. The theorems carry over to an engine run only when each of the
+  engine's transitions matches the model's in the number of ids it takes, their roles and the order in which they
+  are assigned. That correspondence is open. Two gaps are known:
+  - *Parallel executors.* The engine draws an item's ids one at a time from the family's shared counter, so a
+    sibling world's allocation can fall inside an item.
+  - *Serial runs with contiguous blocks.* T6 counting: a task's `await-all [d d]` on a delivered deferred takes a
+    consumed id per slot where the model takes one per distinct debtor, and a task awaiting a signal takes no
+    member id where the model allocates a transient wait edge. T8 nested restoration order: the engine restores a
+    validated debtor's edges before its caller's (debtor-first, as spec §3.4 states), and the model restores the
+    caller's first.
+
+  These are correspondence gaps, not counterexamples to the kernel theorems. Block allocation and a chosen spec
+  reading for each serial mismatch are the follow-up engine PR. The oracle compares exact ids where it reads them:
+  on the controlled executor of the generated programs and on the fields the fixed recorded samples carry. It does
+  not certify serialized execution, and it has not compared the two serial examples.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
   (1,133 steps of 54 samples covering 44 of the 52 `Item` kinds, `rerun` included; worlds below 6k

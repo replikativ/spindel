@@ -62,8 +62,8 @@
   (some (fn [{:keys [world log-length act pending? op]}]
           (let [{:keys [res init]} (model world)
                 w (if (zero? log-length) init (nth (:worlds res) (dec log-length)))
-                cell (sys/->Cell w true 0 0 [] false 0 [] false [] [] false false w false)
-                model? (sys/pub-pending (constantly cell) (constantly (sys/->Pub 0 act 0 w true)) 0)]
+                cell (sys/->Cell w true 0 0 [] false 0 [] false [] [] false false w false true)
+                model? (sys/pub-pending (constantly cell) (constantly (sys/->Pub 0 act 0 w true true)) 0)]
             (when (not= pending? model?)
               {:kind :model-replay :event op :world world :commit log-length :engine-pending pending? :model-pending model?})))
         pub-ops))

@@ -7,7 +7,7 @@
 (def ^:private base-fragments
   [:reactive :all :any :scope :cancel :keyed :fork :savepoint :refusal :cleanup :cycle
    :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
-   :redispatch-chain :stale-adoption :stale-result])
+   :redispatch-chain :stale-adoption :stale-result :fork-effect])
 
 ;; Retention-cycle fragments (spec §3.2-3.3, §10.10). Rule R reclaims a
 ;; cycle of references once nothing reaches it, and keeps one a root still
@@ -268,6 +268,17 @@
                 merge-result (emit! instructions parent :merge [child] [seal check])]
             (emit! instructions parent :read [s #{[:ok y]}] [s merge-result]))
           (emit! instructions child :release-world [] [cs])))
+
+      ;; the `(fork)` effect in a task body: the body fork's commit takes four ids (the child's resource,
+      ;; activation and wait edge, then the child world), so its child id is the pre-item counter + 3; the
+      ;; child's copy of the run returns :child, the parent's the delivered value
+      :fork-effect
+      (let [d (add :deferred [] [])
+            t (add :fork-effect [d] [d])
+            child (add :fork-effect-world [t] [t])
+            in-child (emit! instructions child :read [t #{[:ok :child]}] [t child])
+            delivered (add :deliver [d x] [d in-child])]
+        (read! t x delivered))
 
       :savepoint
       (let [t (add :publish [x] [])

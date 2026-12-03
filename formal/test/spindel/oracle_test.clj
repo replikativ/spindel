@@ -618,7 +618,7 @@
   (let [obs (o/read-observations "test/spindel/oracle/log-sample-42-observations.edn")
         rl (log "42-root")
         w0 (peek (:worlds (o/replay rl :family? true :worlds? true)))
-        cell (fn [parent owner kids] (sys/->Cell w0 true parent owner [] false 0 kids false [] [] false false w0 false))
+        cell (fn [parent owner kids] (sys/->Cell w0 true parent owner [] false 0 kids false [] [] false false w0 false true))
         c0 (fn [k] (case (long k) 1 (cell 0 0 [3 4]) 3 (cell 1 1 [5]) 4 (cell 1 1 []) 5 (cell 1 3 []) (cell 0 0 [])))
         rel (fn [cs k] (sys/sys-complete (sys/sys-step cs k [(o/ctor-idx :release-world)]) k))
         c1 (sys/sys-xfer-move (sys/sys-xfer-reserve c0 5 4 [1 3 4 5]) 5 4 [1 3 4 5])
@@ -668,6 +668,29 @@
       (doseq [[k {:keys [res]}] fam]
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k)))
       (is (= [] (o/check-observations spec fam obs)) (str "sample " n ": host observations")))))
+
+;; #413 review, round 2: the fork commit's pre-item counter (`:allocator-before`, as the generated tracer supplies it)
+;; fixes the child's id. A host fork's child takes the counter itself; a body fork `[:fork r c]` first takes the child's
+;; resource, activation and wait edge, so its child takes the counter + 3. Sample 43's root: pre-counter 21,
+;; `[:fork 19 24]`, post-counter 25; its host fork: pre-counter 17, `[:fork-host 17]`.
+(deftest body-fork-pre-counter
+  (let [spec (refusal-specs "43")
+        root (vec (:log (:root spec)))
+        fork-at (:at (:effect spec))
+        host-at (:at (:hostfork spec))
+        with-pre (fn [at n] (assoc-in spec [:root :log] (assoc-in root [at :allocator-before] n)))
+        divergences (fn [sp] (into {} (map (fn [[k {:keys [res]}]] [k (:n-divergences res)])) (o/replay-family sp)))
+        clean {:root 0 :hostfork 0 :effect 0}]
+    (is (= [:fork 19 24] (:item (root fork-at))))
+    (is (= [21 25] [(:next-id (:proj (root (dec fork-at)))) (:next-id (:proj (root fork-at)))])
+        "the parent's counter before and after the body fork")
+    (is (= [:fork-host 17] (:item (root host-at))))
+    (is (= clean (divergences spec)) "archived replay: lower bound only")
+    (is (= clean (divergences (with-pre fork-at 21))) "body fork: child id = pre-counter + 3")
+    (is (= clean (divergences (with-pre host-at 17))) "host fork: child id = pre-counter")
+    (doseq [n [20 22 24]]
+      (is (= 1 (:root (divergences (with-pre fork-at n)))) (str "body fork with pre-counter " n)))
+    (is (= 1 (:root (divergences (with-pre host-at 16)))) "host fork with pre-counter 16")))
 
 (deftest refusal-sample-shapes
   (let [refused (fn [n] (mapv :item (filter #(false? (:accepted %)) (log n))))]
