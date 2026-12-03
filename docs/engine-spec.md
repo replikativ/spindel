@@ -556,7 +556,7 @@ These belong to yggdrasil and dvergr, which build on §9.
 
 ## 1. Vocabulary
 
-- **World** `W`: an isolated state space. Its commits are linearizable.
+- **World** `W`: an isolated state space. Its commits are linearizable ([§5.0](#what-a-caller-can-observe)).
 - **Slice:** a maximal stretch of one run's body between two effects: from
   the run's start or a resume up to the next suspension, return or throw.
 - **D0 – serial world (decided 2026-11-04).**
@@ -1372,6 +1372,36 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   thread.
 - **`swap!`** is an ingress item whose pure function runs in the world
   between slices.
+
+#### What a caller can observe
+
+Each world's committed operations must admit a sequential history consistent with
+their results and with real time. If one operation reports its commit before another
+is invoked on that world, the first precedes the second. Overlapping operations can
+take either order allowed by the transition rules. For asynchronous APIs, distinguish
+the operation that submits work from the operation that performs it.
+
+| Operation | Where the effect becomes visible | What the caller can rely on |
+|---|---|---|
+| `send-world! W f` | Submission places an item in `W`'s ingress. Its body runs when `W` processes that item (H1). | A normal return acknowledges submission. The body may still be pending. |
+| Host `write!` on a signal | An accepted T2 updates the signal in its world. | The call returns the supplied value. Under contention the write may still be queued when the call returns. |
+| Host `fork! W` | The fork takes one cut of the source world in its host item (§8.1). | The returned child's inherited view comes from that cut. Its later reads and writes use its own world. Ownership determines who closes it. |
+| `observe!` | T8 registers the edge in the debtor's world. H3 delivers pending results between items. | The caller receives a withdrawal function. A callback sees the newest pending result for its registration, so several commits can produce one delivery. |
+| Successful `merge!` | One parent item adopts the batch and requests the child's close while holding both gates (§9). | On `true`, every adopted write has committed. Synchronous parent watches run after the batch and the close request, even when a watch re-enters the engine. |
+| `close-world!` | The request is recorded for the target. T21 runs at target ingress. | The returned operation can be observed for the terminal report. That report acknowledges physical completion, including required cleanup and child acknowledgements. |
+
+For example, suppose a parent signal holds 10 and a write of 20 races with a fork.
+If T2 commits before the cut, the child's initial value is 20. If the cut comes
+first, it is 10, even if the child's first read occurs after the parent's write
+has committed. A later write of 30 in the child changes the child's value.
+This example distinguishes the ordering of the fork from the lifetime of the
+inherited view (§8.1).
+
+**Open proof obligation.** Show that the concurrent engine's observable histories
+satisfy this contract, including nested callbacks and operations involving two
+worlds. The formal model supplies atomic transitions. Relating queue and gate
+execution to those transitions is a separate proof obligation.
+[Formal proof agenda](../formal/README.md#runtime-linearizability)
 
 ### 5.1 Transitions
 
