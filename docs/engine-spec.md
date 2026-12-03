@@ -1232,10 +1232,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     thread in a nested entry (a turn run by a host operation from inside
     another world's gate) never waits for a gate: a two-world item it
     reaches is queued on its world again once the thread's outermost gate is
-    left, so it runs at top level. A direct two-world call from a nested
-    entry (inside a host item of the first world) only tries the second
-    gate and refuses if it is held. Metadata jobs and census also only try or hold
-    no other gate.
+    left, so it runs at top level. Code running under both gates of a merge
+    (its resolver or a watch fired by an adopted write) also counts as
+    nested. If a nested merge or transfer reaches its second gate, it
+    tries that gate and refuses the operation if the gate is unavailable.
+    Metadata jobs and census also only try or hold no other gate.
   - **What H2 guarantees:** no deadlock, in the sense of no cycle of
     waits. A thread waits for a gate only inside a top-level two-world item,
     holding exactly one gate that comes before the awaited one, so every

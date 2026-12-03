@@ -7670,7 +7670,9 @@
    in the child are not merged. True when merged. The caller waits for the
    item (as `host-call!`, B7: not from a thread processing another world),
    and the item waits out a turn or metadata job holding the child's gate:
-   neither is a refusal."
+   neither is a refusal. A resolver or watch invoked under both merge gates
+   runs in a nested entry (H2). A nested two-world operation that reaches
+   its second gate only tries it and refuses if it is unavailable."
   ([parent child] (merge! parent child nil))
   ([parent child opts]
    (require-world :merge parent)
