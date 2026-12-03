@@ -329,9 +329,18 @@
    units (ingress items, slices and host callbacks, one unit each) or,
    checked between units, once `:slice-ms` milliseconds have passed (H2;
    nil: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
-   runs the world's drainer and default offloads; it must run every
-   submission asynchronously, never on the submitting thread's stack (H2):
-   a pool with a CallerRunsPolicy is refused."
+   runs the world's drainer, default offloads and op starts; it must run
+   every submission asynchronously, never on the submitting thread's stack
+   (H2). Runtime detection covers the drainer only: a pool with a
+   CallerRunsPolicy is refused here, and a drainer started on the
+   submitting thread inside `execute` is moved to a fresh thread while the
+   submission throws `{:spindel/invalid :executor}`; offloads and op starts
+   run in `execute`, or an executor that waits for its submissions, are not
+   detected. Capacity (H2): work that waits for this world's progress
+   (after-gate callbacks, an offload function, also on a direct `:pool`)
+   must not occupy a worker the next drain needs; a single-worker executor
+   leaves no worker for it, the default (a virtual thread per submission)
+   always does."
   ([] (world {}))
   ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
@@ -6567,7 +6576,11 @@
    outside every world (§4.3). `f` must not call into the world
    synchronously; it may enqueue ingress. It is submitted after the gate, as
    await-op's start: an executor that runs it in the caller still runs it
-   outside the world's processing."
+   outside the world's processing. H2 capacity: an `f` that waits for the
+   world's progress (an item it enqueued) needs the drain to run on another
+   worker than its own: a `:pool` of its own threads, or a world executor
+   with a worker to spare (not a single-worker pool, nor a direct `:pool`
+   on one)."
   [f opts k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]

@@ -1256,9 +1256,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       submission's claim (Z#79).
     - A holder hands off after releasing the gate also when its own item
       throws: a drainer that lost the gate meanwhile relies on it.
-    - A turn hands off before it starts its after-gate actions, which may
-      block their thread (an offload or op start on a direct `:pool`), so
-      queued ingress such an action waits for is drained meanwhile.
+    - A turn hands off before it starts its after-gate actions (completion
+      callbacks, offload and op-start submissions), so a drain is scheduled
+      for the ingress they enqueue.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A
@@ -1267,10 +1267,32 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       them. JVM: a drainer started on the submitting thread inside
       `execute` is detected; it runs on a fresh platform thread instead, and
       the submission throws `{:spindel/invalid :executor}`. A pool with a
-      `CallerRunsPolicy` is refused at world creation. An executor that runs
-      the submission on another thread and waits for it is not detected. An
-      offload `:pool` is not the world's executor: it may run its function
-      in the caller, after the gate.
+      `CallerRunsPolicy` is refused at world creation. That is the whole
+      runtime check: it covers the drainer submission only. A default
+      offload or an op start submitted to an executor that runs it inside
+      `execute`, and an executor that runs a submission on another thread
+      and waits for it, are not detected.
+    - **Capacity contract (work that waits for its world).** After-gate
+      actions run on the thread that released the gate, which may be a
+      worker of the world's executor, after the next drain is scheduled
+      there. An offload's function runs on a worker of the executor it is
+      submitted to: the world's (default), or its `:pool`; a `:pool` that
+      runs its submission inside `execute` (a direct executor) runs it on
+      the after-gate thread itself. Such work must not wait for the progress
+      of its own world (an item it enqueued, a delivery from the world)
+      while it occupies a worker of that world's executor, unless the
+      executor has capacity for one drain beyond all such waiting work: the
+      scheduled drain may need the very worker the waiting work holds. A
+      single-worker executor (a one-thread fixed pool, a `ForkJoinPool` of
+      parallelism 1) satisfies the executor contract above; with it, work
+      that waits for its world strands the drain until the wait ends (a
+      bounded wait returns without the result). The default JVM executor
+      (a virtual thread per submission) always has that capacity. An
+      offload `:pool` other than the world's executor, which runs the
+      function on its own threads, keeps the function off the world's
+      workers. This is a contract, not a check: the engine dispatches
+      after-gate work on the releasing thread at no extra cost and does not
+      detect a violation.
   - No host thread ever blocks on a world.
   - **Throws belong to their caller (Z#78).** An item that its own caller
     processes inline throws to that caller. A queued item processed by
