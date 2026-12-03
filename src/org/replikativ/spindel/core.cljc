@@ -492,8 +492,10 @@
    closed signal, else nil. Decided by provenance (`hs/engine-kind`): the
    value itself is not read."
   [x]
+  ;; `=` on the registered kind (an engine keyword or nil): CLJS keywords
+  ;; are not interned objects
   (let [k (hs/engine-kind x)]
-    (cond (identical? k :cancelled) 1 (identical? k :closed) 2)))
+    (cond (= k :cancelled) 1 (= k :closed) 2)))
 
 (defn- lexical-failure
   "Z#66: the error that carries a body failure (its cause) and the cleanup
@@ -504,7 +506,7 @@
 (defn- lexical-failure?
   "Whether `x` is the engine's lexical failure wrapper (provenance; not read)."
   [x]
-  (identical? :lexical (hs/engine-kind x)))
+  (= :lexical (hs/engine-kind x)))
 
 (defn- lexical-parts
   "The engine-owned fields of the engine's lexical failure wrapper `x`:
