@@ -692,10 +692,11 @@ effect's four). It does not establish that the model's results apply to an engin
 transition to match the model's in the number of ids, their roles and their assignment order, and the other
 reachability premises (L2-2). This correspondence is open. Two serial executions disagree even with contiguous blocks
 and no sibling running (review of #413, round 3):
-- *T6 counting.* A task's `await-all [d d]` on a delivered deferred `d`, at base 20: the engine takes the activation
-  20 and consumes 21 and 22, one per slot, because a consumed slot stores no edge in `by-debtor`
-  (`core.cljc` `await-group!`); it ends at 23. The model wires one member per distinct debtor and both slots share it
-  (`await-wire` over `nat-distinct`): 20 and 21, ending at 22. In the other direction, a task awaiting a non-deferred
+- *T6 counting.* A task's `await-all [d d]` on a delivered deferred `d`, at base 20: the engine at `4b225627` took the activation
+  20 and consumed 21 and 22, one per slot, because `await-group!` remembered only retained edges. It ended at 23. The model wires one member per distinct debtor and both slots share it
+  (`await-wire` over `nat-distinct`): 20 and 21, ending at 22. The runtime now remembers the first slot even when its edge is consumed.
+  With one delivered deferred at activation id 7, strict replay checks that both sides end at 9 and the task returns both values.
+  A task awaiting a non-deferred
   signal takes only the activation in the engine (`await-one!`, `await-group!`: "a task reads a signal once"), while
   the model also allocates the transient wait edge (`await-edge`, filled and removed in the same commit).
 - *T8 nested restoration order.* Observing a valid idle computation C whose only validity debtor is a valid idle
@@ -706,7 +707,7 @@ and no sibling running (review of #413, round 3):
 
 These are counterexamples to exact correspondence, not to the kernel theorems. Each needs a chosen spec reading and a
 change on one side; that and block allocation are the follow-up engine PR, after the in-flight `core.cljc` branches.
-Neither example has been compared at the replay boundary yet.
+Strict replay reproduces the signal discrepancy at the await commit and the T8 discrepancy in the creditor and debtor fields of the two restored edges.
 
 What the oracle checks. It compares exact ids where it reads them, so it checks contiguity only through the fields
 and allocator cuts it reaches: `align` (recorded
@@ -737,7 +738,7 @@ Assessment: **open** (2026-12-02): per-item contiguity is a specification requir
 does not yet meet on a parallel executor. Block allocation is necessary but does not close L2-1b. The theorems carry
 over to an engine run only when the engine's transitions match the model's in count, roles and assignment order, and
 that correspondence is open, with two known serial mismatches (T6 counting, T8 nested restoration order). The
-follow-up engine PR chooses a spec reading for each and compares both examples at the replay boundary. The model and
+remaining T6 case concerns signal reads. The follow-up needs to settle that reading and the T8 restoration order. The model and
 the theorems are unchanged.
 
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are

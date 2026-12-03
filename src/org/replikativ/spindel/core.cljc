@@ -2857,12 +2857,13 @@
           (dotimes [i n]
             (let [d (row-of (nth ds i))]
               (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))))
-          ;; Member edges in debtor-list order. A repeated debtor shares its edge.
+          ;; A repeated debtor shares its first slot's member, including an
+          ;; edge-less ready read whose member ID was consumed immediately.
           (dotimes [i n]
             (let [d (row-of (nth ds i))
-                  prev (when by-debtor (hs/mget by-debtor d))]
+                  first-i (when by-debtor (hs/mget by-debtor d))]
               (cond
-                prev (aset members i prev)
+                (some? first-i) (aset members i (aget members first-i))
                 in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
                            (when (or track? reused?) (s! e rw/E-TRACK track?))
                            ;; §4.4: an interval has a baseline exactly when
@@ -2885,10 +2886,8 @@
                 (and (source? d) (not (deferred? d))) nil       ; a task reads a signal once
                 (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
                 :else (aset members i (link! w rw/EK-WAIT nil d at)))
-              ;; Edge-less reads retain their per-slot T6 allocation behaviour.
-              (when (and by-debtor (nil? prev))
-                (when-let [edge (aget members i)]
-                  (hs/mput! by-debtor d edge)))))
+              (when (and by-debtor (nil? first-i))
+                (hs/mput! by-debtor d i))))
       ;; Fast path: settled members fill their slots in this commit.
           (let [remaining (volatile! n)
                 winner (volatile! nil)
