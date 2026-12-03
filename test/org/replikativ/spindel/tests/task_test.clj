@@ -87,6 +87,26 @@
          (core/release-world! w)
          (is (true? (core/await-complete w 5000 false))))))))
 
+(deftest owned-task-refuses-foreign-worlds-and-inherited-handles
+  (let [parent (core/world)
+        foreign (core/world)
+        blocker (core/deferred parent)
+        inherited (binding [core/*world* parent] (task (await blocker)))
+        foreign-task (binding [core/*world* foreign] (task :foreign))
+        fork (core/fork! parent)]
+    (try
+      (binding [core/*world* fork]
+        (let [local-alias (core/in-world fork inherited)
+              result (task [(core/owned-task? foreign-task)
+                            (core/owned-task? inherited)
+                            (core/owned-task? local-alias)
+                            (core/owned-task? (task :local))])]
+          (is (= [false false false true] (core/value result 5000 ::timeout)))))
+      (finally
+        (doseq [w [fork parent foreign]]
+          (core/release-world! w)
+          (is (true? (core/await-complete w 5000 false))))))))
+
 (deftest parked-task-on-deferred
   (checked
    (let [w (vworld)]
