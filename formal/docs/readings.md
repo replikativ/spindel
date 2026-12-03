@@ -653,26 +653,59 @@ Assessment: **spec aligned** (decided 2026-12-02).
 
 Assessment: **sound**, closed 2026-12-01 (finding F1).
 
-**L2-1b. The ids one item takes are consecutive.**
+**L2-1b. The ids one item takes are consecutive in the model, not in the engine.**
 - The model allocates the ids of one item from `next-id` upward: T17 (`arm`) takes the resource Z = fresh, its
   activation fresh + 1 and the wait edge fresh + 2 (`formal/src/spindel/engine.clj`, the T17 comment and `arm-pub-rows`,
-  whose own-publication row names the edge as z + 2); other multi-id items do the same, and the oracle's `align`
-  assumes an item takes at most 8 consecutive ids.
+  whose own-publication row names the edge as z + 2); T4 takes task, run and run scope at fresh, fresh + 1 and
+  fresh + 2, and the other multi-id items do the same. Between items a world's `next-id` may jump (`bump`, L2-1).
 - The engine allocates them one at a time from the family's shared counter (`alloc-id!`, an `AtomicLong` per family,
   `src/org/replikativ/spindel/core.cljc`): `arm-and-park!` calls `new-resource!`, then `alloc-id!` for the activation,
   then `link!` for the edge, under the world's gate only. Sibling worlds of a family hold separate gates, so on a
-  parallel executor a sibling's allocation can fall between them. The ids stay unique and fresh, but no longer
-  consecutive.
-- The oracle cannot reach that interleaving: its generated programs run on a controlled executor that runs one
-  runnable per turn (`formal/test/spindel/oracle/generated/driver.cljc`, `scheduler`), and a commit does not yield
-  inside it. All 56 accepted `[:arm ...]` commits in the 228 recorded logs under `formal/test/spindel/oracle/` have
-  their activation at z + 1 and their wait edge at z + 2 (checked 2026-12-02 by scanning the projections).
+  parallel executor a sibling's allocation can fall between them. The ids stay unique, fresh and in the stated
+  order, but not consecutive.
 
-Assessment: **needs sign-off**. The model's theorems use freshness and uniqueness of ids, not their arithmetic, but
-no renaming theorem carries them to a non-consecutive allocation, and exact replay of a log recorded under a parallel
-executor would diverge at such an item. Options: the engine takes an item's ids as one block (`getAndAdd` of the
-item's count, then `link-id!` as already done for the model's order), or the items carry their ids and the model
-reads them.
+Resolution: ids are opaque. The specification requires of an id only that it is fresh from the family allocator
+(never allocated before in the family, so different from every id any world of the family holds, and never reused)
+and, for an item that takes several, that it takes them in the stated order (§1 Z#55, §5.1 T17). Consecutiveness is
+model-internal, and the theorems are stated in spec terms, without it. The model uses the canonical allocation: the
+family's items in commit order, each taking consecutive ids. The engine refines the model up to a bijective renaming
+of ids within a family, which maps each engine id to the canonical id of the same allocation. The renaming preserves
+the order of the ids that any one world holds: a world's items run one at a time under its gate, and a derived world
+(fork, fork effect, instance) allocates its own ids after the ids it inherits. No operation brings ids allocated in
+one world into another world that runs concurrently with it: a merge writes values to the sources the child
+inherited at its fork (`merge-writes` over `diff`), and a transfer changes a cell's owner (a cell index, not an id).
+This is an argument on the model's definitions (checked below), not a theorem: no theorem states the renaming.
+The option of allocating each item's ids as one block in the engine is not taken; the engine is unchanged.
+
+What was checked (2026-12-02):
+- Theorems. No headline (`spindel.trust-test/headlines`) mentions id arithmetic. Items carry their first id and are
+  refused unless it is `next-id`; `well-formed` asks that ids are unique and in `(0, next-id)` (`id-in-range`); both
+  hold of the canonical ids. Gaps between items are admitted, not required: `inv-bump`, and the `skip` constructors
+  of `WorldReach` and `SysReach`. Layer 2's cell and publication indices are not family ids, and `spindel.layer2.mvcc`
+  orders by its own per-world ordinals and uses ids only as keys.
+- Order. The model compares ids by order in five places, each over the ids of one world: T11's tie-break by least
+  edge id and the Z#59 cut of same-site siblings with a greater id (`earliest`, `site-before`, `suffix-edge`), the
+  first armed waiter of a source (`oldest-waiter`, `min-id`), the innermost open explicit scope as the largest id
+  (`cur-scope`), the stable run order of close failures (`report-failure`), and a join handle's task between the
+  reserved root scope id and the target world's `next-id` (`join-ok`). An order-preserving renaming within each world
+  that fixes the reserved ids keeps all five. The other comparisons of ids in the invariant's parts and the progress
+  measures are with `next-id` (an id is allocated), which the canonical ids satisfy.
+- Oracle. The oracle compares exact ids, so it checks the exact allocation, not the renaming: `align` (recorded family
+  logs: the item ends at the projection's `next-id` from the allocator found), `allocator-trace` and `:allocator-before`
+  (generated programs: the family's previous commit ends where the next one starts), the `[:fork-host c]`/`[:fork r c]`
+  bump check, the `:next-id` of a refused await's snapshot, `fork-effect`'s child ids from z = `next-id`, and the
+  `track` adapter's `fresh`. These are checks of the allocation under the executors the oracle uses, not dependencies
+  of a theorem. The generated programs and the determinism gate run on the controlled executor
+  (`formal/test/spindel/oracle/generated/driver.cljc`, `scheduler`: one runnable per turn, a commit does not yield
+  inside it), where allocation is serialized. The recorded samples (`formal/test/spindel/oracle/gen/`) ran on the
+  default executor; they are fixed recordings in which every item took consecutive ids: all 56 accepted
+  `[:arm ...]` commits in the 228 recorded logs have their activation at z + 1 and their wait edge at z + 2, and the
+  replay, which compares id-keyed tables, passes on them. A re-recorded sample in which a sibling interleaves inside an
+  item would diverge at that item (the oracle has no replay up to renaming); it would be recorded again, and the
+  model would not change.
+
+Assessment: **resolved** (decided 2026-12-02): ids are opaque; the engine refines the model up to an order-preserving
+renaming of ids within a family; the spec (§2, "Ids") and `formal/README.md` (trust boundary) say so.
 
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:

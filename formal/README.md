@@ -550,6 +550,15 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   (id-keyed tables) and every refusal. On every accepted step it checks Rule R's flags and the
   executable invariants `inv-all` and `lit-all` (tripwires). `inv` itself is evaluated on every world of
   samples 4, 5 and 13 (`top_test`), not on every replayed world. A divergence fails the test.
+- **Ids are opaque** (`docs/readings.md` L2-1b). The model gives the ids of one item consecutively, in the
+  canonical allocation (the family's items in commit order). The engine draws them one at a time from the
+  family's shared counter, so on a parallel executor a sibling world's allocation can fall between them. The
+  theorems use only freshness, uniqueness and the order of the ids one world holds, so the engine refines the
+  model up to a bijective renaming of ids within a family that preserves that order. This is an argument on the
+  model's definitions, not a theorem. The oracle compares exact ids, not ids up to renaming, so it checks the
+  allocation only where it is serialized: the generated programs and the determinism gate run on the controlled
+  executor, and the recorded samples are fixed logs in which every item took consecutive ids. A sample
+  re-recorded with an interleaving inside an item would diverge there.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
   (1,133 steps of 54 samples covering 44 of the 52 `Item` kinds, `rerun` included; worlds below 6k
