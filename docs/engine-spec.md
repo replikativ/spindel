@@ -2394,8 +2394,10 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - The model and its proofs load together; namespaces are grouped by topic
      (2026-11-18); a definitions-only namespace for a fast oracle gate is
      still open.
-   - The engine writes a test-only commit log. Each item carries the stamps
-     and ids the engine allocated, and the model checks their freshness.
+   - The engine writes a test-only commit log. It records item-specific
+     stamps and ids, and replay checks the recorded fields against the model.
+     Ids an item draws but does not record (a body fork's transient carrier
+     resource, activation and edge) are not checked.
      The replay compares ids exactly where it reads them. The generated
      programs run on a controlled executor that serializes allocation. For
      the recorded samples, the recorded fields agree with replay and the

@@ -657,8 +657,9 @@ Assessment: **sound**, closed 2026-12-01 (finding F1).
 - The model allocates the ids of one item from `next-id` upward: T17 (`arm`) takes the resource Z = fresh, its
   activation fresh + 1 and the wait edge fresh + 2 (`formal/src/spindel/engine.clj`, the T17 comment and `arm-pub-rows`,
   whose own-publication row names the edge as z + 2); T4 takes task, run and run scope at fresh, fresh + 1 and
-  fresh + 2; a fork effect takes the child's resource, activation and wait edge, then the child world's id (the
-  oracle's `fork-effect`, `body-fork-ids`); the other multi-id items do the same. Between items a world's `next-id`
+  fresh + 2; a fork effect takes the child's resource, activation and wait edge, then the child world's id. The
+  fourth id is the spec's requirement and the oracle's traced check (`fork-effect`, `body-fork-ids`); the layer-2
+  fork constructor takes the child index `m` as an independent argument, so it cannot be derived from `SysReach`; the other multi-id items do the same. Between items a world's `next-id`
   may jump (`bump`, L2-1): sibling worlds of the family draw from the same counter.
 - The specification (§2, "Ids") requires this: an id is fresh (never allocated before in the family, so different
   from every id any world of the family holds, and never reused); an item that takes several ids takes them as one

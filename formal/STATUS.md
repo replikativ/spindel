@@ -19,8 +19,10 @@ The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constr
 engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
 spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
-checks, gate ordering and physical slot assignment are outside its conclusions. The model gives each item's
-ids as one contiguous block (gaps only between items). The theorems carry over to an engine run only when the
+checks, gate ordering and physical slot assignment are outside its conclusions. The layer-1 model takes the
+ids of a T4 or T17 item as one contiguous block (gaps only between items); a body fork's child-world id is a
+spec requirement checked by traced replay, not a consequence of the layer-2 fork constructor, which takes the
+child index as an independent argument. The theorems carry over to an engine run only when the
 engine's transitions match the model's in id count, roles and assignment order; that correspondence is open
 (docs/readings.md L2-1b): the engine does not yet allocate per-item blocks on a parallel executor, and two serial
 mismatches are known (T6 id counting, T8 nested restoration order).

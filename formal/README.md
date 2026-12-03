@@ -57,7 +57,9 @@ system of cells, each holding one layer-1 world (`spindel.layer2.sys`).
 `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity checks, gate
 ordering and physical slot assignment are outside its conclusions.
 
-The model gives each item's ids as one contiguous block (gaps only between items), and the completion predicate
+The layer-1 model takes the ids of a T4 or T17 item as one contiguous block (gaps only between items); a body
+fork's fourth id (the child world) is a spec requirement checked by traced replay, while the layer-2 fork
+constructor takes the child index as an independent argument. The completion predicate
 (k + 2) and the publication's wait edge (z + 2) rely on it. The theorems apply to an engine run only when the
 engine's transitions match the model's in the number of ids, their roles and their assignment order. That
 correspondence is open (`docs/readings.md` L2-1b, "Trust boundary" below). The engine draws an item's ids one at a
