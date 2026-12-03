@@ -334,7 +334,7 @@
      :at 0,
      :debtor 3}},
    :cleanup {}}}
- {:item [:complete 6 1 12],
+ {:item [:complete 6 1 10 :changed],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -364,7 +364,7 @@
      :basis [],
      :adoption nil,
      :inputs [4 5 6],
-     :result [:ok 12],
+     :result [:ok 10],
      :handles 1,
      :version 1,
      :body 7,
@@ -397,7 +397,7 @@
      :at 0,
      :debtor 3}},
    :cleanup {}}}
- {:item [:write 3 10],
+ {:item [:write 3 11],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -407,7 +407,7 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 10,
+     :state 11,
      :version 1,
      :open true,
      :handles 1}},
@@ -427,7 +427,7 @@
      :basis [],
      :adoption nil,
      :inputs [4 5 6],
-     :result [:ok 12],
+     :result [:ok 10],
      :handles 1,
      :version 1,
      :body 7,
@@ -472,7 +472,7 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 10,
+     :state 11,
      :version 1,
      :open true,
      :handles 1}},
@@ -492,7 +492,7 @@
      :basis [],
      :adoption nil,
      :inputs [4 5 6],
-     :result [:ok 12],
+     :result [:ok 10],
      :handles 1,
      :version 1,
      :body 7,
@@ -528,7 +528,7 @@
      :at 0,
      :debtor 4},
     8
-    {:baseline [10 1],
+    {:baseline [11 1],
      :marked false,
      :cont 9,
      :phase :armed,
@@ -550,7 +550,7 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 10,
+     :state 11,
      :version 1,
      :open true,
      :handles 1}},
@@ -570,7 +570,7 @@
      :basis [],
      :adoption nil,
      :inputs [4 5 6],
-     :result [:ok 12],
+     :result [:ok 10],
      :handles 1,
      :version 1,
      :body 7,
@@ -606,7 +606,7 @@
      :at 0,
      :debtor 4},
     8
-    {:baseline [10 1],
+    {:baseline [11 1],
      :marked false,
      :cont 9,
      :phase :armed,
@@ -616,7 +616,7 @@
      :at 0,
      :debtor 3}},
    :cleanup {}}}
- {:item [:complete 9 1 14],
+ {:item [:complete 9 1 12 :equal],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -626,7 +626,7 @@
    {3
     {:owner 2,
      :kind :signal,
-     :state 10,
+     :state 11,
      :version 1,
      :open true,
      :handles 1}},
@@ -646,7 +646,7 @@
      :basis [],
      :adoption nil,
      :inputs [4 5 6],
-     :result [:ok 12],
+     :result [:ok 10],
      :handles 1,
      :version 1,
      :body 7,
@@ -669,7 +669,7 @@
      :at 0,
      :debtor 4},
     8
-    {:baseline [10 1],
+    {:baseline [11 1],
      :marked false,
      :cont 9,
      :phase :armed,

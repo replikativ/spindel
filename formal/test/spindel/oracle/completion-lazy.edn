@@ -334,7 +334,7 @@
      :at 0,
      :debtor 3}},
    :cleanup {}}}
- {:item [:complete 6 1 10],
+ {:item [:complete 6 1 10 :changed],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -616,7 +616,7 @@
      :at 0,
      :debtor 3}},
    :cleanup {}}}
- {:item [:complete 9 1 12 :host-equal],
+ {:item [:complete 9 1 12 :equal],
   :accepted true,
   :proj
   {:scopes {2 {:parent nil, :kind :root, :open true}},

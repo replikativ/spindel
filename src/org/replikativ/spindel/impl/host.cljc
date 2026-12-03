@@ -23,6 +23,14 @@
   #?(:clj (mapv (fn [^java.util.Map$Entry e] [(.getKey e) (.getValue e)]) (.entrySet ^java.util.Map m))
      :cljs (mapv vec (es6-iterator-seq (.entries m)))))
 
+;; JVM marker interfaces of engine-made errors (core: the cancelled and closed
+;; signals, the lexical cleanup-failure wrapper). An engine error is a proxy
+;; that also implements one, so the verification journal tells them apart by
+;; class alone (§11.4). Here, not in core: reloading core keeps the classes.
+#?(:clj (definterface CancelledSignal))
+#?(:clj (definterface ClosedSignal))
+#?(:clj (definterface LexicalFailure))
+
 ;; A weak identity map: keys are held weakly and compared by identity, so a
 ;; lookup never calls a key's own hashCode or equals (user code). JVM: a
 ;; WeakHashMap compares by equals; here the key is wrapped in a weak

@@ -19,6 +19,7 @@
             [is.simm.partial-cps.runtime :as pr]
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
             #?(:clj [org.replikativ.spindel.impl.cps :as ms]))
+  #?(:clj (:import (org.replikativ.spindel.impl.host CancelledSignal ClosedSignal LexicalFailure)))
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]]
                             [org.replikativ.spindel.core :refer [gated commit! receipt-commit! rv ingress-body]])))
 
@@ -374,9 +375,10 @@
        (s! w rw/W-REG (hs/lmap)))
      (when verify?
        (s! w rw/W-LOG (alist))
-       (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)   ; reserved: 1 ::cancelled, 2 ::closed
-                                      [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (hs/weak-id-map) n])
-                            :cljs [(volatile! {::cancelled 1 ::closed 2}) (hs/weak-id-map) (volatile! 2)]))
+       ;; intern-opaque!: [strong weak counter]; reserved 1 cancelled, 2 closed
+       (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)
+                                      [(java.util.IdentityHashMap.) (hs/weak-id-map) n])
+                            :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
      (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0))
@@ -430,31 +432,79 @@
      [w & body]
      `(host! ~w (fn [] ~@body))))
 
+;; Engine-made errors the verification journal classifies (§11.4) without
+;; reading them: the cancelled and closed signals (their reserved IDs) and the
+;; lexical cleanup-failure wrapper (Z#66). JVM: each is a proxy that also
+;; implements one of the marker interfaces of impl/host, so its class is the
+;; engine's own (a proxy of ExceptionInfo alone has another class). JS: an
+;; engine-owned WeakMap records the kind of each such object; a lookup runs
+;; no Proxy trap.
+#?(:cljs (def ^:private engine-made (js/WeakMap.)))
+
+#?(:cljs
+   (defn- traceless-ex-info
+     "ExceptionInfo copies `.stack` from a new Error, which makes V8 capture
+      and format the frames; the limit is 0 only while this one is made (its
+      `.stack` is the header line)."
+     [msg data]
+     (let [limit (.-stackTraceLimit js/Error)]
+       (set! (.-stackTraceLimit js/Error) 0)
+       (try (ex-info msg data)
+            (finally (set! (.-stackTraceLimit js/Error) limit))))))
+
 (defn- control-ex
   "An engine control signal (cancelled, closed, released, forked, unborn):
    an ExceptionInfo without a stack trace. It is a signal, not a fault, and
    the engine makes one per affected entity: a trace each cost ~1.5 KB per
-   retained row (foerster: ~150 MB). On JS, ExceptionInfo copies `.stack`
-   from a new Error, which makes V8 capture and format the frames; the limit
-   is 0 only while this signal is made (its `.stack` is the header line)."
+   retained row (foerster: ~150 MB)."
   [msg data]
   #?(:clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
-     :cljs (let [limit (.-stackTraceLimit js/Error)]
-             (set! (.-stackTraceLimit js/Error) 0)
-             (try (ex-info msg data)
-                  (finally (set! (.-stackTraceLimit js/Error) limit))))))
+     :cljs (traceless-ex-info msg data)))
 
 (defn cancelled-ex
   "The error a cancelled entity's creditors and cleanup slices receive."
   [reason]
-  (control-ex "cancelled" {:spindel/cancelled reason}))
+  #?(:clj (proxy [clojure.lang.ExceptionInfo CancelledSignal] ["cancelled" {:spindel/cancelled reason}]
+            (fillInStackTrace [] this))
+     :cljs (let [e (traceless-ex-info "cancelled" {:spindel/cancelled reason})]
+             (.set engine-made e :cancelled)
+             e)))
 
 (defn cancelled? [t] (some? (:spindel/cancelled (ex-data t))))
 
 (defn closed-ex
   "The error a waiter on a closed source without a value receives (Z#53)."
   []
-  (control-ex "source closed" {:spindel/closed true}))
+  #?(:clj (proxy [clojure.lang.ExceptionInfo ClosedSignal] ["source closed" {:spindel/closed true}]
+            (fillInStackTrace [] this))
+     :cljs (let [e (traceless-ex-info "source closed" {:spindel/closed true})]
+             (.set engine-made e :closed)
+             e)))
+
+(defn- control-id
+  "§11.4 control channel: 1 for an engine cancelled signal, 2 for an engine
+   closed signal, else nil. Decided by the engine's own class (JVM) or
+   registry (JS): the value itself is not read."
+  [x]
+  #?(:clj (cond (instance? CancelledSignal x) 1 (instance? ClosedSignal x) 2)
+     :cljs (let [k (.get engine-made x)]
+             (cond (keyword-identical? k :cancelled) 1 (keyword-identical? k :closed) 2))))
+
+(defn- lexical-failure
+  "Z#66: the error that carries a body failure (its cause) and the cleanup
+   failures after it (`:spindel/cleanup-failures`)."
+  [failures cause]
+  #?(:clj (proxy [clojure.lang.ExceptionInfo LexicalFailure]
+                 ["lexical cleanup failed" {:spindel/cleanup-failures failures} cause])
+     :cljs (let [e (ex-info "lexical cleanup failed" {:spindel/cleanup-failures failures} cause)]
+             (.set engine-made e :lexical)
+             e)))
+
+(defn- lexical-failure?
+  "Whether `x` is the engine's lexical failure wrapper (not read)."
+  [x]
+  #?(:clj (instance? LexicalFailure x)
+     :cljs (keyword-identical? :lexical (.get engine-made x))))
 
 #?(:clj
    (defmacro ^:no-doc rv
@@ -797,91 +847,28 @@
 
 (defn ^:no-doc logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
-#?(:clj (def ^:private control-ex-class (class (control-ex "" {}))))
-
-(defn- control-key
-  "The engine-owned representation of a control signal the engine made
-   (cancelled, closed), else nil. Only the engine's own exception type is
-   read: a payload's ex-data is user code."
-  [x]
-  (when #?(:clj (identical? control-ex-class (class x))
-           :cljs (identical? ExceptionInfo (type x)))
-    (let [data #?(:clj (.getData ^clojure.lang.ExceptionInfo x) :cljs (.-data x))]
-      (cond (:spindel/cancelled data) ::cancelled
-            (:spindel/closed data) ::closed))))
-
-#?(:clj
-   (def ^:private trusted-colls
-     "Clojure's own persistent collection classes, exact (no subclass): their
-      traversal runs no user code and their structure is finite and realized."
-     #{clojure.lang.PersistentVector clojure.lang.MapEntry
-       clojure.lang.PersistentArrayMap clojure.lang.PersistentHashMap clojure.lang.PersistentTreeMap
-       clojure.lang.PersistentHashSet clojure.lang.PersistentTreeSet
-       clojure.lang.PersistentList (class ())}))
-
-(defn- scalar-key
-  "Verify mode: the structural key of a trusted scalar, canonical so that two
-   keys are equal iff the values are `=` (JVM: integer types and floating
-   types each compare by value, -0.0 = 0.0, BigDecimal by compareTo); nil for
-   a value that is not a trusted scalar, or a NaN (never `=` to another NaN:
-   interned by identity)."
-  [x]
-  #?(:clj (let [c (class x)]
-            (cond (or (identical? c String) (identical? c clojure.lang.Keyword) (identical? c clojure.lang.Symbol)
-                      (identical? c Boolean) (identical? c Character) (identical? c clojure.lang.Ratio))
-                  x
-                  (identical? c Long) x
-                  (or (identical? c Integer) (identical? c Short) (identical? c Byte)) (long x)
-                  (or (identical? c clojure.lang.BigInt) (identical? c java.math.BigInteger))
-                  (let [b (biginteger x)] (if (< (.bitLength b) 64) (.longValue b) (bigint b)))
-                  (or (identical? c Double) (identical? c Float))
-                  (let [d (double x)] (cond (Double/isNaN d) nil (== d 0.0) 0.0 :else d))
-                  (identical? c java.math.BigDecimal) (.stripTrailingZeros ^java.math.BigDecimal x)
-                  :else nil))
-     :cljs (when (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x)) x)))
-
-(defn- trusted-coll? [x]
-  #?(:clj (contains? trusted-colls (class x))
-     :cljs (let [t (type x)]
-             (or (identical? t PersistentVector) (identical? t MapEntry)
-                 (identical? t PersistentArrayMap) (identical? t PersistentHashMap) (identical? t PersistentTreeMap)
-                 (identical? t PersistentHashSet) (identical? t PersistentTreeSet)
-                 (identical? t List) (identical? t EmptyList)))))
-
-(declare intern-opaque!)
-
-(defn- coll-key [w x]
-  ;; Keep only shape and interned members, including when a collection's
-  ;; metadata retains an identity object. Lists and vectors compare equally.
-  (cond
-    (map? x) [:map (into {} (map (fn [[k v]] [(intern-opaque! w k) (intern-opaque! w v)])) x)]
-    (set? x) [:set (into #{} (map #(intern-opaque! w %) x))]
-    :else [:seq (mapv #(intern-opaque! w %) x)]))
-
-(defn ^:no-doc trusted-value?
-  "Verify mode: whether `x` interns structurally (its Nat decides `=`): nil,
-   a trusted scalar, an engine control signal, or a trusted collection."
-  [x]
-  (or (nil? x) (some? (scalar-key x)) (some? (control-key x)) (trusted-coll? x)))
-
 (defn ^:no-doc intern-opaque!
-  "Verify mode: the Nat for an opaque value. Trusted scalars and Clojure's
-   own persistent collections (exact types) intern structurally, a
-   collection by its members' Nats; engine control signals by their kind.
-   Every other value, subclasses included, interns by identity, held weakly:
-   no user code runs (§11.4)."
+  "Verify mode: the Nat for an opaque value (§11.4). nil is 0, the engine's
+   cancelled and closed signals are 1 and 2 (`control-id`), and every other
+   value interns by identity: it is never hashed, compared, traversed or
+   forced, so no user code runs. Objects are held weakly, except JVM
+   keywords: they are interned objects, and a strong hold keeps their ID
+   independent of collection. JS primitives have no identity and key by
+   value (a Map, SameValueZero)."
   [w x]
   (if (nil? x)
     0
-    (let [[strong weak n] (g w rw/W-INTERN)
-          next! #?(:clj #(let [^longs n n] (aset n 0 (inc (aget n 0)))) :cljs #(vswap! n inc))
-          ;; scalar-key may be false (a Boolean): test with some?
-          k (let [sk (scalar-key x)]
-              (if (some? sk) sk (or (control-key x) (when (trusted-coll? x) (coll-key w x)))))]
-      (if (some? k)
-        #?(:clj (or (.get ^java.util.Map strong k) (let [v (next!)] (.put ^java.util.Map strong k v) v))
-           :cljs (or (get @strong k) (let [v (next!)] (vswap! strong assoc k v) v)))
-        (or (hs/wid-get weak x) (let [v (next!)] (hs/wid-put! weak x v) v))))))
+    (or (control-id x)
+        (let [[strong weak n] (g w rw/W-INTERN)
+              next! #?(:clj #(let [^longs n n] (aset n 0 (inc (aget n 0)))) :cljs #(vswap! n inc))]
+          #?(:clj (if (identical? clojure.lang.Keyword (class x))
+                    (or (.get ^java.util.IdentityHashMap strong x)
+                        (let [v (next!)] (.put ^java.util.IdentityHashMap strong x v) v))
+                    (or (hs/wid-get weak x) (let [v (next!)] (hs/wid-put! weak x v) v)))
+             :cljs (let [t (js* "typeof ~{}" x)]
+                     (if (or (identical? t "object") (identical? t "function"))
+                       (or (.get weak x) (let [v (next!)] (.set weak x v) v))
+                       (or (.get strong x) (let [v (next!)] (.set strong x v) v)))))))))
 
 (defn- coherence-evidence! [w event & args]
   (when-let [hook (::coherence (meta (g w rw/W-HOOK)))]
@@ -890,7 +877,7 @@
 
 (defn- opaque-item [w x]
   (cond (and (vector? x) (= :opaque (first x)) (== 2 (count x))) (intern-opaque! w (second x))
-        ;; captures: element-wise, so equal captures (§1.6) give equal vectors
+        ;; captures: element-wise, one identity ID per captured value
         (and (vector? x) (= :opaque-seq (first x)) (== 2 (count x)))
         (mapv #(intern-opaque! w %) (second x))
         (vector? x) (mapv #(opaque-item w %) x)
@@ -2084,15 +2071,13 @@
       (s! r rw/R-ACT rw/ACT-DONE)
       (run-ended! w r)
       (if (comp? x)
-        ;; §11.4: the item carries the raw produced result. When `=` kept
-        ;; the cached result and either value is not trusted (its Nat cannot
-        ;; decide =), host equality is the evidence, stated explicitly as
-        ;; :host-equal; trusted values are left for the model to compare.
+        ;; §11.4: the item carries the raw produced result and, for a current
+        ;; run, the outcome of the cutoff's comparison (:equal / :changed):
+        ;; replay takes the outcome as evidence and never compares the values
         (let [ev (when (current? x r)
-                   (let [old (g x rw/C-RESULT)
-                         changed? (or (nil? (g x rw/C-DONE-EPOCH))
+                   (let [changed? (or (nil? (g x rw/C-DONE-EPOCH))
                                       (not= (boolean err?) (boolean (g x rw/C-ERR)))
-                                      (not= v old))]
+                                      (not= v (g x rw/C-RESULT)))]
                      (when changed?
                        (s! x rw/VERSION (inc (gl x rw/VERSION)))
                        (s! x rw/C-RESULT v)
@@ -2100,9 +2085,7 @@
                      (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
                      (release-prefix! w x)
                      (release-adoption! w x)
-                     (when (and (not changed?) (logging? w)
-                                (not (and (trusted-value? v) (trusted-value? old))))
-                       :host-equal)))]
+                     (if changed? :changed :equal)))]
           (when (live? x) (settle! w x))
           ;; T12 includes slice exit (the model folds it): retire now if allowed
           (s! r rw/R-SLICE false)
@@ -2490,15 +2473,18 @@
       (s! r rw/R-FINS (assoc state :generation region :regions (conj (or (:regions state) []) region)))
       (commit! (processing-world*) [:finally-enter (g r rw/ID) region]))))
 
-(def ^:private lexical-failure-marker #?(:clj (Object.) :cljs (js-obj)))
-
 (defn ^:no-doc lexical-result
-  "Verification view of the value actually carried by a continuation."
+  "Verification view of the value actually carried by a continuation. Only
+   the engine's own wrapper is opened (§11.4: a user error is not read)."
   [[value error?]]
-  (let [data (when error? (ex-data value))]
-    (if (identical? lexical-failure-marker (::lexical-failure data))
-      [(ex-cause value) (:spindel/cleanup-failures data)]
-      [value []])))
+  (if (and error? (lexical-failure? value))
+    [(ex-cause value) (:spindel/cleanup-failures (ex-data value))]
+    [value []]))
+
+(defn- engine-cancelled?
+  "Whether `x` is the engine's cancelled signal (§11.4: not read)."
+  [x]
+  (= 1 (control-id x)))
 
 (defn- log-result [outcome]
   (let [[primary failures] (lexical-result outcome)]
@@ -2537,7 +2523,7 @@
                                                                       :else :returned)]
                                                       [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
                                                        [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
-                                                       (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
+                                                       (if (= :cancelled route) (engine-cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
                                                     [:finally-leave (id-of r)]))))))))
 
 (defn ^:no-doc begin-finalizer!
@@ -2577,13 +2563,8 @@
           (cond
             (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
             (and failed? body-failed?)
-            (let [data (ex-data body)
-                  prior (when (identical? lexical-failure-marker (::lexical-failure data))
-                          (:spindel/cleanup-failures data))]
-              [(ex-info "lexical cleanup failed"
-                        {::lexical-failure lexical-failure-marker
-                         :spindel/cleanup-failures (conj (vec prior) failure)}
-                        (if prior (ex-cause body) body)) true])
+            (let [prior (when (lexical-failure? body) (:spindel/cleanup-failures (ex-data body)))]
+              [(lexical-failure (conj (vec prior) failure) (if prior (ex-cause body) body)) true])
             failed? [failure true]
             :else [body body-failed?])]
       (let [index (leave-finalizer! [failure failed?] outcome request-cut)]
@@ -2593,7 +2574,7 @@
                 failed? (second outcome)
                 receiver (if failed? ek k)
                 deliver (fn [v]
-                          (let [receipt [(intern-opaque! w receiver) failed? (cancelled? v)
+                          (let [receipt [(intern-opaque! w receiver) failed? (engine-cancelled? v)
                                          (opaque-item w (log-result [v failed?]))]
                                 entry (assoc (anth log i) :handoff receipt)]
                             #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))
@@ -3680,27 +3661,29 @@
           (let [child (adopt! w r c key comp?)
                 at (next-at! r)]   ; after a [:reject] item (Z#83), which ticks nothing
             (if child
-              (do (s! child rw/AT at)   ; adoption reuses the live handle, or makes one (Z#29)
-                  ;; bindings are not inputs: the latest creation's frame, no rerun
-                  (when (comp? child) (s! child rw/C-BIND (thread-frame)))
-                  (when (comp? child)
-                    (when-not (and (same-inputs? inputs (g child rw/C-INPUTS))
-                                   (= (g r rw/R-PATH) (g child rw/C-PATH)))
-                      ;; W#5: like a write to the rerun source; §8.2 P4 a new path
-                      (s! child rw/C-INPUTS inputs)
-                      (s! child rw/C-PATH (g r rw/R-PATH))
-                      (s! child rw/C-BODY body)
-                      (if (g child rw/C-IDLE)
-                        (do (s! child rw/C-IDLE false) (s! child rw/C-VALIDITY nil)
-                            (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH))))
-                        (do (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH)))
-                            (s! child rw/C-RESTART true)
-                            (mark-from! w child)
-                            (maybe-schedule! w child)))))
-                  (do (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
-                      ;; the item first: its projection is the readoption itself; a new
-                      ;; handle (a dead one replaced) follows as its own [:handle-new]
-                      (handle! w child)))
+              (let [same? (and (same-inputs? inputs (g child rw/C-INPUTS))
+                               (= (g r rw/R-PATH) (g child rw/C-PATH)))]
+                (s! child rw/AT at)   ; adoption reuses the live handle, or makes one (Z#29)
+                ;; bindings are not inputs: the latest creation's frame, no rerun
+                (s! child rw/C-BIND (thread-frame))
+                (when-not same?
+                  ;; W#5: like a write to the rerun source; §8.2 P4 a new path
+                  (s! child rw/C-INPUTS inputs)
+                  (s! child rw/C-PATH (g r rw/R-PATH))
+                  (s! child rw/C-BODY body)
+                  (if (g child rw/C-IDLE)
+                    (do (s! child rw/C-IDLE false) (s! child rw/C-VALIDITY nil)
+                        (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH))))
+                    (do (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH)))
+                        (s! child rw/C-RESTART true)
+                        (mark-from! w child)
+                        (maybe-schedule! w child))))
+                ;; §11.4: the outcome of the capture comparison is the evidence
+                (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]
+                            (if same? :equal :changed)])
+                ;; the item first: its projection is the readoption itself; a new
+                ;; handle (a dead one replaced) follows as its own [:handle-new]
+                (handle! w child))
               ;; A body creation gets the body's weak handle (Z#13): +1 in handle!
               ;; The creator's identity is model data, not a retention edge.
               (let [child (set-origin! (new-comp! w (g c rw/ID) key at inputs body 0) (conj (frame-of c) key) r)]
@@ -3789,10 +3772,12 @@
                  at (next-at! r)]
              (if old
                (do (s! old rw/AT at)
-                   (do (commit! w [:spawn (g r rw/ID) [:opaque body] (g old rw/ID) [:opaque-seq inputs]])
-                      ;; the item first: its projection is the readoption itself; a new
-                      ;; handle (a dead one replaced) follows as its own [:handle-new]
-                       (handle! w old)))
+                   ;; §11.4: the capture comparison accepted `old`; the item
+                   ;; states that outcome as its evidence
+                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g old rw/ID) [:opaque-seq inputs] :equal])
+                   ;; the item first: its projection is the readoption itself; a new
+                   ;; handle (a dead one replaced) follows as its own [:handle-new]
+                   (handle! w old))
                ;; changed captures or path: a fresh task; the predecessor stays
                ;; in the adoption basis and runs until T12 or the next cut (T4)
                (let [k (set-origin! (new-task! w x key at inputs body 0) (conj (frame-of x) key) r)]

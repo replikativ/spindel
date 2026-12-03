@@ -2359,13 +2359,36 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      reported and interrupts no transition (T21 and a fork's publication
      included). The verification harness records its own errors as
      divergences.
-   - A computation's completion item carries the raw produced result. The
-     model compares trusted values itself: interning encodes only exact
-     trusted types (scalars, Clojure's own persistent collections) and
-     canonically, so their IDs are equal iff the values are `=`. Where `=`
-     kept the cached result for a value the IDs cannot compare (interned by
-     identity), the item states the evidence explicitly (`:host-equal`), and
-     replay and the I15 witnesses use the cached value on that evidence only.
+   - **Value IDs.** An opaque value's ID is its identity. nil is 0. The
+     engine's cancellation and closed signals are 1 and 2; they are
+     recognized by the engine's own exception class (JS: an engine registry),
+     so no user value reaches 1 or 2. Every other value interns by identity,
+     held weakly (JVM keywords strongly, so their IDs do not depend on
+     collection; a JS primitive by its value). Logging never hashes,
+     compares, traverses or forces a value: it runs no user code beyond
+     what production runs, so accepted writes, watches, results and errors
+     behave alike in production, rows-only and verify worlds.
+   - **Recorded outcomes.** Where the engine decides by comparing user
+     values, its item records the outcome of that one comparison besides
+     the raw IDs: T12 of a current computation run
+     `[:complete R tag v :equal|:changed]` (the `=` cutoff, §3.4), an
+     adoption `[:create-comp R C inputs body :equal|:changed]` and a
+     re-spawn `[:spawn R body K inputs :equal]` (the capture comparison,
+     §5.2). Replay and the I15 witnesses take the outcome as evidence and
+     never repeat user equality: on `:equal` the model is given the
+     entity's own pre-transition value (the completing run's creditor's
+     cached result) or inputs, so it decides as the engine did; on
+     `:changed`, the raw IDs.
+   - **Fault-injection boundary.** The oracle trusts the recorded equality
+     outcome. A comparison that answers wrongly (an `=` that keeps an
+     unequal value) is invisible to replay and to I15. What follows from the
+     outcome is checked: the version, the identity of the cached result,
+     deliveries, observers' seen versions and the rest of the state. A cache
+     replaced despite `:equal`, or kept despite `:changed`, diverges.
+   - **Limits.** On JS a NaN primitive has no identity: a NaN result
+     recomputed as NaN (`:changed`, equal IDs) cannot be replayed. The
+     layer-1 model has no creation path (§8.2 P4): a path-only replacement
+     with identical inputs cannot be replayed either. Both diverge.
    - Scheduling choices are items, so the model refuses inadmissible ones.
      A refusal counts as divergence.
    - After each commit:

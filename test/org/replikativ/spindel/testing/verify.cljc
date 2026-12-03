@@ -659,9 +659,9 @@
                            (assoc (:creditor produced)
                                   (assoc produced
                                          :completed? (= (subvec item 2 4) [1 (intern! w (:value produced))])
-                                         ;; the item's evidence (§11.4): equal Nats, or
-                                         ;; the engine's explicit :host-equal
-                                         :kept? (or (= :host-equal (get item 4))
+                                         ;; the item's evidence (§11.4): the cutoff's
+                                         ;; recorded :equal, or the cache holds the raw result
+                                         :kept? (or (= :equal (get item 4))
                                                     (= (get item 3) (intern! w (f c rw/C-RESULT)))))))
                journal {:pending (if (= :complete op) (dissoc pending run) pending)
                         :published published}
@@ -722,10 +722,10 @@
                       {:keys [pending published reads] :as journal} (get @ledger wid)
                       produced (when (= :complete op) (get pending run))
                       c (get comps (:creditor produced))
-                      ;; the item's explicit evidence (§11.4): host = kept the
-                      ;; cached result of a value the Nats cannot compare
+                      ;; the item's evidence (§11.4): the cutoff recorded :equal,
+                      ;; so the cache kept its result, which the run's equals
                       produced (cond-> produced
-                                 (and c (= :host-equal (get item 4))) (assoc :result (:result c)))
+                                 (and c (= :equal (get item 4))) (assoc :result (:result c)))
                       published (cond-> (select-keys published (keys comps))
                                   (and c (= (:epoch produced) (:done-epoch c) (:epoch c)))
                                   (assoc (:creditor produced) produced))
