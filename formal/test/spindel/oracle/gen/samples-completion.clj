@@ -27,6 +27,9 @@
 ;;   observe-deferred-open.edn    T8 on an open deferred: not delivered at registration; its
 ;;                                delivery is the first.
 ;;   observe-deferred-delivered.edn  T8 on a delivered deferred: delivered at registration.
+;;   observe-task-completes.edn      T8 on a running task: delivered at T12.
+;;   observe-task-cancels.edn        T8 on a running task: delivered at T14.
+;;   observe-deferred-closes.edn     T8 on an undelivered deferred: delivered at T16.
 ;;
 ;; Regenerate from the repository root with the :test classpath:
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
@@ -124,3 +127,41 @@
              #(let [d (core/deferred)]
                 (core/deliver! d 7)
                 (core/observe! d (fn [_ _]))))
+
+;; T8 live registrations whose first delivery is terminal. Store one commit per
+;; line so the traces remain short without dropping any projection fields.
+(defn- terminal-observe-log [path exercise]
+  (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
+    (binding [core/*world* w]
+      (exercise)
+      (spit (str dir path) (str "[\n" (apply str (map #(str (pr-str %) "\n") (verify/log w))) "]\n")))))
+
+(defn- observe-running-task [cancel?]
+  (let [gate (core/deferred)
+        t (task (await gate))
+        receipt (promise)]
+    (core/observe! t #(deliver receipt [%1 %2]))
+    (assert (not (realized? receipt)))
+    (if cancel? (core/cancel-task! t) (core/deliver! gate :done))
+    (let [[v err?] (deref receipt 2000 [::timeout false])]
+      (assert (if cancel? (and err? (core/cancelled? v)) (= [:done false] [v err?]))))))
+
+(terminal-observe-log "observe-task-completes.edn" #(observe-running-task false))
+(terminal-observe-log "observe-task-cancels.edn" #(observe-running-task true))
+(terminal-observe-log
+ "observe-deferred-closes.edn"
+ (fn []
+   (let [ready (promise)
+         gate (core/deferred)
+         _ (task (core/with-scope
+                   (let [d (core/deferred)]
+                     (deliver ready d)
+                     (await gate))))
+         d (deref ready 2000 ::timeout)
+         receipt (promise)]
+     (assert (not= ::timeout d))
+     (core/observe! d #(deliver receipt [%1 %2]))
+     (assert (not (realized? receipt)))
+     (core/deliver! gate :done)
+     (let [[v err?] (deref receipt 2000 [::timeout false])]
+       (assert (and err? (:spindel/closed (ex-data v))))))))

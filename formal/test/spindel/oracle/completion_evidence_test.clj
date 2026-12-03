@@ -162,3 +162,20 @@
         (is (empty? (:skipped r)))
         (is (= (count l) (+ (:checked r) (:markers r))))
         (is (empty? (:divergences r)))))))
+
+(deftest t8-delivers-to-a-pending-observer-when-the-debtor-becomes-final
+  (doseq [[f transition] {"observe-task-completes.edn" :complete
+                          "observe-task-cancels.edn" :cancel
+                          "observe-deferred-closes.edn" :close-scope}]
+    (testing f
+      (let [l (log f)
+            r (oracle/replay l :strict? true :logged-only? true)
+            observe-item (some #(when (= :observe (first (:item %))) (:item %)) l)
+            edge (peek observe-item)
+            seen #(get-in % [:proj :edges edge :seen])
+            delivery (first (filter #(some? (seen %)) l))]
+        (is (= [nil true] (update (observe-edge-seen l) 1 some?)))
+        (is (= transition (first (:item delivery))))
+        (is (empty? (:skipped r)) (pr-str (:skipped r)))
+        (is (= (count l) (+ (:checked r) (:markers r))))
+        (is (empty? (:divergences r)) (pr-str (:divergences r)))))))

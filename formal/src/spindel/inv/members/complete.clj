@@ -115,7 +115,7 @@
     (have d0 := (Nat.eq_of_beq_eq_true (And.left (And.right (And.right (And.right k0))))))
     (have ot (= (on-task (:of r) e0) true))
     (simp only [on-task]) (rw [d0 j0]) (rw [(Nat.eq_of_beq_eq_true de)])
-    (simp only [Nat.beq_refl Bool.true_and]) (simp only [Bool.or_eq_true] at kd) (simp only [Bool.or_eq_true]) (exact kd)
+    (simp only [Nat.beq_refl Bool.true_and]) (simp only [Bool.or_eq_true] at kd) (simp only [Bool.or_eq_true]) (exact (Or.inl kd))
     (have ml := (scan-mem EdgeRow edge-id (on-task (:of r)) e0 _ m0 ot))
     (have ml2 (= (reach-mem (:id e) (List.append Nat (tbl-scan edge-id (on-task (:of r)) (:edges w)) (List.nil Nat))) true))
     (rw [reach-mem-append]) (rw [← i0]) (simp only [edge-id] at ml) (simp only [ml Bool.true_or])

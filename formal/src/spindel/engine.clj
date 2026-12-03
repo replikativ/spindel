@@ -1480,8 +1480,8 @@
 (a/defn released-runs [w :- World, c :- CompRow] (List Nat)
   (task-runs w (released-task-ids w c)))
 
-;; the edges a completed task fires: `on-task` (rule.clj), its wait creditors (activations
-;; and host waits) and the dep edges of computations awaiting it
+;; A completed task fires `on-task`: its wait creditors (activations and host waits),
+;; the dep edges of computations awaiting it, and its persistent observe edges.
 
 (a/defn complete-comp [w :- World, r :- RunRow, c :- CompRow, res :- RunResult, chg :- Bool] Casc
   (Casc.mk (settle (drop-edges (cancel-res (comp-upd w (:id c) (comp-result-row res chg (:epoch r))) r)

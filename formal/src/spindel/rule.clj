@@ -376,15 +376,17 @@
 
 ;; Z#53: closing a source wakes what waits on it, before T10: its armed wait edges (takes,
 ;; acquires, task awaits, host waits) and its armed dep edges that are activation members fire
-;; (T9) with the source's final result, `deb-result` of the closed row: the value of a signal, a
+;; (T9) with the source's final result, as do persistent observe edges that have not seen
+;; it yet. The final result is `deb-result` of the closed row: the value of a signal, a
 ;; cell or a delivered deferred, err ::closed (`closed-code`, the reserved Nat 2) for a mailbox, a
 ;; semaphore or an undelivered deferred. A member delivery consumes its dep edge (final debtor,
 ;; Z#39); T10 then removes the remaining armed dep edges (tracks). No run stays parked on a
 ;; final debtor.
 (a/defn close-wakes [as :- (List ActRow), d :- Nat, e :- EdgeRow] Bool
   (Bool.and (Nat.beq (:debtor e) d)
-            (Bool.or (Nat.beq (:kind e) ek-wait)
-                     (Bool.and (Nat.beq (:kind e) ek-dep) (tbl-any (act-has-member (:id e)) as)))))
+            (Bool.or (Nat.beq (:kind e) ek-observe)
+                     (Bool.or (Nat.beq (:kind e) ek-wait)
+                              (Bool.and (Nat.beq (:kind e) ek-dep) (tbl-any (act-has-member (:id e)) as))))))
 (a/defn wake-closed [w :- World, d :- Nat] World
   (nat-fold (fire-edge (deb-result w d)) w (tbl-scan edge-id (close-wakes (:acts w) d) (:edges w))))
 ;; C0 (§4.3 link): realizing a link is a deliver (engine `deliver-raw`: version 1, its dep and
@@ -464,9 +466,11 @@
   (nat-fold invalidate-id w (tbl-scan edge-id (armed-dep-on d) (:edges w))))
 ;; Z#39: a cancelled task is final: like a completion (T12), its wait creditors AND the dep
 ;; edges of computations awaiting it fire with err ::cancelled (a delivery to a current member,
-;; else an invalidation), then T10 removes its armed dep edges
+;; else an invalidation). Persistent observers see the final result. T10 removes armed dep edges.
 (a/defn on-task [k :- Nat, e :- EdgeRow] Bool
-  (Bool.and (Nat.beq (:debtor e) k) (Bool.or (Nat.beq (:kind e) ek-wait) (Nat.beq (:kind e) ek-dep))))
+  (Bool.and (Nat.beq (:debtor e) k)
+            (Bool.or (Bool.or (Nat.beq (:kind e) ek-wait) (Nat.beq (:kind e) ek-dep))
+                     (Nat.beq (:kind e) ek-observe))))
 (a/defn fire-task-cancelled [w :- World, d :- Nat] World
   (t10-finalize-debtor (nat-fold (fire-edge res-cancelled) w (tbl-scan edge-id (on-task d) (:edges w))) d))
 ;; C0 (engine cancel! -> finish-task! -> link-cancelled!): a cancelled task that is a link's

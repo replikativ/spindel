@@ -812,12 +812,11 @@ table-format feature: a marked item in a log read as `:legacy` is a format error
 **sound**; the engine's equality is trusted (§11.4), and a wrong decision is visible only downstream
 (version, cache identity, deliveries).
 
-**O-7.** Tasks carry no version (§2); the model's `deb-version` of a task is 0. The engine counts a task's
-completion in its own `K.VERSION` (0, then 1), which an observe edge on a completed task records as `seen`
-(T8's initial delivery, `observe-ready`). `canon` reads a delivered observe edge on a task debtor as
-`seen = 0` (`formal/test/spindel/oracle.clj`). Assessment: **sound** for T8's initial delivery: the delivery
-itself (has-seen) is still compared; a task's version has no other reader. See F14 for the observe
-delivery at a running task's completion, which the model does not make.
+**O-7.** Tasks carry no version (§2), so the model's `deb-version` of a task is 0. The engine counts a task's
+completion in its own `K.VERSION` (0, then 1), which the observe edge records at delivery.
+`canon` reads a delivered observe edge on a task debtor as `seen = 0` (`formal/test/spindel/oracle.clj`).
+Assessment: **sound**. Replay still compares whether delivery occurred (has-seen), at registration
+(T8) or when the task settles (F14). A task's version has no other reader.
 
 ---
 
@@ -862,8 +861,10 @@ model decision; F7–F12 are small.
   20261202). Fixed with item 8 (`notes/hardening-2026-12.md`): T27 is the `Item` `rerun`, replayed through
   `world-step`; its sentinel takes the allocator as stamp (`Valid 0 0 n 0`, crank 0), and
   `i14-validity-raw-t27-invalidate` proves I14 through it (outside the strict window, which every step is).
-- **F14 (medium, open).** T8 on a running task: the engine delivers the observe edge when the task
-  completes (`finish-task!` → `settle!` → `deliver-observe!`, seen := the task's version 1); the model's
-  T12 fires a completed task's `wait` and `dep` edges only (`on-task`, `formal/src/spindel/rule.clj`), so
-  the edge keeps seen = none. No recorded sample observes a running task. Spec T8 says the first delivery
-  happens when `d` settles. The initial delivery on a completed task is modelled (`observe-ready`, O-7).
+- **F14 (fixed).** T8 on a running task leaves the observe edge unseen. The engine calls
+  `finish-task!` → `settle!` → `deliver-observe!` when the task completes or is cancelled. The
+  model now includes observe edges in `on-task` for T12 and the cancellation paths. T16 also
+  includes observe edges in `close-wakes`, so closing an undelivered deferred delivers its
+  first result, `err ::closed`. In both folds `fire-observe` keeps the edge and checks its
+  seen version. Strict oracle replays exercise normal task completion, task cancellation,
+  and an undelivered deferred closed by its scope.
