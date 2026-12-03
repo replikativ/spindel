@@ -1022,7 +1022,7 @@
    their own operations and T22 refuses them (Z#54). Observation (T8) uses
    the same predicate, so an observer of an open mailbox or semaphore is
    delivered at once with the source's raw value (its queue, its permit
-   count); that observer contract is not specified yet."
+   count) and never again; T8 gives consuming sources no observer contract."
   [d]
   ;; one dispatch by row type and source kind
   (let [t (gl d rw/TYPE)]
