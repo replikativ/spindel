@@ -214,8 +214,9 @@
           alias (core/in-world child t)]
       (core/release-world! child)
       (is (true? (core/await-complete child 2000 false)))
-      (is (= :dead (aget ^objects (rw/token-cell (nth (first (aget ^objects child rw/W-LINEAGE)) 3)) 1))
-          "the fork's token ended")
+      (is (true? (aget ^objects child rw/W-FINISHED)) "the fork finished")
+      (is (every? #(= 2 (count %)) (aget ^objects child rw/W-LINEAGE))
+          "its token and copy maps are relinquished")
       (core/pin! t)
       (let [p (promise)]
         (core/on-joined alias #(deliver p true))

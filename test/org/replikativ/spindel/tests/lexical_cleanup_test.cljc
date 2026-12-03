@@ -965,10 +965,11 @@
         (let [w (core/world {:verify? true :slice-ms 0})
               actions (atom []) on-collect host/on-collect!
               s (if (= mode :cleaner)
+                  ;; the generation's carrier registers when the creation commits
                   (with-redefs [host/on-collect! (fn [ref f]
                                                    (swap! actions conj f)
                                                    (on-collect ref f))]
-                    (core/deferred w))
+                    (let [s (core/deferred w)] (flush!) s))
                   (core/signal w :parent))
               d (core/deferred w)
               pub (atom nil)
@@ -994,14 +995,18 @@
             (core/deliver! (core/in-world child d) :go))
           (flush! seen some?)
           (is (identical? child @seen))
-          (if (= mode :finalizer) (flush! child) (is (nil? (handles child))))
-          (is (= 1 (handles w)) (name mode))
+          ;; fork = snapshot: the copied body released the creator's handle
+          ;; object. It is invalid everywhere and its generation ended in the
+          ;; creating world (accounted through that world's ingress); the
+          ;; child keeps the row it inherited
+          (if (= mode :finalizer) (flush! child) (is (= 1 (handles child))))
+          (flush!)
+          (is (nil? (handles w)) (name mode))
           (if (= mode :cleaner)
             (do (is (= 1 (count @actions))) ((first @actions)) ((first @actions)))
-            (let [value (reply s)]
-              (flush! value some?)
-              (is (= [:parent false] @value))
-              (core/release! s)))
+            (do (is (true? (:spindel/released (ex-data (try (core/value-async s (fn [_ _])) nil
+                                                             (catch #?(:clj Throwable :cljs :default) e e))))))
+                (is (nil? (core/release! s)) "idempotent")))
           (flush!)
           (is (nil? (handles w)))
           (when @pub (core/dispose! @pub))
@@ -1009,8 +1014,9 @@
           (flush! w)
           (host/fence! t))))))
 
-(deftest copied-release-is-world-local
-  ;; T19 per world: handle counts live in the verify registry
+(deftest copied-release-ends-the-creators-generation
+  ;; fork = snapshot (review B3): a copied body's release! invalidates the
+  ;; handle object and is accounted in the world that created the row
   (when (verify?)
     (check-copied-release
      (fn [w mode d drop-it]

@@ -1,6 +1,9 @@
 (ns org.replikativ.spindel.tests.handle-collection-test
   "Actual Cleaner-action injection, independent of host GC timing. Target
-   aliases are lifecycle injections and are never used after their callback."
+   aliases are lifecycle injections and are never used after their callback.
+   Fork = snapshot: a generation's carrier (shared by the aliases that
+   joined it in the row's creating world) has the collection action; an
+   alias of an inherited row registers none."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task]]
             [org.replikativ.spindel.impl.host :as hs]
@@ -9,19 +12,24 @@
             [org.replikativ.spindel.combinators :as comb]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
-(defn- capture-handle [w make-handle]
+(defn- carrier-world [c]
+  (hs/deref-weak (aget ^objects (.-gen ^org.replikativ.spindel.core.Carrier c) 1)))
+
+(defn- capture-handle
+  "Makes a handle in `w`, capturing the collection action of the carrier it
+   joined (nil when it registered none: an inherited row's alias)."
+  [w make-handle]
   (let [register hs/on-collect! actions (atom []) thread (Thread/currentThread)
         h (with-redefs [hs/on-collect!
                         (fn [x action]
-                          (if (and (instance? org.replikativ.spindel.core.Handle x)
-                                   (identical? w (core/anchor-world x))
+                          (if (and (instance? org.replikativ.spindel.core.Carrier x)
+                                   (identical? w (carrier-world x))
                                    (identical? thread (Thread/currentThread)))
                             (swap! actions conj [(hs/weak x) action])
                             (register x action)))]
-            (make-handle))
-        matches (filter #(identical? h (hs/deref-weak (first %))) @actions)]
-    (assert (= 1 (count matches) (count @actions)))
-    [h (second (first matches))]))
+            (make-handle))]
+    (assert (<= (count @actions) 1))
+    [h (second (first @actions))]))
 
 (defn- raw-row [w id] (hs/mget (aget ^objects w rw/W-REG) id))
 (defn- row-id [h]
@@ -65,25 +73,32 @@
           (when copy-parent? (is (= :kept (core/value h))))
           (when copy-child? (is (= :kept (core/value ch))))
           (when (and copy-parent? copy-child?) (is (= :kept (core/value sh))))
-          ;; MVCC: the owner keeps its row in place; a fork copies what it
-          ;; touches into its own map, and observation alone copies nothing.
+          ;; MVCC: the owner keeps its row in place; a fork copies an
+          ;; inherited row only to change it (SF4): a read of a task or a
+          ;; deferred copies nothing, the demand on an idle computation
+          ;; validates it (a write)
           (is (identical? basis (raw-row p id)) "the owner's row is the identity")
-          (is (= copy-child? (contains? (aget ^objects c rw/W-FWD) id)))
-          (is (= (and copy-parent? copy-child?) (contains? (aget ^objects sibling rw/W-FWD) id)))
+          (is (= (and (= kind :comp) copy-child?) (contains? (aget ^objects c rw/W-FWD) id)))
+          (is (= (and (= kind :comp) copy-parent? copy-child?) (contains? (aget ^objects sibling rw/W-FWD) id)))
           (is (= 1 (:handles (snapshot (raw-row target id)))))
           (is (zero? (:refs (snapshot (raw-row target id)))))
-          (let [before (mapv #(snapshot (raw-row % id)) protected)
-                rows-before (mapv #(raw-row % id) protected)]
-            (action)
-            ;; Inline, free gate: the actual host ingress committed synchronously.
-            (is (nil? (raw-row target id)) "the dropped, unreferenced row retires")
-            (is (= before (mapv #(snapshot (raw-row % id)) protected)))
-            (is (every? true? (map identical? rows-before (map #(raw-row % id) protected))))
-            (doseq [w protected] (checkpoint! w))
-            (is (empty? @divergences) (str @divergences))
-            (let [log-size (count (aget ^objects target rw/W-LOG))]
+          (if (= origin :child)
+            ;; fork = snapshot: the fork's alias of an inherited row carries no
+            ;; allowance, so its collection has nothing to drop
+            (do (is (nil? action) "an inherited row's alias registers no action")
+                (is (some? (raw-row c id)) "the inherited row stays in the fork"))
+            (let [before (mapv #(snapshot (raw-row % id)) protected)
+                  rows-before (mapv #(raw-row % id) protected)]
               (action)
-              (is (= log-size (count (aget ^objects target rw/W-LOG))) "drop is idempotent")))
+              ;; Inline, free gate: the actual host ingress committed synchronously.
+              (is (nil? (raw-row target id)) "the dropped, unreferenced row retires")
+              (is (= before (mapv #(snapshot (raw-row % id)) protected)))
+              (is (every? true? (map identical? rows-before (map #(raw-row % id) protected))))
+              (doseq [w protected] (checkpoint! w))
+              (is (empty? @divergences) (str @divergences))
+              (let [log-size (count (aget ^objects target rw/W-LOG))]
+                (action)
+                (is (= log-size (count (aget ^objects target rw/W-LOG))) "drop is idempotent"))))
           ;; Only unaffected handles are used after the injected event.
           (doseq [kept (if (= origin :child) [h sh] [ch sh])]
             (is (= :kept (core/value kept)))
@@ -107,16 +122,13 @@
           (core/pin! pin-handle)
           (let [before (snapshot (raw-row c id)) parent-before (snapshot (raw-row p id))]
             (is (= [1 1] [(:handles before) (:refs before)]))
-            (action)
-            (is (= [0 1] ((juxt :handles :refs) (snapshot (raw-row c id)))))
+            (is (nil? action) "the fork's alias of an inherited row registers no action")
             (is (= parent-before (snapshot (raw-row p id))))
-            (is (empty? @divergences) (str @divergences))
-            (let [log-size (count (aget ^objects c rw/W-LOG))]
-              (action)
-              (is (= log-size (count (aget ^objects c rw/W-LOG))))))
+            (is (empty? @divergences) (str @divergences)))
           (core/unpin! pin-handle)
-          (is (nil? (raw-row c id)))
+          (is (some? (raw-row c id)) "fork = snapshot: the inherited row stays after the unpin")
           (is (= :kept (core/value h)))
+          (is (= :kept (core/value pin-handle)))
           (finally
             (hs/fence! [h target pin-handle])
             (core/release-world! c)
@@ -129,12 +141,12 @@
         other (core/in-world c h)]
     (try
       (core/release! other)
-      (is (nil? (raw-row c id)))
-      (let [parent-before (snapshot (raw-row p id))]
-        (action)
-        (is (nil? (raw-row c id)))
-        (is (= parent-before (snapshot (raw-row p id))))
-        (is (empty? (verify/violations c))))
+      ;; A3: the released object fails; the inherited row stays (fork = snapshot)
+      (is (:spindel/released (ex-data (try (core/value other) nil (catch Exception e e)))))
+      (is (some? (raw-row c id)))
+      (is (nil? action) "no action for an inherited row's alias")
+      (is (= :kept (core/value (core/in-world c h))))
+      (is (empty? (verify/violations c)))
       (finally
         (hs/fence! [h target other])
         (core/release-world! c)
@@ -174,22 +186,20 @@
     (try
       (core/value-async sibling-work #(deliver sibling-settled [%1 %2]))
       (core/value-async work #(deliver result [%1 %2]))
-      (let [action (deref prepared 2000 nil)]
-        (is (some? action))
+      (let [action (deref prepared 2000 ::timeout)]
+        (is (not= ::timeout action))
         (is (= [30 false] (deref sibling-settled 2000 ::timeout)))
         ;; The sibling's offload has published in the parent. Process one host
         ;; barrier so no world being inspected still has a slice in flight.
         (core/host-call! p (fn [] nil))
-        (when action
-          (is (not (identical? (raw-row p id) (raw-row c id))))
-          (is (= 1 (:handles (snapshot (raw-row c id)))))
-          (let [before (mapv #(snapshot (raw-row % id)) [p sibling])]
-            (action)
-            (is (nil? (raw-row c id)))
-            (is (= before (mapv #(snapshot (raw-row % id)) [p sibling])))
-            (checkpoint! p)
-            (checkpoint! sibling)
-            (is (empty? @divergences) (str @divergences)))))
+        ;; the fork's alias of the inherited model registered no action, and
+        ;; the fork keeps its row (fork = snapshot)
+        (is (nil? action))
+        (is (not (identical? (raw-row p id) (raw-row c id))))
+        (is (= 1 (:handles (snapshot (raw-row c id)))))
+        (checkpoint! p)
+        (checkpoint! sibling)
+        (is (empty? @divergences) (str @divergences)))
       (deliver finish true)
       (is (= [[30 30] false] (deref result 2000 ::timeout)))
       (is (= 30 (core/value model)))
@@ -238,15 +248,18 @@
             (is (:spindel/released (ex-data (ffirst @seen))))
             (is (:spindel/released (ex-data (try (core/write! s 8) nil (catch Exception e e))))
                 "so does a host write")
-            ;; a released handle whose row is still alive (another reason
-            ;; retains it) works as before
+            ;; A3: a released handle object fails even while its row lives
+            ;; on (another reason retains it); another alias still works
             (let [s2 (core/signal 1)
+                  r2 (core/world-ref s2)
                   c2 (spin (iv/get-new (core/track s2)))
                   seen2 (atom [])]
               (core/observe! c2 (fn [v _] (swap! seen2 conj v)))
               (core/release! s2)
-              (core/write! s2 2)
-              (is (= [1 2] @seen2) "the tracked signal lives on"))
+              (is (:spindel/released (ex-data (try (core/write! s2 2) nil (catch Exception e e))))
+                  "the released object refuses the write")
+              (core/write! (core/resolve-ref w r2) 3)
+              (is (= [1 3] @seen2) "the tracked signal lives on"))
             (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
         (core/release-world! w)))))
 
@@ -259,14 +272,12 @@
     (core/write! a v)
     [(hs/weak a) (core/host-call! child #(core/row-of a))]))
 
-(deftest ^:gap a-collected-fork-alias-leaves-the-lineage-handle-resolvable
-  ;; The #414 probe (awaiting a decision: it reverses tested semantics). A
-  ;; fork's `in-world` alias of the root's signal writes it and is collected.
-  ;; Today its collection drops the allowance the fork inherited for the
-  ;; handle (the alias is the fork's incarnation of it), Rule R removes the
-  ;; fork's row, and a second `in-world` from the root's live handle is
-  ;; refused (::released). Wanted: a live handle anywhere in the lineage
-  ;; stays resolvable, with the fork's write kept. Run on demand (`-i :gap`).
+(deftest a-collected-fork-alias-leaves-the-lineage-handle-resolvable
+  ;; The #414 probe, decided by fork = snapshot: a fork's `in-world` alias
+  ;; of the root's signal writes it and is collected. The alias carried no
+  ;; allowance (the row is inherited), so nothing is dropped: the fork keeps
+  ;; the row and its write until it ends, and a second `in-world` from the
+  ;; root's live handle resolves it.
   (doseq [opts [{} {:verify? true} {:verify-rows? true}]]
     (testing (pr-str opts)
       (let [div (atom [])

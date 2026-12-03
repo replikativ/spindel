@@ -737,29 +737,27 @@
         (vreset! slot nil)
         {:world w :s s :child child :alias (hs/weak a) :row row :comp c :runs runs :seen seen}))))
 
-(deftest fork-validity-counts-a-collected-fork-handle-in-every-mode
-  ;; §3.4, G1 (review PR414 #4): the fork's copy of the signal stays in its
-  ;; forwarding map after the fork's last handle is collected. Every mode
-  ;; drops the allowance with the source token, so validation finds the
-  ;; signal removed and the computation re-runs, in production as in the
-  ;; registry modes.
+(deftest fork-validity-keeps-an-inherited-source-in-every-mode
+  ;; §3.4, G1 (fork = snapshot): the fork's last alias of an inherited
+  ;; signal is collected. The alias carried no allowance, so the fork keeps
+  ;; the row and its copy until it ends: validation finds the signal
+  ;; unchanged and the cache is reused, in every mode.
   (doseq [opts [{} {:verify-rows? true} {:verify? true}]]
     (testing (pr-str opts)
       (let [div (atom [])
             {:keys [world s child alias row comp runs seen]} (fork-tracking-setup opts div)]
         (loop [n 0]
-          (when (and (< n 100)
-                     (or (some? (hs/deref-weak alias))
-                         (pos? (core/host-call! child #(rw/gl row rw/HANDLES)))))
+          (when (and (< n 100) (some? (hs/deref-weak alias)))
             (System/gc)
             (Thread/sleep 20)
             (recur (inc n))))
         (is (nil? (hs/deref-weak alias)))
-        (is (= [0 true] (core/host-call! child #(vector (rw/gl row rw/HANDLES)
+        (Thread/sleep 50)                    ; a drop job, had one been queued
+        (is (= [1 true] (core/host-call! child #(vector (rw/gl row rw/HANDLES)
                                                         (contains? (rw/g child rw/W-FWD) (rw/g row rw/ID))))))
         (let [un (core/observe! comp (fn [v _] (swap! seen conj v)))]
-          (is (= [8 :gone] @seen))
-          (is (= 2 @runs) "re-runs")
+          (is (= [8 8] @seen))
+          (is (= 1 @runs) "the cache is reused")
           (is (= 7 (core/value s 3000 ::timeout)) "the root's signal is untouched")
           (un))
         (is (empty? @div) (str "divergences: " (vec (take 2 @div))))
@@ -782,10 +780,10 @@
                           [(iv/get-new (track @keep-b)) (iv/get-new (track a))]
                           :new))
                 undo (core/observe! c (fn [_ _]))
+                bid (core/host-call! w #(rw/g (core/row-of b) rw/ID))
                 _ (do (undo) (core/release! b))
                 child (core/fork! w)
-                ch (core/in-world child c)
-                bid (core/host-call! w #(rw/g (core/row-of b) rw/ID))]
+                ch (core/in-world child c)]
             (is (= :new (core/value ch 3000 ::timeout)))
             (is (= 2 @calls))
             (is (false? (core/host-call! child #(contains? (rw/g child rw/W-FWD) bid))))

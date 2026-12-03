@@ -373,12 +373,14 @@
            (is (= a a') "the fork readopts the inherited child")
            ;; 0 only if a collection already dropped the fork's handle
            (let [n (get-in (proj) [:comps a :handles])]
-             (is (contains? #{0 1} n) (str "one handle: the fork's takes over the inherited count; got " n)))
+             (is (= 0 n) (str "an inherited count is not the fork's (projected 0); got " n)))
            (is (not-any? #(= [:handle-new a] (:item %)) (verify/log child)))
            (core/write! (core/in-world child s) 2)
            (is (= 2 (core/value cc 1000 ::timeout)))
            (verify/gc-settle! child)
-           (is (nil? (get-in (proj) [:comps a])) "the fork's child goes once its handle is collected")
+           ;; fork = snapshot: the readopted child was inherited (created
+           ;; before the cut), so the fork keeps it until T21
+           (is (some? (get-in (proj) [:comps a])) "the fork keeps its inherited child")
            (is (some? (get-in (core/host-call! w #(verify/projection w)) [:comps a])) "the parent's is untouched"))
          (core/release-world! child)))
      (core/release-world! w))))

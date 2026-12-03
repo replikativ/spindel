@@ -202,8 +202,8 @@
 (defn- run-followup [w call]
   (ev w (s/interpreter {:bindings {'call call}}) "(task (call))"))
 
-(deftest interpreted-release-receipts
-  (followups/check-receipt-cuts run-followup))
+(deftest interpreted-release-is-handle-local
+  (followups/check-release-is-handle-local run-followup))
 
 (deftest interpreted-release-before-bind
   (followups/check-pending-release run-followup))
