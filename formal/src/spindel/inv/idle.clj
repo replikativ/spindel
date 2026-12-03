@@ -696,7 +696,7 @@
       (simp only [keeps-clean clean-one idle-clean comp-reject-row hi Bool.not_true Bool.false_or (And.left hk) (And.left (And.right hk))
                   (And.left (And.right (And.right hk))) (And.right (And.right (And.right hk))) Bool.and_self Bool.or_true]))))
 
-(a/theorem comp-result-row-nsl [res :- RunResult, ep :- Nat, c :- CompRow] (= (no-sleep (comp-result-row res ep) c) true)
+(a/theorem comp-result-row-nsl [res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow] (= (no-sleep (comp-result-row res chg ep) c) true)
   (cases hi (:idle c)) (all_goals (simp only [no-sleep comp-result-row hi Bool.not_true Bool.not_false Bool.or_true Bool.true_or])))
 (a/theorem created-empty-filter [p :- (=> Created Bool), xs :- (List Created)]
   (=> (= (created-empty xs) true) (= (created-empty (tbl-filter p xs)) true))
@@ -704,7 +704,7 @@
   (case [nil] (intro h) (rfl))
   (case [cons x t] (intro h) (simp [created-empty] at h)))
 
-(a/theorem comp-result-row-kcl [res :- RunResult, ep :- Nat, c :- CompRow] (= (keeps-clean (comp-result-row res ep) c) true)
+(a/theorem comp-result-row-kcl [res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow] (= (keeps-clean (comp-result-row res chg ep) c) true)
   (cases hk (clean-one c))
   (case [false] (simp only [keeps-clean hk Bool.not_false Bool.true_or]))
   (case [true]

@@ -34,9 +34,7 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   ;; slot 4: the outermost world this thread entered (nested entries below it)
-   ;; slot 5: second gates of two-world items this thread holds (count or nil)
-   :cljs (def ctx-cell (doto (object-array 6) (aset 2 0))))
+   :cljs (def ctx-cell (doto (object-array 7) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -46,13 +44,17 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 6)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 7)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
             `(let [~c (.get ctx-tl)] (if (nil? ~c) (ctx-init!) ~(with-meta c {:tag 'objects}))))))
 
 ;; slot 3 (JVM): true while the thread runs no inline turns (D, H2)
+;; slot 4: the outermost world this thread entered
+;; slot 5: second gates of two-world items this thread holds (count or nil)
+;; slot 6: the world whose slice a host callback on this thread interrupted
+;; (D0: the slice stays occupied while the callback has no effect authority)
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
   #?(:clj (let [c (.get ctx-tl)]
@@ -338,12 +340,29 @@
    `:verify-rows? true` alone keeps the registry for diagnostics (row counts
    in `diagnostics/census`) without a log, journals or a hook. Forks and
    savepoint instances inherit these modes. A turn ends after `:budget`
-   units (items and slices) or, checked between units, once `:slice-ms`
-   milliseconds have passed (H2; nil: no time slice; default 5 on JS, none
-   on the JVM)."
+   units (ingress items, slices and host callbacks, one unit each) or,
+   checked between units, once `:slice-ms` milliseconds have passed (H2;
+   nil: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
+   runs the world's drainer, default offloads and op starts; it must run
+   every submission asynchronously, never on the submitting thread's stack
+   (H2). Runtime detection covers the drainer only: a pool with a
+   CallerRunsPolicy is refused here, and a drainer started on the
+   submitting thread inside `execute` is moved to a fresh thread while the
+   submission throws `{:spindel/invalid :executor}`; offloads and op starts
+   run in `execute`, or an executor that waits for its submissions, are not
+   detected. Capacity (H2): work that waits for this world's progress
+   (after-gate callbacks, an offload function, also on a direct `:pool`)
+   must not occupy a worker the next drain needs; a single-worker executor
+   leaves no worker for it, the default (a virtual thread per submission)
+   always does."
   ([] (world {}))
   ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
      :or {inline? true budget 4096 slice-ms default-slice-ms}}]
+   #?(:clj (when (and (instance? java.util.concurrent.ThreadPoolExecutor executor)
+                      (instance? java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy
+                                 (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor executor)))
+             (throw (ex-info "world: a CallerRunsPolicy executor would run submissions on the caller (H2)"
+                             {:spindel/invalid :executor}))))
    (prohibit-initializer-reentry!)
    (let [w (rw/new-row nil nil rw/W-SIZE)
          next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
@@ -386,9 +405,11 @@
        (s! w rw/W-REG (hs/lmap)))
      (when verify?
        (s! w rw/W-LOG (alist))
-       (s! w rw/W-INTERN #?(:clj (let [n (long-array 1)] (aset n 0 2)   ; reserved: 1 ::cancelled, 2 ::closed
-                                      [(doto (java.util.HashMap.) (.put ::cancelled 1) (.put ::closed 2)) (java.util.WeakHashMap.) n])
-                            :cljs [(volatile! {::cancelled 1 ::closed 2}) (js/WeakMap.) (volatile! 2)]))
+       ;; intern-identity!: [strong weak counter], shared by the family's
+       ;; forks; IDs start after 1 and 2 (the model's cancelled and closed)
+       (s! w rw/W-INTERN #?(:clj [(java.util.concurrent.ConcurrentHashMap.) (hs/weak-id-map)
+                                  (java.util.concurrent.atomic.AtomicLong. 2)]
+                            :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
      (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0 (g w rw/W-FAMILY)))
@@ -442,31 +463,71 @@
      [w & body]
      `(host! ~w (fn [] ~@body))))
 
+;; Engine-made errors the verification journal recognizes (§11.4) without
+;; reading them: the cancelled and closed signals (the control channel) and
+;; the lexical cleanup-failure wrapper (Z#66). Recognized by provenance: the
+;; engine registers each one it makes (`hs/engine-made!`, a weak identity
+;; set on both platforms), never by class, interface or data.
+
+#?(:cljs
+   (defn- traceless-ex-info
+     "ExceptionInfo copies `.stack` from a new Error, which makes V8 capture
+      and format the frames; the limit is 0 only while this one is made (its
+      `.stack` is the header line)."
+     [msg data]
+     (let [limit (.-stackTraceLimit js/Error)]
+       (set! (.-stackTraceLimit js/Error) 0)
+       (try (ex-info msg data)
+            (finally (set! (.-stackTraceLimit js/Error) limit))))))
+
 (defn- control-ex
   "An engine control signal (cancelled, closed, released, forked, unborn):
    an ExceptionInfo without a stack trace. It is a signal, not a fault, and
    the engine makes one per affected entity: a trace each cost ~1.5 KB per
-   retained row (foerster: ~150 MB). On JS, ExceptionInfo copies `.stack`
-   from a new Error, which makes V8 capture and format the frames; the limit
-   is 0 only while this signal is made (its `.stack` is the header line)."
+   retained row (foerster: ~150 MB)."
   [msg data]
   #?(:clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
-     :cljs (let [limit (.-stackTraceLimit js/Error)]
-             (set! (.-stackTraceLimit js/Error) 0)
-             (try (ex-info msg data)
-                  (finally (set! (.-stackTraceLimit js/Error) limit))))))
+     :cljs (traceless-ex-info msg data)))
 
 (defn cancelled-ex
   "The error a cancelled entity's creditors and cleanup slices receive."
   [reason]
-  (control-ex "cancelled" {:spindel/cancelled reason}))
+  (hs/engine-made! (control-ex "cancelled" {:spindel/cancelled reason}) :cancelled))
 
 (defn cancelled? [t] (some? (:spindel/cancelled (ex-data t))))
 
 (defn closed-ex
   "The error a waiter on a closed source without a value receives (Z#53)."
   []
-  (control-ex "source closed" {:spindel/closed true}))
+  (hs/engine-made! (control-ex "source closed" {:spindel/closed true}) :closed))
+
+(defn- control-id
+  "§11.4 control channel: 1 for an engine cancelled signal, 2 for an engine
+   closed signal, else nil. Decided by provenance (`hs/engine-kind`): the
+   value itself is not read."
+  [x]
+  ;; `=` on the registered kind (an engine keyword or nil): CLJS keywords
+  ;; are not interned objects
+  (let [k (hs/engine-kind x)]
+    (cond (= k :cancelled) 1 (= k :closed) 2)))
+
+(defn- lexical-failure
+  "Z#66: the error that carries a body failure (its cause) and the cleanup
+   failures after it (`:spindel/cleanup-failures`)."
+  [failures cause]
+  (hs/engine-made! (ex-info "lexical cleanup failed" {:spindel/cleanup-failures failures} cause) :lexical))
+
+(defn- lexical-failure?
+  "Whether `x` is the engine's lexical failure wrapper (provenance; not read)."
+  [x]
+  (= :lexical (hs/engine-kind x)))
+
+(defn- lexical-parts
+  "The engine-owned fields of the engine's lexical failure wrapper `x`:
+   [cause failures]. Only called on a registered wrapper, whose data map and
+   cause the engine set (no user method runs)."
+  [x]
+  [(ex-cause x) (:spindel/cleanup-failures (ex-data x))])
 
 #?(:clj
    (defmacro ^:no-doc rv
@@ -852,53 +913,63 @@
 
 (defn ^:no-doc logging? #?(:clj {:inline (fn [w] `(some? (g ~w rw/W-LOG)))}) [w] (some? (g w rw/W-LOG)))
 
-(defn- by-identity? [x]
-  (not (or (number? x) (string? x) (keyword? x) (symbol? x) (boolean? x) (char? x)
-           (and (coll? x) (not (record? x))))))
+#?(:cljs (def ^:private neg-zero (js-obj)))
 
-(declare intern-opaque!)
-
-(defn- structural-key [w x]
-  ;; Keep only shape and interned members, including when a collection's
-  ;; metadata retains an identity object. Lists and vectors compare equally.
-  (cond
-    (map? x) [:map (into {} (map (fn [[k v]] [(intern-opaque! w k) (intern-opaque! w v)])) x)]
-    (set? x) [:set (into #{} (map #(intern-opaque! w %) x))]
-    (coll? x) [:seq (mapv #(intern-opaque! w %) x)]
-    :else x))
-
-(defn ^:no-doc intern-opaque!
-  "Verify mode: the Nat for an opaque value. Collections intern structurally
-   by their members' Nats. Identity objects are held weakly."
+(defn ^:no-doc intern-identity!
+  "Verify mode: the identity Nat of a value (§11.4). nil is 0; every other
+   value interns by identity: it is never hashed, compared, traversed or
+   forced, so no user code runs. Objects are held weakly, except JVM
+   keywords: they are interned objects, and a strong hold keeps their ID
+   independent of collection. JS primitives have no identity and key by
+   value under SameValue (`Object.is`: -0 and 0 differ, NaN is one value).
+   Lookup and allocation are one atomic step on the family's interner,
+   which a fork shares with its parent (inherited IDs agree across the
+   family's projections)."
   [w x]
   (if (nil? x)
     0
-    (let [x (cond (cancelled? x) ::cancelled
-                  (:spindel/closed (ex-data x)) ::closed
-                  :else x)
-          identity? (by-identity? x)
-          k (if identity? x (structural-key w x))]
-      #?(:clj (let [[^java.util.Map strong ^java.util.Map weak ^longs n] (g w rw/W-INTERN)
-                    ^java.util.Map m (if identity? weak strong)]
-                (or (.get m k)
-                    (let [v (aset n 0 (inc (aget n 0)))] (.put m k v) v)))
-         :cljs (let [[strong weak n] (g w rw/W-INTERN)]
-                 (if identity?
-                   (or (.get weak k)
-                       (let [v (vswap! n inc)] (.set weak k v) v))
-                   (or (get @strong k)
-                       (let [v (vswap! n inc)] (vswap! strong assoc k v) v))))))))
+    (let [[strong weak n] (g w rw/W-INTERN)]
+      #?(:clj (let [make #(.incrementAndGet ^java.util.concurrent.atomic.AtomicLong n)]
+                (if (identical? clojure.lang.Keyword (class x))
+                  (.computeIfAbsent ^java.util.concurrent.ConcurrentHashMap strong x
+                                    (reify java.util.function.Function (apply [_ _] (make))))
+                  (or (hs/wid-get weak x) (hs/wid-intern! weak x make))))
+         :cljs (let [t (js* "typeof ~{}" x)
+                     make #(vswap! n inc)]
+                 (if (or (identical? t "object") (identical? t "function"))
+                   (hs/wid-intern! weak x make)
+                   ;; a Map keys by SameValueZero: -0 gets its own key
+                   (let [k (if (and (identical? t "number") (js/Object.is x -0)) neg-zero x)
+                         v (.get strong k)]
+                     (if (some? v) v (let [v (make)] (.set strong k v) v)))))))))
+
+(defn ^:no-doc intern-opaque!
+  "Verify mode: the Nat of a value in a value position (§11.4, the model's
+   values): 1 for the engine's cancelled signal and 2 for its closed signal
+   (`control-id`, the model's constants), else its identity
+   (`intern-identity!`)."
+  [w x]
+  (or (control-id x) (intern-identity! w x)))
 
 (defn- coherence-evidence! [w event & args]
   (when-let [hook (::coherence (meta (g w rw/W-HOOK)))]
     (try (apply hook w event args)
          (catch #?(:clj Throwable :cljs :default) t (report! "coherence observer" t)))))
 
-(defn- opaque-item [w x]
+(defn- opaque-item
+  "An item's journal form: `[:opaque x]` a value (`intern-opaque!`),
+   `[:opaque-seq xs]` values element-wise, `[:identity x]` and
+   `[:identity-seq xs]` (captures) identities (`intern-identity!`),
+   `[:control x]` the control channel of x (0, 1 cancelled, 2 closed)."
+  [w x]
   (cond (and (vector? x) (= :opaque (first x)) (== 2 (count x))) (intern-opaque! w (second x))
-        ;; captures: element-wise, so equal captures (§1.6) give equal vectors
         (and (vector? x) (= :opaque-seq (first x)) (== 2 (count x)))
         (mapv #(intern-opaque! w %) (second x))
+        (and (vector? x) (= :identity (first x)) (== 2 (count x))) (intern-identity! w (second x))
+        ;; captures: element-wise, one identity ID per captured value
+        (and (vector? x) (= :identity-seq (first x)) (== 2 (count x)))
+        (mapv #(intern-identity! w %) (second x))
+        (and (vector? x) (= :control (first x)) (== 2 (count x))) (or (control-id (second x)) 0)
         (vector? x) (mapv #(opaque-item w %) x)
         :else x))
 
@@ -1025,13 +1096,26 @@
         :else false))
 
 (defn- settled?
-  "A debtor whose result can be consumed now."
+  "A debtor whose result can be consumed now. Await readiness (T6's fast
+   path, T22): a live computation, a fired resource, a final debtor (D1: a
+   completed task, a delivered deferred, a closed source: one without a
+   value gives err ::closed, Z#53), or a source read at once (signal, cell).
+   Await never reaches an open mailbox or semaphore: they are consumed by
+   their own operations and T22 refuses them (Z#54). Observation (T8) uses
+   the same predicate, so an observer of an open mailbox or semaphore is
+   delivered at once with the source's raw value (its queue, its permit
+   count) and never again; T8 gives consuming sources no observer contract."
   [d]
-  (cond (comp? d) (live? d)
-        (task? d) (boolean (g d rw/K-DONE))
-        (deferred? d) (pos? (gl d rw/VERSION))
-        (res? d) (== rw/Z-FIRED (gl d rw/Z-PHASE))
-        :else true))
+  ;; one dispatch by row type and source kind
+  (let [t (gl d rw/TYPE)]
+    (cond (== t rw/T-COMP) (live? d)
+          (== t rw/T-TASK) (boolean (g d rw/K-DONE))
+          (== t rw/T-RES) (== rw/Z-FIRED (gl d rw/Z-PHASE))
+          (== t rw/T-SOURCE) (let [k (gl d rw/X-KIND)]
+                               (if (or (== k rw/SRC-DEFERRED) (== k rw/SRC-LINK))
+                                 (or (pos? (gl d rw/VERSION)) (not (g d rw/X-OPEN)))   ; delivered or closed (D1)
+                                 true))
+          :else true)))
 
 (defn- hot? [row] (pos? (gl row rw/HOT)))
 
@@ -1439,23 +1523,31 @@
 
 (declare resume-at-fill!)
 
+(defn- fill-slot! [a ^objects ms ^objects sl i res]
+  (aset ms i nil)
+  (aset sl i res)
+  (s! a rw/A-REMAINING (dec (gl a rw/A-REMAINING)))
+  ;; any: the first fill wins; all: the first err ends it (Z#61)
+  (when (and (nil? (g a rw/A-WINNER))
+             (or (= :any (g a rw/A-MODE)) (and (= :all (g a rw/A-MODE)) (nth res 1))))
+    (s! a rw/A-WINNER i)))
+
 (defn- slot-fill!
-  "Fills every slot whose member is `e` (Z#7). A complete activation that is
-   not on the host stack is queued for resumption."
+  "Fills every slot whose member is `e` (Z#7): the slot its E-SLOT names
+   when it is a member there, else every slot holding it (a repeated
+   operand). A complete activation that is not on the host stack is queued
+   for resumption."
   [w a e res]
   (when-not (act-done? a)
     (let [^objects ms (gm a rw/A-MEMBERS)
           ^objects sl (gm a rw/A-SLOTS)
-          n (alength ms)]
-      (dotimes [i n]
-        (when (identical? e (rv w (aget ms i)))
-          (aset ms i nil)
-          (aset sl i res)
-          (s! a rw/A-REMAINING (dec (gl a rw/A-REMAINING)))
-          ;; any: the first fill wins; all: the first err ends it (Z#61)
-          (when (and (nil? (g a rw/A-WINNER))
-                     (or (= :any (g a rw/A-MODE)) (and (= :all (g a rw/A-MODE)) (nth res 1))))
-            (s! a rw/A-WINNER i))))
+          n (alength ms)
+          j (g e rw/E-SLOT)]
+      (if (and (some? j) (< -1 (long j) n) (identical? e (rv w (aget ms (long j)))))
+        (fill-slot! a ms sl (long j) res)
+        (dotimes [i n]
+          (when (identical? e (rv w (aget ms i)))
+            (fill-slot! a ms sl i res))))
       (when (act-done? a) (resume-at-fill! w a)))))
 
 (defn- fire-dep!
@@ -2058,6 +2150,16 @@
       (task-complete! w k)
       (release-ownership! w k))))
 
+(defn- cutoff-changed?
+  "T12's `=` cutoff (§3.4) for a current run of computation `x`: whether the
+   result `[v err?]` publishes. A comparison that throws is a failed cutoff:
+   the result publishes as changed."
+  [x v err?]
+  (or (nil? (g x rw/C-DONE-EPOCH))
+      (not= (boolean err?) (boolean (g x rw/C-ERR)))
+      (try (not= v (g x rw/C-RESULT))
+           (catch #?(:clj Throwable :cljs :default) _ true))))
+
 (defn- complete!
   "T12."
   [r v err?]
@@ -2066,34 +2168,39 @@
           x (rv w (g r rw/R-OF))]
       (when (and (logging? w) (comp? x))
         (coherence-evidence! w :complete r x [v err?]))
-      (s! r rw/R-ACT rw/ACT-DONE)
-      (run-ended! w r)
       (if (comp? x)
-        (do
-          (when (current? x r)
-            (let [changed? (or (nil? (g x rw/C-DONE-EPOCH))
-                               (not= (boolean err?) (boolean (g x rw/C-ERR)))
-                               (not= v (g x rw/C-RESULT)))]
-              (when changed?
-                (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                (s! x rw/C-RESULT v)
-                (s! x rw/C-ERR (boolean err?)))
-              (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
-              (release-prefix! w x)
-              (release-adoption! w x)))
+        ;; the cutoff runs user code (`=`): it is decided before the run is
+        ;; done, so a throw cannot leave a done run without its completion
+        (let [changed? (when (current? x r) (cutoff-changed? x v err?))]
+          (s! r rw/R-ACT rw/ACT-DONE)
+          (run-ended! w r)
+          (when (some? changed?)
+            (when changed?
+              (s! x rw/VERSION (inc (gl x rw/VERSION)))
+              (s! x rw/C-RESULT v)
+              (s! x rw/C-ERR (boolean err?)))
+            (s! x rw/C-DONE-EPOCH (g r rw/R-EPOCH))
+            (release-prefix! w x)
+            (release-adoption! w x))
           (when (live? x) (settle! w x))
           ;; T12 includes slice exit (the model folds it): retire now if allowed
           (s! r rw/R-SLICE false)
           (retire-check! w r)
-          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:opaque v]]))
+          ;; §11.4: the produced result's identity, its control channel, and
+          ;; for a current run the cutoff's outcome (:equal / :changed), which
+          ;; replay consumes and never recomputes; :none for a stale run
+          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v]
+                      (case changed? true :changed false :equal :none)]))
         (do
+          (s! r rw/R-ACT rw/ACT-DONE)
+          (run-ended! w r)
           ;; Q10: children not awaited and not detached are cancelled, in the
           ;; whole run-scope subtree (C1 R4)
           (when-let [s (rv w (g r rw/R-SROW))] (cancel-subtree! w s ::cancelled))
           (finish-task! w x v err?)
           (s! r rw/R-SLICE false)
           (retire-check! w r)
-          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:opaque v]])
+          (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v] :none])
           ;; a realizer's completion realizes its link in the next item (C0)
           (when-let [l (g x rw/K-LINK)] (link-done! w (rv w l) v err?))))))
   nil)
@@ -2468,15 +2575,18 @@
       (s! r rw/R-FINS (assoc state :generation region :regions (conj (or (:regions state) []) region)))
       (commit! (processing-world*) [:finally-enter (g r rw/ID) region]))))
 
-(def ^:private lexical-failure-marker #?(:clj (Object.) :cljs (js-obj)))
-
 (defn ^:no-doc lexical-result
-  "Verification view of the value actually carried by a continuation."
+  "Verification view of the value actually carried by a continuation. Only
+   the engine's own wrapper is opened (§11.4: a user error is not read)."
   [[value error?]]
-  (let [data (when error? (ex-data value))]
-    (if (identical? lexical-failure-marker (::lexical-failure data))
-      [(ex-cause value) (:spindel/cleanup-failures data)]
-      [value []])))
+  (if (and error? (lexical-failure? value))
+    (lexical-parts value)
+    [value []]))
+
+(defn- engine-cancelled?
+  "Whether `x` is the engine's cancelled signal (§11.4: not read)."
+  [x]
+  (= 1 (control-id x)))
 
 (defn- log-result [outcome]
   (let [[primary failures] (lexical-result outcome)]
@@ -2515,7 +2625,7 @@
                                                                       :else :returned)]
                                                       [:finalizer-exit (id-of r) region (if (second outcome) 2 1)
                                                        [:opaque (first outcome)] route [:opaque (if (= :returned route) k ek)]
-                                                       (if (= :cancelled route) (cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
+                                                       (if (= :cancelled route) (engine-cancelled? (first delivered)) (log-result delivered)) (first request-cut) (second request-cut)])
                                                     [:finally-leave (id-of r)]))))))))
 
 (defn ^:no-doc begin-finalizer!
@@ -2555,13 +2665,8 @@
           (cond
             (== 1 (gl r rw/R-MODE)) [(cancelled-ex ::cancelled) true]
             (and failed? body-failed?)
-            (let [data (ex-data body)
-                  prior (when (identical? lexical-failure-marker (::lexical-failure data))
-                          (:spindel/cleanup-failures data))]
-              [(ex-info "lexical cleanup failed"
-                        {::lexical-failure lexical-failure-marker
-                         :spindel/cleanup-failures (conj (vec prior) failure)}
-                        (if prior (ex-cause body) body)) true])
+            (let [[cause prior] (when (lexical-failure? body) (lexical-parts body))]
+              [(lexical-failure (conj (vec prior) failure) (if prior cause body)) true])
             failed? [failure true]
             :else [body body-failed?])]
       (let [index (leave-finalizer! [failure failed?] outcome request-cut)]
@@ -2571,7 +2676,7 @@
                 failed? (second outcome)
                 receiver (if failed? ek k)
                 deliver (fn [v]
-                          (let [receipt [(intern-opaque! w receiver) failed? (cancelled? v)
+                          (let [receipt [(intern-opaque! w receiver) failed? (engine-cancelled? v)
                                          (opaque-item w (log-result [v failed?]))]
                                 entry (assoc (anth log i) :handoff receipt)]
                             #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))
@@ -2786,6 +2891,8 @@
                :when (and (task? d) s (identical? s (rv w (g d rw/OWNER))))]
            (g d rw/ID)))))
 
+(declare validity-debtor)
+
 (defn- comp-debtors
   "The computation debtors `y` depends on: its live dep edges, or for an
    idle `y` the debtors its validity records (the edges a reactivation
@@ -2795,7 +2902,7 @@
     (let [vs (g y rw/C-VALIDITY)]
       ;; a fresh one is never reactivated: its validity re-links nothing
       (if (and (sequential? vs) (some? (g y rw/C-DONE-EPOCH)))
-        (into [] (keep (fn [[d]] (let [d (when d (peek-row w d))] (when (and d (comp? d)) d)))) vs)
+        (into [] (keep (fn [e] (let [d (validity-debtor w e)] (when (and d (comp? d)) d)))) vs)
         []))
     (let [ins (g y rw/C-INS)]
       (loop [i 0 acc []]
@@ -2886,6 +2993,9 @@
                 (and (source? d) (not (deferred? d))) nil       ; a task reads a signal once
                 (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
                 :else (aset members i (link! w rw/EK-WAIT nil d at)))
+              (when-let [edge (aget members i)]
+                ;; slot-fill! finds a member's slot by its edge.
+                (s! edge rw/E-SLOT (if (some? first-i) -1 i)))
               (when (and by-debtor (nil? first-i))
                 (hs/mput! by-debtor d i))))
       ;; Fast path: settled members fill their slots in this commit.
@@ -3172,51 +3282,58 @@
   (and row (== rw/T-SOURCE (gl row rw/TYPE)) (<= (gl row rw/X-KIND) rw/SRC-CELL)))
 
 (defn- source-token-drop!
-  "The canonical source token's T19 bookkeeping, without an engine turn.
-   A source with no refs/handles can only leave the verify registry: there
-   are no graph edges, slices or callbacks to retire. It hands off after
-   releasing the gate (H2)."
-  [w row]
+  "The canonical source token's T19 bookkeeping, without an engine turn, in
+   every mode: a fork's forwarding entry (W-FWD) is physical storage, so a
+   row does not go with its handle, and validation (§3.4) counts the
+   allowance by the same rule in every mode. `wr` weakly names the row the
+   token's handles named; `w`'s copy of row `id` stands in once that row
+   was collected. A source with no refs/handles can only leave the verify
+   registry: there are no graph edges, slices or callbacks to retire. It
+   hands off after releasing the gate (H2)."
+  [w wr id]
   (let [lk (g w rw/W-LOCK)]
     (cond
       (not (hs/try-lock! lk))
-      (hs/metadata-later! #(source-token-drop! w row) 1)
+      (hs/metadata-later! #(source-token-drop! w wr id) 1)
       ;; Z#77: a fork's first item is its retirement (T28): an empty
       ;; internal item enters it through the ordinary path, then this retries
       (g w rw/W-RETIRE)
       (do (hs/unlock! lk)
           (internal! w (fn [] nil))
-          (hs/metadata-later! #(source-token-drop! w row) 1))
+          (hs/metadata-later! #(source-token-drop! w wr id) 1))
       :else
       (do
         (try
           (when-not (g w rw/W-META-CLOSED)
             (lt/locked
              (fn []
-               (let [x (rv w row)]
-                 (when (and (pos? (gl x rw/HANDLES))
-                            (not (lt/live-token? (g w rw/W-WATCHES) (g x rw/ID))))
-                   (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
-                   (when (and (zero? (gl x rw/HANDLES)) (zero? (gl x rw/REFS)))
-                     (unregister! w x))
-              ;; Keep the verify ledger, but never call its embedder hook
-              ;; (or commit!/Rule R, which can execute unrelated graph work).
-                   (when-let [log (g w rw/W-LOG)]
-                     (aadd! log {:item [:handle-drop (g x rw/ID)] :accepted true})))))))
+               ;; read-only first: a fork copies the row only to drop an
+               ;; allowance it still holds
+               (when-let [row (or (hs/deref-weak wr) (get (g w rw/W-FWD) id))]
+                 (when (and (pos? (gl (peek-row w row) rw/HANDLES))
+                            (not (lt/live-token? (g w rw/W-WATCHES) id)))
+                   (let [x (rv w row)]
+                     (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
+                     (when (and (zero? (gl x rw/HANDLES)) (zero? (gl x rw/REFS)))
+                       (unregister! w x))
+                     ;; Keep the verify ledger, but never call its embedder hook
+                     ;; (or commit!/Rule R, which can execute unrelated graph work).
+                     (when-let [log (g w rw/W-LOG)]
+                       (aadd! log {:item [:handle-drop id] :accepted true}))))))))
           (finally (hs/unlock! lk)))
         (handoff! w)))))
 
 (defn- attach-watch-token! [w cell row]
   (when (watchable-source? row)
-    (let [on-death (when (some? (g w rw/W-REG))
-                     (let [ww (hs/weak w) wr (hs/weak row)]
-                       (fn []
-                         (when-let [w (hs/deref-weak ww)]
-                           (when-let [row (hs/deref-weak wr)]
-                             (hs/metadata-later! #(source-token-drop! w row)))))))]
+    ;; made only for a new capsule: an alias of a live one allocates nothing more
+    (let [death (fn []
+                  (let [ww (hs/weak w) wr (hs/weak row) id (g row rw/ID)]
+                    (fn []
+                      (when-let [w (hs/deref-weak ww)]
+                        (hs/metadata-later! #(source-token-drop! w wr id))))))]
       ;; Source aliases share one existing logical handle allowance. Its GC
       ;; drop follows the canonical token, not whichever alias dies first.
-      (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell on-death))))
+      (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell death))))
 
 (defn- drop-ordinal [^objects receipt world-id world-key]
   (if (= (aget receipt 0) world-id)
@@ -3261,9 +3378,11 @@
          h (Handle. (g w rw/W-ANCHOR) cell receipt)]
      (aset cell 0 row)
      (attach-watch-token! w cell row)
-     ;; T19 on collection matters only where the engine keeps rows that have no
-     ;; engine reason: the verify registry. In production such rows are held by
-     ;; their handles alone, so the host GC frees them with the handle (§1, G1).
+     ;; T19 on collection of a non-watchable row's handle matters only where
+     ;; the engine keeps rows that have no engine reason: the verify registry.
+     ;; In production such rows are held by their handles alone, so the host
+     ;; GC frees them with the handle (§1, G1). A signal's or cell's token
+     ;; drops its allowance in every mode (`attach-watch-token!`).
      (when (and (some? (g w rw/W-REG)) (not (watchable-source? row)))
        (let [id-cell (object-array [(when row (g row rw/ID))])]
          (when-not row (aset cell 2 {:drop-id id-cell}))
@@ -3671,32 +3790,34 @@
                                    (conj (frame-of c) key) r)]
             (aadd! (g w rw/W-RQ) child)
             (let [h (handle! w child)]
-              (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
+              (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]])
               h))
           (let [child (adopt! w r c key comp?)
                 at (next-at! r)]   ; after a [:reject] item (Z#83), which ticks nothing
             (if child
-              (do (s! child rw/AT at)   ; adoption reuses the live handle, or makes one (Z#29)
-                  ;; bindings are not inputs: the latest creation's frame, no rerun
-                  (when (comp? child) (s! child rw/C-BIND (thread-frame)))
-                  (when (comp? child)
-                    (when-not (and (same-inputs? inputs (g child rw/C-INPUTS))
-                                   (= (g r rw/R-PATH) (g child rw/C-PATH)))
-                      ;; W#5: like a write to the rerun source; §8.2 P4 a new path
-                      (s! child rw/C-INPUTS inputs)
-                      (s! child rw/C-PATH (g r rw/R-PATH))
-                      (s! child rw/C-BODY body)
-                      (if (g child rw/C-IDLE)
-                        (do (s! child rw/C-IDLE false) (s! child rw/C-VALIDITY nil)
-                            (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH))))
-                        (do (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH)))
-                            (s! child rw/C-RESTART true)
-                            (mark-from! w child)
-                            (maybe-schedule! w child)))))
-                  (do (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
-                      ;; the item first: its projection is the readoption itself; a new
-                      ;; handle (a dead one replaced) follows as its own [:handle-new]
-                      (handle! w child)))
+              (let [same? (and (same-inputs? inputs (g child rw/C-INPUTS))
+                               (= (g r rw/R-PATH) (g child rw/C-PATH)))]
+                (s! child rw/AT at)   ; adoption reuses the live handle, or makes one (Z#29)
+                ;; bindings are not inputs: the latest creation's frame, no rerun
+                (s! child rw/C-BIND (thread-frame))
+                (when-not same?
+                  ;; W#5: like a write to the rerun source; §8.2 P4 a new path
+                  (s! child rw/C-INPUTS inputs)
+                  (s! child rw/C-PATH (g r rw/R-PATH))
+                  (s! child rw/C-BODY body)
+                  (if (g child rw/C-IDLE)
+                    (do (s! child rw/C-IDLE false) (s! child rw/C-VALIDITY nil)
+                        (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH))))
+                    (do (s! child rw/C-EPOCH (inc (gl child rw/C-EPOCH)))
+                        (s! child rw/C-RESTART true)
+                        (mark-from! w child)
+                        (maybe-schedule! w child))))
+                ;; §11.4: the outcome of the capture comparison is the evidence
+                (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]
+                            (if same? :equal :changed)])
+                ;; the item first: its projection is the readoption itself; a new
+                ;; handle (a dead one replaced) follows as its own [:handle-new]
+                (handle! w child))
               ;; A body creation gets the body's weak handle (Z#13): +1 in handle!
               ;; The creator's identity is model data, not a retention edge.
               (let [child (set-origin! (new-comp! w (g c rw/ID) key at inputs body 0) (conj (frame-of c) key) r)]
@@ -3704,7 +3825,7 @@
                 (ref-inc! child)
                 (set-creator! child c)
                 (let [h (handle! w child)]
-                  (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:opaque-seq inputs] [:opaque body]])
+                  (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]])
                   h)))))))
     (let [w (require-creation-world :spin *world*)
           h (top-handle w)
@@ -3715,12 +3836,12 @@
                          ;; admitted before T21, processed after it: refused, the handle
                          ;; stays unbound (its operations fail with ::released)
                          (if (host-released? w)
-                           (refuse! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0 [:opaque-seq inputs] [:opaque body]])
+                           (refuse! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0 [:identity-seq inputs] [:opaque body]])
                            (let [c (new-comp! w (rv w (g w rw/W-ROOT)) 0 0 inputs body 1)]
                              (s! c rw/C-BIND fr)
                              (bind-handle! h c)
                              (aadd! (g w rw/W-RQ) c)   ; outside live: Rule R makes it idle (§3.4)
-                             (commit! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) (g c rw/ID) [:opaque-seq inputs] [:opaque body]])))))
+                             (commit! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) (g c rw/ID) [:identity-seq inputs] [:opaque body]])))))
       h)))
 
 (defn- new-task! [w owner key at inputs body handles]
@@ -3785,10 +3906,12 @@
                  at (next-at! r)]
              (if old
                (do (s! old rw/AT at)
-                   (do (commit! w [:spawn (g r rw/ID) [:opaque body] (g old rw/ID) [:opaque-seq inputs]])
-                      ;; the item first: its projection is the readoption itself; a new
-                      ;; handle (a dead one replaced) follows as its own [:handle-new]
-                       (handle! w old)))
+                   ;; §11.4: the capture comparison accepted `old`; the item
+                   ;; states that outcome as its evidence
+                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g old rw/ID) [:identity-seq inputs] :equal])
+                   ;; the item first: its projection is the readoption itself; a new
+                   ;; handle (a dead one replaced) follows as its own [:handle-new]
+                   (handle! w old))
                ;; changed captures or path: a fresh task; the predecessor stays
                ;; in the adoption basis and runs until T12 or the next cut (T4)
                (let [k (set-origin! (new-task! w x key at inputs body 0) (conj (frame-of x) key) r)]
@@ -3797,7 +3920,7 @@
                  (set-creator! k x)
                  (start-task! w k (thread-frame))
                  (let [h (handle! w k)]
-                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]])
+                   (commit! w [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]])
                    h))))
            (let [at (next-at! r)
                  s (current-scope! w r)
@@ -3808,7 +3931,7 @@
              (ref-inc! k)
              (start-task! w k (thread-frame))
              (let [h (handle! w k)]
-               (commit! w (cond-> [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]]
+               (commit! w (cond-> [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]]
                             local (conj true)))
                h)))))
      (let [w (require-creation-world :task *world*)
@@ -3822,7 +3945,7 @@
                            ;; admitted before T21, processed after it: refused, the handle
                            ;; stays unbound (its operations fail with ::released)
                             (if (host-released? w)
-                              (refuse! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] 0 [:opaque-seq inputs]]
+                              (refuse! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] 0 [:identity-seq inputs]]
                                            local (conj true)))
                               (let [k (new-task! w s 0 0 inputs body 1)]
                                 (when local (s! k rw/K-LOCAL true))
@@ -3830,38 +3953,89 @@
                                 (hs/oset-add! (gm s rw/S-TASKS) (id-of k) k)
                                 (ref-inc! k)
                                 (start-task! w k fr)
-                                (commit! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] (g k rw/ID) [:opaque-seq inputs]]
+                                (commit! w (cond-> [:spawn-top (g s rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]]
                                              local (conj true))))))))
        h))))
 
 ;; ---------------------------------------------------------------------------
 ;; Idle validation (§3.4, R#3)
 
+(defn- validity-entry
+  "§3.4: an idle computation's validity records a debtor without retaining
+   it: a weak reference, the recorded version, site and baseline, and the
+   debtor's ID (a fork resolves its own copy by ID)."
+  [d ver at base]
+  [(hs/weak d) ver at base (g d rw/ID)])
+
+(defn- validity-removed?
+  "Validation of an open world's idle cache (§3.4): Rule R removed debtor
+   `d` (its view in `w`), by the per-world rule every mode applies (the
+   verify registry is not consulted): a source without handles or
+   references (every mode drops a signal's or cell's allowance when its
+   token is collected, `source-token-drop!`); a computation that nothing
+   retains and that is doomed, or idle without a handle or a run in
+   cleanup. Not a general existence test: after T21 the registry modes zero
+   source allowances that production keeps, and T21 bars new demand."
+  [w d]
+  (and (zero? (gl d rw/REFS))
+       (cond (source? d) (zero? (gl d rw/HANDLES))
+             (comp? d) (or (boolean (g d rw/C-DOOMED))
+                           (and (g d rw/C-IDLE) (not (handle-held? w d)) (zero? (gl d rw/C-RUNS))))
+             :else false)))
+
+(defn- validity-ref
+  "The row reference a validity entry names for `w`: the recorded row while
+   it is reachable, else `w`'s copy of it; nil once collected."
+  [w [ref _ _ _ id]]
+  (or (hs/deref-weak ref) (get (g w rw/W-FWD) id)))
+
+(defn- validity-debtor
+  "The debtor a validity entry names, as `w` sees it (read-only: a fork does
+   not copy a debtor to find that it is gone), or nil when it no longer
+   exists (collected, or removed by Rule R)."
+  [w e]
+  (when-let [x (validity-ref w e)]
+    (let [d (peek-row w x)]
+      (when-not (validity-removed? w d) d))))
+
 (defn- validate!
   "Idle `c` becomes live with restart edges when every debtor in its
-   validity still has the recorded version (Z#24); otherwise it must run."
+   validity still exists with the recorded version (Z#24); otherwise it
+   must run."
   [w c]
   (let [vs (g c rw/C-VALIDITY)
-        ;; a fresh computation has no result to reactivate: its validity is not checked
+        n (if (sequential? vs) (count vs) 0)
+        ;; held while validating: a debtor found must not be collected
+        ;; before it is re-linked
+        xs (when (pos? n) (mapv #(validity-ref w %) vs))
+        ;; a fresh computation has no result to reactivate: its validity is
+        ;; not checked. Read-only until the first mismatch: only an idle
+        ;; computation debtor (validated in turn) is resolved for writing.
         ok? (and (some? (g c rw/C-DONE-EPOCH))
                  (not= :invalid vs)
-                 (every? (fn [[d ver]]
-                           (let [d (rv w d)]
-                             (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
-                             (and (== (long ver) (gl d rw/VERSION))
-                                  (or (source? d) (live? d)))))
-                         vs))]
+                 (loop [i 0]
+                   (or (== i n)
+                       (let [x (nth xs i)
+                             d (when x (peek-row w x))]
+                         (and d (not (validity-removed? w d))
+                              (let [d (if (and (comp? d) (g d rw/C-IDLE))
+                                        (let [d (rv w x)] (validate! w d) d)
+                                        d)]
+                                (and (== (long (nth (nth vs i) 1)) (gl d rw/VERSION))
+                                     (or (source? d) (live? d))))
+                              (recur (inc i)))))))]
     (s! c rw/C-IDLE false)
     (s! c rw/C-VALIDITY nil)
     (if (and ok? (some? (g c rw/C-DONE-EPOCH)))
       (let [ins (gm c rw/C-INS)]
-        (doseq [[d ver at base] (when (sequential? vs) vs)]
+        (dotimes [i n]
           ;; Z#51: a final debtor whose version still matches keeps the value
           ;; valid but takes no edge (consumed, as T6/T10/Z#48)
           ;; I12: a live computation debtor may have been raised while `c`
           ;; was idle (I14): raise `c` above it as T6 does; a raise that
           ;; meets `c` again would close a cycle, so that edge is dropped
-          (let [d (rv w d)]
+          (let [[_ ver at base] (nth vs i)
+                d (rv w (nth xs i))]
             (when-not (or (final? d) (and (comp? d) (not (raise-rank! w c d))))
               (let [e (link! w rw/EK-DEP c d at)]
                 (s! e rw/E-SEEN ver)
@@ -3890,10 +4064,13 @@
     (comp? d)
     (do (when (g d rw/C-IDLE) (validate! w d))
         (when (and (needs-run? w d) (eligible? w d))
-          (if (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
+          (if (or (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
+                  ;; a watch callback of a write in that slice
+                  (identical? w (aget (ctx) 6)))
             ;; D0: a host operation of this world inside a slice (observe!,
-            ;; value-async, pin!) leaves the world's one slice to the running
-            ;; run; the demanded run is dispatched at the next drain step. An
+            ;; value-async, pin!), also from a watch callback the slice's
+            ;; write runs, leaves the world's one slice to the running run;
+            ;; the demanded run is dispatched at the next drain step. An
             ;; await parks its run first (its slice is free), so it still runs
             ;; the debtor on the host stack (I10).
             (when-not (g d rw/C-QUEUED)
@@ -3943,7 +4120,7 @@
                    (if (pos? (acount ins))
                      (let [e (rv w (apop! ins))
                            d (rv w (g e rw/E-DEBTOR))
-                           acc (conj acc [d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)])]
+                           acc (conj acc (validity-entry d (g e rw/E-SEEN) (g e rw/E-AT) (g e rw/E-BASE)))]
                        (unlink! w e)
                        (recur acc))
                      acc))]
@@ -4716,6 +4893,44 @@
           ;; a failed handoff skips none of the others
           :else (isolated! "handoff" #(handoff! x)))))))
 
+(defn- own-item
+  "H2 (Z#78): the caller's queued item `f`. Run on the calling thread while
+   that call is open (`st` is :open), its value or throw is recorded for
+   `own-result!`; run by another thread, or after the call returned, it
+   throws as any queued item (reported by the processing thread)."
+  [f st]
+  (let [#?@(:clj [caller (Thread/currentThread)])]
+    (fn []
+      (if (and (identical? :open @st) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
+        (try (let [v (f)] (vreset! st [:ok v]) v)
+             (catch #?(:clj Throwable :cljs :default) t (vreset! st [:err t]) nil))
+        (f)))))
+
+(defn- own-result!
+  "Closes the call's record: the value of the caller's own item when it ran
+   within the call, its throw rethrown; nil otherwise."
+  [st]
+  (let [o @st]
+    (vreset! st nil)
+    (when (vector? o)
+      (if (identical? :err (nth o 0)) (throw (nth o 1)) (nth o 1)))))
+
+(defn- process-held!
+  "H2 for the holder of `w`'s gate `lk`: a bounded turn, then the gate is
+   released and the world handed off."
+  [w lk]
+  (let [prev (enter-world! w)]
+    (try (run-turn! w)
+         (finally (let [cs (take-after! w)]
+                    (hs/unlock! lk) (leave-world! prev)
+                    ;; the next drain is scheduled before after-gate work,
+                    ;; which may block this thread (an offload or op start on
+                    ;; a direct executor)
+                    (when cs (try (handoff! w) (finally (run-after! cs)))))
+                  ;; also on a throw: a drainer that lost the gate relies
+                  ;; on this handoff
+                  (handoff! w)))))
+
 (defn- process!
   "H2: try the gate; the winner runs a bounded turn, then hands off. The
    loser returns at once: the holder hands off after releasing the gate, and
@@ -4723,13 +4938,7 @@
   [w]
   (let [lk (g w rw/W-LOCK)]
     (when (hs/try-lock! lk)
-      (let [prev (enter-world! w)]
-        (try (run-turn! w)
-             (finally (let [cs (take-after! w)]
-                        (hs/unlock! lk) (leave-world! prev) (run-after! cs))
-                      ;; also on a throw: a drainer that lost the gate relies
-                      ;; on this handoff
-                      (handoff! w)))))))
+      (process-held! w lk))))
 
 (defn- work-pending? [w]
   (or (not (hs/mpsc-empty? (ingress w)))
@@ -4744,20 +4953,38 @@
    claim belongs to this submission until its runnable starts, once: an
    executor that refuses the runnable (or runs it and then throws) makes it
    run on a fresh thread (hs/execute-surely!), and a second start finds the
-   claim taken, so it never clears a later submission's claim."
+   claim taken, so it never clears a later submission's claim.
+
+   The world's executor runs every submission asynchronously, never on the
+   submitting thread's stack (H2). JVM: a drainer started on the submitting
+   thread inside `execute` does not drain there (the caller may still owe
+   after-gate work its drain would wait behind); it runs on a fresh thread,
+   and this submission throws `{:spindel/invalid :executor}`."
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
     (when (and (work-pending? w) (hs/flag-cas! sched false true))
-      (let [claim (hs/flag true)]
+      (let [claim (hs/flag true)
+            ;; JVM: the submitting thread while it is inside `execute`, then
+            ;; nil, or ::inline once the drainer started on its stack
+            #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
+            drain (fn [] (when (hs/flag-cas! claim true false)
+                           (hs/flag-set! sched false)
+                           (process! w)))
+            run #?(:clj (fn []
+                          (let [t (Thread/currentThread)]
+                            (when-not (and (identical? t (.get on)) (.compareAndSet on t ::inline))
+                              (drain))))
+                   :cljs drain)]
         (try
-          (hs/execute-surely! (g w rw/W-EXEC)
-                              (fn [] (when (hs/flag-cas! claim true false)
-                                       (hs/flag-set! sched false)
-                                       (process! w))))
+          (hs/execute-surely! (g w rw/W-EXEC) run)
           (catch #?(:clj Throwable :cljs :default) t
             ;; no thread could be started: give back a claim still ours
             (when (hs/flag-cas! claim true false) (hs/flag-set! sched false))
-            (throw t)))))))
+            (throw t)))
+        #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
+                  (hs/fresh-thread! drain)
+                  (throw (ex-info "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)"
+                                  {:spindel/invalid :executor}))))))))
 
 (defn released-ex [] (control-ex "world released" {:spindel/released true}))
 
@@ -4907,27 +5134,42 @@
                              (~f')
                              (let [~prev (enter-world! ~w')]
                                (try (first-entry! ~w') (~f') (finally (leave-world! ~prev)))))
-            ;; Fast path: nothing queued and the gate is free, so running the
-            ;; item now keeps FIFO order without an ingress node.
-            (and ~inline (hs/mpsc-empty? (ingress ~w')) (hs/try-lock! ~lk))
-            (let [~prev (enter-world! ~w')
-                  ~v (try (s! ~w' rw/W-DRAINING true)
-                          (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                            (turn-after-item! ~w')
-                            ~v)
-                          (finally
-                            (let [~l (g ~w' rw/W-AFTER)]
-                              (if (zero? (acount ~l))
-                                (do (hs/unlock! ~lk) (leave-world! ~prev))
-                                (let [~cs (take-after! ~w')]
-                                  (hs/unlock! ~lk) (leave-world! ~prev) (run-after! ~cs))))
-                            ;; also when the item throws: a drainer that lost
-                            ;; the gate meanwhile relies on this handoff (H2)
-                            (handoff! ~w')))]
-              ~v)
+            ;; Fast path: the gate is free and, checked under it, nothing is
+            ;; queued, so running the item now keeps FIFO order without an
+            ;; ingress node. Queued items precede it (H1): it is enqueued
+            ;; behind them and this thread runs the ordinary turn.
+            (and ~inline (hs/try-lock! ~lk))
+            (if (hs/mpsc-empty? (ingress ~w'))
+              (let [~prev (enter-world! ~w')
+                    ~v (try (s! ~w' rw/W-DRAINING true)
+                            (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                              (turn-after-item! ~w')
+                              ~v)
+                            (finally
+                              (let [~l (g ~w' rw/W-AFTER)]
+                                (if (zero? (acount ~l))
+                                  (do (hs/unlock! ~lk) (leave-world! ~prev))
+                                  (let [~cs (take-after! ~w')]
+                                    (hs/unlock! ~lk) (leave-world! ~prev)
+                                    ;; the next drain first: after-gate work may
+                                    ;; block this thread (process-held!)
+                                    (try (handoff! ~w') (finally (run-after! ~cs))))))
+                              ;; also when the item throws: a drainer that lost
+                              ;; the gate meanwhile relies on this handoff (H2)
+                              (handoff! ~w')))]
+                ~v)
+              (let [st# (volatile! :open)]
+                (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                (process-held! ~w' ~lk)
+                (own-result! st#)))
+            ~inline
+            (let [st# (volatile! :open)]
+              (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+              (process! ~w')
+              (own-result! st#))
             :else
             (do (hs/mpsc-add! (ingress ~w') ~f')
-                (if ~inline (process! ~w') (handoff! ~w'))
+                (handoff! ~w')
                 nil))))))
 
 (defn- ingress* [w f admit?]
@@ -5472,34 +5714,38 @@
 
 (defn- notify-watches!
   "Watch callbacks are host code under the world gate. They have no body or
-   finalizer capability, including when a slice performed the write."
+   finalizer capability, including when a slice performed the write. That
+   slice still occupies the world (D0): demand a callback issues is queued
+   until it yields (ctx slot 6, `demand!`)."
   [w id ref old new]
   (when-let [callbacks (seq (lt/callbacks (g w rw/W-WATCHES) id))]
-    (let [run (processing-run*)]
+    (let [run (processing-run*)
+          c (ctx)
+          occupied (aget c 6)]
       (set-active! nil)
+      (when run (aset c 6 w))
       (try
         (doseq [[k f] callbacks]
           (try (f k ref old new)
                (catch #?(:clj Throwable :cljs :default) t (report! (str "watch " k) t))))
-        (finally (set-active! run))))))
+        (finally (aset c 6 occupied) (set-active! run))))))
 
 (defn- write-row!
-  "T2 on the open source row `x` of `w`; `ref` is what its watches receive.
-   `ds` are the write's deltas, nil when unknown (§4.4)."
-  ([w x ref v] (write-row! w x ref v nil))
-  ([w x ref v ds]
-   (let [old (g x rw/X-VALUE)
-         ver (inc (gl x rw/VERSION))]
-     (s! x rw/X-VALUE v)
-     (s! x rw/VERSION ver)
-     (log-deltas! x ver ds)
-     (let [outs (acopy (g x rw/OUTS))]
-       (dotimes [i (acount outs)]
-         (let [e (rv w (anth outs i)) k (gl e rw/E-KIND)]
-           (cond (== k rw/EK-DEP) (fire-dep! w e)
-                 (== k rw/EK-OBSERVE) (deliver-observe! w e)))))
-     (when-not (gone? w x) (commit! w [:write (g x rw/ID) [:opaque v]]))
-     (notify-watches! w (g x rw/ID) ref old v))))
+  "T2 on the open source row `x` of `w`. Returns the old value for watch
+   delivery. `ds` are the write's deltas, nil when unknown (§4.4)."
+  [w x v ds]
+  (let [old (g x rw/X-VALUE)
+        ver (inc (gl x rw/VERSION))]
+    (s! x rw/X-VALUE v)
+    (s! x rw/VERSION ver)
+    (log-deltas! x ver ds)
+    (let [outs (acopy (g x rw/OUTS))]
+      (dotimes [i (acount outs)]
+        (let [e (rv w (anth outs i)) k (gl e rw/E-KIND)]
+          (cond (== k rw/EK-DEP) (fire-dep! w e)
+                (== k rw/EK-OBSERVE) (deliver-observe! w e)))))
+    (when-not (gone? w x) (commit! w [:write (g x rw/ID) [:opaque v]]))
+    old))
 
 (defn- write-d!
   "T2 with the write's deltas (nil when unknown)."
@@ -5510,7 +5756,7 @@
          (let [x (row-of h) w (processing-world*)]
            (if (or (closed? x) (not (kind-ok? x :write)) (host-shut? w))
              (refuse! w [:write (g x rw/ID) [:opaque v]])
-             (write-row! w x h v ds))))
+             (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))
   v)
 
 (defn write!
@@ -6436,29 +6682,37 @@
 (defn ^:no-doc offload-effect!
   "`(offload f)`: runs the plain function `f` on the world's executor,
    outside every world (§4.3). `f` must not call into the world
-   synchronously; it may enqueue ingress."
+   synchronously; it may enqueue ingress. It is submitted after the gate, as
+   await-op's start: an executor that runs it in the caller still runs it
+   outside the world's processing. H2 capacity: an `f` that waits for the
+   world's progress (an item it enqueued) needs the drain to run on another
+   worker than its own: a `:pool` of its own threads, or a world executor
+   with a worker to spare (not a single-worker pool, nor a direct `:pool`
+   on one)."
   [f opts k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
             (arm-and-park!
              r :offload k ek
              (fn [w z]
-               (let [ctl (hs/offload-ctl)]
+               (let [ctl (hs/offload-ctl)
+                     ;; :pool runs f on another executor than the world's (M6 R8, blocking)
+                     ex (or (:pool opts) (g w rw/W-EXEC))]
                  (set-ctl! w z ctl)
-         ;; :pool runs f on another executor than the world's (M6 R8, blocking)
-                 (hs/execute-or! (or (:pool opts) (g w rw/W-EXEC))
-                      ;; a rejecting executor fails the effect (old blocking)
-                                 (fn [t] (hs/ctl-cancel! ctl) (join! w z [t true]))
-                                 (fn []
-                                   (when (hs/ctl-start! ctl)
-                                     (let [res (try [(f) false] (catch #?(:clj Throwable :cljs :default) t [t true]))]
-                                       #?(:clj (do (hs/ctl-finish! ctl) (join! w z res))
-                               ;; a returned promise is awaited (old blocking on JS)
-                                          :cljs (if (and (not (second res)) (instance? js/Promise (first res)))
-                                                  (.then (first res)
-                                                         (fn [v] (hs/ctl-finish! ctl) (join! w z [v false]))
-                                                         (fn [e] (hs/ctl-finish! ctl) (join! w z [e true])))
-                                                  (do (hs/ctl-finish! ctl) (join! w z res)))))))))))
+                 (aadd! (g w rw/W-AFTER)
+                        #(hs/execute-or! ex
+                                         ;; a rejecting executor fails the effect (old blocking)
+                                         (fn [t] (hs/ctl-cancel! ctl) (join! w z [t true]))
+                                         (fn []
+                                           (when (hs/ctl-start! ctl)
+                                             (let [res (try [(f) false] (catch #?(:clj Throwable :cljs :default) t [t true]))]
+                                               #?(:clj (do (hs/ctl-finish! ctl) (join! w z res))
+                                                  ;; a returned promise is awaited (old blocking on JS)
+                                                  :cljs (if (and (not (second res)) (instance? js/Promise (first res)))
+                                                          (.then (first res)
+                                                                 (fn [v] (hs/ctl-finish! ctl) (join! w z [v false]))
+                                                                 (fn [e] (hs/ctl-finish! ctl) (join! w z [e true])))
+                                                          (do (hs/ctl-finish! ctl) (join! w z res))))))))))))
             (unwind! ek))))
 
 (defn ^:no-doc sleep-effect!
@@ -6584,11 +6838,15 @@
 
 (defn- op-cancel!
   "T14 on an :op resource, under the gate. True when it joins at once
-   (cancelled before start, or detached)."
+   (cancelled before start, or detached). Cancellation and physical
+   completion contend on the controller: once `op-finish!` claimed the
+   acknowledgement (the op is physically done, its ack item in flight),
+   cancellation commits no hook; hooks committed first hold the claim back
+   until they return."
   [^objects c]
   (let [[hooks joined?]
         (rw/locking-row c
-                        (if (aget c 1)
+                        (if (or (aget c 1) (aget c 6))
                           [nil false]
                           (do (aset c 1 true)
                               (let [before? (= :new (aget c 0))
@@ -7076,11 +7334,22 @@
             roots (g w rw/W-ROOTS)]
         (doseq [e (when (pos? (hs/msize roots)) (map #(rv w %) (hs/mvals roots)))]
           (when (linked? w e)
-            (let [cb (host-cb w e)]
+            (let [cb (host-cb w e)
+                  observe? (== rw/EK-OBSERVE (gl e rw/E-KIND))
+                  id (id-of e)]
               (unlink! w e)
               ;; Z#45: an inherited root's callback is the parent's host's
               (when (= (g e rw/E-ORIGIN) (g w rw/ID))
-                (aadd! (g w rw/W-CALLBACKS) [cb [(or @ex (vreset! ex (released-ex))) true]])))))
+                (let [res [(or @ex (vreset! ex (released-ex))) true]]
+                  (if observe?
+                    ;; H3: an observe registration keeps only its newest
+                    ;; pending delivery, at its original place: ::released
+                    ;; replaces a value still pending
+                    (let [pending (g w rw/W-OBS-DELIVERIES)]
+                      (when-not (contains? pending id)
+                        (aadd! (g w rw/W-CALLBACKS) [cb nil id]))
+                      (s! w rw/W-OBS-DELIVERIES (assoc pending id res)))
+                    (aadd! (g w rw/W-CALLBACKS) [cb res])))))))
         (let [pins (g w rw/W-PINS)]
           (when (pos? (hs/msize pins))
             (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
@@ -7716,12 +7985,17 @@
             ;; the child commits in between
             (try
               (if-let [es (merge-entries parent child resolve)]
-                (do (doseq [[basis v] es]
-                      (let [x (rv parent basis)
-                            ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
-                        (write-row! parent x ref v)))
-                    (request-close! child nil)
-                    true)
+                (let [notices (mapv (fn [[basis v]]
+                                      (let [x (rv parent basis)
+                                            r (g x rw/HREF)
+                                            ref (if (instance? Handle r) r (some-> r hs/deref-weak))]
+                                        [(g x rw/ID) ref (write-row! parent x v nil) v]))
+                                    es)]
+                  ;; A watch can reenter the child's held gate. First record
+                  ;; its close request, which prevents it from being unsealed.
+                  (request-close! child nil)
+                  (doseq [[id ref old v] notices] (notify-watches! parent id ref old v))
+                  true)
                 false)
               (finally
                 (release-second-gate! child)

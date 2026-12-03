@@ -169,8 +169,9 @@
     Z#24.
   - T8: observe (spindel.engine's `t8-observe`, which first validates an idle computation)
     registers an observe edge (`observe-edge`: creditor host = 0, phase armed) after `edge-ok-in`
-    (the debtor exists). Z#15: when d is a source or a live computation it is delivered at
-    once (seen := version); otherwise seen = none. unobserve removes an observe edge.
+    (the debtor exists). Z#15: when d can be read at once (`observe-ready`: a source other than
+    an open, undelivered deferred or link; a completed task; a live computation) it is delivered
+    at once (seen := version); otherwise seen = none. unobserve removes an observe edge.
   - T9 (`fire-edge`): only an armed edge fires. dep: if it is a member of an activation of
     the creditor's current run and the debtor is available (I13: a computation only while
     live) it is delivered (re-armed with the debtor's current baseline, seen := its version,
@@ -241,7 +242,7 @@
   (start [c Nat] [fresh Nat])                                      ; T5
   (await [st Nat] [ds (List Nat)] [mode Nat] [k Nat] [fresh Nat] [mine (List Nat)]) ; T6
   (dispatch-comp [c Nat] [fresh Nat])                              ; T11
-  (complete [st Nat] [tag Nat] [val Nat])                          ; T12
+  (complete [st Nat] [tag Nat] [val Nat] [chg Bool])               ; T12 (chg: the engine recorded :changed)
   (schedule [r Nat])                                               ; scheduling choice (D0)
   (host-await [d Nat] [fresh Nat])                                 ; T22
   (host-unawait [e Nat])                                           ; T22
@@ -1115,13 +1116,20 @@
 ;; ---- T8 observe / unobserve
 
 ;; T8 observe is spindel.engine's `t8-observe` (it validates an idle computation first); its edge:
-;; Z#15: registration delivers at once when d is a source or a live computation (seen := its
-;; version); otherwise seen = none and the first delivery is the settle (d is demanded by the
-;; T5/T11 item that follows, reading in the docstring)
-(a/defn deb-ready [w :- World, d :- Nat] Bool
-  (Bool.or (source-has w d) (match (comp-find w d) none false (some c) (comp-live c))))
+;; Z#15: registration delivers at once when d can be read at once (seen := its version): a signal
+;; or cell; a deferred or link once delivered or closed (Z#53); a completed task (tasks carry no
+;; version: seen := 0); a live computation. The consuming sources (mailbox, semaphore, Z#54) and
+;; streams have no observer contract; the engine delivers their raw state once (spec T8), and so
+;; does the model. Otherwise seen = none and the first delivery is the settle or the deferred's
+;; delivery (d is demanded by the T5/T11 item that follows, reading in the docstring)
+(a/defn observe-ready [w :- World, d :- Nat] Bool
+  (match (source-find w d)
+    none (match (task-find w d)
+           none (match (comp-find w d) none false (some c) (comp-live c))
+           (some t) (Bool.not (Nat.beq (:tag (:result t)) res-none)))
+    (some s) (Bool.or (Bool.not (once-kind (:kind s))) (Bool.or (Bool.not (:open s)) (Nat.blt 0 (:version s))))))
 (a/defn observe-edge [w :- World, d :- Nat, cb :- Nat] EdgeRow
-  (EdgeRow.mk 0 ek-observe 0 d cb 0 ph-armed false (deb-ready w d) (if (deb-ready w d) (deb-version w d) 0)
+  (EdgeRow.mk 0 ek-observe 0 d cb 0 ph-armed false (observe-ready w d) (if (observe-ready w d) (deb-version w d) 0)
               false 0 0))
 
 (a/defn t8-unobserve [w :- World, x :- Nat] Outcome
@@ -1445,7 +1453,7 @@
     (start c fresh) true
     (await st ds m k fresh mine) (run-tok-ok w st)
     (dispatch-comp c fresh) true
-    (complete st tag val) (run-tok-ok w st)
+    (complete st tag val chg) (run-tok-ok w st)
     (schedule r) true
     (host-await d fresh) true
     (host-unawait e) true

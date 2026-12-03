@@ -2686,9 +2686,9 @@
              (fn [k :- I10CurrentCompKey, hp :- (= (i10-current-comp-ok n k) true), hx :- (= (Nat.beq (i10-current-comp-key-id k) cid) true)] hp)
              (fn [k :- I10CurrentCompKey, hp :- (= (i10-current-comp-ok n k) true), hx :- (= (Nat.beq (i10-current-comp-key-id k) cid) false)] hp) cks (And.left (And.right h))))))
 
-(a/theorem i10-current-exempt-result [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow, res :- RunResult, e :- Nat]
+(a/theorem i10-current-exempt-result [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow, res :- RunResult, chg :- Bool, e :- Nat]
   (=> (= (i10-current-exempt (List.cons Nat (:id c) gxz) gkz w) true) (List.Mem c (:comps w)) (= (:epoch c) e)
-      (= (i10-current-exempt gxz gkz (comp-upd w (:id c) (comp-result-row res e))) true))
+      (= (i10-current-exempt gxz gkz (comp-upd w (:id c) (comp-result-row res chg e))) true))
   (intros h mc ee)
   (have hs := (i10-current-exempt-well-formed _ gkz w h))
   (have hq (= (tbl-all (idq (:id c) (fn [k :- I10CurrentCompKey] (Nat.beq (:epoch k) e))) (i10-current-comp-keys (:comps w))) true))
@@ -2703,10 +2703,10 @@
     (have b (= (Nat.beq (:epoch (i10-current-comp-key k)) e) true)) (simp only [i10-current-comp-key]) (rw [(And.left sk) ee]) (exact (Nat.beq_refl _))
     (simp only [idq hx2 b Bool.not_true Bool.false_or]))
   (have hr := (i10-current-exempt-rest-of _ gkz w h)) (simp only [i10-current-exempt-rest] at hr)
-  (have hrest (= (i10-current-exempt-rest gxz gkz (comp-upd w (:id c) (comp-result-row res e))) true))
-  (simp only [i10-current-exempt-rest comp-upd set-comps (i10-current-comp-keys-upd (:id c) (comp-result-row res e) (ck-done e) (fn [k :- CompRow] (Eq.refl (i10-current-comp-key (comp-result-row res e k)))) (:comps w))])
+  (have hrest (= (i10-current-exempt-rest gxz gkz (comp-upd w (:id c) (comp-result-row res chg e))) true))
+  (simp only [i10-current-exempt-rest comp-upd set-comps (i10-current-comp-keys-upd (:id c) (comp-result-row res chg e) (ck-done e) (fn [k :- CompRow] (Eq.refl (i10-current-comp-key (comp-result-row res chg e k)))) (:comps w))])
   (exact (i10-current-exempt-keys-ok-result gxz gkz _ _ _ _ (:id c) e hr hq))
-  (exact (i10-current-exempt-intro gxz gkz _ (well-formed-comp-upd w (:id c) (comp-result-row res e) (comp-result-row-id res e) (comp-result-row-pending res e) hs) hrest)))
+  (exact (i10-current-exempt-intro gxz gkz _ (well-formed-comp-upd w (:id c) (comp-result-row res chg e) (comp-result-row-id res chg e) (comp-result-row-pending res chg e) hs) hrest)))
 
 (a/theorem dn2-row [gxz :- (List Nat), gkz :- (List Nat), x :- Nat, w :- World, q :- RunRow,
                     hp :- (forall [k :- CompRow] (=> (List.Mem k (:comps w)) (= (Nat.beq (:id q) x) true) (= (reach-mem (:id q) gkz) false)
@@ -2794,15 +2794,15 @@
 (tree/restate! NQ '[well-formed-complete-body well-formed-retire-after])
 (tree/restate! G10 '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-fire-edge well-formed-nat-fold well-formed-retire-after well-formed-finalize-if-final])
 
-(a/theorem rest-tr [gxz :- (List Nat), gkz :- (List Nat), w0 :- World, r :- RunRow, res :- RunResult, xs :- (List Nat)]
+(a/theorem rest-tr [gxz :- (List Nat), gkz :- (List Nat), w0 :- World, r :- RunRow, res :- RunResult, chg :- Bool, xs :- (List Nat)]
   (=> (= (well-formed w0) true) (= (tbl-all (fn [x :- Nat] (ncw gxz gkz x w0)) xs) true)
-      (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body w0 r res)) (:id r))) (cancel-jobs xs)) true))
+      (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body w0 r res chg)) (:id r))) (cancel-jobs xs)) true))
   (intros hs h)
   (apply (jl-cancel-jobs-ncw _ _ _ _))
-  (exact (tbl-all-mono Nat (fn [x :- Nat] (ncw gxz gkz x w0)) (fn [x :- Nat] (ncw gxz gkz x (retire-after (:world (complete-body w0 r res)) (:id r))))
+  (exact (tbl-all-mono Nat (fn [x :- Nat] (ncw gxz gkz x w0)) (fn [x :- Nat] (ncw gxz gkz x (retire-after (:world (complete-body w0 r res chg)) (:id r))))
            (fn [x :- Nat, q :- (= (ncw gxz gkz x w0) true)]
              (ncw-of-i10-current-transport gxz gkz x _ (i10-current-transport-retire-after (nc-run gxz gkz x) tt-c (nc-run-m gxz gkz x) tt-m _ (:id r)
-               (i10-current-transport-complete-body (nc-run gxz gkz x) tt-c (nc-run-m gxz gkz x) tt-m w0 r res (ncw-i10-current-transport gxz gkz x w0 hs q)))))
+               (i10-current-transport-complete-body (nc-run gxz gkz x) tt-c (nc-run-m gxz gkz x) tt-m w0 r res chg (ncw-i10-current-transport gxz gkz x w0 hs q)))))
            xs h)))
 
 (a/theorem complete-tail [gxz :- (List Nat), gkz :- (List Nat), cs :- Casc, rid :- Nat, d :- Nat]
@@ -2815,23 +2815,23 @@
   (exact (i10-current-exempt-finalize-if-final gxz gkz _ d (i10-current-exempt-run-cascade gxz gkz _ _ hj2 (i10-current-exempt-retire-after gxz gkz _ rid h)))))
 
 ;; the four cases of complete-body (the world after the run is made done)
-(a/theorem cmp-none-none [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
+(a/theorem cmp-none-none [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.none CompRow))
-      (= (task-find w (:of r)) (Option.none TaskRow)) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
+      (= (task-find w (:of r)) (Option.none TaskRow)) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc hk)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
   (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-none gxz gkz w r hs mr hc) h))
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
   (have et (= (task-find (run-upd w (:id r) run-complete-row) (:of r)) (task-find w (:of r)))) (rfl)
-  (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res) (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))))
+  (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res chg) (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))))
   (simp only [complete-body ef hc et hk])
   (simp only [eb])
   (have hj (= (tbl-all (job-ok gxz gkz (retire-after (:world (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))) (:id r))) (:rest (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job)))) true))
   (simp only [tbl-all])
   (exact (complete-tail gxz gkz (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job)) (:id r) (:of r) h0 hj)))
 
-(a/theorem cmp-none-task [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
-  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.none CompRow)) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
+(a/theorem cmp-none-task [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.none CompRow)) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
   (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-none gxz gkz w r hs mr hc) h))
@@ -2839,38 +2839,38 @@
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
   (have et (= (task-find (run-upd w (:id r) run-complete-row) (:of r)) (task-find w (:of r)))) (rfl)
   (cases hk (task-find w (:of r)))
-  (case [none] (exact (cmp-none-none gxz gkz w r res mr h hc hk)))
+  (case [none] (exact (cmp-none-none gxz gkz w r res chg mr h hc hk)))
   (case [some k]
-    (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res) (complete-task (run-upd w (:id r) run-complete-row) r (:id k) res)))
+    (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res chg) (complete-task (run-upd w (:id r) run-complete-row) r (:id k) res)))
     (simp only [complete-body ef hc et hk])
-    (have hw (= (i10-current-exempt gxz gkz (:world (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
+    (have hw (= (i10-current-exempt gxz gkz (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg))) true))
     (simp only [eb complete-task])
     (exact (i10-current-exempt-nat-fold gxz gkz (fire-edge res) (i10-current-exempt-fire-edge gxz gkz res) _ _
              (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-task-upd gxz gkz _ (:id k) (task-result-row res) (task-result-row-id res)
                                             (fn [t :- TaskRow] (Eq.refl (i10-current-task-key t))) h0))))
-    (have er (= (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (cancel-jobs (owned-runs (run-upd w (:id r) run-complete-row) (scope-subtree (run-upd w (:id r) run-complete-row) (:scope r))))))
+    (have er (= (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (cancel-jobs (owned-runs (run-upd w (:id r) run-complete-row) (scope-subtree (run-upd w (:id r) run-complete-row) (:scope r))))))
     (simp only [eb complete-task])
-    (have hj := (rest-tr gxz gkz (run-upd w (:id r) run-complete-row) r res _ hs0 (owned-ncw gxz gkz (run-upd w (:id r) run-complete-row) (scope-subtree (run-upd w (:id r) run-complete-row) (:scope r)) hs0)))
-    (have hj2 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)))
-                          (:rest (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
+    (have hj := (rest-tr gxz gkz (run-upd w (:id r) run-complete-row) r res chg _ hs0 (owned-ncw gxz gkz (run-upd w (:id r) run-complete-row) (scope-subtree (run-upd w (:id r) run-complete-row) (:scope r)) hs0)))
+    (have hj2 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)))
+                          (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg))) true))
     (simp only [er]) (exact hj)
-    (exact (complete-tail gxz gkz (complete-body (run-upd w (:id r) run-complete-row) r res) (:id r) (:of r) hw hj2))))
+    (exact (complete-tail gxz gkz (complete-body (run-upd w (:id r) run-complete-row) r res chg) (:id r) (:of r) hw hj2))))
 
-(a/theorem cmp-stale [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, c :- CompRow]
-  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) false) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
+(a/theorem cmp-stale [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool, c :- CompRow]
+  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) false) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc he)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
   (have h0 := (i10-current-exempt-kill gxz gkz w (:id r) run-complete-row run-complete-row-id (run-complete-i10-current-run-key (:released w)) (kill-stale gxz gkz w r c hs mr hc he) h))
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
-  (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res) (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))))
+  (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res chg) (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))))
   (simp only [complete-body ef hc he])
   (simp only [eb])
   (have hj (= (tbl-all (job-ok gxz gkz (retire-after (:world (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job))) (:id r))) (:rest (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job)))) true))
   (simp only [tbl-all])
   (exact (complete-tail gxz gkz (Casc.mk (run-upd w (:id r) run-complete-row) (List.nil Job)) (:id r) (:of r) h0 hj)))
 
-(a/theorem cmp-cur [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, c :- CompRow]
-  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) true) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
+(a/theorem cmp-cur [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool, c :- CompRow]
+  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) true) (= (i10-current-exempt gxz gkz (finalize-if-final (run-cascade (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)) (List.append Job (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (List.cons Job (Job.jretire (:id r)) (List.nil Job)))) (:of r))) true))
   (intros mr h hc he)
   (have hs := (i10-current-exempt-well-formed gxz gkz w h))
   (have mc := (tbl-find-mem CompRow comp-id (:of r) c (:comps w) hc))
@@ -2882,31 +2882,31 @@
   (have ee (= (:epoch c) (:epoch r))) (exact (Eq.symm (Nat.eq_of_beq_eq_true he)))
   (have mc0 (List.Mem c (:comps (run-upd w (:id r) run-complete-row)))) (exact mc)
   (have ef (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (comp-find w (:of r)))) (rfl)
-  (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res) (complete-comp (run-upd w (:id r) run-complete-row) r c res)))
+  (have eb (= (complete-body (run-upd w (:id r) run-complete-row) r res chg) (complete-comp (run-upd w (:id r) run-complete-row) r c res chg)))
   (simp only [complete-body ef hc he])
-  (have hw (= (i10-current-exempt gxz gkz (:world (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
+  (have hw (= (i10-current-exempt gxz gkz (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg))) true))
   (simp only [eb complete-comp])
-  (exact (i10-current-exempt-settle gxz gkz _ (:id c) _ (i10-current-exempt-drop-edges gxz gkz _ (keep-completed-edge c) (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-result gxz gkz (run-upd w (:id r) run-complete-row) c res (:epoch r) h0c mc0 ee)))))
-  (have er (= (:rest (complete-body (run-upd w (:id r) run-complete-row) r res)) (cancel-jobs (released-runs (run-upd w (:id r) run-complete-row) c))))
+  (exact (i10-current-exempt-settle gxz gkz _ (:id c) _ (i10-current-exempt-drop-edges gxz gkz _ (keep-completed-edge c) (i10-current-exempt-cancel-res gxz gkz _ r (i10-current-exempt-result gxz gkz (run-upd w (:id r) run-complete-row) c res chg (:epoch r) h0c mc0 ee)))))
+  (have er (= (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (cancel-jobs (released-runs (run-upd w (:id r) run-complete-row) c))))
   (simp only [eb complete-comp])
-  (have hj := (rest-tr gxz gkz (run-upd w (:id r) run-complete-row) r res (task-runs (run-upd w (:id r) run-complete-row) (released-task-ids (run-upd w (:id r) run-complete-row) c)) hs0 (task-runs-ncw2 gxz (List.cons Nat (:of r) gxz) gkz (run-upd w (:id r) run-complete-row) (released-task-ids (run-upd w (:id r) run-complete-row) c) h0)))
-  (have hj2 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r))) (cancel-jobs (released-runs (run-upd w (:id r) run-complete-row) c))) true))
+  (have hj := (rest-tr gxz gkz (run-upd w (:id r) run-complete-row) r res chg (task-runs (run-upd w (:id r) run-complete-row) (released-task-ids (run-upd w (:id r) run-complete-row) c)) hs0 (task-runs-ncw2 gxz (List.cons Nat (:of r) gxz) gkz (run-upd w (:id r) run-complete-row) (released-task-ids (run-upd w (:id r) run-complete-row) c) h0)))
+  (have hj2 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r))) (cancel-jobs (released-runs (run-upd w (:id r) run-complete-row) c))) true))
   (simp only [released-runs]) (exact hj)
-  (have hj3 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res)) (:id r)))
-                        (:rest (complete-body (run-upd w (:id r) run-complete-row) r res))) true))
+  (have hj3 (= (tbl-all (job-ok gxz gkz (retire-after (:world (complete-body (run-upd w (:id r) run-complete-row) r res chg)) (:id r)))
+                        (:rest (complete-body (run-upd w (:id r) run-complete-row) r res chg))) true))
   (simp only [er]) (exact hj2)
-  (exact (complete-tail gxz gkz (complete-body (run-upd w (:id r) run-complete-row) r res) (:id r) (:of r) hw hj3)))
+  (exact (complete-tail gxz gkz (complete-body (run-upd w (:id r) run-complete-row) r res chg) (:id r) (:of r) hw hj3)))
 
-(a/theorem i10-current-exempt-complete-raw [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
-  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (complete-raw w r res)) true))
+(a/theorem i10-current-exempt-complete-raw [gxz :- (List Nat), gkz :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (List.Mem r (:runs w)) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (complete-raw w r res chg)) true))
   (intros mr h)
   (simp only [complete-raw])
   (cases hc (comp-find w (:of r)))
-  (case [none] (exact (cmp-none-task gxz gkz w r res mr h hc)))
+  (case [none] (exact (cmp-none-task gxz gkz w r res chg mr h hc)))
   (case [some c]
     (cases he (Nat.beq (:epoch r) (:epoch c)))
-    (case [false] (exact (cmp-stale gxz gkz w r res c mr h hc he)))
-    (case [true] (exact (cmp-cur gxz gkz w r res c mr h hc he)))))
+    (case [false] (exact (cmp-stale gxz gkz w r res chg c mr h hc he)))
+    (case [true] (exact (cmp-cur gxz gkz w r res chg c mr h hc he)))))
 
 (tree/restate! G10 '[well-formed-t12-complete])
 

@@ -448,7 +448,21 @@
 ;; ---------------------------------------------------------------------------
 ;; Projection of the engine state to the §2 tables (oracle input, §11.4)
 
+(defn validity-projection
+  "An idle computation's C-VALIDITY as [debtor-id version] pairs (the entry
+   is [weak-ref version at baseline debtor-id]), or :invalid / nil as stored."
+  [v]
+  (if (sequential? v) (mapv (fn [[_ ver _ _ debtor-id]] [debtor-id ver]) v) v))
+
 (defn- intern! [w x] (core/intern-opaque! w x))
+(defn- identity! [w x] (core/intern-identity! w x))
+
+(defn- cached-result
+  "Computation `c`'s cached result in the journal's value space, or nil
+   before its first result."
+  [w c]
+  (when (some? (f c rw/C-DONE-EPOCH))
+    [(if (f c rw/C-ERR) :err :ok) (intern! w (f c rw/C-RESULT))]))
 
 (defn- id [row] (when row (f row rw/ID)))
 
@@ -483,19 +497,18 @@
               (tbl rw/T-SCOPE (fn [s] {:parent (id (f s rw/S-PARENT)) :kind (f s rw/S-KIND) :open (f s rw/S-OPEN)})))
      :tasks (tbl rw/T-TASK
                  (fn [k] {:owner (owner-id w (f k rw/OWNER)) :run (id (f k rw/K-RUN))
-                          :inputs (mapv #(intern! w %) (f k rw/K-INPUTS))
+                          :inputs (mapv #(identity! w %) (f k rw/K-INPUTS))
                           :result (when (f k rw/K-DONE)
                                     [(if (f k rw/K-ERR) :err :ok) (intern! w (f k rw/K-RESULT))])
                           :handles (f k rw/HANDLES)
                           :local (boolean (f k rw/K-LOCAL))}))   ; Z#77
      :comps (tbl rw/T-COMP
-                 (fn [c] {:owner (let [o (f c rw/OWNER)] (if (number? o) o (owner-id w o))) :inputs (mapv #(intern! w %) (f c rw/C-INPUTS))
+                 (fn [c] {:owner (let [o (f c rw/OWNER)] (if (number? o) o (owner-id w o))) :inputs (mapv #(identity! w %) (f c rw/C-INPUTS))
                           :body (intern! w (f c rw/C-BODY)) :run (id (f c rw/C-RUN))
                           :started (boolean (f c rw/C-STARTED)) :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)
                           :result (result w c) :idle (f c rw/C-IDLE)
-                          :validity (let [v (f c rw/C-VALIDITY)]
-                                      (if (sequential? v) (mapv (fn [[d ver]] [(id d) ver]) v) v))
+                          :validity (validity-projection (f c rw/C-VALIDITY))
                           :basis (mapv (fn [x] [(id x) (f x rw/AT)]) (basis-rows c))
                           :adoption (when (or (f c rw/C-ADOPT) (f c rw/C-ADOPT-K) (f c rw/C-REJ) (f c rw/C-ADOPT-BASE))
                                       ;; the adoption basis: the positional list, the keyed map's rows
@@ -638,7 +651,9 @@
 
 (defn coherence-hook
   "A projecting hook for one instrumented world family. Forks inherit the
-   producer journal at the cut. T12 publishes only evidence for its own run."
+   producer journal at the cut. T12 publishes only evidence for its own run.
+   The cache an :equal outcome keeps is read before the transition (the
+   `::core/coherence` receipt), never from the cache being checked."
   []
   (let [ledger (atom {})]
     (with-meta
@@ -646,25 +661,27 @@
        (fn [w [op run :as item]]
          (let [wid (id w)
                comps (into {} (for [c (rows w) :when (= rw/T-COMP (t c))] [(id c) c]))
-               {:keys [pending published]} (get @ledger wid)
+               {:keys [pending published before]} (get @ledger wid)
                produced (when (= :complete op) (get pending run))
                c (get comps (:creditor produced))
                published (cond-> (select-keys published (keys comps))
                            (and c (= (:epoch produced) (f c rw/C-DONE-EPOCH) (f c rw/C-EPOCH)))
                            (assoc (:creditor produced)
-                                  (assoc produced :completed? (= (subvec item 2)
-                                                                 [1 (intern! w (:value produced))]))))
+                                  (assoc produced
+                                         :completed? (= (subvec item 2 4) [1 (identity! w (:value produced))])
+                                         ;; the item's evidence (§11.4): the cutoff's
+                                         ;; recorded :equal kept the cache of before
+                                         :kept (when (= :equal (get item 5)) (get before run)))))
                journal {:pending (if (= :complete op) (dissoc pending run) pending)
+                        :before (if (= :complete op) (dissoc before run) before)
                         :published published}
                witnesses (into {}
                                (for [[cid p] published
-                                     :let [c (comps cid)
-                                           v (:value p)
-                                           cached (f c rw/C-RESULT)
-                                           equal? (and (:completed? p) (= v cached))]]
-                                 [cid (assoc (dissoc p :value :completed?)
+                                     :let [v (:value p)
+                                           equal? (and (:completed? p) (some? (:kept p)))]]
+                                 [cid (assoc (dissoc p :value :completed? :kept)
                                              :result-equal? equal?
-                                             :result [:ok (intern! w (if equal? cached v))])]))
+                                             :result (if equal? (:kept p) [:ok (intern! w v)]))]))
                log (f w rw/W-LOG)
                i (dec (acount log))]
            (swap! ledger (fn [m]
@@ -672,7 +689,11 @@
                              (#{:fork-host :fork} op) (assoc (peek item) journal)
                              (= :release-world op) (dissoc wid))))
            (aput! log i (assoc (anth log i) :witnesses witnesses)))))
-      {::ledger ledger})))
+      {::ledger ledger
+       ::core/coherence (fn [w event r & args]
+                          (when (= :complete event)
+                            (let [[c] args]
+                              (swap! ledger assoc-in [(id w) :before (id r)] (cached-result w c)))))})))
 
 (defn delivery-coherence-hook
   "Capture read payloads at delivery and producer results before T12's
@@ -701,6 +722,8 @@
                                   (swap! ledger assoc-in [wid :pending rid]
                                          {:creditor (id c) :epoch (f r rw/R-EPOCH)
                                           :result [(if err? :err :ok) (intern! w v)]
+                                          ;; the cache before T12: what an :equal outcome keeps
+                                          :cached (cached-result w c)
                                           :reads (vec (vals (get-in @ledger tape)))})))))
         hook (projecting-hook
               (fn [w [op run kind :as item]]
@@ -713,6 +736,11 @@
                       {:keys [pending published reads] :as journal} (get @ledger wid)
                       produced (when (= :complete op) (get pending run))
                       c (get comps (:creditor produced))
+                      ;; the item's evidence (§11.4): the cutoff recorded :equal,
+                      ;; so the cache kept its result of before T12 (read at
+                      ;; the receipt, not from the cache being checked)
+                      produced (cond-> (dissoc produced :cached)
+                                 (and c (= :equal (get item 5))) (assoc :result (:cached produced)))
                       published (cond-> (select-keys published (keys comps))
                                   (and c (= (:epoch produced) (:done-epoch c) (:epoch c)))
                                   (assoc (:creditor produced) produced))

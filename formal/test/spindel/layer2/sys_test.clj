@@ -538,7 +538,7 @@
         k (:id (first (:tasks w)))
         r (:run (first (:tasks w)))
         d (:id (first (filter #(= s/sk-deferred (:kind %)) (:sources w))))]
-    [k [(it :deliver d 5) (it :schedule r) (it :complete (:stamp (first (filter #(= r (:id %)) (:runs w)))) s/res-ok 1)]]))
+    [k [(it :deliver d 5) (it :schedule r) (it :complete (:stamp (first (filter #(= r (:id %)) (:runs w)))) s/res-ok 1 true)]]))
 
 ;; the targets of a cell's live (pending) joins
 (defn- pj [c] (mapv :target (filter #(= sys/js-pending (:st %)) (:joins c))))

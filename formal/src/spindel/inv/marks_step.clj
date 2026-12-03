@@ -1268,10 +1268,10 @@
   (case [cons y t ih] (intro w1) (simp only [nat-fold]) (exact (Eq.trans (ih (res-cancel w1 y)) (Eq.refl _))))
   (exact (f (:resources r) w)))
 ;; comp-facts after T12's result row (the inner step of comp-facts-complete-body)
-(a/theorem hk-comp-facts-result [w :- World, r :- RunRow, c :- CompRow, res :- RunResult]
+(a/theorem hk-comp-facts-result [w :- World, r :- RunRow, c :- CompRow, res :- RunResult, chg :- Bool]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true) (= (comp-facts w) true)
       (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) true)
-      (= (comp-facts (comp-upd w (:id c) (comp-result-row res (:epoch r)))) true))
+      (= (comp-facts (comp-upd w (:id c) (comp-result-row res chg (:epoch r)))) true))
   (intros hpre h hc he)
   (have hs := (comp-facts-well-formed w h))
   (have mc := (tbl-find-mem CompRow comp-id (:of r) c (:comps w) hc))
@@ -1282,18 +1282,18 @@
   (have p := (gdk-parts _ _ _ (comp-facts-rest-of w h)))
   (have q := (And.right p)) (rw [all-gdkeys] at q)
   (have hc0 := (tbl-all-mem CompRow (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey x))) c (:comps w) q mc))
-  (have u := (comp-facts-same-id w c (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey (comp-result-row res (:epoch r) x)))) hs mc
-               (comp-facts-result-c (:runs w) (:next-id w) c (:epoch r) res hc0 ee hn)))
-  (have r1 (= (comp-facts-rest (comp-upd w (:id c) (comp-result-row res (:epoch r)))) true))
-  (show (= (gdk (gdkeys (tbl-upd comp-id (:id c) (comp-result-row res (:epoch r)) (:comps w))) (:runs w) (:next-id w)) true))
+  (have u := (comp-facts-same-id w c (fn [x :- CompRow] (comp-facts-c (:runs w) (:next-id w) (gdkey (comp-result-row res chg (:epoch r) x)))) hs mc
+               (comp-facts-result-c (:runs w) (:next-id w) c (:epoch r) res chg hc0 ee hn)))
+  (have r1 (= (comp-facts-rest (comp-upd w (:id c) (comp-result-row res chg (:epoch r)))) true))
+  (show (= (gdk (gdkeys (tbl-upd comp-id (:id c) (comp-result-row res chg (:epoch r)) (:comps w))) (:runs w) (:next-id w)) true))
   (simp only [gdk (And.left p) Bool.true_and])
   (rw [all-gdkeys])
-  (exact (comp-facts-upd-same (:id c) (comp-result-row res (:epoch r)) _ _
+  (exact (comp-facts-upd-same (:id c) (comp-result-row res chg (:epoch r)) _ _
            (fn [x :- CompRow, hx :- (= (comp-facts-c (:runs w) (:next-id w) (gdkey x)) true)] hx) (:comps w) q u))
-  (exact (comp-facts-intro _ (well-formed-comp-upd w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                       (comp-result-row-pending res (:epoch r)) hs) r1)))
-(a/theorem hk-aw-result [d :- Nat, res :- RunResult, ep :- Nat, c :- CompRow]
-  (=> (= (not-idle-if-id d c) true) (= (not-idle-if-id d (comp-result-row res ep c)) true))
+  (exact (comp-facts-intro _ (well-formed-comp-upd w (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                       (comp-result-row-pending res chg (:epoch r)) hs) r1)))
+(a/theorem hk-aw-result [d :- Nat, res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow]
+  (=> (= (not-idle-if-id d c) true) (= (not-idle-if-id d (comp-result-row res chg ep c)) true))
   (intro h) (exact h))
 
 (a/theorem completed-drop-ok [xm :- (List Nat), w :- World, c :- CompRow]
@@ -1306,10 +1306,10 @@
     (have ec := (And.right (dropped-prefix-dep c e hp)))
     (simp only [hk-dok hp hk-safe ec reach-mem Nat.beq_refl Bool.true_or Bool.or_true])))
 
-(a/theorem marks-waiting-complete-body-x [hxm :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
+(a/theorem marks-waiting-complete-body-x [hxm :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-noal (:of r) (:epoch r)) (:runs w))) true) (= (comp-facts w) true) (= (i7-idle w) true)
       (= (awake (:comps w) (:of r)) true) (= (marks-waiting hxm w) true)
-      (= (marks-waiting hxm (:world (complete-body w r res))) true))
+      (= (marks-waiting hxm (:world (complete-body w r res chg))) true))
   (intros hpre hg h7 ha h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -1324,23 +1324,23 @@
     (case [false] (simp only [complete-body hc he]) (exact h))
     (case [true]
       (have ic (= (:id c) (:of r))) (exact (tbl-find-id CompRow comp-id (:of r) c (:comps w) hc))
-      (have g1 := (comp-facts-cancel-res _ r (hk-comp-facts-result w r c res hpre hg hc he)))
-      (have s1 := (i7-idle-cancel-res _ r (i7-idle-comp-upd-m w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                                     (comp-result-row-pending res (:epoch r)) (comp-result-row-nsl res (:epoch r)) (comp-result-row-kcl res (:epoch r)) h7)))
-      (have h1 := (marks-waiting-cancel-res _ _ r (marks-waiting-comp-upd-x hxm w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                                          (comp-result-row-pending res (:epoch r)) h)))
-      (have a1 (= (awake (:comps (cancel-res (comp-upd w (:id c) (comp-result-row res (:epoch r))) r)) (:id c)) true))
+      (have g1 := (comp-facts-cancel-res _ r (hk-comp-facts-result w r c res chg hpre hg hc he)))
+      (have s1 := (i7-idle-cancel-res _ r (i7-idle-comp-upd-m w (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                                     (comp-result-row-pending res chg (:epoch r)) (comp-result-row-nsl res chg (:epoch r)) (comp-result-row-kcl res chg (:epoch r)) h7)))
+      (have h1 := (marks-waiting-cancel-res _ _ r (marks-waiting-comp-upd-x hxm w (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                                          (comp-result-row-pending res chg (:epoch r)) h)))
+      (have a1 (= (awake (:comps (cancel-res (comp-upd w (:id c) (comp-result-row res chg (:epoch r))) r)) (:id c)) true))
       (rw [hk-comps-cancel-res]) (simp only [awake comp-upd set-comps]) (simp only [awake] at ha) (rw [ic])
-      (exact (hk-cs-upd (not-idle-if-id (:of r)) (comp-result-row res (:epoch r)) (hk-aw-result (:of r) res (:epoch r)) (:of r) (:comps w) ha))
+      (exact (hk-cs-upd (not-idle-if-id (:of r)) (comp-result-row res chg (:epoch r)) (hk-aw-result (:of r) res chg (:epoch r)) (:of r) (:comps w) ha))
       (simp only [complete-body hc he complete-comp])
       (exact (marks-waiting-settle-x hxm _ (:id c) _
                (comp-facts-drop-edges _ _ g1) (i7-idle-drop-edges _ _ s1)
                (Eq.trans (awake-resync _ _ _) a1)
                (marks-waiting-drop-edges _ _ _ (completed-drop-ok hxm _ c) h1))))))
 (tree/restate! HMK '[well-formed-retire-after])
-(a/theorem marks-waiting-complete-raw-x [hxm :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
+(a/theorem marks-waiting-complete-raw-x [hxm :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
   (=> (= (Bool.or (Bool.not (comp-facts-cce w r)) (tbl-all (comp-facts-u1 r) (:runs w))) true) (= (comp-facts w) true) (= (i7-idle w) true)
-      (List.Mem r (:runs w)) (= (run-alive r) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (complete-raw w r res)) true))
+      (List.Mem r (:runs w)) (= (run-alive r) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (complete-raw w r res chg)) true))
   (intros hpre hg h7 mr hal h)
   (have h0 := (comp-facts-run-upd-m w (:id r) run-complete-row run-complete-row-id run-complete-row-grm hg))
   (have ce (= (comp-facts-cce (run-upd w (:id r) run-complete-row) r) (comp-facts-cce w r))) (rfl)
@@ -1359,9 +1359,9 @@
   (have a0 (= (awake (:comps (run-upd w (:id r) run-complete-row)) (:of r)) true)) (exact a)
   (have h1 := (marks-waiting-run-upd hxm w (:id r) run-complete-row run-complete-row-id h))
   (simp only [complete-raw])
-  (exact (marks-waiting-finalize-if-final hxm _ (:of r) (marks-waiting-run-cascade hxm _ _ (marks-waiting-retire-after hxm _ (:id r) (marks-waiting-complete-body-x hxm _ r res p2 h0 s0 a0 h1))))))
-(a/theorem marks-waiting-t12-complete [hxm :- (List Nat), w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (i10-current w) true) (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t12-complete w st tag v))) true))
+  (exact (marks-waiting-finalize-if-final hxm _ (:of r) (marks-waiting-run-cascade hxm _ _ (marks-waiting-retire-after hxm _ (:id r) (marks-waiting-complete-body-x hxm _ r res chg p2 h0 s0 a0 h1))))))
+(a/theorem marks-waiting-t12-complete [hxm :- (List Nat), w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (i10-current w) true) (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t12-complete w st tag v chg))) true))
   (intros hg10 hg h7 h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
@@ -1369,7 +1369,7 @@
   (simp only [t12-complete ht hn refuse]) (exact h)
   (have mr := (And.left (tok-facts w st r ht)))
   (simp only [t12-complete ht hn accept])
-  (exact (marks-waiting-complete-raw-x hxm w r _ (comp-facts-u1-of-i10-current w r hg10 mr) hg h7 mr (normal-alive r hn) h)))
+  (exact (marks-waiting-complete-raw-x hxm w r _ chg (comp-facts-u1-of-i10-current w r hg10 mr) hg h7 mr (normal-alive r hn) h)))
 
 
 ;; ---- Z#77 T28: a retired run that is not done completes (T12); its entity is a task (comp-facts-cce is false)
@@ -1392,7 +1392,7 @@
         (have hnc := (local-run-nocomp _ r1 (comp-facts-well-formed _ gp) (bool-and-right _ _ ha)))
         (have pre (= (Bool.or (Bool.not (comp-facts-cce (retire-pre w r) r1)) (tbl-all (comp-facts-u1 r1) (:runs (retire-pre w r)))) true))
         (simp only [comp-facts-cce hnc Bool.not_false Bool.true_or])
-        (exact (marks-waiting-complete-raw-x hxm _ r1 _ pre gp sp (retire-r1-mem w r r1 rid hf1) (bool-and-left _ _ ha) hp)))
+        (exact (marks-waiting-complete-raw-x hxm _ r1 _ _ pre gp sp (retire-r1-mem w r r1 rid hf1) (bool-and-left _ _ ha) hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (marks-waiting-run-cascade hxm _ _ hp))))))
 (a/theorem marks-waiting-t28-retire-local-hand [hxm :- (List Nat), w :- World, v :- Nat]
   (=> (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t28-retire-local w v))) true))

@@ -619,7 +619,7 @@
     (have hk (= (rank-edge-ok w (observe-edge w d cb)) true)) (apply rank-edge-ok-nondep) (rfl)
     (have h1 := (i12-ranks-demand-reactive _ d (i12-ranks-insert-edge-fresh w (observe-edge w d cb) he hk h)))
     (simp only [t8-observe-any-kind hg accept observe-raw])
-    (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+    (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
     (case [false] (simp only [hr]) (exact h1))
     (case [true] (simp only [hr]) (exact (i12-ranks-fire-edge _ _ (:next-id w) h1)))))
 

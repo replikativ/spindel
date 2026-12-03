@@ -1,9 +1,10 @@
 (ns org.replikativ.spindel.tests.handoff-test
   "H2 handoff: work already accepted makes progress when the world's
-   executor refuses the drainer (Z#79)."
+   executor refuses the drainer (Z#79); a world's executor runs its
+   submissions asynchronously."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is]]
-            [org.replikativ.spindel.core :as core :refer [task await]]
+            [org.replikativ.spindel.core :as core :refer [task await offload]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
@@ -74,9 +75,10 @@
      (doseq [x [p c1 c2]] (is (true? (core/await-complete x 5000 ::timeout)))))))
 
 (deftest an-executor-that-ran-the-drainer-and-then-threw
-  ;; the executor runs the drainer in the caller, then throws. Meanwhile
-  ;; another item was sent and its handoff (a later claim) is held by the
-  ;; executor: the failed submission must not clear that claim
+  ;; the executor runs the drainer (on another thread, waiting for it: a
+  ;; fault emulation), then throws. Meanwhile another item was sent and its
+  ;; handoff (a later claim) is held by the executor: the failed submission
+  ;; must not clear that claim
   (checked
    (let [log (atom [])
          held (atom nil)
@@ -85,7 +87,7 @@
          ex (reify java.util.concurrent.Executor
               (execute [_ r]
                 (case (long (swap! calls inc))
-                  1 (do (.run ^Runnable r)
+                  1 (do (doto (Thread. ^Runnable r) (.start) (.join 5000))
                         (core/send-world! @w-cell #(swap! log conj :second))
                         (throw (java.util.concurrent.RejectedExecutionException. "ran, then threw")))
                   2 (reset! held r)
@@ -102,3 +104,64 @@
      (is (= :third (core/host-call! w (fn [] :third))) "the world stays live")
      (core/release-world! w)
      (is (true? (core/await-complete w 5000 ::timeout))))))
+
+(deftest a-world-executor-runs-its-submissions-asynchronously
+  ;; H2 contract: a drainer the world's executor starts on the submitting
+  ;; thread's stack does not drain there (the caller may owe after-gate work
+  ;; it would wait behind): it moves to a fresh thread and the submission
+  ;; throws. A pool with a CallerRunsPolicy is refused at creation.
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
+        w (core/world {:executor inline :inline? false})
+        ran (promise)]
+    (is (= :executor (:spindel/invalid (ex-data (try (core/send-world! w #(deliver ran (.getName (Thread/currentThread))))
+                                                     nil
+                                                     (catch clojure.lang.ExceptionInfo e e))))))
+    (is (= "spindel-handoff" (deref ran 2000 ::timeout)) "the item still ran, on a fresh thread")
+    (is (not (scheduled? w))))
+  (let [pool (java.util.concurrent.ThreadPoolExecutor.
+              1 1 0 java.util.concurrent.TimeUnit/MILLISECONDS (java.util.concurrent.LinkedBlockingQueue.)
+              (java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy.))]
+    (try
+      (is (= :executor (:spindel/invalid (ex-data (try (core/world {:executor pool}) nil
+                                                       (catch clojure.lang.ExceptionInfo e e))))))
+      (finally (.shutdown pool)))))
+
+(defn- capacity-outcome
+  "A task enqueues an item, then waits for it in an offload (bounded) run on
+   `pool`: :ran when the world drained the item meanwhile."
+  [^java.util.concurrent.ExecutorService ex pool wait?]
+  (let [w (core/world {:budget 1 :inline? false :executor ex})
+        ingress (promise)]
+    (try
+      (binding [core/*world* w]
+        (let [h (task (core/send-world! w #(deliver ingress :ran))
+                      (offload #(if wait? (deref ingress 300 :stranded) :no-wait) {:pool pool}))]
+          [(core/value h 5000 ::timeout) (deref ingress 2000 ::timeout)]))
+      (finally
+        (core/release-world! w)
+        (is (true? (core/await-complete w 5000 ::timeout)))))))
+
+(deftest singleton-world-executors-and-the-capacity-contract
+  ;; H2: one-worker executors satisfy the executor contract (handoffs and
+  ;; offloads run); work that waits for its own world while it holds the
+  ;; only worker (an offload on a direct :pool runs on the after-gate thread)
+  ;; strands the drain until its wait ends: the capacity contract, not
+  ;; detected. Its own pool, or a spare worker, keeps the drain running.
+  (let [direct (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))]
+    (doseq [[kind mk spare?] [[:fixed-1 #(java.util.concurrent.Executors/newFixedThreadPool 1) false]
+                              [:fork-join-1 #(java.util.concurrent.ForkJoinPool. 1) false]
+                              [:fixed-2 #(java.util.concurrent.Executors/newFixedThreadPool 2) true]
+                              [:virtual #(java.util.concurrent.Executors/newVirtualThreadPerTaskExecutor) true]]]
+      (let [^java.util.concurrent.ExecutorService ex (mk)
+            ^java.util.concurrent.ExecutorService own (java.util.concurrent.Executors/newFixedThreadPool 1)]
+        (try
+          (is (= :third (let [w (core/world {:executor ex :inline? false :budget 1})]
+                          (try (core/send-world! w (fn [] :first))
+                               (core/send-world! w (fn [] :second))
+                               (core/host-call! w (fn [] :third))
+                               (finally (core/release-world! w)))))
+              [kind :handoffs])
+          (is (= [:no-wait :ran] (capacity-outcome ex direct false)) [kind :direct-pool-no-wait])
+          (is (= [:ran :ran] (capacity-outcome ex own true)) [kind :own-pool-waits])
+          (is (= [(if spare? :ran :stranded) :ran] (capacity-outcome ex direct true)) [kind :direct-pool-waits])
+          (finally (.shutdown own) (.shutdown ex)))))))

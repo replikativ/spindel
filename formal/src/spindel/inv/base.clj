@@ -1771,12 +1771,12 @@
   (exact (act-runs-alive-remove-if-empty _ (scope-subtree w (:scope r)) (act-runs-alive-cleanup-del _ (:id r) a2))))
 
 (tree/restate! AHA '[well-formed-finalize-if-final well-formed-run-cascade well-formed-retire-after well-formed-complete-body])
-(a/theorem act-runs-alive-complete-raw [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (tbl-any (act-of-run (:id r)) (:acts w)) false) (= (act-runs-alive w) true) (= (act-runs-alive (complete-raw w r res)) true))
+(a/theorem act-runs-alive-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (tbl-any (act-of-run (:id r)) (:acts w)) false) (= (act-runs-alive w) true) (= (act-runs-alive (complete-raw w r res chg)) true))
   (intros hn h)
   (have h0 := (act-runs-alive-run-upd-free w (:id r) run-complete-row run-complete-row-id hn h))
   (simp only [complete-raw])
-  (exact (act-runs-alive-finalize-if-final _ (:of r) (act-runs-alive-run-cascade _ _ (act-runs-alive-retire-after _ (:id r) (act-runs-alive-complete-body _ r res h0))))))
+  (exact (act-runs-alive-finalize-if-final _ (:of r) (act-runs-alive-run-cascade _ _ (act-runs-alive-retire-after _ (:id r) (act-runs-alive-complete-body _ r res chg h0))))))
 
 ;; ---- T6 and take: the new activation's run exists and is alive (the awaiting run)
 
@@ -2662,7 +2662,7 @@
 
 (a/theorem obs-slice-holder-ok [w :- World, d :- Nat, cb :- Nat, n :- Nat]
   (= (seen-ok w (edge-set-marked false (edge-set-id n (observe-edge w d cb)))) true)
-  (cases hr (deb-ready w d))
+  (cases hr (observe-ready w d))
   (all_goals (simp only [seen-ok edge-set-marked edge-set-id observe-edge hr Bool.not_false Bool.true_or Bool.or_true Nat.ble_eq Nat.le_refl]))
   (simp [Nat.le_refl]))
 
@@ -2810,8 +2810,8 @@
 
 ;; ---- the bundle copy
 
-(a/theorem comp-result-row-hv [res :- RunResult, ep :- Nat, c :- CompRow] (<= (cver c) (cver (comp-result-row res ep c)))
-  (cases hs (res-same res (:result c)))
+(a/theorem comp-result-row-hv [res :- RunResult, chg :- Bool, ep :- Nat, c :- CompRow] (<= (cver c) (cver (comp-result-row res chg ep c)))
+  (cases hs (res-keep chg res (:result c)))
   (all_goals (simp only [cver comp-result-row hs]))
   (exact (Nat.le_succ _)) (exact (Nat.le_refl _)))
 (a/theorem source-write-hv [v :- Nat, s :- SourceRow] (<= (sver s) (sver (source-write v s))) (simp only [sver source-write]) (exact (Nat.le_succ _)))

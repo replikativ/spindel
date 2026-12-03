@@ -299,12 +299,15 @@ referenced from `HREF`:
 - weakly, for signals and cells, and for every row in a world with the
   verification registry.
 
-T19 on collection is wired only where the engine keeps rows that have no
-engine reason, that is, in a world with the verification registry. For a
-non-watchable row the handle registers a cleaning action that enqueues T19
+T19 on collection of a non-watchable row's handle is wired only where the
+engine keeps rows that have no engine reason, that is, in a world with the
+verification registry. For such a row the handle registers a cleaning action that enqueues T19
 through `host!`. Signal and cell aliases share one logical allowance through
 their canonical source capsule; its collection action drops the allowance
-(`source-token-drop!`) only in such a world.
+(`source-token-drop!`) in every world, also in production: a fork keeps its
+copy of an inherited source in its forwarding map, so that row does not go
+with its handle, and cache validation (§3.4) counts the allowance the same
+way in every mode.
 
 Handles are per world. A copied row has no handle object (`HREF` is
 cleared); the fork's first handle for it takes over the inherited handle

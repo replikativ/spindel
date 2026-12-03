@@ -1326,7 +1326,7 @@
 
 (a/theorem on-task-of [k :- Nat, e :- EdgeRow] (=> (= (armed-dep-on k e) true) (= (on-task k e) true))
   (intro h) (simp only [armed-dep-on Bool.and_eq_true] at h)
-  (simp only [on-task (And.left h) (And.left (And.right h)) Bool.or_true Bool.and_self]))
+  (simp only [on-task (And.left h) (And.left (And.right h)) Bool.or_true Bool.true_or Bool.and_self]))
 
 (a/theorem i5-dep-final-task-fold [xd :- (List Nat), w :- World, k :- Nat, f :- (=> TaskRow TaskRow),
                          hid :- (forall [t :- TaskRow] (= (task-id (f t)) (task-id t))), res :- RunResult]
@@ -1444,8 +1444,8 @@
   (exact (i5-dep-final-invalidate-dependents x5d _ (:of r) (i5-dep-final-fire-waits-cancelled x5d w (:of r) h))))
 
 (tree/restate! G5 '[well-formed-drop-edges well-formed-settle well-formed-cancel-res well-formed-comp-upd])
-(a/theorem i5-dep-final-complete-body [x5d :- (List Nat), w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (:world (complete-body w r res))) true))
+(a/theorem i5-dep-final-complete-body [x5d :- (List Nat), w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (:world (complete-body w r res chg))) true))
   (intro h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -1460,8 +1460,8 @@
     (case [true]
       (simp only [complete-body hc he complete-comp])
       (exact (i5-dep-final-settle x5d _ (:id c) _ (i5-dep-final-drop-edges x5d _ (keep-completed-edge c) (i5-dep-final-cancel-res x5d _ r
-               (i5-dep-final-comp-upd x5d w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) h))))))))
+               (i5-dep-final-comp-upd x5d w (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                 (comp-result-row-pending res chg (:epoch r)) h))))))))
 
 (tree/restate! G5 '[well-formed-fire-edge well-formed-nat-fold well-formed-t10-finalize-debtor])
 (a/theorem i5-dep-final-t-deliver [x5d :- (List Nat), w :- World, x :- Nat, v :- Nat]

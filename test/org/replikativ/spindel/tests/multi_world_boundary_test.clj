@@ -390,6 +390,33 @@
         (is (not (core/released? c)) "the child was not closed")
         (is (= 10 (core/value (core/in-world c s) 1000 ::timeout)) "the child keeps its change")))))
 
+(deftest merge-watches-run-after-the-batch-and-child-close-request
+  (let [parent (core/world)]
+    (binding [core/*world* parent]
+      (let [first-signal (core/signal :old-first)
+            second-signal (core/signal :old-second)
+            child (core/fork! parent {:mergeable? true})
+            child-first (core/in-world child first-signal)
+            child-second (core/in-world child second-signal)
+            seen (atom [])]
+        (core/write! child-first :new-first)
+        (core/write! child-second :new-second)
+        (core/seal! child)
+        (add-watch first-signal ::first
+                   (fn [_ _ old new]
+                     (swap! seen conj
+                            [old new (aget ^objects (core/row-of second-signal) rw/X-VALUE)
+                             (try
+                               (core/host! child #(do (core/unseal! child)
+                                                      (core/write! child-first :late)
+                                                      :written))
+                               (catch clojure.lang.ExceptionInfo e
+                                 (if (:spindel/released (ex-data e)) :released e)))])))
+        (add-watch second-signal ::second (fn [_ _ old new] (swap! seen conj [old new])))
+        (is (true? (core/merge! parent child)))
+        (is (= [[:old-first :new-first :new-second :released] [:old-second :new-second]] @seen))
+        (is (true? (core/await-complete child 2000 ::timeout)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Randomized: merges, transfers and nested entries together
 

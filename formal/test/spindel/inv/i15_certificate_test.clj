@@ -109,6 +109,6 @@
 (a/theorem i15-t12-empty-tape-pre [] (= (i15 i15-single-track-world-6 (:results i15-init)) true) (rfl))
 (a/theorem i15-t12-empty-tape-post []
   (= (i15 i15-single-track-world-7
-          (:results (i15-track-step i15-init i15-single-track-world-6 (Item.complete 6 res-ok 5)
-                                    (world-step i15-single-track-world-6 (Item.complete 6 res-ok 5))))) false)
+          (:results (i15-track-step i15-init i15-single-track-world-6 (Item.complete 6 res-ok 5 false)
+                                    (world-step i15-single-track-world-6 (Item.complete 6 res-ok 5 false))))) false)
   (rfl))

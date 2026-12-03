@@ -272,8 +272,8 @@
 
 ;; T12: the result written is ok or err (complete-refused), so run 0 with a result stays not held
 (tree/restate! GST '[well-formed-drop-edges well-formed-nat-fold well-formed-fire-edge well-formed-cancel-res well-formed-settle well-formed-comp-upd])
-(a/theorem task-unheld-scope-absent-complete-body [tk9 :- Nat, sc9 :- Nat, w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (Nat.beq (:tag res) res-none) false) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (:world (complete-body w r res))) true))
+(a/theorem task-unheld-scope-absent-complete-body [tk9 :- Nat, sc9 :- Nat, w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (Nat.beq (:tag res) res-none) false) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (:world (complete-body w r res chg))) true))
   (intros ht h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -290,26 +290,26 @@
     (case [true]
       (simp only [complete-body hc he complete-comp])
       (exact (task-unheld-scope-absent-settle tk9 sc9 _ (:id c) _ (task-unheld-scope-absent-drop-edges tk9 sc9 _ (keep-completed-edge c) (task-unheld-scope-absent-cancel-res tk9 sc9 _ r
-               (task-unheld-scope-absent-comp-upd tk9 sc9 w (:id c) (comp-result-row res (:epoch r)) (comp-result-row-id res (:epoch r))
-                 (comp-result-row-pending res (:epoch r)) h))))))))
+               (task-unheld-scope-absent-comp-upd tk9 sc9 w (:id c) (comp-result-row res chg (:epoch r)) (comp-result-row-id res chg (:epoch r))
+                 (comp-result-row-pending res chg (:epoch r)) h))))))))
 (tree/restate! GST '[well-formed-finalize-if-final well-formed-run-cascade well-formed-retire-after well-formed-run-upd])
-(a/theorem task-unheld-scope-absent-complete-raw [tk9 :- Nat, sc9 :- Nat, w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (Nat.beq (:tag res) res-none) false) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (complete-raw w r res)) true))
+(a/theorem task-unheld-scope-absent-complete-raw [tk9 :- Nat, sc9 :- Nat, w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (Nat.beq (:tag res) res-none) false) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (complete-raw w r res chg)) true))
   (intros ht h)
   (have h0 (= (task-unheld-scope-absent tk9 sc9 (run-upd w (:id r) run-complete-row)) true))
   (exact (task-unheld-scope-absent-run-upd tk9 sc9 w (:id r) run-complete-row run-complete-row-id h))
   (simp only [complete-raw])
   (exact (task-unheld-scope-absent-finalize-if-final tk9 sc9 _ (:of r) (task-unheld-scope-absent-run-cascade tk9 sc9 _ _ (task-unheld-scope-absent-retire-after tk9 sc9 _ (:id r)
-           (task-unheld-scope-absent-complete-body tk9 sc9 _ r res ht h0))))))
-(a/theorem task-unheld-scope-absent-t12-complete [tk9 :- Nat, sc9 :- Nat, w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (res-tag-ok tag) true) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (:world (t12-complete w st tag v))) true))
+           (task-unheld-scope-absent-complete-body tk9 sc9 _ r res chg ht h0))))))
+(a/theorem task-unheld-scope-absent-t12-complete [tk9 :- Nat, sc9 :- Nat, w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (res-tag-ok tag) true) (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (:world (t12-complete w st tag v chg))) true))
   (intros hg h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
   (simp only [t12-complete ht hn accept])
-  (exact (task-unheld-scope-absent-complete-raw tk9 sc9 w r (RunResult.mk tag v) (tag-ok-none tag hg) h)))
+  (exact (task-unheld-scope-absent-complete-raw tk9 sc9 w r (RunResult.mk tag v) chg (tag-ok-none tag hg) h)))
 (tree/restate! GST '[well-formed-retire-pre well-formed-run-cascade])
 (a/theorem task-unheld-scope-absent-retire-one [tk9 :- Nat, sc9 :- Nat, v :- Nat, w :- World, rid :- Nat]
   (=> (= (task-unheld-scope-absent tk9 sc9 w) true) (= (task-unheld-scope-absent tk9 sc9 (retire-one v w rid)) true))
@@ -326,7 +326,7 @@
       (have hn1 := (retire-r1-noact w r r1 rid hf hf1))
       (have ht1 := (task-final-res-tag (retire-pre w r) (:of r1) v))
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
-      (case [true] (simp only [retire-one hf hf1 ha]) (exact (task-unheld-scope-absent-complete-raw tk9 sc9 _ r1 _ ht1 hp)))
+      (case [true] (simp only [retire-one hf hf1 ha]) (exact (task-unheld-scope-absent-complete-raw tk9 sc9 _ r1 _ _ ht1 hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (task-unheld-scope-absent-run-cascade tk9 sc9 _ _ hp))))))
 
 (tree/restate! GST '[well-formed-raw well-formed-normalize])

@@ -674,3 +674,121 @@
         (is (true? (core/await-complete w 2000 ::timeout)))
         (is (empty? @acc) (str (vec (take 3 @acc))))
         (is (some? d))))))
+
+(deftest idle-validity-does-not-revive-a-removed-debtor
+  ;; §3.4 (R#3): C is valid iff every debtor still exists with its recorded
+  ;; version. Demotion keeps the signal in C's validity; T19 then removes
+  ;; the signal (no handle, no reference). A new observation must re-run C,
+  ;; not reactivate it with an edge to the removed row. Same rule in
+  ;; production and verify mode.
+  (doseq [opts [{} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
+            runs (atom 0)
+            seen (atom [])]
+        (binding [core/*world* w]
+          (let [s (core/signal 7)
+                sv (volatile! s)                 ; the body drops it with the handle
+                c (spin (swap! runs inc) (if-let [s @sv] (iv/get-new (track s)) :gone))
+                un (core/observe! c (fn [v _] (swap! seen conj v)))]
+            (un)                                 ; C demotes; its validity names s
+            (vreset! sv nil)
+            (core/release! s)                    ; T19: Rule R removes s
+            (core/observe! c (fn [v _] (swap! seen conj v)))
+            (is (= 2 @runs) "C re-runs")
+            (is (= [7 :gone] @seen))
+            (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
+        (core/release-world! w)))))
+
+(deftest validity-projection-reads-the-entry-shape
+  ;; the verify projection and the oracle fixture generators read a
+  ;; validity entry [weak-ref version at baseline debtor-id] by its ID
+  (let [w (core/world {:verify? true})]
+    (binding [core/*world* w]
+      (let [s (core/signal 7)
+            c (spin (iv/get-new (track s)))
+            un (core/observe! c (fn [_ _]))]
+        (un)
+        (let [[sid v] (core/host-call! w #(vector (aget ^objects (core/row-of s) rw/ID)
+                                                  (aget ^objects (core/row-of c) rw/C-VALIDITY)))]
+          (is (= [[sid 0]] (verify/validity-projection v))))))
+    (core/release-world! w)))
+
+(defn- fork-tracking-setup
+  "A fork writes its copy of a signal, observes a computation tracking it
+   through a fork handle, then demotes it and drops that handle from the
+   body. Returns a weak reference to the fork handle (the root's handle
+   stays live)."
+  [opts div]
+  (let [w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
+        s (core/signal w 7)
+        child (core/fork! w)
+        a (core/in-world child s)
+        slot (volatile! a)
+        runs (atom 0)
+        seen (atom [])]
+    (core/write! a 8)
+    (binding [core/*world* child]
+      (let [c (spin (swap! runs inc) (if-let [h @slot] (iv/get-new (track h)) :gone))
+            un (core/observe! c (fn [v _] (swap! seen conj v)))
+            row (core/host-call! child #(core/row-of a))]
+        (un)
+        (vreset! slot nil)
+        {:world w :s s :child child :alias (hs/weak a) :row row :comp c :runs runs :seen seen}))))
+
+(deftest fork-validity-counts-a-collected-fork-handle-in-every-mode
+  ;; §3.4, G1 (review PR414 #4): the fork's copy of the signal stays in its
+  ;; forwarding map after the fork's last handle is collected. Every mode
+  ;; drops the allowance with the source token, so validation finds the
+  ;; signal removed and the computation re-runs, in production as in the
+  ;; registry modes.
+  (doseq [opts [{} {:verify-rows? true} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            {:keys [world s child alias row comp runs seen]} (fork-tracking-setup opts div)]
+        (loop [n 0]
+          (when (and (< n 100)
+                     (or (some? (hs/deref-weak alias))
+                         (pos? (core/host-call! child #(rw/gl row rw/HANDLES)))))
+            (System/gc)
+            (Thread/sleep 20)
+            (recur (inc n))))
+        (is (nil? (hs/deref-weak alias)))
+        (is (= [0 true] (core/host-call! child #(vector (rw/gl row rw/HANDLES)
+                                                        (contains? (rw/g child rw/W-FWD) (rw/g row rw/ID))))))
+        (let [un (core/observe! comp (fn [v _] (swap! seen conj v)))]
+          (is (= [8 :gone] @seen))
+          (is (= 2 @runs) "re-runs")
+          (is (= 7 (core/value s 3000 ::timeout)) "the root's signal is untouched")
+          (un))
+        (is (empty? @div) (str "divergences: " (vec (take 2 @div))))
+        (core/release-world! world)
+        (is (true? (core/await-complete world 3000 ::timeout)))))))
+
+(deftest fork-validation-does-not-copy-a-removed-debtor
+  ;; §3.4 (review PR414 #4): a signal dropped in the parent before the fork
+  ;; is removed there; the fork's validation finds that through its
+  ;; read-only view and copies nothing into its forwarding map.
+  (doseq [opts [{} {:verify? true}]]
+    (testing (pr-str opts)
+      (let [div (atom [])
+            w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))]
+        (binding [core/*world* w]
+          (let [a (core/signal 1) b (core/signal 2)
+                keep-b (atom b)
+                calls (atom 0)
+                c (spin (if (= 1 (swap! calls inc))
+                          [(iv/get-new (track @keep-b)) (iv/get-new (track a))]
+                          :new))
+                undo (core/observe! c (fn [_ _]))
+                _ (do (undo) (core/release! b))
+                child (core/fork! w)
+                ch (core/in-world child c)
+                bid (core/host-call! w #(rw/g (core/row-of b) rw/ID))]
+            (is (= :new (core/value ch 3000 ::timeout)))
+            (is (= 2 @calls))
+            (is (false? (core/host-call! child #(contains? (rw/g child rw/W-FWD) bid))))
+            (is (empty? @div) (str "divergences: " (vec (take 2 @div))))))
+        (core/release-world! w)
+        (is (true? (core/await-complete w 3000 ::timeout)))))))

@@ -1477,7 +1477,7 @@
   (have h1 := (i14-validity-raw-demand zq9 zw9 _ d (i14-validity-raw-insert-edge-fresh-up zq9 zw9 zs9 w (observe-edge w d cb) he h hn)))
   (have h2 (= (i14-validity-raw zq9 (List.cons Nat d zw9) true (observe-raw w d cb)) true))
   (simp only [observe-raw])
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [hr]) (exact h1)
   (simp only [hr]) (exact (i14-validity-raw-fire-edge zq9 (List.cons Nat d zw9) true _ _ (:next-id w) h1))
   (simp only [t8-observe-any-kind hg accept])

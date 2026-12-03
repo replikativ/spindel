@@ -159,6 +159,67 @@
          (is (= [:err {:spindel/closed true}] task))
          (is (= [[:caught {:spindel/closed true}]] comp)))))))
 
+(deftest awaiting-an-already-closed-deferred-fails-at-once
+  ;; Z#53/D1: a closed deferred without a value is final. A waiter registered
+  ;; after the close (task, computation, host read) gets err ::closed at once
+  ;; instead of parking on a source that can never be delivered.
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [src (promise) gk (core/deferred)
+             k (task (let [x (core/deferred)] (deliver src x) (await gk)))
+             x (deref src 1000 nil)]
+         (core/cancel-task! k)                      ; closes x (T16)
+         (let [t (task (await x))
+               seen (atom [])
+               c (spin (try (await x) (catch Exception e [:caught (ex-data e)])))]
+           (core/observe! c (fn [v _] (swap! seen conj v)))
+           (is (= [:err {:spindel/closed true}] (let [[tag v] (outcome t)] [tag (if (= :err tag) (ex-data v) v)])))
+           (is (= [[:caught {:spindel/closed true}]] @seen))
+           (is (= [:err {:spindel/closed true}] (let [[tag v] (outcome x)] [tag (if (= :err tag) (ex-data v) v)])))
+           (is (= 0 (:acts (census w))) "no activation parks on the closed deferred")))))))
+
+(deftest task-observers-receive-completion-and-cancellation
+  (checked
+   (doseq [cancel? [false true]]
+     (testing (if cancel? "cancellation" "completion")
+       (binding [core/*world* (vworld)]
+         (let [gate (core/deferred)
+               k (task (await gate))
+               seen (atom [])]
+           (core/observe! k (fn [v err?] (swap! seen conj [v err?])))
+           (is (empty? @seen))
+           (if cancel? (core/cancel-task! k) (core/deliver! gate :done))
+           (if cancel?
+             (let [[[err err?]] @seen]
+               (is (= 1 (count @seen)))
+               (is (and err? (core/cancelled? err))))
+             (is (= [[:done false]] @seen)))))))))
+
+(deftest closing-a-deferred-delivers-only-to-pending-observers
+  (checked
+   (binding [core/*world* (vworld)]
+     (let [sources (promise)
+           gate (core/deferred)
+           k (task (core/with-scope
+                     (deliver sources [(core/deferred) (core/deferred) (core/deferred)])
+                     (await gate)))
+           [pending delivered withdrawn] (deref sources 1000 nil)
+           seen (atom [])
+           observe (fn [d label]
+                     (core/observe! d (fn [v err?]
+                                        (swap! seen conj [label (if err? (ex-data v) v) err?]))))
+           stop (observe withdrawn :withdrawn)]
+       (observe pending :pending)
+       (observe delivered :delivered)
+       (is (empty? @seen))
+       (stop)
+       (core/deliver! delivered :value)
+       (is (= [[:delivered :value false]] @seen))
+       (core/deliver! gate :done)
+       (is (= :done (core/value k 1000 ::pending)))
+       (is (= [[:delivered :value false] [:pending {:spindel/closed true} true]] @seen))))))
+
 (defn- invalid [t]
   (let [[tag v] (outcome t)] (when (= :err tag) (:spindel/invalid (ex-data v)))))
 

@@ -759,22 +759,22 @@
 ;; ---- T12, the scheduling choice, finalize, finally regions: the token or chosen run has no activation
 
 (tree/restate! GA '[well-formed-finalize-if-final well-formed-run-cascade well-formed-retire-after well-formed-complete-body])
-(a/theorem acts-parked-complete-raw [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (tbl-any (act-of-run (:id r)) (:acts w)) false) (= (acts-parked w) true) (= (acts-parked (complete-raw w r res)) true))
+(a/theorem acts-parked-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (tbl-any (act-of-run (:id r)) (:acts w)) false) (= (acts-parked w) true) (= (acts-parked (complete-raw w r res chg)) true))
   (intros hn h)
   (have h0 := (acts-parked-run-upd-free w (:id r) run-complete-row run-complete-row-id hn h))
   (simp only [complete-raw])
-  (exact (acts-parked-finalize-if-final _ (:of r) (acts-parked-run-cascade _ _ (acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res h0))))))
+  (exact (acts-parked-finalize-if-final _ (:of r) (acts-parked-run-cascade _ _ (acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res chg h0))))))
 
 (tree/restate! GA '[well-formed-complete-raw])
-(a/theorem acts-parked-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (acts-parked w) true) (= (acts-parked (:world (t12-complete w st tag v))) true))
+(a/theorem acts-parked-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (acts-parked w) true) (= (acts-parked (:world (t12-complete w st tag v chg))) true))
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
-  (simp only [t12-complete ht hn accept]) (exact (acts-parked-complete-raw w r _ (acts-parked-free-of-tok w st r h ht) h)))
+  (simp only [t12-complete ht hn accept]) (exact (acts-parked-complete-raw w r _ chg (acts-parked-free-of-tok w st r h ht) h)))
 
 ;; ---- Z#77 T28: the retired run has no activation from `cancel-acts` on (the resource deletions and the
 ;; finalizer drop change no activation), so T12's override applies to its completion
@@ -853,7 +853,7 @@
     (case [none] (simp only [retire-one hf hf1]) (exact hp))
     (case [some r1]
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
-      (case [true] (simp only [retire-one hf hf1 ha]) (exact (acts-parked-complete-raw _ r1 _ (retire-r1-noact w r r1 rid hf hf1) hp)))
+      (case [true] (simp only [retire-one hf hf1 ha]) (exact (acts-parked-complete-raw _ r1 _ _ (retire-r1-noact w r r1 rid hf hf1) hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (acts-parked-run-cascade _ _ hp))))))
 
 (a/theorem active-not-good [r :- RunRow] (=> (= (Nat.beq (:act r) act-active) true) (= (good-row r) false))

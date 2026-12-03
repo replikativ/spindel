@@ -242,9 +242,9 @@
 
 ;; T12 sets a result only for a current run: a stale computation run's completion leaves the
 ;; computation (and every other row) as it is
-(a/theorem i13-complete-stale [w :- World, r :- RunRow, res :- RunResult, c :- CompRow]
+(a/theorem i13-complete-stale [w :- World, r :- RunRow, res :- RunResult, chg :- Bool, c :- CompRow]
   (=> (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) false)
-      (= (complete-body w r res) (Casc.mk w (List.nil Job))))
+      (= (complete-body w r res chg) (Casc.mk w (List.nil Job))))
   (intros hc he)
   (simp only [complete-body hc he]))
 
@@ -252,16 +252,16 @@
 (a/theorem comp-find-run-upd [w :- World, x :- Nat, f :- (=> RunRow RunRow), d :- Nat]
   (= (comp-find (run-upd w x f) d) (comp-find w d)) (rfl))
 
-(a/theorem i13-complete-raw-stale [w :- World, r :- RunRow, res :- RunResult, c :- CompRow]
+(a/theorem i13-complete-raw-stale [w :- World, r :- RunRow, res :- RunResult, chg :- Bool, c :- CompRow]
   (=> (= (comp-find w (:of r)) (Option.some CompRow c)) (= (Nat.beq (:epoch r) (:epoch c)) false)
-      (= (complete-raw w r res)
+      (= (complete-raw w r res chg)
          (finalize-if-final (run-cascade (retire-after (run-upd w (:id r) run-complete-row) (:id r))
                                     (List.cons Job (Job.jretire (:id r)) (List.nil Job)))
                        (:of r))))
   (intros hc he)
   (have hc2 (= (comp-find (run-upd w (:id r) run-complete-row) (:of r)) (Option.some CompRow c)))
   (rw [comp-find-run-upd]) (exact hc)
-  (simp only [complete-raw (i13-complete-stale (run-upd w (:id r) run-complete-row) r res c hc2 he)]))
+  (simp only [complete-raw (i13-complete-stale (run-upd w (:id r) run-complete-row) r res chg c hc2 he)]))
 
 ;; L1 (prompt reclamation) as the corollary of I3: after an accepted step every row that is not
 ;; in live(W) is in a cleanup entry, admitted by §3.4 or in storage; a computation outside live
@@ -1245,8 +1245,8 @@
   (simp only [finalize-if-final hf]) (exact h)
   (simp only [finalize-if-final hf]) (exact (sl-t10-finalize-debtor x w d h)))
 
-(a/theorem sl-complete-body [x :- Nat, w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (complete-body w r res))) true))
+(a/theorem sl-complete-body [x :- Nat, w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (complete-body w r res chg))) true))
   (intro h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -1269,8 +1269,8 @@
   (cases hr (retirable r))
   (all_goals (simp only [retire-after hf hr sl-cleanup-set])))
 
-(a/theorem sl-t12-complete [x :- Nat, w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t12-complete w st tag v))) true))
+(a/theorem sl-t12-complete [x :- Nat, w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t12-complete w st tag v chg))) true))
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
@@ -1278,7 +1278,7 @@
   (simp only [t12-complete ht hn refuse]) (exact h)
   (simp only [t12-complete ht hn accept complete-raw])
   (have h1 := (sl-run-upd x w (:id r) run-complete-row (keeps-run-complete-row x) h))
-  (have h2 := (sl-complete-body x _ r (RunResult.mk tag v) h1))
+  (have h2 := (sl-complete-body x _ r (RunResult.mk tag v) chg h1))
   (exact (sl-finalize-if-final x _ _ (sl-run-cascade x _ _ (Eq.trans (sl-retire-after x _ _) h2)))))
 
 
@@ -1298,12 +1298,12 @@
   (simp only [cancel-acts]) (exact (sl-fold-frame x drop-act (sl-drop-act x) _ _ h))
   (have h2 := (nat-fold-pres (i10-slice-at x) (ack-if (:id r)) (fn [w2 :- World, y :- Nat] (sl-ack-if x (:id r) w2 y)) (:resources r) _ h1))
   (simp only [retire-pre]) (exact (sl-run-upd x _ _ _ (keeps-run-drop-fins x) h2)))
-(a/theorem sl-complete-raw [x :- Nat, w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (complete-raw w r res)) true))
+(a/theorem sl-complete-raw [x :- Nat, w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (complete-raw w r res chg)) true))
   (intro h)
   (simp only [complete-raw])
   (have h1 := (sl-run-upd x w (:id r) run-complete-row (keeps-run-complete-row x) h))
-  (have h2 := (sl-complete-body x _ r res h1))
+  (have h2 := (sl-complete-body x _ r res chg h1))
   (exact (sl-finalize-if-final x _ _ (sl-run-cascade x _ _ (Eq.trans (sl-retire-after x _ _) h2)))))
 (a/theorem sl-retire-one [x :- Nat, v :- Nat, w :- World, rid :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (retire-one v w rid)) true))
@@ -1316,7 +1316,7 @@
     (case [none] (simp only [retire-one hf hf1]) (exact hp))
     (case [some r1]
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
-      (case [true] (simp only [retire-one hf hf1 ha]) (exact (sl-complete-raw x _ r1 _ hp)))
+      (case [true] (simp only [retire-one hf hf1 ha]) (exact (sl-complete-raw x _ r1 _ _ hp)))
       (case [false] (simp only [retire-one hf hf1 ha]) (exact (sl-t13-retire x _ _ hp))))))
 (a/theorem sl-t28-retire-local [x :- Nat, w :- World, v :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t28-retire-local w v))) true))
@@ -1423,7 +1423,7 @@
   (simp only [t8-observe-any-kind hg refuse]) (exact h)
   (simp only [t8-observe-any-kind hg accept])
   (have h1 := (sl-demand-reactive x _ d (Eq.trans (sl-insert-edge-fresh x w (observe-edge w d cb)) h)))
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [observe-raw hr]) (exact h1)
   (simp only [observe-raw hr]) (exact (sl-fire-edge x _ _ _ h1)))
 
@@ -1959,8 +1959,8 @@
   (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t6-await _ w _ _ _ _ _ _ hx)))
   (simp only [hc refuse]) (exact h)
   (exact (i10-slice-intro _ _ (sl-t11-dispatch _ w _ _ hx)))
-  (rename_i st tag v) (cases hc (complete-refused w st tag))
-  (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t12-complete _ w _ _ _ hx)))
+  (rename_i st tag v chg) (cases hc (complete-refused w st tag))
+  (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t12-complete _ w _ _ _ _ hx)))
   (simp only [hc refuse]) (exact h)
   (exact (i10-t-schedule w _ h))
   (rename_i d fresh) (cases hc (host-await-refused w d))
@@ -3276,8 +3276,8 @@
   (simp only [finalize-if-final hf]) (exact h)
   (simp only [finalize-if-final hf]) (exact (s9-t10-finalize-debtor w d h)))
 
-(a/theorem s9-complete-body [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (complete-body w r res))) true))
+(a/theorem s9-complete-body [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (complete-body w r res chg))) true))
   (intro h)
   (cases hc (comp-find w (:of r)))
   (case [none]
@@ -3300,8 +3300,8 @@
   (cases hr (retirable r))
   (all_goals (simp only [retire-after hf hr s9-cleanup-set])))
 
-(a/theorem s9-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat]
-  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t12-complete w st tag v))) true))
+(a/theorem s9-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t12-complete w st tag v chg))) true))
   (intro h)
   (cases ht (tok-run w st)) (case' [some r]) (case' [none])
   (simp only [t12-complete ht refuse]) (exact h)
@@ -3309,7 +3309,7 @@
   (simp only [t12-complete ht hn refuse]) (exact h)
   (simp only [t12-complete ht hn accept complete-raw])
   (have h1 := (s9-run-upd w (:id r) run-complete-row keeps9-run-complete-row h))
-  (have h2 := (s9-complete-body _ r (RunResult.mk tag v) h1))
+  (have h2 := (s9-complete-body _ r (RunResult.mk tag v) chg h1))
   (exact (s9-finalize-if-final _ _ (s9-run-cascade _ _ (Eq.trans (s9-retire-after _ _) h2)))))
 
 
@@ -3327,12 +3327,12 @@
   (simp only [cancel-acts]) (exact (nat-fold-pres inv-i9 drop-act s9-drop-act _ w h))
   (have h2 := (nat-fold-pres inv-i9 (ack-if (:id r)) (s9-ack-if (:id r)) (:resources r) _ h1))
   (simp only [retire-pre]) (exact (s9-run-upd _ _ _ keeps9-run-drop-fins h2)))
-(a/theorem s9-complete-raw [w :- World, r :- RunRow, res :- RunResult]
-  (=> (= (inv-i9 w) true) (= (inv-i9 (complete-raw w r res)) true))
+(a/theorem s9-complete-raw [w :- World, r :- RunRow, res :- RunResult, chg :- Bool]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (complete-raw w r res chg)) true))
   (intro h)
   (simp only [complete-raw])
   (have h1 := (s9-run-upd w (:id r) run-complete-row keeps9-run-complete-row h))
-  (have h2 := (s9-complete-body _ r res h1))
+  (have h2 := (s9-complete-body _ r res chg h1))
   (exact (s9-finalize-if-final _ _ (s9-run-cascade _ _ (Eq.trans (s9-retire-after _ _) h2)))))
 (a/theorem s9-retire-one [v :- Nat, w :- World, rid :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (retire-one v w rid)) true))
@@ -3345,7 +3345,7 @@
     (case [none] (simp only [retire-one hf hf1]) (exact hp))
     (case [some r1]
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
-      (case [true] (simp only [retire-one hf hf1 ha]) (exact (s9-complete-raw _ r1 _ hp)))
+      (case [true] (simp only [retire-one hf hf1 ha]) (exact (s9-complete-raw _ r1 _ _ hp)))
       (case [false] (simp only [retire-one hf hf1 ha]) (exact (s9-t13-retire _ _ hp))))))
 (a/theorem s9-t28-retire-local [w :- World, v :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t28-retire-local w v))) true))
@@ -3460,7 +3460,7 @@
   (simp only [t8-observe-any-kind hg refuse]) (exact h)
   (simp only [t8-observe-any-kind hg accept])
   (have h1 := (s9-demand-reactive _ d (Eq.trans (s9-insert-edge-fresh w (observe-edge w d cb)) h)))
-  (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+  (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
   (simp only [observe-raw hr]) (exact h1)
   (simp only [observe-raw hr]) (exact (s9-fire-edge _ _ _ h1)))
 
@@ -3948,8 +3948,8 @@
   (simp only [hc]) (exact (s9-t6-await w _ _ _ _ _ _ hs h))
   (simp only [hc refuse]) (exact h)
   (exact (s9-t11-dispatch w _ _ h))
-  (rename_i st tag v) (cases hc (complete-refused w st tag))
-  (simp only [hc]) (exact (s9-t12-complete w _ _ _ h))
+  (rename_i st tag v chg) (cases hc (complete-refused w st tag))
+  (simp only [hc]) (exact (s9-t12-complete w _ _ _ _ h))
   (simp only [hc refuse]) (exact h)
   (exact (s9-t-schedule w _ h))
   (rename_i d fresh) (cases hc (host-await-refused w d))

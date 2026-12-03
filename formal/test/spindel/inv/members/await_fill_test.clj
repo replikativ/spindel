@@ -360,13 +360,13 @@
             {:r r :acc acc :installed installed :filled W :parked parked :pairs pairs :deliveries deliveries}))))))
 
 (defn comprehensive-fixture [kind]
-  (let [f (fixture/fixture kind), w (fixture/accepted-step (:w f) [20 (:rid f) s/res-ok 77])
-        ready (fixture/computation w), w (fixture/accepted-step (:w ready) [20 (:rid ready) s/res-ok 88])
+  (let [f (fixture/fixture kind), w (fixture/accepted-step (:w f) [20 (:rid f) s/res-ok 77 false])
+        ready (fixture/computation w), w (fixture/accepted-step (:w ready) [20 (:rid ready) s/res-ok 88 false])
         pending-task (:next-id w), w (fixture/accepted-step w [16 2 101 pending-task [] false]), pending-rid (inc pending-task)
         w (fixture/accepted-step w [21 pending-rid]), pending-resource (:next-id w)
         w (fixture/accepted-step w [8 pending-rid s/rk-timer 102 pending-resource])
         completed-task (:next-id w), w (fixture/accepted-step w [16 2 103 completed-task [] false]), completed-rid (inc completed-task)
-        w (fixture/accepted-step w [21 completed-rid]), w (fixture/accepted-step w [20 completed-rid s/res-ok 89])
+        w (fixture/accepted-step w [21 completed-rid]), w (fixture/accepted-step w [20 completed-rid s/res-ok 89 false])
         resource-task (:next-id w), w (fixture/accepted-step w [16 2 104 resource-task [] false]), resource-rid (inc resource-task)
         w (fixture/accepted-step w [21 resource-rid]), ready-resource (:next-id w)
         w (fixture/accepted-step w [8 resource-rid s/rk-offload 105 ready-resource])
@@ -377,7 +377,7 @@
         w (fixture/accepted-step w [21 scope-rid]), scope (:next-id w)
         w (fixture/accepted-step w [32 scope-rid scope])
         closed-source (:next-id w), w (fixture/accepted-step w [1 scope s/sk-deferred 0 closed-source])
-        w (fixture/accepted-step w [33 scope]), w (fixture/accepted-step w [20 scope-rid s/res-ok 0])
+        w (fixture/accepted-step w [33 scope]), w (fixture/accepted-step w [20 scope-rid s/res-ok 0 false])
         selected (if (= kind :comp)
                    (let [w (fixture/accepted-step w [14 2 (:owner f) [9] 9]), rid (:next-id w)
                          w (fixture/accepted-step w [19 (:owner f) rid])]

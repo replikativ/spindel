@@ -432,7 +432,7 @@
         rid (:rid f), old-edge (inc (:next-id w))
         w (fixture/accepted-step w [18 rid [leaf second-source] s/am-all 101 (:next-id w) []])
         w (fixture/accepted-step w [3 rid leaf 102 (:next-id w)])
-        w (fixture/accepted-step w [20 rid s/res-ok 7])
+        w (fixture/accepted-step w [20 rid s/res-ok 7 false])
         w (fixture/accepted-step w [2 leaf 33]), nr (:next-id w)
         w (fixture/accepted-step w [19 (:owner f) nr])
         w (fixture/accepted-step w [21 nr])]
@@ -495,9 +495,9 @@
 
 (deftest ready-debtor-member-installation-is-only-structural
   (let [f (fixture/fixture :comp)
-        w (fixture/accepted-step (:w f) [20 (:rid f) s/res-ok 77])
+        w (fixture/accepted-step (:w f) [20 (:rid f) s/res-ok 77 false])
         ready (fixture/computation w)
-        w (fixture/accepted-step (:w ready) [20 (:rid ready) s/res-ok 88])
+        w (fixture/accepted-step (:w ready) [20 (:rid ready) s/res-ok 88 false])
         w (fixture/accepted-step w [14 2 (:owner f) [9] 9]), nr (:next-id w)
         w (fixture/accepted-step w [19 (:owner f) nr])
         w (fixture/accepted-step w [21 nr])

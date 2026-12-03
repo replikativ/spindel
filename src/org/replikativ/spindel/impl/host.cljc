@@ -23,6 +23,105 @@
   #?(:clj (mapv (fn [^java.util.Map$Entry e] [(.getKey e) (.getValue e)]) (.entrySet ^java.util.Map m))
      :cljs (mapv vec (es6-iterator-seq (.entries m)))))
 
+;; A weak identity map: keys are held weakly and compared by identity, so a
+;; lookup never calls a key's own hashCode or equals (user code). JVM: the
+;; key is wrapped in a weak reference carrying the identity hash, in a
+;; ConcurrentHashMap (worlds of a family intern concurrently); collected
+;; keys are purged on the next access. A lookup probes with a strong key
+;; (`IdProbe`) that matches the stored `WeakId` of the same referent.
+;; JS: a WeakMap is one (single-threaded).
+#?(:clj
+   (deftype WeakId [^java.lang.ref.WeakReference ref ^int h]
+     Object
+     (hashCode [_] h)
+     (equals [this o]
+       (or (identical? this o)
+           (and (instance? WeakId o)
+                (let [x (.get ref)]
+                  (and (some? x) (identical? x (.get ^java.lang.ref.WeakReference (.-ref ^WeakId o))))))))))
+
+#?(:clj
+   (deftype IdProbe [x ^int h]
+     Object
+     (hashCode [_] h)
+     (equals [_ o] (and (instance? WeakId o) (identical? x (.get ^java.lang.ref.WeakReference (.-ref ^WeakId o)))))))
+
+#?(:clj (deftype WeakIdMap [^java.util.concurrent.ConcurrentHashMap m
+                            ^java.util.concurrent.ConcurrentHashMap refs
+                            ^java.lang.ref.ReferenceQueue q]))
+
+(defn weak-id-map []
+  #?(:clj (WeakIdMap. (java.util.concurrent.ConcurrentHashMap.) (java.util.concurrent.ConcurrentHashMap.)
+                      (java.lang.ref.ReferenceQueue.))
+     :cljs (js/WeakMap.)))
+
+#?(:clj
+   (defn- wid-purge! [^WeakIdMap wm]
+     (loop []
+       (when-let [r (.poll ^java.lang.ref.ReferenceQueue (.-q wm))]
+         (when-let [k (.remove ^java.util.concurrent.ConcurrentHashMap (.-refs wm) r)]
+           (.remove ^java.util.concurrent.ConcurrentHashMap (.-m wm) k))
+         (recur)))))
+
+(defn- wid-lookup [wm x]
+  #?(:clj (let [^WeakIdMap wm wm]
+            (wid-purge! wm)
+            (.get ^java.util.concurrent.ConcurrentHashMap (.-m wm) (IdProbe. x (System/identityHashCode x))))
+     :cljs (.get wm x)))
+
+(defn wid-get
+  "The value for the object `x` (not nil) in weak identity map `wm`."
+  [wm x]
+  (wid-lookup wm x))
+
+#?(:clj
+   (defn- wid-key [^WeakIdMap wm x]
+     (let [r (java.lang.ref.WeakReference. x (.-q wm))]
+       (WeakId. r (System/identityHashCode x)))))
+
+(defn wid-put! [wm x v]
+  #?(:clj (let [^WeakIdMap wm wm
+                ^WeakId k (wid-key wm x)]
+            (wid-purge! wm)
+            (.put ^java.util.concurrent.ConcurrentHashMap (.-refs wm) (.-ref k) k)
+            (.put ^java.util.concurrent.ConcurrentHashMap (.-m wm) k v))
+     :cljs (.set wm x v))
+  nil)
+
+(defn wid-intern!
+  "The value for `x` in `wm`, made by `(make)` and stored when `x` has none:
+   one atomic step, so concurrent first lookups of `x` agree (JVM)."
+  [wm x make]
+  #?(:clj (let [^WeakIdMap wm wm
+                ^WeakId k (wid-key wm x)]
+            (wid-purge! wm)
+            (.computeIfAbsent ^java.util.concurrent.ConcurrentHashMap (.-m wm) k
+                              (reify java.util.function.Function
+                                (apply [_ k]
+                                  (.put ^java.util.concurrent.ConcurrentHashMap (.-refs wm) (.-ref ^WeakId k) k)
+                                  (make)))))
+     :cljs (let [v (.get wm x)]
+             (if (some? v) v (let [v (make)] (.set wm x v) v)))))
+
+;; Provenance of engine-made objects (§11.4): the engine's control signals
+;; (cancelled, closed) and its lexical cleanup-failure wrapper are registered
+;; here when the engine makes them, kind by object. Recognition is a lookup
+;; by identity, so no method of the object runs and no user object (of any
+;; class, implementing any interface) is mistaken for one.
+(defonce ^:private engine-made (weak-id-map))
+
+(defn engine-made!
+  "Registers `x`, made by the engine, as kind `k` (:cancelled, :closed,
+   :lexical); returns `x`."
+  [x k]
+  (wid-put! engine-made x k)
+  x)
+
+(defn engine-kind
+  "The kind `x` was registered with by `engine-made!`, else nil."
+  [x]
+  (when (some? x) (wid-lookup engine-made x)))
+
 ;; ---------------------------------------------------------------------------
 ;; Lists (ArrayList / array): the operations rows.cljc's macros do not cover
 
@@ -199,6 +298,13 @@
      :cljs (macrotask! f))
   nil)
 
+#?(:clj
+   (defn fresh-thread!
+     "Runs `f` on a fresh daemon platform thread (the handoff fallback)."
+     [f]
+     (.start (doto (Thread. ^Runnable f "spindel-handoff") (.setDaemon true)))
+     nil))
+
 (defn execute-surely!
   "Runs `f` later, also when the executor refuses it. JVM: when `ex` throws
    instead of accepting `f` (rejection, shutdown, or an executor that ran or
@@ -207,8 +313,7 @@
    when no thread can be started."
   [ex f]
   #?(:clj (try (.execute ^java.util.concurrent.Executor ex ^Runnable f)
-               (catch Throwable _
-                 (.start (doto (Thread. ^Runnable f "spindel-handoff") (.setDaemon true)))))
+               (catch Throwable _ (fresh-thread! f)))
      :cljs (macrotask! f))
   nil)
 
@@ -316,29 +421,51 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Offload control (JVM threads; JS runs the function as a macrotask)
+;;
+;; JVM: one monitor serializes the start claim with the publication of the
+;; running thread, the interrupt and the retirement. A cancellation between
+;; the claim and the publication cannot miss the thread, and one that read
+;; the thread interrupts it before the worker retires; the worker clears the
+;; interrupt this controller sent while retiring, so it never reaches the
+;; pool's next job, and leaves an interrupt it did not send.
 
-(defn offload-ctl [] #?(:clj {:state (java.util.concurrent.atomic.AtomicInteger. 0) :thread (volatile! nil)}
+(defn offload-ctl [] #?(:clj {:cell (object-array [:new nil false])}   ; [state thread interrupted?]
                         :cljs {:state (array 0)}))
 
 (defn ctl-start!
-  "0 -> 1: the function may run now."
-  [{:keys [state thread]}]
-  #?(:clj (when (.compareAndSet ^java.util.concurrent.atomic.AtomicInteger state 0 1)
-            (vreset! thread (Thread/currentThread))
-            true)
+  ":new -> :running on this thread: the function may run now."
+  [{:keys [cell state]}]
+  #?(:clj (let [^objects c cell]
+            (locking c
+              (when (= :new (aget c 0))
+                (aset c 0 :running)
+                (aset c 1 (Thread/currentThread))
+                true)))
      :cljs (when (zero? (aget state 0)) (aset state 0 1) true)))
 
-(defn ctl-finish! [{:keys [thread]}]
-  #?(:clj (do (vreset! thread nil) (Thread/interrupted)) :cljs nil)
+(defn ctl-finish!
+  "The function returned: the worker retires from the controller and clears
+   an interrupt this controller sent it. An interrupt it did not send (the
+   caller's own, under a direct executor) stays."
+  [{:keys [cell]}]
+  #?(:clj (let [^objects c cell]
+            (locking c
+              (aset c 0 :done)
+              (aset c 1 nil)
+              (when (aget c 2) (Thread/interrupted))))
+     :cljs nil)
   nil)
 
 (defn ctl-cancel!
   "True when the function never started (it now never will); otherwise the
    running function is interrupted (JVM) and joins when it returns."
-  [{:keys [state thread]}]
-  #?(:clj (if (.compareAndSet ^java.util.concurrent.atomic.AtomicInteger state 0 2)
-            true
-            (do (some-> ^Thread @thread .interrupt) false))
+  [{:keys [cell state]}]
+  #?(:clj (let [^objects c cell]
+            (locking c
+              (case (aget c 0)
+                :new (do (aset c 0 :cancelled) true)
+                :running (do (aset c 2 true) (.interrupt ^Thread (aget c 1)) false)
+                false)))
      :cljs (if (zero? (aget state 0)) (do (aset state 0 2) true) false)))
 
 ;; ---------------------------------------------------------------------------

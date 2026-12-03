@@ -10,11 +10,28 @@
         a (core/cleanup-operation w child k)
         b (core/cleanup-operation w child k)
         intern #(core/intern-opaque! w %)
-        ids (mapv intern [k ek a b])]
+        ids (mapv intern [k ek a b])
+        v [k {:operation a}]]
     (try
       (is (every? pos-int? ids))
       (is (= 4 (count (distinct ids))))
       (is (= ids (mapv intern [k ek a b])))
-      (is (= (intern [k {:operation a}]) (intern (list k {:operation a}))))
-      (is (not= (intern [k a]) (intern [k b])))
+      (is (= (intern v) (intern v)) "the same object")
+      (is (not= (intern v) (intern [k {:operation a}])) "an equal but distinct object (§11.4)")
+      (is (= (intern "s") (intern (str "s" ""))) "a primitive keys by its value")
+      (is (= 1 (intern (core/cancelled-ex :x))))
+      (is (= 2 (intern (core/closed-ex))))
+      (is (< 2 (intern :org.replikativ.spindel.core/closed)) "no user value reaches the control channel")
+      (is (< 2 (intern (ex-info "user" {:spindel/cancelled true}))))
+      (let [identity #(core/intern-identity! w %)
+            c1 (core/closed-ex) c2 (core/closed-ex)]
+        (is (not= (identity c1) (identity c2)) "fresh control objects keep their own identity IDs")
+        (is (< 2 (identity c1)))
+        ;; primitives key by SameValue (Object.is), the capture comparison's
+        (is (= (identity js/NaN) (identity (/ 0 0))))
+        (let [neg-zero (js/Number "-0")]
+          (is (js/Object.is neg-zero (- 0)))
+          (is (not= (identity 0) (identity neg-zero)))
+          (is (= (identity neg-zero) (identity (* -1 0))))
+          (is (= (intern neg-zero) (identity neg-zero)))))
       (finally (core/release-world! w)))))

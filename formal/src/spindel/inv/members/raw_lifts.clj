@@ -95,6 +95,6 @@
                   (act-runs-alive-insert-edge-fresh w (observe-edge w d cb) he (chain-to-edge-kinds-act-runs-alive w hp))
                   (current-members-insert-edge-fresh xm w (observe-edge w d cb) he h)))
     (simp only [t8-observe-any-kind hg accept observe-raw])
-    (cases hr (deb-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
+    (cases hr (observe-ready (demand-reactive (insert-edge-fresh w (observe-edge w d cb)) d) d))
     (case [false] (simp only [hr]) (exact h1))
     (case [true] (simp only [hr]) (exact (current-members-fire-edge xm _ _ (:next-id w) h1)))))

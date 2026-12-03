@@ -83,6 +83,119 @@
            (finally (.countDown gate)))
          (is (true? (core/await-joined t 5000 ::timeout)) "the interrupted function returned and joined"))))))
 
+(deftest cancel-between-start-claim-and-thread-publication-interrupts
+  ;; the controller publishes the worker thread atomically with its start
+  ;; claim: a cancellation that lands right after the claim still
+  ;; interrupts the function. Fault injection: the worker pauses where the
+  ;; earlier controller published the thread (a vreset! of the worker).
+  (let [pool (java.util.concurrent.Executors/newSingleThreadExecutor)
+        worker (let [p (promise)] (.execute pool #(deliver p (Thread/currentThread))) (deref p 2000 nil))
+        in-gap (promise) leave-gap (promise)
+        real vreset!
+        started (promise) outcome (promise)
+        w (core/world)]
+    (try
+      (with-redefs [vreset! (fn [vol v]
+                              (when (and (identical? (Thread/currentThread) worker) (identical? v worker))
+                                (deliver in-gap true)
+                                (deref leave-gap 2000 nil))
+                              (real vol v))]
+        (binding [core/*world* w]
+          (let [t (task (offload (fn [] (deliver started true)
+                                   (deliver outcome (try (Thread/sleep 5000) :not-interrupted
+                                                         (catch InterruptedException _ :interrupted))))
+                                 {:pool pool}))]
+            (loop [n 0] (when-not (or (realized? in-gap) (realized? started) (> n 2000)) (Thread/sleep 1) (recur (inc n))))
+            (core/cancel-task! t)
+            (deliver leave-gap true)
+            (is (= :interrupted (deref outcome 8000 ::timeout)))
+            (is (true? (core/await-joined t 5000 ::timeout))))))
+      (finally (.shutdownNow pool)))))
+
+(deftest an-interrupt-never-reaches-the-pools-next-job
+  ;; cancellation that read the worker thread interrupts it before the
+  ;; worker retires; the worker clears the status, so the pool's next job on
+  ;; that thread starts clean. Fault injection: the worker thread's
+  ;; interrupt() pauses after cancellation read the thread.
+  (let [pause? (atom true)
+        in-interrupt (promise) release-interrupt (promise)
+        factory (reify java.util.concurrent.ThreadFactory
+                  (newThread [_ r]
+                    (doto (proxy [Thread] [^Runnable r]
+                            (interrupt []
+                              (when (compare-and-set! pause? true false)
+                                (deliver in-interrupt true)
+                                (deref release-interrupt 2000 nil))
+                              (proxy-super interrupt)))
+                      (.setDaemon true))))
+        pool (java.util.concurrent.Executors/newSingleThreadExecutor factory)
+        w (core/world)
+        started (promise) f-go (promise)
+        next-started (promise) next-go (promise) next-interrupted (promise)]
+    (try
+      (binding [core/*world* w]
+        (let [t (task (offload (fn [] (deliver started true) (deref f-go 2000 nil) :done) {:pool pool}))]
+          (is (true? (deref started 2000 false)))
+          (let [canceller (future (core/cancel-task! t))]
+            (is (true? (deref in-interrupt 2000 false)) "cancellation read the worker thread")
+            (deliver f-go true)                   ; the function returns on its own
+            (.execute pool (fn [] (deliver next-started true)
+                             (deliver next-interrupted
+                                      (try (deref next-go) false
+                                           (catch InterruptedException _ true)))))
+            ;; the earlier controller let the next job start here
+            (deref next-started 300 nil)
+            (deliver release-interrupt true)
+            (deref canceller 2000 nil)
+            (deliver next-go true)
+            (is (false? (deref next-interrupted 2000 ::timeout)) "the next job is not interrupted")
+            (is (true? (core/await-joined t 5000 ::timeout))))))
+      (finally (.shutdownNow pool)))))
+
+(deftest retirement-keeps-an-interrupt-the-controller-did-not-send
+  ;; a direct executor runs an uncancelled offload on an interrupted caller:
+  ;; the caller's own interrupt survives the offload's retirement
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
+        w (core/world)]
+    (binding [core/*world* w]
+      (let [caller (Thread/currentThread)]
+        (try
+          (.interrupt caller)
+          (let [t (task (offload (fn [] :ran) {:pool inline}))]
+            (is (.isInterrupted caller) "still interrupted after the offload retired")
+            (Thread/interrupted)
+            (is (= :ran (core/value t 2000 ::timeout))))
+          (finally (Thread/interrupted)))))))
+
+(deftest an-inline-offload-does-not-strand-queued-ingress
+  ;; budget boundary: the task queues an item of its own world, then offloads
+  ;; onto a direct executor. The next drain is scheduled before the offload
+  ;; starts on (and blocks) the thread that left the gate.
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
+        w (core/world {:budget 1})
+        go (promise)]
+    (binding [core/*world* w]
+      (let [t (task (core/send-world! w #(deliver go :ran))
+                    (offload (fn [] (deref go 2000 :stranded)) {:pool inline}))]
+        (is (= :ran (core/value t 5000 ::timeout)))))))
+
+(deftest offload-runs-outside-the-gate-on-an-inline-executor
+  ;; §4.3: offload runs outside every world. A :pool that runs it in the
+  ;; caller is submitted after the gate, as await-op's start. (A world's own
+  ;; executor runs submissions asynchronously, H2.)
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))]
+    (doseq [[label w opts] [[:pool (core/world) {:pool inline}]]]
+      (testing (name label)
+        (let [held (promise)]
+          (binding [core/*world* w]
+            (is (= :ok (core/value (task (offload (fn [] (deliver held (.isHeldByCurrentThread
+                                                                        ^java.util.concurrent.locks.ReentrantLock
+                                                                        (aget ^objects w rw/W-LOCK)))
+                                                    :ok)
+                                                  opts))
+                                   2000 ::timeout)))
+            (is (false? (deref held 1000 ::timeout)) "f ran without the world's gate")))))))
+
 (deftest cancel-unschedules-a-timer
   (checked
    (let [w (vworld)]

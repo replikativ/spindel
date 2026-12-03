@@ -393,7 +393,8 @@
 (def ^:const E-UNDELIVERED-BASE-VERSION 14) ; interval baseline version a re-awaited site saw, until its member is delivered
 (def ^:const E-ORIGIN 15)    ; host edges: id of the world whose host made them (Z#45)
 (def ^:const E-TRACK 15)     ; dep edges only: re-entry delivers a track interval
-(def ^:const E-SIZE 16)
+(def ^:const E-SLOT 16)      ; its slot in the activation it is a member of; -1 when it fills several (a repeated operand)
+(def ^:const E-SIZE 17)
 
 (def ^:const EK-DEP 0)
 (def ^:const EK-WAIT 1)

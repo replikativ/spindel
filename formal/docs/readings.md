@@ -799,6 +799,25 @@ to 8 allocated ids in one item is absorbed rather than reported. Generated runs 
 `align` is not used there. Assessment: **sound** for the legacy samples, and the reason new samples
 should carry the allocator trace.
 
+**O-6.** T12's `=` cutoff (§3.4) is the engine's recorded decision, not a comparison of value IDs. The
+model item is `complete st tag val chg` with `chg` = the engine recorded `:changed`; the current
+computation run keeps its version and settles unchanged iff `res-keep chg res old` (not `chg` and the
+value Nats agree, `formal/src/spindel/engine.clj` `res-keep`). Value IDs are identities (§11.4), so two
+distinct objects can share one: the engine's cancelled and closed signals (IDs 1 and 2, the item's
+control field `ctl`), and a JS NaN, which `=` does not equate with itself. `[:complete r tag v ctl ev]`
+adapts to `val` = the model's cached value of r's computation when `ev = :equal`, else `ctl` when it is
+a control signal, else `v`; `chg = (ev = :changed)`; `ev = :none` (task and stale runs) gives
+`chg = false`, which those runs ignore. Unmarked items of older logs take `chg = false`. Outcomes are a
+table-format feature: a marked item in a log read as `:legacy` is a format error. Assessment:
+**sound**; the engine's equality is trusted (§11.4), and a wrong decision is visible only downstream
+(version, cache identity, deliveries).
+
+**O-7.** Tasks carry no version (§2), so the model's `deb-version` of a task is 0. The engine counts a task's
+completion in its own `K.VERSION` (0, then 1), which the observe edge records at delivery.
+`canon` reads a delivered observe edge on a task debtor as `seen = 0` (`formal/test/spindel/oracle.clj`).
+Assessment: **sound**. Replay still compares whether delivery occurred (has-seen), at registration
+(T8) or when the task settles (F14). A task's version has no other reader.
+
 ---
 
 ## Findings referred to above
@@ -842,3 +861,10 @@ model decision; F7–F12 are small.
   20261202). Fixed with item 8 (`notes/hardening-2026-12.md`): T27 is the `Item` `rerun`, replayed through
   `world-step`; its sentinel takes the allocator as stamp (`Valid 0 0 n 0`, crank 0), and
   `i14-validity-raw-t27-invalidate` proves I14 through it (outside the strict window, which every step is).
+- **F14 (fixed).** T8 on a running task leaves the observe edge unseen. The engine calls
+  `finish-task!` → `settle!` → `deliver-observe!` when the task completes or is cancelled. The
+  model now includes observe edges in `on-task` for T12 and the cancellation paths. T16 also
+  includes observe edges in `close-wakes`, so closing an undelivered deferred delivers its
+  first result, `err ::closed`. In both folds `fire-observe` keeps the edge and checks its
+  seen version. Strict oracle replays exercise normal task completion, task cancellation,
+  and an undelivered deferred closed by its scope.

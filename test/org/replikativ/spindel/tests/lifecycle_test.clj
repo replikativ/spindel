@@ -3,6 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await sleep]]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -170,13 +171,22 @@
            (is (thrown? Exception (assoc p :weight 1)) "no accidental copies"))
          (core/abandon! (first @pubs)))))))
 
-(deftest owner-close-with-an-inline-executor
-  ;; E3: children are scheduled after the parent's gate is released, so an
-  ;; executor that runs tasks inline cannot hold two gates
+(deftest owner-close-schedules-children-after-the-gate
+  ;; E3: children are scheduled after the parent's gate is released: no
+  ;; submission is made by a thread holding it
   (checked
-   (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run r)))
-         w (vworld {:executor inline})
+   (let [parent (promise)
+         under-gate (atom 0)
+         ex (reify java.util.concurrent.Executor
+              (execute [_ r]
+                (when (and (realized? parent)
+                           (.isHeldByCurrentThread ^java.util.concurrent.locks.ReentrantLock
+                            (aget ^objects @parent rw/W-LOCK)))
+                  (swap! under-gate inc))
+                (.execute ^java.util.concurrent.Executor @hs/default-executor r)))
+         w (vworld {:executor ex})
          fin (atom nil)]
+     (deliver parent w)
      (binding [core/*world* w]
        (let [entered (promise)
              gate (core/deferred)
@@ -187,7 +197,8 @@
          (is (deref entered 1000 false) "the child ran, scheduled after the parent's gate")
          (core/deliver! gate :go)
          (is (= [:ok :parent-done] (outcome t)))
-         (is (wait-until #(= :ran @fin)) "the child was released at the task's end"))))))
+         (is (wait-until #(= :ran @fin)) "the child was released at the task's end")
+         (is (zero? @under-gate)))))))
 
 (defn- held-gate-run
   "A world on `executor` whose slice holds the gate for 300 ms; meanwhile
@@ -218,9 +229,10 @@
           [_ spins result] (held-gate-run ex n)]
       (is (< spins 3) "no drainer runs while the gate is held")
       (is (= [:ok :done] result))))
-  (testing "on an inline executor"
+  (testing "on an executor that runs the drainer in the caller (an H2 violation)"
     ;; a spin recursed on the delivering thread until the stack overflowed,
-    ;; leaving the drainer flagged as scheduled: the delivery was stranded
+    ;; leaving the drainer flagged as scheduled: the delivery was stranded.
+    ;; Now the drainer moves to a fresh thread (the submission throws)
     (let [n (atom 0)
           ex (reify java.util.concurrent.Executor
                (execute [_ r] (swap! n inc) (.run ^Runnable r)))
