@@ -6131,7 +6131,7 @@
                 ;; from another world's slice (a copied body): accounted in
                 ;; the creating world through its ordered ingress, not as
                 ;; an admission of either world
-                (internal! w #(gen-drop! w gen))))))))
+                (internal! w #(gen-drop! w gen)))))))))
   nil)
 
 (defn cancel-task!
