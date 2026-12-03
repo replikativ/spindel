@@ -3,6 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await take!]]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (deftest concurrent-writers-converge
@@ -47,3 +48,45 @@
             t (task (* 2 (await d)))]
         (future (Thread/sleep 20) (core/deliver! d 21))
         (is (= 42 (core/value t 5000 ::timeout)))))))
+
+(deftest inline-admission-never-overtakes-queued-ingress
+  ;; H1 FIFO: host A finds the gate free just as host B's item is queued
+  ;; (its drainer held by the executor). A takes the gate first, so B's item
+  ;; already has its place: A's item runs behind it, not directly.
+  (let [held (java.util.concurrent.LinkedBlockingQueue.)
+        ex (reify java.util.concurrent.Executor (execute [_ r] (.add held r)))
+        w (core/world {:executor ex})
+        order (atom [])
+        a-thread (atom nil)
+        a-at-gate (promise)
+        b-queued (promise)
+        try-lock! hs/try-lock!]
+    (with-redefs [hs/try-lock! (fn [lk]
+                                 ;; A pauses once, just before it takes the gate
+                                 (when (compare-and-set! a-thread (Thread/currentThread) nil)
+                                   (deliver a-at-gate true)
+                                   (deref b-queued 2000 nil))
+                                 (try-lock! lk))]
+      (let [a (future (reset! a-thread (Thread/currentThread))
+                      (core/host! w #(swap! order conj :a)))]
+        (is (true? (deref a-at-gate 2000 ::timeout)))
+        (core/send-world! w #(swap! order conj :b))
+        (deliver b-queued true)
+        (deref a 2000 nil)
+        (loop [n 0] (when-let [r (.poll held)] (.run ^Runnable r) (when (< n 10) (recur (inc n)))))
+        (is (= [:b :a] @order))))))
+
+(deftest a-queued-inline-item-throws-to-its-own-caller
+  ;; H2/Z#78: behind queued ingress the caller's item is enqueued and the
+  ;; caller runs the turn; its own item's throw (and value) still belong to
+  ;; that caller
+  (let [held (java.util.concurrent.LinkedBlockingQueue.)
+        w (core/world {:executor (reify java.util.concurrent.Executor (execute [_ r] (.add held r)))})
+        events (atom [])]
+    (core/send-world! w #(swap! events conj :first))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"same caller"
+                          (core/host! w (fn [] (swap! events conj :second)
+                                          (throw (ex-info "same caller" {}))))))
+    (is (= [:first :second] @events))
+    (core/send-world! w #(swap! events conj :third))
+    (is (= :value (core/host! w (fn [] :value))) "and its value")))

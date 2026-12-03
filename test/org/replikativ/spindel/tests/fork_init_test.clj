@@ -3,8 +3,9 @@
    publication after acceptance (spec §8.1 F, H1); `instantiate` publishes
    an instance with all its birth fields set. The races are made
    deterministic: the family's atom maintenance is run synchronously on its
-   own thread at registration, and the worlds' executor runs handoffs in
-   the submitting thread."
+   own thread at registration, and the worlds' executor runs each handoff
+   at once on a thread named like the submitting one (asynchronously, as H2
+   requires of a world executor), so a test sees which thread handed off."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [task await]]
@@ -27,10 +28,23 @@
 (defn- wait-until [f]
   (loop [n 0] (cond (f) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n))))))
 
-(def caller-runs
-  "An executor that runs a handoff in the submitting thread."
+(def ^:private in-flight (java.util.concurrent.atomic.AtomicLong.))
+
+(def namesake
+  "A world executor that runs each submission at once on a fresh thread
+   named like the submitting thread. It is asynchronous (H2: never on the
+   submitting thread's stack); `quiesce!` waits for its submissions."
   (reify java.util.concurrent.Executor
-    (execute [_ r] (.run ^Runnable r))))
+    (execute [_ r]
+      (.incrementAndGet in-flight)
+      (.start (Thread. ^Runnable #(try (.run ^Runnable r) (finally (.decrementAndGet in-flight)))
+                       (.getName (Thread/currentThread)))))))
+
+(defn- quiesce!
+  "Waits until every handoff `namesake` started has finished (a drainer
+   hands off further work before it ends)."
+  []
+  (wait-until #(zero? (.get ^java.util.concurrent.atomic.AtomicLong in-flight))))
 
 (defn- on-thread
   "Runs `f` on a fresh thread named `nm` and waits for it."
@@ -71,7 +85,7 @@
 
 (deftest init-state-is-seen-by-the-first-slice-under-early-maintenance
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          seen (atom [])]
      (stale-generation! w)
      (let [c (with-synchronous-maintenance
@@ -81,6 +95,7 @@
                                     (binding [core/*world* w]
                                       (task (swap! seen conj (let [r (recorder)] (conj r (committed? w (first r)))))))
                                     (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
+           _ (quiesce!)
            cid (core/world-id c)
            mine (filterv #(= cid (first %)) @seen)]
        (is (= 1 (count mine)) "the child's copy of the task ran once")
@@ -192,7 +207,7 @@
               (execute [_ r]
                 (when (and (realized? parent) (hs/held? (aget ^objects @parent rw/W-LOCK)))
                   (swap! nested inc))
-                (.run ^Runnable r)))
+                (.execute ^java.util.concurrent.Executor namesake r)))
          w (vworld {:executor ex})
          seen (atom [])]
      (deliver parent w)
@@ -245,7 +260,7 @@
   ;; the sweep request fails: the fork returns its published child, whose
   ;; collection action was installed before the insertion
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          seen (atom [])
          err (java.io.StringWriter.)
          on-collect hs/on-collect!
@@ -265,6 +280,7 @@
                (core/host-call! w (fn []
                                     (binding [core/*world* w] (task (swap! seen conj (recorder))))
                                     (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))))
+         _ (quiesce!)
          cid (core/world-id c)
          [action member-at-install] (get @actions cid)]
      (is (false? @fail-once) "the sweep request failed")
@@ -334,7 +350,7 @@
   ;; the fork's reply is delivered from inside the drainer's turn; the
   ;; waiting caller must not run the child while that turn holds the gate
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          ^java.util.concurrent.locks.ReentrantLock lk (aget ^objects w rw/W-LOCK)
          queued #(count (seq (aget ^objects w rw/W-INGRESS)))
          seen (atom [])
@@ -370,7 +386,7 @@
 
 (deftest instantiate-publishes-an-unborn-instance
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          pubs (atom [])
          seen (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
@@ -386,10 +402,12 @@
                (core/instantiate (first @pubs) nil #(assoc % :k :init)))
            iid (core/world-id i)
            mine #(filterv (fn [r] (= iid (first r))) @seen)]
+       (quiesce!)
        (is (member? w iid) "published")
        (is (= [] (mine)) "maintenance at registration runs no inherited work: the instance is unborn")
        (is (= {:k :init} (core/world-state i)))
        (core/activate! i :go)
+       (is (wait-until #(= 2 (count (mine)))))
        (is (= #{[iid {:k :init}]} (set (map #(subvec % 0 2) (mine))))
            "after activation the inherited work runs, and sees the initial state")
        (is (= 2 (count (mine))))
@@ -400,7 +418,7 @@
   ;; a's gate): b's after-gate work waits for a's gate too
   (checked
    (let [a (vworld)
-         b (vworld {:executor caller-runs})
+         b (vworld {:executor namesake})
          ^java.util.concurrent.locks.ReentrantLock la (aget ^objects a rw/W-LOCK)
          lb (aget ^objects b rw/W-LOCK)
          seen (atom [])]
@@ -419,7 +437,7 @@
   ;; the basis is published while a sibling task is still runnable in its
   ;; copy, and its stale sweep generation has maintenance enter it at once
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          pubs (atom [])
          seen (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
@@ -429,6 +447,7 @@
                             (binding [core/*world* w]
                               (task (core/savepoint :s nil) :after)
                               (task (swap! seen conj (recorder)))))))
+     (quiesce!)
      (let [p (first @pubs)
            bid (core/world-id (:basis p))]
        (is (member? w bid) "the basis is registered")
@@ -442,7 +461,7 @@
   ;; the child is published after `[:fork r c]`: maintenance forced at its
   ;; publication enters it, and its first slice finds the fork logged
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          seen (atom [])
          forked? (fn [cid] (boolean (some #(and (= :fork (first (:item %))) (= cid (nth (:item %) 2)))
                                           (verify/log w))))]
@@ -454,6 +473,7 @@
                    (let [id (core/world-id (core/current-world))]
                      (swap! seen conj [id (forked? id) (.getName (Thread/currentThread))]))
                    (await (core/deferred)))))))
+     (quiesce!)
      (is (= 1 (count @seen)) "the child's copy of the run resumed")
      (let [[_ logged? thread] (first @seen)]
        (is (= "test-maintenance" thread) "maintenance entered the child at its publication")
@@ -463,7 +483,7 @@
   ;; S1: no host operation reaches a basis; its instances keep the inherited
   ;; work and the publication-time state
   (checked
-   (let [w (vworld {:executor caller-runs})
+   (let [w (vworld {:executor namesake})
          pubs (atom [])
          seen (atom [])
          refusal (fn [f] (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e)))))
@@ -487,13 +507,14 @@
        (is (frozen? #(core/swap-world! b assoc :k 1)) "a world-state change is refused")
        (is (frozen? #(core/send-world! b (fn [] nil))) "a sent item is refused")
        (is (frozen? #(binding [core/*world* b] (task :spawned))) "a spawn is refused")
-       (is (= :frozen @in-handler) "a handler cannot change the basis's handler table")
        (is (frozen? #(core/install-handlers! b {:s (fn [_] :replaced)})) "nor can the host")
        (is (frozen? #(core/discard! b)) "discard! is refused")
        (is (frozen? #(core/release-world! b)) "release-world! is refused")
        (is (frozen? #(core/close-world! w b)) "a close request is refused")
        (is (not (core/released? b)) "the basis stays an anchor until S9")
        (is (= [:s] (keys (aget ^objects b rw/W-SP-HANDLERS))) "its handler table is unchanged")
+       (quiesce!)
+       (is (= :frozen @in-handler) "a handler cannot change the basis's handler table")
        (is (= [] (filterv #(= bid (first %)) @seen)) "nothing ran in the basis")
        (let [i (doto (core/instantiate p) (core/activate! :go))
              iid (core/world-id i)]

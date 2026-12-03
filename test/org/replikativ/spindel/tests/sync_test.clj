@@ -159,6 +159,26 @@
          (is (= [:err {:spindel/closed true}] task))
          (is (= [[:caught {:spindel/closed true}]] comp)))))))
 
+(deftest awaiting-an-already-closed-deferred-fails-at-once
+  ;; Z#53/D1: a closed deferred without a value is final. A waiter registered
+  ;; after the close (task, computation, host read) gets err ::closed at once
+  ;; instead of parking on a source that can never be delivered.
+  (checked
+   (let [w (vworld)]
+     (binding [core/*world* w]
+       (let [src (promise) gk (core/deferred)
+             k (task (let [x (core/deferred)] (deliver src x) (await gk)))
+             x (deref src 1000 nil)]
+         (core/cancel-task! k)                      ; closes x (T16)
+         (let [t (task (await x))
+               seen (atom [])
+               c (spin (try (await x) (catch Exception e [:caught (ex-data e)])))]
+           (core/observe! c (fn [v _] (swap! seen conj v)))
+           (is (= [:err {:spindel/closed true}] (let [[tag v] (outcome t)] [tag (if (= :err tag) (ex-data v) v)])))
+           (is (= [[:caught {:spindel/closed true}]] @seen))
+           (is (= [:err {:spindel/closed true}] (let [[tag v] (outcome x)] [tag (if (= :err tag) (ex-data v) v)])))
+           (is (= 0 (:acts (census w))) "no activation parks on the closed deferred")))))))
+
 (defn- invalid [t]
   (let [[tag v] (outcome t)] (when (= :err tag) (:spindel/invalid (ex-data v)))))
 

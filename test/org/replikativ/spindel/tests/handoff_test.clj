@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.handoff-test
   "H2 handoff: work already accepted makes progress when the world's
-   executor refuses the drainer (Z#79)."
+   executor refuses the drainer (Z#79); a world's executor runs its
+   submissions asynchronously."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as core :refer [task await]]
@@ -74,9 +75,10 @@
      (doseq [x [p c1 c2]] (is (true? (core/await-complete x 5000 ::timeout)))))))
 
 (deftest an-executor-that-ran-the-drainer-and-then-threw
-  ;; the executor runs the drainer in the caller, then throws. Meanwhile
-  ;; another item was sent and its handoff (a later claim) is held by the
-  ;; executor: the failed submission must not clear that claim
+  ;; the executor runs the drainer (on another thread, waiting for it: a
+  ;; fault emulation), then throws. Meanwhile another item was sent and its
+  ;; handoff (a later claim) is held by the executor: the failed submission
+  ;; must not clear that claim
   (checked
    (let [log (atom [])
          held (atom nil)
@@ -85,7 +87,7 @@
          ex (reify java.util.concurrent.Executor
               (execute [_ r]
                 (case (long (swap! calls inc))
-                  1 (do (.run ^Runnable r)
+                  1 (do (doto (Thread. ^Runnable r) (.start) (.join 5000))
                         (core/send-world! @w-cell #(swap! log conj :second))
                         (throw (java.util.concurrent.RejectedExecutionException. "ran, then threw")))
                   2 (reset! held r)
@@ -102,3 +104,24 @@
      (is (= :third (core/host-call! w (fn [] :third))) "the world stays live")
      (core/release-world! w)
      (is (true? (core/await-complete w 5000 ::timeout))))))
+
+(deftest a-world-executor-runs-its-submissions-asynchronously
+  ;; H2 contract: a drainer the world's executor starts on the submitting
+  ;; thread's stack does not drain there (the caller may owe after-gate work
+  ;; it would wait behind): it moves to a fresh thread and the submission
+  ;; throws. A pool with a CallerRunsPolicy is refused at creation.
+  (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
+        w (core/world {:executor inline :inline? false})
+        ran (promise)]
+    (is (= :executor (:spindel/invalid (ex-data (try (core/send-world! w #(deliver ran (.getName (Thread/currentThread))))
+                                                     nil
+                                                     (catch clojure.lang.ExceptionInfo e e))))))
+    (is (= "spindel-handoff" (deref ran 2000 ::timeout)) "the item still ran, on a fresh thread")
+    (is (not (scheduled? w))))
+  (let [pool (java.util.concurrent.ThreadPoolExecutor.
+              1 1 0 java.util.concurrent.TimeUnit/MILLISECONDS (java.util.concurrent.LinkedBlockingQueue.)
+              (java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy.))]
+    (try
+      (is (= :executor (:spindel/invalid (ex-data (try (core/world {:executor pool}) nil
+                                                       (catch clojure.lang.ExceptionInfo e e))))))
+      (finally (.shutdown pool)))))

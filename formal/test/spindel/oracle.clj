@@ -648,6 +648,38 @@
 ;; the legacy logs carry the same `[:take r x a]` shape; legacy `[:spawn r site k]` has no inputs
 (alter-var-root #'engine-adapters assoc :take take-item :spawn (add-inputs :spawn))
 
+;; §11.4 recorded comparison outcomes. Where the engine decides by comparing user values, its item
+;; ends with the outcome of that one comparison, :equal or :changed, and still carries the raw
+;; identity IDs. The model's own decision compares Nats (T12 `res-same`, T3/T4 `nat-list-eq`). On
+;; :equal the adapter hands it the entity's own pre-transition Nats from the model world before the
+;; item, so the model decides as the engine did without comparing values; on :changed the raw IDs,
+;; which differ from the entity's (the engine's comparisons are reflexive on identical objects).
+;; The engine's equality is trusted: a comparison that answered wrongly is invisible here.
+
+(defn- complete-outcome
+  "`[:complete r tag v ev]`, a current computation run: ev is the cutoff's outcome. :equal
+  completes with the cached value of r's computation (r's creditor) in the model world before."
+  [{:keys [w]} [rid tag v ev]]
+  (let [cached (when (= :equal ev) (some->> (s/run-find w rid) :of (s/comp-find w) :result :val))]
+    {:item (item :complete rid tag (if (some? cached) cached v))}))
+
+(defn- create-comp-outcome
+  "`[:create-comp r c inputs body ev]`, an adoption in a computation run: ev is the outcome of the
+  capture (and path) comparison. :equal gives the model computation c's own inputs."
+  [{:keys [w]} [rid c inputs body ev]]
+  (let [own (when (= :equal ev) (:inputs (s/comp-find w c)))]
+    {:item (item :create-comp rid c (if (some? own) (vec own) (inputs-val inputs)) body)}))
+
+(defn- spawn-outcome
+  "`[:spawn r body k inputs :equal]`, a re-spawn: the capture comparison accepted task k, whose own
+  inputs the model gets (a re-spawn is never fork-local)."
+  [{:keys [w]} [rid body k inputs ev]]
+  (let [own (when (= :equal ev) (:inputs (s/task-find w k)))]
+    {:item (item :spawn rid body k (if (some? own) (vec own) (inputs-val inputs)) false)}))
+
+(def outcome-adapters
+  {:complete complete-outcome :create-comp create-comp-outcome :spawn spawn-outcome})
+
 (defn log-format
   "`:table` (engine >= ca72c3b: step.clj payload order, `[:schedule r]` items) or `:legacy`
   (the samples of 2026-11-03 21:59/22:24: engine-shaped payloads, `:start r`/`:resume a`)."
@@ -663,6 +695,10 @@
         c (get @ctors mtag)
         args (vec args)]
     (cond
+      ;; an item ending in a recorded outcome (§11.4), before the arity match: a marked re-spawn
+      ;; has the arity of a fork-local one
+      (and (outcome-adapters tag) (#{:equal :changed} (peek args)))
+      ((outcome-adapters tag) ctx args)
       (and (#{:create-comp :create-comp-top} mtag) (= 4 (count args)) (not (sequential? (nth args 2))))
       ((inputs-list mtag) ctx args)
       (and c (= (count args) (:arity c))) {:item (into [(:idx c)] (map payload args))}

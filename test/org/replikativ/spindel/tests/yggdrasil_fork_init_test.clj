@@ -2,8 +2,8 @@
   "The layer's `fork!` passes `:init-state` to the engine fork: the child's
    first slice sees it, also when the family's atom maintenance enters the
    child at its publication (forced: a stale sweep generation, maintenance
-   run synchronously on its own thread, handoffs run in the submitting
-   thread)."
+   run synchronously on its own thread, each handoff run at once on a
+   thread named like the submitting one)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as core :refer [task]]
@@ -22,9 +22,13 @@
   (with-stores
     (let [mode (atom :inline)
           parked (java.util.concurrent.ConcurrentLinkedQueue.)
-          ;; runs handoffs in the submitting thread, or parks them
+          ;; runs a handoff at once on a thread named like the submitting one
+          ;; (asynchronously, as H2 requires of a world executor), or parks it
           ex (reify java.util.concurrent.Executor
-               (execute [_ r] (if (= :inline @mode) (.run ^Runnable r) (.add parked r))))
+               (execute [_ r]
+                 (if (= :inline @mode)
+                   (.start (Thread. ^Runnable r (.getName (Thread/currentThread))))
+                   (.add parked r))))
           w (core/world {:executor ex :inline? false})
           kb (dh-system "kb")
           seen (atom [])
@@ -46,6 +50,7 @@
           (let [f (deref fut 5000 ::timeout)
                 c (:world f)
                 cid (core/world-id c)
+                _ (is (wait-until #(some (fn [[id]] (= cid id)) @seen)))
                 [_ st thread] (first (filter #(= cid (first %)) @seen))]
             (is (= "test-maintenance" thread) "the child was entered at its publication")
             (is (= cid (::k st)) "its first slice sees the initial state, with its own id")

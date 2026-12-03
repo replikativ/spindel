@@ -4,7 +4,7 @@
    to return and its result (or a cancellation before it started)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.core :as core :refer [task await await-op]]))
+            [org.replikativ.spindel.core :as core :refer [task await await-op offload]]))
 
 (defn- wait-until [f]
   (loop [n 0] (cond (f) true (> n 400) false :else (do (Thread/sleep 5) (recur (inc n))))))
@@ -122,19 +122,107 @@
               (is (true? (core/await-complete w 2000 ::timeout)))
               (is (= 1 @hooks)))))
 
+;; ---------------------------------------------------------------------------
+;; Cancellation and physical completion contend on the controller (§4.3)
+
+(defn- controlled-executor
+  "An executor that queues its runnables; `run-next!` runs the oldest on its
+   own thread and returns a promise delivered once it returned."
+  []
+  (let [q (java.util.concurrent.LinkedBlockingQueue.)]
+    {:ex (reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
+     :run-next! (fn [] (when-let [r (.poll q 50 java.util.concurrent.TimeUnit/MILLISECONDS)]
+                         (let [done (promise)]
+                           (future (try (.run ^Runnable r) (finally (deliver done true))))
+                           done)))
+     :drain! (fn [] (loop [n 0]
+                      (when (< n 40)
+                        (when-let [d (.poll q 50 java.util.concurrent.TimeUnit/MILLISECONDS)]
+                          (let [done (promise)]
+                            (future (try (.run ^Runnable d) (finally (deliver done true))))
+                            (deref done 1000 nil)))
+                        (recur (inc n)))))}))
+
+(defn- hooked-op
+  "An op that registers a hook, resolves with :v during its start, then
+   returns from start once `go` is delivered."
+  [events hook-block resolved go]
+  (fn [res _]
+    (core/on-cancel! (fn [] (swap! events conj :hook-start)
+                       (deref hook-block 2000 nil)
+                       (swap! events conj :hook-end)))
+    (res :v)
+    (deliver resolved true)
+    (deref go 2000 nil)))
+
+(deftest a-claimed-acknowledgement-takes-no-later-hook
+  ;; physical completion wins: start returned and the op settled, so
+  ;; op-finish! claimed the acknowledgement and queued it behind the item
+  ;; that holds the gate. T21 then reaches the fired resource: it must add no
+  ;; hook that the acknowledgement (and world completion) would overtake.
+  (let [{:keys [ex run-next! drain!]} (controlled-executor)
+        w (core/world {:executor ex})
+        events (atom [])
+        resolved (promise) go (promise) hook-block (promise)]
+    (binding [core/*world* w]
+      (core/on-complete w #(swap! events conj :complete))
+      (let [t (task (await-op (hooked-op events hook-block resolved go)))
+            start (run-next!)]
+        (deref resolved 2000 nil)
+        (is (= :v (core/value t 2000 ::timeout)))
+        (core/host! w (fn []
+                        (deliver go true)
+                        (deref start 2000 nil)      ; the ack is claimed and queued
+                        (core/release-world! w)))
+        (drain!)
+        (deliver hook-block true)
+        (drain!)
+        (is (core/complete? w))
+        (is (= [:complete] @events) "no hook is committed after the claim")))))
+
+(deftest committed-hooks-hold-the-acknowledgement-back
+  ;; cancellation wins: T21 commits the hook while start has not returned;
+  ;; the acknowledgement, hence completion, waits until the hook returned
+  (let [{:keys [ex run-next! drain!]} (controlled-executor)
+        w (core/world {:executor ex})
+        events (atom [])
+        resolved (promise) go (promise) hook-block (promise)]
+    (binding [core/*world* w]
+      (core/on-complete w #(swap! events conj :complete))
+      (let [t (task (await-op (hooked-op events hook-block resolved go)))
+            start (run-next!)]
+        (deref resolved 2000 nil)
+        (is (= :v (core/value t 2000 ::timeout)))
+        (core/release-world! w)                 ; commits the hook (queued on ex)
+        (deliver go true)
+        (deref start 2000 nil)                  ; start returned: no claim yet
+        (let [hook (run-next!)]
+          (is (some? hook))
+          (Thread/sleep 50)
+          (is (= [:hook-start] @events))
+          (is (not (core/complete? w)) "the hook is outstanding")
+          (deliver hook-block true)
+          (deref hook 2000 nil))
+        (drain!)
+        (is (core/complete? w))
+        (is (= [:hook-start :hook-end :complete] @events))))))
+
 (deftest after-gate-actions-wait-for-an-enclosing-gate
-  ;; finding 6: an op started from a nested entry (world b inside world a's
-  ;; item) must not run while a's gate is held
+  ;; finding 6: work submitted after b's gate from a nested entry (world b
+  ;; inside world a's item) must not run while a's gate is held. A world's own
+  ;; executor runs submissions asynchronously (H2); an offload :pool may run
+  ;; them in the caller.
   (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
-        a (core/world) b (core/world {:executor inline})
+        a (core/world) b (core/world)
         under-a (promise)]
     (core/host-call! a (fn []
                          (core/host! b (fn [] (binding [core/*world* b]
-                                                (task (await-op (fn [res _]
-                                                                  (deliver under-a (.isHeldByCurrentThread
-                                                                                    ^java.util.concurrent.locks.ReentrantLock
-                                                                                    (aget ^objects a 2)))
-                                                                  (res :ok)))))))
+                                                (task (offload (fn []
+                                                                 (deliver under-a (.isHeldByCurrentThread
+                                                                                   ^java.util.concurrent.locks.ReentrantLock
+                                                                                   (aget ^objects a 2)))
+                                                                 :ok)
+                                                               {:pool inline})))))
                          nil))
     (is (false? (deref under-a 2000 ::timeout)))))
 

@@ -448,6 +448,12 @@
 ;; ---------------------------------------------------------------------------
 ;; Projection of the engine state to the §2 tables (oracle input, §11.4)
 
+(defn validity-projection
+  "An idle computation's C-VALIDITY as [debtor-id version] pairs (the entry
+   is [weak-ref version at baseline debtor-id]), or :invalid / nil as stored."
+  [v]
+  (if (sequential? v) (mapv (fn [[_ ver _ _ debtor-id]] [debtor-id ver]) v) v))
+
 (defn- intern! [w x] (core/intern-opaque! w x))
 
 (defn- id [row] (when row (f row rw/ID)))
@@ -494,8 +500,7 @@
                           :started (boolean (f c rw/C-STARTED)) :epoch (f c rw/C-EPOCH) :done-epoch (f c rw/C-DONE-EPOCH)
                           :pending (f c rw/C-PENDING) :rank (f c rw/C-RANK) :version (f c rw/VERSION)
                           :result (result w c) :idle (f c rw/C-IDLE)
-                          :validity (let [v (f c rw/C-VALIDITY)]
-                                      (if (sequential? v) (mapv (fn [[d ver]] [(id d) ver]) v) v))
+                          :validity (validity-projection (f c rw/C-VALIDITY))
                           :basis (mapv (fn [x] [(id x) (f x rw/AT)]) (basis-rows c))
                           :adoption (when (or (f c rw/C-ADOPT) (f c rw/C-ADOPT-K) (f c rw/C-REJ) (f c rw/C-ADOPT-BASE))
                                       ;; the adoption basis: the positional list, the keyed map's rows
@@ -652,8 +657,12 @@
                published (cond-> (select-keys published (keys comps))
                            (and c (= (:epoch produced) (f c rw/C-DONE-EPOCH) (f c rw/C-EPOCH)))
                            (assoc (:creditor produced)
-                                  (assoc produced :completed? (= (subvec item 2)
-                                                                 [1 (intern! w (:value produced))]))))
+                                  (assoc produced
+                                         :completed? (= (subvec item 2 4) [1 (intern! w (:value produced))])
+                                         ;; the item's evidence (§11.4): the cutoff's
+                                         ;; recorded :equal, or the cache holds the raw result
+                                         :kept? (or (= :equal (get item 4))
+                                                    (= (get item 3) (intern! w (f c rw/C-RESULT)))))))
                journal {:pending (if (= :complete op) (dissoc pending run) pending)
                         :published published}
                witnesses (into {}
@@ -661,8 +670,8 @@
                                      :let [c (comps cid)
                                            v (:value p)
                                            cached (f c rw/C-RESULT)
-                                           equal? (and (:completed? p) (= v cached))]]
-                                 [cid (assoc (dissoc p :value :completed?)
+                                           equal? (and (:completed? p) (:kept? p))]]
+                                 [cid (assoc (dissoc p :value :completed? :kept?)
                                              :result-equal? equal?
                                              :result [:ok (intern! w (if equal? cached v))])]))
                log (f w rw/W-LOG)
@@ -713,6 +722,10 @@
                       {:keys [pending published reads] :as journal} (get @ledger wid)
                       produced (when (= :complete op) (get pending run))
                       c (get comps (:creditor produced))
+                      ;; the item's evidence (§11.4): the cutoff recorded :equal,
+                      ;; so the cache kept its result, which the run's equals
+                      produced (cond-> produced
+                                 (and c (= :equal (get item 4))) (assoc :result (:result c)))
                       published (cond-> (select-keys published (keys comps))
                                   (and c (= (:epoch produced) (:done-epoch c) (:epoch c)))
                                   (assoc (:creditor produced) produced))
