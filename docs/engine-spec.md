@@ -243,7 +243,9 @@ the remaining obligations for formal acceptance.
     hands off. `merge!` returns only after its item ran (as `host-call!`; B7)
     and waits out a turn or metadata job that holds the child's gate; it
     refuses only on the L12 conditions, never because a gate was briefly
-    held. Before, version pruning was an ingress item, so a merge racing it
+    held (at top level; a direct call from a nested entry only tries, H2
+    two-world items, 2026-12-03). The wait forms no cycle; it is not
+    guaranteed to end under unbounded contention (the gate is not fair). Before, version pruning was an ingress item, so a merge racing it
     saw a non-quiescent child, and a busy parent gate made `merge!` return
     false while the merge still ran later.
   - Z#72 (C1c stage B, `c1c-task-joins-design.md` v4 L2, model
@@ -282,7 +284,10 @@ the remaining obligations for formal acceptance.
     world. `diff(W′)` lists the inherited sources the mergeable fork changed,
     with base and current value; the base value is recorded at the fork's
     first copy of the row, which precedes its first change. `merge` uses this
-    recorded basis and requires the child's recorded parent as its target.
+    recorded basis and requires the child's recorded parent, in the same
+    family, as its target (another family is refused with
+    `:spindel/invalid :lineage`; another world of the family is a refused
+    merge).
     It requires the child sealed and quiescent as above (no unretired run, cleanup entry
     or outstanding resource, empty ingress; model F2: a run parked on an
     armed resource could fire and write after the seal), and the parent
@@ -1245,8 +1250,32 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       caller's items in their budget. No transition changes: an opted-in
       operation can only choose another legal commit order (the drainer's
       instead of the caller's).
-  - **What H2 guarantees:** no deadlock, because no host thread waits on
-    another. It does not promise latency: an inline caller spends at most
+  - **Two-world items (2026-12-03).** `merge!` and `transfer!` decide under
+    the gates of two worlds of one family. Gates are totally ordered by
+    (family creation sequence, world id). The item is issued on the world
+    first in that order and, run at top level (its thread holds no other
+    gate), waits for the second gate. The first gate of a merge is the
+    parent's, of a transfer's move the first of old owner and child. A
+    thread in a nested entry (a turn run by a host operation from inside
+    another world's gate) never waits for a gate: a two-world item it
+    reaches is queued on its world again once the thread's outermost gate is
+    left, so it runs at top level. Code running under both gates of a merge
+    (its resolver or a watch fired by an adopted write) also counts as
+    nested. If a nested merge or transfer reaches its second gate, it
+    tries that gate and refuses the operation if the gate is unavailable.
+    Metadata jobs and census also only try or hold no other gate.
+  - **What H2 guarantees:** no deadlock, in the sense of no cycle of
+    waits. A thread waits for a gate only inside a top-level two-world item,
+    holding exactly one gate that comes before the awaited one, so every
+    wait goes up the total order and no cycle of waits can form. Host
+    callers waiting for a reply hold no gate, leaf monitors are never held
+    across a gate wait, and B7 refuses `host-call!` under a gate, so no other
+    wait closes a cycle. Each holder that is not itself waiting releases its
+    gate after a bounded turn (B9, the budget). Starvation freedom is not
+    guaranteed: the JVM gate is a non-fair lock, so under repeated
+    contention a waiting two-world item can be overtaken indefinitely; it
+    acquires the gate eventually only under a fairness assumption on the
+    lock. It does not promise latency: an inline caller spends at most
     the budget of finite slices.
   - **It loses:** it returns at once.
   - **Handoff:** after releasing the gate, a thread re-checks the queue. If
@@ -1261,7 +1290,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       submission's claim (Z#79).
     - A holder hands off after releasing the gate also when its own item
       throws: a drainer that lost the gate meanwhile relies on it.
-  - No host thread ever blocks on a world.
+  - No host thread blocks on a world except a top-level two-world item
+    waiting for its second gate (above; no wait cycle, no fairness).
   - **Throws belong to their caller (Z#78).** An item that its own caller
     processes inline throws to that caller. A queued item processed by
     another thread (an inline caller's budget, or the drainer) is that
@@ -1511,7 +1541,9 @@ interpreter of the same trees:
 - **B7 (D0):** code inside a slice does not block the thread: no blocking IO,
   host `deref`, sleep or lock wait. Ordinary body work goes through `offload`;
   finalizer physical close uses the declared cleanup adapter (B8, Z#66). A
-  violation stalls only its own world; it cannot break an invariant.
+  violation stalls only its own world; it cannot break an invariant. The
+  engine's own lock waits outside slices follow H2's two-world rule: only a
+  top-level two-world item waits, for a gate after its own.
 - **B8, historical C1 contract:** finalizers are synchronous. A suspending effect inside
   a finally clause (an await on an unsettled debtor, a take/acquire that would
   wait, offload, sleep, external, `await-op`, fork, savepoint), on normal and
@@ -1577,7 +1609,10 @@ The child `W′` gets:
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
-  with `:spindel/invalid :lineage`. A T19 receipt is local to its world and
+  with `:spindel/invalid :lineage`. World and row IDs are unique only within
+  a family: every operation that takes a handle, a world reference or a
+  second world checks the family by identity before it compares IDs
+  (2026-12-03). A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
   records. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the
@@ -1712,7 +1747,11 @@ not.
   retire independently of the parent's pending physical operation (Z#66).
 - **F5:** the layer-1 invariants hold in every world. Physical storage is
   bounded by Σ over live worlds of their own rows and copies, plus the
-  versions that live forks and anchors (publications) can read.
+  versions that live forks and anchors (publications) can read. The owner's version index (its forks'
+  token cells and the rows they list) holds at most one entry per saved
+  version, plus stale entries of ended forks whose prune is still queued
+  (bounded by those forks' listings), so it is within this bound once the
+  queued prunes ran (engine-memory §4; met 2026-12-03).
 - **F7 – host fork birth (2026-11-22).** A host fork (between slices) with
   its default owner, `W`'s root scope:
   - **Initial state.** The initial application state of `W′` is
@@ -2015,6 +2054,17 @@ add the push link to the marker and to F1.
   inherited source the fork touched, `[identity version-number]` at the fork:
   the change and conflict checks compare version numbers, and the write goes
   through the identity resolved in the parent (MVCC).
+- **When a merge commits (B3, 2026-12-03).** `merge!` decides in one item of
+  the parent, holding the child's gate from the guard check through the
+  writes and the child's close request: the guard (child sealed, quiescent,
+  born, not released; parent live: not released, not shut, no close
+  requested, not sealed), the diff and the resolver, the writes (T2 each,
+  in id order) and the close request. The merge commits with that item: a
+  `true` result means every adopted write is in the parent's log and the
+  child takes no further change (a world with a close requested refuses
+  `unseal`). Physical close of the child (T21 in it, its cleanup, its
+  owner's acknowledgement) completes later, asynchronously, like any
+  requested close.
 
 ---
 

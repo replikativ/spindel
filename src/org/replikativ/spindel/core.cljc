@@ -34,7 +34,9 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ctx-cell (doto (object-array 4) (aset 2 0))))
+   ;; slot 4: the outermost world this thread entered (nested entries below it)
+   ;; slot 5: second gates of two-world items this thread holds (count or nil)
+   :cljs (def ctx-cell (doto (object-array 6) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -44,7 +46,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 4)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 6)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -80,13 +82,25 @@
   [] (aget (ctx) 0))
 
 (defn- enter-world!
-  "Makes `w` the processed world; returns the previous one for `leave-world!`."
-  #?(:clj {:inline (fn [w] `(let [w# ~w c# (ctx) prev# (aget c# 0)] (aset c# 0 w#) prev#))})
+  "Makes `w` the processed world; returns the previous one for `leave-world!`.
+   The first entry also records `w` as the thread's outermost world."
+  #?(:clj {:inline (fn [w] `(let [w# ~w c# (ctx) prev# (aget c# 0)]
+                              (aset c# 0 w#)
+                              (when (nil? prev#) (aset c# 4 w#))
+                              prev#))})
   [w]
-  (let [c (ctx) prev (aget c 0)] (aset c 0 w) prev))
+  (let [c (ctx) prev (aget c 0)] (aset c 0 w) (when (nil? prev) (aset c 4 w)) prev))
 
-(defn- leave-world! #?(:clj {:inline (fn [prev] `(let [p# ~prev] (aset (ctx) 0 p#)))})
-  [prev] (aset (ctx) 0 prev))
+(defn- leave-world! #?(:clj {:inline (fn [prev] `(let [p# ~prev c# (ctx)] (aset c# 0 p#) (when (nil? p#) (aset c# 4 nil))))})
+  [prev] (let [c (ctx)] (aset c 0 prev) (when (nil? prev) (aset c 4 nil))))
+
+(defn- nested-entry?
+  "Whether this thread processes its current world inside another world's
+   entry (a host operation from that world's callback or item), or holds the
+   second gate of a two-world item (code run under both gates: a resolver, a
+   watch fired by the merge's writes)."
+  []
+  (let [c (ctx)] (or (not (identical? (aget c 4) (aget c 0))) (some? (aget c 5)))))
 
 ;; test builds (rows/check-writes?): s! checks rows against this epoch
 (vreset! rw/processed-epoch (fn [] (when-let [w (processing-world*)] (aget ^objects w rw/W-EPOCH))))
@@ -377,7 +391,7 @@
                             :cljs [(volatile! {::cancelled 1 ::closed 2}) (js/WeakMap.) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
      (s! w rw/ID (alloc-id! w))
-     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0))
+     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0 (g w rw/W-FAMILY)))
      (s! w rw/W-ROOT (new-scope w (alloc-id! w) :root nil))
      (lt/register-world! (g w rw/W-FAMILY) w (g w rw/ID) (g w rw/W-WATCHES) 0 request-atom-sweep!)
      w)))
@@ -510,16 +524,23 @@
 
 ;; --- MVCC fork tokens (v2-fork-memory-design §2.1, §2.6, §7) ----------------
 ;; A fork's token holds a cell `[ordinal state rows owner]`, also listed (in
-;; ordinal order) by the owner: state :live, :shared or :dead; `rows` are
-;; the owner's rows that saved a version this fork reads (newest live fork in
-;; the version's range); `owner` is the owner world, weakly. A cell dies when
-;; its token is collected (Cleaner) or its fork finishes unshared; then the
-;; owner prunes exactly those rows, re-listing versions other forks still read.
+;; ordinal order) by the owner: state :live, :shared or :dead; `rows` is an
+;; identity set of the owner's rows with a saved version this fork is
+;; responsible for: the version whose range holds the cell's ordinal, while
+;; the cell is the newest live one in that range (a row's version ranges are
+;; disjoint, so a cell is responsible for at most one version per row);
+;; `owner` is the owner world, weakly. A cell dies when its token is collected
+;; (Cleaner) or its fork finishes unshared; then the owner prunes exactly those
+;; rows and hands each one's covering version, if a live fork still reads it,
+;; to the newest live cell in its range. So the index holds at most one entry
+;; per saved version.
 
 (declare internal!)
 
 (defn- cell-ordinal ^long [^objects c] (long (aget c 0)))
-(defn- cell-live? [^objects c] (not (= :dead (aget c 1))))
+;; :pruned: the owner has pruned the cell (it is out of the owner's list).
+;; A :dead cell's prune is still queued.
+(defn- cell-live? [^objects c] (let [st (aget c 1)] (not (or (= :dead st) (= :pruned st)))))
 
 (defn- first-at-least
   "Index of the first cell in `l` with ordinal >= a."
@@ -552,8 +573,10 @@
             (when (>= (cell-ordinal c) a)
               (if (cell-live? c) c (recur (dec i))))))))))
 
-(defn- list-row! [^objects c r]
-  (aadd! (or (aget c 2) (let [l (alist)] (aset c 2 l) l)) r))
+(defn- list-row!
+  "Cell `c` becomes responsible for a version of row `r` (idempotent)."
+  [^objects c r]
+  (hs/mput! (or (aget c 2) (let [m (hs/imap)] (aset c 2 m) m)) r true))
 
 (defn- prune-versions
   "The entries of version vector `vs` some live fork of `w` can still read."
@@ -561,27 +584,51 @@
   (when vs
     (not-empty (filterv (fn [[k m]] (live-token-in? w k m)) vs))))
 
+(defn- successor-cell
+  "The newest cell of `w` other than `c` with an ordinal in [a, b] that is
+   not pruned yet: live, or ended with its prune still queued. A version
+   handed to it is pruned by that cell's own prune at the latest."
+  [w c a b]
+  (when-let [l (g w rw/W-TOKENS)]
+    (when (<= (long a) (long b))
+      (loop [i (dec (first-at-least l (inc (long b))))]
+        (when (>= i 0)
+          (let [c2 (anth l i)]
+            (when (>= (cell-ordinal c2) (long a))
+              (if (or (identical? c2 c) (= :pruned (aget ^objects c2 1)))
+                (recur (dec i))
+                c2))))))))
+
 (defn- prune-cell!
-  "A fork of `w` ended: prune the versions of the rows it listed; a version
-   another live fork still reads is listed on that fork's cell. Dead cells
-   leave the owner's list."
+  "A fork of `w` ended: prune the rows its cell `c` lists. For each, the
+   version covering the cell's ordinal (the one this cell is responsible
+   for) is kept only with a successor, the newest unpruned cell in its
+   range, chosen once here under the owner's gate and given the row at the
+   same time; the row's other versions stay with their own cells unless no
+   live fork reads them. Pruned cells leave the owner's list; ended cells
+   whose prune is still queued stay, as successors."
   [w ^objects c]
-  (let [rows (aget c 2)]
+  (let [rows (aget c 2)
+        o (cell-ordinal c)]
+    (aset c 1 :pruned)
     (aset c 2 nil)
     (when rows
-      (dotimes [i (acount rows)]
-        (let [^objects r (anth rows i)
-              keep (rw/locking-row r
-                                   (let [vs (prune-versions w (rw/versions r))]
-                                     (rw/set-versions! r vs)
-                                     vs))]
-          (doseq [[k m] keep]
-            (when-let [c2 (newest-live-cell w k m)] (list-row! c2 r)))))))
+      (doseq [^objects r (hs/mkeys rows)]
+        (when-let [succ (rw/locking-row
+                         r
+                         (let [vs (rw/versions r)
+                               cover (some (fn [[k m :as v]] (when (<= (long k) o (long m)) v)) vs)
+                               succ (when cover (successor-cell w c (nth cover 0) (nth cover 1)))
+                               others (prune-versions w (into [] (remove #(identical? % cover)) vs))]
+                           (rw/set-versions! r (not-empty (cond-> (or others []) succ (conj cover))))
+                           succ))]
+          (list-row! succ r)))))
+  ;; this cell leaves the owner's list: found by its ordinal (the list is
+  ;; sorted, ordinals are unique), so a prune is not a scan of all cells
   (when-let [l (g w rw/W-TOKENS)]
-    (loop [i (dec (acount l))]
-      (when-not (neg? i)
-        (when-not (cell-live? (anth l i)) (hs/remove-at! l i))
-        (recur (dec i))))))
+    (let [i (first-at-least l (cell-ordinal c))]
+      (when (and (< i (acount l)) (identical? c (anth l i)))
+        (hs/remove-at! l i)))))
 
 (defn- prune-later!
   "Prunes cell `c` of `w` under its gate, on the metadata thread: never an
@@ -705,12 +752,21 @@
           (if (same-id? owner a) (version-of r f) (recur (rest l))))
         (throw (lineage-ex r))))))
 
+(defn- require-family-row!
+  "Safety net of the world boundary: a row of another family never resolves
+   (its owner ID could collide with this world's). Boundary operations
+   refuse it first; reaching here is an engine bug, refused as lineage."
+  [w ^objects r]
+  (when-not (identical? (rw/epoch-family (rw/stamp r)) (g w rw/W-FAMILY))
+    (throw (lineage-ex r))))
+
 (defn ^:no-doc resolve-row
   "This world's own row for reference `r` (the `rv` slow path): an owned row
    stamped by an older epoch is preserved and restamped (MVCC, §2.3); an
    inherited row is copied into this world from the version it sees (§2.4)."
   [w r]
   (let [^objects r r]
+    (require-family-row! w r)
     (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       (preserve! w r)
       (if-let [c (get (g w rw/W-FWD) (aget r rw/ID))]
@@ -723,6 +779,7 @@
    needs `rv`."
   [w r]
   (let [^objects r r]
+    (require-family-row! w r)
     (if (same-id? (rw/epoch-world (rw/stamp r)) (g w rw/ID))
       r
       (or (get (g w rw/W-FWD) (aget r rw/ID)) (view w r)))))
@@ -3280,6 +3337,44 @@
 (defn- inherited? [w x]
   (inherited-id? w (rw/creator x) (id-of x)))
 
+;; --- World boundary (§8.1 handle lineage, Z#74) -----------------------------
+;; World and row IDs are unique only within a family. Every operation that
+;; takes a handle, a reference or a second world checks the family by
+;; identity first; numeric IDs are compared only within one family.
+
+(defn- lineage-ex [x]
+  (ex-info "the row belongs to a world outside this world's lineage"
+           {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
+
+(defn- same-family? [a b]
+  (identical? (g a rw/W-FAMILY) (g b rw/W-FAMILY)))
+
+(defn- require-family!
+  "`b` belongs to `a`'s family, else ::invalid :lineage (for `op`)."
+  [op a b]
+  (when-not (same-family? a b)
+    (throw (ex-info (str (name op) ": the world belongs to an unrelated family")
+                    {:spindel/invalid :lineage :operation op}))))
+
+(defn- require-inherited!
+  "Row `x`, reached through a handle or reference of family `family`, is
+   one `w` inherited: its family, created by `w` or by an ancestor below the
+   cut of the fork that leads to `w`. Else ::invalid :lineage."
+  [w family x]
+  (when-not (identical? (g w rw/W-FAMILY) family)
+    (throw (lineage-ex x)))
+  (when (and x (not (inherited? w x)))
+    (throw (lineage-ex x)))
+  x)
+
+(defn- lineage-parent?
+  "Whether `parent` is the world the mergeable `child` was forked from: the
+   same family and the recorded parent ID (L12/C2)."
+  [parent child]
+  (and (same-family? parent child)
+       (some? (g child rw/W-MPARENT))
+       (== (long (g parent rw/ID)) (long (g child rw/W-MPARENT)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Interpreter adapter ABI (design rev 3 §2, internal ABI): an embedded
 ;; interpreter (org.replikativ.spindel.sci) recognizes the slice it runs, the
@@ -3342,23 +3437,18 @@
           ^Activation a (.-activation o)
           r (processing-run*) w (processing-world*) r0 (.-run a) w0 (.-world a)]
       (when (and r w r0 w0
-                 (identical? (g w rw/W-FAMILY) (g w0 rw/W-FAMILY))
+                 (same-family? w w0)
                  (= (id-of r) (id-of r0))
                  (or (identical? w w0) (inherited? w (or (.-row o) r0))))
         (.-x o)))))
-
-(defn- lineage-ex [x]
-  (ex-info "the row belongs to a world outside this world's lineage"
-           {:spindel/invalid :lineage :row (when x (g x rw/ID))}))
 
 (defn- handle-row [w h]
   (if (instance? Handle h)
     (let [home (anchor-world h)
           x (aget ^objects (.-cell ^Handle h) 0)]
-      (when (and w (not (identical? w home))
-                 (not (and x (identical? (g w rw/W-FAMILY) (handle-family h))
-                           (inherited? w x))))
-        (throw (lineage-ex x)))
+      (when (and w (not (identical? w home)))
+        (when-not x (throw (lineage-ex x)))
+        (require-inherited! w (handle-family h) x))
       x)
     h))
 
@@ -5641,6 +5731,25 @@
    rw/T-ACT :activation
    rw/T-RES :resource})
 
+(defn- token-index
+  "The owner-side MVCC index (§8.1 token end): its fork cells, the rows they
+   list and the versions those rows hold. `:listed` is at most `:versions`
+   plus the entries of ended cells whose prune is still queued."
+  [w]
+  (let [l (g w rw/W-TOKENS)
+        cells (if l (acount l) 0)
+        rows (hs/imap)
+        listed (loop [i 0 n 0]
+                 (if (< i cells)
+                   (let [^objects c (anth l i)
+                         m (aget c 2)]
+                     (when m (doseq [r (hs/mkeys m)] (hs/mput! rows r true)))
+                     (recur (inc i) (+ n (long (if m (hs/msize m) 0)))))
+                   n))]
+    {:cells cells
+     :listed listed
+     :versions (reduce + 0 (map #(count (rw/versions %)) (hs/mkeys rows)))}))
+
 (defn- census-under-gate [w]
   (let [[counts handles]
         (when-let [reg (g w rw/W-REG)]
@@ -5656,6 +5765,7 @@
      :runs (gl w rw/W-RUNS)
      :pins (hs/msize (g w rw/W-PINS))
      :watches watch-index
+     :token-index (token-index w)
      :handles handles
      :rows-by-kind counts
      :complete? (boolean (g w rw/W-COMPLETE))}))
@@ -5771,11 +5881,9 @@
   ([w r]
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
-   (when-not (identical? (g w rw/W-FAMILY) (.-family ^Ref r))
-     (throw (ex-info "resolve-ref: the reference belongs to an unrelated world" {:spindel/invalid :lineage})))
+   ;; a ref to a row whose creation is still queued binds later (world-ref)
    (let [x (aget ^objects (.-cell ^Ref r) 0)]
-     ;; a ref to a row whose creation is still queued binds later (world-ref)
-     (when (and x (not (inherited? w x))) (throw (lineage-ex x)))
+     (require-inherited! w (.-family ^Ref r) x)
      (new-handle w x (.-receipt ^Ref r)))))
 
 (defn- handle-swap!
@@ -5821,7 +5929,7 @@
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
-  (let [cell (.-cell ^Handle h) row (aget ^objects cell 0)]
+  (let [cell (.-cell ^Handle h) row (handle-row w h)]
     (when-not (watchable-source? row)
       (throw (invalid-op :watch "watches are supported on signals and cells")))
     (if (identical? w (anchor-world h))
@@ -7102,10 +7210,8 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world h)
-  (when-not (identical? (g w rw/W-FAMILY) (handle-family h))
-    (throw (ex-info "in-world: the handle belongs to an unrelated world" {:spindel/invalid :lineage})))
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
-    (when-not (inherited? w x) (throw (lineage-ex x)))
+    (require-inherited! w (handle-family h) x)
     (new-handle w x (.-receipt ^Handle h))))
 
 (defn- publish-world!
@@ -7152,9 +7258,9 @@
          _ (share-token! w)
          tok (register-token! w o)]
      (when init (s! c rw/W-STATE st))
-     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) (inc o)))
+     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) (inc o) (g w rw/W-FAMILY)))
      (s! c rw/ID id)
-     (s! c rw/W-EPOCH (rw/epoch id 0))
+     (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
     ;; lineage: w's rows below the child's id are its basis (§8.1), read at
     ;; ordinal o (the token keeps those versions); w's copy map as it is now.
     ;; The detached gate identity is also the weak key for T19 receipts.
@@ -7252,7 +7358,7 @@
         id (alloc-id! b)]
     (share-token! b)
     (s! c rw/ID id)
-    (s! c rw/W-EPOCH (rw/epoch id 0))
+    (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
     (s! c rw/W-FWD {})
     (s! c rw/W-TOKENS nil)
     (s! c rw/W-LOCK (hs/lock))
@@ -7402,8 +7508,7 @@
    (let [owner (:owner opts)
          init-state (:init-state opts)
          other-owner? (and owner (not (identical? owner w)))]
-     (when (and owner (not (identical? (g owner rw/W-FAMILY) (g w rw/W-FAMILY))))
-       (throw (ex-info "fork!: the owner belongs to an unrelated world" {:spindel/invalid :lineage})))
+     (when owner (require-family! :fork w owner))
      (when (and other-owner? init-state)
        (throw (ex-info "fork!: :init-state with another :owner is not supported"
                        {:spindel/invalid :init-state})))
@@ -7429,7 +7534,9 @@
                     ;; also when the caller stopped waiting for the reply (D)
                     (aadd! (g w rw/W-AFTER) c)
                     c)))]
-         (handoff! c)
+         ;; the caller's handoff only outside every gate: inside one (a host
+         ;; item of `w`), W-AFTER above hands `c` off after it (S4)
+         (when-not (holding-gate?) (handoff! c))
          c)))))
 
 (defn- quiescent*
@@ -7445,6 +7552,74 @@
 
 (defn- refuse-merge [_ident _base _parent-value _child-value] ::refuse)
 
+;; --- Two-world items (H2, B7) ------------------------------------------------
+;; merge! and transfer! decide under the gates of two worlds of one family.
+;; The item is issued on the world first in the gate order (family creation
+;; sequence, then world ID) and, at top level, waits for the other gate:
+;; every gate wait goes up the order, so no cycle of waits can form. A
+;; thread in a nested entry (inside another world's gate) never waits: its
+;; outer gate could be above the second one. A queued two-world item reached
+;; in a nested turn is queued again after the thread's outermost gate
+;; (`two-world-call!`); only a direct call from a nested entry (inside a host
+;; item of the first world) tries the second gate and refuses if it is held.
+
+(defn- gate-before?
+  "The total order of gates of two-world items: family creation sequence,
+   then world ID (unique within a family)."
+  [a b]
+  (let [fa (long (:rank (g a rw/W-FAMILY))) fb (long (:rank (g b rw/W-FAMILY)))]
+    (or (< fa fb) (and (== fa fb) (< (id-of a) (id-of b))))))
+
+(defn- second-gate!
+  "Under the gate of `lo`, the world being processed: takes `hi`'s gate for a
+   two-world item; true when held. Waits only at top level, and only up the
+   gate order."
+  [lo hi]
+  (when-not (gate-before? lo hi)
+    (throw (ex-info "two-world item against the gate order" {:spindel/invalid :gate-order})))
+  (let [lk (g hi rw/W-LOCK)
+        held? (if (nested-entry?) (hs/try-lock! lk) (do (hs/lock! lk) true))]
+    (when held?
+      (let [c (ctx) n (aget c 5)] (aset c 5 #?(:clj (num (if n (inc (long n)) 1)) :cljs (if n (inc n) 1)))))
+    held?))
+
+(defn- release-second-gate!
+  "Releases the second gate `second-gate!` took."
+  [hi]
+  (let [c (ctx) n (long (aget c 5))]
+    (aset c 5 (when (> n 1) #?(:clj (num (dec n)) :cljs (dec n)))))
+  (hs/unlock! (g hi rw/W-LOCK)))
+
+(defn- two-world-call!
+  "Runs `(f)` as an item of `lo`, the world first in the gate order of a
+   two-world operation, and returns its value (a `host-call!` client). An
+   item reached in a nested entry (a turn of `lo` run inside another
+   world's gate) does not run there: it is queued on `lo` again once the
+   thread's outermost gate is left, so the item runs at top level."
+  [op lo f]
+  #?(:clj
+     (if (or (identical? lo (processing-world*)) (holding-gate?))
+       (host-call-for! op lo f)
+       (let [p (promise)
+             item (fn item []
+                    (if (nested-entry?)
+                      (aadd! (g (aget (ctx) 4) rw/W-AFTER)
+                             (fn [] (hs/mpsc-add! (ingress lo) item) (handoff! lo)))
+                      (deliver p (try [::ok (f)] (catch Throwable t [::threw t])))))]
+         (require-world op lo)
+         (admit-host-domain! lo false)
+         (ingress* lo item true)
+         (let [[tag x] @p] (if (= ::threw tag) (throw x) x))))
+     :cljs (host-call-for! op lo f)))
+
+(defn- merge-target-live?
+  "B3: a merge adopts into a live parent: not released, not shut, no close
+   requested (T21 may still be queued after a request in the same item), and
+   not sealed (its writes are host writes, which its seal refuses)."
+  [parent]
+  (not (or (g parent rw/W-RELEASED) (g parent rw/W-SHUT) (g parent rw/W-CLOSE)
+           (hs/flag? (g parent rw/W-SEALED)))))
+
 (defn- merge-entries
   "L12 under both gates: [[parent-row value] ...] for every inherited source
    `child` changed, or nil when the merge is refused: the child is not a
@@ -7457,7 +7632,7 @@
   [parent child resolve]
   (when (and (g child rw/W-MBASE)
              (hs/flag? (g child rw/W-SEALED))
-             (== (long (g parent rw/ID)) (long (g child rw/W-MPARENT)))
+             (lineage-parent? parent child)
              (not (g child rw/W-RELEASED)) (not (g child rw/W-UNBORN)) (not (g child rw/W-DRAINING))
              (quiescent* child))
     (let [cfwd (g child rw/W-FWD)
@@ -7495,31 +7670,44 @@
    in the child are not merged. True when merged. The caller waits for the
    item (as `host-call!`, B7: not from a thread processing another world),
    and the item waits out a turn or metadata job holding the child's gate:
-   neither is a refusal."
+   neither is a refusal. A resolver or watch invoked under both merge gates
+   runs in a nested entry (H2). A nested two-world operation that reaches
+   its second gate only tries it and refuses if it is unavailable."
   ([parent child] (merge! parent child nil))
   ([parent child opts]
    (require-world :merge parent)
    (require-world :merge child)
+   ;; another family is misuse; another world of the family a refusal (L12)
+   (require-family! :merge parent child)
    (let [resolve (or (:resolve opts) refuse-merge)]
-     (host-call!
-      parent
+     ;; the parent is first in the gate order: the child is its fork
+     (two-world-call!
+      :merge parent
       (fn []
         (let [lk (g child rw/W-LOCK)]
-          (if (or (processing-run*) (identical? parent child) (hs/held? lk) (hs/flag? (g parent rw/W-SEALED)))
+          (if (or (processing-run*) (identical? parent child) (hs/held? lk)
+                  (not (merge-target-live? parent))
+                  ;; a non-parent is a refusal, whatever its place in the order
+                  (not (lineage-parent? parent child))
+                  ;; a nested entry that misses the child's gate refuses
+                  (not (second-gate! parent child)))
             false
-            ;; deadlock-free: a holder of the child's gate never waits for another
-            ;; gate (B7), and metadata jobs only try
-            (do (hs/lock! lk)
-                (let [es (try (merge-entries parent child resolve)
-                              (finally (hs/unlock! lk) (handoff! child)))]
-                  (if-not es
-                    false
-                    (do (doseq [[basis v] es]
-                          (let [x (rv parent basis)
-                                ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
-                            (write-row! parent x ref v)))
-                        (request-close! child nil)
-                        true)))))))))))
+            ;; the child's gate is held through the decision, the adoption
+            ;; and the close request (B3): no unseal, write or admission of
+            ;; the child commits in between
+            (try
+              (if-let [es (merge-entries parent child resolve)]
+                (do (doseq [[basis v] es]
+                      (let [x (rv parent basis)
+                            ref (let [r (g x rw/HREF)] (if (instance? Handle r) r (some-> r hs/deref-weak)))]
+                        (write-row! parent x ref v)))
+                    (request-close! child nil)
+                    true)
+                false)
+              (finally
+                (release-second-gate! child)
+                ;; the child's queued work runs after the parent's gate (S4)
+                (aadd! (g parent rw/W-AFTER) child))))))))))
 
 (defn seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -7532,9 +7720,10 @@
 
 (defn unseal!
   "C2: lifts `seal!`. A diff or preflight read before is stale: reseal and
-   reread. Refused (::released) in a released world, a merged one included."
+   reread. Refused (::released) in a released world, a merged one included,
+   and once a close of the world is requested (merge! requests one)."
   [w]
-  (host-call-for! :unseal w #(do (when (g w rw/W-RELEASED) (throw (released-ex)))
+  (host-call-for! :unseal w #(do (when (or (g w rw/W-RELEASED) (g w rw/W-CLOSE)) (throw (released-ex)))
                                  (hs/flag-set! (g w rw/W-SEALED) false)
                                  nil)))
 
@@ -7646,7 +7835,7 @@
                              cut (if (and snapshot? (logging? target))
                                    (count @(:owner-events (g target rw/W-FAMILY))) (:cut prior))]
                          (when (and origin
-                                    (not (and (identical? (g origin rw/W-FAMILY) (g target rw/W-FAMILY))
+                                    (not (and (same-family? origin target)
                                               (some #{(id-of origin)} (next path)))))
                            (throw (invalid-op :close-world "close target must be an owned descendant")))
                          (if prior
@@ -7840,17 +8029,18 @@
   "Withdraw a queued phase when its synchronous reply is abandoned. A phase
    already running owns its result until the caller claims it or abandoned!
    balances it. An interrupted caller never waits for the phase to finish."
-  [w abandoned! f]
+  [w abandoned! f & [two-world?]]
   (let [phase (clojure.core/atom :pending)]
     (try
-      (host-call! w
-                  (fn []
-                    (when (compare-and-set! phase :pending :running)
-                      (let [reply (volatile! nil)]
-                        (try (vreset! reply (f))
-                             (finally
-                               (when-not (compare-and-set! phase :running [@reply])
-                                 (abandoned! @reply))))))))
+      ((if two-world? #(two-world-call! :transfer %1 %2) host-call!)
+       w
+       (fn []
+         (when (compare-and-set! phase :pending :running)
+           (let [reply (volatile! nil)]
+             (try (vreset! reply (f))
+                  (finally
+                    (when-not (compare-and-set! phase :running [@reply])
+                      (abandoned! @reply))))))))
       (catch #?(:clj Throwable :cljs :default) e
         (let [[old _] (reset-vals! phase :abandoned)]
           (cond (= old :pending) (abandoned! nil)
@@ -7874,8 +8064,7 @@
   [child new-owner]
   (require-world :transfer child)
   (require-world :transfer new-owner)
-  (when-not (identical? (g child rw/W-FAMILY) (g new-owner rw/W-FAMILY))
-    (throw (ex-info "transfer!: the new owner belongs to an unrelated world" {:spindel/invalid :lineage})))
+  (require-family! :transfer child new-owner)
   (let [kc (g child rw/W-KID-TOKEN)
         t1 (some-> kc hs/kid-token)
         old (when-not (or (nil? t1) (keyword? t1)) (hs/deref-weak (aget ^objects t1 0)))]
@@ -7892,13 +8081,15 @@
                    (if (:spindel/released (ex-data e)) nil (throw e))))]
         (if-not t2
           false
-          (let [moved (try
+          (let [[lo hi] (if (gate-before? old child) [old child] [child old])
+                moved (try
+                        ;; issued on the world first in the gate order (H2)
                         (transfer-call!
-                         old #(when-not % (kid-done! t2 :rollback))
+                         lo #(when-not % (kid-done! t2 :rollback))
                          (fn []
-                           (let [lk (g child rw/W-LOCK)]
-                             (when-not (or (processing-run*) (hs/held? lk))
-                               (hs/lock! lk)
+                           (let [lk (g hi rw/W-LOCK)]
+                             (when (and (not (or (processing-run*) (hs/held? lk)))
+                                        (second-gate! lo hi))
                                (try
                                  (let [^objects h (g child rw/W-HOLDER)]
                                    (when (and (not (g old rw/W-COMPLETE))
@@ -7914,9 +8105,11 @@
                                      ;; queued after, FIFO); scheduled after this gate (E3)
                                      (hs/mpsc-add! (g new-owner rw/W-INGRESS)
                                                    #(hold-child! new-owner (rv new-owner (g new-owner rw/W-ROOT)) child false))
-                                     (aadd! (g old rw/W-AFTER) new-owner)
+                                     (aadd! (g lo rw/W-AFTER) new-owner)
                                      true))
-                                 (finally (hs/unlock! lk) (handoff! child)))))))
+                                 ;; the other world's queued work runs after lo's gate (S4)
+                                 (finally (release-second-gate! hi) (aadd! (g lo rw/W-AFTER) hi))))))
+                         true)
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e
                           (if (:spindel/released (ex-data e)) false (throw e))))]
@@ -7942,7 +8135,7 @@
   (require-world :descendant? w)
   (require-world :descendant? ancestor)
   (and (not (identical? w ancestor))
-       (identical? (g w rw/W-FAMILY) (g ancestor rw/W-FAMILY))
+       (same-family? w ancestor)
        (let [a (long (g ancestor rw/ID))]
          (boolean (some #(== a (long (first %))) (g w rw/W-LINEAGE))))))
 
@@ -8221,8 +8414,7 @@
   nil)
 
 (defn- require-instance-family! [basis owner]
-  (when-not (identical? (g owner rw/W-FAMILY) (g basis rw/W-FAMILY))
-    (throw (ex-info "instantiate: the owner belongs to an unrelated world" {:spindel/invalid :lineage}))))
+  (require-family! :instantiate basis owner))
 
 (defn- publish-instance! [child basis act owner]
   (publish-world! child)
