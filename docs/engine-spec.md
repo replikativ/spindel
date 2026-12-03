@@ -936,7 +936,13 @@ it: they are maintained for live `dep` edges only (Z#60, I14).
 
 `version` increments on each completion whose result differs from the
 previous one. The comparison is `=`, evaluated inside the completing slice
-(D0). For values without value equality it falls back to `identical?`.
+(D0), before the run is marked done. For values without value equality it
+falls back to `identical?`. The cutoff assumes a finite, side-effect-free
+`=`; comparing infinite sequences stays unsupported (B9: a slice
+terminates). A comparison that throws is a failed cutoff: the new result
+publishes as changed (`version += 1`, delivered once), the computation
+completes normally in that one transition, and the journal records the
+outcome `:changed` (§11.4).
 
 ---
 
@@ -2377,36 +2383,50 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      reported and interrupts no transition (T21 and a fork's publication
      included). The verification harness records its own errors as
      divergences.
-   - **Value IDs.** An opaque value's ID is its identity. nil is 0. The
-     engine's cancellation and closed signals are 1 and 2; they are
-     recognized by the engine's own exception class (JS: an engine registry),
-     so no user value reaches 1 or 2. Every other value interns by identity,
-     held weakly (JVM keywords strongly, so their IDs do not depend on
-     collection; a JS primitive by its value). Logging never hashes,
-     compares, traverses or forces a value: it runs no user code beyond
-     what production runs, so accepted writes, watches, results and errors
-     behave alike in production, rows-only and verify worlds.
+   - **Value IDs.** An opaque value's ID is its identity. nil is 0. Every
+     value interns by identity, held weakly (JVM keywords strongly, so
+     their IDs do not depend on collection; a JS primitive by its value
+     under SameValue, `Object.is`). The interner is the family's: a fork
+     shares it with its parent, and lookup and allocation are one atomic
+     step, so concurrently processing worlds agree on inherited IDs.
+     Logging never hashes, compares, traverses or forces a value: it runs
+     no user code beyond what production runs, so accepted writes, watches,
+     results and errors behave alike in production, rows-only and verify
+     worlds.
+   - **Control channel.** The engine's cancellation and closed signals are
+     recognized by provenance: the engine registers each one it makes in
+     an engine-owned weak identity set, so no user value, of whatever class,
+     interface or data, is taken for one (likewise the lexical
+     cleanup-failure wrapper, Z#66, whose fields only the engine opens). In
+     a value position of an item and in the projection they are the
+     model's constants 1 and 2. A completion keeps the produced value's own
+     identity and carries the channel separately (below).
    - **Recorded outcomes.** Where the engine decides by comparing user
      values, its item records the outcome of that one comparison besides
-     the raw IDs: T12 of a current computation run
-     `[:complete R tag v :equal|:changed]` (the `=` cutoff, §3.4), an
-     adoption `[:create-comp R C inputs body :equal|:changed]` and a
-     re-spawn `[:spawn R body K inputs :equal]` (the capture comparison,
-     §5.2). Replay and the I15 witnesses take the outcome as evidence and
-     never repeat user equality: on `:equal` the model is given the
-     entity's own pre-transition value (the completing run's creditor's
-     cached result) or inputs, so it decides as the engine did; on
-     `:changed`, the raw IDs.
+     the raw IDs. T12: `[:complete R tag v ctl ev]`, with `v` the produced
+     value's identity, `ctl` its control channel (0, 1 cancelled, 2
+     closed) and `ev` the `=` cutoff's outcome for a current computation
+     run, `:equal` or `:changed` (a comparison that threw, §3.4), else
+     `:none`. An adoption `[:create-comp R C inputs body :equal|:changed]`
+     and a re-spawn `[:spawn R body K inputs :equal]` record the capture
+     comparison (§5.2); captures are identity IDs. Replay and the I15
+     witnesses take the outcome as evidence and never repeat user
+     equality. On `:equal` the model is given the entity's own
+     pre-transition value (the completing run's creditor's cached result,
+     read before the transition) or inputs, so it decides as the engine
+     did. On `:changed` it is given the raw IDs (the channel's constant
+     for a control signal), and T12 publishes as changed even when the
+     model's values coincide: two distinct control signals share the
+     constant, and a JS NaN, not `=` to itself, is one primitive value.
    - **Fault-injection boundary.** The oracle trusts the recorded equality
      outcome. A comparison that answers wrongly (an `=` that keeps an
      unequal value) is invisible to replay and to I15. What follows from the
      outcome is checked: the version, the identity of the cached result,
      deliveries, observers' seen versions and the rest of the state. A cache
      replaced despite `:equal`, or kept despite `:changed`, diverges.
-   - **Limits.** On JS a NaN primitive has no identity: a NaN result
-     recomputed as NaN (`:changed`, equal IDs) cannot be replayed. The
-     layer-1 model has no creation path (§8.2 P4): a path-only replacement
-     with identical inputs cannot be replayed either. Both diverge.
+   - **Limits.** The layer-1 model has no creation path (§8.2 P4): a
+     path-only replacement with identical inputs cannot be replayed; it
+     diverges.
    - Scheduling choices are items, so the model refuses inadmissible ones.
      A refusal counts as divergence.
    - After each commit:
