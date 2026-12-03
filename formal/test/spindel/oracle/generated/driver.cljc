@@ -157,7 +157,7 @@
 
 (defn- limits [instructions]
   (let [depths (reduce (fn [m {:keys [id world op]}]
-                         (if (#{:fork :fork-owned :fork-after-cleanup :instantiate} op)
+                         (if (#{:fork :fork-owned :fork-after-cleanup :fork-effect-world :instantiate} op)
                            (assoc m id (inc (get m world 0)))
                            m))
                        {:root 0} instructions)
@@ -481,6 +481,25 @@
           (vswap! boundaries assoc id (cond-> {:kind :fork-host :from world :at idx}
                                         owner (assoc :owner owner)))
           (vswap! worlds assoc id child)))
+      ;; the `(fork)` effect in a task body (D3/Q4): one commit `[:fork r c]` takes the child's resource,
+      ;; activation and wait edge, then the child world's id. The parent's copy keeps the child and awaits `a`;
+      ;; in the child the run resumes at the effect with [:child nil] and returns :child
+      :fork-effect (let [d (handle a)
+                         child (volatile! nil)]
+                     (put child)
+                     (out (task (let [[side x] (core/fork)]
+                                  (if (= side :parent)
+                                    (do (vreset! child x) (await d))
+                                    side)))))
+      ;; the body fork's child world, once the effect committed (the instruction drains first)
+      :fork-effect-world (let [child @(get-result a)
+                               _ (when-not child
+                                   (throw (ex-info "the body fork has not committed"
+                                                   {:failure {:kind :tooling :event :fork-effect :instruction id}})))
+                               c (core/world-id child)
+                               idx (last-index w #(and (= :fork (first %)) (= c (last %))))]
+                           (vswap! boundaries assoc id {:kind :fork :from world :at idx})
+                           (vswap! worlds assoc id child))
       :seal (core/seal! w)
       :merge (put (core/merge! w (get @worlds a)))
       :release-world (core/release-world! w)
@@ -609,7 +628,7 @@
           (let [pending
                 (reduce (fn [pending {:keys [id world op needs] :as cmd}]
                           (doseq [k (sort needs)] (await-reply! scheduler (pending k) k))
-                          (when (#{:publication :observer-value :finish-cleanup :fail-cleanup :fork-after-cleanup :change :rerun} op) (drain! scheduler))
+                          (when (#{:publication :observer-value :finish-cleanup :fail-cleanup :fork-after-cleanup :fork-effect-world :change :rerun} op) (drain! scheduler))
                           (let [w (@worlds world)
                                 reply (volatile! nil)]
                             (core/host! w (fn []

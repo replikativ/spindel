@@ -14,6 +14,7 @@
             [org.replikativ.spindel.core :as core :refer [task await spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.diagnostics :as diag]
+            #?(:clj [org.replikativ.spindel.impl.host :as hs])
             [org.replikativ.spindel.impl.rows :as rw]))
 
 #?(:clj (def ^:private guards
@@ -47,27 +48,64 @@
                  [(f) @hits])))))
 
 #?(:clj
+   (defn- tracking-metadata
+     "Count metadata jobs from submission through completion, including
+      handoffs. Retries are submitted before the running job decrements."
+     [orig ^java.util.concurrent.atomic.AtomicLong pending]
+     (letfn [(submit [f delay-ms]
+               (.incrementAndGet pending)
+               (try
+                 (orig (fn []
+                         (try (f) (finally (.decrementAndGet pending))))
+                       delay-ms)
+                 (catch Throwable t
+                   (.decrementAndGet pending)
+                   (throw t))))]
+       (fn
+         ([f] (submit f 0))
+         ([f delay-ms] (submit f delay-ms))))))
+
+#?(:clj (def ^:private timeout-ns (* 10000 1000000)))
+
+#?(:clj
    (defn- manual-executor
-     "An executor that keeps its runnables until `drain!` runs them, so a
-      turn cut short by the budget or the clock continues deterministically."
-     []
+     "Keep runnables until drain! drives the world to quiescence."
+     [^java.util.concurrent.atomic.AtomicLong pending]
      (let [q (java.util.concurrent.LinkedBlockingQueue.)]
        [(reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
-        ;; a released fork's token end makes the metadata thread prune under
-        ;; the parent's gate and hand off after it: drained until quiet
+        ;; Metadata jobs can hold the gate or queue a handoff. Drain both
+        ;; sources of work so the next step gets the same turn partition.
         (fn drain! []
-          (loop [quiet 0]
-            (if-let [^Runnable r (.poll q)]
-              (do (.run r) (recur 0))
-              (when (< quiet 2) (Thread/sleep 2) (recur (inc quiet))))))])))
+          (let [started (System/nanoTime)]
+            (loop []
+              (let [jobs (.get pending)]
+                (when (>= (- (System/nanoTime) started) timeout-ns)
+                  (throw (ex-info "Fast path executor did not settle"
+                                  {:pending-metadata jobs :queued-runnables (.size q)})))
+                ;; Sample pending before polling so a finishing metadata job
+                ;; cannot queue a handoff between an empty poll and a zero count.
+                (if-let [^Runnable runnable (.poll q)]
+                  (do (.run runnable) (recur))
+                  (when (pos? jobs)
+                    (Thread/sleep 1)
+                    (recur)))))))])))
 
 (defn- blocking
   "`(f)`, a host call that waits for its item (fork!), while this thread
    keeps draining the manual executor: the item may have been handed to the
    drainer when another thread (metadata maintenance) held the gate."
   [drain! f]
-  #?(:clj (let [fut (future (f))]
-            (loop [] (drain!) (if (realized? fut) @fut (do (Thread/sleep 1) (recur)))))
+  #?(:clj (let [fut (future (f))
+                started (System/nanoTime)]
+            (try
+              (loop []
+                (drain!)
+                (cond
+                  (realized? fut) (let [result @fut] (drain!) result)
+                  (>= (- (System/nanoTime) started) timeout-ns)
+                  (throw (ex-info "Fast path host call did not finish" {}))
+                  :else (do (Thread/sleep 1) (recur))))
+              (finally (future-cancel fut))))
      :cljs (f)))
 
 (defn- context
@@ -83,11 +121,11 @@
   {:log (mapv :item (aget ^objects w rw/W-LOG))
    :census (dissoc (diag/census w) :worlds :watches)})
 
-(defn- scenario
+(defn- scenario*
   "One run of every workload in a verify world made with `opts`; all handles
    stay reachable, so no T19 drop depends on GC timing."
-  [opts]
-  (let [#?@(:clj [[ex drain!] (manual-executor)] :cljs [drain! (fn [])])
+  [opts #?(:clj pending)]
+  (let [#?@(:clj [[ex drain!] (manual-executor pending)] :cljs [drain! (fn [])])
         w (core/world (merge {:verify? true #?@(:clj [:executor ex])} opts))
         out (atom [])
         keep (atom [])
@@ -228,6 +266,14 @@
       (drain!)
       (reset! keep nil)
       result)))
+
+(defn- scenario
+  "`scenario*` with its metadata jobs counted, so `drain!` can wait for them."
+  [opts]
+  #?(:clj (let [pending (java.util.concurrent.atomic.AtomicLong.)]
+            (with-redefs [hs/metadata-later! (tracking-metadata hs/metadata-later! pending)]
+              (scenario* opts pending)))
+     :cljs (scenario* opts)))
 
 (defn- check-variant [opts expected-hits]
   (let [[fast hits] (counting :count #(scenario opts))

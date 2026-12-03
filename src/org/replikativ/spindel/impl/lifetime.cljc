@@ -9,12 +9,15 @@
 (defonce ^:private next-id (atom 0))
 (defn- fresh-id [] (swap! next-id inc))
 
-(defrecord Family [worlds generation joins ownership-lock])
+(defrecord Family [worlds generation joins ownership-lock rank])
+;; Families in creation order: with a world's ID, the total order in which a
+;; thread acquires the gates of a two-world operation (spec H2).
+(defonce ^:private family-seq (atom 0))
 (defrecord Capsule [callbacks owners death])
 (defrecord Owner [id capsules weak-capsules])
 
 (defn family []
-  (->Family (hs/vmap) (atom 0) (atom {}) #?(:clj (Object.) :cljs nil)))
+  (->Family (hs/vmap) (atom 0) (atom {}) #?(:clj (Object.) :cljs nil) (swap! family-seq inc)))
 
 (defn with-ownership
   "Order changes to ownership paths and cleanup joins within a family."

@@ -38,6 +38,36 @@
          (is (= [20 :d 20] (core/value t)))
          (is (= 0 (:edges (census w)))))))))
 
+(deftest task-await-all-allocates-once-per-distinct-ready-debtor
+  (checked
+   (doseq [pending? [false true]]
+     (let [at-await (atom nil)
+           check (verify/checking-hook *divergences*)
+           w (core/world
+              {:verify? true
+               :hook (fn [w [op _ _ mode _ aid :as item]]
+                       (check w item)
+                       (when (and (= :await op) (= :all mode))
+                         (reset! at-await [aid (verify/projection w)])))})]
+       (try
+         (binding [core/*world* w]
+           (let [ready (core/deferred)
+                 other (core/deferred)
+                 _ (core/deliver! ready :ready)
+                 _ (when-not pending? (core/deliver! other :other))
+                 t (task (await-all [ready other ready other]))
+                 [aid {:keys [next-id acts edges]}] @at-await]
+             (is (= (+ aid 3) next-id) "one activation and two distinct members")
+             (if pending?
+               (do
+                 (is (= [[(+ aid 2) 1] [(+ aid 2) 3]] (get-in acts [aid :members])))
+                 (is (= #{(+ aid 2)} (set (keys edges))))
+                 (core/deliver! other :other))
+               (is (empty? acts)))
+             (is (= [:ready :other :ready :other] (core/value t 1000 ::timeout)))
+             (is (zero? (:edges (census w))))))
+         (finally (core/release-world! w)))))))
+
 (deftest task-await-any-cancels-losers
   (checked
    (let [w (vworld)]

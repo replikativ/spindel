@@ -243,7 +243,9 @@ the remaining obligations for formal acceptance.
     hands off. `merge!` returns only after its item ran (as `host-call!`; B7)
     and waits out a turn or metadata job that holds the child's gate; it
     refuses only on the L12 conditions, never because a gate was briefly
-    held. Before, version pruning was an ingress item, so a merge racing it
+    held (at top level; a direct call from a nested entry only tries, H2
+    two-world items, 2026-12-03). The wait forms no cycle; it is not
+    guaranteed to end under unbounded contention (the gate is not fair). Before, version pruning was an ingress item, so a merge racing it
     saw a non-quiescent child, and a busy parent gate made `merge!` return
     false while the merge still ran later.
   - Z#72 (C1c stage B, `c1c-task-joins-design.md` v4 L2, model
@@ -282,7 +284,10 @@ the remaining obligations for formal acceptance.
     world. `diff(W′)` lists the inherited sources the mergeable fork changed,
     with base and current value; the base value is recorded at the fork's
     first copy of the row, which precedes its first change. `merge` uses this
-    recorded basis and requires the child's recorded parent as its target.
+    recorded basis and requires the child's recorded parent, in the same
+    family, as its target (another family is refused with
+    `:spindel/invalid :lineage`; another world of the family is a refused
+    merge).
     It requires the child sealed and quiescent as above (no unretired run, cleanup entry
     or outstanding resource, empty ingress; model F2: a run parked on an
     armed resource could fire and write after the seal), and the parent
@@ -683,6 +688,33 @@ World  = { scopes  : S ↦ {parent: S?, kind: root|run|explicit, open: Bool}
            close: {pending-local, pending-children, failures,
                    subscribers, outcome}? }                 ; Z#66 slice 2: fresh world-local state
 ```
+
+**Ids (R#5; formal/docs/readings.md L2-1b).** Row ids, run stamps and world
+ids come from the family allocator. An id is fresh: it was never allocated
+before in the family, so it differs from every id that any world of the family
+holds, and it is never reused. An item that takes several ids takes them as
+one contiguous block, in the order its transition states (T4: task, run, run
+scope; T17: resource, activation, wait edge; a fork effect: the child's
+resource, activation and wait edge, then the child world). Between items the
+allocator may jump: the worlds of a family draw from one counter, so a world's
+next item may start above its previous item's last id (the model's `skip`).
+Per-item contiguity is relied on: a task's completion consults its run scope
+at k + 2 (Z#70, `spindel.ledger`), and T17's own publication names its wait
+edge as z + 2. The order of the ids one world holds is used by T11's tie-break
+by least edge id and Z#59's same-site cut, by the first armed waiter of a
+source (§4.3), by the innermost open explicit scope, and by the stable run
+order of close failures (§5.1). A renaming of ids does not stand in for
+contiguity: a sibling's id allocated inside an item can later be held by the
+world (a transferred child), between two of the item's ids.
+**Engine obligation, open (L2-1b):** the engine still draws an item's ids one
+at a time from the shared counter, so on a parallel executor a sibling world's
+allocation can fall inside an item. Allocating each item's ids as one block
+(one `getAndAdd` of the item's exact count) is scheduled as a separate engine
+change. A block is necessary, not sufficient: the model's results apply to an
+engine run only when the engine's transitions also match the model's in the
+number of ids, their roles and their assignment order. Two serial mismatches
+remain (T6 task awaits on signals and T8 nested restoration order, L2-1b), and their
+readings are chosen in that change.
 
 **Finalizer state (Z#66 slice 1).** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
@@ -1240,8 +1272,32 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       caller's items in their budget. No transition changes: an opted-in
       operation can only choose another legal commit order (the drainer's
       instead of the caller's).
-  - **What H2 guarantees:** no deadlock, because no host thread waits on
-    another. It does not promise latency: an inline caller spends at most
+  - **Two-world items (2026-12-03).** `merge!` and `transfer!` decide under
+    the gates of two worlds of one family. Gates are totally ordered by
+    (family creation sequence, world id). The item is issued on the world
+    first in that order and, run at top level (its thread holds no other
+    gate), waits for the second gate. The first gate of a merge is the
+    parent's, of a transfer's move the first of old owner and child. A
+    thread in a nested entry (a turn run by a host operation from inside
+    another world's gate) never waits for a gate: a two-world item it
+    reaches is queued on its world again once the thread's outermost gate is
+    left, so it runs at top level. Code running under both gates of a merge
+    (its resolver or a watch fired by an adopted write) also counts as
+    nested. If a nested merge or transfer reaches its second gate, it
+    tries that gate and refuses the operation if the gate is unavailable.
+    Metadata jobs and census also only try or hold no other gate.
+  - **What H2 guarantees:** no deadlock, in the sense of no cycle of
+    waits. A thread waits for a gate only inside a top-level two-world item,
+    holding exactly one gate that comes before the awaited one, so every
+    wait goes up the total order and no cycle of waits can form. Host
+    callers waiting for a reply hold no gate, leaf monitors are never held
+    across a gate wait, and B7 refuses `host-call!` under a gate, so no other
+    wait closes a cycle. Each holder that is not itself waiting releases its
+    gate after a bounded turn (B9, the budget). Starvation freedom is not
+    guaranteed: the JVM gate is a non-fair lock, so under repeated
+    contention a waiting two-world item can be overtaken indefinitely; it
+    acquires the gate eventually only under a fairness assumption on the
+    lock. It does not promise latency: an inline caller spends at most
     the budget of finite slices.
   - **It loses:** it returns at once.
   - **Handoff:** after releasing the gate, a thread re-checks the queue. If
@@ -1293,7 +1349,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       workers. This is a contract, not a check: the engine dispatches
       after-gate work on the releasing thread at no extra cost and does not
       detect a violation.
-  - No host thread ever blocks on a world.
+  - No host thread blocks on a world except a top-level two-world item
+    waiting for its second gate (above; no wait cycle, no fairness).
   - **Throws belong to their caller (Z#78).** An item that its own caller
     processes inline throws to that caller. A queued item processed by
     another thread (an inline caller's budget, or the drainer) is that
@@ -1332,7 +1389,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T3 | `create-comp(id, inputs, body)` | **Absent id:** a `fresh` computation is created. **Present, equal inputs** (the conservative capture comparison, formalism §1.6): it is adopted. **Present, different inputs (W#5):** body and inputs are replaced at the same id, and the change is handled exactly like a write to `C`'s rerun source. Marking (§4.5.1) dirties `C`'s transitive dependents. `C.epoch += 1`, and the replacement run starts from the body (restart). An idle entry is replaced by a `fresh` one. In every case the creator records `C` (§5.2) before Rule R. |
 | T4 | `spawn(body, local)` | Creates task `K` owned per §5.2 and starts its run (fresh stamp, run scope with parent `K.owner` when the owner is a scope; a task owned by a computation gets a run scope without parent, Z#26). `K.local := local ∨ local(K.owner)` (Z#77). Refused (`::fork-local`) when `local` and the creator is a computation run. |
 | T5 | `start(C)` | **Applies to:** first demand of a fresh computation in its creation epoch, with no predecessor, dep edges or adoption state. A computation records whether it has ever started, including across demotion and fork. A subsequent demand that needs a run uses T11 even if its first run retired without a result at the creation epoch. The new run starts from the body, with a fresh stamp and `R.epoch := C.epoch`. |
-| T6 | `await(R, ds, mode)` | **Admission:** the await operands must be public awaitable handles. T17 installs the sole waiter on its private resource. **Activation:** an activation `A = {run R, mode, slots, remaining = |ds|, cont}` is created. Its id is always allocated, even when the fast path fills every slot in the same commit and `A` is removed at once (Z#28). **Member edges:** wiring a reused dep edge for an accepted await clears its delivered read (`seen := nil`). Only a delivery to this run sets it again. An undelivered member stays wired for invalidation and keeps its interval baseline (value and version, §4.4). In a computation, each debtor's `dep` edge at this site (`at`) is reused or created, with `C` as creditor; in a task, and for consuming operations, a `wait` edge is created with `A` as creditor. **Demand:** debtors that are not running are demanded (T5, or T11 if `needs-run`). The awaiting slice ends here, and the demanded debtor's first slice is the next step; running that slice on the host stack implements this suspend–run–resume sequence (I10). **Fast path:** a member whose debtor is `live` or final fills its slot in the same commit, but only while `A` is unresolved and its run is current (§4.5.4). Once a fill resolves `A` (any fill of an `any`, the first `err` of an `all`, the last fill of a `one`/`all`), a later ready member fills nothing. In a computation, its `dep` edge stays with `C` as a loser's does, and it does not invalidate `C`. **Baseline:** a `dep` member on a signal or cell records the debtor's current value and version at the site when its edge is created. A re-await at the same site re-arms the edge and keeps that baseline (Z#22). **`one`/`all`:** the run resumes when `remaining = 0`; an `all` activation also resumes at its first `err` slot, with that error, and its unfilled members are treated as `any` losers (fail-fast, Z#61). **`any`:** the first filled slot resumes it; loser `wait` edges are removed, and loser tasks created by `R` for this await that have no other creditor are cancelled (T14). Loser computations keep `C`'s `dep` edges, because they are dependencies of `C`. Filling slot `i` removes the entry `(E, i)` from `A.members` (X#4, Z#7). On resume, `A` is removed; `wait` members are removed with it, and `dep` members stay with `C` (W#2). |
+| T6 | `await(R, ds, mode)` | **Admission:** the await operands must be public awaitable handles. T17 installs the sole waiter on its private resource. **Activation:** an activation `A = {run R, mode, slots, remaining = |ds|, cont}` is created. Its id is always allocated, even when the fast path fills every slot in the same commit and `A` is removed at once (Z#28). **Member edges:** repeated occurrences of a debtor share one member edge and retain their own slot indices. This also applies when a ready deferred consumes its wait edge in the same commit. Wiring a reused dep edge for an accepted await clears its delivered read (`seen := nil`). Only a delivery to this run sets it again. An undelivered member stays wired for invalidation and keeps its interval baseline (value and version, §4.4). In a computation, each debtor's `dep` edge at this site (`at`) is reused or created, with `C` as creditor; in a task, and for consuming operations, a `wait` edge is created with `A` as creditor. **Demand:** debtors that are not running are demanded (T5, or T11 if `needs-run`). The awaiting slice ends here, and the demanded debtor's first slice is the next step; running that slice on the host stack implements this suspend–run–resume sequence (I10). **Fast path:** a member whose debtor is `live` or final fills its slot in the same commit, but only while `A` is unresolved and its run is current (§4.5.4). Once a fill resolves `A` (any fill of an `any`, the first `err` of an `all`, the last fill of a `one`/`all`), a later ready member fills nothing. In a computation, its `dep` edge stays with `C` as a loser's does, and it does not invalidate `C`. **Baseline:** a `dep` member on a signal or cell records the debtor's current value and version at the site when its edge is created. A re-await at the same site re-arms the edge and keeps that baseline (Z#22). **`one`/`all`:** the run resumes when `remaining = 0`; an `all` activation also resumes at its first `err` slot, with that error, and its unfilled members are treated as `any` losers (fail-fast, Z#61). **`any`:** the first filled slot resumes it; loser `wait` edges are removed, and loser tasks created by `R` for this await that have no other creditor are cancelled (T14). Loser computations keep `C`'s `dep` edges, because they are dependencies of `C`. Filling slot `i` removes the entry `(E, i)` from `A.members` (X#4, Z#7). On resume, `A` is removed; `wait` members are removed with it, and `dep` members stay with `C` (W#2). |
 | T7 | `track(R, X)` | **Domain:** `X` is a signal or a cell; otherwise it is refused (Z#17). Inside a computation: a `dep` edge per §4.4, read immediately if current. A stale track wires its source as a singleton await (T6/T9) and parks without delivering an interval. Inside a task: a snapshot read with no edge, which allocates nothing (Q1, Z#19). |
 | T8 | `observe(host, d, cb)` / `unobserve` | Adds or removes an `observe` edge with `seen = none`; validates `d` if it is idle. **Initial delivery (Z#15):** when `d` can be read at once, its current `(value, version)` is delivered in the same commit: a signal or cell; a deferred or link once delivered or closed (closed without a value: `err ::closed`, Z#53); a completed task; a `live` computation. Otherwise `d` is demanded (T5, or T11) and the first delivery happens when it settles changed (an open deferred or link: at its delivery). A stream is not observed: the callback gets `err` (C0). **Consuming sources** (mailbox, semaphore, Z#54) have no observer contract: observing one is not refused, the engine delivers its raw state once at registration (the queue, the permit count) and none on a post, take, acquire or release, and an observer must not rely on either. |
 | T9 | `fire(E, result)` | Requires `E` to be `armed`; then `E` becomes `fired`. **`wait` edge:** coherent result delivery from a computation requires that computation to be `live`. Fill the activation's slot at the index recorded with the member (Z#7); a member listed at several indices fills all of them. **`dep` edge** of `C`: if `E` is a member of an activation of `C`'s current run, fill the slot (delivery) and re-arm `E` per §4.2. Otherwise this is an invalidation (§4.5.3), and `E` stays `fired` as a re-entry point. **`savepoint` edge (X#6):** fill its activation's slot, resume the run once if it is still parked on that activation (Z#50; otherwise the fire is refused), and remove the edge; the publication keeps only its basis. **`observe` edge:** per §4.2; it stays `armed` (Z#9). **Slots:** a filled activation resumes per T6, only if its run is parked on it (Z#50). If its run is stale, the slot is not filled (§4.5.4). |
@@ -1543,7 +1600,9 @@ interpreter of the same trees:
 - **B7 (D0):** code inside a slice does not block the thread: no blocking IO,
   host `deref`, sleep or lock wait. Ordinary body work goes through `offload`;
   finalizer physical close uses the declared cleanup adapter (B8, Z#66). A
-  violation stalls only its own world; it cannot break an invariant.
+  violation stalls only its own world; it cannot break an invariant. The
+  engine's own lock waits outside slices follow H2's two-world rule: only a
+  top-level two-world item waits, for a gate after its own.
 - **B8, historical C1 contract:** finalizers are synchronous. A suspending effect inside
   a finally clause (an await on an unsettled debtor, a take/acquire that would
   wait, offload, sleep, external, `await-op`, fork, savepoint), on normal and
@@ -1609,7 +1668,10 @@ The child `W′` gets:
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
-  with `:spindel/invalid :lineage`. A T19 receipt is local to its world and
+  with `:spindel/invalid :lineage`. World and row IDs are unique only within
+  a family: every operation that takes a handle, a world reference or a
+  second world checks the family by identity before it compares IDs
+  (2026-12-03). A T19 receipt is local to its world and
   inherited only if its drop precedes the fork cut, like the decrement it
   records. Publication operations in a slice
   check the savepoint resource's lineage. A descendant that inherited the
@@ -1744,7 +1806,11 @@ not.
   retire independently of the parent's pending physical operation (Z#66).
 - **F5:** the layer-1 invariants hold in every world. Physical storage is
   bounded by Σ over live worlds of their own rows and copies, plus the
-  versions that live forks and anchors (publications) can read.
+  versions that live forks and anchors (publications) can read. The owner's version index (its forks'
+  token cells and the rows they list) holds at most one entry per saved
+  version, plus stale entries of ended forks whose prune is still queued
+  (bounded by those forks' listings), so it is within this bound once the
+  queued prunes ran (engine-memory §4; met 2026-12-03).
 - **F7 – host fork birth (2026-11-22).** A host fork (between slices) with
   its default owner, `W`'s root scope:
   - **Initial state.** The initial application state of `W′` is
@@ -2047,6 +2113,52 @@ add the push link to the marker and to F1.
   inherited source the fork touched, `[identity version-number]` at the fork:
   the change and conflict checks compare version numbers, and the write goes
   through the identity resolved in the parent (MVCC).
+- **When a merge commits (B3, 2026-12-03).** `merge!` decides in one item of
+  the parent, holding the child's gate from the guard check through the
+  writes and the child's close request: the guard (child sealed, quiescent,
+  born, not released; parent live: not released, not shut, no close
+  requested, not sealed), the diff and the resolver, the writes (T2 each,
+  in id order) and the close request. The merge commits with that item: a
+  `true` result means every adopted write is in the parent's log and the
+  child takes no further change (a world with a close requested refuses
+  `unseal`). Physical close of the child (T21 in it, its cleanup, its
+  owner's acknowledgement) completes later, asynchronously, like any
+  requested close.
+
+### Managed store settlement
+
+A managed fork reserves its parent holder before reading store bases and
+keeps that reservation through publication or construction rollback. A closing holder seals admission. A racing fork either registers
+before the seal or fails construction. An ordinary managed root also owns
+these obligations.
+
+Deleting a fork's stores requires three acknowledgements: the world has
+completed, its host users have physically exited, and each direct child has
+finished the cleanup and required hooks that can use those stores. Explicit
+discard, parent-ended discard and deferred cleanup obey the same rule. While
+an obligation is open the adapter retains the exact record, store handles and
+cleanup policy needed for retry. Observing a terminal merge or discard decision
+does not discharge the obligation. The outcome stands if a later hook fails. The adapter runs settlement hooks
+after successful physical cleanup, including when the world completed after
+the decision. A status observer can see the decision before the hook fires.
+
+The host supplies its local cleanup when it constructs the fork. Successful
+steps are retained on retry. A host action that can commit before throwing
+must tolerate replay. A root owner joins child settlements before releasing
+its own external stores. A deadline returns the outstanding child identities
+and their settlement state. Failure and timeout both leave the obligation open.
+
+Partition leaves share the physical holder and its host cleanup. Each leaf
+owes its required hooks. An explicit abandonment hands off intact stores for
+boot cleanup. It must preserve any in-process obligation that still needs
+those stores, including an in-flight constructor or a decided child whose
+hook requires recovery.
+
+The per-holder safety model for destructive settlement is in `formal/src/spindel/layer2/settlement.clj`.
+It assumes each child acknowledgement belongs to the registered incarnation
+and each host acknowledgement truthfully reports physical exit. Live-process
+retry can retain callbacks. Restart recovery needs durable, reconstructible
+actions from the host.
 
 ---
 
@@ -2323,17 +2435,45 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
 
    **Layer 2** (`spindel.layer2.top`): `SysReach` (the systems reachable from
    an initial one by the operations of `spindel.layer2.sys`, each with the
-   premises its theorems take, e.g. a fresh id for fork, fork effect and
-   instance) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
+   premises its theorems take, e.g. a fresh id and a never-allocated cell
+   index for fork, fork effect and instance, a never-used publication index
+   for publish) and `sys-reach-inv`. Every reachable system satisfies `sysinv`:
    - every live world and every live publication's basis satisfies `inv`;
    - completion soundness: a live complete cell is released, has no run,
      every kid is done and no marker remains;
    - every live world is quiet-compatible;
    - host joins are well formed.
 
-   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC family
-   state reachable from the initial one, every active world reads each id as
-   the value-copy model of layer 2 has it.
+   `sys-reach-fresh` is a one-state invariant: every live cell and every live
+   publication is marked used, no live cell is index 0, and index 0 is used
+   and its own parent, so `parent = 0` means a root world. That an index is
+   allocated at most once is not part of that theorem; it follows from the
+   transition rules: every allocating constructor requires an unused index,
+   and no operation clears the flag (drop and dispose keep it).
+   `sys-reach-inv` assumes one logical cell space with global ids; concrete
+   family-identity checks, gate ordering and physical slot assignment are
+   outside its conclusions.
+
+   **Physical:** `mv-refinement` (`spindel.layer2.mvcc`). In every MVCC state
+   reachable by `MReach` (whose premises are assumptions on the engine, not
+   derived from `SysReach`), every active physical world reads each id of its
+   ghost domain exactly as the ghost value-copy tables (`dom`/`tab`) of that
+   state have it. `spindel.layer2.mvcc-refinement` relates those tables to
+   layer 2 through a representation relation `mv-system-rep` (active
+   incomplete cells and live publication bases to physical slots). Given the
+   relation, `mv-related-cell-read` and `mv-related-publication-read` give
+   read correspondence. Two facts hold only of the one-world relation
+   `mv-world-rep`, with no cells or publications in their statements: the
+   empty world is represented at slot 0 (`mv-initial-world-rep`), and a
+   physical fork copy represents the source slot's world at the child slot
+   (`mv-related-fork-copy`). At system level, `mv-system-rep` is kept by
+   pruning (`mv-related-system-prune`) and by the drop or ready completion of
+   an unshared slot (`mv-related-system-drop`, `mv-related-system-finish`).
+   Its preservation by semantic fork, row edits, own-copy, creation, row
+   collection, release, publication, instantiation, merge and transfer (a
+   simulation between `SysReach` and `MReach`) is open, so no theorem yet says
+   that the engine's MVCC representation of a reachable layer-2 system reads
+   as that system.
 
 3. **Join.** The pre-Z#66 L2 argument uses the measure lemma on `μ(R)`
    and well-foundedness of ℕ × ℕ. That argument does not cover suspended
@@ -2398,8 +2538,17 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
    - The model and its proofs load together; namespaces are grouped by topic
      (2026-11-18); a definitions-only namespace for a fast oracle gate is
      still open.
-   - The engine writes a test-only commit log. Each item carries the stamps
-     and ids the engine allocated, and the model checks their freshness.
+   - The engine writes a test-only commit log. It records item-specific
+     stamps and ids, and replay checks the recorded fields against the model.
+     Ids an item draws but does not record (a body fork's transient carrier
+     resource, activation and edge) are not checked.
+     The replay compares ids exactly where it reads them. The generated
+     programs run on a controlled executor that serializes allocation. For
+     the recorded samples, the recorded fields agree with replay and the
+     scanned arms show the stated triples (formal/docs/readings.md L2-1b).
+     A recording exposes an allocation gap only when the gap changes a
+     checked field or an allocator cut, so the samples do not certify
+     per-item contiguity (§2, Ids) or serialized execution.
      The commit observer (the verify hook) runs after the transition is
      complete (T21: with the world released) and is isolated: its throw is
      reported and interrupts no transition (T21 and a fork's publication
