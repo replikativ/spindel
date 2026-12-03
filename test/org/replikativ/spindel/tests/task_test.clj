@@ -61,6 +61,32 @@
              "the child is gone; the outer task stays for its live handle")
          (is (= 6 (core/value t))))))))
 
+(deftest owned-task-uses-the-current-run-scope
+  (checked
+   (let [w (vworld)]
+     (try
+       (binding [core/*world* w]
+         (let [waiting (core/deferred)
+               borrowed (task (await waiting))
+               result
+               (task
+                (let [child (task :done)
+                      detached (task (await waiting))]
+                  (core/detach! detached (core/root-scope w))
+                  (core/with-scope
+                    (let [scoped (task :scoped)]
+                      (await child)
+                      [(core/owned-task? child)
+                       (core/owned-task? scoped)
+                       (core/owned-task? detached)
+                       (core/owned-task? borrowed)
+                       (core/owned-task? (spin :computation))]))))]
+           (is (= [true true false false false] (core/value result 5000 ::timeout)))
+           (is (false? (core/owned-task? borrowed)))))
+       (finally
+         (core/release-world! w)
+         (is (true? (core/await-complete w 5000 false))))))))
+
 (deftest parked-task-on-deferred
   (checked
    (let [w (vworld)]
