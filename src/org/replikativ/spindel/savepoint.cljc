@@ -600,8 +600,10 @@
       (let [root (:root s)
             finish (off-world
                     (fn [outcome]
-                      (let [[old _] (reset-vals! state {:phase :closed :outcome outcome :worlds {}})]
-                        (run! #(notify-close! % outcome) (:waiters old)))))
+                      (let [[before _] (swap-vals! state #(if (= :detaching (:phase %))
+                                                          {:phase :closed :outcome outcome :worlds {}}
+                                                          %))]
+                        (run! #(notify-close! % outcome) (:waiters before)))))
             detach (fn []
                      (let [outcome
                            (try
