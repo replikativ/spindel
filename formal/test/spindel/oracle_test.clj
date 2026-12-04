@@ -160,6 +160,42 @@
 ;; model's refused T18; the ack (21) retires 15 within the commit (Z#55) and the chain goes.
 ;; The two former divergences are gone: the effect index (d-offload-index, settled by Z#55: one effect)
 ;; and the ack granularity (g, settled by Z#55: T15 runs T13 before the commit).
+(defn- allocation-log [kind]
+  (o/read-log (str dir "allocation-" kind ".edn")))
+
+(deftest task-signal-await-allocates-consumed-members
+  (let [entries (allocation-log "task-signal")
+        awaits (filter #(= :await (first (:item %))) entries)
+        replay (o/replay entries :strict? true :logged-only? true)]
+    (is (= (count entries) (:checked replay)))
+    (is (= [] (:divergences replay)))
+    ;; One activation and one logical wait edge per item, even for repeated slots.
+    (is (= [[[3] :one 7 9] [[3 3] :all 9 11]]
+           (mapv (fn [{:keys [item proj]}]
+                   [(nth item 2) (nth item 3) (nth item 5) (:next-id proj)]) awaits)))
+    (is (every? #(and (empty? (get-in % [:proj :acts]))
+                      (empty? (get-in % [:proj :edges]))) awaits))))
+
+(deftest nested-restoration-counterexamples
+  (doseq [[kind expected-counts expected-edges]
+          [["restore-valid" [17 17] [{15 [4 3] 16 [5 4]} {15 [5 4] 16 [4 3]}]]
+           ["restore-stale" [18 17] [{} {}]]]]
+    (testing kind
+      (let [entries (allocation-log kind)
+            replay (o/replay entries :strict? true :logged-only? true :fail-fast? true :worlds? true)
+            divergence (first (:divergences replay))
+            cut (:commit divergence)
+            engine (:proj (nth entries cut))
+            model (o/world->proj (nth (:worlds replay) cut))
+            dep-pairs (fn [p] (into {} (keep (fn [[id edge]]
+                                             (when (= :dep (:kind edge))
+                                               [id ((juxt :creditor :debtor) edge)]))) (:edges p)))]
+        (is (= (:item (last (filter #(= :observe (first (:item %))) entries))) (:item divergence)))
+        (is (= {:engine true :model true} (:accepted divergence)))
+        (is (empty? (:failed-flags divergence)))
+        (is (= expected-counts (mapv :next-id [engine model])))
+        (is (= expected-edges (mapv dep-pairs [engine model])))))))
+
 (deftest sample-9-table-format
   (let [res (aligned 9 23)
         log9 (log 9)

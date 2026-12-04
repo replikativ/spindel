@@ -1,0 +1,80 @@
+;; From the repository root:
+;; clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-allocation.clj
+(ns samples-allocation
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as core :refer [await await-all spin task track]]
+            [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.testing.verify :as verify]))
+
+(defn- record! [name scenario]
+  (let [w (core/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
+    (try
+      (binding [core/*world* w]
+        (scenario w)
+        (core/host-call! w (constantly nil))
+        (let [items (verify/log w)]
+          (spit (str "formal/test/spindel/oracle/allocation-" name ".edn")
+                (str "[" (apply str (map #(str (pr-str %) "\n") items)) "]\n"))))
+      (finally
+        (core/release-world! w)
+        (assert (= true (core/await-complete w 5000 ::timeout)))))))
+
+(defn- task-read! [_]
+  (let [s (core/signal 7)
+        t (task [(await s) (await-all [s s])])
+        joined (promise)
+        stop (core/on-joined t #(deliver joined true))]
+    (try (assert (= true (deref joined 5000 ::timeout)))
+         (finally (stop)))
+    (assert (= [7 [7 7]] (core/value t 5000 ::timeout)))))
+
+(defn- observe-once! [c expected]
+  (let [result (promise)
+        stop (core/observe! c #(deliver result [%1 %2]))]
+    (try
+      (assert (= [expected false] (deref result 5000 ::timeout)))
+      (finally (stop)))))
+
+(defn- restore! [w stale?]
+  (let [runs (atom [])
+        s (core/signal 7)
+        t (when stale? (core/signal 1))
+        d (spin (swap! runs conj :d) (iv/get-new (track s)))
+        c (if stale?
+            (spin (swap! runs conj :c) (+ (iv/get-new (track t)) (await d)))
+            (spin (swap! runs conj :c) (inc (await d))))]
+    (observe-once! c 8)
+    (core/host-call! w (constantly nil))
+    (when stale? (core/write! t 2))
+    (observe-once! c (if stale? 9 8))
+    (assert (= (if stale? [:c :d :c] [:c :d]) @runs))))
+
+(defn- check-restored-site! []
+  (let [w (core/world {:slice-ms nil})]
+    (try
+      (binding [core/*world* w]
+        (let [a (core/signal 0)
+              b (core/signal 7)
+              c (spin (track a)
+                      (let [i (track b)] [(iv/get-old i) (iv/get-new i)]))
+              initial (promise)
+              changed (promise)]
+          (observe-once! c [nil 7])
+          (core/host-call! w (constantly nil))
+          (let [stop (core/observe! c (fn [value error?]
+                                        (if (realized? initial)
+                                          (deliver changed [value error?])
+                                          (deliver initial [value error?]))))]
+            (try
+              (assert (= [[nil 7] false] (deref initial 5000 ::timeout)))
+              (core/write! b 8)
+              (assert (= [[7 8] false] (deref changed 5000 ::timeout)))
+              (finally (stop))))))
+      (finally
+        (core/release-world! w)
+        (assert (= true (core/await-complete w 5000 ::timeout)))))))
+
+(record! "task-signal" task-read!)
+(record! "restore-valid" #(restore! % false))
+(record! "restore-stale" #(restore! % true))
+(check-restored-site!)

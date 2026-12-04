@@ -682,32 +682,39 @@ Assessment: **sound**, closed 2026-12-01 (finding F1).
   of A's ids puts C between A's resource and activation, which are adjacent canonical ids. Likewise, for a task 20
   whose run took 21, a sibling 22 and the run scope 23, the completion predicate would consult the absent scope 22.
 
-The engine today draws an item's ids one at a time from the family's shared counter (`alloc-id!`, an `AtomicLong`
-per family, `src/org/replikativ/spindel/core.cljc`): `arm-and-park!` calls `new-resource!`, then `alloc-id!` for the
-activation, then `link!` for the edge, under the world's gate only. Sibling worlds of a family hold separate gates, so
-on a parallel executor a sibling's allocation can fall inside an item. Decision (2026-12-02): the engine allocates each
-item's ids as one block (`getAndAdd` of the item's exact count on the family counter, ids assigned locally). A
-reservation establishes the physical block (task, run and run scope; T17's resource, activation and edge; the fork
-effect's four). It does not establish that the model's results apply to an engine run. That also needs each engine
-transition to match the model's in the number of ids, their roles and their assignment order, and the other
-reachability premises (L2-2). This correspondence is open. Two serial executions disagree even with contiguous blocks
-and no sibling running (review of #413, round 3):
-- *T6 counting.* A task's `await-all [d d]` on a delivered deferred `d`, at base 20: the engine at `4b225627` took the activation
-  20 and consumed 21 and 22, one per slot, because `await-group!` remembered only retained edges. It ended at 23. The model wires one member per distinct debtor and both slots share it
-  (`await-wire` over `nat-distinct`): 20 and 21, ending at 22. The runtime now remembers the first slot even when its edge is consumed.
-  With one delivered deferred at activation id 7, strict replay checks that both sides end at 9 and the task returns both values.
-  A task awaiting a non-deferred
-  signal takes only the activation in the engine (`await-one!`, `await-group!`: "a task reads a signal once"), while
-  the model also allocates the transient wait edge (`await-edge`, filled and removed in the same commit).
-- *T8 nested restoration order.* Observing a valid idle computation C whose only validity debtor is a valid idle
-  computation D, whose only debtor is an unchanged open signal S, at base 20: the engine takes the observer edge 20,
-  validates D first and gives D->S 21, then C->D 22 (`validate!`, debtor-first as spec §3.4 states). The model takes
-  20, restores C's edges before processing its queued debtors (`react-loop`), and gives C->D 21, D->S 22. Both end at
-  23 with different rows at 21 and 22.
+The engine previously drew an item's ids one at a time from the family's shared counter. For example,
+`arm-and-park!` allocated its resource, activation and edge under only the world's gate, so a sibling
+on a parallel executor could allocate between any two draws. The engine now reserves multi-id items
+in one allocator update (`alloc-ids!`, a family `AtomicLong.getAndAdd` on the JVM). Fixed-size items
+reserve directly. T6, T8 and T22 stage edges in item order under the world gate before stamping them
+with the reserved ids. Contiguous reservations address physical allocation. The model also requires
+agreement on the count, roles and assignment order, and the other reachability premises (L2-2).
+- *T6 counting.* A task's `await-all [d d]` on a delivered deferred `d`, at base 20: the engine at
+  `4b225627` took the activation 20 and consumed 21 and 22, one per slot, because `await-group!`
+  remembered only retained edges. The model wires one member per distinct debtor and both slots share
+  it (`await-wire` over `nat-distinct`): 20 and 21, ending at 22. The runtime remembers the first slot
+  even when its edge is consumed. A task awaiting a non-deferred signal previously omitted the
+  transient member id. The runtime now takes it in both `await-one!` and `await-group!` without
+  constructing an edge row. `allocation-task-signal.edn` strictly replays a single signal await and a
+  group with the same signal twice, spending two ids per item and retaining no activation or edge.
+- *T8 nested restoration order.* `allocation-restore-valid.edn` observes a valid idle computation C
+  whose only validity debtor is a valid idle computation D, whose only debtor is an unchanged open
+  signal S. At base 14 the observer takes 14. The engine gives D→S 15 and C→D 16, following the
+  debtor-first walk in §3.4. The model's `react-loop` gives C→D 15 and D→S 16. Both end at 17.
+- *T8 invalid parent after a valid debtor.* In `allocation-restore-stale.edn`, C's validity names
+  D first and a changed signal second. At base 16 the engine allocates the observer 16, restores
+  D's edge at 17, then finds the mismatch on C's second entry. Rule R demotes D in the same item,
+  consuming the restored edge. The engine's counter ends at 18. The model's read-only `valid-idle`
+  precheck rejects C before restoring anything, and its counter ends at 17. An edge permutation
+  cannot account for the different allocation counts.
 
-These are counterexamples to exact correspondence, not to the kernel theorems. Each needs a chosen spec reading and a
-change on one side; that and block allocation are the follow-up engine PR, after the in-flight `core.cljc` branches.
-Strict replay reproduces the signal discrepancy at the await commit and the T8 discrepancy in the creditor and debtor fields of the two restored edges.
+These strict witnesses record engine commits from `oracle/gen/samples-allocation.clj`. The T8
+counterexamples concern implementation correspondence. The kernel still checks the model's
+transitions. The model also omits the effect site from `Valid`, while the runtime restores it. In
+an isolated runtime check this changes a second `track` site's interval after reactivation and a
+write from `[7 8]` (recorded site) to `[nil 8]` (restoring at site zero, as the model does). A
+correspondence fix has to preserve restored sites and their interval baselines, as well as account
+for the recursive walk's allocations when the parent turns out stale.
 
 What the oracle checks. It compares exact ids where it reads them, so it checks contiguity only through the fields
 and allocator cuts it reaches: `align` (recorded
@@ -731,15 +738,13 @@ agree with replay, and the scanned arms show the stated triples. A recording exp
 gap changes a checked field or an allocator cut. For example, an archived body fork with previous counter 20, child 24
 and post-counter 25 passes the parent check (24 is at least the lower bound 23), whether a sibling took 20 before the
 fork or 21 between its first two draws: the check reads neither the transient carrier's id nor its resource and edge
-ids. Until the block-allocation PR, a recording that does diverge on such a gap is evidence of the engine gap, to be
-kept.
+ids. Recordings of such gaps in earlier engines remain evidence of the allocator behavior at the time.
 
-Assessment: **open** (2026-12-02): per-item contiguity is a specification requirement (§2, "Ids") that the engine
-does not yet meet on a parallel executor. Block allocation is necessary but does not close L2-1b. The theorems carry
-over to an engine run only when the engine's transitions match the model's in count, roles and assignment order, and
-that correspondence is open, with two known serial mismatches (T6 counting, T8 nested restoration order). The
-remaining T6 case concerns signal reads. The follow-up needs to settle that reading and the T8 restoration order. The model and
-the theorems are unchanged.
+Assessment: **open** (2026-12-03). The T6 witnesses establish strict agreement for the tested signal
+and deferred cases. The T8 witnesses establish two discrepancies in serial runs. For release,
+keep the engine correspondence claim open, including for parallel execution. Applying the model's
+results to an engine run requires the transition counts, roles and assignment order to match, in
+addition to satisfying the reachability premises (L2-2).
 
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:
