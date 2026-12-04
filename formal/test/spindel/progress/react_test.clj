@@ -9,11 +9,13 @@
             [spindel.state :as s]
             [spindel.engine :as en]
             [spindel.progress.react :as rx]
+            [spindel.validation :as validation]
+            [spindel.progress.validation]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 
 (def theorems '[react-run8-world ck8-react-edges vm-react vm8-react-one react-run8-done vm-le-all react-done-ok
-                useen-add valid-ex-done init-bound valid-done-ok])
+                useen-add valid-ex-done init-bound valid-done-ok validation-fuel-suffices])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]
@@ -68,6 +70,9 @@
     (is (every? :idle (filter #((set cs) (:id %)) (:comps w))) "all four demoted")
     (is (true? (en/valid-idle w c)) "valid within the fuel (each idle computation expanded once)")
     (is (true? (rx/valid-done w c)) "P6 flag")
+    (let [walk (validation/validation-result w top)]
+      (is (empty? (:jobs walk)) "debtor-first restoration finishes within its own fuel")
+      (is (= (frequencies cs) (frequencies (:seen walk))) "each idle computation was expanded once"))
     (let [w2 (step! w [4 top 1 (:next-id w)])
           c2 (first (filter #(= top (:id %)) (:comps w2)))]
       (is (= [false 1 1] ((juxt :idle :epoch :done-epoch) c2)) "31 reactivated with its result (no epoch step)")
