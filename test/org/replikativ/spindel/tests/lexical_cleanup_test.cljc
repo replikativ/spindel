@@ -941,8 +941,14 @@
             answer (atom nil) callbacks (atom [])
             failed #(reset! answer [:err (ex-data %)])
             reopen (fn [_]
-                     (try (reset! answer [:ok (sp/open! w)])
-                          (catch #?(:clj Throwable :cljs :default) e (failed e))))
+                     ;; Let the manual executor advance the root's turn.
+                     ;; A blocking host call cannot pump that queue itself.
+                     (core/host!
+                      w
+                      (fn []
+                        (try (let [new-session (sp/open! w)]
+                               (reset! answer [:ok new-session (sp/session w)]))
+                             (catch #?(:clj Throwable :cljs :default) e (failed e))))))
             closed #((sp/close! s) reopen failed)]
         (with-redefs [host/execute! (fn [_ f] (swap! callbacks conj f))]
           (let [r (reply (run-finally caller closed))]
@@ -959,7 +965,7 @@
             (is (= [:body false] @r))
             (is (core/complete? child))
             (is (= :ok (first @answer)))
-            (is (identical? (second @answer) (sp/session w)))))
+            (is (identical? (second @answer) (nth @answer 2 nil)))))
         (core/release-world! caller)
         (flush! caller)
         (core/release-world! w)
