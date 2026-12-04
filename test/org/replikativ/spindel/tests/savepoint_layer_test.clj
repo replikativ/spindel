@@ -715,7 +715,7 @@
           (with-redefs-fn
             {engine-op (fn [& _] (throw failure))}
             #((sp/close! s) (fn [v] (deliver first-close [:ok v]))
-              (fn [e] (deliver first-close [:error e]))))
+                            (fn [e] (deliver first-close [:error e]))))
           (is (= [:error failure] (deref first-close 5000 nil)))
           (is (false? (core/complete? w)))
           ((sp/close! s) #(deliver second-close [:ok %]) #(deliver second-close [:error %]))
