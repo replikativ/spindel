@@ -219,7 +219,7 @@
                   (sp/pending? pending))
          (try (sp/abandon pending) (catch #?(:clj Throwable :cljs :default) _ nil))))
      (let [s (:trace/session trace) w (:trace/world trace)]
-       (when (and s w (contains? @(:worlds s) w)
+       (when (and s w
                   (not (identical? w (:trace/world retained))))
          (sp/release-world! s w)))
      nil)))

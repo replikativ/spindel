@@ -85,7 +85,13 @@
 
 (deftest init-state-is-seen-by-the-first-slice-under-early-maintenance
   (checked
-   (let [w (vworld {:executor namesake})
+   (let [accepted (atom #{})
+         verify (verify/checking-hook *divergences*)
+         w (vworld {:executor namesake
+                    :hook (fn [world item]
+                            (verify world item)
+                            (when (= :fork-host (first item))
+                              (swap! accepted conj (second item))))})
          seen (atom [])]
      (stale-generation! w)
      (let [c (with-synchronous-maintenance
@@ -93,7 +99,8 @@
                ;; the child inherits it as runnable work
                (core/host-call! w (fn []
                                     (binding [core/*world* w]
-                                      (task (swap! seen conj (let [r (recorder)] (conj r (committed? w (first r)))))))
+                                      (task (swap! seen conj (let [r (recorder)]
+                                                               (conj r (contains? @accepted (first r)))))))
                                     (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
            _ (quiesce!)
            cid (core/world-id c)

@@ -43,41 +43,46 @@
         (is (= [inner outer] (:spindel/cleanup-failures (ex-data failure))))))
     (core/release-world! w)))
 
-(defn with-turns [f]
-  (let [turns #?(:clj (java.util.concurrent.LinkedBlockingQueue.) :cljs (array))
-        enqueue (fn [turn] #?(:clj (.add turns turn) :cljs (.push turns turn)))
-        poll! (fn [] #?(:clj (.poll turns) :cljs (.shift turns)))
-        drain! (fn []
-                 (loop [n 0]
-                   (when-let [turn (poll!)]
-                     (when (>= n 1000) (throw (ex-info "turn budget exhausted" {})))
-                     (turn)
-                     (recur (inc n)))))
-        wait! (fn [subscribe]
-                (let [done (atom false)]
-                  (subscribe #(do (reset! done true) (enqueue (fn []))))
-                  #?(:clj (let [deadline (+ (System/nanoTime) 3000000000)]
-                            (loop []
-                              (when-not @done
-                                (if-let [turn (let [remaining (- deadline (System/nanoTime))]
-                                                (when (pos? remaining)
-                                                  (.poll turns remaining java.util.concurrent.TimeUnit/NANOSECONDS)))]
-                                  (do (turn) (recur))
-                                  (throw (ex-info "terminal observation timed out" {}))))))
-                     :cljs (drain!))
-                  (is @done)
-                  (drain!)))
-        flush! (fn
-                 ([] (drain!))
-                 ([w] (wait! #(core/on-complete w %)))
-                 ([result ready?]
-                  (try
-                    (wait! (fn [wake]
-                             (add-watch result ::reply (fn [_ _ _ value] (when (ready? value) (wake))))
-                             (when (ready? @result) (wake))))
-                    (finally (remove-watch result ::reply)))))]
-    (with-redefs [host/execute-surely! (fn [_ turn] (enqueue turn))]
-      (f flush!))))
+(defn with-turns
+  ([f] (with-turns false f))
+  ([host-callbacks? f]
+   (let [turns #?(:clj (java.util.concurrent.LinkedBlockingQueue.) :cljs (array))
+         enqueue (fn [turn] #?(:clj (.add turns turn) :cljs (.push turns turn)))
+         poll! (fn [] #?(:clj (.poll turns) :cljs (.shift turns)))
+         drain! (fn []
+                  (loop [n 0]
+                    (when-let [turn (poll!)]
+                      (when (>= n 1000) (throw (ex-info "turn budget exhausted" {})))
+                      (turn)
+                      (recur (inc n)))))
+         wait! (fn [subscribe]
+                 (let [done (atom false)]
+                   (subscribe #(do (reset! done true) (enqueue (fn []))))
+                   #?(:clj (let [deadline (+ (System/nanoTime) 3000000000)]
+                             (loop []
+                               (when-not @done
+                                 (if-let [turn (let [remaining (- deadline (System/nanoTime))]
+                                                 (when (pos? remaining)
+                                                   (.poll turns remaining java.util.concurrent.TimeUnit/NANOSECONDS)))]
+                                   (do (turn) (recur))
+                                   (throw (ex-info "terminal observation timed out" {}))))))
+                      :cljs (drain!))
+                   (is @done)
+                   (drain!)))
+         flush! (fn
+                  ([] (drain!))
+                  ([w] (wait! #(core/on-complete w %)))
+                  ([result ready?]
+                   (try
+                     (wait! (fn [wake]
+                              (add-watch result ::reply (fn [_ _ _ value] (when (ready? value) (wake))))
+                              (when (ready? @result) (wake))))
+                     (finally (remove-watch result ::reply)))))]
+     (with-redefs [host/execute-surely! (fn [_ turn] (enqueue turn))]
+       (if host-callbacks?
+         (with-redefs [host/execute! (fn [_ turn] (enqueue turn))]
+           (f flush!))
+         (f flush!))))))
 
 (deftest cancellation-joins-asynchronous-resource-finalization
   (with-turns
@@ -935,22 +940,31 @@
 
 (defn check-session-close [run-finally]
   (with-turns
+    true
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) caller (core/world {:slice-ms 0})
-            s (sp/open! w) answer (atom nil) callbacks (atom [])
+            s (sp/open! w) child (sp/fork-world! s w)
+            remaining (atom nil) answer (atom nil)
             failed #(reset! answer [:err (ex-data %)])
             reopen (fn [_]
-                     (try (reset! answer [:ok (sp/open! w)])
-                          (catch #?(:clj Throwable :cljs :default) e (failed e))))
-            closed #((sp/close! s) reopen failed)]
-        (with-redefs [host/execute! (fn [_ f] (swap! callbacks conj f))]
-          (let [r (reply (run-finally caller closed))]
-            (flush! r some?)
-            (is (true? @(:closing? s)))
-            (doseq [f @callbacks] (f))
-            (is (= [:body false] @r))
-            (is (= :ok (first @answer)))
-            (is (identical? (second @answer) (sp/session w)))))
+                     ;; Let the manual executor advance the root's turn.
+                     (core/host!
+                      w
+                      (fn []
+                        (try (let [new-session (sp/open! w)]
+                               (reset! answer [:ok new-session (sp/session w)]))
+                             (catch #?(:clj Throwable :cljs :default) e (failed e))))))
+            closed (fn []
+                     ((sp/close! s) reopen failed)
+                     (reset! remaining (sp/live-world-count s)))
+            r (reply (run-finally caller closed))]
+        (flush! r some?)
+        (flush! answer some?)
+        (is (= [:body false] @r))
+        (is (= 0 @remaining) "the finalizer claimed the child before it returned")
+        (is (core/complete? child))
+        (is (= :ok (first @answer)))
+        (is (identical? (second @answer) (nth @answer 2 nil)))
         (core/release-world! caller)
         (flush! caller)
         (core/release-world! w)

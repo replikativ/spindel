@@ -275,9 +275,9 @@
     (sp/start! s #(task (inc (sp/savepoint :choose nil))))
     (is (wait-until #(some? @pending)))
     (let [anchors (vec (repeatedly 5 #(sp/fork @pending)))]
-      (is (= 5 (count @(:worlds s))))
+      (is (= 5 (count (:worlds @(:lifecycle s)))))
       (run! sp/dispose anchors)
-      (is (empty? @(:worlds s)) "the session gives the anchors' worlds back")
+      (is (empty? (:worlds @(:lifecycle s))) "the session gives the anchors' worlds back")
       (is (every? (comp not sp/pending?) anchors))
       (let [k (sp/fork @pending)]
         (sp/resume k 41)
@@ -595,3 +595,160 @@
       (is (some? basis)))
     ((sp/close! s) identity identity)
     (core/release-world! root)))
+
+(deftest close-waits-for-children-already-releasing
+  (doseq [release-first? [false true]]
+    (let [root (core/world)
+          parked (promise)
+          registration (promise)
+          cancelled (promise)
+          s (sp/open! root {:handlers {:park #(deliver parked %)}})
+          waiters (repeatedly 2 promise)]
+      (try
+        (sp/start! s #(task (sp/savepoint :park nil)
+                            (core/external (fn [complete!]
+                                             (deliver registration complete!)
+                                             (fn [] (deliver cancelled true))))))
+        (let [p (deref parked 5000 nil)
+              child (sp/fork p)
+              w (:savepoint/world child)]
+          (sp/resume child nil)
+          (is (fn? (deref registration 5000 nil)))
+          (when release-first? (sp/release-world! s w))
+          (doseq [waiter waiters]
+            ((sp/close! s) #(deliver waiter [:ok %]) #(deliver waiter [:error %])))
+          (is (true? (deref cancelled 5000 nil)))
+          (is (every? (complement realized?) waiters))
+          (is (false? (core/complete? w)))
+          (doseq [op [#(sp/fork p) #(sp/copy p 1)]]
+            (is (= ::sp/session-closing
+                   (try (op)
+                        (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+          (is (sp/pending? p) "refusing a copy leaves the root publication pending")
+          (@registration nil)
+          (doseq [waiter waiters] (is (= [:ok nil] (deref waiter 5000 nil))))
+          (is (core/complete? w))
+          (is (false? (core/released? root)))
+          (let [new-session (sp/open! root)
+                again (promise)]
+            ((sp/close! s) #(deliver again [:ok %]) #(deliver again [:error %]))
+            (is (= [:ok nil] (deref again 5000 nil)))
+            (is (identical? new-session (sp/session root)))
+            (is (= ::sp/session-closing
+                   (try (sp/start! s #(task :late))
+                        (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+        (finally
+          (when (realized? registration) (@registration nil))
+          (core/release-world! root))))))
+
+(deftest close-includes-worlds-being-made
+  (doseq [[engine-op savepoint-op extract-worlds]
+          [[#'core/instantiate sp/fork (fn [w] [w])]
+           [#'core/consume #(sp/copy % 2) identity]]]
+    (let [root (core/world)
+          parked (promise)
+          created (promise)
+          register (promise)
+          closed (promise)
+          s (sp/open! root {:handlers {:park #(deliver parked %)}})
+          original @engine-op]
+      (try
+        (sp/start! s #(task (sp/savepoint :park nil)))
+        (with-redefs-fn
+          {engine-op (fn [& args]
+                       (let [result (apply original args)]
+                         (deliver created (extract-worlds result))
+                         (deref register 5000 nil)
+                         result))}
+          (fn []
+            (let [operation (future (savepoint-op (deref parked 5000 nil)))
+                  ws (deref created 5000 nil)]
+              (is (seq ws))
+              ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+              (is (not (realized? closed)))
+              (deliver register true)
+              (is (some? (deref operation 5000 nil)))
+              (is (= [:ok nil] (deref closed 5000 nil)))
+              (is (every? core/complete? ws)))))
+        (finally
+          (deliver register true)
+          (core/release-world! root))))))
+
+(deftest close-detaches-from-a-busy-root
+  (doseq [release-root? [false true]]
+    (let [root (core/world)
+          s (sp/open! root)
+          entering (promise)
+          leave (promise)
+          closed (promise)]
+      (try
+        (core/seal! root)
+        (future (core/host! root #(do (deliver entering true) (deref leave 5000 nil))))
+        (is (true? (deref entering 5000 nil)))
+        (when release-root? (core/release-world! root))
+        (is (= :submitted
+               (deref (future ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+                              :submitted)
+                      1000 nil)))
+        (is (not (realized? closed)))
+        (deliver leave true)
+        (is (= [:ok nil] (deref closed 5000 nil)))
+        (if release-root?
+          (is (core/released? root))
+          (do (is (core/sealed? root))
+              (is (nil? (sp/session root)))))
+        (finally
+          (deliver leave true)
+          (core/release-world! root))))))
+
+(deftest failed-close-submission-can-be-retried
+  (doseq [engine-op [#'core/on-complete #'core/release-world!]]
+    (let [root (core/world)
+          parked (promise)
+          first-close (promise)
+          second-close (promise)
+          failure (ex-info "submission refused" {})
+          s (sp/open! root {:handlers {:park #(deliver parked %)}})]
+      (try
+        (sp/start! s #(task (sp/savepoint :park nil)))
+        (let [w (:savepoint/world (sp/fork (deref parked 5000 nil)))]
+          (with-redefs-fn
+            {engine-op (fn [& _] (throw failure))}
+            #((sp/close! s) (fn [v] (deliver first-close [:ok v]))
+                            (fn [e] (deliver first-close [:error e]))))
+          (is (= [:error failure] (deref first-close 5000 nil)))
+          (is (false? (core/complete? w)))
+          ((sp/close! s) #(deliver second-close [:ok %]) #(deliver second-close [:error %]))
+          (is (= [:ok nil] (deref second-close 5000 nil)))
+          (is (core/complete? w)))
+        (finally (core/release-world! root))))))
+
+(deftest a-fork-of-a-settled-world-outlives-its-source
+  (let [root (core/world)
+        parked (promise)
+        ended (promise)
+        closed (promise)
+        s (sp/open! root {:handlers {:park #(deliver parked %)
+                                     sp/result-site #(deliver ended %)}})]
+    (try
+      (let [t (sp/start! s #(task (sp/savepoint :park nil) :done))
+            instance (sp/fork (deref parked 5000 nil))
+            source (:savepoint/world instance)]
+        (sp/resume instance nil)
+        (is (= :done (:savepoint/payload (deref ended 5000 nil))))
+        (is (true? (core/await-joined (core/in-world source t) 5000 nil)))
+        (core/assoc-in-world! source [:model-state] 42)
+        (let [child (sp/fork-world! s source)]
+          (is (= 2 (sp/live-world-count s)))
+          (sp/release-world! s source)
+          (is (true? (core/await-complete source 5000 nil)))
+          (is (= 1 (sp/live-world-count s)))
+          (is (= 42 (core/get-in-world child [:model-state])))
+          ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+          (is (= [:ok nil] (deref closed 5000 nil)))
+          (is (core/complete? child))
+          (is (zero? (sp/live-world-count s)))
+          (is (= ::sp/session-closing
+                 (try (sp/fork-world! s root)
+                      (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+      (finally (core/release-world! root)))))
