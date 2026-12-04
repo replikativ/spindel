@@ -34,7 +34,7 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ctx-cell (doto (object-array 7) (aset 2 0))))
+   :cljs (def ctx-cell (doto (object-array 8) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -44,7 +44,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 7)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 8)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -55,6 +55,7 @@
 ;; slot 5: second gates of two-world items this thread holds (count or nil)
 ;; slot 6: the world whose slice a host callback on this thread interrupted
 ;; (D0: the slice stays occupied while the callback has no effect authority)
+;; slot 7: the depth-first await worklist on this thread, scoped to its world
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
   #?(:clj (let [c (.get ctx-tl)]
@@ -3010,6 +3011,59 @@
 (defn- refuse-await! [w r before item]
   (refuse! w item {:before before :after (await-state w r)}))
 
+(declare resume-act!)
+
+;; A slice that parks on a fresh debtor ordinarily calls it on the host
+;; stack, then resumes before demanding the next sibling. Beyond this
+;; many nested slices, keep those same return points on an explicit stack.
+(def ^:private ^:const inline-demand-depth 16)
+
+(defn- inline-resumable? [w r a]
+  (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r)))
+
+(defn- leave-inline-await! [w a]
+  (s! a rw/A-INLINE false)
+  (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
+  nil)
+
+(defn- finish-parked-demand! [w r a k ek]
+  (if (inline-resumable? w r a)
+    (do (s! r rw/R-SLICE true)
+        (set-active! r)
+        (commit! w [:schedule (g r rw/ID)])
+        (continue! (g a rw/A-RESULT) k ek))
+    (leave-inline-await! w a)))
+
+(defn- step-demand-frame! [w frames root]
+  (let [^objects frame (anth frames (dec (acount frames)))
+        a (aget frame 0) members (aget frame 1) i (long (aget frame 2))]
+    (if (and (< i (count members)) (not (act-done? a)))
+      (do (aset frame 2 #?(:clj (Long/valueOf (inc i)) :cljs (inc i)))
+          (demand! w (row-of (nth members i))))
+      (do (apop! frames)
+          ;; The root still has its original slice below the loop. Resume
+          ;; each other activation with its run's saved bindings.
+          (when-not (identical? frame root)
+            (if (inline-resumable? w (rv w (g a rw/A-RUN)) a)
+              (resume-act! w a)
+              (leave-inline-await! w a)))))))
+
+(defn- deep-demand! [w r a ds k ek]
+  ;; Inside a deep dispatch the current slice can return as soon as it
+  ;; parks. Its frame retains the activation, members and next member index.
+  ;; A child frame is popped and resumed before its parent's next member.
+  (let [context (ctx) previous (aget context 7)
+        frame (object-array [a ds 0])]
+    (if (and previous (identical? w (nth previous 0)))
+      (do (aadd! (nth previous 1) frame) nil)
+      (let [frames (alist)]
+        (aadd! frames frame)
+        (aset context 7 [w frames])
+        (try
+          (while (pos? (acount frames)) (step-demand-frame! w frames frame))
+          (finally (aset context 7 previous)))
+        (finish-parked-demand! w r a k ek)))))
+
 (defn- await-group!
   "T6: an activation over `ds` with `mode` (:one :all :any). A cycle is
    refused before anything changes (the model's refusal is atomic)."
@@ -3124,18 +3178,12 @@
                 (park! r a)
                 (commit! w [:await (g r rw/ID) (mapv #(id-of (row-view-of w %)) ds) mode [:opaque k] aid (mine-of w r ds)])
                 (notify-blocked! x 0)
-            ;; Demanded debtors run on the host stack (I10).
-                (dotimes [i n]
-                  (when-not (act-done? a)
-                    (demand! w (row-of (nth ds i)))))
-                (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
-                  (do (s! r rw/R-SLICE true)
-                      (set-active! r)
-                      (commit! w [:schedule (g r rw/ID)])
-                      (continue! (g a rw/A-RESULT) k ek))
-                  (do (s! a rw/A-INLINE false)
-                      (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
-                      nil))))))))
+                (if (>= (long (aget (ctx) 2)) inline-demand-depth)
+                  (deep-demand! w r a ds k ek)
+                  (do (dotimes [i n]
+                        (when-not (act-done? a)
+                          (demand! w (row-of (nth ds i)))))
+                      (finish-parked-demand! w r a k ek)))))))))
     (unwind! ek)))
 
 (defn- single-await?
@@ -3177,16 +3225,10 @@
           (park! r a)
           (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
           (notify-blocked! x 0)
-          ;; Demanded debtors run on the host stack (I10).
-          (when-not (act-done? a) (demand! w (row-of h)))
-          (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
-            (do (s! r rw/R-SLICE true)
-                (set-active! r)
-                (commit! w [:schedule (g r rw/ID)])
-                (continue! (g a rw/A-RESULT) k ek))
-            (do (s! a rw/A-INLINE false)
-                (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
-                nil)))))
+          (if (>= (long (aget (ctx) 2)) inline-demand-depth)
+            (deep-demand! w r a [h] k ek)
+            (do (when-not (act-done? a) (demand! w (row-of h)))
+                (finish-parked-demand! w r a k ek))))))
     (unwind! ek)))
 
 (declare consume-effect!)

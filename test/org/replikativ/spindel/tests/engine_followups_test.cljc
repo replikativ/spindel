@@ -16,6 +16,44 @@
     (v/value-async h #(reset! out [%1 %2]))
     out))
 
+(def ^:dynamic *chain-index* nil)
+
+(deftest first-demand-through-a-deep-chain
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms nil})]
+        (try
+          (binding [v/*world* w]
+            (let [root (reduce (fn [prev i]
+                                 (v/spin
+                                   (binding [*chain-index* i]
+                                     (let [n (v/await prev)]
+                                       (if (= *chain-index* i) (inc n) :binding-lost)))))
+                               (v/spin 0) (range 512))
+                  observed (result root)]
+              (flush!)
+              (is (= [512 false] @observed))
+              (is (nil? *chain-index*))))
+          (finally (v/release-world! w) (flush! w)))))))
+
+(deftest deep-await-any-demands-members-in-order
+  (with-turns
+    (fn [flush!]
+      (doseq [blocked? [false true]]
+        (let [w (v/world {:slice-ms nil})]
+          (try
+            (binding [v/*world* w]
+              (let [gate (v/deferred)
+                    chain (fn [leaf n]
+                            (reduce (fn [p _] (v/spin (v/await p))) leaf (range n)))
+                    left (chain (v/spin (if blocked? (v/await gate) :left)) 40)
+                    right (v/spin :right)
+                    root (chain (v/spin (v/await-any [left right])) 15)
+                    observed (result root)]
+                (flush!)
+                (is (= [(if blocked? :right :left) false] @observed))))
+            (finally (v/release-world! w) (flush! w))))))))
+
 (defn- failure [f]
   (try (f) nil
        (catch #?(:clj Throwable :cljs :default) e (ex-data e))))
