@@ -2,6 +2,13 @@
 
 Start with [Getting started](getting-started.md) for a runnable JVM example. [Concepts](concepts.md) explains when a computation runs, what an edge retains, and how a fork sees its parent. The [API reference](api-reference.md) maps operations to their namespaces.
 
+## Read the guides in order
+
+1. [Getting started](getting-started.md) builds a counter you can observe at the REPL.
+2. [Concepts](concepts.md) follows a change through the dependency graph.
+3. [Forking](forking.md) asks what the same computation reads in two worlds.
+4. [Savepoints](savepoints.md) branches a running task at a choice.
+
 ## Using the engine
 
 | If you want to… | Read |
@@ -23,5 +30,7 @@ Start with [Getting started](getting-started.md) for a runnable JVM example. [Co
 The [engine overview](engine.md) connects the public operations to the machinery that implements them. The [specification](engine-spec.md) defines the contract, including what a caller can observe when operations overlap. The [memory guide](engine-memory.md) explains row versions, epochs, and reclamation in the runtime.
 
 The [formal model](../formal/README.md) describes the abstract transitions and the kernel-checked theorems. The generated [proof status](../formal/STATUS.md) tracks their exact scope. The [readings](../formal/docs/readings.md) record where replay of the implementation still differs from the model.
+
+For measured JVM and Node comparisons with Missionary and commands to reproduce them, see [Performance](performance.md).
 
 The [earlier engine formalism](engine-formalism.md) and [structural savepoint benchmark](perf-savepoints.md) are historical design and measurement records.

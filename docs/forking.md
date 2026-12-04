@@ -1,6 +1,6 @@
 # Forking worlds
 
-Use `fork!` from the host to branch a world's current committed state. The parent and child proceed independently from that cut. Use `in-world` to address a signal or computation inherited at the cut.
+Suppose the counter from [Getting started](getting-started.md) is at three. You want to try five and see the doubled result, while someone else keeps editing the original. A fork gives the experiment a starting point and an owner who can discard it. You can run each example below in a JVM REPL.
 
 ## Read and write a fork
 
@@ -26,9 +26,18 @@ Use `fork!` from the host to branch a world's current committed state. The paren
 ;; => [8 6 10]
 ```
 
-Even though the child first reads after the parent write, it starts with the signal's value at the cut. Rows created after that cut are outside the child's lineage. For an engine reference stored in forked application data, put a `world-ref` in the data and call `resolve-ref` in the intended world.
+Read the result from left to right. The parent sees four, so its spin returns eight. The child first demands the spin **after** that edit. Its counter still reads three, so it gets six. Setting the child's counter to five produces ten there. The parent stays at four.
 
-Worlds share inherited storage through copy-on-write. The values you store can still refer to ordinary mutable host objects, which remain ordinary shared objects. Use Spindel signals, fork-safe atoms or immutable values in world state for application state that should diverge. A fork also inherits engine state, with rules for what can continue. For example, host subscriptions stay with the host world where they were registered, and tasks declared with `task-with {:fork-local true}` retire in the fork. See the [fork and savepoint contract](engine-spec.md#8-layer-2-forks-and-savepoints).
+## What does a fork share?
+
+| At the moment of the fork | Later in the child |
+|---|---|
+| The parent's committed engine rows and their values | The child can read the inherited values. Its first write makes a private change. A row created later in the parent is outside the child's cut. |
+| A signal or spin that already exists | From host code, use `(s/in-world child handle)` to address the inherited row. A host subscription continues to observe the world where you registered it. |
+| Fork-safe atoms and the application state map | Each world can update its own values. A mutable Java or JS object inside a value can still be shared by ordinary reference. See [Atoms](atoms.md). |
+| Work owned by the parent | Fork-local tasks retire in the child. A fork with live work has admission, cancellation, and completion rules of its own. See the [fork contract](engine-spec.md#81-forks). |
+
+A fork can share storage while preserving old values. When a parent write would overwrite a value that a child can still read, the MVCC representation keeps the version needed at the child's cut. If application data needs to refer to a signal in whichever world reads it, store a `world-ref` and call `resolve-ref` in that world. The [memory guide](engine-memory.md) follows those versions through release.
 
 ## Adopt signal writes
 
@@ -55,6 +64,14 @@ If the parent also wrote an inherited signal, `merge!` refuses the conflict by d
 ## Own and close a fork
 
 By default the parent owns the fork. You can designate a different owner in the same family with `{:owner world}`. Ownership controls who is responsible for the child's shutdown. Lineage determines which state the child inherited. Use `discard!` to request release of a fork and `release-world!` for a root world. When you need to observe physical world completion, use `on-complete`. A body joining an owned child's close can use `close-world!` with `await-finalization`.
+
+If a host owns an external store, it needs to know when it can free it. Request engine release first, then wait for world completion. A managed Yggdrasil fork also has store cleanup and final hooks. Its owner can await settlement and check `:acknowledged?` before reusing the external resources. [Historical workspaces](historical-workspaces.md) walks through that second boundary.
+
+## What if the write races the fork?
+
+In the example above, program order puts the fork first. If another caller submits the write concurrently, either commit can come first. Write first gives the child four. Fork first gives it three. Delaying the child's first read leaves the selected value unchanged.
+
+There are two [kernel-checked theorems](../formal/README.md#runtime-linearizability) behind this example. One covers the physical read of one row at the fork cut. The other gives the two semantic outcomes for a root-owned signal created in an otherwise empty world, for any old and new values. A [JVM history test](../formal/test/spindel/oracle/fork_write.clj) compares the actual child's first read with the executable MVCC model in six schedules. The broader proof obligation includes arbitrary histories of overlapping operations, refusals, and callbacks.
 
 ## Branch a suspended body
 
