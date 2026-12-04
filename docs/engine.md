@@ -124,8 +124,7 @@ An owner is a scope, or the computation that created the row; the picture draws 
 A creditor is a computation (`dep`), an activation (`wait`, `savepoint`) or the host (`observe`). The
 other fields are `pins` (rows the host pins), `pending-act` (an activation waiting for a savepoint
 instance to be activated; `pending-activation` in the spec), `released` (the world was released) and
-`next-id` (the allocator; `Family.stamp` in the spec). The spec's `ingress` queue and its planned
-`close` record (Z#66) are not in the model.
+`next-id` (the allocator; `Family.stamp` in the spec). The JVM and JS ingress queues implement the host boundary. World close and owned-child acknowledgements have separate model definitions.
 
 ## One step in one picture
 
@@ -163,7 +162,7 @@ flowchart TB
 | Stage | What it is for |
 |---|---|
 | `host-item-refused` | A released world refuses the host's operations, unless a run holds the slice (then the item is that run's effect). |
-| `transition` | Dispatches on the item to the transitions of spec [§5.1](engine-spec.md#51-transitions): T1–T22, T27 (host `rerun`, the item `rerun`) and T28, plus the source operations of §4.3 and scheduling items. Some transitions have no item of their own and run inside others (T10 finalize, T13 retire). A branch with a guard checks it first (`<item>-refused`). T3's different-inputs case also models a rerun-source write. T23–T26 are planned (Z#66) and not modelled. |
+| `transition` | Dispatches on the item to the transitions of spec [§5.1](engine-spec.md#51-transitions): T1–T22, T27 (host `rerun`, the item `rerun`) and T28, plus the source operations of §4.3 and scheduling items. Some transitions have no item of their own and run inside others (T10 finalize, T13 retire). A branch with a guard checks it first (`<item>-refused`). T3's different-inputs case also models a rerun-source write. The lexical cleanup steps T23–T26 have a separate transition type and preservation lemmas. |
 | `then-cancel-losers` | After an accepted transition, cancels the losers of an `await` in mode `any`. |
 | `then-rule-r` | Runs Rule R on an accepted outcome; a refusal stays the input world. |
 
@@ -209,13 +208,11 @@ allocator. On the base sit about 45 parts, joined in a chain of 13 links (`chain
 obligations, P1, P2, P4 and P6–P9 say that the fuel-bounded loops of a step (the retention worklist,
 normalization, the cancel cascade, validation, settling, reactivation, Rule R's rounds) finish in
 the state they aim for. P3 says that Rule R's filter is safe. P5, P11 and P12 are step invariants.
-P10 is open. `l5-safety-total` is the safety half of the spec's law L5. The completion namespaces
-prove that a released world stays released and a quiet world stays quiet. None of these is a
-liveness theorem: "eventually" statements (L2's join, L5's other half) are paper arguments.
+P10 is open. `l5-safety-total` is the safety half of the spec's law L5. The completion namespaces prove that a released world stays released and a quiet world stays quiet. L5 also proves eventual dispatch under weak fairness of T11. L2 proves per-run retirement under fair selection. Whole-world join still has premises about coverage and marker removal, and its measure for suspended finalizers and child acknowledgements remains open.
 
 **Layer 2: a system of worlds** (`layer2.sys`, `layer2.top`). A system is a table of
 cells, each holding one layer-1 world, and a table of publications. A fork is a value copy of the
-parent's world. `SysReach` has one constructor for the initial systems and one for each of 29
+parent's world. `SysReach` has one constructor for the initial systems and one for the modelled
 operations (step in a cell, fork, wake, publish, resume, instantiate, activate, abandon, merge, seal,
 release, join, own, transfer, retire and others), each with the guards the engine is assumed to
 check, and one for an allocator skip in a cell (an id a sibling world took). `sys-reach-inv` says that every reachable system satisfies `sysinv`.
@@ -270,7 +267,7 @@ algebra is outside its reach.
   [§4.4](engine-spec.md#44-track-intervals-r22-w12) defines the interval a `track` delivers. The
   model stores an edge's baseline, but values are opaque numbers and no comonad law is stated.
 - **`await` as a monad (1.2).** Carried by the carry-over clause. The model treats continuations as
-  opaque ids (I6 is out of scope); the body contract B1–B8 of spec §7 is checked by property tests
+  opaque ids (I6 proves placement at the opaque cleanup boundary); the body contract B1–B8 of spec §7 is checked by property tests
   in partial-cps, not by the model.
 - **Delta algebra laws (1.3).** Carried by the carry-over clause; spec §4.4 composes deltas. The
   model does not model deltas (`step.clj`, T2: "deltas are not modelled").
@@ -279,8 +276,7 @@ algebra is outside its reach.
   drops v1's limit to the synchronous sub-graph: a result is consumed only when it is `live`
   (rule 5), and a computation with a blocked debtor runs its coherent prefix and parks (rules 6
   and 7). Proved pieces: the I13 guard lemmas (`i13-fire-dep-live` and its siblings in `inv.clj`)
-  and the rank order of I12 (`step-rank-total`). I15 (coherence of results) is not modelled, so the
-  law without the limit is a claim, not a theorem.
+  and the rank order of I12 (`step-rank-total`). I15 has certified traces for restart and completion. Universal preservation of result coherence remains open.
 - **Determinism and replay (1.5).** The spec requires deterministic ids (§0, §1) and fixes the
   effect index (§2, Z#12). In the model, ids are inputs of the items; nothing is proved about how
   they are computed.
@@ -306,8 +302,7 @@ algebra is outside its reach.
 engine law has the same name and subject.
 
 - **L4 ↔ TL5, no resurrection.** The engine's L4 is proved (`step-l4`), in the spec's wording (invalid token).
-- **L2 ↔ TL19, join.** Partial: measure lemmas are proved (`step-mu-le` and others in
-  `progress/measures.clj`); fair termination is a paper argument and Z#66 is not modelled.
+- **L2 ↔ TL19, join.** The model proves per-run retirement under fair selection. The whole-world theorem requires additional premises, as recorded in the [L2 status entry](../formal/STATUS.md).
 
 **(d) v1-only, or not taken over by the engine.**
 
@@ -326,22 +321,10 @@ engine law has the same name and subject.
 The full account is the model's [trust boundary](../formal/README.md#trust-boundary) and spec
 [§11](engine-spec.md#11-verification-plan-non-normative). In short:
 
-- **The engine is not verified.** The model is checked against the engine only by the oracle, on
-  recorded samples. `inv` itself is evaluated on the worlds of three samples; on the others the
-  oracle runs the executable checks `inv-all` and the `lit-*` readings.
-- **The guards of layer 2 are assumptions.** The premises of `SysReach` and `MReach` are what the
-  engine is assumed to check. The merge takes its basis as a free argument.
-- **The model reads the spec; nothing checks that reading.** Docstrings list where the model
-  differs from the spec's wording.
-- **No liveness.** L2 (join) and the liveness half of L5 are paper arguments. Some loops have fuel
-  with no sufficiency theorem (the I12 raise loop, blockedness, the dirty cone, `cur-scope`).
-- **Open or partial invariants.** See [`formal/STATUS.md`](../formal/STATUS.md): I1, I2, I3, I6, I7,
-  I11a, I12, I15 and I16 are partial, I11b is a census gate, and P10 (the guard `cur-closed` never
-  fires) is open.
-- **Planned behaviour.** Z#66 (asynchronous finalizers, T23–T26, world close and join) is neither
-  implemented nor modelled.
-- **Not modelled at all:** host ingress and threads (H1–H4), continuations and bodies, deltas. The
-  host `rerun` (T27) is the `Item` `rerun`, in every induction.
+- **Runtime correspondence.** Replay compares projected commits and observable histories. Selected single-world traces also have kernel certificates. The real scheduler, host threads and compiled body continuations remain outside the whole-runtime proof.
+- **Reachability.** The premises of `SysReach` and `MReach` express guards that the implementation must enforce. Relating those guards to every runtime execution remains a separate obligation.
+- **Cleanup and progress.** The runtime implements lexical finalizers and owned-world close. The model gives T23–T26 their own transition type and lemmas. The main `Item` reachability induction excludes these steps. The [generated status table](../formal/STATUS.md) lists the scope of each invariant and the fairness assumptions for joins and dispatch.
+- **Specification correspondence.** The theorem statements formalize a reading of the prose specification. The [readings](../formal/docs/readings.md) record where the text, model or implementation differ.
 
 Three gaps concern the re-entry rule in particular:
 
