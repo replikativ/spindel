@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Keep the driver and workload identical when comparing two engine checkouts.
+harness=$(cd "$(dirname "$0")/.." && pwd)
+engine=$(cd "${2:-$harness}" && pwd)
+scripts="$harness/dev/scripts/weekly-perf"
+jvm=(-J-XX:-UsePerfData -J-Xms512m -J-Xmx1g -J-XX:ActiveProcessorCount=2)
+
+echo "Engine $(git -C "$engine" rev-parse HEAD), harness $(git -C "$harness" rev-parse HEAD)" >&2
+case "${1:-}" in
+  engine)
+    cd "$engine"
+    exec clojure "${jvm[@]}" -M "$scripts/engine.clj"
+    ;;
+  inference)
+    cd "$scripts/foerster"
+    # Quote the path for the CLI dependency map, including spaces and quotes.
+    engine_string=$(jq -Rn --arg path "$engine" '$path')
+    exec clojure "${jvm[@]}" -Sdeps "{:deps {org.replikativ/spindel {:local/root $engine_string}}}" -M "$scripts/inference.clj"
+    ;;
+  *)
+    echo "Usage: $0 {engine|inference} [engine-checkout]" >&2
+    exit 2
+    ;;
+esac

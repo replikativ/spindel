@@ -248,3 +248,37 @@ passes the full JVM suite (1,172 tests / 4,982 assertions).
 4. Rewind or recycle worlds only after proving the absence of in-flight
    engine coordination. This requires a separate design; it is not implied by
    reaching a savepoint.
+
+## Weekly engine-v2 baseline
+
+On Mondays at 08:17 UTC CircleCI checks the latest `engine-v2` revision.
+A revision that already passed the weekly job skips the workloads. Ordinary
+PR builds retain the existing correctness checks. The weekly job also compares
+256 generated programs in each of the default and savepoint pools with the
+executable model. The revision determines the seed. A divergence records a
+replayable fixture alongside the job artifacts.
+
+`weekly/summary.txt` reports throughput, spread across repetitions, allocation
+per operation and the approximate change in whole-JVM heap while a cohort of
+forks remains reachable. The raw EDN files contain the individual samples.
+The job compares medians with the last cached successful measurement when
+the workload files, Java version, architecture and CPU model match. Cache
+expiry starts a fresh baseline. Runner load and garbage collection contribute
+to the spread. Throughput differences are reported for review.
+
+For a change to MVCC or inference, run the same driver on both checkouts on
+the same idle machine. Run each command from the checkout containing this
+harness. Each invocation warms a fresh JVM before collecting samples.
+
+```sh
+bin/engine-baseline engine ../spindel-base > /tmp/base-engine.edn
+bin/engine-baseline engine . > /tmp/candidate-engine.edn
+bin/engine-baseline inference ../spindel-base > /tmp/base-inference.edn
+bin/engine-baseline inference . > /tmp/candidate-inference.edn
+```
+
+The engine cases vary the number of parent signals and living forks, check
+the value returned by a historical read, and include a commit barrier on the
+timed write path. The inference case runs a pinned Foerster SMC workload
+with a fixed seed and verifies resampling and log evidence. Both commands
+use a 1 GiB maximum heap and two JVM-visible processors.

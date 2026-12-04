@@ -45,6 +45,76 @@ jobs:
             - .npm
             - replikativ
 
+  weekly-engine-baseline:
+    executor: tools/clojurecli
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Skip revisions that already passed the weekly baseline
+          command: |
+            # CircleCI posts a commit status for each job on this public repo.
+            # Check all statuses, including earlier runs of the same job.
+            url="https://api.github.com/repos/replikativ/spindel/commits/${CIRCLE_SHA1}/statuses"
+            for ((page=1; ; page++)); do
+              if ! statuses=$(curl -fsS --retry 2 "$url?per_page=100&page=$page"); then
+                echo "Status history unavailable; running the baseline."
+                break
+              fi
+              if jq -e 'any(.[]; .context == "ci/circleci: weekly-engine-baseline" and .state == "success")' <<<"$statuses" >/dev/null; then
+                circleci-agent step halt
+                break
+              fi
+              if [[ $(jq length <<<"$statuses") -lt 100 ]]; then break; fi
+            done
+      - restore_cache:
+          keys:
+            - spindel-ci-deps-
+      - restore_cache:
+          keys:
+            - weekly-baseline-v1-
+      - run:
+          name: JVM performance baseline
+          command: |
+            set -eo pipefail
+            mkdir -p /tmp/spindel-weekly
+            git rev-parse HEAD > /tmp/spindel-weekly/revision
+            {
+              sha256sum bin/engine-baseline dev/scripts/weekly-perf/*.clj dev/scripts/weekly-perf/foerster/deps.edn
+              java -version 2>&1
+              uname -m
+              lscpu | grep -E '^Model name:'
+            } > /tmp/spindel-weekly/environment
+            bin/engine-baseline engine | tee /tmp/spindel-weekly/engine.edn
+            bin/engine-baseline inference | tee /tmp/spindel-weekly/inference.edn
+            clojure -M dev/scripts/weekly-perf/report.clj /tmp/spindel-weekly /tmp/previous-spindel-baseline | tee /tmp/spindel-weekly/summary.txt
+      - run:
+          name: Extended engine and model comparison
+          no_output_timeout: 20m
+          command: |
+            set -eo pipefail
+            cd formal
+            # A repeat on this revision uses the same generated programs.
+            seed=$((16#${CIRCLE_SHA1:0:7}))
+            for pool in default savepoint; do
+              timeout 35m clojure -J-Xmx1g -J-Xss16m -M:oracle "{:pool :$pool :seed $seed :count 256 :seconds 1200}" | tee "/tmp/spindel-weekly/$pool.log"
+            done
+      - run:
+          name: Keep measurements for the next weekly comparison
+          command: |
+            mkdir -p /tmp/previous-spindel-baseline
+            cp /tmp/spindel-weekly/{revision,environment,engine.edn,inference.edn} /tmp/previous-spindel-baseline/
+      - save_cache:
+          key: weekly-baseline-v1-{{ .Revision }}
+          paths:
+            - /tmp/previous-spindel-baseline
+      - store_artifacts:
+          path: /tmp/spindel-weekly
+          destination: weekly
+      - store_artifacts:
+          path: formal/test/spindel/oracle/failures
+          destination: oracle-failures
+
   node-lifetime-gc:
     executor: tools/clojurecli
     steps:
@@ -94,6 +164,15 @@ jobs:
           command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :determinism? true :count 16 :seconds 300}'
 
 workflows:
+  weekly-engine-checks:
+    triggers:
+      - schedule:
+          cron: "17 8 * * 1"
+          filters:
+            branches:
+              only: engine-v2
+    jobs:
+      - weekly-engine-baseline
   build-test-and-deploy:
     jobs:
       - prepare:
