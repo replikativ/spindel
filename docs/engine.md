@@ -1,7 +1,6 @@
 # Engine: overview and map
 
-The engine is spindel's runtime in `src/org/replikativ/spindel/` (it replaced the legacy runtime). It keeps the
-state of a reactive system as one record of tables, and it changes that record only in atomic steps.
+The engine is spindel's runtime in `src/org/replikativ/spindel/` (it replaced the legacy runtime). The formal model represents a world as a record of tables. The runtime implements those transitions under a per-world gate using mutable rows and versioned storage.
 This page is the map: it shows the state and one step in pictures, lists the properties the engine is
 meant to have, and points from each property to the section of the specification that states it and to
 the theorem of the machine-checked model that proves it, where there is one.
@@ -14,7 +13,7 @@ Each definition is the spec's ([§1](engine-spec.md#1-vocabulary) unless another
 
 | Term | Meaning |
 |---|---|
-| **World** | An isolated state space. Its commits are linearizable. Different worlds run in parallel. |
+| **World** | An isolated state space. The contract orders its commits. Different worlds can run in parallel. |
 | **Slice** | A maximal stretch of one run's body between two effects: from the run's start or a resume up to the next suspension, return or throw. |
 | **Gate** | A world executes at most one slice at a time, and the active slice holds the world's gate. Every commit runs under the gate, and every reader goes through it (D0, §6). |
 | **Step**, **item** | Every transition is a step of the world's single execution: an effect of the active slice, a completion, a scheduling choice, or a host operation processed between slices. The model calls the input of a step an item. |
@@ -37,7 +36,7 @@ flowchart TB
   R["formal/README.md: the model"]
   N["formal/notes: design and proof notes"]
   C["formal/src: definitions and theorems"]
-  U --> F1
+  U --> S
   F1 -->|"Parts 1 to 3 carry over"| S
   M -.->|"refines"| S
   O --> S
@@ -226,18 +225,11 @@ rows through versions and tokens. `mv-refinement` says that every active world s
 as a value copy would. The value-copy tables it compares against are ghost state of `layer2.mvcc`
 itself, not the cells of `layer2.sys`, so the diagram draws no arrow from it to layer 2.
 
-**The oracle** (tests, [`oracle.clj`](../formal/test/spindel/oracle.clj)) is the only link from
-the model to the engine: it replays commit logs recorded from the engine through `world-step` and
-the layer-2 operations and compares every committed state and every refusal.
+**Engine correspondence.** The oracle replays logs of modelled operations and compares the projected state at commit boundaries. Separate differential tests exercise observable runtime histories. For example, the model proves a one-row fork/write cut and its one-signal semantic counterpart, and a JVM test checks six bounded schedules. An idle nested computation can restore dependency edges in a different order in the runtime and the model. Strict replay makes that difference visible. The full runtime linearizability proof is open. See the [proof agenda](../formal/README.md#runtime-linearizability) and [correspondence findings](../formal/docs/readings.md).
 
 ## The properties, each with its pointers
 
-The status of every §6 invariant and law, P1–P12, D0 and the gate G5 lives in one place,
-[`formal/STATUS.md`](../formal/STATUS.md): one row each, with its theorems (file:line, computed) and
-its gap, checked by the formal suite. In short: I5, I9, I10, I13 (as guard theorems), I14, I4, L1, L3,
-L4 and L5's safety half are proved for every world reachable by `Item`s; I8 under the model-only guard `cur-closed` (P10
-open); I1, I2, I3, I6, I7, I11a, I12, I15 and I16 are partial; I11b is a census gate. The exact
-readings are in [`formal/docs/readings.md`](../formal/docs/readings.md).
+The generated [formal status table](../formal/STATUS.md) gives the current theorem, premises, and open clauses for each invariant, temporal law, and progress obligation. The formal suite checks it against the kernel environment.
 
 The table below lists the headline theorems. Files are under
 [`formal/src/spindel/`](../formal/src/spindel/). The statements are paraphrases; the source is the

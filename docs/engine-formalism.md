@@ -1,5 +1,7 @@
 # Spindel Engine Formalism
 
+This document records the earlier runtime design. For engine v2, [the specification](engine-spec.md) states the current contract, and [the engine overview](engine.md) explains which earlier laws carry forward.
+
 A formal account of the spindel reactive engine: its algebraic
 properties, flow-chart diagrams, and a correctness argument per
 reactive composition.

@@ -1,294 +1,52 @@
-# CLAUDE.md
+# Contributing to Spindel engine v2
 
-> **Audience**: contributors and AI assistants making changes to
-> Spindel. User docs live in [README.md](README.md) and
-> [docs/](docs/) — `docs/concepts.md` for the mental model,
-> `docs/engine.md` for the architectural deep-dive,
-> `docs/scheduling.md` for the runtime dispatch model.
->
-> This file is the contributor playbook: the rules that aren't worth
-> putting in user docs but that will trip you (or an agent working
-> on the engine) the first time. Read top-to-bottom before your
-> first non-trivial change.
+Start with the [runnable fork example](README.md#engine-v2) and the [engine overview](docs/engine.md). The [specification](docs/engine-spec.md) defines observable behavior. The [memory guide](docs/engine-memory.md) maps it to the runtime representation. The [formal status table](formal/STATUS.md) records each theorem's assumptions and remaining gaps.
 
-## Status
+## Working with worlds and effects
 
-Beta. JVM: 1131 tests / 4742 assertions; CLJS: 448 tests / 1689
-assertions. Public API may evolve before 1.0.
+- Create a world with `core/world` and bind `core/*world*` while constructing a spin or task. Inside a body, use `await` for a handle and `track` for a signal interval. From a JVM host thread use `core/value`; use `core/value-async` for callback delivery. Blocking reads under a world gate can deadlock.
+- The CPS transform follows lexical effect sites. Use `loop` or native `doseq` for sequential suspension. Give a callback that needs to suspend its own transformed body. Ordinary callbacks passed to `map` and `reduce` run as Clojure functions.
+- A world serializes its turns. A world executor must run a submitted drainer asynchronously (H2). A synchronous call on a busy world can wait for a future turn. When using a manually driven executor, keep the thread that drives the queue available.
+- Use `in-world` to address a fork's copy of an inherited handle. Releasing a world starts cancellation. Use `on-complete` or, on the JVM, `await-complete` when a test or owner needs physical completion. For a task use `on-joined` or `await-joined`.
+- Host adapters delivering a partial-CPS continuation must account for its return value. A synchronous delivery can return a thunk to an enclosing trampoline. If the callback site discards return values, drive the continuation there. See `complete-now` in [savepoint.cljc](src/org/replikativ/spindel/savepoint.cljc).
+- Treat rows, slots, and epochs as engine internals. Use `world-state` for application state and `diagnostics/census` for retention diagnostics. For a test that inspects several mutable rows, read them under the owning world's gate. Use an observation from that world's commit hook if the witness needs to be read concurrently from another world.
 
-Probabilistic inference is [foerster](https://github.com/replikativ/foerster),
-built on spindel's savepoints and world scopes.
+## Implementation entry points
 
-For the architectural overview see
-[`docs/engine.md`](docs/engine.md). For runtime dispatch / events /
-executor / GC, see [`docs/scheduling.md`](docs/scheduling.md). For
-the typed delta algebra, see [`docs/incremental.md`](docs/incremental.md).
+| Area | Start here |
+|---|---|
+| World operations, gate, scheduler, row transitions, and public body macros | [core.cljc](src/org/replikativ/spindel/core.cljc) |
+| Row layout and family ownership | [impl/rows.cljc](src/org/replikativ/spindel/impl/rows.cljc), [impl/lifetime.cljc](src/org/replikativ/spindel/impl/lifetime.cljc) |
+| JVM and JavaScript host facilities | [impl/host.cljc](src/org/replikativ/spindel/impl/host.cljc) |
+| Body transformation | [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) |
+| Sessions, publications, and traces | [savepoint.cljc](src/org/replikativ/spindel/savepoint.cljc), [trace.cljc](src/org/replikativ/spindel/trace.cljc) |
+| Queues, streams, fan-out, and combinators | [seq.cljc](src/org/replikativ/spindel/seq.cljc), [pubsub.cljc](src/org/replikativ/spindel/pubsub.cljc), [combinators.cljc](src/org/replikativ/spindel/combinators.cljc) |
+| Incremental values and rendering | [incremental.cljc](src/org/replikativ/spindel/incremental.cljc), [dom/render.cljc](src/org/replikativ/spindel/dom/render.cljc) |
+| Model transition and runtime projection | [formal/src/spindel/engine.clj](formal/src/spindel/engine.clj), [testing/verify.cljc](test/org/replikativ/spindel/testing/verify.cljc) |
 
----
+Use `replikativ.logging` for structured logs. Follow existing event keywords and data maps in the relevant namespace.
 
-## The Four CRITICAL Rules
+## REPL and tests
 
-These are the gotchas that have actually bitten people. Internalize
-them; an agent that doesn't will produce subtly broken code that
-passes type-check, sometimes passes a single test run, and fails
-under load or in CLJS.
+Start a local REPL with `clojure -M`. For nREPL use `clojure -M:repl -m nrepl.cmdline`. Evaluate changes in a fresh world and release it after the probe. Restart the REPL after changing a macro before retesting its callers. Use separate processes when a test depends on a new compiler setting or a clean runtime.
 
-### Rule 1 — `(await x)` / `(track x)` inside spin bodies; never `@x`
+From the repository root:
 
-Inside `(spin …)` bodies:
-
-| Operation | Spin / Deferred | Signal |
-|-----------|-----------------|--------|
-| Correct   | `(await x)`     | `(track x)` |
-| Wrong     | `@x`            | `@x` |
-
-Outside spin bodies (REPL, tests), `@x` is fine.
-
-**Why**: `@` (deref) blocks the calling thread. Inside a CPS-
-transformed body that breaks the continuation chain — the spin
-macro only inserts breakpoints at *registered effect* call sites,
-which `await` / `track` are and `@` is not. On CLJS `@spin` simply
-throws.
-
-```clojure
-;; ❌ blocks thread, breaks CPS, hangs on CLJS
-(spin (let [result @some-spin] (process result)))
-
-;; ✅ CPS-transformed
-(spin (let [result (await some-spin)] (process result)))
-
-;; ✅ track returns an Interval — read it with iv/get-new
-(spin (let [iv (track some-signal)] (* 2 (iv/get-new iv))))
+```sh
+clojure -M:test -n org.replikativ.spindel.tests.core-test
+clojure -M:test
+clojure -J-Dspindel.verify.rule-r=true -M:test
+npm ci && bin/run-cljstests
+(cd formal && clojure -M:test)
 ```
 
-### Rule 2 — Effects stay within their execution scope
+The Rule R job checks engine reclamation against the reference live set. Generated replay and the procedures for changing kernel-checked definitions are described in the [formal README](formal/README.md). Performance workloads run on the weekly schedule. For a change to a hot path, run the same harness on the base and candidate with `bin/engine-baseline engine PATH` or `bin/engine-baseline inference PATH`. Compare allocations and repeated samples under comparable load.
 
-Core `doseq` and `loop` use native macro expansion and can suspend within a
-spin. `doseq` supports nested bindings, destructuring and modifiers.
-Higher-order callbacks retain ordinary function boundaries: `spin` does not
-inline callback bodies or make lazy collection operations eager. Visible bare
-effects in opaque functions and methods fail at compilation, including sites
-introduced by macros. Separately compiled hidden effects remain a runtime
-boundary.
+For portable tests, use `clojure.test` on the JVM and `cljs.test` on Node. For asynchronous JS work, finish the test in its terminal callback. The [timer tests](test/org/replikativ/spindel/tests/timer_cljc_test.cljc) exercise both immediate and deferred completion. A deterministic regression should force the target interleaving and bound its waits.
 
-```clojure
-;; Sequential work in the enclosing execution scope.
-(spin
-  (doseq [x items :when (eligible? x)]
-    (await (fetch x))))
+## AOT compilation
 
-;; Callback owns its effects; parallel explicitly consumes the spins.
-(defn fetch-item [x] (spin (await (fetch x))))
-(spin (await (apply parallel (mapv fetch-item items))))
-
-;; Invalid: an ordinary callback cannot suspend its caller.
-(spin (mapv (fn [x] (await (fetch x))) items))
-```
-
-`parallel` is in `org.replikativ.spindel.spin.combinators`. It requires at
-least one child; handle an empty input collection separately. It specifies
-concurrency, ordering and cancellation independently of core collection syntax.
-Use `org.replikativ.spindel.seq.core/for` for explicit asynchronous lazy
-comprehensions, consumed with `anext` or async-sequence combinators. Those
-combinators await their source; their ordinary reducer callbacks do not gain
-implicit suspension. Incremental `imap`/`ifor-each` retain their existing
-contracts and do not inline callback effects. Do not add a collection rewrite
-walker to bypass these scope boundaries.
-
-### Rule 3 — Runtime access via protocols only; never the `:state` field
-
-```clojure
-;; ❌ direct field access — breaks across backend implementations
-(get-in @(:state runtime) [:nodes spin-id :result])
-
-;; ✅ protocol method via the runtime
-(rtp/get-state runtime [:nodes spin-id :result])
-
-;; ✅ facade that uses *execution-context* dynamically
-(ec/get-state [:nodes spin-id :result])
-```
-
-The runtime protocols (`PState`, `PGraph`, `PSpinLifecycle`,
-`PContinuation`, `PEngine`, `PScheduler`, `PDepsTracking`) are the
-public engine API. Fields on the `ExecutionContext` record (the
-`:backend`, `:state-atom`, etc.) are implementation details that
-change shape between AtomBackend, OverlayBackend, and
-ImmutableBackend.
-
-Facade fns in `engine/core.cljc` (`ec/get-state`, `ec/swap-state!`,
-`ec/cas-state!`) read `*execution-context*` dynamically — use these
-when you have a current ctx; use the protocol forms when you
-already have an explicit ctx in hand.
-
-### Rule 4 — `pcps-async/*in-trampoline* false` when resuming from external threads
-
-When invoking a continuation from outside the spin's own CPS
-trampoline (a future / virtual-thread callback, a JS setTimeout, an
-HTTP response, an event-listener), bind `*in-trampoline* false`
-first:
-
-```clojure
-;; ✅ async callback from external thread
-(future
-  (try (Thread/sleep 10)
-       (binding [pcps-async/*in-trampoline* false]
-         (cont/resume resolve value))
-       (catch Throwable t
-         (binding [pcps-async/*in-trampoline* false]
-           (cont/resume reject t)))))
-
-;; ❌ inside CPS code — already in a trampoline; double-binding
-;;    would establish a nested one and cap stack growth uselessly
-(defn wrapped-cps-fn [r]
-  (fn [_r _e]
-    (cont/resume r nil)
-    spin-core/incomplete))
-```
-
-| Re-entry context | Bind `*in-trampoline*`? | Why |
-|------------------|------------------------|-----|
-| `future` / thread pool | `false` ✅ | Different thread = new dispatch frame |
-| `setTimeout` / timer | `false` ✅ | Event loop re-entry |
-| HTTP / DB / file I/O callback | `false` ✅ | Outside CPS scope |
-| Starting a spin from plain code (tests' `run-spin!`) | `false` ✅ | The caller may itself run inside a callback chain — in CLJS, `cljs.test`'s `done` starts the next test synchronously from the previous test's callback; a spin started inside that trampoline hands its first `recur` Thunk to a caller that drops it |
-| Already inside a spin body | leave default | Outer trampoline pumps Thunks |
-
-For the architectural explanation (Thunk, trampoline loop, the
-breakpoint table), see [`docs/engine.md` § CPS Mechanics &
-the Trampoline](docs/engine.md#3-cps-mechanics--the-trampoline).
-
----
-
-## Cross-Platform Test Pattern (CLJ + CLJS)
-
-For tests that must run in both JVM and CLJS, use the `async` /
-`with-ctx` / `run-spin!` pattern from `test-helpers.cljc`. **Never**
-use `@spin` (blocking deref) — it only works on JVM and throws on
-CLJS.
-
-```clojure
-(ns my-test
-  (:require #?(:clj  [clojure.test :refer [deftest is testing]]
-               :cljs [cljs.test :refer-macros [deftest is testing]])
-            [org.replikativ.spindel.test-helpers :refer [async with-ctx run-spin!]]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
-
-(deftest test-my-feature
-  (testing "feature"
-    (async done                            ; done callback introduced by macro
-      (with-ctx [_ctx]                     ; sets up *execution-context*
-        (let [my-spin (spin (+ 1 2))]
-          (run-spin! my-spin
-            (fn [result]                   ; success callback
-              (is (= 3 result))
-              (done))                      ; MUST call done!
-            (fn [error]                    ; error callback
-              (is false (str "error: " error))
-              (done))))))))                ; done on every code path
-```
-
-Rules:
-1. `async done` creates the async test block; the macro introduces
-   `done` as a callback.
-2. `with-ctx` binds `*execution-context*` for the body.
-3. `run-spin!` invokes the spin with the success/error callbacks and
-   triggers event-draining.
-4. **Always call `done`** on every code path — success, error,
-   nested branches. Missing `done` makes the test hang.
-
-For JVM-only tests that need blocking semantics (signals, drain
-awaits), wrap the whole `deftest` in `#?(:clj …)` and use `@spin`
-freely.
-
----
-
-## Logging
-
-Source files use `replikativ.logging` directly. No project-local
-wrapper.
-
-```clojure
-(require '[replikativ.logging :as log])
-
-(log/debug :engine/my-event {:spin-id sid :note "..."})
-(log/info  :engine/startup  {})
-(log/error :engine/failure  {:error e})
-(log/trace :engine/enqueue-event {:event ev})
-```
-
-Shape: `(log/<level> <event-keyword> <data-map>)`. The event keyword
-is a stable identifier you can filter on. `engine/impl/simple.cljc`
-has hundreds of canonical call sites if you need patterns.
-
----
-
-## Debugging Tips
-
-### Inspect runtime state
-
-```clojure
-(ec/get-state [:nodes signal-or-spin-id])  ; signal / spin node
-(ec/get-state [:continuations spin-id])    ; live conts
-(ec/get-state [:subscriptions])            ; reverse index event-key → conts
-(ec/get-state [:spin-tracking spin-id])    ; transient deps accumulator
-(ec/get-state [:engine/pending])           ; FIFO event queue
-(ec/get-state [:engine/current-batch])     ; non-nil during signal-change
-```
-
-### Diagnose hanging tests (JVM)
-
-```bash
-jstack $(pgrep -f "clojure.main" | head -1) | grep -A 20 "main\|pool-"
-```
-
-Look for: main thread blocked on `Object.wait()` (a promise that'll
-never deliver), pool threads in `WAITING` (drain-signal stuck), or
-lock contention on `engine/draining?`.
-
-### Stress test for flakes
-
-```bash
-# Run a single namespace 50× to a file, then inspect — avoids slow
-# inline grep and lost output.
-for i in $(seq 1 50); do
-  echo "=== RUN $i ===" && clj -X:test :nses '[my.ns]' 2>&1
-done > /tmp/stress.log 2>&1
-grep -E "FAIL|ERROR" /tmp/stress.log
-```
-
----
-
-## REPL Workflow
-
-```bash
-clj -M:repl    # nREPL + cider-nrepl, port written to .nrepl-port
-```
-
-External tooling (`clj-nrepl-eval`, `cider`, your editor) connects
-to the port file. From the REPL, the standard tight loop:
-
-1. Write a function in source.
-2. `(require '[my.ns :reload])` and eval.
-3. Test against a fresh context.
-4. Fix, re-eval, repeat.
-5. Once working, write a test to pin it.
-
-```clojure
-;; Fresh ctx in the REPL
-(require '[org.replikativ.spindel.engine.context :as ctx]
-         '[org.replikativ.spindel.engine.core :as ec])
-(def ctx (ctx/create-execution-context))
-
-;; Drive a spin
-(binding [ec/*execution-context* ctx]
-  (def s (spin (+ 1 2)))
-  @s)  ; => 3
-```
-
-After a structural change (deps, macro), restart the REPL — `:reload`
-won't pick up registered effects or macro-expansion-time data.
-
----
+CPS-transformed nested functions can produce JVM class filenames longer than the filesystem permits. If REPL evaluation succeeds but AOT fails with “File name too long”, split the computation into separately transformed helpers with shorter nesting. The [upstream Clojure issue](https://ask.clojure.org/index.php/3824/clojure-generated-class-names-length-exceed-file-system-limit) describes the limitation.
 
 ## Development Approach
 
@@ -316,123 +74,3 @@ established patterns; writing tests for existing functionality.
 Prefer one commit per logical change. Conventional-commits style
 (`feat:` / `fix:` / `chore:` / `docs:` / `refactor:`). Don't `--amend`
 existing commits unless explicitly asked; create a NEW commit.
-
----
-
-## Directory Structure
-
-```
-src/org/replikativ/spindel/
-├── core.cljc                    # Main API (re-exports)
-├── atom.cljc                    # Fork-safe runtime atoms
-├── signal.cljc                  # Signal creation/manipulation
-├── semaphore.cljc               # Semaphore primitive
-├── yggdrasil.cljc               # Tree structure utilities
-├── spin/
-│   ├── core.cljc                # Spin deftype, protocols, lifecycle
-│   ├── cps.cljc                 # spin macro + CPS transformation
-│   ├── combinators.cljc         # parallel, race, sleep, timeout, …
-│   ├── supervisor.cljc          # Spin supervision trees
-│   └── sync.cljc                # Deferred + Mailbox synchronization
-├── effects/
-│   ├── await.cljc               # await effect (spins + deferred + mailbox)
-│   ├── track.cljc               # track effect (signals)
-│   └── yield.cljc               # yield effect (sequence generation)
-├── engine/
-│   ├── core.cljc                # Facades + *execution-context*
-│   ├── protocols.cljc           # 7 runtime protocols
-│   ├── context.cljc             # ExecutionContext, fork/snapshot/serialize
-│   ├── executor.cljc            # PExecutor (virtual / ForkJoin / EventLoop)
-│   ├── state_backend.cljc       # Atom + Overlay + Immutable backends
-│   ├── addressing.cljc          # Deterministic addressing; per-spin chain-head
-│   ├── bindings.cljc            # Dynamic binding capture across async boundaries
-│   ├── hash.cljc                # Fast murmur3 hashing
-│   ├── nodes.cljc               # SpinNode, SignalNode records
-│   ├── effects.cljc             # PEffectHandler protocol + registration
-│   └── impl/
-│       ├── simple.cljc          # Core event-loop / drain implementation
-│       ├── graph.cljc           # Dependency graph operations
-│       └── delayed.cljc         # Delayed evaluation utilities
-├── seq/
-│   ├── core.cljc                # gen-aseq, yield, PAsyncSeq
-│   └── combinators.cljc         # first, rest, reduce, into, sequence,
-│                                #   eduction, from-coll, iterate-async
-├── pubsub/
-│   ├── buffer.cljc              # fixed / sliding / dropping
-│   ├── mult.cljc                # fan-out to multiple taps
-│   ├── pub.cljc                 # topic-based routing
-│   └── partitioned.cljc         # tap-partition / tap-all
-├── incremental/
-│   ├── algebra.cljc             # PDeltaAlgebra protocol + laws
-│   ├── interval.cljc            # Interval (:old, :new, :deltas)
-│   ├── sequence_algebra.cljc    # SequenceAlgebra (ifor-each output)
-│   ├── permutation.cljc         # Permutation utilities
-│   ├── combinators.cljc         # imap, ifilter, islice, ireduce
-│   ├── deltaable.cljc           # Delta-tracking collections (re-exports)
-│   └── deltaable/
-│       ├── protocols.cljc       # PDeltaable, PWrap/UnwrapDeltaable
-│       ├── vector.cljc, map.cljc, set.cljc
-├── dom/
-│   ├── core.cljc                # vnode, text-node, fragment helpers
-│   ├── elements.cljc            # el/div, el/span, … macros
-│   ├── foreach.cljc             # ifor-each — typed seq-diff producer
-│   ├── discharge.cljc           # PDischarge + apply-seq-diff! consumer
-│   ├── browser.cljs             # Browser DOM discharge (CLJS only)
-│   ├── render.cljc              # render-spin!, render-effect, mounting
-│   ├── foreign.cljc             # foreign-node escape hatch
-│   ├── fragment.cljc            # Keyed fragments
-│   ├── addressing.cljc          # DOM-scope keyed addressing
-│   ├── cache.cljc               # Per-element cache for refs / attrs
-│   ├── router.cljc, ssr.cljc
-└── sci/                         # Optional: SCI sandbox integration
-```
-
-67 .cljc + 1 .cljs source files (cross-platform .cljc by default;
-only `dom/browser.cljs` is CLJS-only because it touches the DOM).
-
----
-
-## Terminology
-
-- **Spin** — cached reactive computation (not "async task").
-- **Signal** — mutable reactive source (standard FRP term).
-- **await** — suspend and track a spin / deferred dependency; CPS
-  breakpoint.
-- **track** — read a signal with `Interval` perspective; CPS
-  breakpoint.
-- **yield** — emit from an async-sequence generator; CPS breakpoint.
-- **Deltaable** — collection that records mutations as deltas.
-- **Runtime / ExecutionContext** — the value that holds every
-  signal / spin / continuation; forkable.
-- **Overlay Backend** — copy-on-write state backend used by
-  `fork-context`.
-- **Snapshot** — immutable copy of a runtime's state.
-- **Mult** — fan-out primitive (one source → multiple consumers).
-- **Pub** — topic-based routing primitive.
-- **Trampoline** — loop that pumps `Thunk` values to keep CPS-
-  transformed `loop`/`recur` stack-safe.
-- **gen-aseq** — generator macro for lazy async sequences.
-
----
-
-## Contact Points in Code
-
-Start here when changing a specific feature:
-
-| Feature | File | Symbol |
-|---------|------|--------|
-| `spin` macro | `spin/cps.cljc` | `spin` (CLJ macro), `build-cps-fn` |
-| Spin deref / completion | `spin/core.cljc` | `deref-spin`, `cache-result!` |
-| Signal creation + mutation | `signal.cljc` | `signal`, `swap-signal*-explicit` |
-| Runtime creation | `engine/context.cljc` | `create-execution-context` |
-| Fork / snapshot / serialize | `engine/context.cljc` | `fork-context`, `snapshot-context`, `restore-snapshot`, `serialize-context` |
-| Effect registration | `engine/effects.cljc` | `register-effect-by-symbol!` |
-| Dependency tracking | `engine/impl/simple.cljc` | `deps-track-signal!`, `record-deps!` |
-| Topological sort | `engine/impl/graph.cljc` | `ordered-observers` |
-| Drain / event loop | `engine/impl/simple.cljc` | `drain-events!`, `process-event!` |
-| Executors | `engine/executor.cljc` | `default-executor`, `execute-after!` |
-| Deltaable collections | `incremental/deltaable.cljc` | `deltaable-vector` etc. |
-| Typed delta algebra | `incremental/algebra.cljc` | `PDeltaAlgebra`, `empty-deltas` |
-| Async sequences | `seq/core.cljc` | `gen-aseq`, `yield`, `anext` |
-| Pub/sub mult | `pubsub/mult.cljc` | `mult`, `tap`, `untap` |
-| DOM rendering | `dom/render.cljc` + `dom/discharge.cljc` | `render-spin!`, `apply-seq-diff!` |
