@@ -708,6 +708,23 @@
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k)))
       (is (= [] (o/check-observations spec fam obs)) (str "sample " n ": host observations")))))
 
+(deftest t6-cycle-through-idle-validity
+  (let [entries (o/read-log (str dir "idle-cycle.edn"))
+        before (:proj (nth entries 16))
+        refusal (nth entries 17)
+        report (o/replay entries :strict? true :logged-only? true :fail-fast? true :refusal-state? true)]
+    (is (= [true [[4 1]]] ((juxt :idle :validity) (get-in before [:comps 5]))))
+    (is (not-any? #(and (= 5 (:creditor %)) (= :dep (:kind %))) (vals (:edges before))))
+    (is (= [:await 15 [5] :one 17] (:item refusal)))
+    (is (= {:next-id 17 :effect-index 1 :cursor 1}
+           (get-in refusal [:refusal-state :before]) (get-in refusal [:refusal-state :after])))
+    ;; The engine follows B's saved B → A dependency before committing A → B.
+    ;; The model checks the live edge table and accepts. Pin the first mismatch
+    ;; until T6 checks the same graph, then require all commits to agree.
+    (is (= [18 {}] ((juxt :checked :skipped) report)))
+    (is (= [[17 {:engine false :model true} :real]]
+           (mapv (juxt :commit :accepted :class) (:divergences report))))))
+
 ;; #413 review, round 2: the fork commit's pre-item counter (`:allocator-before`, as the generated tracer supplies it)
 ;; fixes the child's id. A host fork's child takes the counter itself; a body fork `[:fork r c]` first takes the child's
 ;; resource, activation and wait edge, so its child takes the counter + 3. Sample 43's root: pre-counter 21,

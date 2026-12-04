@@ -399,6 +399,15 @@ names only the `::cycle` refusal.
 Assessment: **needs sign-off**, for the same reason as R-G1. Proving that the budget suffices is open
 (the spec says so). The oracle detects a firing as an acceptance divergence.
 
+A separate T6 discrepancy occurs before rank raising. Suppose B previously read A,
+then B lost its observer. B's saved validity still names A. If a new run of A
+now awaits B, the JVM follows B's saved dependency and refuses the cycle.
+The model's `await-cycle` searches the current dep edges, so it accepts.
+The strict JVM history agrees through the first 17 commits and diverges on
+the attempted await. The refusal leaves the allocator, effect index and cursor
+unchanged. An ordinary cycle over live edges is covered by sample 44.
+[Idle-cycle history](../test/spindel/oracle/idle-cycle.edn)
+
 **R-G3. `complete` with result tag `none` is refused** (`complete-refused`,
 `formal/src/spindel/engine.clj:2929-2930`).
 Assessment: **sound**. Z#50 says a result is `ok` or `err`, never none ([design history](../../docs/engine-design-history.md#history-and-tags)),
