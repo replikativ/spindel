@@ -16,9 +16,82 @@
     (v/value-async h #(reset! out [%1 %2]))
     out))
 
+(def ^:dynamic *chain-index* nil)
+
+(deftest first-demand-through-a-deep-chain
+  (with-turns
+    (fn [flush!]
+      (let [w (v/world {:slice-ms nil})]
+        (try
+          (binding [v/*world* w]
+            (let [root (reduce (fn [prev i]
+                                 (v/spin
+                                  (binding [*chain-index* i]
+                                    (let [n (v/await prev)]
+                                      (if (= *chain-index* i) (inc n) :binding-lost)))))
+                               (v/spin 0) (range 512))
+                  observed (result root)]
+              (flush!)
+              (is (= [512 false] @observed))
+              (is (nil? *chain-index*))))
+          (finally (v/release-world! w) (flush! w)))))))
+
+(deftest deep-await-any-demands-members-in-order
+  (with-turns
+    (fn [flush!]
+      (doseq [blocked? [false true]]
+        (let [w (v/world {:slice-ms nil})]
+          (try
+            (binding [v/*world* w]
+              (let [gate (v/deferred)
+                    chain (fn [leaf n]
+                            (reduce (fn [p _] (v/spin (v/await p))) leaf (range n)))
+                    left (chain (v/spin (if blocked? (v/await gate) :left)) 40)
+                    right (v/spin :right)
+                    root (chain (v/spin (v/await-any [left right])) 15)
+                    observed (result root)]
+                (flush!)
+                (is (= [(if blocked? :right :left) false] @observed))))
+            (finally (v/release-world! w) (flush! w))))))))
+
 (defn- failure [f]
   (try (f) nil
        (catch #?(:clj Throwable :cljs :default) e (ex-data e))))
+
+(deftest releasing-an-admitted-await-all-member-preserves-delivery
+  (with-turns
+    (fn [flush!]
+      (doseq [[owner fork? depth] [[:task false 0] [:spin false 0] [:spin false 24] [:spin true 24]]]
+        (let [parent (v/world {:verify? true :slice-ms nil})]
+          (try
+            (binding [v/*world* parent]
+              (let [source (v/signal 1)
+                    right (v/spin (v/await source))
+                    w (if fork? (v/fork! parent) parent)
+                    alias (if fork? (v/in-world w right) right)]
+                (binding [v/*world* w]
+                  (when fork? (v/write! (v/in-world w source) 2))
+                  (let [gate (v/deferred)
+                        final (v/deferred)
+                        _ (v/deliver! final :final)
+                        left (v/spin (v/release! alias) (v/release! final) :left)
+                        group (if (= :task owner)
+                                (v/task (v/await-all [left alias alias final gate]))
+                                (v/spin (v/await-all [left alias alias final gate])))
+                        root (reduce (fn [child _] (v/spin (v/await child))) group (range depth))
+                        observed (result root)
+                        expected (if fork? 2 1)]
+                    (flush!)
+                    (is (nil? @observed) "the outstanding gate still holds the activation")
+                    (is (:spindel/released (failure #(result alias))) "a new read is refused")
+                    (v/deliver! gate :open)
+                    (flush!)
+                    (is (= [[:left expected expected :final :open] false] @observed))))
+                (when fork?
+                  (let [original (result right)]
+                    (flush!)
+                    (is (= [1 false] @original))))))
+            (finally (v/release-world! parent) (flush! parent))))))))
 
 (defn- published [w]
   (let [pub (atom nil)
