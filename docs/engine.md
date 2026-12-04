@@ -22,7 +22,7 @@ Each definition is the spec's ([§1](engine-spec.md#1-vocabulary) unless another
 | **`live(W)`** | The least set of rows that contains the roots (§3.1: the root scope, pins, `observe` edges, open explicit scopes and others) and is closed under the retention edges of [§3.2](engine-spec.md#32-retention-edges). |
 | **Rule R** | The reclamation rule, run as the last part of every transition before it commits ([§3.3](engine-spec.md#33-rule-r-a3-x10)): cancel and demote what is outside `live(W)`, remove every row that nothing retains, detach rows whose owner was removed. |
 | **Savepoint** | An effect that publishes the rest of a body to a handler. The publication can be resumed in place, or instantiated as a fork ([§8.2](engine-spec.md#82-savepoints-r7-r17)). |
-| **`Z#n`** | A numbered clarification or patch of the spec that came from the model or the engine (spec, [History and tags](engine-spec.md#history-and-tags)). `R#`, `V#`, `W#`, `X#`, `Y#` and `A#` are findings of earlier reviews. |
+| **`Z#n`** | A numbered clarification or patch of the spec that came from the model or the engine ([design history](engine-design-history.md#history-and-tags)). `R#`, `V#`, `W#`, `X#`, `Y#` and `A#` are findings of earlier reviews. |
 
 ## How the documents are arranged
 
@@ -246,10 +246,9 @@ theorem.
 
 ## Algebraic laws
 
-`engine-formalism.md` states its laws for the v1 engine. The spec has a **carry-over clause** (the
-last paragraph of its [History and tags](engine-spec.md#history-and-tags)): "Parts 1–3 of
-`engine-formalism.md` carry over unless this document says otherwise", and the spec supersedes
-Part 4. The lists below sort the laws by what the engine does with them. "Proved" means a kernel-checked
+`engine-formalism.md` states its laws for the v1 engine. The [scope of the v2 specification](engine-spec.md#structure)
+carries over Parts 1–3 wherever v2 gives no different rule. It supersedes Part 4.
+The lists below sort the laws by what the engine does with them. "Proved" means a kernel-checked
 theorem of the model. The model treats values, continuations and deltas as opaque, so most of the
 algebra is outside its reach.
 
