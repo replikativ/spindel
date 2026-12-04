@@ -1930,16 +1930,31 @@
   (await-post (:next-id w) (:id r) ds (await-acc w r ds mode k mine)))
 
 ;; ::cycle (I12): a computation must not await itself or a computation that reaches it through
-;; dep edges (debtor direction). Ranks are not maintained (reading B7).
+;; active dependencies or the dependencies an idle computation could restore.
 (a/defn dep-debtors [es :- (List EdgeRow), x :- Nat] (List Nat)
   (match es nil (List.nil Nat)
          (cons h t) (if (Bool.and (Nat.beq (:creditor h) x) (Nat.beq (:kind h) ek-dep))
                         (List.cons Nat (:debtor h) (dep-debtors t x)) (dep-debtors t x))))
+(a/defn cycle-debtors [w :- World, x :- Nat] (List Nat)
+  (match (comp-find w x)
+    none (List.nil Nat)
+    (some c)
+    (if (:idle c)
+        (let [ds (valid-debtors (:validity c))]
+          (if (Bool.or (Nat.beq (:done-epoch c) 0) (reach-mem 0 ds))
+              (List.nil Nat)
+              (tbl-filter (comp-has w) ds)))
+        (tbl-filter (comp-has w) (dep-debtors (:edges w) x)))))
+
+;; Each computation expands at most once. Charge its outgoing neighbors to
+;; the active edge rows or to its saved validity entries. Building the
+;; budget traverses each table once, without looking up unrelated neighbors.
 (a/defn cycle-fuel [w :- World, ds :- (List Nat)] (List Nat)
-  (List.cons Nat 0 (List.append Nat ds (List.append Nat (tbl-ids edge-id (:edges w)) (tbl-ids edge-id (:edges w))))))
+  (List.cons Nat 0 (List.append Nat ds
+    (List.append Nat (tbl-ids edge-id (:edges w)) (all-valid-zeros (:comps w))))))
 (a/defn await-cycle [w :- World, r :- RunRow, ds :- (List Nat)] Bool
   (Bool.and (in-comp w r)
-            (reach-mem (:of r) (:visited (reach-run-l (cycle-fuel w ds) (dep-debtors (:edges w)) ds)))))
+            (reach-mem (:of r) (:visited (reach-run-l (cycle-fuel w ds) (cycle-debtors w) ds)))))
 
 (a/defn mode-ok [mode :- Nat, ds :- (List Nat)] Bool
   (Bool.and (Nat.ble mode am-any)
