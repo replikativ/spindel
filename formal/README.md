@@ -132,10 +132,10 @@ idle computations. The [root proof](src/spindel/inv/validation_root.clj) follows
 the original request through the work queue and shows that, in a well-formed
 world, its computation is awake when the queue drains. The model records
 which computations it has expanded, so its fuel theorem holds even on a cyclic
-input. The JVM recursively follows idle debtors and relies on the acyclicity
-invariant. The model also checks that its debtors are awake immediately before
-restoring a caller. Equivalence of these implementations on all reachable
-worlds remains open.
+input. For reachable worlds I14 proves acyclicity. The proof bounds the
+model's work queue; the JVM and JavaScript have separate regressions for
+deep chains. The model also checks that every debtor is awake before
+restoring its caller. Agreement on all reachable worlds remains open.
 
 Ordinary await, observe and host-await transitions use `demand-reactive`. Its
 proof lifts the two possible row changes, restoration and invalidation, across

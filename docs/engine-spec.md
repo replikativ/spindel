@@ -647,7 +647,7 @@ only compares versions. The number of validation jobs is linear in the computati
 and recorded reads visited. The kernel proves that the model's ordered worklist
 drains within `2 + #computations + 3 × #validity entries` jobs on any input.
 This bound counts jobs and excludes the work of table lookups and rank raises.
-The engine's recursive traversal terminates because the validity graph is acyclic: its entries
+On reachable worlds the validation traversal follows an acyclic graph: its entries
 are recorded from `dep` edges, which are acyclic (I12), and an idle
 computation's entries are frozen until it is validated. Ranks do not bound
 it: they are maintained for live `dep` edges only (Z#60, I14).
