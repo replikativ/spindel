@@ -158,6 +158,9 @@ jobs:
           name: Generated engine oracle smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:count 32 :seconds 300}'
       - run:
+          name: Bounded source write and host fork conformance
+          command: cd formal && timeout 15m clojure -M:oracle '{:fork-write? true}'
+      - run:
           name: Generated engine replay determinism smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:determinism? true :count 32 :seconds 300}'
       - run:
