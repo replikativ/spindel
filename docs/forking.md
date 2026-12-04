@@ -1,5 +1,7 @@
 # Forking
 
+This guide covers the previous context-based API. For engine v2, see the [runnable world and fork example](../README.md#engine-v2) and [engine overview](engine.md).
+
 Spindel supports **O(1) copy-on-write forking** of execution contexts. Forks share state with their parent via structural sharing and store mutations locally, enabling isolated execution branches, speculative computation, and checkpointing.
 
 ## Fork a Context

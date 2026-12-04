@@ -1,9 +1,12 @@
 # Spindel Documentation
 
-This index organizes the documentation by topic. New to Spindel? Start
-with **Getting Started**, then **Concepts**.
+For engine v2, start with the [runnable fork example](../README.md#engine-v2) and the [engine overview](engine.md). The [specification](engine-spec.md), [memory representation](engine-memory.md), and [formal model](../formal/README.md) describe the current implementation and its verification.
 
-## Getting Started
+## Previous runtime guides
+
+The context-based tutorials below use the earlier runtime API.
+
+### Getting Started
 
 - **[Main README](../README.md)** — project overview, install, quick start
 - **[Getting Started](getting-started.md)** — first-spin tutorial: setup, signals, effects, running tests

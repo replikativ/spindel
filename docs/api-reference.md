@@ -1,5 +1,7 @@
 # API Reference
 
+This guide covers the previous context-based API. For engine v2, see the [runnable world and fork example](../README.md#engine-v2) and [engine overview](engine.md).
+
 Namespace-by-namespace listing of all public functions and macros.
 
 > **Naming convention**: Sections below abbreviate `org.replikativ.spindel.*`
