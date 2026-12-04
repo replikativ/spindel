@@ -29,9 +29,8 @@
   (impl/deref-weak r))
 
 (defn schedule!
-  "Runs `f` after `ms` milliseconds; returns a token for `unschedule!`. JVM:
-   the callback and `unschedule!` race for one claim, so exactly one of them
-   wins."
+  "Runs `f` after `ms` milliseconds; returns a token for `unschedule!`.
+   The callback and `unschedule!` share one claim, so exactly one of them wins."
   [ms f]
   (impl/schedule! ms f))
 
