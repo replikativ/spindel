@@ -1958,17 +1958,35 @@
         (simp only [ulow14 (And.left hu) g Bool.and_self])))
     (simp only [a1 a2 Bool.and_self])))
 
+(a/theorem tbl-all-perm [A :- Type, P :- (=> A Bool), xs :- (List A), ys :- (List A), h :- (List.Perm xs ys)]
+  (=> (= (tbl-all P xs) true) (= (tbl-all P ys) true))
+  (induction h)
+  (case [nil] (intro ok) (exact ok))
+  (case [cons v l1 l2 hp ih]
+    (intro ok) (simp only [tbl-all Bool.and_eq_true] at ok)
+    (simp only [tbl-all (And.left ok) (ih (And.right ok)) Bool.and_self]))
+  (case [swap v u t]
+    (intro ok) (simp only [tbl-all Bool.and_eq_true] at ok)
+    (simp only [tbl-all (And.left ok) (And.left (And.right ok)) (And.right (And.right ok)) Bool.and_self]))
+  (case [trans a b c h1 h2 ih1 ih2] (intro ok) (exact (ih2 (ih1 ok)))))
+
 (a/theorem vent-all [S :- (List Nat), R :- (List Nat), w :- World, x :- Nat]
   (=> (= (i14-validity-rule-r S (List.cons Nat x R) w) true) (= (ranks-ok w) true)
       (= (tbl-all (vent14 (:next-id w) (comp-rank w x) (:comps w)) (validity-of w x)) true))
   (intros h hr)
+  (have hs := (i14-validity-rule-r-well-formed _ _ w h))
+  (have invalid (= (tbl-all (vent14 (:next-id w) (comp-rank w x) (:comps w))
+                            (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x) 0)
+                                       (List.nil Valid))) true))
+  (simp only [tbl-all vent14 (crank-comp-rank w x) Nat.beq_refl
+              (zero-rlt w (comp-rank w x) hs) (zero-vdn w (:next-id w) (comp-rank w x) hs)
+              Bool.and_self])
   (cases hd (dirty-cache w x))
-  (case [true]
-    (have hs := (i14-validity-rule-r-well-formed _ _ w h))
-    (simp only [validity-of hd tbl-all vent14 (crank-comp-rank w x) Nat.beq_refl
-                (zero-rlt w (comp-rank w x) hs) (zero-vdn w (:next-id w) (comp-rank w x) hs)
-                Bool.and_self]))
-  (simp only [validity-of hd])
+  (case [true] (simp only [validity-of hd]) (exact invalid))
+  (cases ha (tbl-all has-delivered-version (valid-list w (tbl-filter (dep-of x) (:edges w)))))
+  (case [false] (simp only [validity-of hd validity-certificate ha]) (exact invalid))
+  (simp only [validity-of hd validity-certificate ha])
+  (apply (tbl-all-perm Valid _ _ _ (sort-valid-sites-perm _)))
   (apply (valid-list-all w (vent14 (:next-id w) (comp-rank w x) (:comps w)) (tbl-filter (dep-of x) (:edges w))))
   (intros e hm)
   (have z := (mem-filter14 EdgeRow (dep-of x) e (:edges w) hm))

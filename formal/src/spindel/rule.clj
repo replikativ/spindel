@@ -975,6 +975,43 @@
       (Valid.mk 0 0 (:next-id w) (comp-rank-of w (:creditor e)) 0)))
 (a/defn valid-list [w :- World, es :- (List EdgeRow)] (List Valid)
   (match es nil (List.nil Valid) (cons h t) (List.cons Valid (edge-valid w h) (valid-list w t))))
+
+;; Demotion pops C's incoming dependencies from last effect site to first.
+;; The edge table is newest-first, which gives the pop order within a site.
+;; Restoration may have allocated later sites first, so table order alone
+;; is insufficient when the same computation goes idle a second time.
+(a/defn insert-valid-site [v :- Valid, vs :- (List Valid)] (List Valid)
+  (match vs
+    nil (List.cons Valid v (List.nil Valid))
+    (cons h t) (if (Nat.ble (:at h) (:at v))
+                   (List.cons Valid v (List.cons Valid h t))
+                   (List.cons Valid h (insert-valid-site v t)))))
+(a/defn sort-valid-sites [vs :- (List Valid)] (List Valid)
+  (match vs nil (List.nil Valid) (cons h t) (insert-valid-site h (sort-valid-sites t))))
+(a/defn has-delivered-version [v :- Valid] Bool (Bool.not (Nat.beq (:debtor v) 0)))
+(a/defn validity-certificate [w :- World, x :- Nat, vs :- (List Valid)] (List Valid)
+  (if (tbl-all has-delivered-version vs)
+      (sort-valid-sites vs)
+      (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x) 0) (List.nil Valid))))
+
+;; Ordering can change the next edge id, so it matters that the sort only
+;; permutes entries: every delivered version and its proof fields survive.
+(a/theorem insert-valid-site-perm [v :- Valid, vs :- (List Valid)]
+  (List.Perm (List.cons Valid v vs) (insert-valid-site v vs))
+  (induction vs)
+  (case [nil] (exact (List.Perm.refl _)))
+  (case [cons h t ih]
+    (cases le (Nat.ble (:at h) (:at v)))
+    (case [true] (simp only [insert-valid-site le]) (exact (List.Perm.refl _)))
+    (case [false] (simp only [insert-valid-site le])
+      (exact (List.Perm.trans (List.Perm.swap h v t) (List.Perm.cons h ih))))))
+(a/theorem sort-valid-sites-perm [vs :- (List Valid)]
+  (List.Perm vs (sort-valid-sites vs))
+  (induction vs)
+  (case [nil] (exact (List.Perm.refl _)))
+  (case [cons h t ih]
+    (exact (List.Perm.trans (List.Perm.cons h ih) (insert-valid-site-perm h (sort-valid-sites t))))))
+
 (a/defn dirty-cache [w :- World, x :- Nat] Bool
   (match (comp-find w x)
     none false
@@ -983,7 +1020,7 @@
 (a/defn validity-of [w :- World, x :- Nat] (List Valid)
   (if (dirty-cache w x)
     (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x) 0) (List.nil Valid))
-    (valid-list w (tbl-filter (dep-of x) (:edges w)))))
+    (validity-certificate w x (valid-list w (tbl-filter (dep-of x) (:edges w))))))
 (a/defn not-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.not (dep-of c e)))
 
 ;; kept: a result or held (Z#2: handles > 0; fork = snapshot: inherited, id < base): idle; or the body entity of
