@@ -4,6 +4,37 @@
 [![CircleCI](https://circleci.com/gh/replikativ/spindel.svg?style=shield)](https://circleci.com/gh/replikativ/spindel)
 [![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
 
+## Engine v2
+
+Spindel runs reactive computations in worlds. A fork sees the parent at one committed instant and can continue independently. From a checkout of the `engine-v2` branch, start a JVM REPL with `clojure -M` and evaluate the following expression.
+
+```clojure
+(require '[org.replikativ.spindel.core :as s :refer [spin track]]
+         '[org.replikativ.spindel.incremental.interval :as iv])
+
+(let [parent (s/world)]
+  (try
+    (binding [s/*world* parent]
+      (let [counter (s/signal 3)
+            doubled (spin (* 2 (iv/get-new (track counter))))
+            child (s/fork! parent)]
+        (try
+          (s/write! counter 4)
+          [(s/value doubled) (s/value (s/in-world child doubled))]
+          (finally (s/discard! child)))))
+    (finally (s/release-world! parent))))
+```
+
+The result is `[8 6]`. The parent reads the updated counter. The child reads the counter as it stood when the fork was created, even though its first read happens after the write. Within a spin, `track` records a dependency on the signal and returns the interval at that effect site. From host code, `value` demands the result and `in-world` selects which world's copy to read.
+
+- [Engine overview](docs/engine.md) explains worlds, edges, scheduling, and reclamation.
+- [Engine specification](docs/engine-spec.md) defines observable ordering, fork, and savepoint behavior.
+- [Memory representation](docs/engine-memory.md) describes how the runtime stores versions.
+- [Formal model](formal/README.md) and [proof status](formal/STATUS.md) describe the theorems, their assumptions, and the scope of engine replay.
+
+<details>
+<summary>Previous runtime manual, examples, and installation instructions</summary>
+
 **Reactive computation you can fork.**
 
 Spindel is a reactive programming system for Clojure / ClojureScript in
@@ -270,3 +301,5 @@ Clojure and recommend splitting affected functions.
 Copyright © 2026 Christian Weilbach.
 
 Licensed under the Apache License 2.0 (see [LICENSE](LICENSE)).
+
+</details>

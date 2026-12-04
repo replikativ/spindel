@@ -1,5 +1,7 @@
 # Getting Started
 
+This guide covers the previous context-based API. For engine v2, see the [runnable world and fork example](../README.md#engine-v2) and [engine overview](engine.md).
+
 This guide walks you through building a working reactive system with spindel, from setup to signal-driven re-execution.
 
 ## Dependencies
