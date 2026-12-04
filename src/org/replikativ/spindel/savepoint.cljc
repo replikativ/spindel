@@ -460,6 +460,24 @@
   [sp]
   (some? (:basis (::pub sp))))
 
+(defn fork-world!
+  "Forks a world's current state, with the session's root as the new
+   world's owner. Use this for a settled computation whose world is still
+   live, without replaying a savepoint. Close joins the resulting world."
+  [s w]
+  (with-admission
+    s :fork-world
+    (fn []
+      (let [child (core/fork! w {:owner (:root s)})]
+        (register-worlds! s [child])
+        child))))
+
+(defn live-world-count
+  "The number of worlds the session has made and has yet to give back.
+   The root and children being released are excluded."
+  [s]
+  (count (remove val (:worlds @(:lifecycle s)))))
+
 (defn fork
   "`sp` in a new world that starts as `sp`'s world was at the site: an
    instance of its publication, owned by the session's root. Options:
@@ -601,8 +619,8 @@
             finish (off-world
                     (fn [outcome]
                       (let [[before _] (swap-vals! state #(if (= :detaching (:phase %))
-                                                          {:phase :closed :outcome outcome :worlds {}}
-                                                          %))]
+                                                            {:phase :closed :outcome outcome :worlds {}}
+                                                            %))]
                         (run! #(notify-close! % outcome) (:waiters before)))))
             detach (fn []
                      (let [outcome

@@ -267,7 +267,8 @@ Invoking the close operation stops new work from entering the session.
 All close callers resolve after the worlds the session made finish their
 cleanup, including worlds already being released and worlds made by a fork
 or copy that was in progress. The caller still owns the root and can open a
-new session there after close resolves.
+new session there after close resolves. Use `fork-world!` to copy a
+settled world's state under the same session without replaying from an anchor.
 
 The end of a computation reaches the handler table like any other point, at
 the terminal sites `:savepoint/result`, `:savepoint/error` and

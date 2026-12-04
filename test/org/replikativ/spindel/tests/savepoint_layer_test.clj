@@ -722,3 +722,33 @@
           (is (= [:ok nil] (deref second-close 5000 nil)))
           (is (core/complete? w)))
         (finally (core/release-world! root))))))
+
+(deftest a-fork-of-a-settled-world-outlives-its-source
+  (let [root (core/world)
+        parked (promise)
+        ended (promise)
+        closed (promise)
+        s (sp/open! root {:handlers {:park #(deliver parked %)
+                                     sp/result-site #(deliver ended %)}})]
+    (try
+      (let [t (sp/start! s #(task (sp/savepoint :park nil) :done))
+            instance (sp/fork (deref parked 5000 nil))
+            source (:savepoint/world instance)]
+        (sp/resume instance nil)
+        (is (= :done (:savepoint/payload (deref ended 5000 nil))))
+        (is (true? (core/await-joined (core/in-world source t) 5000 nil)))
+        (core/assoc-in-world! source [:model-state] 42)
+        (let [child (sp/fork-world! s source)]
+          (is (= 2 (sp/live-world-count s)))
+          (sp/release-world! s source)
+          (is (true? (core/await-complete source 5000 nil)))
+          (is (= 1 (sp/live-world-count s)))
+          (is (= 42 (core/get-in-world child [:model-state])))
+          ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+          (is (= [:ok nil] (deref closed 5000 nil)))
+          (is (core/complete? child))
+          (is (zero? (sp/live-world-count s)))
+          (is (= ::sp/session-closing
+                 (try (sp/fork-world! s root)
+                      (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+      (finally (core/release-world! root)))))
