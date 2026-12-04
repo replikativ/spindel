@@ -278,17 +278,24 @@
         (is (empty? (v/world-close-failures w)))))))
 
 (deftest withdrawal-after-terminal-before-callback
-  (let [owner (v/world {:slice-ms 0}) child (v/fork! owner)
-        op (v/close-world! owner child) seen (atom [])]
-    (v/host-call! owner
-                  (fn []
-                    (let [withdraw (v/observe-close! op #(swap! seen conj [:withdrawn %]))]
-                      (v/observe-close! op #(swap! seen conj [:delivered %]))
-                      (withdraw)
-                      (withdraw)
-                      (is (empty? @seen)))))
-    (is (= [[:delivered []]] @seen))
-    (v/release-world! owner)))
+  (with-turns
+    (fn [flush!]
+      (let [owner (v/world {:slice-ms 0}) child (v/fork! owner)
+            op (v/close-world! owner child) terminal (atom nil) seen (atom [])]
+        (v/observe-close! op #(reset! terminal %))
+        (flush! terminal some?)
+        (v/send-world! owner
+                       (fn []
+                         (let [withdraw (v/observe-close! op #(swap! seen conj [:withdrawn %]))]
+                           (v/observe-close! op #(swap! seen conj [:delivered %]))
+                           (withdraw)
+                           (withdraw)
+                           (is (empty? @seen)))))
+        (flush! seen seq)
+        (is (= [[:delivered []]] @seen))
+        (v/release-world! owner)
+        (flush! owner)
+        (is (= [[:delivered []]] @seen))))))
 
 (deftest unborn-abandonment-preserves-an-accepted-child-debt
   (with-turns
