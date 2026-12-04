@@ -38,11 +38,11 @@ The result is `[8 6]`. The parent has moved on to four. The child still sees thr
 ## A 60-second mental model
 
 - A **signal** holds an input. Change it with `reset!` or `swap!`.
-- A **spin** describes how to compute a value. Here `track` reads the signal, records a dependency, and returns an interval. `iv/get-new` reads its current endpoint. A JVM host can ask for the result with `value`; a JS host can receive it with `value-async`.
+- A **spin** describes how to compute a value. Here `track` reads the signal, records a dependency, and returns an interval. `iv/get-new` reads its current endpoint. A JVM host can ask for the result with `value`; both hosts can receive it with `value-async`.
 - A **task** starts eagerly and runs once. Use `await` inside its body when it needs another result before it can continue.
 - A **world** holds the state of those operations. `in-world` selects the child's copy of a handle. Discard a fork when the preview ends.
 
-Build the counter a line at a time, observe its changes, and try the same idea in a callback in [Getting started](docs/getting-started.md). Follow a dependency from its first read to its removal in [Concepts](docs/concepts.md).
+Build the counter a line at a time, observe its changes, and try the same idea in a callback in [Getting started](docs/getting-started.md). Write a cart with two spins and a one-shot task in [one portable Clojure namespace](docs/portable-spins.md). Follow a dependency from its first read to its removal in [Concepts](docs/concepts.md).
 
 ## Use this revision
 

@@ -5,9 +5,10 @@ Start with [Getting started](getting-started.md) for a runnable JVM example. [Co
 ## Read the guides in order
 
 1. [Getting started](getting-started.md) builds a counter you can observe at the REPL.
-2. [Concepts](concepts.md) follows a change through the dependency graph.
-3. [Forking](forking.md) asks what the same computation reads in two worlds.
-4. [Savepoints](savepoints.md) branches a running task at a choice.
+2. [Writing portable spins](portable-spins.md) composes a cart from two spins and a task in one JVM and ClojureScript namespace.
+3. [Concepts](concepts.md) follows a change through the dependency graph.
+4. [Forking](forking.md) asks what the same computation reads in two worlds.
+5. [Savepoints](savepoints.md) branches a running task at a choice.
 
 ## Using the engine
 

@@ -2,6 +2,8 @@
 
 Spindel's body macros transform effect sites so the engine can suspend a body and resume it later. Write these calls directly in a `spin`, `task`, or `aseq` body. Inside a regular callback, create a new body for effects or move the work into a lexical `loop`. Use `s/value` on the JVM or `s/value-async` from host code to request a result.
 
+For a worked example of composing bodies and calling them from either host, see [Writing portable spins](portable-spins.md).
+
 ## Await
 
 `(s/await h)` waits for a computation, task, deferred, or sequence position. A computation tracks the result it awaits and can re-run when that result changes. A task runs once. Use `(s/await-all handles)` for an input-ordered vector of results, or `(s/await-any handles)` for the first completion.
@@ -18,12 +20,12 @@ Spindel's body macros transform effect sites so the engine can suspend a body an
   (try
     (binding [s/*world* w]
       (let [temperature (s/signal 21)
-            fahrenheit (s/spin (+ 32 (* 9/5 (iv/get-new (s/track temperature)))))
+            fahrenheit (s/spin (+ 32 (/ (* 9 (iv/get-new (s/track temperature))) 5)))
             before (s/value fahrenheit)]
         (s/write! temperature 25)
         [before (s/value fahrenheit)]))
     (finally (s/release-world! w))))
-;; => [349/5 77N] (JVM)
+;; => [349/5 77] (JVM)
 ```
 
 ## Async sequences
@@ -70,7 +72,7 @@ A sequence operator takes a position and returns another position. This makes a 
 (defn high-readings-in-celsius [position]
   (->> position
        (sq/afilter #(>= (:fahrenheit %) 68))
-       (sq/amap #(assoc % :celsius (* 5/9 (- (:fahrenheit %) 32))))
+       (sq/amap #(assoc % :celsius (/ (* 5 (- (:fahrenheit %) 32)) 9)))
        (sq/take 2)))
 
 (let [w (s/world)]
@@ -83,7 +85,7 @@ A sequence operator takes a position and returns another position. This makes a 
         (s/close! source)
         (s/value readings)))
     (finally (s/release-world! w))))
-;; => [{:fahrenheit 68, :celsius 20N} {:fahrenheit 77, :celsius 25N}]
+;; => [{:fahrenheit 68, :celsius 20} {:fahrenheit 77, :celsius 25}]
 ```
 
 Swap in a fixture with `(sq/from-coll readings)` to run the same pipeline over a collection. Add `sq/reduce` to fold a finite sequence or `sq/into` to collect it. With an open stream, use `sq/take` when a consumer should finish after a known number of elements.
