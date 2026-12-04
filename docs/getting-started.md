@@ -35,11 +35,13 @@ The binding selects the world for both creations. `counter` and `doubled` are ha
                               (deliver initial result)))))]
   (try
     (let [before (deref initial 5000 :timeout)]
-      (s/write! counter 4)
+      (reset! counter 4)
       [before (deref updated 5000 :timeout)])
     (finally (stop!))))
 ;; => [6 8]
 ```
+
+Signals support the familiar atom operations. Here `(reset! counter 4)` calls `s/write!`. Use `(swap! counter inc)` for a read and update in one world operation.
 
 The first callback gets the current result. The write invalidates the computation's result and the observation keeps the spin in demand, so it recomputes and the callback receives `8`. The promises let the REPL wait for both deliveries with a timeout. An observation reports the newest pending result and can coalesce updates when writes come faster than delivery.
 
