@@ -58,3 +58,52 @@ The sequence namespace also provides `from-coll`, `amap`, `afilter`, `take`, `me
 ## Host operations
 
 Use `(s/sleep ms)` to park a body on a timer, `(s/offload f)` to run host work outside the world, and `(s/external start)` for a callback-driven operation. Use `(s/await-op op)` for a partial-cps operation that accepts success and error callbacks. See [Custom effects](custom-effects.md) for the external callback contract and [Savepoints](savepoints.md) for publishing a continuation.
+
+## Compose a stream of readings
+
+A sequence operator takes a position and returns another position. This makes a pull sequence and a push stream interchangeable as sources for a pipeline. Each stage pulls as needed. Use ordinary functions for pure transformations, or use `s/aseq` for a stage that needs to suspend.
+
+```clojure
+(require '[org.replikativ.spindel.core :as s]
+         '[org.replikativ.spindel.seq :as sq])
+
+(defn high-readings-in-celsius [position]
+  (->> position
+       (sq/afilter #(>= (:fahrenheit %) 68))
+       (sq/amap #(assoc % :celsius (* 5/9 (- (:fahrenheit %) 32))))
+       (sq/take 2)))
+
+(let [w (s/world)]
+  (try
+    (binding [s/*world* w]
+      (let [source (s/stream)
+            readings (sq/into [] (high-readings-in-celsius (s/position source)))]
+        (doseq [f [50 68 77 86]]
+          (s/append! source {:fahrenheit f}))
+        (s/close! source)
+        (s/value readings)))
+    (finally (s/release-world! w))))
+;; => [{:fahrenheit 68, :celsius 20N} {:fahrenheit 77, :celsius 25N}]
+```
+
+Swap in a fixture with `(sq/from-coll readings)` to run the same pipeline over a collection. Add `sq/reduce` to fold a finite sequence or `sq/into` to collect it. With an open stream, use `sq/take` when a consumer should finish after a known number of elements.
+
+## Read a result from host code
+
+A JVM command or test can block on `(s/value handle timeout-ms fallback)`. In a browser or Node.js, request a result with `s/value-async` and process it in the callback. The callback takes two arguments, `value` and `error?`. It may run immediately if the result is ready. When `error?` is true, the first argument is the error.
+
+```clojure
+(ns example.browser
+  (:require [org.replikativ.spindel.core :as s]))
+
+(defn read-status! [w report!]
+  (let [status (binding [s/*world* w]
+                 (s/task (s/sleep 10) :ready))]
+    (s/value-async status
+      (fn [value error?]
+        (if error?
+          (report! {:status :error :cause value})
+          (report! {:status value}))))))
+```
+
+Pass in a world owned by the app or route. The returned function withdraws the callback's wait. If the route also owns the world, release the world when the route closes to cancel its tasks. For a repeatedly changing computation, use `s/observe!` to subscribe instead of requesting a single result.

@@ -54,6 +54,47 @@ Handlers can subscribe to `sp/result-site`, `sp/error-site`, and `sp/abandoned-s
 
 `org.replikativ.spindel.trace/run` executes a session under a policy and records its site decisions. Supply `:anchor?` to choose which sites to retain or `:until` to stop at a pending site. `trace/replay` starts an independent execution from a retained anchor and applies a policy from there. Both return partial-cps operations. `trace/release!` gives back retained worlds and anchors, with an optional retained trace for anchors shared with another result.
 
+## Infer a latent value with Foerster
+
+Foerster uses savepoint sites to implement sequential Monte Carlo. A model specifies the prior with `sample` and scores the measured value with `observe`. At an observation barrier the SMC driver can copy more promising particle worlds from their saved continuations, then continue each copy independently. The model defines these sites and their addresses while the driver manages the session and its worlds. [Pinned Foerster source](https://github.com/replikativ/foerster/tree/0fd30b7ee2bed0afa803ed47d8300e7ee3798eff)
+
+This JVM recipe estimates an unknown location with a normal prior and one noisy reading of 2. Run `clojure` from `dev/scripts/weekly-perf/foerster` in the Spindel checkout. Its dependency file pins Foerster and uses the local Spindel checkout. [Benchmark dependencies](../dev/scripts/weekly-perf/foerster/deps.edn)
+
+```clojure
+(require '[org.replikativ.foerster.dist :as dist]
+         '[org.replikativ.foerster.effects :refer [observe sample]]
+         '[org.replikativ.foerster.inference.smc :as smc]
+         '[org.replikativ.foerster.measure :as measure]
+         '[org.replikativ.foerster.random :as random]
+         '[org.replikativ.spindel.core :as s])
+
+(defn location-model []
+  (s/task
+    (let [location (sample (dist/normal 0 1) :id :location)]
+      (observe (dist/normal location 1) 2.0 :id :reading)
+      location)))
+
+(random/set-seed! 22)
+(let [w (s/world)
+      result (promise)]
+  (try
+    (binding [s/*world* w]
+      ((smc/smc location-model 32 {:resample-threshold 1.0
+                                  :resampling :systematic})
+       #(deliver result [:ok %])
+       #(deliver result [:error %])))
+    (let [[status value] (deref result 10000 [:timeout])]
+      (case status
+        :ok {:particles (count (measure/get-particles value))
+             :resampled? (boolean (some :resampled? (:history value)))
+             :posterior-mean (:mean (measure/measure-stats value measure/get-value))}
+        :error (throw value)
+        :timeout (throw (ex-info "Foerster SMC timed out" {}))))
+    (finally (s/release-world! w))))
+```
+
+With this seed the run returns 32 particles and resamples at the observation. The estimated posterior mean is about 1.11 with 32 particles. The analytic posterior mean is 1. The small particle population makes this a demonstration of branching and resampling.
+
 ## Engine publications and limits
 
 For direct management, `s/install-handlers!` installs handlers for `(s/savepoint site payload)`. A handler receives a publication. Use `s/resume!` or `s/abandon!` on the original, `s/instantiate` and `s/activate!` on a branch, and `s/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
