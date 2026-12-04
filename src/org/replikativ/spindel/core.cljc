@@ -4313,59 +4313,60 @@
   (let [d (peek-row w x)]
     (when-not (validity-removed? w d) d)))
 
+(defn- idle-certificate [c]
+  ;; A fresh computation has no result to reuse, even when it has no reads.
+  (if (some? (g c rw/C-DONE-EPOCH)) (g c rw/C-VALIDITY) :invalid))
+
+(defn- finish-validation! [w c edges vs]
+  (s! c rw/C-IDLE false)
+  (s! c rw/C-VALIDITY nil)
+  (if (= :invalid vs)
+    ;; B2: a stale result needs a new epoch. A fresh row can start as is.
+    (when (some? (g c rw/C-DONE-EPOCH))
+      (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH))))
+    (let [ins (gm c rw/C-INS)]
+      (dotimes [i (count vs)]
+        (let [[x ver at base] (nth vs i)]
+          ;; A final debtor needs no edge (Z#51) or copy (SF4). A restored
+          ;; computation edge raises its creditor as in T6 (I12).
+          (when-not (final? (peek-row w x))
+            (let [d (rv w x)]
+              (when-not (and (comp? d) (not (raise-rank! w c d)))
+                (let [e (item-edge! w edges rw/EK-DEP c d at)]
+                  (s! e rw/E-SEEN ver)
+                  (s! e rw/E-BASE base)
+                  (aadd! ins e)))))))
+      (order-deps! ins)
+      (s! c rw/C-DONE-EPOCH (g c rw/C-EPOCH))))
+  ;; A task can consume the value without an edge. Rule R demotes the
+  ;; unreferenced computation again after the demanding item (§3.3).
+  (when (zero? (gl c rw/REFS)) (aadd! (g w rw/W-RQ) c)))
+
 (defn- validate!
-  "Idle `c` becomes live with restart edges when every debtor in its
-   validity still exists with the recorded version (Z#24); otherwise it
-   must run."
-  [w c edges]
-  (let [vs (g c rw/C-VALIDITY)
-        n (if (sequential? vs) (count vs) 0)
-        xs (when (pos? n) (mapv first vs))
-        ;; a fresh computation has no result to reactivate: its validity is
-        ;; not checked. Read-only until the first mismatch: only an idle
-        ;; computation debtor (validated in turn) is resolved for writing.
-        ok? (and (some? (g c rw/C-DONE-EPOCH))
-                 (not= :invalid vs)
-                 (loop [i 0]
-                   (or (== i n)
-                       (let [x (nth xs i)
-                             d (when x (peek-row w x))]
-                         (and d (not (validity-removed? w d))
-                              (let [d (if (and (comp? d) (g d rw/C-IDLE))
-                                        (let [d (rv w x)] (validate! w d edges) d)
-                                        d)]
-                                (and (== (long (nth (nth vs i) 1)) (gl d rw/VERSION))
-                                     (or (source? d) (live? d))))
-                              (recur (inc i)))))))]
-    (s! c rw/C-IDLE false)
-    (s! c rw/C-VALIDITY nil)
-    (if (and ok? (some? (g c rw/C-DONE-EPOCH)))
-      (let [ins (gm c rw/C-INS)]
-        (dotimes [i n]
-          ;; Z#51: a final debtor whose version still matches keeps the value
-          ;; valid but takes no edge (consumed, as T6/T10/Z#48)
-          ;; I12: a live computation debtor may have been raised while `c`
-          ;; was idle (I14): raise `c` above it as T6 does; a raise that
-          ;; meets `c` again would close a cycle, so that edge is dropped
-          (let [[_ ver at base] (nth vs i)
-                x (nth xs i)]
-            ;; SF4: a final debtor takes no edge, so it is not copied
-            (when-not (final? (peek-row w x))
-              (let [d (rv w x)]
-                (when-not (and (comp? d) (not (raise-rank! w c d)))
-                  (let [e (item-edge! w edges rw/EK-DEP c d at)]
-                    (s! e rw/E-SEEN ver)
-                    (s! e rw/E-BASE base)
-                    (aadd! ins e)))))))
-        (order-deps! ins)
-        (s! c rw/C-DONE-EPOCH (g c rw/C-EPOCH)))
-      ;; B2: an invalid idle computation with a result steps its epoch so it
-      ;; stays dirty while it runs; a fresh one needs no step.
-      (when (some? (g c rw/C-DONE-EPOCH))
-        (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))))
-    ;; a demand that consumes the value without an edge (a task's fast path)
-    ;; leaves it unreferenced: Rule R demotes it again (§3.3)
-    (when (zero? (gl c rw/REFS)) (aadd! (g w rw/W-RQ) c))))
+  "Validate an idle computation's certificate in read order (§3.4).
+   A suspended caller resumes at the same entry after its debtor wakes.
+   Debtors restored before a later mismatch have already taken their IDs."
+  [w root edges]
+  (loop [c root, vs (idle-certificate root), i 0, parents nil]
+    (if (and (not= :invalid vs) (< i (count vs)))
+      (let [[x ver] (nth vs i)
+            d (when x (peek-row w x))]
+        (cond
+          (or (nil? d) (validity-removed? w d))
+          (recur c :invalid 0 parents)
+
+          (and (comp? d) (g d rw/C-IDLE))
+          (let [child (rv w x)]
+            (recur child (idle-certificate child) 0 (cons [c vs i] parents)))
+
+          (and (== (long ver) (gl d rw/VERSION)) (or (source? d) (live? d)))
+          (recur c vs (inc i) parents)
+
+          :else (recur c :invalid 0 parents)))
+      (do
+        (finish-validation! w c edges vs)
+        (when-let [[parent entries index] (first parents)]
+          (recur parent entries (long index) (next parents)))))))
 
 (defn- link-host-demand! [w kind cb d]
   (if (and (comp? d) (g d rw/C-IDLE))
