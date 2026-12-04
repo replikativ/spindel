@@ -1,5 +1,7 @@
 (ns ^:ansatz/lean spindel.progress.react
-  "Obligations P8 and P6. P8: the reactivation worklist (§3.4 step 3, `react-loop` in spindel.engine) empties within
+  "Fuel bounds for the original parent-first walk and the read-only readiness check.
+  Reactive demand now uses the ordered worklist proved in spindel.progress.validation.
+  The parent-first worklist (`react-loop` in spindel.engine) empties within
   its fuel `react-fuel` (2 + the number of validity entries), kernel-checked (Init only).
 
   `react-run8` is `react-loop` with the leftover queue (`react-run8-world`: same world); `react-done w d`

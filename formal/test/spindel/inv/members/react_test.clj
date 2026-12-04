@@ -248,8 +248,13 @@
             c (row bad :comps 5), result (engine/demand-reactive bad 5)]
         (is (false? (engine/valid-idle bad c)))
         (is (false? (:idle (row result :comps 5))))
-        (is (true? (:idle (row result :comps 6))))
-        (is (= (:edges bad) (:edges result)))
+        ;; Validation wakes debtor 6 before discovering that the caller's
+        ;; expected version 999 is stale. Its restored edge survives here.
+        (is (false? (:idle (row result :comps 6))))
+        (is (= [11 6 3 4 8] ((juxt :id :creditor :debtor :at :seen) (row result :edges 11))))
+        (is (= (inc (:next-id bad)) (:next-id result)))
+        (check-world result)
+        (check-held-member bad result)
         (is (= 2 (:epoch (row result :comps 5))))))))
 
 (deftest independently-reject-malformed-preconditions

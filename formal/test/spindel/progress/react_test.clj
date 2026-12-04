@@ -9,13 +9,13 @@
             [spindel.state :as s]
             [spindel.engine :as en]
             [spindel.progress.react :as rx]
-            [spindel.validation :as validation]
             [spindel.progress.validation]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 
 (def theorems '[react-run8-world ck8-react-edges vm-react vm8-react-one react-run8-done vm-le-all react-done-ok
-                useen-add valid-ex-done init-bound valid-done-ok validation-fuel-suffices])
+                useen-add valid-ex-done init-bound valid-done-ok
+                validate-jobs-preserves well-formed-demand-reactive validation-result-worklist validation-fuel-suffices])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]
@@ -31,7 +31,9 @@
                          (if (or (not d0?) (it/d0-ok? w x) (> k 50)) x (recur (inc k)))))
                 w2 (:world (en/world-step w item))]
             (doseq [c (:comps w2)]
-              (is (true? (rx/react-done w2 (:id c))) (str "react-done seed " seed " run " run " step " i " comp " (:id c))))
+              (is (true? (rx/react-done w2 (:id c))) (str "react-done seed " seed " run " run " step " i " comp " (:id c)))
+              (is (empty? (:jobs (en/validation-result w2 (:id c))))
+                  (str "validation jobs seed " seed " run " run " step " i " comp " (:id c))))
             (recur (inc i) w2)))))))
 
 (deftest react-done-random
@@ -62,6 +64,15 @@
               w (reduce (fn [w _] (step! w [18 r [prev] 0 1 (:next-id w) []])) w (range m))
               w (step! w [20 r 1 (+ 6 i) false])]
           (recur (inc i) w c (conj obs ob) (conj cs c)))))))
+(deftest immediate-demand-skips-worklist-budget
+  (let [[w top] (p6-chain 0 1)]
+    (with-redefs [en/validate-tail-fuel
+                  (fn [_] (throw (ex-info "A completed first visit requested a worklist budget" {})))]
+      (doseq [id [3 top]]
+        (let [walk (en/validation-result w id)]
+          (is (= w (:world walk)))
+          (is (empty? (:jobs walk))))))))
+
 (deftest p6-validity-chain
   (let [[w top obs cs] (p6-chain 3 4)
         w (reduce (fn [w ob] (step! w [5 ob])) w (reverse obs))
@@ -70,7 +81,7 @@
     (is (every? :idle (filter #((set cs) (:id %)) (:comps w))) "all four demoted")
     (is (true? (en/valid-idle w c)) "valid within the fuel (each idle computation expanded once)")
     (is (true? (rx/valid-done w c)) "P6 flag")
-    (let [walk (validation/validation-result w top)]
+    (let [walk (en/validation-result w top)]
       (is (empty? (:jobs walk)) "debtor-first restoration finishes within its own fuel")
       (is (= (frequencies cs) (frequencies (:seen walk))) "each idle computation was expanded once"))
     (let [w2 (step! w [4 top 1 (:next-id w)])

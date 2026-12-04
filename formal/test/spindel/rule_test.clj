@@ -214,6 +214,24 @@
           (is (some? (find-row w3 :runs r2)) "kept by its cleanup entry")
           (is (some? (find-row w3 :sources x)) "the finalizer ref is kept"))))))
 
+(deftest demotion-records-the-read-order
+  (let [root s/root-scope-id
+        [c w] (add-comp s/empty-world root :result ok-result)
+        ;; Two dependencies share a site. Allocate the last one at an
+        ;; earlier site, as can happen when validation restores edges.
+        [w reads] (reduce (fn [[w reads] site]
+                            (let [[x w] (add-source w root)
+                                  [e w] (add-edge w s/ek-dep c x)]
+                              [(s/edge-upd w e #(assoc % :has-seen true :seen 0 :at site))
+                               (conj reads [e x])]))
+                          [w []] [2 2 1])
+        [a b d] (map second reads)]
+    (is (= [[b 2] [a 2] [d 1]] (mapv (juxt :debtor :at) (r/validity-of w c))))
+    (doseq [[e _] reads]
+      (let [unread (s/edge-upd w e #(assoc % :has-seen false))]
+        (is (= [0] (mapv :debtor (r/validity-of unread c)))
+            "an unread edge anywhere invalidates the entire certificate")))))
+
 (deftest demote-unobserved-computation
   (doseq [[handles result] [[0 no-result] [1 no-result] [0 ok-result] [1 ok-result]]]
     (testing (str "handles " handles " result " (:tag result))
