@@ -673,3 +673,52 @@
         (finally
           (deliver register true)
           (core/release-world! root))))))
+
+(deftest close-detaches-from-a-busy-root
+  (doseq [release-root? [false true]]
+    (let [root (core/world)
+          s (sp/open! root)
+          entering (promise)
+          leave (promise)
+          closed (promise)]
+      (try
+        (core/seal! root)
+        (future (core/host! root #(do (deliver entering true) (deref leave 5000 nil))))
+        (is (true? (deref entering 5000 nil)))
+        (when release-root? (core/release-world! root))
+        (is (= :submitted
+               (deref (future ((sp/close! s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+                              :submitted)
+                      1000 nil)))
+        (is (not (realized? closed)))
+        (deliver leave true)
+        (is (= [:ok nil] (deref closed 5000 nil)))
+        (if release-root?
+          (is (core/released? root))
+          (do (is (core/sealed? root))
+              (is (nil? (sp/session root)))))
+        (finally
+          (deliver leave true)
+          (core/release-world! root))))))
+
+(deftest failed-close-submission-can-be-retried
+  (doseq [engine-op [#'core/on-complete #'core/release-world!]]
+    (let [root (core/world)
+          parked (promise)
+          first-close (promise)
+          second-close (promise)
+          failure (ex-info "submission refused" {})
+          s (sp/open! root {:handlers {:park #(deliver parked %)}})]
+      (try
+        (sp/start! s #(task (sp/savepoint :park nil)))
+        (let [w (:savepoint/world (sp/fork (deref parked 5000 nil)))]
+          (with-redefs-fn
+            {engine-op (fn [& _] (throw failure))}
+            #((sp/close! s) (fn [v] (deliver first-close [:ok v]))
+              (fn [e] (deliver first-close [:error e]))))
+          (is (= [:error failure] (deref first-close 5000 nil)))
+          (is (false? (core/complete? w)))
+          ((sp/close! s) #(deliver second-close [:ok %]) #(deliver second-close [:error %]))
+          (is (= [:ok nil] (deref second-close 5000 nil)))
+          (is (core/complete? w)))
+        (finally (core/release-world! root))))))

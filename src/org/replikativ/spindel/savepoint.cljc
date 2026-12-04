@@ -161,7 +161,7 @@
 ;; release, and the entry stays until the world physically completes.
 (defrecord Session [root task lifecycle fork-indices waiting])
 
-(declare finish-close!)
+(declare finish-close! notify-close!)
 
 (defn- with-admission [s op f]
   (core/require-body!)
@@ -172,13 +172,27 @@
                       {:type ::session-closing :operation op})))
     (try (f)
          (finally
-           (swap! state update :admitted dec)
-           (finish-close! s)))))
+           (when (= :closing (:phase (swap! state update :admitted dec)))
+             (finish-close! s))))))
 
 (defn- request-release! [s w]
-  (core/on-complete w #(do (swap! (:lifecycle s) update :worlds dissoc w)
-                           (finish-close! s)))
-  (core/release-world! w))
+  (let [state (:lifecycle s)]
+    (try
+      (core/on-complete w #(when (= :closing (:phase (swap! state update :worlds dissoc w)))
+                             (finish-close! s)))
+      (core/release-world! w)
+      nil
+      (catch #?(:clj Throwable :cljs :default) e
+        ;; A failed submission can still have queued the observer or the
+        ;; release. Keep ownership until completion, and let a later call
+        ;; retry the idempotent release and install another observer.
+        (let [[before _] (swap-vals! state
+                                     #(if (contains? (:worlds %) w)
+                                        (-> % (assoc-in [:worlds w] false) (assoc :waiters []))
+                                        %))]
+          (when (contains? (:worlds before) w)
+            (run! #(notify-close! % [:error e]) (:waiters before))
+            [e]))))))
 
 (defn- register-worlds! [s ws]
   (let [[before _] (swap-vals! (:lifecycle s)
@@ -563,7 +577,8 @@
                                    (assoc-in state [:worlds w] true)
                                    state)))]
     (when (false? (get-in before [:worlds w]))
-      (request-release! s w)))
+      (when-let [[error] (request-release! s w)]
+        (throw error))))
   nil)
 
 (defn- notify-close! [[resolve reject] [tag error]]
@@ -610,23 +625,24 @@
   "Returns a CPS operation `(fn [resolve reject])` that closes the session.
    Once invoked, it refuses new work. All callers resolve after every
    child world the session made has physically completed, including
-   children already being released. The root belongs to the caller."
+   children already being released. A failed child release submission
+   rejects the waiting callers and can be retried by calling close again.
+   The root belongs to the caller."
   [s]
   (fn [resolve reject]
     (core/require-body!)
     (let [waiter [resolve reject]
           [before _] (swap-vals! (:lifecycle s)
                                  (fn [{:keys [phase] :as state}]
-                                   (case phase
-                                     :closed state
-                                     :open (-> state
-                                               (assoc :phase :closing)
-                                               (update :worlds update-vals (constantly true))
-                                               (update :waiters conj waiter))
-                                     (update state :waiters conj waiter))))]
-      (case (:phase before)
-        :closed (notify-close! waiter (:outcome before))
-        :open (do (doseq [[w releasing?] (:worlds before) :when (not releasing?)]
-                    (request-release! s w))
-                  (finish-close! s))
-        nil))))
+                                   (if (#{:open :closing} phase)
+                                     (-> state
+                                         (assoc :phase :closing)
+                                         (update :worlds update-vals (constantly true))
+                                         (update :waiters conj waiter))
+                                     (cond-> state (= :detaching phase) (update :waiters conj waiter)))))]
+      (if (= :closed (:phase before))
+        (notify-close! waiter (:outcome before))
+        (do (doseq [[w releasing?] (:worlds before) :when (not releasing?)]
+              (request-release! s w))
+            (when (#{:open :closing} (:phase before))
+              (finish-close! s)))))))
