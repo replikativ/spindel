@@ -722,15 +722,13 @@ source (§4.3), by the innermost open explicit scope, and by the stable run
 order of close failures (§5.1). A renaming of ids does not stand in for
 contiguity: a sibling's id allocated inside an item can later be held by the
 world (a transferred child), between two of the item's ids.
-**Engine obligation, open (L2-1b):** the engine still draws an item's ids one
-at a time from the shared counter, so on a parallel executor a sibling world's
-allocation can fall inside an item. Allocating each item's ids as one block
-(one `getAndAdd` of the item's exact count) is scheduled as a separate engine
-change. A block is necessary, not sufficient: the model's results apply to an
-engine run only when the engine's transitions also match the model's in the
-number of ids, their roles and their assignment order. Two serial mismatches
-remain (T6 task awaits on signals and T8 nested restoration order, L2-1b), and their
-readings are chosen in that change.
+**Engine correspondence, open (L2-1b).** Multi-id items reserve their
+exact block with one update of the family counter. Fixed-size items reserve
+up front. T6, T8 and T22 stage their edges under the world gate and stamp
+them after the count is known. Applying the model's results to an engine run
+also requires the same count, roles and assignment order. The remaining T8
+mismatch includes both the order of restored edge ids and the count when
+validation stops at an invalid parent after reactivating a debtor (§3.4, L2-1b).
 
 **Finalizer state (Z#66 slice 1).** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
@@ -969,10 +967,11 @@ activations and resources keep their lifecycle.
   only its basis.
 
 **Validation (R#3).** Demand on an idle computation `C`, by `await`,
-`observe`, `dep` or adoption, first validates it, recursively in rank order:
-1. Every computation debtor in `validity` is validated first, salsa-style.
-   A debtor that is dirty, or has a run in progress, counts as **changed**.
-   Validation therefore never waits.
+`observe`, `dep` or adoption, first validates it by walking its stored
+`validity` entries in order:
+1. An idle computation debtor is validated recursively when its entry is
+   reached. A debtor that is dirty, or has a run in progress, counts as
+   **changed**. Validation therefore never waits.
 2. `C` is valid iff every debtor still exists with the recorded version.
    Existence is the validating world's: the debtor is not removed there
    (own rows by Rule R; inherited rows only before the cut). A validity
@@ -983,10 +982,13 @@ activations and resources keep their lifecycle.
 3. **Valid, and the demand is reactive** (`observe` or `dep`):
    - `C` is reactivated: `idle := false` and `done-epoch := epoch`;
    - it gets `dep` edges on its `validity` debtors whose `cont` is
-     **restart**, with baselines equal to the recorded state; a debtor
-     that is final gets no edge (Z#51);
+     **restart**, with the recorded effect sites and baselines. The edge ids
+     follow the validity entry order, after the recursive checks and any
+     debtor restorations. A debtor that is final gets no edge (Z#51);
    - a later change re-runs `C` from the beginning.
-4. **Invalid:** `C` is re-run (T11).
+4. **Invalid:** `C` is re-run (T11). Debtors successfully restored earlier
+   in the walk have already taken their edge ids. Rule R can demote those
+   debtors again in the same item.
 
 Each idle computation is validated at most once per demand: validating
 it clears its idle flag, so every later path reaches it as non-idle and
@@ -1449,7 +1451,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T3 | `create-comp(id, inputs, body)` | **Absent id:** a `fresh` computation is created. **Present, equal inputs** (the conservative capture comparison, formalism §1.6): it is adopted. **Present, different inputs (W#5):** body and inputs are replaced at the same id, and the change is handled exactly like a write to `C`'s rerun source. Marking (§4.5.1) dirties `C`'s transitive dependents. `C.epoch += 1`, and the replacement run starts from the body (restart). An idle entry is replaced by a `fresh` one. In every case the creator records `C` (§5.2) before Rule R. |
 | T4 | `spawn(body, local)` | Creates task `K` owned per §5.2 and starts its run (fresh stamp, run scope with parent `K.owner` when the owner is a scope; a task owned by a computation gets a run scope without parent, Z#26). `K.local := local ∨ local(K.owner)` (Z#77). Refused (`::fork-local`) when `local` and the creator is a computation run. |
 | T5 | `start(C)` | **Applies to:** first demand of a fresh computation in its creation epoch, with no predecessor, dep edges or adoption state. A computation records whether it has ever started, including across demotion and fork. A subsequent demand that needs a run uses T11 even if its first run retired without a result at the creation epoch. The new run starts from the body, with a fresh stamp and `R.epoch := C.epoch`. |
-| T6 | `await(R, ds, mode)` | **Admission:** the await operands must be public awaitable handles. T17 installs the sole waiter on its private resource. **Activation:** an activation `A = {run R, mode, slots, remaining = |ds|, cont}` is created. Its id is always allocated, even when the fast path fills every slot in the same commit and `A` is removed at once (Z#28). **Member edges:** repeated occurrences of a debtor share one member edge and retain their own slot indices. This also applies when a ready deferred consumes its wait edge in the same commit. Wiring a reused dep edge for an accepted await clears its delivered read (`seen := nil`). Only a delivery to this run sets it again. An undelivered member stays wired for invalidation and keeps its interval baseline (value and version, §4.4). In a computation, each debtor's `dep` edge at this site (`at`) is reused or created, with `C` as creditor; in a task, and for consuming operations, a `wait` edge is created with `A` as creditor. **Demand:** debtors that are not running are demanded (T5, or T11 if `needs-run`). The awaiting slice ends here, and the demanded debtor's first slice is the next step; running that slice on the host stack implements this suspend–run–resume sequence (I10). **Fast path:** a member whose debtor is `live` or final fills its slot in the same commit, but only while `A` is unresolved and its run is current (§4.5.4). Once a fill resolves `A` (any fill of an `any`, the first `err` of an `all`, the last fill of a `one`/`all`), a later ready member fills nothing. In a computation, its `dep` edge stays with `C` as a loser's does, and it does not invalidate `C`. **Baseline:** a `dep` member on a signal or cell records the debtor's current value and version at the site when its edge is created. A re-await at the same site re-arms the edge and keeps that baseline (Z#22). **`one`/`all`:** the run resumes when `remaining = 0`; an `all` activation also resumes at its first `err` slot, with that error, and its unfilled members are treated as `any` losers (fail-fast, Z#61). **`any`:** the first filled slot resumes it; loser `wait` edges are removed, and loser tasks created by `R` for this await that have no other creditor are cancelled (T14). Loser computations keep `C`'s `dep` edges, because they are dependencies of `C`. Filling slot `i` removes the entry `(E, i)` from `A.members` (X#4, Z#7). On resume, `A` is removed; `wait` members are removed with it, and `dep` members stay with `C` (W#2). |
+| T6 | `await(R, ds, mode)` | **Admission:** the await operands must be public awaitable handles. T17 installs the sole waiter on its private resource. **Activation:** an activation `A = {run R, mode, slots, remaining = |ds|, cont}` is created. Its id is always allocated, even when the fast path fills every slot in the same commit and `A` is removed at once (Z#28). **Member edges:** repeated occurrences of a debtor share one member edge and retain their own slot indices. This also applies to a transient task wait member for a snapshot signal read or a ready deferred. The member takes one id per distinct debtor, and the commit retains no edge for it. Wiring a reused dep edge for an accepted await clears its delivered read (`seen := nil`). Only a delivery to this run sets it again. An undelivered member stays wired for invalidation and keeps its interval baseline (value and version, §4.4). In a computation, each debtor's `dep` edge at this site (`at`) is reused or created, with `C` as creditor; in a task, and for consuming operations, a `wait` edge is created with `A` as creditor. **Demand:** debtors that are not running are demanded (T5, or T11 if `needs-run`). The awaiting slice ends here, and the demanded debtor's first slice is the next step; running that slice on the host stack implements this suspend–run–resume sequence (I10). **Fast path:** a member whose debtor is `live` or final fills its slot in the same commit, but only while `A` is unresolved and its run is current (§4.5.4). Once a fill resolves `A` (any fill of an `any`, the first `err` of an `all`, the last fill of a `one`/`all`), a later ready member fills nothing. In a computation, its `dep` edge stays with `C` as a loser's does, and it does not invalidate `C`. **Baseline:** a `dep` member on a signal or cell records the debtor's current value and version at the site when its edge is created. A re-await at the same site re-arms the edge and keeps that baseline (Z#22). **`one`/`all`:** the run resumes when `remaining = 0`; an `all` activation also resumes at its first `err` slot, with that error, and its unfilled members are treated as `any` losers (fail-fast, Z#61). **`any`:** the first filled slot resumes it; loser `wait` edges are removed, and loser tasks created by `R` for this await that have no other creditor are cancelled (T14). Loser computations keep `C`'s `dep` edges, because they are dependencies of `C`. Filling slot `i` removes the entry `(E, i)` from `A.members` (X#4, Z#7). On resume, `A` is removed; `wait` members are removed with it, and `dep` members stay with `C` (W#2). |
 | T7 | `track(R, X)` | **Domain:** `X` is a signal or a cell; otherwise it is refused (Z#17). Inside a computation: a `dep` edge per §4.4, read immediately if current. A stale track wires its source as a singleton await (T6/T9) and parks without delivering an interval. Inside a task: a snapshot read with no edge, which allocates nothing (Q1, Z#19). |
 | T8 | `observe(host, d, cb)` / `unobserve` | Adds or removes an `observe` edge with `seen = none`; validates `d` if it is idle. **Initial delivery (Z#15):** when `d` can be read at once, its current `(value, version)` is delivered in the same commit: a signal or cell; a deferred or link once delivered or closed (closed without a value: `err ::closed`, Z#53); a completed task; a `live` computation. Otherwise `d` is demanded (T5, or T11) and the first delivery happens when it settles changed (an open deferred or link: at its delivery). A stream is not observed: the callback gets `err` (C0). **Consuming sources** (mailbox, semaphore, Z#54) have no observer contract: observing one is not refused, the engine delivers its raw state once at registration (the queue, the permit count) and none on a post, take, acquire or release, and an observer must not rely on either. |
 | T9 | `fire(E, result)` | Requires `E` to be `armed`; then `E` becomes `fired`. **`wait` edge:** coherent result delivery from a computation requires that computation to be `live`. Fill the activation's slot at the index recorded with the member (Z#7); a member listed at several indices fills all of them. **`dep` edge** of `C`: if `E` is a member of an activation of `C`'s current run, fill the slot (delivery) and re-arm `E` per §4.2. Otherwise this is an invalidation (§4.5.3), and `E` stays `fired` as a re-entry point. **`savepoint` edge (X#6):** fill its activation's slot, resume the run once if it is still parked on that activation (Z#50; otherwise the fire is refused), and remove the edge; the publication keeps only its basis. **`observe` edge:** per §4.2; it stays `armed` (Z#9). **Slots:** a filled activation resumes per T6, only if its run is parked on it (Z#50). If its run is stale, the slot is not filled (§4.5.4). |
@@ -2625,9 +2627,9 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      Ids an item draws but does not record (a body fork's transient carrier
      resource, activation and edge) are not checked.
      The replay compares ids exactly where it reads them. The generated
-     programs run on a controlled executor that serializes allocation. For
-     the recorded samples, the recorded fields agree with replay and the
-     scanned arms show the stated triples (formal/docs/readings.md L2-1b).
+     programs run on a controlled executor that serializes allocation. The
+     scanned arm samples show the stated triples. Strict replay also records
+     the T8 order and count discrepancies (formal/docs/readings.md L2-1b).
      A recording exposes an allocation gap only when the gap changes a
      checked field or an allocator cut, so the samples do not certify
      per-item contiguity (§2, Ids) or serialized execution.

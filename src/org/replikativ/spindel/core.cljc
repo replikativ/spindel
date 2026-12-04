@@ -293,6 +293,15 @@
   #?(:clj (let [^java.util.concurrent.atomic.AtomicLong n (g w rw/W-NEXT)] (.getAndIncrement n))
      :cljs (let [n (g w rw/W-NEXT) id (aget n 0)] (aset n 0 (inc id)) id)))
 
+(defn- alloc-ids!
+  "Reserve an item's contiguous ids. Returns the first id."
+  ^long [w ^long n]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong counter (g w rw/W-NEXT)]
+            (.getAndAdd counter n))
+     :cljs (let [counter (g w rw/W-NEXT) id (aget counter 0)]
+             (aset counter 0 (+ id n))
+             id)))
+
 (defn- peek-id ^long [w]
   #?(:clj (let [^java.util.concurrent.atomic.AtomicLong n (g w rw/W-NEXT)] (.get n))
      :cljs (aget (g w rw/W-NEXT) 0)))
@@ -418,9 +427,10 @@
                                   (java.util.concurrent.atomic.AtomicLong. 2)]
                             :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
        (s! w rw/W-HOOK hook))
-     (s! w rw/ID (alloc-id! w))
-     (s! w rw/W-EPOCH (rw/epoch (g w rw/ID) 0 (g w rw/W-FAMILY)))
-     (s! w rw/W-ROOT (new-scope w (alloc-id! w) :root nil))
+     (let [id (alloc-ids! w 2)]
+       (s! w rw/ID id)
+       (s! w rw/W-EPOCH (rw/epoch id 0 (g w rw/W-FAMILY)))
+       (s! w rw/W-ROOT (new-scope w (inc id) :root nil)))
      (lt/register-world! (g w rw/W-FAMILY) w (g w rw/ID) (g w rw/W-WATCHES) 0 request-atom-sweep!)
      w)))
 
@@ -1400,24 +1410,15 @@
 ;; ---------------------------------------------------------------------------
 ;; Edges
 
-(declare link-id!)
-
-(defn- link!
-  "A new edge on `debtor`. It retains the debtor (§3.2) and demands it when
-   its creditor is demanded."
+(defn- attach-edge!
+  "Wires an edge under its world's gate. Dynamic items assign its id after
+   all of their edges have been wired, before delivery, commit or callbacks."
   [w kind cred debtor at]
-  (link-id! w (alloc-id! w) kind cred debtor at))
-
-(defn- link-id!
-  "`link!` with an id allocated earlier (to keep the model's id order)."
-  [w id kind cred debtor at]
   (let [e (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/E-SIZE)
-        outs (gm debtor rw/OUTS)
-        host? (or (== kind rw/EK-OBSERVE) (and (== kind rw/EK-WAIT) (fn? cred)))]
+        outs (gm debtor rw/OUTS)]
     (s! e rw/TYPE rw/T-EDGE)
-    (s! e rw/ID id)
     (s! e rw/E-KIND kind)
-    (s! e rw/E-CRED (if host? host-cred cred))
+    (s! e rw/E-CRED cred)
     (s! e rw/E-DEBTOR debtor)
     (s! e rw/E-AT at)
     (s! e rw/E-ARMED true)
@@ -1426,11 +1427,49 @@
     (aadd! outs e)
     (ref-inc! debtor)
     (when (demands? w e) (hot-inc! w debtor))
-    (when host?
-      (s! e rw/E-ORIGIN (g w rw/ID))
-      (hs/mput! (or (g w rw/W-HOST-CBS) (let [m (hs/vmap)] (s! w rw/W-HOST-CBS m) m)) id cred)
-      (hs/mput! (roots-map w) (id-of e) e))
-    (register! w e)))
+    e))
+
+(defn- publish-host-edge! [w e cb]
+  (let [id (id-of e)]
+    (s! e rw/E-ORIGIN (g w rw/ID))
+    (hs/mput! (or (g w rw/W-HOST-CBS) (let [m (hs/vmap)] (s! w rw/W-HOST-CBS m) m)) id cb)
+    (hs/mput! (roots-map w) id e))
+  e)
+
+(defn- stamp-edge! [w e id]
+  (s! e rw/ID id)
+  (register! w e))
+
+(defn- link-id!
+  "Links and publishes an edge whose id was already reserved."
+  [w id kind cred debtor at]
+  (let [host? (or (== kind rw/EK-OBSERVE) (and (== kind rw/EK-WAIT) (fn? cred)))
+        e (attach-edge! w kind (if host? host-cred cred) debtor at)]
+    (stamp-edge! w e id)
+    (when host? (publish-host-edge! w e cred))
+    e))
+
+(defn- link!
+  "A new edge on `debtor`. It retains the debtor (§3.2) and demands it when
+   its creditor is demanded."
+  [w kind cred debtor at]
+  (link-id! w (alloc-id! w) kind cred debtor at))
+
+(defn- item-edge! [w edges kind cred debtor at]
+  (let [e (attach-edge! w kind cred debtor at)]
+    (aadd! edges e)
+    e))
+
+(defn- finish-edge-block!
+  "Reserve prefix ids and one id per edge in item order. A nil edge consumes
+   its id without leaving a row. No staged row escapes the world gate."
+  ^long [w edges ^long prefix]
+  (let [n (acount edges)
+        first-id (alloc-ids! w (+ prefix n))]
+    (dotimes [i n]
+      (when-let [e (anth edges i)]
+        (stamp-edge! w e (+ first-id prefix i))))
+    first-id))
 
 (defn- linked? [w e]
   (let [outs (g (rv w (g e rw/E-DEBTOR)) rw/OUTS)
@@ -1671,11 +1710,11 @@
   [w]
   (when-let [m (g w rw/W-RUN-ROWS)] (when (pos? (hs/msize m)) (hs/mcopy m))))
 
-(defn- new-run! [w x epoch]
+(defn- new-run! [w id x epoch]
   (let [r (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) rw/R-SIZE)]
     (s! r rw/TYPE rw/T-RUN)
-    (s! r rw/ID (alloc-id! w))
-    (s! r rw/R-SCOPE (alloc-id! w))          ; run scope id; T4/T5/T11 order: run, scope
+    (s! r rw/ID id)
+    (s! r rw/R-SCOPE (inc (long id)))          ; run scope id; T4/T5/T11 order: run, scope
     (s! r rw/R-OF x)
     (s! r rw/R-EPOCH epoch)
     (s! r rw/R-ACT rw/ACT-ACTIVE)
@@ -2413,7 +2452,7 @@
       ;; A forced restart cut all the old edges above. An empty INS
       ;; after that cut is not evidence of a fresh T5 demand.
       (let [t5? (and initial? (not restart?) (nil? e))
-            r (new-run! w c epoch)
+            r (new-run! w (alloc-ids! w 2) c epoch)
             ;; E is consumed in this commit (T11): re-armed with its delivery
             go (if (and e k)
                  (let [d (rv w (g e rw/E-DEBTOR))]
@@ -2556,7 +2595,7 @@
   "The dep edge of `c` at site `at` on `d`: reused when the prefix already
    has it, otherwise created. Returns [edge reused?]. Computation debtors
    have already passed T6's cycle check."
-  [w r c d at k ek]
+  [w r c d at k ek edges]
   (let [unread (g c rw/C-UNREAD)]
     (if-let [e (when unread (revisit-dep! w c d at unread))]
       (do (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
@@ -2564,7 +2603,9 @@
           [e true])
       (do (when (and (comp? d) (not (raise-rank! w c d)))
             (throw (ex-info "admitted dependency violates I12" {})))
-          (let [e (link! w rw/EK-DEP c d at)]
+          (let [e (if edges
+                    (item-edge! w edges rw/EK-DEP c d at)
+                    (link! w rw/EK-DEP c d at))]
             (s! e rw/E-CONT k) (s! e rw/E-ERRK ek)
             (aadd! (gm c rw/C-INS) e)
             (s! r rw/R-CURSOR (inc (gl r rw/R-CURSOR)))
@@ -2768,7 +2809,7 @@
             (not (current? c r)) (await-group! [x] :one k ek true)
             :else
             (let [at (next-at! r)
-                  [e reused?] (site-edge! w r c x at (reentrant-k r k) ek)
+                  [e reused?] (site-edge! w r c x at (reentrant-k r k) ek nil)
                   v (g x rw/X-VALUE)
                   b (when-not reused? (adoption-baseline! w c at x))
                   old (if reused? (g e rw/E-BASE) (when b (g b rw/E-BASE)))
@@ -2984,7 +3025,7 @@
             (ek (cycle-ex x d)))
         (let [x (rv w (g r rw/R-OF))
               at (next-at! r)
-              aid (alloc-id! w)
+              edges (alist)
               n (long (count ds))
               by-debtor (when (> n 1) (hs/imap))
               members (object-array n)
@@ -2997,7 +3038,7 @@
           ;; The member edges all leave x, so none can create a new path to x.
           (dotimes [i n]
             (let [d (row-of (nth ds i))]
-              (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))))
+              (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d edges))))
           ;; A repeated debtor shares its first slot's member, including an
           ;; edge-less ready read whose member ID was consumed immediately.
           (dotimes [i n]
@@ -3005,7 +3046,7 @@
                   first-i (when by-debtor (hs/mget by-debtor d))]
               (cond
                 (some? first-i) (aset members i (aget members first-i))
-                in-comp? (let [[e reused?] (site-edge! w r x d at kk ek)]
+                in-comp? (let [[e reused?] (site-edge! w r x d at kk ek edges)]
                            (when (or track? reused?) (s! e rw/E-TRACK track?))
                            ;; §4.4: an interval has a baseline exactly when
                            ;; its site saw an earlier version. A re-awaited
@@ -3024,16 +3065,17 @@
                            ;; §4.4: the re-await's own edge now retains the suffix debtor.
                            (when-not reused? (adoption-baseline! w x at d))
                            (aset members i e))
-                (and (source? d) (not (deferred? d))) nil       ; a task reads a signal once
-                (settled? d) (alloc-id! w)                      ; consumed at once (Z#28)
-                :else (aset members i (link! w rw/EK-WAIT nil d at)))
+                (or (and (source? d) (not (deferred? d))) (settled? d))
+                (aadd! edges nil)                               ; consumed at once (Z#28)
+                :else (aset members i (item-edge! w edges rw/EK-WAIT nil d at)))
               (when-let [edge (aget members i)]
                 ;; slot-fill! finds a member's slot by its edge.
                 (s! edge rw/E-SLOT (if (some? first-i) -1 i)))
               (when (and by-debtor (nil? first-i))
                 (hs/mput! by-debtor d i))))
       ;; Fast path: settled members fill their slots in this commit.
-          (let [remaining (volatile! n)
+          (let [aid (finish-edge-block! w edges 1)
+                remaining (volatile! n)
                 winner (volatile! nil)
                 deliver? (or (not in-comp?) (current? x r))]
             (dotimes [i n]
@@ -3112,37 +3154,39 @@
     (let [w (processing-world*)
           x (rv w (g r rw/R-OF))
           at (next-at! r)
-          aid (alloc-id! w)
-          ;; read-only unless it validates or links (SF4)
-          d (let [p (row-view-of w h)]
-              (if (and (comp? p) (g p rw/C-IDLE))
-                (let [d (row-of h)] (validate! w d) d)
-                p))]
-      (let [e (cond (and (source? d) (not (deferred? d))) nil   ; a task reads a signal once
-                    (settled? d) (do (alloc-id! w) nil)          ; consumed at once (Z#28)
-                    :else (link! w rw/EK-WAIT nil (row-of h) at))]
-        (if (nil? e)
-          ;; Fast path: the member fills its slot in this commit
-          (let [res (debtor-result d)]
-            (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
-            (continue! res k ek))
-          (let [members (object-array 1)
-                _ (aset members 0 e)
-                a (new-activation! w aid r :one k ek members (object-array 1) 1)]
-            (s! e rw/E-CRED a)
-            (park! r a)
-            (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
-            (notify-blocked! x 0)
-            ;; Demanded debtors run on the host stack (I10).
-            (when-not (act-done? a) (demand! w (row-of h)))
-            (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
-              (do (s! r rw/R-SLICE true)
-                  (set-active! r)
-                  (commit! w [:schedule (g r rw/ID)])
-                  (continue! (g a rw/A-RESULT) k ek))
-              (do (s! a rw/A-INLINE false)
-                  (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
-                  nil))))))
+          p (row-view-of w h)
+          edges (when (and (comp? p) (g p rw/C-IDLE)) (alist))
+          ;; Read-only unless it validates or links (SF4).
+          d (if edges (let [d (row-of h)] (validate! w d edges) d) p)
+          ready? (or (and (source? d) (not (deferred? d))) (settled? d))
+          aid (if edges
+                ;; The member id comes after all restored edges, even when consumed.
+                (do (aadd! edges nil) (finish-edge-block! w edges 1))
+                (alloc-ids! w 2))
+          e (when-not ready?
+              (link-id! w (+ aid (if edges (acount edges) 1)) rw/EK-WAIT nil (row-of h) at))]
+      (if (nil? e)
+        ;; Fast path: the member fills its slot in this commit
+        (let [res (debtor-result d)]
+          (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
+          (continue! res k ek))
+        (let [members (object-array 1)
+              _ (aset members 0 e)
+              a (new-activation! w aid r :one k ek members (object-array 1) 1)]
+          (s! e rw/E-CRED a)
+          (park! r a)
+          (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
+          (notify-blocked! x 0)
+          ;; Demanded debtors run on the host stack (I10).
+          (when-not (act-done? a) (demand! w (row-of h)))
+          (if (and (g a rw/A-RESUMED) (== rw/ACT-ACTIVE (gl r rw/R-ACT)) (run-current? w r))
+            (do (s! r rw/R-SLICE true)
+                (set-active! r)
+                (commit! w [:schedule (g r rw/ID)])
+                (continue! (g a rw/A-RESULT) k ek))
+            (do (s! a rw/A-INLINE false)
+                (when (g a rw/A-RESUMED) (aadd! (g w rw/W-RESUME) a))
+                nil)))))
     (unwind! ek)))
 
 (declare consume-effect!)
@@ -3871,10 +3915,10 @@
     (if-let [w (processing-world*)] (assoc v 1 (public-position w (nth v 1))) v)
     v))
 
-(defn- debtor-row [w type size owner key at handles]
+(defn- debtor-row [w id type size owner key at handles]
   (let [x (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) size)]
     (s! x rw/TYPE type)
-    (s! x rw/ID (alloc-id! w))
+    (s! x rw/ID id)
     (s! x rw/OUTS (alist))
     (s! x rw/REFS 0)
     (s! x rw/HOT 0)
@@ -3886,7 +3930,7 @@
     x))
 
 (defn- new-comp! [w owner key at inputs body handles]
-  (let [c (debtor-row w rw/T-COMP rw/C-SIZE owner key at handles)]
+  (let [c (debtor-row w (alloc-id! w) rw/T-COMP rw/C-SIZE owner key at handles)]
     (s! c rw/C-INPUTS inputs)
     (s! c rw/C-BODY body)
     (s! c rw/C-EPOCH 1)
@@ -4132,7 +4176,7 @@
       h)))
 
 (defn- new-task! [w owner key at inputs body handles]
-  (let [k (debtor-row w rw/T-TASK rw/K-SIZE owner key at handles)]
+  (let [k (debtor-row w (alloc-ids! w 3) rw/T-TASK rw/K-SIZE owner key at handles)]
     (s! k rw/K-BODY body)
     ;; the captures are compared only to adopt a computation's task (§5.2);
     ;; elsewhere they are not kept (a running task would retain them, e.g. a
@@ -4144,7 +4188,7 @@
 (defn- start-task!
   "A task's run, starting from `frame` (its creator's bindings)."
   [w k frame]
-  (let [r (new-run! w k 0)]
+  (let [r (new-run! w (inc (id-of k)) k 0)]
     (s! r rw/R-BIND frame)
     (aadd! (g w rw/W-START) r)
     r))
@@ -4273,7 +4317,7 @@
   "Idle `c` becomes live with restart edges when every debtor in its
    validity still exists with the recorded version (Z#24); otherwise it
    must run."
-  [w c]
+  [w c edges]
   (let [vs (g c rw/C-VALIDITY)
         n (if (sequential? vs) (count vs) 0)
         xs (when (pos? n) (mapv first vs))
@@ -4288,7 +4332,7 @@
                              d (when x (peek-row w x))]
                          (and d (not (validity-removed? w d))
                               (let [d (if (and (comp? d) (g d rw/C-IDLE))
-                                        (let [d (rv w x)] (validate! w d) d)
+                                        (let [d (rv w x)] (validate! w d edges) d)
                                         d)]
                                 (and (== (long (nth (nth vs i) 1)) (gl d rw/VERSION))
                                      (or (source? d) (live? d))))
@@ -4309,7 +4353,7 @@
             (when-not (final? (peek-row w x))
               (let [d (rv w x)]
                 (when-not (and (comp? d) (not (raise-rank! w c d)))
-                  (let [e (link! w rw/EK-DEP c d at)]
+                  (let [e (item-edge! w edges rw/EK-DEP c d at)]
                     (s! e rw/E-SEEN ver)
                     (s! e rw/E-BASE base)
                     (aadd! ins e)))))))
@@ -4323,6 +4367,15 @@
     ;; leaves it unreferenced: Rule R demotes it again (§3.3)
     (when (zero? (gl c rw/REFS)) (aadd! (g w rw/W-RQ) c))))
 
+(defn- link-host-demand! [w kind cb d]
+  (if (and (comp? d) (g d rw/C-IDLE))
+    (let [edges (alist)
+          e (item-edge! w edges kind host-cred d 0)]
+      (validate! w d edges)
+      (finish-edge-block! w edges 0)
+      (publish-host-edge! w e cb))
+    (link! w kind cb d 0)))
+
 ;; ---------------------------------------------------------------------------
 ;; Demand
 
@@ -4334,7 +4387,10 @@
   [w d]
   (cond
     (comp? d)
-    (do (when (g d rw/C-IDLE) (validate! w d))
+    (do (when (g d rw/C-IDLE)
+          (let [edges (alist)]
+            (validate! w d edges)
+            (when (pos? (acount edges)) (finish-edge-block! w edges 0))))
         (when (and (needs-run? w d) (eligible? w d))
           (if (or (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
                   ;; a watch callback of a write in that slice
@@ -5499,12 +5555,16 @@
 ;; ---------------------------------------------------------------------------
 ;; Host API
 
-(defn- new-source! [w kind v owner key at]
-  (let [x (debtor-row w rw/T-SOURCE rw/X-SIZE owner key at 1)]
-    (s! x rw/X-KIND kind)
-    (s! x rw/X-VALUE v)
-    (s! x rw/X-OPEN true)
-    (register! w x)))
+(defn- new-source!
+  ([w kind v owner key at]
+   (let [id (if (== rw/SRC-STREAM (long kind)) (alloc-ids! w 2) (alloc-id! w))]
+     (new-source! w kind v owner key at id)))
+  ([w kind v owner key at id]
+   (let [x (debtor-row w id rw/T-SOURCE rw/X-SIZE owner key at 1)]
+     (s! x rw/X-KIND kind)
+     (s! x rw/X-VALUE v)
+     (s! x rw/X-OPEN true)
+     (register! w x))))
 
 (defn- own-source!
   "Records a source owned by scope `sc`, weakly: the scope closes it if it
@@ -5640,25 +5700,23 @@
           (if-let [r (valid-run)]
             (let [w (processing-world*)
                   at (next-at! r)
-                  aid (alloc-id! w)
+                  aid (alloc-ids! w 2)
                   deliver? (run-current? w r)]
               (cond
                 (and deliver? (available? x))
                 (let [v (consume! x)]
-                  (alloc-id! w)                             ; the consumed wait edge
                   (s! x rw/VERSION (inc (gl x rw/VERSION)))
                   (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
                   (k v))
         ;; Z#57: closed and empty, nothing can arrive: fail at once, like a
         ;; waiter woken by the close (Z#53)
                 (and deliver? (closed? x))
-                (do (alloc-id! w)                           ; the consumed wait edge
-                    (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
+                (do (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
                     (ek (closed-ex)))
                 :else
                 (let [members (object-array 1)
                       a (new-activation! w aid r :one k ek members (object-array 1) 1)
-                      e (link! w rw/EK-WAIT a x at)]
+                      e (link-id! w (inc aid) rw/EK-WAIT a x at)]
                   (aset members 0 e)
                   (hs/dq-push! (deque x rw/X-WAITERS) e)
                   (park! r a)
@@ -5778,11 +5836,12 @@
    index] (f nil for a push link; stream-id nil: the link's own ID). It is
    retained by its positions and the chain that reaches it. It makes no
    item: the operation that creates it commits it (C0, one item each)."
-  [w spec top]
-  (let [x (new-source! w rw/SRC-LINK nil (rv w (g w rw/W-ROOT)) 0 0)
-        spec (if (nil? (nth spec 3)) (assoc spec 3 (g x rw/ID)) spec)]
-    (s! x rw/X-REALIZE spec)
-    (if top (do (bind-handle! top x) top) (do (s! x rw/HANDLES 0) (handle! w x)))))
+  ([w spec top] (new-link! w spec top (alloc-id! w)))
+  ([w spec top id]
+   (let [x (new-source! w rw/SRC-LINK nil (rv w (g w rw/W-ROOT)) 0 0 id)
+         spec (if (nil? (nth spec 3)) (assoc spec 3 id) spec)]
+     (s! x rw/X-REALIZE spec)
+     (if top (do (bind-handle! top x) top) (do (s! x rw/HANDLES 0) (handle! w x))))))
 
 (defn- handle-id [h] (g (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 
@@ -5927,7 +5986,10 @@
   ([w-or-opts] (if (and (map? w-or-opts) (not (record? w-or-opts))) (stream (source-world) w-or-opts) (stream w-or-opts nil)))
   ([w {:keys [id]}]
    (create-source-top! w rw/SRC-STREAM nil
-                       (fn [x] (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id (g x rw/ID)) 0] nil))))))
+                       (fn [x]
+                         (let [sid (id-of x)]
+                           (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id sid) 0]
+                                                       nil (inc sid))))))))
 
 (defn- end-stream!
   "Realizes the stream's tail as the end, or with the error `err`, inside the
@@ -6162,9 +6224,8 @@
                    (if (stream? d)
                      ;; a stream is read through its positions (as value-async, C0)
                      (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-                     (let [e (link! w rw/EK-OBSERVE cb d 0)]
+                     (let [e (link-host-demand! w rw/EK-OBSERVE cb d)]
                        (vreset! ev e)
-                       (when (and (comp? d) (g d rw/C-IDLE)) (validate! w d))
                        (deliver-observe! w e)
                        (commit! w [:observe (g d rw/ID) [:opaque cb] (g e rw/ID)])
                        (demand! w d)))))))
@@ -6718,15 +6779,14 @@
                :else
           ;; T22 allocates the host-wait edge first (the model's order); a
           ;; debtor that is settled consumes it at once, so no edge row is made.
-               (let [eid (alloc-id! w)
-                     idle? (and (comp? d) (g d rw/C-IDLE))]
+               (let [idle? (and (comp? d) (g d rw/C-IDLE))]
                  (if (and (not idle?) (settled? d))
-                   (do (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-                       (commit! w [:host-await (g d rw/ID) eid]))
+                   (let [eid (alloc-id! w)]
+                     (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                     (commit! w [:host-await (g d rw/ID) eid]))
                    (let [d (rv w x)
-                         e (link-id! w eid rw/EK-WAIT cb d 0)]
+                         e (link-host-demand! w rw/EK-WAIT cb d)]
                      (vreset! ev e)
-                     (when idle? (validate! w d))
                      (if (settled? d)
                        (do (fire-wait! w e)
                            (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
@@ -6908,8 +6968,8 @@
 
 (defn- new-resource!
   "T17: an outstanding resource owned by `r`, with `at = R.effect-index`."
-  [w r kind at]
-  (let [z (debtor-row w rw/T-RES rw/Z-SIZE r 0 at 0)]
+  [w id r kind at]
+  (let [z (debtor-row w id rw/T-RES rw/Z-SIZE r 0 at 0)]
     (s! z rw/Z-KIND kind)
     (s! z rw/Z-PHASE rw/Z-ARMED)
     (hs/oset-add! (armed-set w) (id-of z) z)
@@ -7014,11 +7074,12 @@
   [r kind k ek start!]
   (let [w (processing-world*)
         at (next-at! r)
-        z (new-resource! w r kind at)
-        aid (alloc-id! w)
+        zid (alloc-ids! w 3)
+        z (new-resource! w zid r kind at)
+        aid (inc zid)
         members (object-array 1)
         a (new-activation! w aid r :one k ek members (object-array 1) 1)
-        e (link! w rw/EK-WAIT a z at)]
+        e (link-id! w (inc aid) rw/EK-WAIT a z at)]
     (aset members 0 e)
     (park! r a)
     (s! a rw/A-INLINE false)
@@ -7949,9 +8010,10 @@
    allocated and before anything else changes: its throw leaves only that
    id unused."
   ([w] (fork-world* w nil))
-  ([w init]
+  ([w init] (fork-world* w init nil))
+  ([w init reserved-id]
    (let [c (copy-live-world w)
-         id (alloc-id! w)
+         id (or reserved-id (alloc-id! w))
          st (when init (init id))
          armed (g w rw/W-ARMED)
          o (rw/epoch-ordinal (g w rw/W-EPOCH))
@@ -8053,9 +8115,9 @@
    basis's lineage, whose tokens keep the versions it needs. Born with all
    its birth fields (E4: unborn, its pending activation `act`, its owner, its
    initial world state), not yet published to its family (`publish-world!`)."
-  [b act owner state]
+  [b act owner state reserved-id]
   (let [c (copy-live-world b)
-        id (alloc-id! b)]
+        id (or reserved-id (alloc-id! b))]
     (share-token! b)
     (s! c rw/ID id)
     (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
@@ -8863,9 +8925,8 @@
                     owner (current-scope! w r)            ; F2: materialized before the boundary
             ;; in the child the effect is a resource its run arms, fired and acknowledged at
             ;; once: the ids in T17's order (resource, activation, wait edge)
-                    _ (alloc-id! w)
-                    aid (alloc-id! w)
-                    _ (alloc-id! w)
+                    zid (alloc-ids! w 4)
+                    aid (inc zid)
                     a (new-activation! w aid r :one k ek (object-array 1) (object-array 1) 0)
                     eidx (gl r rw/R-EIDX)]
         ;; the child's view: the run resumed at the effect with its delivery
@@ -8879,7 +8940,7 @@
                 (unregister! w a)                 ; a delivery carrier, not a parked activation
                 ;; built privately: published to its family only once the fork
                 ;; has committed (§8.1 F7), so no maintenance enters it before
-                (let [child (fork-world* w)]
+                (let [child (fork-world* w nil (+ zid 3))]
                   (own-child! w owner child true)
           ;; the parent takes the delivery back and continues on its own copy
                   (remove-row! (g w rw/W-RESUME) a)
@@ -9159,7 +9220,7 @@
      (let [initial (g b rw/W-STATE)
            st (if init-state (with-instance-initializer init-state initial) initial)
            act (:act pub)]
-       (publish-instance! (instance-world* b act owner st) b act owner)))))
+       (publish-instance! (instance-world* b act owner st nil) b act owner)))))
 
 (declare consume-pending)
 
@@ -9226,7 +9287,12 @@
                                 (mapv (fn [i] (if-let [init (init-of i)] (init initial) initial)) indices))
                               indices)
                             (mapv (constantly initial) indices))
-                   instances (mapv #(instance-world* basis act owner %) states)]
+                   n (count states)
+                   instances (if (pos? n)
+                               (let [id (alloc-ids! basis n)]
+                                 (mapv (fn [i state] (instance-world* basis act owner state (+ id i)))
+                                       (range n) states))
+                               [])]
                (reset! state :consumed)
                (s! (rv w run) rw/R-FINS nil)    ; the continuation lives on in the instances only
                (commit! w [:consume act k])
