@@ -7609,8 +7609,9 @@
 
 (defn on-joined
   "C1c: calls `(cb)` once, after the gate, when task `h` is complete: done,
-   its run retired, and everything its run scope owned gone (its child tasks
-   and explicit scopes; not computations, nor forks it owns: stage B). At
+   its run retired, and its run scope removed. A fork counted on that scope
+   or a nested scope holds it until the fork completes or is collected.
+   Computations created by the body join at world completion. At
    once if it is, or if its world is complete (a task that never runs again,
    as in an unborn instance, is abandoned with its world). Makes no row, edge
    or handle; accepted after release. Returns a fn that withdraws it."

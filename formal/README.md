@@ -1,14 +1,48 @@
 # Formal model of the engine
 
-A machine-checked model of the engine in `src/org/replikativ/spindel/` and of its specification
-`docs/engine-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
-kernel and tactics in Clojure syntax). Every namespace is checked by the ansatz kernel when it loads;
-there is no `sorry`, `admit` or axiom of its own, and only Lean's `Init` is used (no Mathlib).
-`spindel.trust-test` walks the kernel dependency closure of the headline theorems: it holds no `sorryAx`
-and only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`; `sys-reach-rinv` needs
-`propext` only), and the test pins each headline's statement and the meaning of the definitions it
-mentions. The model is not part of the spindel jar (`build.clj` packages `src/` only). The ansatz
-version is pinned in `deps.edn`.
+A proof about Spindel starts with something a caller can observe. We describe
+that observation in a model, give rules for how the model takes a step, and
+ask whether the rules allow an outcome the specification forbids. A forked
+signal gives us a small example that reaches all the way to a runtime test.
+
+## From a forked signal to a proof
+
+Take the [signal initially holding 10](../docs/engine-spec.md#which-value-does-a-fork-inherit).
+Its parent writes 20 and another caller forks the parent. Delay the child's
+first read until after both operations. If the fork took its cut first, what
+stops that read from picking up the parent's new value?
+
+**Start with meaning.** In the semantic model, a world contains tables of rows.
+A fork gives the child the signal value at the cut. Updating the parent then
+leaves the child's value alone. The [semantic theorem](src/spindel/layer2/fork_signal.clj)
+works out both orders for one root-owned signal created in an otherwise empty
+world. It quantifies over the old and new model payloads, so 10 and 20 are
+just one instance.
+
+**Now account for storage.** The engine can share storage across worlds. The
+child may first look up the row after the parent changes it. The
+[MVCC theorem](src/spindel/layer2/fork_write.clj) asks what that lookup returns
+in the physical model. It starts in a reachable state with an active source,
+an existing writable row and an admissible fork. Writing before the cut gives
+the child the new value. Writing after the cut gives it the value the source
+read before the write. Each theorem establishes its result in its own model.
+
+**Try the same observation in the engine.** The [JVM test](test/spindel/oracle/fork_write.clj)
+places the write before the fork, between the fork and read, and after the
+read. It runs each order with ordinary ingress and with the operations before
+the read queued behind a held gate. It compares the child's first value and
+two parent observations with executable MVCC. The parent read before the
+child read matters because a host write can return while its commit is pending.
+
+The remaining question is whether *every* observable runtime history admits a
+legal history of the semantic model. That requires relating the runtime's
+queues, gates and callbacks to model steps, and showing that physical rows
+continue to represent the corresponding semantic rows across operations.
+[Runtime linearizability](#runtime-linearizability) records the open obligations.
+
+For the general argument within one world, start with
+[how a step preserves the invariant](#how-the-step-proof-works). For the
+assumptions behind a particular guarantee, use the [proof status table](STATUS.md).
 
 ## What is proved, in plain words
 
@@ -18,13 +52,14 @@ operation): the item's raw transition (spec §5.1), then Rule R to normalization
 leaves the world unchanged.
 
 - `inv w` is the single top invariant of a world (`spindel.top`), a conjunction of executable Bool
-  predicates that together state the invariants of spec §6 (table below).
+  predicates for the modeled clauses of spec §6 (table below).
 - `inv-empty`: the empty world satisfies `inv`.
 - `inv-step`: every item, accepted or refused, keeps `inv`; the only premise is `inv w`.
 - `inv-bump`: skipping an id keeps `inv` (the worlds of a family share one allocator, so a world's
   `next-id` jumps past the ids its siblings take).
 - `reach-inv`: every world reachable from the empty world by steps and skips (`WorldReach`) satisfies
-  `inv`.
+  `inv`. Lexical cleanup steps T23–T26 have their own local lemmas. Extending this
+  reachability argument to histories containing those steps remains open.
 - `l5-safety-total` (L5, safety half): in an unreleased world satisfying the invariant where no slice can
   run, a demanded computation that is waiting has in its cone a blocked dependency, a computation that can be
   run, or a parked task that is not blocked. In a released world L5 is vacuous (spec §6 L5; docs/readings.md
@@ -62,9 +97,9 @@ fork's fourth id (the child world) is a spec requirement checked by traced repla
 constructor takes the child index as an independent argument. The completion predicate
 (k + 2) and the publication's wait edge (z + 2) rely on it. The theorems apply to an engine run only when the
 engine's transitions match the model's in the number of ids, their roles and their assignment order. That
-correspondence is open (`docs/readings.md` L2-1b, "Trust boundary" below). The engine draws an item's ids one at a
-time, so a sibling's allocation can fall inside an item. Even with contiguous blocks, two serial mismatches are known
-(T6 id counting, T8 nested restoration order).
+correspondence remains open for nested reactivation (T8). The engine reserves multi-id blocks
+atomically. Strict replay still finds differences in which edges get restored and which ids they
+receive. The [trust boundary](#trust-boundary) describes the witnesses.
 
 **Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every MVCC state reachable by
 `MReach` (whose premises are assumptions on the engine, not derived from `SysReach`), every active
@@ -591,6 +626,16 @@ is a candidate), which is not proved for reachable worlds and which no headline 
 
 ## Trust boundary
 
+A machine-checked model of the engine in `src/org/replikativ/spindel/` and of its specification
+`docs/engine-spec.md`, written in the [ansatz](https://github.com/replikativ/ansatz) DSL (Lean 4's
+kernel and tactics in Clojure syntax). Every namespace is checked by the ansatz kernel when it loads;
+there is no `sorry`, `admit` or axiom of its own, and only Lean's `Init` is used (no Mathlib).
+`spindel.trust-test` walks the kernel dependency closure of the headline theorems: it holds no `sorryAx`
+and only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`; `sys-reach-rinv` needs
+`propext` only), and the test pins each headline's statement and the meaning of the definitions it
+mentions. The model is not part of the spindel jar (`build.clj` packages `src/` only). The ansatz
+version is pinned in `deps.edn`.
+
 - **Kernel.** Every statement is checked by the ansatz kernel (a port of Lean 4's) when its namespace
   loads. Generated theorems (the tree's) are checked like hand-written ones.
 - **Model against spec.** The model's predicates and transitions are read against
@@ -609,19 +654,14 @@ is a candidate), which is not proved for reachable worlds and which no headline 
   completion reads its run scope at k + 2 (`ledger/task-srow`), a publication names its wait edge z + 2.
   Contiguity is necessary but not sufficient. The theorems carry over to an engine run only when each of the
   engine's transitions matches the model's in the number of ids it takes, their roles and the order in which they
-  are assigned. That correspondence is open. Two gaps are known:
-  - *Parallel executors.* The engine draws an item's ids one at a time from the family's shared counter, so a
-    sibling world's allocation can fall inside an item.
-  - *Serial runs with contiguous blocks.* T6 counting: a task's `await-all [d d]` on a delivered deferred takes a
-    consumed id per slot where the model takes one per distinct debtor, and a task awaiting a signal takes no
-    member id where the model allocates a transient wait edge. T8 nested restoration order: the engine restores a
-    validated debtor's edges before its caller's (debtor-first, as spec §3.4 states), and the model restores the
-    caller's first.
-
-  These are correspondence gaps, not counterexamples to the kernel theorems. Block allocation and a chosen spec
-  reading for each serial mismatch are the follow-up engine PR. The oracle compares exact ids where it reads them:
-  on the controlled executor of the generated programs and on the fields the fixed recorded samples carry. It does
-  not certify serialized execution, and it has not compared the two serial examples.
+  are assigned. The engine reserves a multi-id block with one update of the family counter.
+  For T6, the runtime counts a repeated debtor once and reserves the transient member id for a ready
+  signal. The remaining T8 discrepancy appears when observation reactivates nested idle computations.
+  The engine follows §3.4 and restores a valid debtor's edges before its caller's. The model checks
+  the caller's validity first and can assign those ids in the opposite order. If a later input makes
+  the caller invalid, the engine can already have restored an edge and spent its id. With a pinned
+  debtor that edge can remain live. Strict replay records all three cases in
+  [the model readings](docs/readings.md) under L2-1b.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
   (1,133 steps of 54 samples covering 44 of the 52 `Item` kinds, `rerun` included; worlds below 6k
@@ -638,6 +678,7 @@ is a candidate), which is not proved for reachable worlds and which no headline 
 From this directory (ansatz comes from Clojars; the proofs need a large stack, set in the aliases):
 
 ```bash
+clojure -M:oracle '{:fork-write? true}'          # the six fork/write histories above
 clojure -M:test -n spindel.oracle-test          # engine logs against the model
 clojure -M:test -n spindel.top-test             # layer-1 headline; loads all of layer 1
 clojure -M:test -n spindel.layer2.sys-test      # layer 2; loads layer 1 and layer 2
