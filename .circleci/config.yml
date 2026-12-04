@@ -155,11 +155,8 @@ jobs:
           name: Formal model, proofs and engine-log oracle (formal/)
           command: cd formal && timeout 40m clojure -M:test
       - run:
-          name: Generated engine oracle smoke
-          command: cd formal && timeout 15m clojure -M:oracle '{:count 32 :seconds 300}'
-      - run:
-          name: Bounded source write and host fork conformance
-          command: cd formal && timeout 15m clojure -M:oracle '{:fork-write? true}'
+          name: Bounded fork/write schedules and generated engine oracle smoke
+          command: cd formal && timeout 15m clojure -M:oracle '{:fork-write? true}' '{:count 32 :seconds 300}'
       - run:
           name: Generated engine replay determinism smoke
           command: cd formal && timeout 15m clojure -M:oracle '{:determinism? true :count 32 :seconds 300}'

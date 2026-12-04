@@ -424,7 +424,7 @@
         (core/release-world! w)
         (core/await-complete w 2000 ::timeout)))))
 
-(defn -main [& [arg]]
+(defn- run-check! [arg]
   (let [options (if arg (edn/read-string arg) {})
         summary (cond
                   (:fork-write? options)
@@ -456,3 +456,7 @@
     (prn summary)
     (when-not (= :pass (:status summary))
       (System/exit 1))))
+
+(defn -main [& args]
+  (doseq [arg (or (seq args) [nil])]
+    (run-check! arg)))
