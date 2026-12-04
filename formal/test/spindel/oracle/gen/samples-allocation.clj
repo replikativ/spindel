@@ -2,7 +2,7 @@
 ;; clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-allocation.clj
 (ns samples-allocation
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [await await-all spin task track]]
+  (:require [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -71,6 +71,29 @@
           (core/release-world! fork)
           (assert (= true (core/await-complete fork 5000 ::timeout))))))))
 
+(defn- unread-dependency! [w]
+  (let [ready (core/signal 1)
+        pending (core/deferred)
+        source (core/signal 2)
+        debtor (spin (iv/get-new (track source)))
+        owner (spin (await-any [pending ready]) (await debtor))]
+    ;; The losing await-any dependency never delivered a version. Even though
+    ;; debtor did, the next observation must rerun the owner.
+    (dotimes [_ 2]
+      (observe-once! owner 2)
+      (core/host-call! w (constantly nil)))))
+
+(defn- repeated-restoration! [w]
+  (let [left (core/signal 1)
+        right (core/signal 2)
+        a (spin (iv/get-new (track left)))
+        b (spin (iv/get-new (track right)))
+        total (spin (+ (await a) (await b)))]
+    ;; The third observation uses the certificate made from restored edges.
+    (dotimes [_ 3]
+      (observe-once! total 3)
+      (core/host-call! w (constantly nil)))))
+
 (defn- check-restored-site! []
   (let [w (core/world {:slice-ms nil})]
     (try
@@ -96,6 +119,8 @@
         (core/release-world! w)
         (assert (= true (core/await-complete w 5000 ::timeout)))))))
 
+(record! "restore-unread" unread-dependency!)
+(record! "restore-repeated" repeated-restoration!)
 (record! "task-signal" task-read!)
 (record! "restore-valid" #(restore! % false))
 (record! "restore-stale" #(restore! % true))
