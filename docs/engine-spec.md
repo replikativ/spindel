@@ -35,6 +35,11 @@ inherits, how it treats fork-local work, and which scope owns the child.
 The [formal walkthrough](../formal/README.md#from-a-forked-signal-to-a-proof)
 follows the two possible inherited values through the models and the JVM test.
 
+Within one world, a different question arises when a reader leaves and later
+returns. [What happens when the observer comes back?](#what-happens-when-the-observer-comes-back)
+follows a signal through two computations and shows when the engine can reuse
+their results.
+
 ## Structure
 
 Sections 1–7 describe one world. The state tables name what a step can read
@@ -445,6 +450,60 @@ suffix sites get the same `at` as in the predecessor.
 
 ## 3. Retention
 
+### What happens when the observer comes back?
+
+Suppose an open signal `S` holds `7`. A computation `D` tracks `S` and
+returns its value. Another computation `C` awaits `D` and adds one. A host
+observes `C` and receives `8`. What must the world remember to deliver
+the next update? What can it forget when the observer leaves?
+
+The observation (T8) is a root. Starting from it, the engine can follow
+three edges. The host observes `C`, `C` depends on `D`, and `D` depends
+on `S`. Each dependency names a creditor that consumed a value and a
+debtor that supplied it. A write travels in the other direction. The
+engine finds the dependencies on `S`, marks affected computations, and
+can deliver a new coherent value to the observer under §4.5.
+
+Now withdraw the observer. Assume both runs have finished, their host
+handles remain in scope, and there are no other observers, waiters or pins.
+Rule R removes the active dependency edges as the computations go idle.
+In this example their caches remain available. Each cache records its
+result and the versions its body consumed. A write to `S` during this
+interval causes neither body to run. A host handle lets the caller ask
+for a value again. Keeping that handle creates no subscription.
+
+**Observe again with the inputs unchanged.** T8 registers the new observer,
+then validates `C`. To check the recorded version of `D`, the engine first
+checks `D` against `S`. It restores the dependency from `D` to `S`, then
+the dependency from `C` to `D`. The observer receives `8` a second time.
+Neither body reruns. A later change to `S` can again reach the observer.
+
+**Observe again after one input changed.** Give `C` a second input, a signal
+`T` initially holding `1`, and let it return the sum of `T` and `D`.
+The first observation is still `8`. After withdrawal, write `2` to `T`.
+In the recorded example the validation walk reaches `D` first and restores
+its edge to `S`. Then it finds the changed version of `T`. The old result
+of `C` is stale. Its next run returns `9`. The edge already allocated while
+checking `D` counts even if Rule R removes it in the same commit. This is
+why §3.4 specifies the order of the walk as well as its Boolean result.
+
+**Pin an intermediate computation.** In a third example `C` awaits `D`
+only when `T` is zero, and otherwise returns `9`. After withdrawal, pin
+the idle `D`, change `T` to `1`, and observe `C` again. The walk restores
+`D`'s edge before `C` discovers the change and takes its other branch.
+The pin now keeps `D` and its restored edge in the graph. Writing `8` to
+`S` leaves `D` dirty. Its body has still run only once. A pin supplies a
+retention root (T20). An observer or waiter supplies demand for a result.
+Cleanup storage has a third purpose. A finalizer can retain a source it
+must release without subscribing to changes in that source (§3.2).
+
+The JVM [witness generator](../formal/test/spindel/oracle/gen/samples-allocation.clj)
+records these three histories as `restore-valid`, `restore-stale` and
+`restore-pinned`. The [replay tests](../formal/test/spindel/oracle_test.clj)
+compare the model and runtime at the second observation, including the
+edge identities and the next available ID. The [model readings](../formal/docs/readings.md)
+explain the scope and current results of that comparison.
+
 ### 3.1 Roots
 
 1. the world root scope, also after the world is released: it is never
@@ -475,9 +534,10 @@ these edges:
 - **No downward scope edges.** A scope does not keep its child scopes
   alive. A run scope is reachable only from its run. Open explicit scopes are
   roots.
-- A computation is retained only by **demand**: an edge on it, a `basis`
-  membership of a live computation, or a pin. Its owner scope does not keep
-  it. A task is retained by its owner scope while it runs.
+- An edge on a computation, a `basis` membership of a live computation,
+  or a pin can keep that computation in `live(W)`. Its owner scope
+  supplies no such retention. A pin alone schedules no rerun. A task is
+  retained by its owner scope while it runs.
 - **Creations.** A run keeps no extra reason for what it created.
   Running tasks are kept by their owner scope, and demanded computations
   by their edges. The body's reference to a creation is a handle, so a
@@ -603,10 +663,11 @@ G1 records which carriers production can collect.
   - It *must* be dropped when it is not `held`, unless it is the tombstone of
     a run in cleanup (§3.2), which keeps it until its last unretired run
     retires.
-- **A source** that is `held` is admitted, whether referenced or not
- ; a referenced one is also in `live`. It remains because the host
-  may still write it. It is removed at `handles = 0` (T19). A source cannot
-  be recomputed, so it is never dropped by policy.
+- **A source** that is `held` is admitted. A source reached from a root
+  also belongs to `live(W)`. For an own source, the end of its last handle
+  generation (T19) removes handle-based admission. Rule R removes the
+  row once all its retention reasons have ended. A source cannot be
+  recomputed, so it is never dropped by cache eviction.
 - **A completed, `held` task** keeps only its result.
 - **A publication with `handles > 0`** keeps its basis pages (§8.2). While
   its edge is armed it is a root (§3.1); once the edge is gone it keeps

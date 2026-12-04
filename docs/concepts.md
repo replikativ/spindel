@@ -20,7 +20,7 @@ Creating `doubled` gives you a handle. Calling `s/value` adds a one-shot host wa
 
 `s/observe!` creates a continuing edge from the host to `doubled`, which keeps the spin and its dependencies active across deliveries. In the tutorial its demand lasts through the write to `counter`, so the observer receives the recomputed value. Calling the returned function removes that edge.
 
-A spin may also have demand from another computation or a waiting task. When its last demand goes away, it can go idle, its pending run can be cancelled, and unused graph state can be reclaimed. A subsequent read can demand it again. The [engine overview](engine.md#the-engines-state-in-one-picture) shows how the dependency, wait and observation edges fit together.
+A spin may also have demand from another computation or a waiting task. When its last demand goes away, it can go idle, its pending run can be cancelled, and unused graph state can be reclaimed. A subsequent observation can reuse the cached result if the inputs still have the versions the spin consumed. The edge from a spin to a signal and the saved version of that signal have different lifetimes. The specification follows those lifetimes through withdrawal and a second observation in [What happens when the observer comes back?](engine-spec.md#what-happens-when-the-observer-comes-back).
 
 ## A task advances through one run
 
