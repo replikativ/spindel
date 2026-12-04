@@ -323,7 +323,7 @@
             (when-not local?
               ;; Give the parked run an independent outstanding descriptor.
               (v/host-call! w #(let [r (v/resolve-row w @run)]
-                                 (#'v/new-resource! w r :external 0)))
+                                 (#'v/new-resource! w (#'v/alloc-id! w) r :external 0)))
               ;; Creating another frozen anchor advances the epoch without
               ;; running or discarding the extra resource.
               (published w))
