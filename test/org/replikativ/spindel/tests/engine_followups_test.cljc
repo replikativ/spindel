@@ -26,9 +26,9 @@
           (binding [v/*world* w]
             (let [root (reduce (fn [prev i]
                                  (v/spin
-                                   (binding [*chain-index* i]
-                                     (let [n (v/await prev)]
-                                       (if (= *chain-index* i) (inc n) :binding-lost)))))
+                                  (binding [*chain-index* i]
+                                    (let [n (v/await prev)]
+                                      (if (= *chain-index* i) (inc n) :binding-lost)))))
                                (v/spin 0) (range 512))
                   observed (result root)]
               (flush!)
