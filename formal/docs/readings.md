@@ -717,11 +717,14 @@ agreement on the count, roles and assignment order, and the other reachability p
 
 These strict witnesses record engine commits from `oracle/gen/samples-allocation.clj`. The T8
 counterexamples concern implementation correspondence. The kernel still checks the model's
-transitions. The model also omits the effect site from `Valid`, while the runtime restores it. In
-an isolated runtime check this changes a second `track` site's interval after reactivation and a
-write from `[7 8]` (recorded site) to `[nil 8]` (restoring at site zero, as the model does). A
-correspondence fix has to preserve restored sites and their interval baselines, as well as account
-for the recursive walk's allocations when the parent turns out stale.
+transitions. The model's `Valid` now carries the recorded effect site. `restored-edge-site`
+checks that recording and restoring a seen edge preserves its site. The runtime interval witness
+tracks two signals, demotes and re-observes the computation, then writes the second signal. Its
+second interval is `[7 8]`. In an isolated runtime variant restoring the edge at site zero, that
+interval is `[nil 8]`. The recorded projections still carry validity as `(debtor, version)`
+pairs. Lockstep model execution carries the effect site, while replay starting from an archived
+idle projection defaults it to zero. The remaining T8 correspondence work concerns the recursive
+validation order, its allocations and the debtor state it leaves behind.
 
 What the oracle checks. It compares exact ids where it reads them, so it checks contiguity only through the fields
 and allocator cuts it reaches: `align` (recorded

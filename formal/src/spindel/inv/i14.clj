@@ -779,7 +779,7 @@
     (cases hi (:idle k))
     (case [false] (simp only [deb14 comp-invalidate-row hd hi h1 Bool.not_true Bool.not_false Bool.false_or Bool.or_true Bool.and_self]))
     (case [true]
-      (have hp (= (prec14 v (Valid.mk 0 0 n 0)) true))
+      (have hp (= (prec14 v (Valid.mk 0 0 n 0 0)) true))
       (cases hs (Nat.blt (:stamp v) n))
       (case [true] (simp only [prec14 hs Bool.true_or]))
       (case [false]
@@ -821,7 +821,7 @@
   (simp only [i14-idle-entries-ok] at h) (simp only [i14-idle-entries-ok])
   (apply (tbl-all-upd CompRow comp-id cid (comp-invalidate-row n) (ivc14 cs n) (ivc14 (tbl-upd comp-id cid (comp-invalidate-row n) cs) n) _ _ cs h))
   (intros r hr hx)
-  (have z := (deb14-zero n (Valid.mk 0 0 n 0) (tbl-upd comp-id cid (comp-invalidate-row n) cs) (rfl) z0))
+  (have z := (deb14-zero n (Valid.mk 0 0 n 0 0) (tbl-upd comp-id cid (comp-invalidate-row n) cs) (rfl) z0))
   (have hn := (comp-facts-ble-of n n (Nat.le_refl n)))
   (simp only [ivc14 ent14 comp-invalidate-row tbl-all z hn Bool.and_self Bool.or_true])
   (intros r hr hx)

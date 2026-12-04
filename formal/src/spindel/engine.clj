@@ -520,8 +520,8 @@
 (a/defn ranks-ok [w :- World] Bool (tbl-all (rank-edge-ok w) (:edges w)))
 
 ;; ---- reactivation (§3.4 step 3, reactive demand on a valid idle computation): idle := false,
-;; done-epoch := epoch, validity cleared, and a dep edge (cont restart, at 0, baseline and seen
-;; = the recorded version) on every validity debtor; the idle computation debtors are
+;; done-epoch := epoch, validity cleared, and a dep edge with cont restart, the recorded
+;; effect site, baseline and seen on every validity debtor; the idle computation debtors are
 ;; reactivated in turn (worklist, pre-order: C's edges first, then each debtor's).
 (a/defn comp-react-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:epoch c)
@@ -529,8 +529,13 @@
               (:adopt-basis c) (:adopt-baselines c) (:handles c) false (:restart c)
               (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn valid-edge [w :- World, c :- Nat, v :- Valid] EdgeRow
-  (EdgeRow.mk 0 ek-dep c (:debtor v) cont-restart 0 ph-armed false true (:version v)
+  (EdgeRow.mk 0 ek-dep c (:debtor v) cont-restart (:at v) ph-armed false true (:version v)
               true (deb-value w (:debtor v)) (:version v)))
+(a/theorem restored-edge-site [w :- World, e :- EdgeRow]
+  (=> (= (:has-seen e) true)
+      (= (:at (valid-edge w (:creditor e) (edge-valid w e))) (:at e)))
+  (intro h)
+  (simp only [edge-valid h valid-edge]))
 ;; each reactivation edge is followed by the I12 raise; if the raise fails (a cycle, not
 ;; reachable from a well-formed world: an edge onto C keeps it from being idle), the edge and
 ;; the raise are dropped

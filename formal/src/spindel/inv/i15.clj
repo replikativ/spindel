@@ -231,7 +231,7 @@
 (a/theorem i15-dirty-demotion-invalid [w :- World, x :- Nat]
   (=> (= (dirty-cache w x) true)
       (= (validity-of w x)
-         (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x)) (List.nil Valid))))
+         (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x) 0) (List.nil Valid))))
   (intro h)
   (simp only [validity-of h]))
 

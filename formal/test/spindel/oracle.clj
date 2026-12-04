@@ -244,8 +244,8 @@
                                :result (edn->result (:result c)) :idle (boolean (:idle c)) :restart (boolean (:restart c))
                                ;; an invalid validity as the model writes it (T27, Rule R): debtor 0,
                                ;; stamped with the allocator
-                               :validity (cond (= v :invalid) [(s/->Valid 0 0 (:next-id p) 0)]
-                                               (sequential? v) (mapv (fn [[d ver]] (s/->Valid d ver 0 0)) v)
+                               :validity (cond (= v :invalid) [(s/->Valid 0 0 (:next-id p) 0 0)]
+                                               (sequential? v) (mapv (fn [[d ver]] (s/->Valid d ver 0 0 0)) v)
                                                :else [])
                                :basis (mapv (fn [[x at]] (s/->Created x at)) (:basis c))
                                :adopt-basis (mapv #(s/->Created % 0) (get-in c [:adoption :basis]))
