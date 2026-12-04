@@ -433,12 +433,12 @@
 ;; A positive T6 graph precheck witnesses a path from a proposed debtor to the creditor.
 (a/theorem await-cycle-sound [w :- World, r :- RunRow, ds :- (List Nat)]
   (=> (= (await-cycle w r ds) true)
-      (Reach (dep-debtors (:edges w)) ds (:of r)))
+      (Reach (cycle-debtors w) ds (:of r)))
   (intro h)
   (simp only [await-cycle Bool.and_eq_true] at h)
   (have p := (And.right h))
   (rw [reach-run-l-eq] at p)
-  (exact (reach-run-sound _ (dep-debtors (:edges w)) ds (:of r) p)))
+  (exact (reach-run-sound _ (cycle-debtors w) ds (:of r) p)))
 
 ;; Count layers in the old rank order. Each reverse dependency crosses a
 ;; layer even when numeric ranks have large gaps.

@@ -399,6 +399,14 @@ names only the `::cycle` refusal.
 Assessment: **needs sign-off**, for the same reason as R-G1. Proving that the budget suffices is open
 (the spec says so). The oracle detects a firing as an acceptance divergence.
 
+The precheck also follows a saved dependency. Suppose B previously read A,
+then B lost its observer. If a new run of A now awaits B, the path B → A
+would close a cycle. Both the runtime and `await-cycle` inspect B's saved
+reads before modifying either computation. The 19-commit JVM history checks
+the refusal and its unchanged allocator, effect index and cursor. Sample 44
+covers a cycle over live edges.
+[Idle-cycle history](../test/spindel/oracle/idle-cycle.edn)
+
 **R-G3. `complete` with result tag `none` is refused** (`complete-refused`,
 `formal/src/spindel/engine.clj:2929-2930`).
 Assessment: **sound**. Z#50 says a result is `ok` or `err`, never none ([design history](../../docs/engine-design-history.md#history-and-tags)),
@@ -697,34 +705,30 @@ agreement on the count, roles and assignment order, and the other reachability p
   transient member id. The runtime now takes it in both `await-one!` and `await-group!` without
   constructing an edge row. `allocation-task-signal.edn` strictly replays a single signal await and a
   group with the same signal twice, spending two ids per item and retaining no activation or edge.
-- *T8 nested restoration order.* `allocation-restore-valid.edn` observes a valid idle computation C
-  whose only validity debtor is a valid idle computation D, whose only debtor is an unchanged open
-  signal S. At base 14 the observer takes 14. The engine gives D→S 15 and C→D 16, following the
-  debtor-first walk in §3.4. The model's `react-loop` gives C→D 15 and D→S 16. Both end at 17.
-- *T8 invalid parent after a valid debtor.* In `allocation-restore-stale.edn`, C's validity names
-  D first and a changed signal second. At base 16 the engine allocates the observer 16, restores
-  D's edge at 17, then finds the mismatch on C's second entry. Rule R demotes D in the same item,
-  consuming the restored edge. The engine's counter ends at 18. The model's read-only `valid-idle`
-  precheck rejects C before restoring anything, and its counter ends at 17. An edge permutation
-  cannot account for the different allocation counts. The excess is the number of edges restored
-  by valid computations visited before the failure, at most the total size of their validity lists.
-  Later public ids from the family counter can differ, including `world-id` on a fork and
-  `position-id` on a default-named stream.
-- *T8 retained restoration.* `allocation-restore-pinned.edn` pins D before the second observation.
-  The engine retains D→S after validating C, while the model leaves D idle. A subsequent write to S
-  makes the engine's D dirty. Its run count stays one because a pin retains a computation without
-  demanding a rerun. C's new branch skips D and returns 9.
+- *T8 nested restoration order.* In `allocation-restore-valid.edn`, observing C
+  takes ID 14. C's cached debtor D reads signal S. D→S takes 15 and C→D takes 16.
+  The model visits D before it commits C's restoration and the next ID is 17.
+- *T8 invalid parent after a valid debtor.* In `allocation-restore-stale.edn`,
+  the observer takes 16. D's edge takes 17 before a later stale signal invalidates C.
+  Rule R demotes D in the same item and consumes that edge. The counter ends at 18.
+- *T8 retained restoration.* In `allocation-restore-pinned.edn`, a pin retains D
+  and the edge D→S. A subsequent write to S dirties D. Its run count stays one
+  because a pin alone does not demand a rerun. C's new branch skips D and returns 9.
+- *T8 demotion and a later observation.* `allocation-restore-unread.edn` leaves a
+  member of `await-any` unread. Its entire certificate is invalid, so other reads
+  in it cause no restorations. `allocation-restore-repeated.edn` demotes a
+  restored computation again and checks that its reads retain their effect-site
+  order on its third observation.
 
-These strict witnesses record engine commits from `oracle/gen/samples-allocation.clj`. The T8
-counterexamples concern implementation correspondence. The kernel still checks the model's
-transitions. The model's `Valid` now carries the recorded effect site. `restored-edge-site`
-checks that recording and restoring a seen edge preserves its site. The runtime interval witness
-tracks two signals, demotes and re-observes the computation, then writes the second signal. Its
-second interval is `[7 8]`. In an isolated runtime variant restoring the edge at site zero, that
-interval is `[nil 8]`. The recorded projections still carry validity as `(debtor, version)`
-pairs. Lockstep model execution carries the effect site, while replay starting from an archived
-idle projection defaults it to zero. The remaining T8 correspondence work concerns the recursive
-validation order, its allocations and the debtor state it leaves behind.
+The five JVM histories strictly replay 116 commits with the ordinary model.
+Earlier versions validated a parent against an unchanged world before restoring
+its debtors, which reversed edge IDs or skipped a restoration. The ordered model
+preserves a restored edge's effect site (`restored-edge-site`). The runtime
+interval witness tracks two signals, demotes and re-observes the computation,
+then writes the second signal. Its second interval is `[7 8]`. An isolated
+runtime variant restoring the edge at site zero produced `[nil 8]`. Archived
+idle projections record only `(debtor, version)` and reconstruct the site as
+zero. The full replays start before demotion, so they carry the actual site.
 
 What the oracle checks. It compares exact ids where it reads them, so it checks contiguity only through the fields
 and allocator cuts it reaches: `align` (recorded
@@ -750,11 +754,10 @@ and post-counter 25 passes the parent check (24 is at least the lower bound 23),
 fork or 21 between its first two draws: the check reads neither the transient carrier's id nor its resource and edge
 ids. Recordings of such gaps in earlier engines remain evidence of the allocator behavior at the time.
 
-Assessment: **open** (2026-12-03). The T6 witnesses establish strict agreement for the tested signal
-and deferred cases. The T8 witnesses establish allocation and graph-state discrepancies in serial runs. For release,
-keep the engine correspondence claim open, including for parallel execution. Applying the model's
-results to an engine run requires the transition counts, roles and assignment order to match, in
-addition to satisfying the reachability premises (L2-2).
+Assessment: **open**. The tested T6 signal and deferred cases and all five T8
+histories agree on their observed IDs and worlds. General correspondence,
+including parallel execution, still requires matching transition counts, roles
+and assignment order and satisfying the reachability premises (L2-2).
 
 **L2-2. Fork and fork-effect premises** ("not released", fresh ids, `family-enumerated`) are
 assumptions on the engine, not theorems (`formal/src/spindel/layer2/top.clj:47-92`). Known:

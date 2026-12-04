@@ -97,9 +97,9 @@ fork's fourth id (the child world) is a spec requirement checked by traced repla
 constructor takes the child index as an independent argument. The completion predicate
 (k + 2) and the publication's wait edge (z + 2) rely on it. The theorems apply to an engine run only when the
 engine's transitions match the model's in the number of ids, their roles and their assignment order. That
-correspondence remains open for nested reactivation (T8). The engine reserves multi-id blocks
-atomically. Strict replay still finds differences in which edges get restored and which ids they
-receive. The [trust boundary](#trust-boundary) describes the witnesses.
+correspondence remains open in general. The engine reserves multi-id blocks atomically. Five strict
+JVM histories check the edge IDs and states after nested reactivation (T8), including the case
+where a later read invalidates the caller. The [trust boundary](#trust-boundary) describes the evidence.
 
 **Physical representation.** `mv-refinement` (`spindel.layer2.mvcc`): in every MVCC state reachable by
 `MReach` (whose premises are assumptions on the engine, not derived from `SysReach`), every active
@@ -110,37 +110,46 @@ preservation is open (see "Layer 2" below).
 
 ### Why validating an idle computation takes work
 
-Suppose an observer returns to C, which previously awaited D and then read a
-signal. The engine can reuse C's value only after checking both reads. Checking
-D can itself wake a computation and restore an edge. If the later signal read
+Suppose an observer returns to C, whose saved validity lists computation D
+first and a signal second. The engine can reuse C's value only after checking
+both entries. Checking D can itself wake a computation and restore an edge.
+If the signal read
 has gone stale, that earlier restoration has already consumed an edge ID. If
 another root pins D, the edge can survive even when C reruns along a different
 branch. A validator that merely returns the right Boolean can therefore leave
 the wrong world for the next operation.
 
-The [candidate validator](src/spindel/validation.clj) makes the suspended part
+The [validator in the model](src/spindel/engine.clj) makes the suspended part
 of each check explicit. A visit finds the computation, a scan selects its next
 recorded read, and a check resumes after the debtor has been visited. Each job
 either advances this work or changes the world by waking or restoring a row.
 The [progress proof](src/spindel/progress/validation.clj) pays for these jobs
 from the initial table. The budget starts at two jobs, adds one per computation
 and three per recorded read, and suffices even when many reads share a debtor. The [I14 preservation
-proof](src/spindel/inv/validation.clj) explains why restoring an edge into
+proof](src/spindel/inv/i14.clj) explains why restoring an edge into
 an already awake debtor preserves the ordering that rules out cycles among
 idle computations. The [root proof](src/spindel/inv/validation_root.clj) follows
 the original request through the work queue and shows that, in a well-formed
-world, its computation is awake when the queue drains.
+world, its computation is awake when the queue drains. The model records
+which computations it has expanded, so its fuel theorem holds even on a cyclic
+input. For reachable worlds I14 proves acyclicity. The proof bounds the
+model's work queue; the JVM and JavaScript have separate regressions for
+deep chains. The model also checks that every debtor is awake before
+restoring its caller. Agreement on all reachable worlds remains open.
 
-These theorems concern the candidate validator. The ordinary
-world transition still calls `demand-reactive`; its correspondence to the
-runtime is tracked in the [model readings](docs/readings.md).
+Ordinary await, observe and host-await transitions use `demand-reactive`. Its
+proof lifts the two possible row changes, restoration and invalidation, across
+all the jobs in a demand. The world-step preservation and progress proofs
+therefore cover the order used by the executable model.
 
-The [strict replay tests](test/spindel/validation_test.clj) exercise a valid
-chain, a stale read, and a pinned debtor. Two further JVM traces expose gaps
-in how the model records reads when a computation becomes idle. An edge which
-has never delivered a value invalidates the whole saved read list in the
-runtime. Repeated demotion can also change the order in which the model
-later assigns edge IDs. Both affect the state a subsequent operation sees.
+The [strict replay tests](test/spindel/validation_test.clj) follow five JVM
+histories through these transitions. A valid chain, a stale read and a pinned
+debtor distinguish which restorations survive. A fourth history leaves one
+member of an `await-any` unread. Demotion marks the whole saved list invalid,
+so re-observation consumes no IDs restoring an earlier dependency. A fifth
+history observes, withdraws and re-observes the same two-dependency
+computation twice. Its third observation checks that edges restored on the
+second observation still have the correct effect sites and allocation order.
 
 ## How the step proof works
 
@@ -361,8 +370,8 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | `inv.members.raw` | release-world; `current-members` through every raw transition |
 | `inv.members.step` | Rule R; `step-current-members`, link `chain`, `step-chain`, `l5-safety-total` |
 
-`progress.*`: `casc` (P4 cascade completion, P2 normalization), `react` (P8 reactivation, P6
-validation walk), `measures` (L2 join measure, L5 safety under the three state facts), `l5` (L5 on step
+`progress.*`: `casc` (P4 cascade completion, P2 normalization), `validation` (P6 and P8 for the demand transition),
+`react` (read-only validity and row-cost lemmas), `measures` (L2 join measure, L5 safety under the three state facts), `l5` (L5 on step
 worlds, P7 settle), `z59`, `z59-step` (Z#59: T11 selects after expiry. A fired dep after normalization implies the installed run is stale).
 
 `completion.*`: `quiet` (released stays released; bundles `stays-released`, `host-roots-revoked` and its savepoint clause
@@ -644,9 +653,9 @@ forced schedules supply regression evidence while the proof is open.
 | P3 | Rule R's filter is safe | proved | `filter-safe-of-refs` (`inv.copier`), `step-rule-r-safe` (`inv.base`) |
 | P4 | cascade completion | proved | `cascade-done-ok` (`progress.casc`) |
 | P5 | I12 ranks kept | proved | `step-i12-ranks`, `step-ranks` (`inv.rank-step`) |
-| P6 | §3.4 validation walk within fuel | proved | `valid-done-ok` (`progress.react`) |
+| P6 | §3.4 validation walk within fuel | proved | `validation-fuel-suffices` (`progress.validation`), `valid-done-ok` for the read-only predicate (`progress.react`) |
 | P7 | settle worklist within fuel | proved | `settle-done-ok` (`progress.l5`) |
-| P8 | reactivation worklist within fuel | proved | `react-done-ok` (`progress.react`) |
+| P8 | reactivation worklist within fuel | proved | `validation-fuel-suffices` (`progress.validation`) |
 | P9 | Rule R's loop ends with no orphans | proved | `rule-r-no-orphans` (`inv.i1-owners`) |
 | P10 | the transition guard `cur-closed` never fires | **open**. Empty-subtree deletion preserves the run scope row lookup under the subtree emptiness premise. Preserving `rso` (an alive normal task run has an open scope) across close, detach, and cascade remains open. | `cur-open-of-run-scope`, `cur-open-of-rso`, `empty-subtree-keeps-run-scope` (`inv.i14`) |
 | P11 | h-mark and h-mem2 are step invariants | proved | `step-h-mark-total` (`inv.marks-step`), `step-h-mem2-total`, `l5-safety-total` (`inv.members.step`) |
@@ -690,12 +699,11 @@ version is pinned in `deps.edn`.
   engine's transitions matches the model's in the number of ids it takes, their roles and the order in which they
   are assigned. The engine reserves a multi-id block with one update of the family counter.
   For T6, the runtime counts a repeated debtor once and reserves the transient member id for a ready
-  signal. The remaining T8 discrepancy appears when observation reactivates nested idle computations.
-  The engine follows §3.4 and restores a valid debtor's edges before its caller's. The model checks
-  the caller's validity first and can assign those ids in the opposite order. If a later input makes
-  the caller invalid, the engine can already have restored an edge and spent its id. With a pinned
-  debtor that edge can remain live. Strict replay records all three cases in
-  [the model readings](docs/readings.md) under L2-1b.
+  signal. For T8, strict replay checks the observer and restored edge ids when a debtor wakes
+  before its caller. A later stale read can invalidate the caller after the debtor has spent an id.
+  With a pin that debtor's restored edge can survive and a subsequent write can invalidate it.
+  Re-observation also exercises the saved effect-site order and unread dependencies.
+  The [model readings](docs/readings.md) describe the fixtures and the scope of the comparison.
 - **Compiled model against kernel model.** The oracle runs the compiled `a/defn`s (ansatz codegen).
   `test/spindel/kernel_replay_test.clj` restates every model step of the recorded single-world samples
   (1,133 steps of 54 samples covering 44 of the 52 `Item` kinds, `rerun` included; worlds below 6k

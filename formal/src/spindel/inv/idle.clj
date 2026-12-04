@@ -1297,6 +1297,27 @@
 (tree/restate! AWO '[well-formed-cancel-pred well-formed-cut-suffix well-formed-consume-entry well-formed-react-add well-formed-await-step well-formed-await-pre
                      well-formed-await-wire well-formed-fast-fill well-formed-finalize-if-final])
 
+;; The legacy parent-first walk is still exposed to the bounded component
+;; tests. It no longer occurs in the step tree from which AWO is generated.
+(a/theorem comp-awake-owns-run-react-loop [awc :- Nat, awr :- Nat, fuel :- (List Nat)]
+  (forall [w :- World, q :- (List Nat)]
+    (=> (= (comp-awake-owns-run awc awr w) true)
+        (= (comp-awake-owns-run awc awr (react-loop fuel w q)) true)))
+  (induction fuel)
+  (case [nil] (intros w q h) (simp only [react-loop]) (exact h))
+  (case [cons u f ih]
+    (intros w q h)
+    (cases q)
+    (case [nil] (simp only [react-loop]) (exact h))
+    (case [cons x t]
+      (cases hf (comp-find w x))
+      (case [none] (simp only [react-loop hf]) (exact (ih w t h)))
+      (case [some c]
+        (cases hi (:idle c))
+        (case [false] (simp only [react-loop hf hi]) (exact (ih w t h)))
+        (case [true] (simp only [react-loop hf hi])
+          (exact (ih _ _ (comp-awake-owns-run-react-one awc awr w c h))))))))
+
 ;; ===========================================================================
 ;; Part E. i7-idle's own proofs through the chains (with comp-awake-owns-run)
 ;; ===========================================================================

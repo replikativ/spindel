@@ -222,6 +222,9 @@
            {'comp-awake-owns-run-react-edges
             '(forall [awc :- Nat awr :- Nat vs :- (List Valid) w :- World c :- Nat]
                (=> (= (comp-awake-owns-run awc awr w) true) (= (comp-awake-owns-run awc awr (react-edges w c vs)) true)))
+            'comp-awake-owns-run-react-one
+            '(forall [awc :- Nat awr :- Nat w :- World c :- CompRow]
+               (=> (= (comp-awake-owns-run awc awr w) true) (= (comp-awake-owns-run awc awr (react-one w c)) true)))
             'comp-awake-owns-run-react-loop
             '(forall [awc :- Nat awr :- Nat fuel :- (List Nat) w :- World q :- (List Nat)]
                (=> (= (comp-awake-owns-run awc awr w) true) (= (comp-awake-owns-run awc awr (react-loop fuel w q)) true)))
@@ -231,7 +234,7 @@
             'comp-awake-owns-run-await-wire (get wiring/generated-contracts 'comp-awake-owns-run-await-wire)})))
 
 (deftest exact-safe-generated-dependencies
-  (is (= 15 (count generated-contracts)))
+  (is (= 16 (count generated-contracts)))
   (doseq [[name expected] generated-contracts]
     (when-let [^ConstantInfo d (certification/checked-declaration name)]
       (is (= (closed/type-form (elab/elaborate @a/ansatz-env expected))

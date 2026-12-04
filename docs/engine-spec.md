@@ -363,9 +363,10 @@ world (a transferred child), between two of the item's ids.
 exact block with one update of the family counter. Fixed-size items reserve
 up front. T6, T8 and T22 stage their edges under the world gate and stamp
 them after the count is known. Applying the model's results to an engine run
-also requires the same count, roles and assignment order. The remaining T8
-mismatch includes both the order of restored edge ids and the count when
-validation stops at an invalid parent after reactivating a debtor (§3.4, L2-1b).
+also requires the same count, roles and assignment order. Strict T8 replay
+checks these details when an observer restores a chain and when a later
+stale read invalidates its caller (§3.4, L2-1b). General correspondence
+across engine executions remains open.
 
 **Finalizer state.** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
@@ -606,8 +607,10 @@ As the last part of every transition, before it commits (§5.1):
         result for the current epoch can be validated from the removed
         edges' `(debtor, version)`, where `version` is the debtor version
         the edge last consumed. A dirty result, including one re-demoted
-        after failed validation, records `invalid`. An edge that
-        never consumed a version makes validation fail. A computation without
+        after failed validation, records `invalid`. If any edge never consumed
+        a version, the entire record is `invalid`; validation visits no
+        debtors. Otherwise the entries are recorded in descending effect-site
+        order. Within one site, the most recently allocated edge comes first. A computation without
         a result stays `fresh`; it can record the removed edges' validity
         but has no result to reuse;
       - otherwise, if a run of it still has a cleanup entry, it stays as
@@ -701,8 +704,11 @@ G1 records which carriers production can collect.
 
 Each idle computation is validated at most once per demand: validating
 it clears its idle flag, so every later path reaches it as non-idle and
-only compares versions. The walk is linear in the idle computations it
-reaches. It terminates because the validity graph is acyclic: its entries
+only compares versions. The number of validation jobs is linear in the computations
+and recorded reads visited. The kernel proves that the model's ordered worklist
+drains within `2 + #computations + 3 × #validity entries` jobs on any input.
+This bound counts jobs and excludes the work of table lookups and rank raises.
+On reachable worlds the validation traversal follows an acyclic graph: its entries
 are recorded from `dep` edges, which are acyclic (I12), and an idle
 computation's entries are frozen until it is validated. Ranks do not bound
 it: they are maintained for live `dep` edges only (Z#60, I14).
@@ -1439,7 +1445,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 | I10 | **Runs:** a computation has at most one current run, and every other run of it is stale and retiring. A task has exactly one run until it completes. At most one run in the world has `slice = true` (D0). |
 | I11a | **Retention is reachable from obligations:** every row is either part of the fixed per-world administrative allowance (the root scope and the world record), or reachable by the edges of §3.2 from an outstanding obligation, a cleanup entry or a §3.4 admission, or a finalizer ref of a reachable run. The **obligations** are: open explicit scopes; runs with `act ≠ done`; outstanding resources; open/active finalizer boundaries and pending cleanup waiters (including normal entry); pending world close and owned-child acknowledgements (Z#66 slice 2); `observe` edges; pins; host handles; `pending-activation`. |
 | I11b | **Bounded fan-out:** no table is keyed by history. A derived world's inherited rows are bounded by its cut. Each row's references are bounded by its current content: <br>• a computation's edges, `basis` and adoption are bounded by its last two runs' effect indices. Each candidate lasts at most one run. T11 replacement and current T12 completion both release its unrevisited entries, bounding even a chain of interrupted runs; <br>• an activation's members by its `ds`; <br>• a run's finalizers/boundaries by lexical nesting depth, with at most one current cleanup waiter per run; <br>• an operation's subscriptions and a closing world's child obligations by currently pending observers/owned children, never past registrations; ordered failures by the current close report, cleared from runs at retirement; <br>• a source's delta log by `B`; <br>• a mailbox's queue by (posted − taken); <br>• a world's lineage (§8.1) by its fork depth: one `[ancestor, cut]` pair per fork on its path, shared with every descendant of that ancestor. This is the one bound not by current content (decision 2026-11-14). <br>Combined with I11a, retained rows are a function of the obligations' current content. The constant factor is measured by the census gate. Physical pages are bounded separately (F5). |
-| I12 | **Rank:** for every `dep` edge between computations, `rank(creditor) > rank(debtor)`. **Adding an edge** that would violate this raises the creditor's rank and propagates the raise to its creditors. **A cycle:** if the propagation reaches the edge's debtor, the transition refuses with `::cycle`. The model proves the rank order. Its graph precheck for a computation creditor reports a cycle exactly when the proposed debtor reaches the creditor along dep edges. The model's separate rank-raise loop has a budget of `1 + #comps × (1 + #edges)` pops after insertion. Proving that this budget suffices and relating the precheck to the engine's `::cycle` outcome remain open. |
+| I12 | **Rank:** for every `dep` edge between computations, `rank(creditor) > rank(debtor)`. **Adding an edge** that would violate this raises the creditor's rank and propagates the raise to its creditors. **A cycle:** if the propagation reaches the edge's debtor, the transition refuses with `::cycle`. The model proves the rank order. Its graph precheck for a computation creditor reports a cycle exactly when the proposed debtor reaches the creditor through computation dependencies. It follows active edges on an awake computation and saved reads on an idle computation with a cached result. A fresh computation or an explicitly invalid record contributes no saved reads. This check precedes version comparison and reactivation. The model's separate rank-raise loop has a budget of `1 + #comps × (1 + #edges)` pops after insertion. Proving that this budget suffices and relating the precheck to the engine's `::cycle` outcome remain open. |
 | I13 | **Coherence as guards:** T9 delivers a coherent result from a computation only if that computation is `live`. T14 separately notifies wait creditors of cancellation. T12 sets a result only for a current run. |
 | I14 | **Validity is acyclic:** the graph whose nodes are idle computations and whose edges go from each to the computation debtors in its `validity` has no cycle. Validation (§3.4) relies on it to terminate. Witness: validity entries strictly decrease in the lexicographic pair (demotion pass, rank at demotion). Demotions in one Rule R pass share their pass and are ordered by I12; a later pass is later; I12 raises happen only in allocating steps, so they never reorder entries recorded in one pass. Rank alone is not a witness: a still-live debtor can be raised after its creditor's demotion (proved in the model, together with "no dep edge has an idle debtor"). |
 | I15 | **Coherence of results:** (a) a `live` computation's `dep` edges with a delivered read (`seen ≠ nil`) all have `seen` equal to their debtor's current `version`, and its result is the one its current run produced from all its reads. A delivery from a final debtor is immutable (§4.2). Its witnessed payload survives debtor collection and requires no corresponding edge or validity entry. Version coherence applies to reads whose debtor can still change. A skipped edge is absent at completion. A rewired, undelivered await member has no delivered version. A continuation inherits earlier reads in effect order; (b) an idle computation whose `validity` is not `invalid` has `done-epoch = epoch`, and each entry records the version its current result read of that debtor; (c) hence validation (§3.4) reactivates a result only when every debtor still has the version the result was computed at. In (a) and (b), the cached result equals the value produced from the witnessed reads under the completion comparison (§3.4): `=`, with `identical?` for values without value equality. A stale read is a violation of (a) or (b). |
@@ -2527,8 +2533,9 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      resource, activation and edge) are not checked.
      The replay compares ids exactly where it reads them. The generated
      programs run on a controlled executor that serializes allocation. The
-     scanned arm samples show the stated triples. Strict replay also records
-     the T8 order and count discrepancies (formal/docs/readings.md L2-1b).
+     scanned arm samples show the stated triples. Five strict histories check
+     T8 restoration order, the IDs consumed by partial validation, and the
+     state retained by a pinned debtor (formal/docs/readings.md L2-1b).
      A recording exposes an allocation gap only when the gap changes a
      checked field or an allocator cut, so the samples do not certify
      per-item contiguity (§2, Ids) or serialized execution.

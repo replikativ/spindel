@@ -1,6 +1,7 @@
 (ns ^:ansatz/lean spindel.inv.validation-root
-  "An empty worklist after demand certifies that the requested computation
-   is awake. Once its initial visit opens a scan, its scan or check is the
+  "After demand, every computation row matching the requested ID is awake.
+   An absent ID satisfies this condition vacuously. Once the initial visit
+   opens a scan, the requested computation's scan or check is the
    last job on the stack until it finishes."
   (:require [ansatz.core :as a]
             [spindel.state :refer :all]
@@ -8,10 +9,8 @@
             [spindel.reach :refer :all]
             [spindel.step :refer :all]
             [spindel.engine :refer :all]
+            [spindel.inv.copier :refer :all]
             [spindel.inv.idle :refer :all]
-            [spindel.inv.i14 :refer :all]
-            [spindel.inv.validation :refer :all]
-            [spindel.validation :refer :all]
             [spindel.progress.validation :refer :all]))
 
 (a/theorem validation-react-one-awake [w :- World, c :- CompRow]
@@ -28,10 +27,10 @@
   (=> (= (well-formed w) true) (= (awake (:comps (finish-validation w d valid)) d) true))
   (intro hw)
   (cases hf (comp-find w d))
-  (case [none] (simp only [finish-validation hf]) (exact (awake-none w d hf)))
+  (case [none] (simp only [finish-validation hf]) (exact (awake-absent (:comps w) d (tbl-find-none-has CompRow comp-id d (:comps w) hf))))
   (case [some c]
     (cases hi (:idle c))
-    (case [false] (simp only [finish-validation hf hi]) (exact (awake-same w d c hw hf hi)))
+    (case [false] (simp only [finish-validation hf hi]) (exact (find-awake w d c hw hf hi)))
     (case [true]
       (cases ok (Bool.and valid (valid-debtors-awake w c)))
       (case [false]
@@ -136,10 +135,10 @@
                          (:jobs (validate-job w (ValidateJob.visit d) (List.nil ValidateJob) (List.nil Nat)))))
   (intro hw)
   (cases hf (comp-find w d))
-  (case [none] (simp only [validate-job hf root-obligation]) (exact (awake-none w d hf)))
+  (case [none] (simp only [validate-job hf root-obligation]) (exact (awake-absent (:comps w) d (tbl-find-none-has CompRow comp-id d (:comps w) hf))))
   (case [some c]
     (cases hi (:idle c))
-    (case [false] (simp only [validate-job hf hi Bool.false_and root-obligation]) (exact (awake-same w d c hw hf hi)))
+    (case [false] (simp only [validate-job hf hi Bool.false_and root-obligation]) (exact (find-awake w d c hw hf hi)))
     (case [true]
       (cases hz (Nat.beq (:done-epoch c) 0))
       (case [false] (simp only [validate-job hf hi reach-mem Bool.not_false Bool.and_true hz root-obligation root-last root-frame]))
@@ -156,11 +155,3 @@
            (initial-visit-root w d hw)))
   (rw [(validation-fuel-suffices w d)] at h)
   (exact h))
-
-(a/theorem i14-validity-raw-validated-demand [q :- (List Nat), ws :- (List Nat), w :- World, d :- Nat]
-  (=> (= (i14-validity-raw q ws true w) true)
-      (= (i14-validity-raw q (List.cons Nat d ws) true (:world (validation-result w d))) true))
-  (intro h)
-  (exact (i14-validity-raw-watch q ws true (:world (validation-result w d)) d
-           (validation-result-awake w d (i14-validity-raw-well-formed q ws true w h))
-           (validation-result-i14 q ws w d h))))

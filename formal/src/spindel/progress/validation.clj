@@ -7,7 +7,6 @@
             [spindel.reach :refer :all]
             [spindel.edits :refer :all]
             [spindel.engine :refer :all]
-            [spindel.validation :refer :all]
             [spindel.progress.react :refer :all]))
 
 ;; A scan costs one final step and three per remaining entry. Marking a
@@ -171,8 +170,8 @@
 ;; successful expansion records the id even if an input contains a cycle.
 (a/theorem validation-fuel-suffices [w :- World, d :- Nat]
   (= (:jobs (validation-result w d)) (List.nil ValidateJob))
-  (simp only [validation-result])
+  (rw [(validation-result-worklist w d)])
   (apply (validation-jobs-drain _ _))
   (have le := (initial-credit-bound (:comps w)))
-  (simp only [remaining-cost unused-credit jobs-cost job-cost validate-fuel nlen-app nlen-cons])
+  (simp only [remaining-cost unused-credit jobs-cost job-cost validate-fuel validate-tail-fuel nlen-app nlen-cons])
   (omega))

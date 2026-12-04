@@ -23,6 +23,7 @@
             [spindel.inv.alive-runs :refer :all]
             [spindel.inv.marks-step :refer :all]
             [spindel.inv.marks :refer :all]
+            [spindel.inv.validation-root :refer :all]
             [spindel.inv.members.bundle :refer :all]
             [spindel.inv.members.track-take :refer :all]
             [spindel.inv.members.cascade :refer :all]
@@ -69,38 +70,11 @@
 
 (a/theorem current-members-react-one-awake [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (awake (:comps (react-one w c)) (:id c)) true))
-  (intro hs)
-  (have base := (well-formed-comp-upd w (:id c) comp-react-row comp-react-row-id comp-react-row-pending hs))
-  (have awakened (= (awake (:comps (comp-upd w (:id c) comp-react-row)) (:id c)) true))
-  (exact (awake-wake (:id c) comp-react-row comp-react-row-id (fn [q :- CompRow] (Eq.refl false)) (:comps w)))
-  (have support := (comp-awake-owns-run-zero (:id c) _ base awakened))
-  (exact (comp-awake-owns-run-awake (:id c) 0 _ (comp-awake-owns-run-react-edges (:id c) 0 (:validity c) _ (:id c) support))))
+  (exact (validation-react-one-awake w c)))
 
 (a/theorem current-members-demand-awake [w :- World, d :- Nat]
   (=> (= (well-formed w) true) (= (awake (:comps (demand-reactive w d)) d) true))
-  (intro hs)
-  (cases hf (comp-find w d))
-  (case [none]
-    (simp only [demand-reactive hf])
-    (exact (awake-absent (:comps w) d (tbl-find-none-has CompRow comp-id d (:comps w) hf))))
-  (case [some c]
-    (have id (= (:id c) d)) (exact (tbl-find-id CompRow comp-id d c (:comps w) hf))
-    (cases hi (:idle c))
-    (case [false] (simp only [demand-reactive hf hi]) (exact (find-awake w d c hs hf hi)))
-    (case [true]
-      (cases hv (valid-idle w c))
-      (case [false]
-        (simp only [demand-reactive hf hi hv comp-upd set-comps])
-        (exact (awake-wake d comp-demand-row comp-demand-row-id (fn [q :- CompRow] (Eq.refl false)) (:comps w))))
-      (case [true]
-        (have aw := (current-members-react-one-awake w c hs))
-        (rw [id] at aw)
-        (have support := (comp-awake-owns-run-zero d (react-one w c) (well-formed-react-one w c hs) aw))
-        (simp only [demand-reactive hf hi hv react-fuel react-loop hf hi List.append])
-        (exact (comp-awake-owns-run-awake d 0 _
-                 (comp-awake-owns-run-react-loop d 0
-                   (List.cons Nat 0 (tbl-gather (fn [q :- CompRow] true) (fn [q :- CompRow] (valid-debtors (:validity q))) (:comps w)))
-                   (react-one w c) (valid-debtors (:validity c)) support)))))))
+  (exact (validation-result-awake w d)))
 
 (a/theorem current-members-demand-fold-awake [xs :- (List Nat)]
   (forall [w :- World, d :- Nat]
@@ -675,24 +649,57 @@
       (have exists := (valid e (List.Mem.head t) (And.right dep)))
       (rw [(Nat.eq_of_beq_eq_true (And.left dep)) no] at exists) (cases exists))))
 
+;; Count a reached row's neighbors against the source actually holding them.
+(a/theorem cycle-row-cost [w :- World, c :- CompRow]
+  (=> (= (comp-find w (:id c)) (Option.some CompRow c))
+      (<= (List.length (cycle-debtors w (:id c)))
+          (+ (List.length (dep-debtors (:edges w) (:id c))) (List.length (:validity c)))))
+  (intro hf)
+  (cases idle (:idle c))
+  (case [false]
+    (simp only [cycle-debtors hf idle])
+    (have cost := (filter-len-le (comp-has w) (dep-debtors (:edges w) (:id c))))
+    (omega))
+  (case [true]
+    (cases bad (Bool.or (Nat.beq (:done-epoch c) 0) (reach-mem 0 (valid-debtors (:validity c)))))
+    (case [true] (simp only [cycle-debtors hf idle bad List.length]) (omega))
+    (case [false]
+      (simp only [cycle-debtors hf idle bad])
+      (have cost := (filter-len-le (comp-has w) (valid-debtors (:validity c))))
+      (rw [vd-len] at cost) (omega))))
+
+(a/theorem cycle-rows-cost [w :- World, cs :- (List CompRow)]
+  (=> (forall [c :- CompRow] (=> (List.Mem c cs) (= (comp-find w (:id c)) (Option.some CompRow c))))
+      (<= (unseen-cost (cycle-debtors w) (List.nil Nat) (tbl-ids comp-id cs))
+          (+ (unseen-cost (dep-debtors (:edges w)) (List.nil Nat) (tbl-ids comp-id cs))
+             (List.length (all-valid-zeros cs)))))
+  (induction cs)
+  (case [nil] (intro found) (simp only [tbl-ids unseen-cost all-valid-zeros List.length]) (omega))
+  (case [cons c t ih]
+    (intro found)
+    (have row := (cycle-row-cost w c (found c (List.Mem.head t))))
+    (have rest (forall [q :- CompRow] (=> (List.Mem q t) (= (comp-find w (:id q)) (Option.some CompRow q)))))
+    (intros q mq) (exact (found q (List.Mem.tail c mq)))
+    (have tail := (ih rest))
+    (simp only [tbl-ids unseen-cost reach-mem comp-id all-valid-zeros list-length-append vz-len])
+    (omega)))
+
 (a/theorem current-members-cycle-converged [w :- World, ds :- (List Nat)]
   (=> (= (well-formed w) true)
-      (= (:converged (reach-run-l (cycle-fuel w ds) (dep-debtors (:edges w)) ds)) true))
+      (= (:converged (reach-run-l (cycle-fuel w ds) (cycle-debtors w) ds)) true))
   (intro hs)
-  (have valid
-    (forall [e :- EdgeRow]
-      (=> (List.Mem e (:edges w)) (= (Nat.beq (:kind e) ek-dep) true)
-          (= (tbl-has comp-id (:creditor e) (:comps w)) true))))
-  (intros e me kind)
-  (have integrity := (tbl-all-mem EdgeRow _ e (:edges w) (And.left (And.right (well-formed-parts w hs))) me))
-  (simp only [edges-ref-ok-in edge-ok Bool.and_eq_true] at integrity)
-  (have creditor := (And.left integrity)) (simp only [cred-ok kind] at creditor) (exact creditor)
-  (apply (reach-run-l-conv (cycle-fuel w ds) (dep-debtors (:edges w)) ds (tbl-ids comp-id (:comps w))))
+  (apply (reach-run-l-conv (cycle-fuel w ds) (cycle-debtors w) ds (tbl-ids comp-id (:comps w))))
   (intros x no)
-  (have absent (= (tbl-has comp-id x (:comps w)) false))
-  (rw [← nat-mem-ids ← reach-mem-nat-mem]) (exact no)
-  (exact (current-members-dep-absent (:edges w) (:comps w) x valid absent))
-  (have bound := (current-members-dep-cost-bound (:edges w) (tbl-ids comp-id (:comps w)) (comps-nodup w hs)))
+  (cases hf (comp-find w x))
+  (case [none] (simp only [cycle-debtors hf]))
+  (case [some c]
+    (have has := (tbl-find-has CompRow comp-id x c (:comps w) hf))
+    (rw [← nat-mem-ids ← reach-mem-nat-mem] at has)
+    (rw [no] at has) (cases has))
+  (have found (forall [c :- CompRow] (=> (List.Mem c (:comps w)) (= (comp-find w (:id c)) (Option.some CompRow c)))))
+  (intros c mc) (exact (find-self CompRow comp-id c (:comps w) (comps-nodup w hs) mc))
+  (have rows := (cycle-rows-cost w (:comps w) found))
+  (have edges := (current-members-dep-cost-bound (:edges w) (tbl-ids comp-id (:comps w)) (comps-nodup w hs)))
   (simp only [cycle-fuel List.length list-length-append ids-len]) (omega))
 
 ;; On well-formed input the explicit graph precheck is exact for a computation
@@ -700,7 +707,7 @@
 (a/theorem await-cycle-iff [w :- World, r :- RunRow, ds :- (List Nat)]
   (=> (= (well-formed w) true) (= (in-comp w r) true)
       (Iff (= (await-cycle w r ds) true)
-           (Reach (dep-debtors (:edges w)) ds (:of r))))
+           (Reach (cycle-debtors w) ds (:of r))))
   (intros hw hc)
   (have hv := (current-members-cycle-converged w ds hw))
   (rw [reach-run-l-eq] at hv)
@@ -711,7 +718,7 @@
                                            ds :- (List Nat), mode :- Nat, k :- Nat,
                                            fresh :- Nat, mine :- (List Nat)]
   (=> (= (well-formed w) true) (= (tok-run w st) (Option.some RunRow r))
-      (= (in-comp w r) true) (Reach (dep-debtors (:edges w)) ds (:of r))
+      (= (in-comp w r) true) (Reach (cycle-debtors w) ds (:of r))
       (= (world-step w (Item.await st ds mode k fresh mine)) (refuse w)))
   (intros wf token comp path)
   (have cyclic := (Iff.mpr (await-cycle-iff w r ds wf comp) path))
@@ -739,7 +746,7 @@
   (case [true]
     (have conv := (current-members-cycle-converged w ds hs))
     (rw [reach-run-l-eq] at conv)
-    (have visited := (reach-run-roots (List.length (cycle-fuel w ds)) (dep-debtors (:edges w)) ds (:of r) conv member))
+    (have visited := (reach-run-roots (List.length (cycle-fuel w ds)) (cycle-debtors w) ds (:of r) conv member))
     (have cyclic (= (await-cycle w r ds) true))
     (simp only [await-cycle in-comp comp Bool.true_and reach-run-l-eq]) (exact visited)
     (rw [cyclic] at no) (cases no)))

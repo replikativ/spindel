@@ -1397,13 +1397,17 @@
 (a/theorem comp-facts-demand-reactive [w :- World, d :- Nat]
   (=> (= (i7-idle w) true) (= (comp-facts w) true) (= (comp-facts (demand-reactive w d)) true))
   (intros hg h)
-  (cases hc (comp-find w d)) (case' [some c]) (case' [none])
-  (simp only [demand-reactive hc]) (exact h)
-  (cases hi (:idle c))
-  (simp only [demand-reactive hc hi]) (exact h)
-  (cases hv (valid-idle w c))
-  (simp only [demand-reactive hc hi hv]) (exact (comp-facts-comp-upd-m w d comp-demand-row comp-demand-row-id comp-demand-row-pending comp-demand-row-gcm h))
-  (simp only [demand-reactive hc hi hv]) (exact (comp-facts-react-loop (react-fuel w) w _ hg h)))
+  (have pr (restore-preserves (fn [z :- World] (And (= (i7-idle z) true) (= (comp-facts z) true)))))
+  (intros z y c hf hi ha hz)
+  (exact (And.intro (i7-idle-react-one z c (And.left hz))
+           (comp-facts-react-one z c (And.left hz) (tbl-find-mem CompRow comp-id y c (:comps z) hf) hi (And.right hz))))
+  (have pi (invalidate-preserves (fn [z :- World] (And (= (i7-idle z) true) (= (comp-facts z) true)))))
+  (intros z y c hf hi hz)
+  (exact (And.intro (i7-idle-comp-upd-m z y comp-demand-row comp-demand-row-id comp-demand-row-pending
+                      comp-demand-row-nsl comp-demand-row-kcl (And.left hz))
+           (comp-facts-comp-upd-m z y comp-demand-row comp-demand-row-id comp-demand-row-pending comp-demand-row-gcm (And.right hz))))
+  (exact (And.right (demand-preserves _ w d pr pi (And.intro hg h)))))
+
 (a/theorem comp-facts-df [ds :- (List Nat)]
   (forall [w :- World] (=> (= (i7-idle w) true) (= (comp-facts w) true) (= (comp-facts (nat-fold demand-reactive w ds)) true)))
   (induction ds)

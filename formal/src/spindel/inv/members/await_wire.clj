@@ -356,15 +356,13 @@
 
 (a/theorem current-members-shape-demand [w :- World, r :- RunRow, ds :- (List Nat), mode :- Nat, k :- Nat, mine :- (List Nat), W :- World, d :- Nat]
   (=> (current-members-shape w r ds mode k mine W) (current-members-shape w r ds mode k mine (demand-reactive W d)))
-  (intro h) (cases hf (comp-find W d))
-  (case [none] (simp only [demand-reactive hf]) (exact h))
-  (case [some c]
-    (cases hi (:idle c))
-    (case [false] (simp only [demand-reactive hf hi]) (exact h))
-    (case [true]
-      (cases hv (valid-idle W c))
-      (case [false] (simp only [demand-reactive hf hi hv]) (exact (current-members-shape-comp w r ds mode k mine W d comp-demand-row comp-demand-row-id h)))
-      (case [true] (simp only [demand-reactive hf hi hv]) (exact (current-members-shape-react-loop w r ds mode k mine (react-fuel W) W _ h))))))
+  (intro h)
+  (apply (demand-preserves (current-members-shape w r ds mode k mine) W d))
+  (intros z y c hf hi ha hz)
+  (exact (current-members-shape-react-one w r ds mode k mine z c hz))
+  (intros z y c hf hi hz)
+  (exact (current-members-shape-comp w r ds mode k mine z y comp-demand-row comp-demand-row-id hz))
+  (exact h))
 
 (a/theorem current-members-shape-demand-fold [w :- World, r :- RunRow, ds :- (List Nat), mode :- Nat, k :- Nat, mine :- (List Nat), xs :- (List Nat)]
   (forall [W :- World] (=> (current-members-shape w r ds mode k mine W) (current-members-shape w r ds mode k mine (nat-fold demand-reactive W xs))))

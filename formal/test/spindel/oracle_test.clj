@@ -166,30 +166,26 @@
     (is (every? #(and (empty? (get-in % [:proj :acts]))
                       (empty? (get-in % [:proj :edges]))) awaits))))
 
-(deftest nested-restoration-counterexamples
-  (doseq [[kind expected-counts expected-edges]
-          [["restore-valid" [17 17] [{15 [4 3] 16 [5 4]} {15 [5 4] 16 [4 3]}]]
-           ["restore-stale" [18 17] [{} {}]]
-           ["restore-pinned" [18 17] [{17 [5 3]} {}]]]]
+(deftest nested-restoration-agrees-with-recorded-allocations
+  (doseq [[kind expected-count expected-edges]
+          [["restore-valid" 17 {15 [4 3] 16 [5 4]}]
+           ["restore-stale" 18 {}]
+           ["restore-pinned" 18 {17 [5 3]}]]]
     (testing kind
       (let [entries (allocation-log kind)
-            replay (o/replay entries :strict? true :logged-only? true :fail-fast? true :worlds? true)
-            divergence (first (:divergences replay))
-            cut (:commit divergence)
-            engine (:proj (nth entries cut))
-            model (o/world->proj (nth (:worlds replay) cut))
-            dep-pairs (fn [p] (into {} (keep (fn [[id edge]]
-                                             (when (= :dep (:kind edge))
-                                               [id ((juxt :creditor :debtor) edge)]))) (:edges p)))]
-        (is (= (:item (last (filter #(= :observe (first (:item %))) entries))) (:item divergence)))
-        (is (= {:engine true :model true} (:accepted divergence)))
-        (is (empty? (:failed-flags divergence)))
-        (is (= expected-counts (mapv :next-id [engine model])))
-        (is (= expected-edges (mapv dep-pairs [engine model])))
+            replay (o/replay entries :strict? true :logged-only? true :fail-fast? true)
+            restored (:proj (last (filter #(= :observe (first (:item %))) entries)))
+            dep-pairs (into {} (keep (fn [[id edge]]
+                                       (when (= :dep (:kind edge))
+                                         [id ((juxt :creditor :debtor) edge)]))) (:edges restored))]
+        (is (= (count entries) (:checked replay)))
+        (is (= [] (:divergences replay)))
+        (is (= expected-count (:next-id restored)))
+        (is (= expected-edges dep-pairs))
         (when (= kind "restore-pinned")
           (let [cache (juxt :idle :epoch :done-epoch)
                 write (last (filter #(= :write (first (:item %))) entries))]
-            (is (= [[false 1 1] [true 1 1]] (mapv #(cache (get-in % [:comps 5])) [engine model])))
+            (is (= [false 1 1] (cache (get-in restored [:comps 5]))))
             (is (= [false 2 1] (cache (get-in write [:proj :comps 5]))))
             (is (= [:fork-host 21] (:item (last entries))))))))))
 
@@ -711,6 +707,18 @@
       (doseq [[k {:keys [res]}] fam]
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k)))
       (is (= [] (o/check-observations spec fam obs)) (str "sample " n ": host observations")))))
+
+(deftest t6-cycle-through-idle-validity
+  (let [entries (o/read-log (str dir "idle-cycle.edn"))
+        before (:proj (nth entries 16))
+        refusal (nth entries 17)
+        report (o/replay entries :strict? true :logged-only? true :fail-fast? true :refusal-state? true)]
+    (is (= [true [[4 1]]] ((juxt :idle :validity) (get-in before [:comps 5]))))
+    (is (not-any? #(and (= 5 (:creditor %)) (= :dep (:kind %))) (vals (:edges before))))
+    (is (= [:await 15 [5] :one 17] (:item refusal)))
+    (is (= {:next-id 17 :effect-index 1 :cursor 1}
+           (get-in refusal [:refusal-state :before]) (get-in refusal [:refusal-state :after])))
+    (is (= [19 {} []] ((juxt :checked :skipped :divergences) report)))))
 
 ;; #413 review, round 2: the fork commit's pre-item counter (`:allocator-before`, as the generated tracer supplies it)
 ;; fixes the child's id. A host fork's child takes the counter itself; a body fork `[:fork r c]` first takes the child's

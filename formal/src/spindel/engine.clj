@@ -7,10 +7,10 @@
     A  fresh-row inserts: `cred-ok-mono`/`deb-ok-mono`, `inv-<p>-ins-fresh` for scope, run,
        task, act, comp; `insert-edge-checked` (inserts only when the endpoints exist: the
        guards make it true, the lemma needs no guard bookkeeping)
-    B  `add-run-scope` (run R = next-id, stamp R, its run scope R + 1); §3.4 validation
-       (`valid-loop` worklist, each idle computation expanded once, list fuel, out of fuel =
-       invalid; P6) and reactivation
-       (`react-loop`, `demand-reactive`)
+    B  `add-run-scope` (run R = next-id, stamp R, its run scope R + 1); §3.4 reactive
+       demand (`demand-reactive`): visit a cached debtor, check its version, then restore
+       the creditor's edges. `spindel.progress.validation` proves the worklist empties.
+       The read-only predicate `valid-idle` is also used by T6's readiness test.
     C  T4 spawn (task, run, run scope; Z#26 parent = the owner scope or 0), T5 start (fresh or
        invalid idle; parent 0), T3 create-comp (absent / adopt / replace)
     D  T11 dispatch (needs-run, eligible; E = earliest fired dep edge in (effect index, id) order, Z#59; predecessor
@@ -406,7 +406,7 @@
   (exact (well-formed-scope-ins-fresh (bump (run-ins w (new-run-row (:next-id w) of epoch (+ (:next-id w) 1) ei)))
            (new-scope-row (+ (:next-id w) 1) parent) he h1)))
 
-;; ---- validation (§3.4, R#3): a worklist over validity entries with list fuel. An entry
+;; ---- Read-only validity predicate. For the demand transition see validation-result below. An entry
 ;; (d, v) is valid when d is a source or task with version v, or a computation that is not
 ;; dirty, has no run in progress and has version v; an idle computation's own entries are
 ;; checked in turn (recursion through the worklist, not by rank), each idle computation's
@@ -521,8 +521,8 @@
 
 ;; ---- reactivation (§3.4 step 3, reactive demand on a valid idle computation): idle := false,
 ;; done-epoch := epoch, validity cleared, and a dep edge with cont restart, the recorded
-;; effect site, baseline and seen on every validity debtor; the idle computation debtors are
-;; reactivated in turn (worklist, pre-order: C's edges first, then each debtor's).
+;; effect site, baseline and seen on each restorable debtor. The demand transition calls
+;; react-one only after it has visited the saved dependencies in order.
 (a/defn comp-react-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
@@ -553,6 +553,7 @@
   (match vs nil (List.nil Nat) (cons h t) (List.cons Nat (:debtor h) (valid-debtors t))))
 (a/defn react-one [w :- World, c :- CompRow] World
   (react-edges (comp-upd w (:id c) comp-react-row) (:id c) (:validity c)))
+;; Original two-pass model's parent-first walk, retained for its progress and preservation lemmas.
 (a/defn react-loop [fuel :- (List Nat), w :- World, q :- (List Nat)] World
   (match fuel
     nil w
@@ -583,14 +584,168 @@
               (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/theorem comp-demand-row-id [c :- CompRow] (= (comp-id (comp-demand-row c)) (comp-id c)) (rfl))
 (a/theorem comp-demand-row-pending [c :- CompRow] (= (:pending (comp-demand-row c)) (:pending c)) (rfl))
-(a/defn demand-reactive [w :- World, d :- Nat] World
-  (match (comp-find w d)
+(a/inductive ValidateJob []
+  (visit [id Nat])
+  (scan [id Nat] [entries (List Valid)])
+  (check [id Nat] [entry Valid] [entries (List Valid)]))
+
+(a/structure Validating [] (world World) (jobs (List ValidateJob)) (seen (List Nat)))
+
+(a/defn valid-debtor-after [w :- World, v :- Valid] Bool
+  (Bool.and (Nat.beq (deb-version w (:debtor v)) (:version v))
+            (match (comp-find w (:debtor v))
+              none (Bool.or (source-has w (:debtor v)) (task-has w (:debtor v)))
+              (some c) (Bool.and (comp-live c) (Bool.not (run-busy w c))))))
+
+(a/defn valid-debtors-awake [w :- World, c :- CompRow] Bool
+  (tbl-all (fn [v :- Valid]
+             (match (comp-find w (:debtor v))
+               none true
+               (some q) (Bool.not (:idle q))))
+           (:validity c)))
+
+;; Each job can change the world in just two ways. Both require an extant
+;; idle computation. Successful restoration also requires awake debtors.
+(a/defn finish-validation [w :- World, x :- Nat, valid :- Bool] World
+  (match (comp-find w x)
     none w
     (some c) (if (:idle c)
-                 (if (valid-idle w c)
-                     (react-loop (react-fuel w) w (List.cons Nat d (List.nil Nat)))
-                     (comp-upd w d comp-demand-row))
+                 (if (Bool.and valid (valid-debtors-awake w c))
+                     (react-one w c)
+                     (comp-upd w x comp-demand-row))
                  w)))
+
+(a/defn validate-job [w :- World, j :- ValidateJob, rest :- (List ValidateJob), seen :- (List Nat)] Validating
+  (match j
+    (visit x)
+    (match (comp-find w x)
+      none (Validating.mk w rest seen)
+      (some c) (if (Bool.and (:idle c) (Bool.not (reach-mem x seen)))
+                   (if (Nat.beq (:done-epoch c) 0)
+                       (Validating.mk (finish-validation w x false) rest seen)
+                       (Validating.mk w (List.cons ValidateJob (ValidateJob.scan x (:validity c)) rest)
+                                      (List.cons Nat x seen)))
+                   (Validating.mk w rest seen)))
+    (scan x es)
+    (match es
+      nil (Validating.mk (finish-validation w x true) rest seen)
+      (cons v t) (Validating.mk w
+                   (List.cons ValidateJob (ValidateJob.visit (:debtor v))
+                     (List.cons ValidateJob (ValidateJob.check x v t) rest)) seen))
+    (check x v es)
+    (if (valid-debtor-after w v)
+        (Validating.mk w (List.cons ValidateJob (ValidateJob.scan x es) rest) seen)
+        (Validating.mk (finish-validation w x false) rest seen))))
+
+(a/defn validate-jobs [fuel :- (List Nat), cur :- Validating] Validating
+  (match fuel
+    nil cur
+    (cons u f) (match (:jobs cur)
+                 nil cur
+                 (cons j t) (validate-jobs f (validate-job (:world cur) j t (:seen cur))))))
+
+(a/defn validate-tail-fuel [w :- World] (List Nat)
+  (List.append Nat (tbl-ids comp-id (:comps w))
+    (List.append Nat (all-valid-zeros (:comps w))
+      (List.append Nat (all-valid-zeros (:comps w)) (all-valid-zeros (:comps w))))))
+
+(a/defn validate-fuel [w :- World] (List Nat)
+  (List.cons Nat 0 (List.cons Nat 0 (validate-tail-fuel w))))
+
+;; A source, an awake computation, or a fresh idle row exhausts its jobs on
+;; the first visit. Only a saved certificate needs a budget over the tables.
+(a/defn finish-first-visit [w :- World, st :- Validating] Validating
+  (match (:jobs st)
+    nil st
+    (cons j t) (validate-jobs (validate-tail-fuel w)
+                 (validate-job (:world st) j t (:seen st)))))
+
+(a/defn first-validation-visit [st :- Validating] Validating
+  (match (:jobs st)
+    nil st
+    (cons j t) (validate-job (:world st) j t (:seen st))))
+
+(a/defn validation-result [w :- World, d :- Nat] Validating
+  (finish-first-visit w (first-validation-visit
+    (Validating.mk w (List.cons ValidateJob (ValidateJob.visit d) (List.nil ValidateJob)) (List.nil Nat)))))
+
+(a/theorem validation-result-worklist [w :- World, d :- Nat]
+  (= (validation-result w d)
+     (validate-jobs (validate-fuel w)
+       (Validating.mk w (List.cons ValidateJob (ValidateJob.visit d) (List.nil ValidateJob)) (List.nil Nat))))
+  (rfl))
+
+(a/defn restore-preserves [p :- (=> World Prop)] Prop
+  (forall [w :- World, x :- Nat, c :- CompRow]
+    (=> (= (comp-find w x) (Option.some CompRow c)) (= (:idle c) true)
+        (= (valid-debtors-awake w c) true) (p w) (p (react-one w c)))))
+
+(a/defn invalidate-preserves [p :- (=> World Prop)] Prop
+  (forall [w :- World, x :- Nat, c :- CompRow]
+    (=> (= (comp-find w x) (Option.some CompRow c)) (= (:idle c) true)
+        (p w) (p (comp-upd w x comp-demand-row)))))
+
+(a/theorem finish-validation-preserves [p :- (=> World Prop), w :- World, x :- Nat, valid :- Bool]
+  (=> (restore-preserves p) (invalidate-preserves p) (p w) (p (finish-validation w x valid)))
+  (intros restore invalidate h)
+  (cases hf (comp-find w x))
+  (case [none] (simp only [finish-validation hf]) (exact h))
+  (case [some c]
+    (cases hi (:idle c))
+    (case [false] (simp only [finish-validation hf hi]) (exact h))
+    (case [true]
+      (cases ha (Bool.and valid (valid-debtors-awake w c)))
+      (case [false] (simp only [finish-validation hf hi ha]) (exact (invalidate w x c hf hi h)))
+      (case [true] (simp only [finish-validation hf hi ha])
+        (simp only [Bool.and_eq_true] at ha)
+        (exact (restore w x c hf hi (And.right ha) h))))))
+
+(a/theorem validate-job-preserves [p :- (=> World Prop), w :- World, j :- ValidateJob,
+                                  rest :- (List ValidateJob), seen :- (List Nat)]
+  (=> (restore-preserves p) (invalidate-preserves p) (p w) (p (:world (validate-job w j rest seen))))
+  (intros restore invalidate h)
+  (cases j)
+  (case [visit x]
+    (cases hf (comp-find w x))
+    (case [none] (simp only [validate-job hf]) (exact h))
+    (case [some c]
+      (cases hi (Bool.and (:idle c) (Bool.not (reach-mem x seen))))
+      (case [false] (simp only [validate-job hf hi]) (exact h))
+      (case [true]
+        (cases hz (Nat.beq (:done-epoch c) 0))
+        (case [false] (simp only [validate-job hf hi hz]) (exact h))
+        (case [true] (simp only [validate-job hf hi hz])
+          (exact (finish-validation-preserves p w x false restore invalidate h))))))
+  (case [scan x es]
+    (cases es)
+    (case [nil] (simp only [validate-job]) (exact (finish-validation-preserves p w x true restore invalidate h)))
+    (case [cons v t] (simp only [validate-job]) (exact h)))
+  (case [check x v es]
+    (cases hv (valid-debtor-after w v))
+    (case [true] (simp only [validate-job hv]) (exact h))
+    (case [false] (simp only [validate-job hv])
+      (exact (finish-validation-preserves p w x false restore invalidate h)))))
+
+(a/theorem validate-jobs-preserves [p :- (=> World Prop), fuel :- (List Nat)]
+  (=> (restore-preserves p) (invalidate-preserves p)
+      (forall [st :- Validating] (=> (p (:world st)) (p (:world (validate-jobs fuel st))))))
+  (induction fuel)
+  (case [nil] (intros restore invalidate st h) (simp only [validate-jobs]) (exact h))
+  (case [cons u f ih]
+    (intros restore invalidate st h)
+    (cases hj (:jobs st))
+    (case [nil] (simp only [validate-jobs hj]) (exact h))
+    (case [cons j t] (simp only [validate-jobs hj])
+      (exact (ih restore invalidate _ (validate-job-preserves p _ j t _ restore invalidate h))))))
+
+(a/defn demand-reactive [w :- World, d :- Nat] World
+  (:world (validation-result w d)))
+
+(a/theorem demand-preserves [p :- (=> World Prop), w :- World, d :- Nat]
+  (=> (restore-preserves p) (invalidate-preserves p) (p w) (p (demand-reactive w d)))
+  (intros restore invalidate h)
+  (exact (validate-jobs-preserves p (validate-fuel w) restore invalidate
+           (Validating.mk w (List.cons ValidateJob (ValidateJob.visit d) (List.nil ValidateJob)) (List.nil Nat)) h)))
 
 (a/theorem comp-react-row-id [c :- CompRow] (= (comp-id (comp-react-row c)) (comp-id c)) (rfl))
 (a/theorem comp-react-row-pending [c :- CompRow] (= (:pending (comp-react-row c)) (:pending c)) (rfl))
@@ -637,20 +792,20 @@
 (a/theorem well-formed-demand-reactive [w :- World, d :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (demand-reactive w d)) true))
   (intro h)
-  (cases hc (comp-find w d)) (case' [some c]) (case' [none])
-  (simp only [demand-reactive hc]) (exact h)
-  (cases hi (:idle c))
-  (simp only [demand-reactive hc hi]) (exact h)
-  (cases hv (valid-idle w c))
-  (simp only [demand-reactive hc hi hv]) (exact (well-formed-comp-upd w d comp-demand-row comp-demand-row-id comp-demand-row-pending h))
-  (simp only [demand-reactive hc hi hv]) (exact (well-formed-react-loop (react-fuel w) w _ h)))
+  (have restore (restore-preserves (fn [v :- World] (= (well-formed v) true))))
+  (intros v x c hf hi ha hv)
+  (exact (well-formed-react-one v c hv))
+  (have invalidate (invalidate-preserves (fn [v :- World] (= (well-formed v) true))))
+  (intros v x c hf hi hv)
+  (exact (well-formed-comp-upd v x comp-demand-row comp-demand-row-id comp-demand-row-pending hv))
+  (exact (validate-jobs-preserves (fn [v :- World] (= (well-formed v) true)) (validate-fuel w)
+            restore invalidate
+            (Validating.mk w (List.cons ValidateJob (ValidateJob.visit d) (List.nil ValidateJob)) (List.nil Nat)) h)))
 
-;; ===========================================================================
-;; Part C. T4 spawn, T5 start, T3 create-comp
-;; ===========================================================================
+(a/theorem validation-result-well-formed [w :- World, d :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (validation-result w d))) true))
+  (exact (well-formed-demand-reactive w d)))
 
-;; Z#26: a task run's scope has the task's owner scope as parent (0 when the owner is a
-;; computation); a computation run's scope has parent 0
 (a/defn task-scope-parent [w :- World, owner :- Nat] Nat (if (scope-has w owner) owner 0))
 
 ;; T4 rows: task K = next-id, run R = K + 1, run scope S = K + 2 (fresh-id order)
@@ -1775,16 +1930,31 @@
   (await-post (:next-id w) (:id r) ds (await-acc w r ds mode k mine)))
 
 ;; ::cycle (I12): a computation must not await itself or a computation that reaches it through
-;; dep edges (debtor direction). Ranks are not maintained (reading B7).
+;; active dependencies or the dependencies an idle computation could restore.
 (a/defn dep-debtors [es :- (List EdgeRow), x :- Nat] (List Nat)
   (match es nil (List.nil Nat)
          (cons h t) (if (Bool.and (Nat.beq (:creditor h) x) (Nat.beq (:kind h) ek-dep))
                         (List.cons Nat (:debtor h) (dep-debtors t x)) (dep-debtors t x))))
+(a/defn cycle-debtors [w :- World, x :- Nat] (List Nat)
+  (match (comp-find w x)
+    none (List.nil Nat)
+    (some c)
+    (if (:idle c)
+        (let [ds (valid-debtors (:validity c))]
+          (if (Bool.or (Nat.beq (:done-epoch c) 0) (reach-mem 0 ds))
+              (List.nil Nat)
+              (tbl-filter (comp-has w) ds)))
+        (tbl-filter (comp-has w) (dep-debtors (:edges w) x)))))
+
+;; Each computation expands at most once. Charge its outgoing neighbors to
+;; the active edge rows or to its saved validity entries. Building the
+;; budget traverses each table once, without looking up unrelated neighbors.
 (a/defn cycle-fuel [w :- World, ds :- (List Nat)] (List Nat)
-  (List.cons Nat 0 (List.append Nat ds (List.append Nat (tbl-ids edge-id (:edges w)) (tbl-ids edge-id (:edges w))))))
+  (List.cons Nat 0 (List.append Nat ds
+    (List.append Nat (tbl-ids edge-id (:edges w)) (all-valid-zeros (:comps w))))))
 (a/defn await-cycle [w :- World, r :- RunRow, ds :- (List Nat)] Bool
   (Bool.and (in-comp w r)
-            (reach-mem (:of r) (:visited (reach-run-l (cycle-fuel w ds) (dep-debtors (:edges w)) ds)))))
+            (reach-mem (:of r) (:visited (reach-run-l (cycle-fuel w ds) (cycle-debtors w) ds)))))
 
 (a/defn mode-ok [mode :- Nat, ds :- (List Nat)] Bool
   (Bool.and (Nat.ble mode am-any)
