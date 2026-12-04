@@ -393,17 +393,23 @@
                        (newThread [_ r] (doto (Thread. ^Runnable r "spindel-timer") (.setDaemon true)))))
               (.setRemoveOnCancelPolicy true)))))
 
-#?(:clj (deftype Timer [^java.util.concurrent.atomic.AtomicBoolean claimed fut]))
+#?(:clj (deftype Timer [^java.util.concurrent.atomic.AtomicBoolean claimed fut])
+   :cljs (deftype Timer [claimed handle]))
 
 (defn schedule!
-  "Runs `f` after `ms`; returns a token for `unschedule!`. JVM: the callback
-   and `unschedule!` race for one claim, so exactly one of them wins."
+  "Runs `f` after `ms`; returns a token for `unschedule!`. The callback
+   and `unschedule!` share one claim, so exactly one of them wins."
   [ms f]
   #?(:clj (let [claimed (java.util.concurrent.atomic.AtomicBoolean. false)
                 run (fn [] (when (.compareAndSet claimed false true) (f)))]
             (Timer. claimed (.schedule ^java.util.concurrent.ScheduledExecutorService @timer-exec
                                        ^Runnable run (long ms) java.util.concurrent.TimeUnit/MILLISECONDS)))
-     :cljs (js/setTimeout f ms)))
+     :cljs (let [claimed (volatile! false)
+                 run (fn []
+                       (when-not @claimed
+                         (vreset! claimed true)
+                         (f)))]
+             (Timer. claimed (js/setTimeout run ms)))))
 
 (defn unschedule!
   "True when the timer will not fire: `f` has not started and never will.
@@ -414,10 +420,14 @@
             (when (.compareAndSet ^java.util.concurrent.atomic.AtomicBoolean (.-claimed t) false true)
               (.cancel ^java.util.concurrent.Future (.-fut t) false)
               true))
-     :cljs (do (js/clearTimeout t) true)))
+     :cljs (let [claimed (.-claimed ^Timer t)]
+             (when-not @claimed
+               (vreset! claimed true)
+               (js/clearTimeout (.-handle ^Timer t))
+               true))))
 
 (defn timer? [t]
-  #?(:clj (instance? Timer t) :cljs (number? t)))
+  (instance? Timer t))
 
 ;; ---------------------------------------------------------------------------
 ;; Offload control (JVM threads; JS runs the function as a macrotask)
