@@ -532,6 +532,17 @@ between nonoverlapping operations. Match submission, commit, and terminal
 acknowledgement to the distinct events specified in the
 [public concurrency contract](../docs/engine-spec.md#what-a-caller-can-observe).
 
+For one source write and a host fork, the physical model now proves
+that the child reads the new row value when the write precedes the cut,
+and the pre-write value when the cut precedes the write
+([`mv-fork-write-orders`](src/spindel/layer2/fork_write.clj)). The semantic
+model proves both orders for a root-owned signal created in an otherwise
+empty world, for arbitrary old and new payloads
+([`host-fork-single-signal-write-orders`](src/spindel/layer2/fork_signal.clj)).
+The [JVM conformance test](test/spindel/oracle/fork_write.clj) compares the
+child's first read with executable MVCC for all three orders that put fork
+before read. It tests each with ordinary and deliberately queued ingress.
+
 1. Start with a signal write racing a host fork and the child's first read.
    Identify the source-world cut and show that one legal order accounts for
    the returned child and its inherited value. For fork-as-snapshot, carry
