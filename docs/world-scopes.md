@@ -1,104 +1,35 @@
-# World Scopes and Search
+# World scopes and search
 
-A world scope owns a finite family of canonical forks for a bounded
-algorithm; Monte Carlo tree search is one such algorithm, and probabilistic
-inference over canonical worlds — SMC particles, particle MCMC — is another,
-in [foerster](https://github.com/replikativ/foerster).
+A world has a root scope. Tasks created by the host belong to that root. Tasks created in a body belong to its active scope, and `s/with-scope` creates an explicit lexical scope. Normal return, exceptions, and cancellation all close the scope and cancel its tasks. A handle can be shared with other consumers while its lifetime remains tied to its owner.
 
-## World scopes
+## Owned child worlds
 
-The lifecycle above is not specific to probabilities. The
-`org.replikativ.spindel.world.scope` namespace owns a finite family of
-canonical forks for any bounded algorithm such as MCTS or a simulation
-campaign. A scope provides fork construction, composable activity leases,
-atomic lease exchange, quiescence, cancellation hand-back, reverse-order
-discard, and portable descriptors. Once quiescence is published, admission is
-closed permanently.
+A host `(s/fork! parent)` belongs to the parent's root scope. A task-body `(s/fork)` belongs to its active scope and continues with `[:parent child-world]` in the parent and `[:child nil]` in the child. Host forks can set `{:owner owner-world}` to select a different owner in the same world family. Savepoint sessions use the session root's ownership for worlds they instantiate.
 
-The algorithm remains responsible for its computations and ends each activity
-lease only after that computation has actually stopped. A live `ForkHandle`
-never leaves the scope; fork callers receive a child execution context and a
-portable descriptor, but no settlement authority. The scope never interprets
-a particle, tree node, Run, reward, or proposal. In particular, a search policy
-may share immutable statistics for a transposition, but it must not share a
-writable context or affine `ForkHandle`.
+Use `s/release-world!` to begin releasing a world you own. When physical completion matters, an ancestor owner can request `(s/close-world! origin child)` and observe the result with `s/observe-close!`. In a body, use `s/await-finalization` on the cleanup operation. See [Forking](forking.md) and [Savepoints](savepoints.md).
 
-Savepoint sessions own their worlds through a scope, and so do canonical
-inference ([foerster](https://github.com/replikativ/foerster)) and MCTS.
-This is an extraction of the existing ownership
-protocol, not a second world abstraction: Yggdrasil still owns substrate forks
-and settlement, while the execution context still owns reactive runtime state.
+## Bounded search
 
-## Finite Monte Carlo tree search
-
-`org.replikativ.spindel.search.mcts/search` performs deterministic, finite UCT
-search over the same canonical worlds. An environment supplies four functions:
+A host can score candidate states in independent child worlds and release each after evaluation. This example evaluates two independent updates to the same world-state map.
 
 ```clojure
-(require '[org.replikativ.spindel.search.mcts :as mcts])
+(require '[org.replikativ.spindel.core :as s])
 
-@(mcts/search
-  {:actions     (fn [state] (if (:done? state) [] [:left :right]))
-   :transition  (fn [state action] (assoc state :done? true :choice action))
-   :terminal?   (fn [state] (:done? state))
-   :reward      (fn [state] (if (= :right (:choice state)) 1.0 0.0))}
-  {:done? false}
-  {:max-simulations 64
-   :max-depth 8
-   :max-nodes 128
-   :seed :example})
-;; => {:search/selected-action :right, ...}
+(let [root (s/world)]
+  (try
+    (s/assoc-in-world! root [:score] 10)
+    (let [scores (mapv (fn [delta]
+                         (let [child (s/fork! root)]
+                           (try
+                             (s/update-in-world! child [:score] + delta)
+                             (s/get-in-world child [:score])
+                             (finally (s/release-world! child)))))
+                       [-2 3])]
+      [scores (s/get-in-world root [:score])])
+    (finally (s/release-world! root))))
+;; => [[8 13] 10] (JVM)
 ```
 
-Each expanded tree node owns a canonical child world. A rollout receives a
-scratch descendant, so its registered forkable effects cannot mutate the stored
-node or the ambient world. Search fails closed before running an environment
-callback in a speculative fork if Yggdrasil marks any registered system
-`:shared`; an identity-forked system is not speculative isolation. Ordinary
-mutable host objects captured by an environment closure are outside the world
-model and must not be used for hypothetical state. `:transition` may change its
-current registered systems, but the system registry itself is frozen before
-callbacks so search cannot acquire child-only external resources without a
-disposal owner. `:actions`, `:terminal?`, and `:reward` are observational
-environment contracts. They may return either plain values or Spins. All
-speculative worlds are discarded before the result is delivered, and the
-portable result contains node statistics plus settled world descriptors—not
-execution contexts or `ForkHandle`s.
+Use world-managed immutable data to isolate hypothetical changes. Captured mutable host objects are shared. If a search stores multiple candidate worlds, keep ownership with the driver and release candidates when it prunes or finishes. [Foerster](https://github.com/replikativ/foerster) uses world branching for probabilistic inference.
 
-The implementation is deliberately sequential in its first version. A pure
-`:continue?` predicate receives `{:simulations n :nodes m}` before every
-simulation and can admit it against a host resource reservation more precisely
-than a conversation-turn limit. Effects inside that simulation must still meter
-and enforce their actual consumption. `:max-simulations`, `:max-depth`, and
-`:max-nodes` are hard structural bounds. With `E` expanded nodes, at most `E`
-retained node worlds plus one transient rollout world are live during sequential
-search.
-
-Selection is deterministic for the same seed, environment, and results. Actions
-must be unique within a state. The seed and every action must be immutable,
-cross-runtime data: nil, booleans, strings, keywords, symbols, UUIDs, finite
-floating-point values, safe integers, and recursively composed vectors, lists,
-sets, and non-record maps. Host objects, records, mutable arrays, ratios,
-arbitrary-precision decimals, and integers outside the JavaScript safe range are
-rejected. A custom pure `:rollout-action` receives the
-action vector and deterministic search coordinates and returns an action index.
-Applying `:search/selected-action` is intentionally a separate application
-effect: search never silently commits a hypothetical world to its caller.
-
-This version is a tree, not a transposition DAG. A future transposition table may
-share immutable statistics, but must never alias writable execution contexts or
-affine world handles. Multi-player/minimax value semantics, parallel rollouts,
-progress streaming, and persistent checkpoints likewise belong in explicit
-combinators rather than implicit behavior in this single-agent maximizing
-primitive.
-
-## Recursive SCI interpreters
-
-SCI code can construct another Spindel+SCI interpreter inside a child world,
-provided the host explicitly injects the constructor, evaluator, and world
-fork capabilities. The inner interpreter executes `Spin` values against the
-child runtime, and the parent retains settlement authority. Raw `sci.core`
-does not need to be exposed to untrusted Dvergr programs; recursive
-self-programming is a curated capability, not ambient reflection. The world
-API gives SCI opaque IDs backed by a host registry. Raw `ForkHandle` records
-contain mutable affine authority and must never cross the sandbox boundary.
+For interpreted programs, the host can pair each child world with a forked SCI interpreter and supply a resolver that picks the interpreter for that world. See [SCI integration](sci-integration.md#interpreter-selection-across-worlds).
