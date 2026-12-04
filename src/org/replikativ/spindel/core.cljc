@@ -53,8 +53,8 @@
 ;; slot 3 (JVM): true while the thread runs no inline turns (D, H2)
 ;; slot 4: the outermost world this thread entered
 ;; slot 5: second gates of two-world items this thread holds (count or nil)
-;; slot 6: the world whose slice a host callback on this thread interrupted
-;; (D0: the slice stays occupied while the callback has no effect authority)
+;; slot 6: [world run] pairs for slices interrupted by a watch or entry
+;; into another world on this thread (D0)
 ;; slot 7: the depth-first await worklist on this thread, scoped to its world
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
@@ -73,6 +73,25 @@
 (defn- set-active! #?(:clj {:inline (fn [r] `(let [r# ~r] (aset (ctx) 1 r#)))})
   [r] (aset (ctx) 1 r))
 
+(defn- interrupted-slice? [w]
+  (loop [slices (aget (ctx) 6)]
+    (if slices
+      (if (identical? w (nth (first slices) 0)) true (recur (next slices)))
+      false)))
+
+(defn- remember-slice! [^objects c w]
+  (let [r (aget c 1)
+        slices (aget c 6)]
+    ;; A nested host item can still see the already interrupted run. Only a
+    ;; new slice adds a pair, in the world where that slice was executing.
+    (when (and r (g r rw/R-SLICE) (not (identical? r (second (first slices)))))
+      (aset c 6 (cons [w r] slices)))))
+
+(defn- nested-entry-state! [^objects c prev]
+  (let [saved [prev (aget c 6)]]
+    (remember-slice! c prev)
+    saved))
+
 (defn- processing-world*
   ;; Engine call sites only: the public `processing-world` stays an ordinary
   ;; var.
@@ -85,17 +104,26 @@
   [] (aget (ctx) 0))
 
 (defn- enter-world!
-  "Makes `w` the processed world; returns the previous one for `leave-world!`.
+  "Makes `w` the processed world; returns the saved state for `leave-world!`.
    The first entry also records `w` as the thread's outermost world."
   #?(:clj {:inline (fn [w] `(let [w# ~w c# (ctx) prev# (aget c# 0)]
                               (aset c# 0 w#)
-                              (when (nil? prev#) (aset c# 4 w#))
-                              prev#))})
+                              (if prev# (nested-entry-state! c# prev#)
+                                  (do (aset c# 4 w#) nil))))})
   [w]
-  (let [c (ctx) prev (aget c 0)] (aset c 0 w) (when (nil? prev) (aset c 4 w)) prev))
+  (let [c (ctx) prev (aget c 0)]
+    (aset c 0 w)
+    (if prev (nested-entry-state! c prev) (do (aset c 4 w) nil))))
 
-(defn- leave-world! #?(:clj {:inline (fn [prev] `(let [p# ~prev c# (ctx)] (aset c# 0 p#) (when (nil? p#) (aset c# 4 nil))))})
-  [prev] (let [c (ctx)] (aset c 0 prev) (when (nil? prev) (aset c 4 nil))))
+(defn- leave-world! #?(:clj {:inline (fn [saved] `(let [s# ~saved c# (ctx)]
+                                                    (if s#
+                                                      (do (aset c# 0 (nth s# 0)) (aset c# 6 (nth s# 1)))
+                                                      (do (aset c# 0 nil) (aset c# 4 nil)))))})
+  [saved]
+  (let [c (ctx)]
+    (if saved
+      (do (aset c 0 (nth saved 0)) (aset c 6 (nth saved 1)))
+      (do (aset c 0 nil) (aset c 4 nil)))))
 
 (defn- nested-entry?
   "Whether this thread processes its current world inside another world's
@@ -4444,8 +4472,8 @@
             (when (pos? (acount edges)) (finish-edge-block! w edges 0))))
         (when (and (needs-run? w d) (eligible? w d))
           (if (or (let [r (processing-run*)] (and r (identical? (processing-world*) w) (g (rv w r) rw/R-SLICE)))
-                  ;; a watch callback of a write in that slice
-                  (identical? w (aget (ctx) 6)))
+                  ;; a host callback or nested world entry interrupted that slice
+                  (interrupted-slice? w))
             ;; D0: a host operation of this world inside a slice (observe!,
             ;; value-async, pin!), also from a watch callback the slice's
             ;; write runs, leaves the world's one slice to the running run;
@@ -6132,8 +6160,8 @@
     (let [run (processing-run*)
           c (ctx)
           occupied (aget c 6)]
+      (remember-slice! c w)
       (set-active! nil)
-      (when run (aset c 6 w))
       (try
         (doseq [[k f] callbacks]
           (try (f k ref old new)
@@ -8310,7 +8338,8 @@
    its family, and the child is returned once committed (`fork-host-item!`);
    it is handed off after the gate that processed the fork is released,
    never under it. From inside a host item of `w` (H1) the fork runs in that
-   item."
+   item. A synchronous watch or nested host item receives
+   `{:spindel/invalid :busy}` if it tries to fork `w` while its slice is suspended."
   ([w] (fork! w nil))
   ([w opts]
    (require-body!)
@@ -8320,6 +8349,11 @@
    ;; another world is a host operation of that world, also from a body
    (when (and (processing-run*) (identical? w (processing-world*)))
      (throw (ex-info "fork! inside a body: use the (fork) effect" {})))
+   ;; A watch or cross-world host entry can suspend this world's slice on
+   ;; the host stack. That stack cannot be copied to a child.
+   (when (interrupted-slice? w)
+     (throw (ex-info "fork!: a host fork must wait until the world's slice has returned"
+                     {:spindel/invalid :busy})))
    (let [owner (:owner opts)
          init-state (:init-state opts)
          other-owner? (and owner (not (identical? owner w)))]

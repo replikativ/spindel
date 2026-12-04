@@ -10,6 +10,7 @@
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
             [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]))
 
@@ -18,6 +19,43 @@
 
 (defn- fork-ids [w]
   (vec (keep #(when (= :fork-host (first (:item %))) (second (:item %))) (aget ^objects w rw/W-LOG))))
+
+(deftest a-synchronous-watch-can-fork-only-between-target-world-slices
+  (with-turns
+    (fn [flush!]
+      (let [w (core/world {:verify? true :slice-ms nil})
+            other (core/fork! w)
+            signal (core/signal w :initial)
+            refusals (atom [])
+            children (atom [])]
+        (try
+          (add-watch signal :fork
+                     (fn [_ _ _ value]
+                       (case value
+                         :in-slice
+                         (do
+                           (doseq [opts [nil {:owner other}]]
+                             (try (swap! children conj (core/fork! w opts))
+                                  (catch #?(:clj Exception :cljs :default) e
+                                    (swap! refusals conj (:spindel/invalid (ex-data e))))))
+                           (swap! children conj (core/fork! other)))
+                         :between-slices (swap! children conj (core/fork! w)))))
+          (let [writer (binding [core/*world* w] (task (core/write! signal :in-slice) :done))
+                outcome (atom nil)]
+            (core/value-async writer #(reset! outcome [%1 %2]))
+            (flush! outcome some?)
+            (is (= [:done false] @outcome))
+            (is (= [:busy :busy] @refusals))
+            (is (= [(core/world-id other)] (fork-ids w)))
+            (is (= (mapv core/world-id @children) (fork-ids other)))
+            (is (= 1 (count @children))))
+          (core/write! signal :between-slices)
+          (is (= [(core/world-id other) (core/world-id (peek @children))] (fork-ids w)))
+          (finally
+            (remove-watch signal :fork)
+            (core/release-world! w)
+            (flush! w)))
+        (is (every? core/complete? (conj @children w other)))))))
 
 (deftest a-synchronous-fork-starts-from-its-initial-state
   (let [w (core/world {:verify? true})
@@ -38,6 +76,56 @@
     (is (::init (ex-data e)))
     (is (= [] (fork-ids w)) "nothing committed")
     (core/release-world! w)))
+
+(deftest nested-watches-keep-the-outer-writer-occupied
+  (with-turns
+    (fn [flush!]
+      (doseq [from-watch? [true false]]
+        (let [a (core/world {:slice-ms nil :verify? true})
+              b (core/world {:slice-ms nil :verify? true})
+              a-signal (core/signal a 0)
+              b-signal (core/signal b 0)
+              gate (core/deferred b)
+              events (atom [])
+              observed (atom nil)
+              children (atom [])
+              target (binding [core/*world* a] (core/spin (swap! events conj :a-debtor) :ready))]
+          (try
+            (add-watch b-signal :fork-a
+                       (fn [& _]
+                         (try (swap! children conj (core/fork! a))
+                              (catch #?(:clj Exception :cljs :default) e
+                                (swap! events conj (:spindel/invalid (ex-data e)))))
+                         (core/value-async target #(reset! observed [%1 %2]))
+                         (swap! events conj :leave-b-watch)))
+            (binding [core/*world* b]
+              (task (core/await gate) (core/write! b-signal 1)))
+            (flush!)
+            (let [wake-b (fn []
+                           (swap! events conj :enter-b)
+                           (core/host! b #(core/deliver! gate :go))
+                         ;; B's slice has returned; A's is still suspended.
+                           (swap! children conj (core/fork! b))
+                           (swap! events conj :leave-b))]
+              (add-watch a-signal :wake-b (fn [& _] (wake-b)))
+              (binding [core/*world* a]
+                (task (if from-watch? (core/write! a-signal 1) (wake-b))
+                      (swap! events conj :leave-a-writer))))
+            (flush! observed some?)
+            (is (= [:ready false] @observed))
+            (is (= [:enter-b :busy :leave-b-watch :leave-b :leave-a-writer :a-debtor] @events))
+            (is (empty? (fork-ids a)))
+            (is (= (mapv core/world-id @children) (fork-ids b)))
+            (is (= 1 (count @children)))
+          ;; These host items also nest A -> B, between slices in both.
+            (core/host! a #(core/host! b (fn [] (swap! children conj (core/fork! a)))))
+            (is (= [(core/world-id (peek @children))] (fork-ids a)))
+            (finally
+              (core/release-world! a)
+              (core/release-world! b)
+              (flush! a)
+              (flush! b)))
+          (is (every? core/complete? @children)))))))
 
 #?(:cljs
    (deftest an-initializer-throwing-nil-or-false-is-the-forks-throw
