@@ -370,8 +370,8 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | `inv.members.raw` | release-world; `current-members` through every raw transition |
 | `inv.members.step` | Rule R; `step-current-members`, link `chain`, `step-chain`, `l5-safety-total` |
 
-`progress.*`: `casc` (P4 cascade completion, P2 normalization), `react` (P8 reactivation, P6
-validation walk), `measures` (L2 join measure, L5 safety under the three state facts), `l5` (L5 on step
+`progress.*`: `casc` (P4 cascade completion, P2 normalization), `validation` (P6 and P8 for the demand transition),
+`react` (read-only validity and row-cost lemmas), `measures` (L2 join measure, L5 safety under the three state facts), `l5` (L5 on step
 worlds, P7 settle), `z59`, `z59-step` (Z#59: T11 selects after expiry. A fired dep after normalization implies the installed run is stale).
 
 `completion.*`: `quiet` (released stays released; bundles `stays-released`, `host-roots-revoked` and its savepoint clause

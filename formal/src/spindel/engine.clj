@@ -406,7 +406,7 @@
   (exact (well-formed-scope-ins-fresh (bump (run-ins w (new-run-row (:next-id w) of epoch (+ (:next-id w) 1) ei)))
            (new-scope-row (+ (:next-id w) 1) parent) he h1)))
 
-;; ---- validation (§3.4, R#3): a worklist over validity entries with list fuel. An entry
+;; ---- Read-only validity predicate. For the demand transition see validation-result below. An entry
 ;; (d, v) is valid when d is a source or task with version v, or a computation that is not
 ;; dirty, has no run in progress and has version v; an idle computation's own entries are
 ;; checked in turn (recursion through the worklist, not by rank), each idle computation's
@@ -521,8 +521,8 @@
 
 ;; ---- reactivation (§3.4 step 3, reactive demand on a valid idle computation): idle := false,
 ;; done-epoch := epoch, validity cleared, and a dep edge with cont restart, the recorded
-;; effect site, baseline and seen on every validity debtor; the idle computation debtors are
-;; reactivated in turn (worklist, pre-order: C's edges first, then each debtor's).
+;; effect site, baseline and seen on each restorable debtor. The demand transition calls
+;; react-one only after it has visited the saved dependencies in order.
 (a/defn comp-react-row [c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:epoch c)
               (:pending c) (:rank c) (:version c) (:result c) false (List.nil Valid) (:basis c)
