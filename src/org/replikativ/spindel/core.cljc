@@ -8309,7 +8309,8 @@
    its family, and the child is returned once committed (`fork-host-item!`);
    it is handed off after the gate that processed the fork is released,
    never under it. From inside a host item of `w` (H1) the fork runs in that
-   item."
+   item. A synchronous watch of a write by a slice of `w` receives
+   `{:spindel/invalid :busy}` if it tries to fork `w` before that slice returns."
   ([w] (fork! w nil))
   ([w opts]
    (require-body!)
@@ -8319,6 +8320,11 @@
    ;; another world is a host operation of that world, also from a body
    (when (and (processing-run*) (identical? w (processing-world*)))
      (throw (ex-info "fork! inside a body: use the (fork) effect" {})))
+   ;; A synchronous watch runs as host code while its writer's slice is
+   ;; suspended on the host stack. That stack cannot be copied to a child.
+   (when (identical? w (aget (ctx) 6))
+     (throw (ex-info "fork!: a host fork must wait until the world's slice has returned"
+                     {:spindel/invalid :busy})))
    (let [owner (:owner opts)
          init-state (:init-state opts)
          other-owner? (and owner (not (identical? owner w)))]

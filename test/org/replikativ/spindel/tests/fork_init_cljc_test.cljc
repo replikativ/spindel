@@ -10,6 +10,7 @@
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
             [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]))
 
@@ -18,6 +19,43 @@
 
 (defn- fork-ids [w]
   (vec (keep #(when (= :fork-host (first (:item %))) (second (:item %))) (aget ^objects w rw/W-LOG))))
+
+(deftest a-synchronous-watch-can-fork-only-between-target-world-slices
+  (with-turns
+    (fn [flush!]
+      (let [w (core/world {:verify? true :slice-ms nil})
+            other (core/fork! w)
+            signal (core/signal w :initial)
+            refusals (atom [])
+            children (atom [])]
+        (try
+          (add-watch signal :fork
+                     (fn [_ _ _ value]
+                       (case value
+                         :in-slice
+                         (do
+                           (doseq [opts [nil {:owner other}]]
+                             (try (swap! children conj (core/fork! w opts))
+                                  (catch #?(:clj Exception :cljs :default) e
+                                    (swap! refusals conj (:spindel/invalid (ex-data e))))))
+                           (swap! children conj (core/fork! other)))
+                         :between-slices (swap! children conj (core/fork! w)))))
+          (let [writer (binding [core/*world* w] (task (core/write! signal :in-slice) :done))
+                outcome (atom nil)]
+            (core/value-async writer #(reset! outcome [%1 %2]))
+            (flush! outcome some?)
+            (is (= [:done false] @outcome))
+            (is (= [:busy :busy] @refusals))
+            (is (= [(core/world-id other)] (fork-ids w)))
+            (is (= (mapv core/world-id @children) (fork-ids other)))
+            (is (= 1 (count @children))))
+          (core/write! signal :between-slices)
+          (is (= [(core/world-id other) (core/world-id (peek @children))] (fork-ids w)))
+          (finally
+            (remove-watch signal :fork)
+            (core/release-world! w)
+            (flush! w)))
+        (is (every? core/complete? (conj @children w other)))))))
 
 (deftest a-synchronous-fork-starts-from-its-initial-state
   (let [w (core/world {:verify? true})
