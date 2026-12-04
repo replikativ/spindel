@@ -135,6 +135,13 @@ These theorems concern the candidate validator. The ordinary
 world transition still calls `demand-reactive`; its correspondence to the
 runtime is tracked in the [model readings](docs/readings.md).
 
+The [strict replay tests](test/spindel/validation_test.clj) exercise a valid
+chain, a stale read, and a pinned debtor. Two further JVM traces expose gaps
+in how the model records reads when a computation becomes idle. An edge which
+has never delivered a value invalidates the whole saved read list in the
+runtime. Repeated demotion can also change the order in which the model
+later assigns edge IDs. Both affect the state a subsequent operation sees.
+
 ## How the step proof works
 
 The headline `inv-step` (every step keeps `inv`) is a large proof. This section gives its idea, then the
