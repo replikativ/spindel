@@ -546,8 +546,10 @@ As the last part of every transition, before it commits (§5.1):
         result for the current epoch can be validated from the removed
         edges' `(debtor, version)`, where `version` is the debtor version
         the edge last consumed. A dirty result, including one re-demoted
-        after failed validation, records `invalid`. An edge that
-        never consumed a version makes validation fail. A computation without
+        after failed validation, records `invalid`. If any edge never consumed
+        a version, the entire record is `invalid`; validation visits no
+        debtors. Otherwise the entries are recorded in descending effect-site
+        order. Within one site, the most recently allocated edge comes first. A computation without
         a result stays `fresh`; it can record the removed edges' validity
         but has no result to reuse;
       - otherwise, if a run of it still has a cleanup entry, it stays as

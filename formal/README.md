@@ -135,12 +135,14 @@ These theorems concern the candidate validator. The ordinary
 world transition still calls `demand-reactive`; its correspondence to the
 runtime is tracked in the [model readings](docs/readings.md).
 
-The [strict replay tests](test/spindel/validation_test.clj) exercise a valid
-chain, a stale read, and a pinned debtor. Two further JVM traces expose gaps
-in how the model records reads when a computation becomes idle. An edge which
-has never delivered a value invalidates the whole saved read list in the
-runtime. Repeated demotion can also change the order in which the model
-later assigns edge IDs. Both affect the state a subsequent operation sees.
+The [strict replay tests](test/spindel/validation_test.clj) follow five JVM
+histories through this candidate. A valid chain, a stale read and a pinned
+debtor distinguish which restorations survive. A fourth history leaves one
+member of an `await-any` unread. Demotion marks the whole saved list invalid,
+so re-observation consumes no IDs restoring an earlier dependency. A fifth
+history observes, withdraws and re-observes the same two-dependency
+computation twice. Its third observation checks that edges restored on the
+second observation still have the correct effect sites and allocation order.
 
 ## How the step proof works
 

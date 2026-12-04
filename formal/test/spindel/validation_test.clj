@@ -17,7 +17,8 @@
         (str theorem))))
 
 (deftest debtor-first-restoration
-  (doseq [[kind expected-commits] [["restore-valid" 16] ["restore-stale" 24] ["restore-pinned" 26]]]
+  (doseq [[kind expected-commits] [["restore-valid" 16] ["restore-stale" 24] ["restore-pinned" 26]
+                                  ["restore-unread" 24] ["restore-repeated" 26]]]
     (testing kind
       (let [entries (oracle/read-log (str "test/spindel/oracle/allocation-" kind ".edn"))
             visits (atom 0)
