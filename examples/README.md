@@ -1,5 +1,7 @@
 # Spindel Examples
 
+The [portable cart](../docs/portable-spins.md) runs one `.cljc` namespace in a JVM or Node REPL.
+
 Five browser demos that exercise Spindel's incremental DOM rendering
 end-to-end. Each demo has an HTML page in `public/` and a ClojureScript
 namespace in `src/examples/`.

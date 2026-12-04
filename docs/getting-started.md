@@ -1,5 +1,7 @@
 # Getting started
 
+For one example you can run unchanged on the JVM and Node, see [Writing portable spins](portable-spins.md).
+
 Start a JVM REPL with `clojure -M` from a checkout of Spindel. Evaluate the examples in order. You'll create a counter, watch a calculation update, then fork the world so you can change the counter in two branches independently.
 
 ## Create a signal and read a spin
