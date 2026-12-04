@@ -1,39 +1,37 @@
 # Concepts
 
-## Worlds and handles
+The [getting-started tutorial](getting-started.md) builds one signal, `counter`, and a spin that returns twice its value, `doubled`. The same pair illustrates which world a read uses, what a dependency does, and how long the engine keeps a computation active.
 
-A world is an isolated state space for signals, computations, tasks and their dependencies. Host code selects the world for a new computation or task by binding `s/*world*`. Within a running body, creation and effects use the executing world. A host operation on a handle uses the world named by the handle. Use `in-world` to get a handle for an inherited signal or computation in a fork.
+## Worlds contain reactive state
 
-A world serializes its commits. A running body executes in slices between suspensions, and host work can enter the world between slices. Different worlds can progress independently. See the [engine overview](engine.md) for the rules the scheduler follows.
+A world holds the current contents of signals, cached spin results and running tasks. The tutorial binds `s/*world*` to `parent` during creation. The resulting handles identify both the objects and their world, so a later host call to `s/write! counter 4` updates the counter in `parent` without a binding.
 
-## Signals, spins and tasks
+A world serializes its commits. A running body executes in slices between suspensions, and host work can enter the world between slices. Different worlds can progress independently. The [engine overview](engine.md) describes scheduling and commits.
 
-| Primitive | Behavior |
-|---|---|
-| Signal | A source with a current value. `write!` updates it. |
-| Spin | A reactive computation. Demand runs it as needed and the world caches the result. |
-| Task | An eager one-shot computation. It can suspend and resume, and its owner scope manages its lifetime. |
+## A track establishes a dependency edge
 
-Inside a spin, `track` reads a signal and records a dependency. It returns an interval with a current value, an optional previous endpoint and any available deltas. The baseline is relative to the computation's prior read at that dependency site. Use `iv/get-new` when you only need the value and `iv/baseline?` when the distinction between an absent baseline and an old value of `nil` matters.
+When `doubled` runs, `track` reads `counter` and creates a dependency edge from the spin to the signal. An edge is a record of which object depends on, waits for, or observes a result. The engine calls the subscriber the *creditor* and the source of the result the *debtor*. In this dependency, `doubled` is the creditor and `counter` is the debtor. The edge lets a signal write invalidate the spin.
 
-A spin can also `await` another computation. If its awaited result can change, the spin depends on it and can run again. A task's `await` is a one-shot wait, and `track` in a task reads a snapshot without subscribing. Use a task for a workflow that should advance from one suspension to the next and a spin for a result that should be recomputed when its inputs change.
+`track` returns an interval with the current value, a previous endpoint when available, and any known deltas. The baseline comes from a prior read at that dependency site. `iv/get-new` reads the current value. Use `iv/baseline?` to distinguish an absent baseline from an old value of `nil`.
 
-## Effects run inside bodies
+## A read and a subscription hold demand for different periods
 
-`spin` and `task` compile their bodies so that effects such as `await`, `track` and `sleep` can resume execution at the call site. Use these effects within a body. On the host, use `value-async` or `observe!`, or `value` for a blocking JVM read outside world processing.
+Creating `doubled` gives you a handle. Calling `s/value` adds a one-shot host wait edge for the result. That read's demand ends at delivery or withdrawal. `s/value-async` holds the same kind of demand while a callback waits for delivery.
 
-An ordinary function callback keeps its own execution boundary. Put a suspending callback in its own `spin` or `task` and compose the returned handles explicitly. For straightforward sequential effects use `loop` and `recur` in the enclosing body.
+`s/observe!` creates a continuing edge from the host to `doubled`, which keeps the spin and its dependencies active across deliveries. In the tutorial its demand lasts through the write to `counter`, so the observer receives the recomputed value. Calling the returned function removes that edge.
 
-## Demand and ownership
+A spin may also have demand from another computation or a waiting task. When its last demand goes away, it can go idle, its pending run can be cancelled, and unused graph state can be reclaimed. A subsequent read can demand it again. The [engine overview](engine.md#the-engines-state-in-one-picture) shows how the dependency, wait and observation edges fit together.
 
-A one-shot host read holds demand until it gets a result or the caller withdraws it. An observation holds demand until it is removed. A computation can also be demanded by other computations and tasks. When a spin loses demand and goes idle, the world can cancel its pending run and reclaim unused graph state. A later demand can restart it.
+## A task advances through one run
 
-Ordinary child tasks belong to the creating run's scope unless explicitly detached. `with-scope` gives children a narrower lifetime and cancels them when the scope exits. For task shutdown, `on-joined` observes retirement, including cleanup. Reading a task's result and joining the task serve different purposes because cleanup can still be running after a result becomes visible.
+A spin recomputes in response to changing inputs while demanded. A task starts eagerly and runs once, suspending and resuming as needed. For example, a task awaiting a deferred has a one-shot wait edge until delivery resumes it. A spin that awaits a computation whose result can change establishes a dependency. `track` in a task reads a snapshot without subscribing.
 
-## Edges
+Use body effects such as `track`, `await` and `sleep` within `spin` or `task`. A suspending higher-order callback needs its own spin or task body. Host code uses `value-async` and `observe!`, or the blocking JVM `value` outside world processing.
 
-An edge records who is waiting for or observing which row. The engine calls the subscriber the *creditor* and the source of the result the *debtor*. If a spin tracks a signal, a dependency edge connects the spin to that signal. A write can then invalidate the cached result. If a task awaits a deferred, a one-shot wait edge lets delivery resume that task. An observation from the host keeps demand alive until the caller unsubscribes. These records serve both scheduling and lifetime management. The [engine overview](engine.md#the-engines-state-in-one-picture) shows them alongside the rows they connect.
+A child task belongs to its creating run's scope unless detached. `with-scope` lets you tie children to a narrower scope, which cancels them when it closes. The result of a task can arrive while it is still cleaning up. Use `on-joined` to be notified when it has retired.
 
-## Branching
+## A fork has its own demand and results
 
-Forking creates a child world at a committed point in its parent's history. Existing reactive state is inherited at that point. The child proceeds with its own state, and changes made in either world stay local. Store immutable application values in signals and world state so that the inherited values themselves have stable meaning. External resources and side effects follow their own lifetime rules. See [Forking](forking.md) for ownership, merge and savepoint behavior.
+The tutorial forks after `counter` reaches `4`. The child's first read of `doubled` returns `8`, even after the parent writes `5`. `in-world` changes which world the host handle addresses, so the two reads and any later writes operate independently. A host subscription belongs to the world where it was registered. Observe the child handle if you want updates from the child.
+
+Keep application values immutable or store changing state in world-aware primitives when branches should diverge. A shared mutable host object can still be changed from both worlds. Unsubscribe when you are done observing and release each world when you no longer need it. See [Forking](forking.md) for the ownership and shutdown rules.

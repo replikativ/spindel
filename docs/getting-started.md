@@ -1,47 +1,102 @@
 # Getting started
 
-Spindel runs reactive computations and asynchronous tasks in worlds. This guide uses a JVM REPL from a checkout of the v2 source tree. Run `clojure -M` in the checkout.
+Start a JVM REPL with `clojure -M` from a checkout of Spindel. Evaluate the examples in order. You'll create a counter, watch a calculation update, then fork the world so you can change the counter in two branches independently.
 
-## Read a reactive computation
+## Create a signal and read a spin
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s :refer [spin task track]]
+(require '[org.replikativ.spindel.core :as s :refer [spin track]]
          '[org.replikativ.spindel.incremental.interval :as iv])
 
-(let [w (s/world)]
+(def parent (s/world))
+
+(binding [s/*world* parent]
+  (def counter (s/signal 3))
+  (def doubled (spin (* 2 (iv/get-new (track counter))))))
+
+(s/value doubled)
+;; => 6
+```
+
+The binding selects the world for both creations. `counter` and `doubled` are handles that carry that world with them, so `s/value` works outside the binding.
+
+`spin` declares a cached computation. Calling `s/value` creates demand for its result. The body calls `track`, which reads the signal and records a dependency on it. `iv/get-new` extracts the current value from the interval returned by `track`.
+
+## Keep the result under observation
+
+```clojure
+(let [initial (promise)
+      updated (promise)
+      stop! (s/observe! doubled
+                        (fn [value err?]
+                          (let [result (if err? [:error value] value)]
+                            (if (realized? initial)
+                              (deliver updated result)
+                              (deliver initial result)))))]
   (try
-    (binding [s/*world* w]
-      (let [counter (s/signal 3)
-            doubled (spin (* 2 (iv/get-new (track counter))))
-            before (s/value doubled)]
-        (s/write! counter 4)
-        [before (s/value doubled)]))
-    (finally (s/release-world! w))))
+    (let [before (deref initial 5000 :timeout)]
+      (s/write! counter 4)
+      [before (deref updated 5000 :timeout)])
+    (finally (stop!))))
 ;; => [6 8]
 ```
 
-The world owns the signal and the state of the computation. `spin` declares a cached computation. `value` asks it to produce a result. Inside the spin, `track` records a dependency and returns the interval at that site. `iv/get-new` reads its current value. After the signal changes, the next demand for the spin sees the updated result.
+The first callback gets the current result. The write invalidates the computation's result and the observation keeps the spin in demand, so it recomputes and the callback receives `8`. The promises let the REPL wait for both deliveries with a timeout. An observation reports the newest pending result and can coalesce updates when writes come faster than delivery.
 
-Use `s/value-async` in ClojureScript, or whenever host code should receive a result without blocking. Its callback takes `[value err?]`. When `err?` is true, the first argument is the error. The call returns a function that withdraws the wait. Use `s/observe!` for a continuing subscription and call the returned function to unsubscribe. Keep the world alive until you are done with its results and subscriptions.
+Calling `stop!` removes the observation. Keep the `doubled` handle to ask for another result later. The next `s/value` supplies its own one-shot demand.
 
-## Wait for an asynchronous result
+## Fork the world and compare the results
 
 ```clojure
-(let [w (s/world)]
+(let [child (s/fork! parent)]
   (try
-    (binding [s/*world* w]
-      (let [response (s/deferred)
-            result (task (str "Hello, " (s/await response)))]
-        (s/deliver! response "Spindel")
-        (s/value result)))
-    (finally (s/release-world! w))))
-;; => "Hello, Spindel"
+    (let [child-counter (s/in-world child counter)
+          child-doubled (s/in-world child doubled)]
+      (s/write! counter 5)
+      (let [at-fork (s/value child-doubled)]
+        (s/write! child-counter 7)
+        [(s/value doubled) at-fork (s/value child-doubled)]))
+    (finally (s/discard! child))))
+;; => [10 8 14]
 ```
 
-A `task` starts eagerly and runs once. The `await` effect lets it suspend until the deferred is delivered. Use `await` inside a task or spin body and keep `value` at the JVM host boundary. When the wait belongs inside a higher-order callback, give it its own `task` or `spin` body.
+The child inherits the counter's value of `4` at the fork. Its first demand for `child-doubled` sees that value even though the parent has already written `5`. Writing `7` to the child's counter updates only the child's result. The `finally` block requests release of the child.
+
+When you're done with the parent, request its release too.
+
+```clojure
+(s/release-world! parent)
+```
+
+Use `s/on-complete` if you need to be notified when a world's shutdown and cleanup have finished.
+
+## Read a result in ClojureScript
+
+ClojureScript uses `s/value-async` for a one-shot host read. This standalone namespace prints `6` and releases the world after delivery.
+
+```clojure
+(ns counter-demo
+  (:require [org.replikativ.spindel.core :as s :include-macros true]
+            [org.replikativ.spindel.incremental.interval :as iv]))
+
+(let [w (s/world)]
+  (binding [s/*world* w]
+    (let [counter (s/signal 3)
+          doubled (s/spin (* 2 (iv/get-new (s/track counter))))]
+      (s/value-async doubled
+                     (fn [value err?]
+                       (try
+                         (if err?
+                           (js/console.error value)
+                           (println value))
+                         (finally (s/release-world! w))))))))
+```
+
+The function returned by `s/value-async` withdraws a pending read. For continuing updates, `s/observe!` uses the same callback signature and returns an unsubscribe function on both platforms.
 
 ## Where to go next
 
-- [Concepts](concepts.md) explains demand, dependency tracking and lifetimes.
-- [Forking](forking.md) shows how to read and change a branch independently.
+- [Concepts](concepts.md) follows the counter through the dependency graph.
+- [Forking](forking.md) covers fork ownership, merge and savepoints.
+- [Effects](effects.md) introduces asynchronous tasks and body effects.
 - [API reference](api-reference.md) maps the user-facing namespaces.
