@@ -61,11 +61,11 @@ jobs:
                 echo "Status history unavailable; running the baseline."
                 break
               fi
-              if jq -e 'any(.[]; .context == "ci/circleci: weekly-engine-baseline" and .state == "success")' <<<"$statuses" >/dev/null; then
+              if printf '%s' "$statuses" | jq -e 'any(.[]; .context == "ci/circleci: weekly-engine-baseline" and .state == "success")' >/dev/null; then
                 circleci-agent step halt
                 break
               fi
-              if [[ $(jq length <<<"$statuses") -lt 100 ]]; then break; fi
+              if [[ $(printf '%s' "$statuses" | jq length) -lt 100 ]]; then break; fi
             done
       - restore_cache:
           keys:
