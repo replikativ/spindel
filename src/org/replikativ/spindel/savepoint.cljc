@@ -588,15 +588,19 @@
    root among them, is its owner's: releasing the root would release every
    instance it owns (F2), the session's other runs."
   [s w]
-  (core/require-body!)
   (let [[before _] (swap-vals! (:lifecycle s)
                                (fn [state]
                                  (if (false? (get-in state [:worlds w]))
                                    (assoc-in state [:worlds w] true)
                                    state)))]
     (when (false? (get-in before [:worlds w]))
-      (when-let [[error] (request-release! s w)]
-        (throw error))))
+      (let [in-world? (some? (core/processing-world))]
+        ((off-world (fn [_]
+                      (when-let [[error] (request-release! s w)]
+                        (if in-world?
+                          (core/report! "savepoint world release" error)
+                          (throw error)))))
+         nil))))
   nil)
 
 (defn- notify-close! [[resolve reject] [tag error]]
@@ -650,7 +654,6 @@
    The root belongs to the caller."
   [s]
   (fn [resolve reject]
-    (core/require-body!)
     (let [waiter [resolve reject]
           [before _] (swap-vals! (:lifecycle s)
                                  (fn [{:keys [phase] :as state}]
@@ -660,9 +663,14 @@
                                          (update :worlds update-vals (constantly true))
                                          (update :waiters conj waiter))
                                      (cond-> state (= :detaching phase) (update :waiters conj waiter)))))]
-      (if (= :closed (:phase before))
-        (notify-close! waiter (:outcome before))
-        (do (doseq [[w releasing?] (:worlds before) :when (not releasing?)]
+      (case (:phase before)
+        :closed (notify-close! waiter (:outcome before))
+        :detaching nil
+        ;; Closing admission is synchronous, including in a finalizer.
+        ;; Observing child completion belongs to the host domain.
+        ((off-world
+          (fn [_]
+            (doseq [[w releasing?] (:worlds before) :when (not releasing?)]
               (request-release! s w))
-            (when (#{:open :closing} (:phase before))
-              (finish-close! s)))))))
+            (finish-close! s)))
+         nil)))))

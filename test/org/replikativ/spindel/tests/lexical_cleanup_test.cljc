@@ -937,7 +937,8 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) caller (core/world {:slice-ms 0})
-            s (sp/open! w) answer (atom nil) callbacks (atom [])
+            s (sp/open! w) child (sp/fork-world! s w)
+            answer (atom nil) callbacks (atom [])
             failed #(reset! answer [:err (ex-data %)])
             reopen (fn [_]
                      (try (reset! answer [:ok (sp/open! w)])
@@ -946,9 +947,17 @@
         (with-redefs [host/execute! (fn [_ f] (swap! callbacks conj f))]
           (let [r (reply (run-finally caller closed))]
             (flush! r some?)
-            (is (true? @(:closing? s)))
-            (doseq [f @callbacks] (f))
+            (is (= ::sp/session-closing
+                   (try (sp/fork-world! s w)
+                        (catch #?(:clj Throwable :cljs :default) e (:type (ex-data e))))))
+            (loop []
+              (when-let [f (first @callbacks)]
+                (swap! callbacks subvec 1)
+                (f)
+                (flush!)
+                (recur)))
             (is (= [:body false] @r))
+            (is (core/complete? child))
             (is (= :ok (first @answer)))
             (is (identical? (second @answer) (sp/session w)))))
         (core/release-world! caller)
