@@ -101,9 +101,9 @@
 
 ;; none | ok v | err e
 (a/structure RunResult [] (tag Nat) (val Nat))
-;; validity entry (debtor, version at registration); model-only (I14 witness, not projected): `stamp` =
+;; validity entry (debtor, version at registration, and effect site); model-only (I14 witness, not projected): `stamp` =
 ;; the allocator (next-id) and `crank` = the creditor's I12 rank when the entry was recorded
-(a/structure Valid [] (debtor Nat) (version Nat) (stamp Nat) (crank Nat))
+(a/structure Valid [] (debtor Nat) (version Nat) (stamp Nat) (crank Nat) (at Nat))
 ;; basis / adoption-basis entry: a creation (C ∪ X ∪ K) at effect index `at`
 (a/structure Created [] (id Nat) (at Nat))
 ;; adoption baseline: (site, source) ↦ (value, version)

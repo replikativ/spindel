@@ -5,6 +5,7 @@
             [spindel.state :as s]
             [spindel.edits :as edits]
             [spindel.step :as step]
+            [spindel.rule :as rule]
             [spindel.engine :as engine]
             [spindel.inv.idle :as idle]
             [spindel.inv.base :as p3]
@@ -153,8 +154,8 @@
            :sources [(s/->SourceRow 3 2 s/sk-signal 30 8 true 1 [] 0 0 0 false 0)
                      (s/->SourceRow 10 2 s/sk-deferred 0 0 true 1 [] 0 0 0 false 0)]
            :comps [(assoc (comp 4 2 1 3 2 false []) :run 7 :result none)
-                   (comp 5 1 1 2 10 true [(s/->Valid 6 11 0 1)])
-                   (comp 6 1 1 1 11 true [(s/->Valid 3 8 0 0)])]
+                   (comp 5 1 1 2 10 true [(s/->Valid 6 11 0 1 3)])
+                   (comp 6 1 1 1 11 true [(s/->Valid 3 8 0 0 4)])]
            :runs [(s/->RunRow 7 4 7 2 2 s/act-parked s/mode-normal false 1 [] [])]
            :acts [(s/->ActRow 8 7 s/am-one [(s/->Member 9 0)] [none] 1 77 [])]
            :edges [(s/->EdgeRow 9 s/ek-dep 4 10 77 0 s/ph-armed false false 0 false 0 0)])))
@@ -203,8 +204,11 @@
         (is (= (:done-epoch c) (:epoch c)))
         (is (= (:result (row w :comps id)) (:result c)))
         (is (= (:run (row w :comps id)) (:run c)))))
-    (is (= [6 11 true 11] ((juxt :debtor :seen :has-base :base-version) (row prefix :edges 11))))
-    (is (= [3 8 true 8] ((juxt :debtor :seen :has-base :base-version) (row full :edges 12))))
+    (is (= [6 3 11 true 11] ((juxt :debtor :at :seen :has-base :base-version) (row prefix :edges 11))))
+    (let [edge (row full :edges 12)
+          restored (engine/valid-edge full 6 (rule/edge-valid full edge))
+          baseline (juxt :debtor :at :seen :has-base :base-value :base-version)]
+      (is (= [3 4 8 true 30 8] (baseline edge) (baseline restored))))
     (is (= 13 (:next-id full)))
     (is (= full (engine/react-loop [0 0 0 0 0 0] w [5 5 9999 4 6])))))
 
@@ -231,16 +235,16 @@
         (check-held-member awake after)))
     (testing "a final debtor skips insertion and allocation"
       (let [final (update w :sources #(mapv (fn [src] (assoc src :kind s/sk-deferred :open false)) %))
-            validity (s/->Valid 3 8 0 0)]
+            validity (s/->Valid 3 8 0 0 0)]
         (is (true? (step/deb-final final 3)))
         (is (false? (engine/react-ok final 5 validity)))
         (is (= final (engine/react-add final 5 validity)))))
     (testing "the checked cycle/raise refusal keeps its original world"
-      (let [self (s/->Valid 5 10 0 2)]
+      (let [self (s/->Valid 5 10 0 2 0)]
         (is (false? (engine/react-ok w 5 self)))
         (is (= w (engine/react-add w 5 self)))))
     (testing "wrong saved version takes the failed-validation demand route"
-      (let [bad (s/comp-upd w 5 #(assoc % :validity [(s/->Valid 6 999 0 1)]))
+      (let [bad (s/comp-upd w 5 #(assoc % :validity [(s/->Valid 6 999 0 1 0)]))
             c (row bad :comps 5), result (engine/demand-reactive bad 5)]
         (is (false? (engine/valid-idle bad c)))
         (is (false? (:idle (row result :comps 5))))

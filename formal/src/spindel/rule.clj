@@ -971,8 +971,8 @@
 (a/defn comp-rank-of [w :- World, x :- Nat] Nat (match (comp-find w x) none 0 (some c) (:rank c)))
 ;; I14 (model-only fields): each entry carries the allocator and the creditor's rank at the demotion
 (a/defn edge-valid [w :- World, e :- EdgeRow] Valid
-  (if (:has-seen e) (Valid.mk (:debtor e) (:seen e) (:next-id w) (comp-rank-of w (:creditor e)))
-      (Valid.mk 0 0 (:next-id w) (comp-rank-of w (:creditor e)))))
+  (if (:has-seen e) (Valid.mk (:debtor e) (:seen e) (:next-id w) (comp-rank-of w (:creditor e)) (:at e))
+      (Valid.mk 0 0 (:next-id w) (comp-rank-of w (:creditor e)) 0)))
 (a/defn valid-list [w :- World, es :- (List EdgeRow)] (List Valid)
   (match es nil (List.nil Valid) (cons h t) (List.cons Valid (edge-valid w h) (valid-list w t))))
 (a/defn dirty-cache [w :- World, x :- Nat] Bool
@@ -982,7 +982,7 @@
 ;; Z#64: a failed validation can leave a dirty computation with no edges.
 (a/defn validity-of [w :- World, x :- Nat] (List Valid)
   (if (dirty-cache w x)
-    (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x)) (List.nil Valid))
+    (List.cons Valid (Valid.mk 0 0 (:next-id w) (comp-rank-of w x) 0) (List.nil Valid))
     (valid-list w (tbl-filter (dep-of x) (:edges w)))))
 (a/defn not-dep-of [c :- Nat, e :- EdgeRow] Bool (Bool.not (dep-of c e)))
 

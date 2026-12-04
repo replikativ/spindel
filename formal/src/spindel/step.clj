@@ -362,7 +362,7 @@
 (a/defn comp-invalidate-row [n :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)
               (:pending c) (:rank c) (:version c) (:result c) (:idle c)
-              (List.cons Valid (Valid.mk 0 0 n 0) (List.nil Valid))
+              (List.cons Valid (Valid.mk 0 0 n 0 0) (List.nil Valid))
               (:basis c) (:adopt-basis c) (:adopt-baselines c) (:handles c) (:tomb c) (:restart c)
               (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn comp-dec-handles [c :- CompRow] CompRow
