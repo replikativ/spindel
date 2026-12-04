@@ -3034,12 +3034,19 @@
         (continue! (g a rw/A-RESULT) k ek))
     (leave-inline-await! w a)))
 
+(defn- demand-member! [w ^objects members i]
+  ;; T6 has admitted this read. A sibling may release the public handle
+  ;; before its turn. Its outstanding edge still owns the debtor (T19).
+  (when-let [e (rv w (aget members i))]
+    (demand! w (rv w (g e rw/E-DEBTOR)))))
+
 (defn- step-demand-frame! [w frames root]
   (let [^objects frame (anth frames (dec (acount frames)))
-        a (aget frame 0) members (aget frame 1) i (long (aget frame 2))]
-    (if (and (< i (count members)) (not (act-done? a)))
-      (do (aset frame 2 #?(:clj (Long/valueOf (inc i)) :cljs (inc i)))
-          (demand! w (row-of (nth members i))))
+        a (rv w (aget frame 0)) i (long (aget frame 1))
+        ^objects members (g a rw/A-MEMBERS)]
+    (if (and (< i (alength members)) (not (act-done? a)))
+      (do (aset frame 1 #?(:clj (Long/valueOf (inc i)) :cljs (inc i)))
+          (demand-member! w members i))
       (do (apop! frames)
           ;; The root still has its original slice below the loop. Resume
           ;; each other activation with its run's saved bindings.
@@ -3048,12 +3055,12 @@
               (resume-act! w a)
               (leave-inline-await! w a)))))))
 
-(defn- deep-demand! [w r a ds k ek]
+(defn- deep-demand! [w r a k ek]
   ;; Inside a deep dispatch the current slice can return as soon as it
-  ;; parks. Its frame retains the activation, members and next member index.
+  ;; parks. Its frame retains the activation and the next member index.
   ;; A child frame is popped and resumed before its parent's next member.
   (let [context (ctx) previous (aget context 7)
-        frame (object-array [a ds 0])]
+        frame (object-array [a 0])]
     (if (and previous (identical? w (nth previous 0)))
       (do (aadd! (nth previous 1) frame) nil)
       (let [frames (alist)]
@@ -3179,10 +3186,10 @@
                 (commit! w [:await (g r rw/ID) (mapv #(id-of (row-view-of w %)) ds) mode [:opaque k] aid (mine-of w r ds)])
                 (notify-blocked! x 0)
                 (if (>= (long (aget (ctx) 2)) inline-demand-depth)
-                  (deep-demand! w r a ds k ek)
+                  (deep-demand! w r a k ek)
                   (do (dotimes [i n]
-                        (when-not (act-done? a)
-                          (demand! w (row-of (nth ds i)))))
+                        (let [a (rv w a)]
+                          (when-not (act-done? a) (demand-member! w (g a rw/A-MEMBERS) i))))
                       (finish-parked-demand! w r a k ek)))))))))
     (unwind! ek)))
 
@@ -3226,8 +3233,9 @@
           (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
           (notify-blocked! x 0)
           (if (>= (long (aget (ctx) 2)) inline-demand-depth)
-            (deep-demand! w r a [h] k ek)
-            (do (when-not (act-done? a) (demand! w (row-of h)))
+            (deep-demand! w r a k ek)
+            (do (let [a (rv w a)]
+                  (when-not (act-done? a) (demand-member! w (g a rw/A-MEMBERS) 0)))
                 (finish-parked-demand! w r a k ek))))))
     (unwind! ek)))
 
