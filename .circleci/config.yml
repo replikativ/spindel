@@ -50,9 +50,16 @@ jobs:
     resource_class: medium
     steps:
       - checkout
+      - restore_cache:
+          keys:
+            - weekly-baseline-v1-
       - run:
           name: Skip revisions that already passed the weekly baseline
           command: |
+            if [[ -f /tmp/previous-spindel-baseline/revision && $(cat /tmp/previous-spindel-baseline/revision) == "$CIRCLE_SHA1" ]]; then
+              circleci-agent step halt
+              exit 0
+            fi
             # CircleCI posts a commit status for each job on this public repo.
             # Check all statuses, including earlier runs of the same job.
             url="https://api.github.com/repos/replikativ/spindel/commits/${CIRCLE_SHA1}/statuses"
@@ -70,9 +77,6 @@ jobs:
       - restore_cache:
           keys:
             - spindel-ci-deps-
-      - restore_cache:
-          keys:
-            - weekly-baseline-v1-
       - run:
           name: JVM performance baseline
           command: |
