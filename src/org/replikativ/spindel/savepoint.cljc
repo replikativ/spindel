@@ -156,7 +156,36 @@
 ;; ---------------------------------------------------------------------------
 ;; Sessions
 
-(defrecord Session [root task worlds fork-indices closing? waiting])
+;; One atom orders admissions, child release claims and close waiters. In
+;; :worlds, true means the session has requested (or is about to request)
+;; release, and the entry stays until the world physically completes.
+(defrecord Session [root task lifecycle fork-indices waiting])
+
+(declare finish-close!)
+
+(defn- with-admission [s op f]
+  (core/require-body!)
+  (let [state (:lifecycle s)
+        [before _] (swap-vals! state #(if (= :open (:phase %)) (update % :admitted inc) %))]
+    (when-not (= :open (:phase before))
+      (throw (ex-info (str "Cannot " (name op) " in a closing session")
+                      {:type ::session-closing :operation op})))
+    (try (f)
+         (finally
+           (swap! state update :admitted dec)
+           (finish-close! s)))))
+
+(defn- request-release! [s w]
+  (core/on-complete w #(do (swap! (:lifecycle s) update :worlds dissoc w)
+                           (finish-close! s)))
+  (core/release-world! w))
+
+(defn- register-worlds! [s ws]
+  (let [[before _] (swap-vals! (:lifecycle s)
+                               (fn [{:keys [phase] :as state}]
+                                 (update state :worlds into (map (fn [w] [w (not= :open phase)]) ws))))]
+    (when-not (= :open (:phase before))
+      (run! #(request-release! s %) ws))))
 
 (defn session
   "The session owning world `w`, or nil."
@@ -195,8 +224,9 @@
   "Whether the session gave `w` back itself (`release-world!`, `abandon`,
    `close!`): its end is nobody's business any more."
   [s w]
-  (or @(:closing? s)
-      (and (not (identical? w (:root s))) (not (contains? @(:worlds s) w)))))
+  (let [{:keys [phase worlds]} @(:lifecycle s)]
+    (or (not= :open phase)
+        (and (not (identical? w (:root s))) (not (false? (get worlds w)))))))
 
 (defn- released-refusal
   "The ::released refusal `e` carries, itself or as one of its causes (a
@@ -244,15 +274,10 @@
 
 (defn- complete-now
   "Runs `(f)`, a completion delivered synchronously at a site that returns
-   nothing to its caller (`start!`, `resume`): its continuations run in a
-   trampoline of their own and a Thunk one returns is forced here, so
-   nothing a partial-cps caller continues in is dropped (a cps-fn that
-   completes on the calling thread must return what the continuation
-   returned, or run it to its end). The cost is one trampoline level per
-   synchronous failure completed this way. That stays tiny in practice:
-   each level needs a release that lands between the task's creation and
-   its end watch (a release before `start!` makes the creation throw
-   instead, which the caller sees at once)."
+   nothing to its caller (`start!`, `resume`, or a close observer): its
+   continuation runs in a trampoline of its own. A CPS operation that
+   completes on the calling thread must return what its continuation
+   returned or run it to its end."
   [f]
   (binding [pcps/*in-trampoline* false]
     (pcps/invoke-continuation f)))
@@ -319,37 +344,45 @@
    `:seed` (default: a random uuid). The caller must `close!` it."
   ([w] (open! w nil))
   ([w {:keys [handlers seed]}]
-   (when (session w)
-     (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists})))
-   (let [s (->Session w (atom nil) (atom #{}) (atom {}) (atom false) (atom []))]
-     (core/assoc-in-world! w [:savepoint/session] s)
-     (core/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
-     (install-handlers! w (or handlers {}))
-     ;; every site reaches the session's dispatcher; Law 1 inside it
-     (core/install-handlers! w {:default (publication-handler s)})
-     s)))
+   (core/host-call!
+    w
+    (fn []
+      (when (session w)
+        (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists})))
+      (let [s (->Session w (atom nil)
+                         (atom {:phase :open :admitted 0 :worlds {} :waiters []})
+                         (atom {}) (atom []))]
+        (core/assoc-in-world! w [:savepoint/session] s)
+        (core/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
+        (install-handlers! w (or handlers {}))
+        ;; every site reaches the session's dispatcher; Law 1 inside it
+        (core/install-handlers! w {:default (publication-handler s)})
+        s)))))
 
 (defn start!
   "Runs `(f)` (which creates a task) in the session's root world. Its
    savepoints reach the handlers; its end reaches a terminal site, in every
    world that continues it. Returns the task handle."
   [s f]
-  (when-not (core/claim-body-state! (:task s) nil ::starting)
-    (throw (ex-info "A savepoint session runs one computation" {:type ::already-started})))
-  (let [root (:root s)
-        hs (handlers-now root nil)
-        t (binding [core/*world* root] (f))]
-    (reset! (:task s) t)
-    ;; With the root released meanwhile, this delivers its end at once and
-    ;; the driver's continuation runs here (`complete-now`), before the
-    ;; waiting worlds below are drained. Harmless: the task is known from
-    ;; the line above, so a fork the continuation resumes watches its own
-    ;; end directly (`watch-world-end!`), and a fork resumed while the task
-    ;; was being created is in `:waiting` and is watched below.
-    (watch-end! (assoc s :task t) root hs)
-    ;; worlds that started continuing it while it was being created
-    (doseq [[w hs] (first (reset-vals! (:waiting s) nil))] (watch-end! (assoc s :task t) w hs))
-    t))
+  (with-admission
+    s :start
+    (fn []
+      (when-not (core/claim-body-state! (:task s) nil ::starting)
+        (throw (ex-info "A savepoint session runs one computation" {:type ::already-started})))
+      (let [root (:root s)
+            hs (handlers-now root nil)
+            t (binding [core/*world* root] (f))]
+        (reset! (:task s) t)
+        ;; With the root released meanwhile, this delivers its end at once and
+        ;; the driver's continuation runs here (`complete-now`), before the
+        ;; waiting worlds below are drained. Harmless: the task is known from
+        ;; the line above, so a fork the continuation resumes watches its own
+        ;; end directly (`watch-world-end!`), and a fork resumed while the task
+        ;; was being created is in `:waiting` and is watched below.
+        (watch-end! (assoc s :task t) root hs)
+        ;; worlds that started continuing it while it was being created
+        (doseq [[w hs] (first (reset-vals! (:waiting s) nil))] (watch-end! (assoc s :task t) w hs))
+        t))))
 
 (defn- watch-world-end!
   "Observes the end of the session's computation in `w`, now if its task is
@@ -421,16 +454,19 @@
    disposed (S9). Returns the child savepoint, pending."
   ([sp] (fork sp nil))
   ([sp {:keys [handlers] child-seed :seed}]
-   (let [s (::session sp)
-         pub (if (anchor? sp)
-               (::pub sp)
-               (throw (ex-info "Cannot fork a disposed savepoint"
-                               {:type ::not-pending :operation :fork :savepoint/address (:savepoint/address sp)})))
-         seed (or child-seed (next-seed! s sp))
-         made (volatile! nil)
-         w (core/instantiate pub (:root s) (instance-state seed handlers made))]
-     (swap! (:worlds s) conj w)
-     (instance-sp sp w seed made))))
+   (let [s (::session sp)]
+     (with-admission
+       s :fork
+       (fn []
+         (let [pub (if (anchor? sp)
+                     (::pub sp)
+                     (throw (ex-info "Cannot fork a disposed savepoint"
+                                     {:type ::not-pending :operation :fork :savepoint/address (:savepoint/address sp)})))
+               seed (or child-seed (next-seed! s sp))
+               made (volatile! nil)
+               w (core/instantiate pub (:root s) (instance-state seed handlers made))]
+           (register-worlds! s [w])
+           (instance-sp sp w seed made)))))))
 
 (defn copy
   "`k` copies of the pending `sp`, consuming it (S8): its computation
@@ -438,15 +474,19 @@
    publication its run's cancellation ended is copied too: the copies are
    instances of its surviving basis (S3)."
   [sp k]
-  (let [s (::session sp)
+  (let [s (::session sp)]
+    (with-admission
+      s :copy
+      (fn []
         ;; a publication its run's cancellation ended: k instances of its basis
-        pub (if (ended? sp) (::pub sp) (live-pub sp :copy))
-        _ (when (instance-sp? sp)
-            (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
-        seeds (vec (repeatedly k #(next-seed! s sp)))
-        made (vec (repeatedly k #(volatile! nil)))
-        ws (core/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil (nth made i))))]
-    (mapv (fn [w seed m] (swap! (:worlds s) conj w) (instance-sp sp w seed m)) ws seeds made)))
+        (let [pub (if (ended? sp) (::pub sp) (live-pub sp :copy))
+              _ (when (instance-sp? sp)
+                  (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
+              seeds (vec (repeatedly k #(next-seed! s sp)))
+              made (vec (repeatedly k #(volatile! nil)))
+              ws (core/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil (nth made i))))]
+          (register-worlds! s ws)
+          (mapv #(instance-sp sp %1 %2 %3) ws seeds made))))))
 
 (declare resume-pending)
 
@@ -458,13 +498,11 @@
   [sp v]
   (if (ended? sp)
     nil
-    (resume-pending sp v)))
+    (with-admission (::session sp) :resume #(resume-pending sp v))))
 
 (defn- resume-pending [sp v]
   (let [s (::session sp)
         pub (live-pub sp :resume)]
-    (when @(:closing? s)
-      (throw (ex-info "Cannot resume in a closing session" {:type ::session-closing})))
     (if (instance-sp? sp)
       (when (core/claim-body-state! (::instance sp) :unborn :born)
         (let [w (:savepoint/world sp)
@@ -518,34 +556,77 @@
    root among them, is its owner's: releasing the root would release every
    instance it owns (F2), the session's other runs."
   [s w]
-  (let [[before _] (swap-vals! (:worlds s) disj w)]
-    (when (contains? before w)
-      (core/release-world! w)))
+  (core/require-body!)
+  (let [[before _] (swap-vals! (:lifecycle s)
+                               (fn [state]
+                                 (if (false? (get-in state [:worlds w]))
+                                   (assoc-in state [:worlds w] true)
+                                   state)))]
+    (when (false? (get-in before [:worlds w]))
+      (request-release! s w)))
   nil)
 
+(defn- notify-close! [[resolve reject] [tag error]]
+  ((off-world
+    (fn [_]
+      (try (complete-now #(if (= :ok tag) (resolve nil) (reject error)))
+           (catch #?(:clj Throwable :cljs :default) e
+             (core/report! "savepoint close continuation" e)))))
+   nil))
+
+(defn- finish-close! [s]
+  (let [state (:lifecycle s)
+        [before after] (swap-vals! state
+                                   (fn [{:keys [phase admitted worlds] :as current}]
+                                     (if (and (= :closing phase) (zero? admitted) (empty? worlds))
+                                       (assoc current :phase :detaching)
+                                       current)))]
+    (when (and (= :closing (:phase before)) (= :detaching (:phase after)))
+      (let [root (:root s)
+            finish (off-world
+                    (fn [outcome]
+                      (let [[old _] (reset-vals! state {:phase :closed :outcome outcome :worlds {}})]
+                        (run! #(notify-close! % outcome) (:waiters old)))))
+            detach (fn []
+                     (let [outcome
+                           (try
+                             (when-not (core/released? root)
+                               (core/update-in-world! root [:savepoint/session]
+                                                      (fn [cur] (when-not (identical? cur s) cur))))
+                             [:ok nil]
+                             (catch #?(:clj Throwable :cljs :default) e [:error e]))]
+                       (finish outcome)))]
+        ;; The metadata update has to run under the root gate. Enqueue it
+        ;; without waiting for a busy gate, and deliver outside that gate.
+        ((off-world
+          (fn [_]
+            (try
+              (core/host! root detach)
+              (catch #?(:clj Throwable :cljs :default) e
+                (finish (if (:spindel/released (ex-data e)) [:ok nil] [:error e]))))))
+         nil)))))
+
 (defn close!
-  "Ends the session: stops accepting resumes, abandons pending
-  publications of the worlds it made and releases them. Returns a CPS
-  operation `(fn [resolve reject])` that closes when invoked and resolves
-  once the releases are requested (the engine has no world join yet, so it
-  does not wait for their cleanup)."
+  "Returns a CPS operation `(fn [resolve reject])` that closes the session.
+   Once invoked, it refuses new work. All callers resolve after every
+   child world the session made has physically completed, including
+   children already being released. The root belongs to the caller."
   [s]
   (fn [resolve reject]
-    (let [root (:root s)
-          resolve (off-world resolve)
-          reject (off-world reject)
-          finish (fn [_]
-                   (try
-                     (unless-released #(core/assoc-in-world! root [:savepoint/session] nil))
-                     (resolve nil)
-                     (catch #?(:clj Throwable :cljs :default) e (reject e))))]
-      (try
-        (reset! (:closing? s) true)
-        (doseq [w @(:worlds s)] (core/release-world! w))
-        (reset! (:worlds s) #{})
-        ;; Close is effective now. Only the root metadata write and its
-        ;; acknowledgement must move off a foreign gate (B7).
-        (if (and (core/processing-world) (not (identical? root (core/processing-world))))
-          ((off-world finish) nil)
-          (finish nil))
-        (catch #?(:clj Throwable :cljs :default) e (reject e))))))
+    (core/require-body!)
+    (let [waiter [resolve reject]
+          [before _] (swap-vals! (:lifecycle s)
+                                 (fn [{:keys [phase] :as state}]
+                                   (case phase
+                                     :closed state
+                                     :open (-> state
+                                               (assoc :phase :closing)
+                                               (update :worlds update-vals (constantly true))
+                                               (update :waiters conj waiter))
+                                     (update state :waiters conj waiter))))]
+      (case (:phase before)
+        :closed (notify-close! waiter (:outcome before))
+        :open (do (doseq [[w releasing?] (:worlds before) :when (not releasing?)]
+                    (request-release! s w))
+                  (finish-close! s))
+        nil))))

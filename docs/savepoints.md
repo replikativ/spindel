@@ -260,8 +260,14 @@ lease per live world, and the callbacks of the computation it starts:
 ```clojure
 (def s (open! world {:handlers {site handler} :seed 7}))
 (start! s task)          ; run a spin in the session's root world
-(close! s)               ; cancel, abandon what is pending, discard the worlds
+(close! s)               ; CPS operation to close the session
 ```
+
+Invoking the close operation stops new work from entering the session.
+All close callers resolve after the worlds the session made finish their
+cleanup, including worlds already being released and worlds made by a fork
+or copy that was in progress. The caller still owns the root and can open a
+new session there after close resolves.
 
 The end of a computation reaches the handler table like any other point, at
 the terminal sites `:savepoint/result`, `:savepoint/error` and
