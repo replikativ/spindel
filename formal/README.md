@@ -108,6 +108,33 @@ that state have it. These are MVCC's own ghost value-copy tables. Relating them 
 publication bases needs the representation relation of `spindel.layer2.mvcc-refinement`, whose
 preservation is open (see "Layer 2" below).
 
+### Why validating an idle computation takes work
+
+Suppose an observer returns to C, which previously awaited D and then read a
+signal. The engine can reuse C's value only after checking both reads. Checking
+D can itself wake a computation and restore an edge. If the later signal read
+has gone stale, that earlier restoration has already consumed an edge ID. If
+another root pins D, the edge can survive even when C reruns along a different
+branch. A validator that merely returns the right Boolean can therefore leave
+the wrong world for the next operation.
+
+The [candidate validator](src/spindel/validation.clj) makes the suspended part
+of each check explicit. A visit finds the computation, a scan selects its next
+recorded read, and a check resumes after the debtor has been visited. Each job
+either advances this work or changes the world by waking or restoring a row.
+The [progress proof](src/spindel/progress/validation.clj) pays for these jobs
+from the initial table. The budget starts at two jobs, adds one per computation
+and three per recorded read, and suffices even when many reads share a debtor. The [I14 preservation
+proof](src/spindel/inv/validation.clj) explains why restoring an edge into
+an already awake debtor preserves the ordering that rules out cycles among
+idle computations. The [root proof](src/spindel/inv/validation_root.clj) follows
+the original request through the work queue and shows that, in a well-formed
+world, its computation is awake when the queue drains.
+
+These theorems concern the candidate validator. The ordinary
+world transition still calls `demand-reactive`; its correspondence to the
+runtime is tracked in the [model readings](docs/readings.md).
+
 ## How the step proof works
 
 The headline `inv-step` (every step keeps `inv`) is a large proof. This section gives its idea, then the
