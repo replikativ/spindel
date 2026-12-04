@@ -30,6 +30,10 @@ A one-shot host read holds demand until it gets a result or the caller withdraws
 
 Ordinary child tasks belong to the creating run's scope unless explicitly detached. `with-scope` gives children a narrower lifetime and cancels them when the scope exits. For task shutdown, `on-joined` observes retirement, including cleanup. Reading a task's result and joining the task serve different purposes because cleanup can still be running after a result becomes visible.
 
+## Edges
+
+An edge records who is waiting for or observing which row. The engine calls the subscriber the *creditor* and the source of the result the *debtor*. If a spin tracks a signal, a dependency edge connects the spin to that signal. A write can then invalidate the cached result. If a task awaits a deferred, a one-shot wait edge lets delivery resume that task. An observation from the host keeps demand alive until the caller unsubscribes. These records serve both scheduling and lifetime management. The [engine overview](engine.md#the-engines-state-in-one-picture) shows them alongside the rows they connect.
+
 ## Branching
 
 Forking creates a child world at a committed point in its parent's history. Existing reactive state is inherited at that point. The child proceeds with its own state, and changes made in either world stay local. Store immutable application values in signals and world state so that the inherited values themselves have stable meaning. External resources and side effects follow their own lifetime rules. See [Forking](forking.md) for ownership, merge and savepoint behavior.

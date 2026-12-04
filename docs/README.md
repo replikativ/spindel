@@ -14,7 +14,8 @@ Start with [Getting started](getting-started.md) for a runnable JVM example. [Co
 | Supply application-specific effect handlers | [Custom effects](custom-effects.md) |
 | Distribute values to subscribers | [Pub/sub](pubsub.md) |
 | Expose Spindel to interpreted Clojure | [SCI integration](sci-integration.md) |
-| Fork application state with registered systems | [World scopes](world-scopes.md) and [Historical workspaces](historical-workspaces.md) |
+| Limit the lifetime of child tasks and worlds | [World scopes](world-scopes.md) |
+| Branch a registered store at a snapshot or checkpoint | [Historical workspaces](historical-workspaces.md) |
 | Mount a computation in a browser | [Browser examples](../examples/README.md) |
 
 ## Design and verification
