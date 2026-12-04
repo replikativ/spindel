@@ -18,7 +18,8 @@
 
 (def theorems
   '[dom14-key cpres-upd i14-idle-entries-ok-pres i14-idle-entries-ok-next i14-validity-raw-keys-ok-frame i14-validity-raw-keys-ok-up i14-validity-rule-r-keys-ok-frame i14-validity-raw-insert-edge-fresh i14-validity-raw-comp-ins-fresh
-    ivs14-pres iv-of-ivs i14-validity-raw-set-rank i14-validity-raw-raise-loop i14-validity-raw-react-one i14-validity-raw-i8-closed-run-ok i14-validity-raw-demand i14-validity-raw-demand-fold i14-validity-raw-await-pre
+    ivs14-pres iv-of-ivs i14-validity-raw-set-rank i14-validity-raw-raise-loop i14-validity-raw-react-one i14-validity-raw-i8-closed-run-ok
+    validation-result-awake validation-result-i14 i14-validity-raw-demand i14-validity-raw-demand-fold i14-validity-raw-await-pre
     i14-validity-raw-await-step i14-validity-raw-await-raw i14-validity-raw-track-raw i14-validity-raw-t22-host-await i14-validity-raw-t8-observe-any-kind i14-validity-raw-take-park i14-validity-raw-raw
     deb-new-all deb-old-all i14-idle-entries-ok-make-idle i14-validity-rule-r-keys-ok-make-idle vent-edge vent-all i14-validity-rule-r-demote-tail i14-validity-rule-r-demote
     i14-validity-rule-r-pass-start i14-validity-rule-r-pass-end i14-validity-rule-r-fold i14-validity-rule-r-normalize-round i14-validity-rule-r-normalize i14-validity-rule-r-rule-r

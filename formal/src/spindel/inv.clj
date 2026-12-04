@@ -1076,13 +1076,12 @@
 (a/theorem sl-demand-reactive [x :- Nat, w :- World, d :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (demand-reactive w d)) true))
   (intro h)
-  (cases hc (comp-find w d)) (case' [some c]) (case' [none])
-  (simp only [demand-reactive hc]) (exact h)
-  (cases hi (:idle c))
-  (simp only [demand-reactive hc hi]) (exact h)
-  (cases hv (valid-idle w c))
-  (simp only [demand-reactive hc hi hv sl-comp-upd]) (exact h)
-  (simp only [demand-reactive hc hi hv]) (exact (sl-react-loop x (react-fuel w) w _ h)))
+  (apply (demand-preserves (fn [z :- World] (= (i10-slice-at x z) true)) w d))
+  (intros z y c hf hi ha hz)
+  (simp only [react-one])
+  (exact (sl-react-edges x (:validity c) _ (:id c) (Eq.trans (sl-comp-upd x z _ _) hz)))
+  (intros z y c hf hi hz) (exact (Eq.trans (sl-comp-upd x z _ _) hz))
+  (exact h))
 
 (a/theorem sl-spawn-rows [x :- Nat, w :- World, owner :- Nat, ins :- (List Nat), loc :- Bool]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (spawn-rows w owner ins loc)) true))
@@ -3132,13 +3131,12 @@
 (a/theorem s9-demand-reactive [w :- World, d :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (demand-reactive w d)) true))
   (intro h)
-  (cases hc (comp-find w d)) (case' [some c]) (case' [none])
-  (simp only [demand-reactive hc]) (exact h)
-  (cases hi (:idle c))
-  (simp only [demand-reactive hc hi]) (exact h)
-  (cases hv (valid-idle w c))
-  (simp only [demand-reactive hc hi hv s9-comp-upd]) (exact h)
-  (simp only [demand-reactive hc hi hv]) (exact (s9-react-loop (react-fuel w) w _ h)))
+  (apply (demand-preserves (fn [z :- World] (= (inv-i9 z) true)) w d))
+  (intros z y c hf hi ha hz)
+  (simp only [react-one])
+  (exact (s9-react-edges (:validity c) _ (:id c) (Eq.trans (s9-comp-upd z _ _) hz)))
+  (intros z y c hf hi hz) (exact (Eq.trans (s9-comp-upd z _ _) hz))
+  (exact h))
 
 (a/theorem s9-spawn-rows [w :- World, owner :- Nat, ins :- (List Nat), loc :- Bool]
   (=> (= (inv-i9 w) true) (= (inv-i9 (spawn-rows w owner ins loc)) true))

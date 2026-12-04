@@ -358,9 +358,10 @@ world (a transferred child), between two of the item's ids.
 exact block with one update of the family counter. Fixed-size items reserve
 up front. T6, T8 and T22 stage their edges under the world gate and stamp
 them after the count is known. Applying the model's results to an engine run
-also requires the same count, roles and assignment order. The remaining T8
-mismatch includes both the order of restored edge ids and the count when
-validation stops at an invalid parent after reactivating a debtor (§3.4, L2-1b).
+also requires the same count, roles and assignment order. Strict T8 replay
+checks these details when an observer restores a chain and when a later
+stale read invalidates its caller (§3.4, L2-1b). General correspondence
+across engine executions remains open.
 
 **Finalizer state.** A boundary records the pending body
 outcome separately from the entity's published result. Entry marks an already
@@ -642,8 +643,11 @@ G1 records which carriers production can collect.
 
 Each idle computation is validated at most once per demand: validating
 it clears its idle flag, so every later path reaches it as non-idle and
-only compares versions. The walk is linear in the idle computations it
-reaches. It terminates because the validity graph is acyclic: its entries
+only compares versions. The number of validation jobs is linear in the computations
+and recorded reads visited. The kernel proves that the model's ordered worklist
+drains within `2 + #computations + 3 × #validity entries` jobs on any input.
+This bound counts jobs and excludes the work of table lookups and rank raises.
+The engine's recursive traversal terminates because the validity graph is acyclic: its entries
 are recorded from `dep` edges, which are acyclic (I12), and an idle
 computation's entries are frozen until it is validated. Ranks do not bound
 it: they are maintained for live `dep` edges only (Z#60, I14).
@@ -2468,8 +2472,9 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      resource, activation and edge) are not checked.
      The replay compares ids exactly where it reads them. The generated
      programs run on a controlled executor that serializes allocation. The
-     scanned arm samples show the stated triples. Strict replay also records
-     the T8 order and count discrepancies (formal/docs/readings.md L2-1b).
+     scanned arm samples show the stated triples. Five strict histories check
+     T8 restoration order, the IDs consumed by partial validation, and the
+     state retained by a pinned debtor (formal/docs/readings.md L2-1b).
      A recording exposes an allocation gap only when the gap changes a
      checked field or an allocator cut, so the samples do not certify
      per-item contiguity (§2, Ids) or serialized execution.

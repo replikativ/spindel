@@ -35,20 +35,26 @@
   (=> (= (i7-idle w) true) (= (act-runs-alive w) true) (= (current-members xm w) true)
       (= (current-members xm (demand-reactive w d)) true))
   (intros hg ha h)
-  (cases hf (comp-find w d))
-  (case [none] (simp only [demand-reactive hf]) (exact h))
-  (case [some c]
-    (cases hi (:idle c))
-    (case [false] (simp only [demand-reactive hf hi]) (exact h))
-    (case [true]
-      (cases hv (valid-idle w c))
-      (case [false]
-        (simp only [demand-reactive hf hi hv])
-        (exact (current-members-comp-upd-m xm w d comp-demand-row comp-demand-row-id comp-demand-row-pending
-                 comp-demand-row-h3ep comp-demand-row-hkm comp-demand-row-h3ds h)))
-      (case [true]
-        (simp only [demand-reactive hf hi hv])
-        (exact (current-members-react-loop xm (react-fuel w) w _ hg ha h))))))
+  (have pr (restore-preserves (fn [z :- World]
+             (And (= (i7-idle z) true) (And (= (act-runs-alive z) true) (= (current-members xm z) true))))))
+  (intros z y c hf hi ready hz)
+  (have hg0 := (And.left hz))
+  (have ha0 := (And.left (And.right hz)))
+  (exact (And.intro (i7-idle-react-one z c hg0) (And.intro (act-runs-alive-react-one z c ha0)
+           (current-members-react-one xm z c (tbl-find-mem CompRow comp-id y c (:comps z) hf)
+             hi hg0 ha0 (And.right (And.right hz))))))
+  (have pi (invalidate-preserves (fn [z :- World]
+             (And (= (i7-idle z) true) (And (= (act-runs-alive z) true) (= (current-members xm z) true))))))
+  (intros z y c hf hi hz)
+  (have ha0 := (And.left (And.right hz)))
+  (have ha1 (= (act-runs-alive (comp-upd z y comp-demand-row)) true))
+  (exact (act-runs-alive-intro _ (well-formed-comp-upd z y comp-demand-row comp-demand-row-id
+           comp-demand-row-pending (act-runs-alive-well-formed z ha0)) (act-runs-alive-rest-of z ha0)))
+  (exact (And.intro (i7-idle-comp-upd-m z y comp-demand-row comp-demand-row-id comp-demand-row-pending
+                       comp-demand-row-nsl comp-demand-row-kcl (And.left hz))
+           (And.intro ha1 (current-members-comp-upd-m xm z y comp-demand-row comp-demand-row-id comp-demand-row-pending
+             comp-demand-row-h3ep comp-demand-row-hkm comp-demand-row-h3ds (And.right (And.right hz))))))
+  (exact (And.right (And.right (demand-preserves _ w d pr pi (And.intro hg (And.intro ha h)))))))
 
 (a/theorem current-members-demand-fold [xm :- (List Nat), ds :- (List Nat)]
   (forall [w :- World]

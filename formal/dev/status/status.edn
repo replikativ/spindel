@@ -19,8 +19,8 @@ ids of a T4 or T17 item as one contiguous block (gaps only between items); a bod
 spec requirement checked by traced replay, not a consequence of the layer-2 fork constructor, which takes the
 child index as an independent argument. The theorems carry over to an engine run only when the
 engine's transitions match the model's in id count, roles and assignment order; that correspondence is open
-(docs/readings.md L2-1b). Strict serial replay shows that T8 restores nested edges in a different order and can
-consume an extra id while validating a stale parent."
+(docs/readings.md L2-1b). Five strict serial JVM histories agree on the allocation order and resulting worlds
+of nested T8 restoration, an invalid parent and repeated demotion."
 
  :generated [step-i12-ranks]
 
@@ -242,9 +242,9 @@ consume an extra id while validating a stale parent."
   {:id "P3" :title "Rule R's filter is safe" :status :proved :theorems [filter-safe-of-refs step-rule-r-safe] :gap "None."}
   {:id "P4" :title "cascade completion" :status :proved :theorems [cascade-done-ok] :gap "None."}
   {:id "P5" :title "I12 ranks kept" :status :proved :theorems [step-i12-ranks step-ranks] :gap "None."}
-  {:id "P6" :title "validation walk within fuel" :status :proved :theorems [valid-done-ok] :gap "None."}
+  {:id "P6" :title "validation walk within fuel" :status :proved :theorems [validation-fuel-suffices valid-done-ok] :gap "Reactive demand drains its ordered worklist on every input. The T6 read-only readiness check also has a sufficient bound on well-formed inputs."}
   {:id "P7" :title "settle worklist within fuel" :status :proved :theorems [settle-done-ok] :gap "None."}
-  {:id "P8" :title "reactivation worklist within fuel" :status :proved :theorems [react-done-ok] :gap "None."}
+  {:id "P8" :title "reactivation worklist within fuel" :status :proved :theorems [validation-fuel-suffices] :gap "The same worklist performs debtor validation and edge restoration. Every visited idle computation is expanded at most once."}
   {:id "P9" :title "no orphans after Rule R" :status :proved :theorems [rule-r-no-orphans] :gap "None."}
   {:id "P10" :title "`cur-closed` never fires" :status :open
    :theorems [cur-open-of-rso empty-subtree-keeps-run-scope]

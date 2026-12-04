@@ -23,6 +23,7 @@
             [spindel.inv.alive-runs :refer :all]
             [spindel.inv.marks-step :refer :all]
             [spindel.inv.marks :refer :all]
+            [spindel.inv.validation-root :refer :all]
             [spindel.inv.members.bundle :refer :all]
             [spindel.inv.members.track-take :refer :all]
             [spindel.inv.members.cascade :refer :all]
@@ -69,38 +70,11 @@
 
 (a/theorem current-members-react-one-awake [w :- World, c :- CompRow]
   (=> (= (well-formed w) true) (= (awake (:comps (react-one w c)) (:id c)) true))
-  (intro hs)
-  (have base := (well-formed-comp-upd w (:id c) comp-react-row comp-react-row-id comp-react-row-pending hs))
-  (have awakened (= (awake (:comps (comp-upd w (:id c) comp-react-row)) (:id c)) true))
-  (exact (awake-wake (:id c) comp-react-row comp-react-row-id (fn [q :- CompRow] (Eq.refl false)) (:comps w)))
-  (have support := (comp-awake-owns-run-zero (:id c) _ base awakened))
-  (exact (comp-awake-owns-run-awake (:id c) 0 _ (comp-awake-owns-run-react-edges (:id c) 0 (:validity c) _ (:id c) support))))
+  (exact (validation-react-one-awake w c)))
 
 (a/theorem current-members-demand-awake [w :- World, d :- Nat]
   (=> (= (well-formed w) true) (= (awake (:comps (demand-reactive w d)) d) true))
-  (intro hs)
-  (cases hf (comp-find w d))
-  (case [none]
-    (simp only [demand-reactive hf])
-    (exact (awake-absent (:comps w) d (tbl-find-none-has CompRow comp-id d (:comps w) hf))))
-  (case [some c]
-    (have id (= (:id c) d)) (exact (tbl-find-id CompRow comp-id d c (:comps w) hf))
-    (cases hi (:idle c))
-    (case [false] (simp only [demand-reactive hf hi]) (exact (find-awake w d c hs hf hi)))
-    (case [true]
-      (cases hv (valid-idle w c))
-      (case [false]
-        (simp only [demand-reactive hf hi hv comp-upd set-comps])
-        (exact (awake-wake d comp-demand-row comp-demand-row-id (fn [q :- CompRow] (Eq.refl false)) (:comps w))))
-      (case [true]
-        (have aw := (current-members-react-one-awake w c hs))
-        (rw [id] at aw)
-        (have support := (comp-awake-owns-run-zero d (react-one w c) (well-formed-react-one w c hs) aw))
-        (simp only [demand-reactive hf hi hv react-fuel react-loop hf hi List.append])
-        (exact (comp-awake-owns-run-awake d 0 _
-                 (comp-awake-owns-run-react-loop d 0
-                   (List.cons Nat 0 (tbl-gather (fn [q :- CompRow] true) (fn [q :- CompRow] (valid-debtors (:validity q))) (:comps w)))
-                   (react-one w c) (valid-debtors (:validity c)) support)))))))
+  (exact (validation-result-awake w d)))
 
 (a/theorem current-members-demand-fold-awake [xs :- (List Nat)]
   (forall [w :- World, d :- Nat]

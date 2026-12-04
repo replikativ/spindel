@@ -631,6 +631,7 @@
           well-formed-track-fin           marks-waiting-track-fin
           well-formed-track-raw           marks-waiting-track-raw
           well-formed-revoke-roots        marks-waiting-revoke-roots
+          well-formed-demand-reactive     marks-waiting-demand-reactive
           well-formed-react-one           marks-waiting-react-one
           well-formed-react-loop          marks-waiting-react-loop
           well-formed-detach              marks-waiting-detach
@@ -1316,6 +1317,16 @@
   (intros hm hi h)
   (simp only [react-one])
   (exact (marks-waiting-react-edges hxm (:validity c) (comp-upd w (:id c) comp-react-row) (:id c) (marks-waiting-comp-react hxm w c hm hi h))))
+(a/theorem marks-waiting-demand-reactive [hxm :- (List Nat), w :- World, d :- Nat]
+  (=> (= (marks-waiting hxm w) true) (= (marks-waiting hxm (demand-reactive w d)) true))
+  (intro h)
+  (apply (demand-preserves (fn [v :- World] (= (marks-waiting hxm v) true)) w d))
+  (intros v x c hf hi ha hv)
+  (exact (marks-waiting-react-one hxm v c (tbl-find-mem CompRow comp-id x c (:comps v) hf) hi hv))
+  (intros v x c hf hi hv)
+  (exact (marks-waiting-comp-upd-m hxm v x comp-demand-row comp-demand-row-id comp-demand-row-pending comp-demand-row-hkm hv))
+  (exact h))
+
 (a/theorem marks-waiting-react-loop [hxm :- (List Nat), fuel :- (List Nat)]
   (forall [w :- World, q :- (List Nat)] (=> (= (marks-waiting hxm w) true) (= (marks-waiting hxm (react-loop fuel w q)) true)))
   (induction fuel)
