@@ -150,16 +150,6 @@
     (is (= 17 (:next-id w16)))
     (is (some #(and (= 10 (:id %)) (not (:idle %)) (= (:epoch %) (:done-epoch %))) (:comps w16)) "10 is live")))
 
-;; Sample 9 (Z#52; regenerated against 27fc1e4 for Z#55): the I1 counterexample shape. Task 11's run 12
-;; spawns task 14 (run 15, scope 16 under 12's scope 13); 15 offloads (commit 12, `[:arm 15 :offload 13 20]`:
-;; resource 20, activation 21, wait edge 22, ONE effect-index step, the run parks) and is cancelled
-;; (commit 13: unwinding, cleanup[15], the resource cancelling, activation 21 and edge 22 removed); task 11 is
-;; detached to the explicit scope 8 (commit 14: scope 13's parent := 8); closing 8 (17) and completing run 6
-;; (18) close 8 and 7. Both stay, kept by cleanup[15]'s CURRENT ancestor chain 16 -> 13 -> 8 -> 7 -> 2
-;; (Z#52). The refused fire (commit 20, `[:resource-fire 20]`, the resource is cancelling) maps to the
-;; model's refused T18; the ack (21) retires 15 within the commit (Z#55) and the chain goes.
-;; The two former divergences are gone: the effect index (d-offload-index, settled by Z#55: one effect)
-;; and the ack granularity (g, settled by Z#55: T15 runs T13 before the commit).
 (defn- allocation-log [kind]
   (o/read-log (str dir "allocation-" kind ".edn")))
 
@@ -179,7 +169,8 @@
 (deftest nested-restoration-counterexamples
   (doseq [[kind expected-counts expected-edges]
           [["restore-valid" [17 17] [{15 [4 3] 16 [5 4]} {15 [5 4] 16 [4 3]}]]
-           ["restore-stale" [18 17] [{} {}]]]]
+           ["restore-stale" [18 17] [{} {}]]
+           ["restore-pinned" [18 17] [{17 [5 3]} {}]]]]
     (testing kind
       (let [entries (allocation-log kind)
             replay (o/replay entries :strict? true :logged-only? true :fail-fast? true :worlds? true)
@@ -194,8 +185,24 @@
         (is (= {:engine true :model true} (:accepted divergence)))
         (is (empty? (:failed-flags divergence)))
         (is (= expected-counts (mapv :next-id [engine model])))
-        (is (= expected-edges (mapv dep-pairs [engine model])))))))
+        (is (= expected-edges (mapv dep-pairs [engine model])))
+        (when (= kind "restore-pinned")
+          (let [cache (juxt :idle :epoch :done-epoch)
+                write (last (filter #(= :write (first (:item %))) entries))]
+            (is (= [[false 1 1] [true 1 1]] (mapv #(cache (get-in % [:comps 5])) [engine model])))
+            (is (= [false 2 1] (cache (get-in write [:proj :comps 5]))))
+            (is (= [:fork-host 21] (:item (last entries))))))))))
 
+;; Sample 9 (Z#52; regenerated against 27fc1e4 for Z#55): the I1 counterexample shape. Task 11's run 12
+;; spawns task 14 (run 15, scope 16 under 12's scope 13); 15 offloads (commit 12, `[:arm 15 :offload 13 20]`:
+;; resource 20, activation 21, wait edge 22, ONE effect-index step, the run parks) and is cancelled
+;; (commit 13: unwinding, cleanup[15], the resource cancelling, activation 21 and edge 22 removed); task 11 is
+;; detached to the explicit scope 8 (commit 14: scope 13's parent := 8); closing 8 (17) and completing run 6
+;; (18) close 8 and 7. Both stay, kept by cleanup[15]'s CURRENT ancestor chain 16 -> 13 -> 8 -> 7 -> 2
+;; (Z#52). The refused fire (commit 20, `[:resource-fire 20]`, the resource is cancelling) maps to the
+;; model's refused T18; the ack (21) retires 15 within the commit (Z#55) and the chain goes.
+;; The two former divergences are gone: the effect index (d-offload-index, settled by Z#55: one effect)
+;; and the ack granularity (g, settled by Z#55: T15 runs T13 before the commit).
 (deftest sample-9-table-format
   (let [res (aligned 9 23)
         log9 (log 9)

@@ -706,7 +706,14 @@ agreement on the count, roles and assignment order, and the other reachability p
   D's edge at 17, then finds the mismatch on C's second entry. Rule R demotes D in the same item,
   consuming the restored edge. The engine's counter ends at 18. The model's read-only `valid-idle`
   precheck rejects C before restoring anything, and its counter ends at 17. An edge permutation
-  cannot account for the different allocation counts.
+  cannot account for the different allocation counts. The excess is the number of edges restored
+  by valid computations visited before the failure, at most the total size of their validity lists.
+  Later public ids from the family counter can differ, including `world-id` on a fork and
+  `position-id` on a default-named stream.
+- *T8 retained restoration.* `allocation-restore-pinned.edn` pins D before the second observation.
+  The engine retains D→S after validating C, while the model leaves D idle. A subsequent write to S
+  makes the engine's D dirty. Its run count stays one because a pin retains a computation without
+  demanding a rerun. C's new branch skips D and returns 9.
 
 These strict witnesses record engine commits from `oracle/gen/samples-allocation.clj`. The T8
 counterexamples concern implementation correspondence. The kernel still checks the model's
@@ -741,7 +748,7 @@ fork or 21 between its first two draws: the check reads neither the transient ca
 ids. Recordings of such gaps in earlier engines remain evidence of the allocator behavior at the time.
 
 Assessment: **open** (2026-12-03). The T6 witnesses establish strict agreement for the tested signal
-and deferred cases. The T8 witnesses establish two discrepancies in serial runs. For release,
+and deferred cases. The T8 witnesses establish allocation and graph-state discrepancies in serial runs. For release,
 keep the engine correspondence claim open, including for parallel execution. Applying the model's
 results to an engine run requires the transition counts, roles and assignment order to match, in
 addition to satisfying the reachability premises (L2-2).

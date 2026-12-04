@@ -49,6 +49,28 @@
     (observe-once! c (if stale? 9 8))
     (assert (= (if stale? [:c :d :c] [:c :d]) @runs))))
 
+(defn- restore-pinned! [w]
+  (let [runs (atom 0)
+        s (core/signal 7)
+        t (core/signal 0)
+        d (spin (swap! runs inc) (iv/get-new (track s)))
+        c (spin (if (zero? (iv/get-new (track t))) (await d) 9))]
+    (observe-once! c 7)
+    (core/host-call! w (constantly nil))
+    (core/pin! d)
+    (core/write! t 1)
+    (observe-once! c 9)
+    (core/write! s 8)
+    (core/host-call! w (constantly nil))
+    ;; The pin retains D and its restored edge but does not demand a rerun.
+    (assert (= 1 @runs))
+    (let [fork (core/fork! w)]
+      (try
+        (assert (= 21 (core/world-id fork)))
+        (finally
+          (core/release-world! fork)
+          (assert (= true (core/await-complete fork 5000 ::timeout))))))))
+
 (defn- check-restored-site! []
   (let [w (core/world {:slice-ms nil})]
     (try
@@ -77,4 +99,5 @@
 (record! "task-signal" task-read!)
 (record! "restore-valid" #(restore! % false))
 (record! "restore-stale" #(restore! % true))
+(record! "restore-pinned" restore-pinned!)
 (check-restored-site!)
