@@ -183,3 +183,35 @@
          (core/write! s 99)
          (is (= 99 (core/value p 1000 ::timeout)) "p re-runs: a changed")
          (is (= [99 99] (core/value q 1000 ::timeout))))))))
+
+(deftest demand-after-a-stale-parent-skips-its-pinned-child
+  (checked
+   (let [w (vworld)]
+     (try
+       (binding [core/*world* w]
+         (let [source (core/signal 7)
+               use-child? (core/signal true)
+               runs (atom 0)
+               child (spin (swap! runs inc) (iv/get-new (track source)))
+               parent (spin (if (iv/get-new (track use-child?)) (await child) 9))
+               read-parent (fn []
+                             (let [seen (promise)
+                                   stop (core/observe! parent #(deliver seen [%1 %2]))]
+                               (try (deref seen 5000 ::timeout)
+                                    (finally (stop)))))]
+           (is (= [7 false] (read-parent)))
+           (core/pin! child)
+           (try
+             (core/write! use-child? false)
+             (is (= [9 false] (read-parent)))
+             (core/write! source 8)
+             (core/host-call! w (constantly nil))
+             (is (= 1 @runs) "retention by a pin does not run the child")
+             (core/write! use-child? true)
+             (is (= [8 false] (read-parent)) "renewed demand sees the intervening write")
+             (is (= 2 @runs))
+             (finally (core/unpin! child)))
+           (is (zero? (:edges (core/host-call! w #(census w)))))))
+       (finally
+         (core/release-world! w)
+         (is (= true (core/await-complete w 5000 ::timeout))))))))
