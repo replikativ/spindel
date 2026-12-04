@@ -35,7 +35,7 @@
   (check-deadline! deadline)
   (let [out #?(:clj (promise) :cljs (volatile! nil))
         stop (core/observe! h (fn [v err?]
-                               #?(:clj (deliver out [v err?]) :cljs (vreset! out [v err?]))))
+                                #?(:clj (deliver out [v err?]) :cljs (vreset! out [v err?]))))
         observed #?(:clj (deref out (max 1 (long (- deadline (now-ms)))) ::timeout)
                     :cljs @out)]
     (when-not (= [expected false] observed)
@@ -45,22 +45,22 @@
 
 (deftest reobserving-a-deep-idle-chain-restores-without-rerunning
   (in-world {}
-    (fn [w deadline]
-      (let [depth 2048
-            runs (atom 0)
-            leaf (spin (swap! runs inc) 1)
+            (fn [w deadline]
+              (let [depth 2048
+                    runs (atom 0)
+                    leaf (spin (swap! runs inc) 1)
             ;; Hold each prefix awake while constructing the next. Only the
             ;; final observation needs to validate the entire idle chain.
-            [root stops]
-            (reduce (fn [[child stops] index]
-                      (let [parent (spin (swap! runs inc) (inc (await child)))]
-                        [parent (conj stops (observe-ready! parent (+ index 2) deadline))]))
-                    [leaf [(observe-ready! leaf 1 deadline)]] (range depth))]
-        (doseq [stop (rseq stops)] (stop))
-        (core/host-call! w (constantly nil))
-        (let [stop (observe-ready! root (inc depth) deadline)]
-          (try (is (= (inc depth) @runs))
-               (finally (stop))))))))
+                    [root stops]
+                    (reduce (fn [[child stops] index]
+                              (let [parent (spin (swap! runs inc) (inc (await child)))]
+                                [parent (conj stops (observe-ready! parent (+ index 2) deadline))]))
+                            [leaf [(observe-ready! leaf 1 deadline)]] (range depth))]
+                (doseq [stop (rseq stops)] (stop))
+                (core/host-call! w (constantly nil))
+                (let [stop (observe-ready! root (inc depth) deadline)]
+                  (try (is (= (inc depth) @runs))
+                       (finally (stop))))))))
 
 (defn- result! [h deadline]
   (check-deadline! deadline)
