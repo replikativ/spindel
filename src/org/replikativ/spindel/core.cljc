@@ -4721,9 +4721,16 @@
    materialized hold it through that scope (the parent rule, Z#26)."
   [w x out]
   (when (== rw/T-SCOPE (gl x rw/TYPE))
-    (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
-      (let [k (pk w k) r (pk w (g k rw/K-RUN))]
-        (when (and (run-alive? r) (nil? (g r rw/R-SROW))) (aadd! out r))))))
+    (let [ts (g x rw/S-TASKS)]
+      (when (pos? (hs/oset-count ts))
+        (let [it #?(:clj (.iterator (.values ^java.util.LinkedHashMap ts)) :cljs (.values ts))]
+          (loop []
+            (let [k #?(:clj (when (.hasNext ^java.util.Iterator it) (.next ^java.util.Iterator it))
+                       :cljs (let [n (.next it)] (when-not (.-done n) (.-value n))))]
+              (when k
+                (let [k (pk w k) r (pk w (g k rw/K-RUN))]
+                  (when (and (run-alive? r) (nil? (g r rw/R-SROW))) (aadd! out r)))
+                (recur)))))))))
 
 (defn ^:no-doc retainers
   "The §3.2 retainers of row `x` (rows, or ::root for a §3.1 root): the
@@ -4738,63 +4745,128 @@
 
 ;; The search memo of a `rule-r!` call: ID -> ::dead in one map, kept for
 ;; the call; ID -> ::live | ::busy in another, replaced after each round.
-(defn- memo-new [] (object-array [(hs/lmap) (hs/lmap)]))
+(defn- memo-new [] (doto (object-array 2) (aset 0 (hs/vmap)) (aset 1 (hs/vmap))))
 (defn- memo-get [^objects m id] (or (hs/mget (aget m 0) id) (hs/mget (aget m 1) id)))
 (defn- memo-put! [^objects m id v] (hs/mput! (aget m (if (= v ::dead) 0 1)) id v))
 (defn- memo-del! [^objects m id] (hs/mdel! (aget m 1) id))
 
+;; The search's reusable scratch, one per world (W-RR-SCRATCH), taken by a
+;; `rule-r!` call and given back emptied: [memo frames rets visited ^longs lo
+;; ^longs nxt busy?]. A frame is a row in `frames` with its retainers at
+;; rets[lo, end): end is the next frame's lo, or the size of `rets` for the
+;; top frame; `nxt` is the next retainer to try, negative once the scope
+;; scan (`add-scan!`) was added.
+(defn- scratch-new ^objects []
+  (doto (object-array 7)
+    (aset 0 (memo-new)) (aset 1 (alist)) (aset 2 (alist)) (aset 3 (alist))
+    (aset 4 (long-array 16)) (aset 5 (long-array 16))))
+
+(defn- scratch-take!
+  "The world's scratch, or a fresh one when it is in use (a nested
+   `rule-r!`). A finished world (SF2) keeps none."
+  ^objects [w]
+  (let [^objects sc (g w rw/W-RR-SCRATCH)]
+    (if (and sc (not (aget sc 6)))
+      (do (aset sc 6 true) sc)
+      (let [^objects sc (scratch-new)]
+        (when (and (nil? (g w rw/W-RR-SCRATCH)) (not (g w rw/W-FINISHED)))
+          (s! w rw/W-RR-SCRATCH sc))
+        (aset sc 6 true)
+        sc))))
+
+(defn- scratch-give!
+  "Empties the scratch (it keeps no row and no ID between calls)."
+  [^objects sc]
+  (let [^objects m (aget sc 0)]
+    (hs/mclear! (aget m 0)) (hs/mclear! (aget m 1)))
+  (aclear! (aget sc 1)) (aclear! (aget sc 2)) (aclear! (aget sc 3))
+  (aset sc 6 false))
+
+(defn- grow-longs!
+  "The scratch's long array at slot `k`, grown to hold index `d`."
+  ^longs [^objects sc k d]
+  (let [^longs a (aget sc k)]
+    (if (< (long d) (alength a))
+      a
+      (let [b #?(:clj (java.util.Arrays/copyOf a (* 2 (alength a)))
+                 :cljs (let [b (long-array (* 2 (alength a)))] (dotimes [i (alength a)] (aset b i (aget a i))) b))]
+        (aset sc k b)
+        b))))
+
+(defn- push-frame!
+  "Enters `y`: marks it busy, records it visited and pushes its frame."
+  [w ^objects sc y]
+  (let [memo (aget sc 0) frames (aget sc 1) rets (aget sc 2)
+        d (acount frames)
+        ^longs lo (grow-longs! sc 4 d)
+        ^longs nx (grow-longs! sc 5 d)]
+    (aset lo d (long (acount rets)))
+    (aset nx d (long (acount rets)))
+    (add-retainers! w y rets true)
+    (memo-put! memo (g y rw/ID) ::busy)
+    (aadd! (aget sc 3) y)
+    (aadd! frames y)))
+
+(defn- stack-live!
+  "The rows on the stack are a root path's."
+  [^objects sc]
+  (let [memo (aget sc 0) frames (aget sc 1)]
+    (dotimes [i (acount frames)] (memo-put! memo (g (anth frames i) rw/ID) ::live))))
+
 (defn- search!
   "Backward search from `x`: true once a root path is found (its rows are
-   live); false when the explored rows, all in `visited`, have none (they
-   are dead). Iterative (chains are deep), stepping over edges; a frame is
-   [row retainers next-index scanned?]. `memo`: ID -> ::live | ::dead |
-   ::busy for this pass."
-  [w memo x visited]
-  (let [stack (alist)
-        live! (fn [stack]
-                ;; the rows on the stack are a root path's
-                (dotimes [i (acount stack)]
-                  (let [^objects fr (anth stack i)] (memo-put! memo (g (aget fr 0) rw/ID) ::live))))
-        enter! (fn [y]
-                 (let [out (alist)]
-                   (add-retainers! w y out true)
-                   (memo-put! memo (g y rw/ID) ::busy)
-                   (aadd! visited y)
-                   (aadd! stack (object-array [y out 0 false]))))]
-    (enter! x)
+   live); false when the explored rows, all in the scratch's `visited`, have
+   none (they are dead). Iterative (chains are deep), stepping over edges,
+   without allocating: the frames, their retainers and the memo live in the
+   world's scratch (`scratch-take!`). The memo: ID -> ::live | ::dead |
+   ::busy."
+  [w ^objects sc x]
+  (let [memo (aget sc 0) frames (aget sc 1) rets (aget sc 2)]
+    (aclear! frames) (aclear! rets)
+    (push-frame! w sc x)
     (loop []
-      (if (zero? (acount stack))
-        false
-        (let [^objects fr (anth stack (dec (acount stack)))
-              out (aget fr 1)
-              i (long (aget fr 2))]
-          (cond
-            (< i (acount out))
-            (let [r (anth out i)]
-              (aset fr 2 #?(:clj (Long/valueOf (unchecked-inc i)) :cljs (inc i)))
-              (if (identical? r root)
-                (do (live! stack) true)
-                (let [m (memo-get memo (g r rw/ID))]
-                  (cond
-                    (= m ::live) (do (live! stack) true)
-                    (some? m) (recur)
-                    :else (do (enter! r) (recur))))))
-            (not (aget fr 3))
-            (do (aset fr 3 true) (add-scan! w (aget fr 0) out) (recur))
-            :else (do (apop! stack) (recur))))))))
+      (let [d (dec (acount frames))]
+        (if (neg? d)
+          false
+          (let [^longs lo (aget sc 4) ^longs nx (aget sc 5)
+                i (aget nx d)
+                scanned? (neg? i)
+                i (if scanned? (- (- i) 1) i)
+                end (acount rets)]
+            (cond
+              (< i end)
+              (let [r (anth rets i)]
+                (aset nx d (if scanned? (- (- (inc i)) 1) (inc i)))
+                (if (identical? r root)
+                  (do (stack-live! sc) true)
+                  (let [m (memo-get memo (g r rw/ID))]
+                    (cond
+                      (= m ::live) (do (stack-live! sc) true)
+                      (some? m) (recur)
+                      :else (do (push-frame! w sc r) (recur))))))
+              (not scanned?)
+              (do (aset nx d (- (- i) 1)) (add-scan! w (anth frames d) rets) (recur))
+              :else
+              (do (apop! frames)
+                  (let [l (aget lo d)]
+                    (loop [] (when (> (acount rets) l) (apop! rets) (recur))))
+                  (recur)))))))))
 
 (defn- live-row?
-  "Whether a root reaches `x`, decided with `memo` (shared by a `rule-r!`
-   call); the rows of a search that found no root are dead: added to `dead`
-   (a volatile sorted map) and to `todo` (optional)."
-  [w memo dead todo x]
-  (let [m (memo-get memo (g x rw/ID))]
+  "Whether a root reaches `x`, decided with the scratch's memo (shared by a
+   `rule-r!` call); the rows of a search that found no root are dead: added
+   to `dead` (a volatile holding a sorted map, made on first use) and to
+   `todo` (optional)."
+  [w ^objects sc dead todo x]
+  (let [memo (aget sc 0)
+        m (memo-get memo (g x rw/ID))]
     (cond
       (= m ::live) true
       (some? m) false
       :else
-      (let [visited (alist)]
-        (if (search! w memo x visited)
+      (let [visited (aget sc 3)]
+        (aclear! visited)
+        (if (search! w sc x)
           (do ;; rows that failed only on a row of the stack are unknown again
             (dotimes [j (acount visited)]
               (let [id (g (anth visited j) rw/ID)]
@@ -4803,7 +4875,7 @@
           (do (dotimes [j (acount visited)]
                 (let [y (anth visited j)]
                   (memo-put! memo (g y rw/ID) ::dead)
-                  (vswap! dead assoc (g y rw/ID) y)
+                  (vswap! dead (fnil assoc (sorted-map)) (g y rw/ID) y)
                   (when todo (aadd! todo y))))
               false))))))
 
@@ -4846,8 +4918,9 @@
 
       (== t rw/T-SCOPE)
       (do (add! (g x rw/S-PARENT))
-          (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
-            (when-let [k (pk w k)] (add! (g k rw/K-RUN)))))
+          (when (pos? (hs/oset-count (g x rw/S-TASKS)))
+            (doseq [k (hs/oset-vals (g x rw/S-TASKS))]
+              (when-let [k (pk w k)] (add! (g k rw/K-RUN))))))
 
       (== t rw/T-TASK) (add! (g x rw/K-RUN))
       (== t rw/T-EDGE) (add! (g x rw/E-DEBTOR))
@@ -4859,9 +4932,9 @@
 
 (defn- dead-closure!
   "§3.3: everything outside `live` that the dead rows of `dead` lead to: the
-   forward successors no root reaches (a backward search with `memo`),
-   transitively, added to `dead`."
-  [w memo dead]
+   forward successors no root reaches (a backward search with the scratch
+   `sc`), transitively, added to `dead`."
+  [w ^objects sc dead]
   (let [todo (alist)
         out (alist)]
     (doseq [y (vals @dead)] (aadd! todo y))
@@ -4871,8 +4944,8 @@
         (add-successors! w (apop! todo) out)
         (dotimes [i (acount out)]
           (let [y (anth out i)]
-            (when (and (searchable? y) (nil? (memo-get memo (g y rw/ID))))
-              (live-row? w memo dead todo y))))
+            (when (and (searchable? y) (nil? (memo-get (aget sc 0) (g y rw/ID))))
+              (live-row? w sc dead todo y))))
         (recur)))))
 
 (defn- act-dead!
@@ -4903,34 +4976,100 @@
           (s! sc rw/S-DEAD true)
           (purple! w (g sc rw/S-PARENT)))))))
 
+(defn- swap-queue!
+  "The queue at `qi`, replaced by its empty spare at `si` (or a new list):
+   a round processes the returned list while new entries queue up."
+  [w qi si]
+  (let [l (g w qi)]
+    (s! w qi (or (g w si) (alist)))
+    (s! w si nil)
+    l))
+
+(defn- spare-queue!
+  "`l`, processed, becomes the spare at `si` again (not in a finished world,
+   SF2)."
+  [w si l]
+  (when-not (g w rw/W-FINISHED)
+    (aclear! l)
+    (s! w si l)))
+
+(defn- root-scope?
+  "A scope that is a §3.1 root in `add-retainers!`: the world's root scope,
+   or an open explicit scope."
+  [w s]
+  (or (= (g s rw/ID) (g (g w rw/W-ROOT) rw/ID))
+      (and (= :explicit (g s rw/S-KIND)) (g s rw/S-OPEN))))
+
+(defn- task-held-by-root?
+  "A sufficient (not necessary) condition for task `k` to reach a §3.1 root
+   along retainers `add-retainers!` lists: it is pinned, a savepoint holds
+   it, or its alive run is listed by its owner scope (task -> run -> owner
+   scope) while that scope is a root."
+  [w k]
+  (or (pinned? w k)
+      (savepoint-held? w k)
+      (let [r (pk w (g k rw/K-RUN))]
+        (and (run-alive? r)
+             (let [o (pk w (g k rw/OWNER))]
+               (and o (== rw/T-SCOPE (gl o rw/TYPE))
+                    (some? (hs/oset-get (g o rw/S-TASKS) (g k rw/ID)))
+                    (root-scope? w o)))))))
+
+(defn- held-by-root?
+  "A sufficient (not necessary) condition for a candidate to be live: a
+   short path of retainers `add-retainers!` lists reaches a §3.1 root, so its
+   backward search would answer live and is skipped. A root scope; a pinned
+   computation; a task held by a root (`task-held-by-root?`); a run scope
+   whose alive run is its task's current run, the task held by a root."
+  [w x]
+  (let [t (gl x rw/TYPE)]
+    (cond
+      (== t rw/T-SCOPE)
+      (or (root-scope? w x)
+          (let [r (pk w (g x rw/S-RUN))]
+            (and (run-alive? r)
+                 (let [k (pk w (g r rw/R-OF))]
+                   (and (task? k)
+                        (= (g r rw/ID) (some-> (pk w (g k rw/K-RUN)) (g rw/ID)))
+                        (task-held-by-root? w k))))))
+      (== t rw/T-COMP) (pinned? w x)
+      (== t rw/T-TASK) (task-held-by-root? w x)
+      :else false)))
+
 (defn- cycle-pass!
   "§3.3 for retention cycles (§10.10): searches every candidate of
    W-PURPLE; the sets found dead, and what they lead to outside `live`, are
-   one round (`act-dead!`)."
-  [w memo]
-  (let [pq (g w rw/W-PURPLE)
-        cands (acopy pq)
-        dead (volatile! (sorted-map))]
-    (aclear! pq)
+   one round (`act-dead!`). A candidate a root holds directly
+   (`held-by-root?`) is live without a search, and a pass with nothing to
+   search allocates nothing: W-PURPLE is swapped with its spare list, the
+   memo is made on first use (`memo!`)."
+  [w memo!]
+  (let [cands (swap-queue! w rw/W-PURPLE rw/W-PURPLE-SPARE)
+        dead (volatile! nil)]
     (when (some? (g w rw/W-REG)) (when-let [f (:pass @verify-checks)] (f w)))
     (dotimes [i (acount cands)]
       (let [x (pk w (anth cands i))]
-        (when (and x (nil? (memo-get memo (g x rw/ID)))
+        (when (and x
                    (cond (comp? x) (and (pos? (gl x rw/REFS)) (not (g x rw/C-IDLE)) (not (g x rw/C-DOOMED)))
                          ;; a task at count 0 that a savepoint held is searched too
                          (task? x) (run-alive? (pk w (g x rw/K-RUN)))
-                         :else (== rw/T-SCOPE (gl x rw/TYPE))))
-          (live-row? w memo dead nil x))))
-    (when (seq @dead)
-      (dead-closure! w memo dead)
-      (act-dead! w @dead))))
+                         :else (== rw/T-SCOPE (gl x rw/TYPE)))
+                   (not (held-by-root? w x)))
+          (let [^objects sc (memo!)]
+            (when (nil? (memo-get (aget sc 0) (g x rw/ID)))
+              (live-row? w sc (or @dead (vreset! dead (volatile! nil))) nil x))))))
+    (spare-queue! w rw/W-PURPLE-SPARE cands)
+    (when-let [d @dead]
+      (when (seq @d)
+        (dead-closure! w (memo!) d)
+        (act-dead! w @d)))))
 
 (defn- forget-live!
   "After a round: its demotions cancelled tasks that roots held (step 1.3),
-   so `live` may have shrunk; the rows found dead stay dead. O(1): the
-   round's entries live in their own map."
+   so `live` may have shrunk; the rows found dead stay dead. The round's
+   entries live in their own map, cleared."
   [^objects memo]
-  (when memo (aset memo 1 (hs/lmap))))
+  (when memo (hs/mclear! (aget memo 1))))
 
 (defn- rq-seed?
   "A row at retention count 0 that Rule R acts on (§3.3): a non-idle
@@ -4946,35 +5085,41 @@
              :else false)))
 
 (defn- rule-r-rounds!
-  "The rounds of `rule-r!` (see there)."
-  [w rq pq]
-  (let [memo (volatile! nil)
-        memo! #(or @memo (vreset! memo (memo-new)))]
-    (loop []
-      (cond
-        (pos? (acount rq))
-        (let [xs (acopy rq)
-              dead (volatile! nil)]
-          (aclear! rq)
-          (dotimes [i (acount xs)]
-            (let [x (pk w (anth xs i))]
-              (when (and x (rq-seed? w x))
-                (let [m (memo!)]
-                  (memo-put! m (g x rw/ID) ::dead)
-                  (vswap! dead (fnil assoc (sorted-map)) (g x rw/ID) x)))))
-          (when @dead
-            (dead-closure! w (memo!) dead)
-            (act-dead! w @dead)
-            (forget-live! @memo))
-          ;; what counts alone decide: unregistering, tombstones (rows queued
-          ;; again by the round come next)
-          (loop [i (dec (acount xs))]
-            (when-not (neg? i)
-              (rq-step! w (anth xs i))
-              (recur (dec i))))
-          (recur))
-        (and pq (pos? (acount pq))) (do (cycle-pass! w (memo!)) (forget-live! @memo) (recur))
-        :else nil))))
+  "The rounds of `rule-r!` (see there). The search scratch is taken on first
+   use and given back at the end."
+  [w]
+  (let [scv (volatile! nil)
+        memo! #(or @scv (vreset! scv (scratch-take! w)))]
+    (try
+      (loop []
+        (cond
+          (pos? (acount (g w rw/W-RQ)))
+          (let [xs (swap-queue! w rw/W-RQ rw/W-RQ-SPARE)
+                dead (volatile! nil)]
+            (dotimes [i (acount xs)]
+              (let [x (pk w (anth xs i))]
+                (when (and x (rq-seed? w x))
+                  (let [^objects sc (memo!)]
+                    (memo-put! (aget sc 0) (g x rw/ID) ::dead)
+                    (vswap! dead (fnil assoc (sorted-map)) (g x rw/ID) x)))))
+            (when @dead
+              (dead-closure! w (memo!) dead)
+              (act-dead! w @dead)
+              (when-let [^objects sc @scv] (forget-live! (aget sc 0))))
+            ;; what counts alone decide: unregistering, tombstones (rows queued
+            ;; again by the round come next)
+            (loop [i (dec (acount xs))]
+              (when-not (neg? i)
+                (rq-step! w (anth xs i))
+                (recur (dec i))))
+            (spare-queue! w rw/W-RQ-SPARE xs)
+            (recur))
+          (pos? (acount (g w rw/W-PURPLE)))
+          (do (cycle-pass! w memo!)
+              (when-let [^objects sc @scv] (forget-live! (aget sc 0)))
+              (recur))
+          :else nil))
+      (finally (when-let [sc @scv] (scratch-give! sc))))))
 
 (defn- rule-r!
   "§3.3: rows whose retention count reached 0 (W-RQ), then the rows that may
@@ -4985,11 +5130,9 @@
    live is searched again after each round, whose demotions may cancel
    tasks that roots held (step 1.3)."
   [w]
-  (let [rq (g w rw/W-RQ)
-        pq (g w rw/W-PURPLE)]
-    ;; most commits queue nothing: no allocation then
-    (when (or (pos? (acount rq)) (and pq (pos? (acount pq))))
-      (rule-r-rounds! w rq pq))))
+  ;; most commits queue nothing: no allocation then
+  (when (or (pos? (acount (g w rw/W-RQ))) (pos? (acount (g w rw/W-PURPLE))))
+    (rule-r-rounds! w)))
 
 ;; ---------------------------------------------------------------------------
 ;; Drain
@@ -7898,6 +8041,10 @@
   [w]
   (s! w rw/W-FINISHED true)
   (s! w rw/W-FWD {})
+  ;; Rule R's reusable scratch and spare lists hold capacity, not rows
+  (s! w rw/W-RR-SCRATCH nil)
+  (s! w rw/W-PURPLE-SPARE nil)
+  (s! w rw/W-RQ-SPARE nil)
   (when (g w rw/W-MBASE) (s! w rw/W-MBASE {}))
   (when-let [reg (g w rw/W-REG)]
     (doseq [x (vec (hs/mvals reg))]
@@ -8071,9 +8218,15 @@
   (into #{} (keep (fn [x] (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x rw/TYPE)) (g x rw/ID))))
         (hs/mvals reg)))
 
-(defn- copy-live-world [source]
+(defn- copy-live-world
+  "A copy of `source` for a derived world. Rule R's scratch and spare lists
+   are the source's own: the copy starts without them."
+  [source]
   (let [copy (aclone ^objects source)]
     (when (g copy rw/W-RELEASED) (throw (released-ex)))
+    (s! copy rw/W-PURPLE-SPARE nil)
+    (s! copy rw/W-RQ-SPARE nil)
+    (s! copy rw/W-RR-SCRATCH nil)
     copy))
 
 (defn- fork-world*
@@ -8228,6 +8381,14 @@
     (s! c rw/W-META-CLOSED false)
     (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ rw/W-PURPLE]]
       (s! c i (hs/lcopy (g b i))))
+    ;; the run parked on this instance's pending activation is held by §3.1
+    ;; root 5 here: the basis's search entry for its entity is not inherited
+    (when-let [z (some #(when (== (long act) (id-of %)) %) (g b rw/W-DORMANT))]
+      (when-let [r (g (peek-row b z) rw/OWNER)]
+        (let [eid (g (peek-row b r) rw/R-OF)]
+          (when eid
+            (let [id (g eid rw/ID)]
+              (drop-entries! (g c rw/W-PURPLE) #(= id (g % rw/ID))))))))
     (s! c rw/W-PINS (hs/mcopy (g b rw/W-PINS)))
     (s! c rw/W-ROOTS (hs/mcopy (g b rw/W-ROOTS)))
     (s! c rw/W-RUN-ROWS (copy-run-rows b))

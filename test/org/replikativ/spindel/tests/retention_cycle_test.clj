@@ -162,6 +162,26 @@
         (is (not-any? true? (mapv #(running? w %) [c t1 t3 t4])) "every run is cancelled"))
       (finally (core/release-world! w)))))
 
+(deftest rule-r-scratch-and-spares-are-world-local
+  ;; The backward search's reusable scratch and the queues' spare lists are
+  ;; the world's own: a fork starts without its parent's, and a finished
+  ;; world (SF2) lets go of its own.
+  (let [w (core/world {:verify-rows? true})
+        slots [rw/W-RR-SCRATCH rw/W-RQ-SPARE rw/W-PURPLE-SPARE]
+        own (fn [x] (mapv #(aget ^objects x %) slots))]
+    (try
+      (scope-cycle! w :sibling false)
+      (let [parent (core/host-call! w #(own w))
+            f (core/fork! w)]
+        (is (every? some? parent) "the parent's Rule R searched and swapped both queues")
+        (is (not-any? true? (map identical? parent (core/host-call! f #(own f))))
+            "the fork shares none of them")
+        (core/release-world! f)
+        (is (true? (core/await-complete f 3000 ::timeout)))
+        (is (true? (aget ^objects f rw/W-FINISHED)))
+        (is (= [nil nil nil] (own f)) "the finished fork keeps none"))
+      (finally (core/release-world! w)))))
+
 ;; ---------------------------------------------------------------------------
 ;; A repeated group member
 

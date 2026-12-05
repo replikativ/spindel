@@ -266,7 +266,10 @@
 (def ^:const W-T21 73) ; T21 started: inherited rows are no longer admitted (A1), set before its Rule R
 (def ^:const W-FINISHED 74) ; finished (MVCC token ended): copies, merge bases and lineage maps relinquished (SF2)
 (def ^:const W-CUT 75) ; verify only: the IDs of the computations, tasks and sources visible at the cut
-(def ^:const W-SIZE 76)
+(def ^:const W-PURPLE-SPARE 76) ; the empty list W-PURPLE is swapped with at a cycle pass (never inherited)
+(def ^:const W-RR-SCRATCH 77) ; Rule R's reusable search memo and stack, local to the world (never inherited)
+(def ^:const W-RQ-SPARE 78) ; the empty list W-RQ is swapped with at a Rule R round (never inherited)
+(def ^:const W-SIZE 79)
 
 ;; Scope
 (def ^:const S-PARENT 2)
