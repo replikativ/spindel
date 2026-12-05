@@ -1,12 +1,27 @@
 (ns org.replikativ.spindel.seq
-  "Async sequences over positions (C0). A position is a value: `(await p)`
-   returns `[v next-position]`, or nil at the end. Every combinator is a pull
-   sequence whose state is passed from element to element (no shared mutable
-   state), so its elements are realized once per world and forks stay
-   independent."
-  (:refer-clojure :exclude [await amap take drop take-while concat merge reduce into dedupe partition-all])
+  "Async sequences over positions (C0), documented through the facade
+   `org.replikativ.spindel.core` (`sp`). A position is a value: `(await p)`
+   returns `[v next-position]`, or nil at the end. Every function here is a
+   pull sequence whose state is passed from element to element (no shared
+   mutable state), so its elements are realized once per world and forks
+   stay independent.
+
+   **Sources.** Each source argument is coerced once, when the sequence is
+   constructed (`seq-source`): a position is itself; a plain Clojure value (a
+   collection, a lazy seq, a string, nil) is read as by `from-coll`, its
+   elements replayable values; a signal, cell, task, computation, deferred,
+   stream, mailbox or semaphore is refused with a hint, and so is any other
+   value, a foreign asynchronous sequence included. Transformers return a
+   position, folds (`reduce`, `into`) a computation, also for a collection.
+
+   **Functions** passed in (`f`, `pred`) run synchronously inside the step
+   that realizes an element: they must not await (an effect there is a
+   runtime error) and should be pure."
+  (:refer-clojure :exclude [await map filter keep mapcat take drop take-while concat merge reduce into
+                            dedupe partition-all reductions])
   (:require [clojure.core :as cc]
-            [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any spin]])
+            [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any spin]]
+            [is.simm.partial-cps.sequence :as pseq])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [aseq spin]])))
 
 ;; markers no element can equal
@@ -14,52 +29,120 @@
 (def ^:private none #?(:clj (Object.) :cljs #js {}))
 
 (defn from-coll
-  "The elements of `coll` as a sequence."
+  "The elements of `coll` as a sequence, read lazily: `(seq coll)` runs at
+   the first read, and each read realizes one element. The elements must be
+   replayable values: a lazy seq realizes in host memory that every world
+   shares."
   [coll]
-  (aseq [s (seq coll)] (when s [(first s) (next s)])))
+  (aseq [s coll] (when-let [s (seq s)] [(first s) (rest s)])))
 
-(defn amap
-  "`(f v)` of each element."
-  [f src]
-  (aseq [p src] (when-let [[v nx] (await p)] [(f v) nx])))
+(defn- refuse [msg data]
+  (throw (ex-info msg (assoc data :spindel/invalid :sequence))))
 
-(defn afilter
+(def ^:private kind-hints
+  {:signal "a signal is a current value, not a sequence: read it with track in a body"
+   :cell "a cell is a current value, not a sequence: read it with track in a body"
+   :task "a task has one value, not a sequence: await it in a body"
+   :computation "a computation has one value, not a sequence: await it in a body"
+   :deferred "a deferred has one value, not a sequence: await it in a body"
+   :stream "readers of a stream hold positions: use (sp/position s)"
+   :mailbox "a mailbox is a consuming source: take! from it in a task and append! to a stream"
+   :semaphore "a semaphore is not a sequence"})
+
+(defn- refuse-kind [kind]
+  (refuse (str "not a sequence: " (kind-hints kind (str "a " (name kind) " handle"))) {:kind kind}))
+
+(defn- foreign-async-seq?
+  "An explicit implementation of partial-cps's PAsyncSeq (deftype, record,
+   reify), not one of the protocol's stock extensions to collections."
+  [x]
+  #?(:clj (instance? is.simm.partial_cps.sequence.PAsyncSeq x)
+     :cljs (and (implements? pseq/PAsyncSeq x)
+                (not (or (instance? cljs.core/PersistentVector x) (instance? cljs.core/List x)
+                         (instance? cljs.core/EmptyList x) (instance? cljs.core/LazySeq x)
+                         (instance? cljs.core/IndexedSeq x) (instance? cljs.core/Range x)
+                         (instance? cljs.core/Subvec x) (instance? cljs.core/IntegerRange x))))))
+
+(defn ^:no-doc seq-source
+  "The position a sequence function reads for argument `x` (see the
+   namespace doc): checked once, at construction. A handle whose creation is
+   still queued is checked by the first read of the result."
+  [x]
+  (cond
+    (engine/handle? x)
+    (case (engine/handle-kind x)
+      :link x
+      nil (aseq [p x]
+                (if-let [kind (let [k (engine/handle-kind p)] (when-not (= :link k) k))]
+                  (refuse-kind kind)
+                  (await p)))
+      (refuse-kind (engine/handle-kind x)))
+    (nil? x) (from-coll nil)
+    (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence ("
+                                        #?(:clj (.getName (class x)) :cljs (pr-str (type x))) ")")
+                                   {:type (type x)})
+    (or (coll? x) (seq? x) (string? x)) (from-coll x)
+    :else (refuse (str "not a sequence: " #?(:clj (.getName (class x)) :cljs (pr-str (type x)))
+                       "; a sequence is a position or a Clojure collection")
+                  {:type (type x)})))
+
+(defn map
+  "`(f a b …)` of the elements of `src` and `srcs` read in lockstep: one
+   element of each per step, read in argument order; the first end or error
+   in that order ends or fails the result."
+  ([f src]
+   (aseq [p (seq-source src)] (when-let [[v nx] (await p)] [(f v) nx])))
+  ([f src & srcs]
+   (let [ps (mapv seq-source (cons src srcs))
+         n (count ps)]
+     (aseq [ps ps]
+           (loop [i 0 vs [] nxs []]
+             (if (< i n)
+               (when-let [[v nx] (await (nth ps i))]
+                 (recur (inc i) (conj vs v) (conj nxs nx)))
+               [(apply f vs) nxs]))))))
+
+(defn filter
   "The elements for which `(pred v)` is truthy."
   [pred src]
-  (aseq [p src]
+  (aseq [p (seq-source src)]
         (loop [p p]
           (when-let [[v nx] (await p)]
             (if (pred v) [v nx] (recur nx))))))
 
-(defn akeep
+(defn keep
   "The non-nil values of `(f v)`."
   [f src]
-  (aseq [p src]
+  (aseq [p (seq-source src)]
         (loop [p p]
           (when-let [[v nx] (await p)]
             (let [x (f v)] (if (some? x) [x nx] (recur nx)))))))
 
-(defn amapcat
-  "The concatenation of the collections `(f v)`."
-  [f src]
-  (aseq [[buf p] [nil src]]
+(defn- concat-1 [f src]
+  (aseq [[buf p] [nil (seq-source src)]]
         (loop [buf buf p p]
-          (if (seq buf)
-            [(first buf) [(next buf) p]]
+          (if-let [s (seq buf)]
+            [(first s) [(rest s) p]]
             (when-let [[v nx] (await p)]
-              (recur (seq (f v)) nx))))))
+              (recur (f v) nx))))))
+
+(defn mapcat
+  "The concatenation of the collections `(f a b …)` over the elements of
+   the sources in lockstep (see `map`)."
+  ([f src] (concat-1 f src))
+  ([f src & srcs] (concat-1 identity (apply map f src srcs))))
 
 (defn take
-  "The first `n` elements."
+  "The first `n` elements; `(take 0 src)` never reads `src`."
   [n src]
-  (aseq [[n p] [n src]]
+  (aseq [[n p] [n (seq-source src)]]
         (when (pos? n)
           (when-let [[v nx] (await p)] [v [(dec n) nx]]))))
 
 (defn drop
   "All but the first `n` elements."
   [n src]
-  (aseq [[n p] [n src]]
+  (aseq [[n p] [n (seq-source src)]]
         (loop [n n p p]
           (when-let [[v nx] (await p)]
             (if (pos? n) (recur (dec n) nx) [v [0 nx]])))))
@@ -67,14 +150,14 @@
 (defn take-while
   "The elements up to the first for which `(pred v)` is falsy."
   [pred src]
-  (aseq [p src]
+  (aseq [p (seq-source src)]
         (when-let [[v nx] (await p)]
           (when (pred v) [v nx]))))
 
 (defn partition-all
   "Vectors of `n` consecutive elements; the last may be shorter."
   [n src]
-  (aseq [p src]
+  (aseq [p (seq-source src)]
         (when p
           (loop [p p acc []]
             (if (= n (count acc))
@@ -86,22 +169,39 @@
 (defn dedupe
   "The elements that differ from their predecessor."
   [src]
-  (aseq [[prev p] [none src]]
+  (aseq [[prev p] [none (seq-source src)]]
         (loop [p p]
           (when-let [[v nx] (await p)]
             (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]])))))
 
-(defn scan
-  "The successive reductions `(f acc v)`, starting after `init`."
-  [f init src]
-  (aseq [[acc p] [init src]]
-        (when-let [[v nx] (await p)]
-          (let [acc (f acc v)] [acc [acc nx]]))))
+(defn reductions
+  "The intermediate values of reducing `src` with `f`, as Clojure's
+   `reductions`: `init` (read without demanding `src`), or the first element,
+   then `(f acc v)` per element. An empty `src` without `init` gives `(f)`. A
+   `reduced` accumulator is the last element, unwrapped."
+  ([f src]
+   (aseq [[phase acc p] [::first nil (seq-source src)]]
+         (case phase
+           ::first (if-let [[v nx] (await p)]
+                     (if (reduced? v) [@v [::done]] [v [::step v nx]])
+                     [(f) [::done]])
+           ::step (when-let [[v nx] (await p)]
+                    (let [acc (f acc v)]
+                      (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
+           ::done nil)))
+  ([f init src]
+   (aseq [[phase acc p] [::init init (seq-source src)]]
+         (case phase
+           ::init (if (reduced? acc) [@acc [::done]] [acc [::step acc p]])
+           ::step (when-let [[v nx] (await p)]
+                    (let [acc (f acc v)]
+                      (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
+           ::done nil))))
 
 (defn concat
   "The elements of each source in turn."
   [& srcs]
-  (aseq [ps (seq srcs)]
+  (aseq [ps (seq (mapv seq-source srcs))]
         (loop [ps ps]
           (when ps
             (if-let [[v nx] (await (first ps))]
@@ -121,7 +221,7 @@
   "The elements of all sources in the order they become ready (by
    readiness, `await-any`); ends when every source has ended."
   [& srcs]
-  (aseq [ps (vec (map-indexed tagged srcs))]
+  (aseq [ps (vec (map-indexed (fn [i src] (tagged i (seq-source src))) srcs))]
         (loop [ps ps]
           (let [live (vec (keep-indexed (fn [i p] (when p i)) ps))]
             (when (seq live)
@@ -136,7 +236,7 @@
    one, for readers that only need the current state). A failed position is
    left for the next read."
   [src]
-  (aseq [p src]
+  (aseq [p (seq-source src)]
         (when p
           (when-let [[v nx] (await p)]
             (loop [v v nx nx]
@@ -150,7 +250,7 @@
    it waits for one, then takes what is already realized (a sliding window
    of `n`). A failed position is left for the next read."
   [n src]
-  (aseq [p src]
+  (aseq [p (seq-source src)]
         (when p
           (when-let [[v nx] (await p)]
             (loop [acc [v] nx nx]
@@ -162,17 +262,29 @@
                 [acc nx]))))))
 
 (defn reduce
-  "A computation of reducing the elements of `src` with `f` from `init`."
-  [f init src]
-  (spin (loop [acc init p src]
-          (if-let [[v nx] (await p)]
-            (recur (f acc v) nx)
-            acc))))
+  "A computation of reducing the elements of `src` with `f`, as Clojure's
+   `reduce`: from `init`, or from the first element (`(f)` when there is
+   none); a `reduced` accumulator ends it, unwrapped."
+  ([f src]
+   (let [src (seq-source src)]
+     (spin (if-let [[v nx] (await src)]
+             (loop [acc v p nx]
+               (if-let [[v nx] (await p)]
+                 (let [acc (f acc v)] (if (reduced? acc) @acc (recur acc nx)))
+                 acc))
+             (f)))))
+  ([f init src]
+   (let [src (seq-source src)]
+     (spin (loop [acc init p src]
+             (if-let [[v nx] (await p)]
+               (let [acc (f acc v)] (if (reduced? acc) @acc (recur acc nx)))
+               acc))))))
 
 (defn into
-  "A computation of `to` with every element of `src` added."
+  "A computation of `to` with every element of `src` added (`conj`)."
   [to src]
-  (spin (loop [acc to p src]          ; persistent: a re-entered run resumes with it
-          (if-let [[v nx] (await p)]
-            (recur (conj acc v) nx)
-            acc))))
+  (let [src (seq-source src)]
+    (spin (loop [acc to p src]          ; persistent: a re-entered run resumes with it
+            (if-let [[v nx] (await p)]
+              (recur (conj acc v) nx)
+              acc)))))

@@ -16,8 +16,8 @@
    with `current-world`; there is no `*world*` here.
 
    Several names shadow `clojure.core`: use this namespace through an alias."
-  (:refer-clojure :exclude [await atom amap take drop take-while partition-all dedupe concat merge
-                            reduce into])
+  (:refer-clojure :exclude [await atom map filter keep mapcat take drop take-while partition-all
+                            dedupe concat merge reduce into reductions])
   (:require [org.replikativ.spindel.impl.engine]
             [org.replikativ.spindel.seq]
             [org.replikativ.spindel.combinators]

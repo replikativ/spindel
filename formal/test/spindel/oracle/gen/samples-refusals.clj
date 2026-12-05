@@ -23,7 +23,7 @@
 ;;     the outer computation reruns and readopts it (`[:handle-new c]` then `[:create-comp r c ..]`).
 ;;     The forced collections also drop host handles no longer used (more handle-drop items).
 ;; 47  creations inside bodies: create-comp in a task body (owned by the run scope), create-link in a
-;;     task body (an aseq and a seq/amap over it), create-link in a computation body; link-demand
+;;     task body (an aseq and a seq/map over it), create-link in a computation body; link-demand
 ;;     and link-realize as the elements are read. No refusal.
 ;; 48  resources and the semaphore: timer, offload and external fire (resource-fire + resource-ack);
 ;;     an external cancelled while its operation ignores the cancel (cancel fn returns nil): its
@@ -292,7 +292,7 @@
   (core/with-world w
     (let [t (task (let [c (spin 41)
                         xs (core/aseq [n 0] (when (< n 2) [n (inc n)]))
-                        ys (aseq/amap inc xs)
+                        ys (aseq/map inc xs)
                         [y0 nx] (await ys)
                         [y1 _] (await nx)]
                     [(await c) y0 y1]))

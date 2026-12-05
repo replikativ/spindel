@@ -17,16 +17,16 @@
   (in-world
    (let [xs (as/from-coll (range 10))]
      (is (= (range 10) (all xs)))
-     (is (= [0 2 4 6 8] (all (as/afilter even? xs))))
-     (is (= [1 2 3] (all (as/take 3 (as/amap inc xs)))))
+     (is (= [0 2 4 6 8] (all (as/filter even? xs))))
+     (is (= [1 2 3] (all (as/take 3 (as/map inc xs)))))
      (is (= [7 8 9] (all (as/drop 7 xs))))
      (is (= [0 1 2] (all (as/take-while #(< % 3) xs))))
      (is (= [[0 1 2 3] [4 5 6 7] [8 9]] (all (as/partition-all 4 xs))))
      (is (= [1 2 3 1] (all (as/dedupe (as/from-coll [1 1 2 3 3 3 1])))))
-     (is (= [0 1 3 6] (all (as/take 4 (as/scan + 0 xs)))))
-     (is (= [:a :a :b :b] (all (as/amapcat #(repeat 2 %) (as/from-coll [:a :b])))))
+     (is (= [0 0 1 3] (all (as/take 4 (as/reductions + 0 xs)))) "init is the first element")
+     (is (= [:a :a :b :b] (all (as/mapcat #(repeat 2 %) (as/from-coll [:a :b])))))
      (is (= [:x 1 2] (all (as/concat (as/from-coll [:x]) (as/from-coll []) (as/from-coll [1 2])))))
-     (is (= ["0" "2"] (all (as/akeep #(when (even? %) (str %)) (as/take 3 xs)))))
+     (is (= ["0" "2"] (all (as/keep #(when (even? %) (str %)) (as/take 3 xs)))))
      (is (= 45 (core/value (as/reduce + 0 xs) 3000 ::timeout)))
      (is (= (range 10) (all xs)) "the source was never consumed"))))
 
@@ -59,7 +59,7 @@
          msgs (core/value (ps/sub by-type :msg) 3000 ::timeout)
          alice (core/value (ps/sub by-to :alice) 3000 ::timeout)
          bob (core/value (ps/sub by-to :bob) 3000 ::timeout)
-         ra (as/into [] alice) rb (as/into [] bob) rm (as/into [] (as/amap :n msgs))]
+         ra (as/into [] alice) rb (as/into [] bob) rm (as/into [] (as/map :n msgs))]
      (core/append! bus {:type :msg :to #{:alice} :n 1})
      (core/append! bus {:type :tick :to #{} :n 2})
      (core/append! bus {:type :msg :to #{:alice :bob} :n 3})

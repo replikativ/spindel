@@ -6301,6 +6301,15 @@
                      (when-not (link? x) (throw (invalid-op :ready? "ready? is for positions")))
                      (pos? (gl x rw/VERSION))))))
 
+(defn ^:no-doc handle-kind
+  "The kind of `h`'s row, read without the gate (kinds never change): :link,
+   :stream, :task, :computation or a source kind (:signal, :cell, :deferred,
+   :mailbox, :semaphore); nil while its creating item is still queued."
+  [h]
+  (check-unreleased! h)
+  (when-let [x (aget ^objects (.-cell ^Handle h) 0)]
+    (cond (task? x) :task (comp? x) :computation (source? x) (rw/kind-names (gl x rw/X-KIND)))))
+
 (defn position-id
   "The portable name [stream-id index] of position `h` (C3)."
   [h]
