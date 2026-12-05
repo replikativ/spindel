@@ -7,29 +7,29 @@ Start a JVM REPL with `clojure -M` from a checkout of Spindel. Evaluate the exam
 ## Create a signal and read a spin
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s :refer [spin track]]
+(require '[org.replikativ.spindel.core :as sp :refer [spin track]]
          '[org.replikativ.spindel.incremental.interval :as iv])
 
-(def parent (s/world))
+(def parent (sp/world))
 
-(s/with-world parent
-  (def counter (s/signal 3))
+(sp/with-world parent
+  (def counter (sp/signal 3))
   (def doubled (spin (* 2 (iv/get-new (track counter))))))
 
-(s/value doubled)
+(sp/value doubled)
 ;; => 6
 ```
 
-The binding selects the world for both creations. `counter` and `doubled` are handles that carry that world with them, so `s/value` works outside the binding.
+`sp/with-world` selects the world for both creations. `counter` and `doubled` are handles that carry that world with them, so `sp/value` works outside it.
 
-`spin` declares a cached computation. Calling `s/value` creates demand for its result. The body calls `track`, which reads the signal and records a dependency on it. `iv/get-new` extracts the current value from the interval returned by `track`.
+`spin` declares a cached computation. Calling `sp/value` creates demand for its result. The body calls `track`, which reads the signal and records a dependency on it. `iv/get-new` extracts the current value from the interval returned by `track`.
 
 ## Keep the result under observation
 
 ```clojure
 (let [initial (promise)
       updated (promise)
-      stop! (s/observe! doubled
+      stop! (sp/observe! doubled
                         (fn [value err?]
                           (let [result (if err? [:error value] value)]
                             (if (realized? initial)
@@ -43,24 +43,24 @@ The binding selects the world for both creations. `counter` and `doubled` are ha
 ;; => [6 8]
 ```
 
-Signals support the familiar atom operations. Here `(reset! counter 4)` calls `s/write!`. Use `(swap! counter inc)` for a read and update in one world operation.
+Signals support the familiar atom operations. Here `(reset! counter 4)` calls `sp/write!`. Use `(swap! counter inc)` for a read and update in one world operation.
 
 The first callback gets the current result. The write invalidates the computation's result and the observation keeps the spin in demand, so it recomputes and the callback receives `8`. The promises let the REPL wait for both deliveries with a timeout. An observation reports the newest pending result and can coalesce updates when writes come faster than delivery.
 
-Calling `stop!` removes the observation. Keep the `doubled` handle to ask for another result later. The next `s/value` supplies its own one-shot demand.
+Calling `stop!` removes the observation. Keep the `doubled` handle to ask for another result later. The next `sp/value` supplies its own one-shot demand.
 
 ## Fork the world and compare the results
 
 ```clojure
-(let [child (s/fork! parent)]
+(let [child (sp/fork! parent)]
   (try
-    (let [child-counter (s/in-world child counter)
-          child-doubled (s/in-world child doubled)]
-      (s/write! counter 5)
-      (let [at-fork (s/value child-doubled)]
-        (s/write! child-counter 7)
-        [(s/value doubled) at-fork (s/value child-doubled)]))
-    (finally (s/discard! child))))
+    (let [child-counter (sp/in-world child counter)
+          child-doubled (sp/in-world child doubled)]
+      (sp/write! counter 5)
+      (let [at-fork (sp/value child-doubled)]
+        (sp/write! child-counter 7)
+        [(sp/value doubled) at-fork (sp/value child-doubled)]))
+    (finally (sp/discard! child))))
 ;; => [10 8 14]
 ```
 
@@ -69,34 +69,34 @@ The child inherits the counter's value of `4` at the fork. Its first demand for 
 When you're done with the parent, request its release too.
 
 ```clojure
-(s/release-world! parent)
+(sp/release-world! parent)
 ```
 
-Use `s/on-complete` if you need to be notified when a world's shutdown and cleanup have finished.
+Use `sp/on-complete` if you need to be notified when a world's shutdown and cleanup have finished.
 
 ## Read a result in ClojureScript
 
-ClojureScript uses `s/value-async` for a one-shot host read. This standalone namespace prints `6` and releases the world after delivery.
+ClojureScript uses `sp/value-async` for a one-shot host read. This standalone namespace prints `6` and releases the world after delivery.
 
 ```clojure
 (ns counter-demo
-  (:require [org.replikativ.spindel.core :as s :include-macros true]
+  (:require [org.replikativ.spindel.core :as sp :include-macros true]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
-(let [w (s/world)]
-  (s/with-world w
-    (let [counter (s/signal 3)
-          doubled (s/spin (* 2 (iv/get-new (s/track counter))))]
-      (s/value-async doubled
+(let [w (sp/world)]
+  (sp/with-world w
+    (let [counter (sp/signal 3)
+          doubled (sp/spin (* 2 (iv/get-new (sp/track counter))))]
+      (sp/value-async doubled
                      (fn [value err?]
                        (try
                          (if err?
                            (js/console.error value)
                            (println value))
-                         (finally (s/release-world! w))))))))
+                         (finally (sp/release-world! w))))))))
 ```
 
-The function returned by `s/value-async` withdraws a pending read. For continuing updates, `s/observe!` uses the same callback signature and returns an unsubscribe function on both platforms.
+The function returned by `sp/value-async` withdraws a pending read. For continuing updates, `sp/observe!` uses the same callback signature and returns an unsubscribe function on both platforms.
 
 ## Where to go next
 

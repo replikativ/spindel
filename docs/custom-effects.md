@@ -3,28 +3,28 @@
 `org.replikativ.spindel.core/defeffect` defines a named CPS effect. Its handler receives a vector of evaluated arguments and an effect context, then returns an operation for the engine. Register the effect before compiling any body that calls it.
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s])
+(require '[org.replikativ.spindel.core :as sp])
 
-(s/defeffect checked-divide [[numerator denominator] _ctx]
+(sp/defeffect checked-divide [[numerator denominator] _ctx]
   (if (zero? denominator)
     [:error (ex-info "Denominator cannot be zero" {:denominator denominator})]
     [:value (/ numerator denominator)]))
 
-(let [w (s/world)]
+(let [w (sp/world)]
   (try
-    (s/with-world w
-      (s/value
-       (s/task
+    (sp/with-world w
+      (sp/value
+       (sp/task
          [(checked-divide 12 3)
           (try
             (checked-divide 12 0)
             (catch clojure.lang.ExceptionInfo e
               (:denominator (ex-data e))))])))
-    (finally (s/release-world! w))))
+    (finally (sp/release-world! w))))
 ;; => [4 0] (JVM)
 ```
 
-Use `(s/register-effect! qualified-symbol handler)` when defining the callable stub separately. The stub should throw when called outside a transformed body. Both forms register by symbol, so the compiler recognizes the effect call lexically in `spin`, `task`, or `aseq`. A plain callback has its own lexical scope and needs its own body form to use effects.
+Use `(sp/register-effect! qualified-symbol handler)` when defining the callable stub separately. The stub should throw when called outside a transformed body. Both forms register by symbol, so the compiler recognizes the effect call lexically in `spin`, `task`, or `aseq`. A plain callback has its own lexical scope and needs its own body form to use effects.
 
 ## Handler operations
 

@@ -21,20 +21,20 @@ In this run each round forked 256 five-signal worlds, evaluated a gate schedule 
 Try a smaller version in a JVM REPL. From an `engine-v2` checkout, run `clojure -M`. Here the input is a counter and the derived value is twice its value. Predict the last two numbers before evaluating the expression.
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s :refer [spin track]]
+(require '[org.replikativ.spindel.core :as sp :refer [spin track]]
          '[org.replikativ.spindel.incremental.interval :as iv])
 
-(let [parent (s/world)]
+(let [parent (sp/world)]
   (try
-    (s/with-world parent
-      (let [counter (s/signal 3)
+    (sp/with-world parent
+      (let [counter (sp/signal 3)
             doubled (spin (* 2 (iv/get-new (track counter))))
-            child (s/fork! parent)]
+            child (sp/fork! parent)]
         (try
-          (s/write! counter 4)
-          [(s/value doubled) (s/value (s/in-world child doubled))]
-          (finally (s/discard! child)))))
-    (finally (s/release-world! parent))))
+          (sp/write! counter 4)
+          [(sp/value doubled) (sp/value (sp/in-world child doubled))]
+          (finally (sp/discard! child)))))
+    (finally (sp/release-world! parent))))
 ```
 
 The result is `[8 6]`. The parent has moved on to four. The child still sees three, even though its first read comes *after* the parent write.

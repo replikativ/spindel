@@ -1,12 +1,18 @@
 # API reference
 
-The namespaces below are relative to `org.replikativ.spindel`. Start with `core` for worlds, reactive computation and suspension. The linked source files provide docstrings and complete arities.
+The public API is one namespace, `org.replikativ.spindel.core`, used under the alias `sp`:
+
+```clojure
+(require '[org.replikativ.spindel.core :as sp])
+```
+
+It covers worlds, reactive computation and suspension, sequences, combinators and pub/sub. Several of its names (`map`, `filter`, `take`, `reduce`, `into`, `merge`, `comp`, `atom`, `await`, …) shadow `clojure.core`, so use it through the alias rather than `:refer :all`. Its functions are the implementation's own and its macros forward to the implementation's, so `sp/spin` compiles exactly as the engine's `spin` does. The docstrings give complete arities. Other namespaces below are relative to `org.replikativ.spindel`.
 
 ## Worlds and host access
 
-| API in `core` | Use |
+| API in `sp` | Use |
 |---|---|
-| `world`, `with-world`, `current-world` | Create a world, select it for host-side creation, or get the effective current world. |
+| `world`, `with-world`, `current-world` | Create a world, select it for host-side creation (`(sp/with-world w body…)`), or get the effective current world. The world var itself is not part of the API. |
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
@@ -18,7 +24,7 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 
 ## Computation and synchronization
 
-| API in `core` | Use |
+| API in `sp` | Use |
 |---|---|
 | `spin`, `rerun!` | Declare a cached reactive computation or invalidate it explicitly. |
 | `task`, `task-with`, `with-scope` | Start an eager one-shot task, optionally with options, or give child tasks a lexical lifetime. |
@@ -35,7 +41,7 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](e
 
 ## Effects within bodies
 
-Use these `core` operations at suspension or dependency sites inside a compiled body. `fork` is specific to task bodies.
+Use these `sp` operations at suspension or dependency sites inside a compiled body. `fork` is specific to task bodies.
 
 | Effect | Use |
 |---|---|
@@ -48,16 +54,51 @@ Use these `core` operations at suspension or dependency sites inside a compiled 
 
 See [Effects](effects.md), [Custom effects](custom-effects.md) for `defeffect` and `register-effect!`, and [Savepoints](savepoints.md).
 
+## Sequences
+
+A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `sp/aseq` makes a pull sequence realized on demand, `sp/stream` one driven by `append!` (`sp/position` gives a reader its start).
+
+| API in `sp` | Use |
+|---|---|
+| `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe` | Transform a sequence, as in Clojure. A multi-source `map` (and `mapcat`) reads its sources in lockstep, in argument order: the first end or error in that order ends or fails the result. |
+| `concat`, `merge`, `reductions` | Read sources in turn, interleave them by readiness, or emit the intermediate values of a reduction (`init` first, as in Clojure). |
+| `latest`, `take-latest` | Read the newest realized element, or a sliding window of them. |
+| `reduce`, `into`, `transduce` | A computation of the fold, also over a collection: read it with `await` in a body or `value` on the host. `reduce` stops at `reduced`. |
+| `from-coll`, `sequence` | A position over a collection, or of a source transformed by a transducer. |
+| `comp`, `cat` | Compose transducers; concatenate collections. |
+
+Each source argument is coerced once, when the sequence is made: a position is used as is; a plain Clojure value (a collection, a lazy seq, a string, nil) is read lazily as by `from-coll`, and its elements must be replayable values. A signal, task, computation, deferred, stream, mailbox or semaphore is refused with a hint, and so is any other value, such as a foreign asynchronous sequence. Transformers always return a position, folds a computation. Functions given to them run synchronously in the step that realizes an element: they must be pure and must not await. For effectful work per element, write an `aseq` or a task over the positions.
+
+With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` return a transducer whose state is a value, so a fork or a retried step never shares it. Compose them with `sp/comp` and run them with `sequence`, `transduce` or `into`:
+
+```clojure
+(sp/with-world w
+  (sp/value (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc) (sp/take 2)) (range))))
+;; => [2 4]
+```
+
+`sp/comp`, `sequence`, `transduce` and `into` accept only these transducers. A `clojure.core` transducer, `clojure.core/comp` of them, or a function is refused before it runs, because its state is host-mutable. They are still ordinary transducers for `clojure.core` consumers, as in `(into [] (sp/take 2) xs)`. Expansions (`mapcat`, `cat`) are consumed one item at a time, and completion and early termination follow `clojure.core/transduce` call for call.
+
+## Combinators and pub/sub
+
+| API in `sp` | Use |
+|---|---|
+| `parallel`, `race`, `timer`, `timeout`, `never` | Await all results, the first completion, a delay or a fallback. |
+| `demand!`, `blocking` | Hold host demand with callbacks, or run blocking work off the world as a computation. |
+| `debounce`, `throttle`, `sample`, `relieve`, `accumulate`, `attempt`, `absolve`, `swap-await!` | Rate control, errors as values and asynchronous signal updates. |
+| `pub`, `sub` | Route a source into one stream per topic and subscribe to a topic. |
+
+See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
+
 ## Library namespaces
 
 | Namespace | Entry points |
 |---|---|
-| [`combinators`](../src/org/replikativ/spindel/combinators.cljc) | `parallel`, `race`, `timer`, `timeout`, `demand!`, `blocking` |
-| [`seq`](../src/org/replikativ/spindel/seq.cljc) | `from-coll`, `amap`, `afilter`, `merge`, `reduce`, `into` for pull sequences. `core/aseq` makes a pull sequence and `core/stream` makes one driven by appends. |
-| [`pubsub`](../src/org/replikativ/spindel/pubsub.cljc) | `pub` and `sub` for topic-based readers |
 | [`incremental`](../src/org/replikativ/spindel/incremental.cljc) | `swap-recording-deltas!`, `imap`, `ifilter`, `ireduce`, `islice` |
 | [`incremental.interval`](../src/org/replikativ/spindel/incremental/interval.cljc) | `get-new`, `get-old`, `baseline?`, `get-deltas` |
 | [`dom.elements`](../src/org/replikativ/spindel/dom/elements.cljc), [`dom.foreach`](../src/org/replikativ/spindel/dom/foreach.cljc) | Element macros and `ifor-each` for keyed reactive lists |
 | [`dom.render`](../src/org/replikativ/spindel/dom/render.cljc), [`dom.ssr`](../src/org/replikativ/spindel/dom/ssr.cljc) | `render!` and server-side `render-to-string` |
 | [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork`, `resume`, `dispose`, `close!` for managed savepoint sessions |
 | [`diagnostics`](../src/org/replikativ/spindel/diagnostics.cljc) | `census` for lifetime diagnostics |
+
+The sequence, combinator and pub/sub implementations live in [`seq`](../src/org/replikativ/spindel/seq.cljc), [`combinators`](../src/org/replikativ/spindel/combinators.cljc) and [`pubsub`](../src/org/replikativ/spindel/pubsub.cljc); use them through `sp`.

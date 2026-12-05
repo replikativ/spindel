@@ -21,19 +21,19 @@ A consumer applying deltas against cached state needs a matching old endpoint, m
 Use `swap-recording-deltas!` to run a mutation against a clean, shallow delta-tracking view. Operations on that view record top-level edits. A nested edit, such as updating a vector within a map, is recorded as a change to the enclosing map entry. The resulting signal value is plain data. Use `write!` for ordinary signal replacement when you have the new value without a record of edits.
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s]
+(require '[org.replikativ.spindel.core :as sp]
          '[org.replikativ.spindel.incremental :as i]
          '[org.replikativ.spindel.incremental.interval :as iv])
 
-(let [w (s/world)]
+(let [w (sp/world)]
   (try
-    (s/with-world w
-      (let [items (s/signal [1 2])
-            doubled (s/spin (i/imap #(* 2 %) (s/track items)))
-            before (iv/get-new (s/value doubled))]
+    (sp/with-world w
+      (let [items (sp/signal [1 2])
+            doubled (sp/spin (i/imap #(* 2 %) (sp/track items)))
+            before (iv/get-new (sp/value doubled))]
         (i/swap-recording-deltas! items conj 3)
-        [before (iv/get-new (s/value doubled))]))
-    (finally (s/release-world! w))))
+        [before (iv/get-new (sp/value doubled))]))
+    (finally (sp/release-world! w))))
 ;; => [[2 4] [2 4 6]] (JVM)
 ```
 
@@ -57,15 +57,15 @@ These functions transform the supplied endpoints and compute a diff under the ou
 Use `for-keyed` inside a computation to run one child computation per item. The result follows collection order. Reordering can reuse children with the same keys and captures. Use stable distinct keys when items should keep their identities independently of position. Equal keys are positional within the key.
 
 ```clojure
-(let [w (s/world)]
+(let [w (sp/world)]
   (try
-    (s/with-world w
-      (let [items (s/signal [{:id :a :n 2} {:id :b :n 3}])
-            sums (s/spin
-                   (i/for-keyed [item (s/track items) :key :id]
+    (sp/with-world w
+      (let [items (sp/signal [{:id :a :n 2} {:id :b :n 3}])
+            sums (sp/spin
+                   (i/for-keyed [item (sp/track items) :key :id]
                      (* 10 (:n item))))]
-        (s/value sums)))
-    (finally (s/release-world! w))))
+        (sp/value sums)))
+    (finally (sp/release-world! w))))
 ;; => [20 30] (JVM)
 ```
 

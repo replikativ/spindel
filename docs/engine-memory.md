@@ -62,7 +62,7 @@ happened to them:
   and `PExecutionScopes`).
 - *Native world custody and composed release*: dropped (superseded:
   `PWorldCustody` affine capabilities). Ownership transfer of forks exists as
-  `core/transfer!`; it was not audited here.
+  `sp/transfer!`; it was not audited here.
 - *Replacement acceptance*: dropped (the replacement is the only runtime;
   acceptance gates are in engine-spec.md §0 and §11).
 - Unverified, dropped: dropping unprocessed notifications given committed
@@ -135,7 +135,7 @@ through `HREF`), so edge code does not depend on the debtor's kind.
 2. the row's saved MVCC versions (`versions`, §3);
 3. the owner epoch (`stamp`, always the last slot).
 
-The world row is made with neither creator nor epoch; `core/world?`
+The world row is made with neither creator nor epoch; `sp/world?`
 recognizes it by its length (`W-SIZE` + 3) and type.
 
 Mutable containers inside rows are host collections from `impl.host`:

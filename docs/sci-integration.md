@@ -3,19 +3,19 @@
 On the JVM, `org.replikativ.spindel.sci` installs Spindel body macros and effects into a forkable SCI context. Run the repository with the `:sci` alias to include its pinned `org.replikativ/sci` dependency.
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s]
+(require '[org.replikativ.spindel.core :as sp]
          '[org.replikativ.spindel.sci :as ssci]
          '[sci.core :as sci])
 
-(let [w (s/world)
+(let [w (sp/world)
       ctx (ssci/install! (sci/init {:runtime-mode :forkable}))]
   (try
     (let [h (ssci/eval-string
              w ctx
-             "(require '[org.replikativ.spindel.core :as s])
-              (s/task (s/sleep 1) (inc (s/await (s/spin 41))))")]
-      (s/value h 2000 :timed-out))
-    (finally (s/release-world! w))))
+             "(require '[org.replikativ.spindel.core :as sp])
+              (sp/task (sp/sleep 1) (inc (sp/await (sp/spin 41))))")]
+      (sp/value h 2000 :timed-out))
+    (finally (sp/release-world! w))))
 ;; => 42
 ```
 

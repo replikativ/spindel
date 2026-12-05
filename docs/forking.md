@@ -5,24 +5,24 @@ Suppose the counter from [Getting started](getting-started.md) is at three. You 
 ## Read and write a fork
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s :refer [spin track]]
+(require '[org.replikativ.spindel.core :as sp :refer [spin track]]
          '[org.replikativ.spindel.incremental.interval :as iv])
 
-(let [parent (s/world)]
+(let [parent (sp/world)]
   (try
-    (s/with-world parent
-      (let [counter (s/signal 3)
+    (sp/with-world parent
+      (let [counter (sp/signal 3)
             doubled (spin (* 2 (iv/get-new (track counter))))
-            child (s/fork! parent)]
+            child (sp/fork! parent)]
         (try
-          (let [child-counter (s/in-world child counter)
-                child-doubled (s/in-world child doubled)]
-            (s/write! counter 4)
-            (let [inherited (s/value child-doubled)]
-              (s/write! child-counter 5)
-              [(s/value doubled) inherited (s/value child-doubled)]))
-          (finally (s/discard! child)))))
-    (finally (s/release-world! parent))))
+          (let [child-counter (sp/in-world child counter)
+                child-doubled (sp/in-world child doubled)]
+            (sp/write! counter 4)
+            (let [inherited (sp/value child-doubled)]
+              (sp/write! child-counter 5)
+              [(sp/value doubled) inherited (sp/value child-doubled)]))
+          (finally (sp/discard! child)))))
+    (finally (sp/release-world! parent))))
 ;; => [8 6 10]
 ```
 
@@ -33,7 +33,7 @@ Read the result from left to right. The parent sees four, so its spin returns ei
 | At the moment of the fork | Later in the child |
 |---|---|
 | The parent's committed engine rows and their values | The child can read the inherited values. Its first write makes a private change. A row created later in the parent is outside the child's cut. |
-| A signal or spin that already exists | From host code, use `(s/in-world child handle)` to address the inherited row. A host subscription continues to observe the world where you registered it. |
+| A signal or spin that already exists | From host code, use `(sp/in-world child handle)` to address the inherited row. A host subscription continues to observe the world where you registered it. |
 | Fork-safe atoms and the application state map | Each world can update its own values. A mutable Java or JS object inside a value can still be shared by ordinary reference. See [Atoms](atoms.md). |
 | Work owned by the parent | Fork-local tasks retire in the child. A fork with live work has admission, cancellation, and completion rules of its own. See the [fork contract](engine-spec.md#81-forks). |
 
@@ -44,18 +44,18 @@ A fork can share storage while preserving old values. When a parent write would 
 Create a fork with `{:mergeable? true}` to retain a basis for merging inherited signal writes into its parent. Seal the child once you are done with host updates. The seal prevents further host admissions and changes, while the world's existing bodies can continue. Merge requires the child to be quiescent, including retirement of pending runs, cleanup and resources.
 
 ```clojure
-(let [parent (s/world)]
+(let [parent (sp/world)]
   (try
-    (let [quantity (s/signal parent 3)
-          child (s/fork! parent {:mergeable? true})]
+    (let [quantity (sp/signal parent 3)
+          child (sp/fork! parent {:mergeable? true})]
       (try
-        (s/write! (s/in-world child quantity) 5)
-        (s/seal! child)
-        [(first (vals (s/diff child)))
-         (s/merge! parent child)
-         (s/value quantity)]
-        (finally (s/discard! child))))
-    (finally (s/release-world! parent))))
+        (sp/write! (sp/in-world child quantity) 5)
+        (sp/seal! child)
+        [(first (vals (sp/diff child)))
+         (sp/merge! parent child)
+         (sp/value quantity)]
+        (finally (sp/discard! child))))
+    (finally (sp/release-world! parent))))
 ;; => [{:base 3, :value 5} true 5]
 ```
 
