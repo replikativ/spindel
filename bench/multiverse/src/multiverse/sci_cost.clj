@@ -17,7 +17,7 @@
         results (mapv (fn [source]
                         (if wrapped?
                           (let [child (s/fork! world)]
-                            (try (binding [s/*world* child] (evaluate! ctx source))
+                            (try (s/with-world child (evaluate! ctx source))
                                  (finally (close! child))))
                           (evaluate! ctx source)))
                       inputs)]

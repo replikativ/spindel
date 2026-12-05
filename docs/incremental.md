@@ -27,7 +27,7 @@ Use `swap-recording-deltas!` to run a mutation against a clean, shallow delta-tr
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [items (s/signal [1 2])
             doubled (s/spin (i/imap #(* 2 %) (s/track items)))
             before (iv/get-new (s/value doubled))]
@@ -59,7 +59,7 @@ Use `for-keyed` inside a computation to run one child computation per item. The 
 ```clojure
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [items (s/signal [{:id :a :n 2} {:id :b :n 3}])
             sums (s/spin
                    (i/for-keyed [item (s/track items) :key :id]

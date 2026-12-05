@@ -123,7 +123,7 @@
   (prn :sample n :divergences @acc))
 
 (defn- settle [] (Thread/sleep 80))
-(defn- in [w g] (binding [core/*world* w] (g)))
+(defn- in [w g] (core/with-world w (g)))
 
 ;; 51
 (let [acc (atom []) sc (sidecar) w (vworld acc)]

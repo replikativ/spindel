@@ -29,7 +29,7 @@
 (deftest top-level-task
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (+ 1 2))]
          (is (= 3 (core/value t)))
          (is (= 1 (:tasks (census w))) "kept for its handle")
@@ -40,7 +40,7 @@
 (deftest task-awaits-computation-once
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 2)
              runs (atom 0)
              c (spin (* 10 (iv/get-new (track x))))
@@ -53,7 +53,7 @@
 (deftest task-awaits-child-task
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (let [k (task 5)] (+ 1 (await k))))]
          (is (= 6 (core/value t)))
          (verify/gc-settle! w)
@@ -65,7 +65,7 @@
   (checked
    (let [w (vworld)]
      (try
-       (binding [core/*world* w]
+       (core/with-world w
          (let [waiting (core/deferred)
                borrowed (task (await waiting))
                result
@@ -91,11 +91,11 @@
   (let [parent (core/world)
         foreign (core/world)
         blocker (core/deferred parent)
-        inherited (binding [core/*world* parent] (task (await blocker)))
-        foreign-task (binding [core/*world* foreign] (task :foreign))
+        inherited (core/with-world parent (task (await blocker)))
+        foreign-task (core/with-world foreign (task :foreign))
         fork (core/fork! parent)]
     (try
-      (binding [core/*world* fork]
+      (core/with-world fork
         (let [local-alias (core/in-world fork inherited)
               result (task [(core/owned-task? foreign-task)
                             (core/owned-task? inherited)
@@ -110,7 +110,7 @@
 (deftest parked-task-on-deferred
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (* 2 (await d)))]
          (is (= ::pending (core/value t 50 ::pending)) "not finished yet")
@@ -121,7 +121,7 @@
 (deftest children-are-cancelled-at-completion
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
              t (task (reset! child (task (await d))) :done)]
@@ -133,7 +133,7 @@
 (deftest host-cancel
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (await d))]
          (core/cancel-task! t)
@@ -144,7 +144,7 @@
 (deftest computation-awaits-deferred
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              c (spin (inc (await d)))
              seen (atom [])
@@ -158,7 +158,7 @@
 (deftest computation-tasks-are-adopted-and-cancelled
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 0)
              gate (core/deferred)
              starts (atom 0)
@@ -176,7 +176,7 @@
 (deftest explicit-scope-cancels-its-tasks
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              log (atom [])
              t (task (let [r (core/with-scope
@@ -193,7 +193,7 @@
 (deftest detach-outlives-the-creator
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
              t (task (reset! child (core/detach! (task (await d)) (core/root-scope w))) :parent-done)]
@@ -204,7 +204,7 @@
 (deftest explicit-scope-cancels-its-tasks
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              log (atom [])
              t (task (let [r (core/with-scope
@@ -221,7 +221,7 @@
 (deftest detach-outlives-the-creator
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
              t (task (reset! child (core/detach! (task (await d)) (core/root-scope w))) :parent-done)]
@@ -234,7 +234,7 @@
   ;; run scope and closed when that run retires, even if it was handed out.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [out (atom nil)
              t (task (reset! out (core/signal 1)) :done)]
          (is (= :done (core/value t 1000 ::timeout)))
@@ -274,7 +274,7 @@
   ;; scope tree cyclic, and neither scope could ever be removed
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [sa (promise) gate (core/deferred)
              j (task (let [s (core/open-scope!)]
                        (deliver sa s)
@@ -293,7 +293,7 @@
 (deftest cleanup-retains-current-ancestors
   (checked
    (let [w (vworld) hold (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [{:keys [a k]} (i1-detach-trace! w hold)]
          (is (= [:ok :a] (outcome a)))
          (is (= :spindel/cancelled (first (keys (second (outcome k))))))

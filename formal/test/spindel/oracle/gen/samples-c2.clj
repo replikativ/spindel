@@ -55,7 +55,7 @@
 
 ;; 39
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1) m (core/mailbox)
           child (core/fork! w {:mergeable? true})
           cs (core/in-world child s) cm (core/in-world child m)
@@ -79,7 +79,7 @@
 
 ;; 40
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1) t (core/signal 10)
           child (core/fork! w {:mergeable? true})]
       (core/write! (core/in-world child s) 2)
@@ -97,11 +97,11 @@
 
 ;; 41
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           child (core/fork! w {:mergeable? true})
           cs (core/in-world child s)
-          t (binding [core/*world* child] (task (core/sleep 150) (core/write! cs 11) :woke))]
+          t (core/with-world child (task (core/sleep 150) (core/write! cs 11) :woke))]
       (core/write! cs 10)
       (core/seal! child)
       (let [r1 (core/merge! w child)
@@ -116,7 +116,7 @@
 
 ;; 42
 (let [acc (atom []) w (vworld acc) sidecar (atom [])]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [k1 (core/fork! w) k2 (core/fork! w)
           m (core/fork! w {:owner k1})
           worlds {:root w :k1 k1 :k2 k2 :m m}]

@@ -43,7 +43,7 @@
   ;; a metadata job (MVCC prune, handle drop) holding the child's gate is not a refusal
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              child (core/fork! w {:mergeable? true})]
          (core/write! (core/in-world child s) 7)
@@ -55,7 +55,7 @@
   ;; the caller waits for its item: never false while the merge happens later
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              child (core/fork! w {:mergeable? true})]
          (core/write! (core/in-world child s) 7)
@@ -66,13 +66,13 @@
 (deftest merge-adopts-the-childs-writes
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) t (core/signal 2) u (core/signal 3)
              c (spin (+ (iv/get-new (track s)) (iv/get-new (track t))))
              seen (atom [])
              stop (core/observe! c (fn [v _] (swap! seen conj v)))
              child (core/fork! w {:mergeable? true})
-             made (binding [core/*world* child] (core/signal 100))]
+             made (core/with-world child (core/signal 100))]
          (core/write! (core/in-world child s) 10)
          (core/write! (core/in-world child s) 11)
          (is (= 3 (core/value (core/in-world child u))) "read in the child, not written")
@@ -93,7 +93,7 @@
 (deftest a-conflict-refuses-the-whole-merge
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) t (core/signal 2)
              child (core/fork! w {:mergeable? true})]
          (core/write! (core/in-world child s) 10)
@@ -107,7 +107,7 @@
 (deftest only-mergeable-forks-of-the-parent
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              plain (core/fork! w)
              child (core/fork! w {:mergeable? true})
@@ -126,7 +126,7 @@
 (deftest a-changed-source-that-is-not-a-signal-refuses
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) d (core/deferred)
              child (core/fork! w {:mergeable? true})]
          (core/write! (core/in-world child s) 10)
@@ -137,7 +137,7 @@
 (deftest a-merge-with-no-writes-releases-the-child
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              child (core/fork! w {:mergeable? true})]
          (is (= 1 (core/value (core/in-world child s))))

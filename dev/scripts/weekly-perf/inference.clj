@@ -45,7 +45,7 @@
   (let [root (spindel/world {:executor executor})
         result (promise)]
     (try
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         ((smc/smc model particle-count {:executor executor
                                         :resample-threshold 0.5
                                         :resampling :systematic})

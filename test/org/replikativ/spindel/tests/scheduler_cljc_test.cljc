@@ -33,7 +33,7 @@
    with the elapsed time and the read value."
   [cb]
   (let [w (core/world {:inline? false :budget 1})
-        s (binding [core/*world* w] (core/signal 0))
+        s (core/with-world w (core/signal 0))
         t0 (now-ms)]
     (dotimes [i n-turns] (core/write! s (inc i)))
     #?(:clj (let [v (core/value s 10000 ::timeout)]
@@ -155,7 +155,7 @@
         log (atom [])
         handles (atom [])]
     (core/host! w (fn []
-                    (binding [core/*world* w]
+                    (core/with-world w
                       (dotimes [i k-tasks]
                         (swap! handles conj
                                (task #?(:cljs (when (zero? i) (js/setTimeout #(swap! log conj :probe) 0)))

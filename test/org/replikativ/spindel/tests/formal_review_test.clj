@@ -26,7 +26,7 @@
   ;; e, so it is raised; c's revalidation must raise c above d
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [flag (core/signal false)
              e1 (spin 1) e2 (spin (inc (await e1))) e3 (spin (inc (await e2)))
              d (spin (if (iv/get-new (track flag)) (do (await e3) 1) 1))
@@ -45,14 +45,14 @@
 (deftest host-items-queued-before-release-are-refused
   (checked
    (let [w (vworld)
-         s (binding [core/*world* w] (core/signal 1))
+         s (core/with-world w (core/signal 1))
          lk (aget ^objects w rw/W-LOCK)
          ran (atom false)]
      (hs/lock! lk)
      (let [queued #(count (seq (aget ^objects w rw/W-INGRESS)))
            op1 (future (core/write! s 2))
            _ (is (wait-until #(= 1 (queued))))
-           op2 (future (binding [core/*world* w] (task (reset! ran true) :ran)))
+           op2 (future (core/with-world w (task (reset! ran true) :ran)))
            _ (is (wait-until #(= 2 (queued))))
            drop (future (core/release! s))]
        (is (nil? (deref drop 1000 ::timeout)))
@@ -74,7 +74,7 @@
   ;; the last a deferred: the first is blocked
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [gate (core/deferred)
              ts (loop [i 0 prev gate acc []]
                   (if (= i 100) acc
@@ -87,7 +87,7 @@
 (deftest host-source-operations-check-kinds
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) d (core/deferred) m (core/mailbox) t (task 1)]
          (is (= [:write :deliver :post :release]
                 [(invalid #(core/write! d 1)) (invalid #(core/deliver! s 1))
@@ -102,7 +102,7 @@
 (deftest await-any-of-nothing-is-an-error
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= :any (try (core/value (task (core/await-any [])) 1000 ::timeout) nil
                         (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
        (is (= [] (core/value (task (core/await-all [])) 1000 ::timeout)))))))
@@ -110,7 +110,7 @@
 (deftest readoption-needs-the-same-kind
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [flag (core/signal false)
              c (spin (if (iv/get-new (track flag)) (core/mailbox) (core/signal 1)))
              stop (core/observe! c (fn [_ _]))
@@ -141,7 +141,7 @@
                                 (orig r g))]
       (checked
        (let [w (vworld)]
-         (binding [core/*world* w]
+         (core/with-world w
            (let [c (spin (+ 1 2)) d (spin (+ 3 4)) seen (promise) seen2 (promise)]
              (is (= :ok (core/value (task (core/observe! c (fn [v _] (deliver seen v)))
                                           (core/value-async d (fn [v _] (deliver seen2 v)))
@@ -159,9 +159,9 @@
          lk (aget ^objects w rw/W-LOCK)
          queued #(count (seq (aget ^objects w rw/W-INGRESS)))]
      (hs/lock! lk)
-     (let [a (future (binding [core/*world* w] (core/signal 3)))
+     (let [a (future (core/with-world w (core/signal 3)))
            _ (is (wait-until #(= 1 (queued))))
-           b (future (binding [core/*world* w] (core/aseq [k 0] (when (< k 1) [k (inc k)]))))
+           b (future (core/with-world w (core/aseq [k 0] (when (< k 1) [k (inc k)]))))
            _ (is (wait-until #(= 2 (queued))))]
        (core/release-world! w)
        (hs/unlock! lk)
@@ -184,7 +184,7 @@
            attempt (fn [label f]
                      (swap! seen conj [label (try (some? (f))
                                                   (catch clojure.lang.ExceptionInfo _ false))]))]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [body (fn [] (core/release-world! w))
                x (case mk
                    :task (task (body)
@@ -208,7 +208,7 @@
   ;; planned and refused as a whole: every live dep edge keeps rank(creditor) > rank(debtor)
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [cell (atom nil)
              a (spin (await (deref cell)))
              b (spin (inc (await a)))
@@ -233,7 +233,7 @@
   ;; at completion. Checked while the restarted run is parked after its re-await.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              gates [(core/deferred) (core/deferred)]
              runs (atom -1)
@@ -258,9 +258,9 @@
   ;; or copy-on-write row, and no rank changes.
   (checked
    (let [parent (pworld)
-         e (binding [core/*world* parent] (spin 5))
+         e (core/with-world parent (spin 5))
          w (core/fork! parent)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [cell (atom nil)
              refused-state (atom nil)
              state (fn []

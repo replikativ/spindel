@@ -25,7 +25,7 @@
 (deftest a-sealed-world-refuses-host-changes-and-admissions
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) d (core/deferred) m (core/mailbox) st (core/stream)
              child (core/fork! w {:mergeable? true})
              [cs cd cm cst] (map #(core/in-world child %) [s d m st])]
@@ -39,7 +39,7 @@
                  (sealed-refusal #(core/post! cm :x))
                  (sealed-refusal #(core/append! cst :x))
                  (sealed-refusal #(core/observe! cs (fn [_ _])))]))
-         (is (= :sealed (sealed-refusal #(binding [core/*world* child] (task 1)))) "no new host task")
+         (is (= :sealed (sealed-refusal #(core/with-world child (task 1)))) "no new host task")
          (is (= 1 (core/value cs 1000 ::timeout)) "reads are not refused")
          (is (empty? (core/diff child)))
          (core/unseal! child)
@@ -51,7 +51,7 @@
 (deftest a-sealed-worlds-bodies-keep-running
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              t (task (core/sleep 50) (core/write! s 9) :done)]
          (core/seal! w)
@@ -61,13 +61,13 @@
 (deftest diff-lists-the-changed-inherited-sources
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) t (core/signal 2) u (core/signal 3)
              child (core/fork! w {:mergeable? true})]
          (core/write! (core/in-world child s) 10)
          (core/write! (core/in-world child t) 2)       ; same value: still a change (a version)
          (is (= 3 (core/value (core/in-world child u) 1000 ::timeout)) "a read is not a change")
-         (binding [core/*world* child] (core/signal 7)) ; created in the child: not listed
+         (core/with-world child (core/signal 7)) ; created in the child: not listed
          (let [d (core/diff child)]
            (is (= #{{:base 1 :value 10} {:base 2 :value 2}} (set (vals d))))
            (is (= #{10 2} (set (map #(core/value % 1000 ::timeout) (keys d)))) "keys are the child's handles"))
@@ -76,14 +76,14 @@
 (deftest merge-requires-a-sealed-quiescent-child
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              child (core/fork! w {:mergeable? true})
              cs (core/in-world child s)]
          (core/write! cs 10)
          (is (false? (core/merge! w child)) "unsealed")
          (testing "a run parked on an armed timer (model F2)"
-           (let [t (binding [core/*world* child] (task (core/sleep 150) (core/write! cs 11) :woke))]
+           (let [t (core/with-world child (task (core/sleep 150) (core/write! cs 11) :woke))]
              (core/seal! child)
              (is (false? (core/merge! w child)) "not quiescent: the timer would write after the seal")
              (is (= :woke (core/value t 2000 ::timeout)))
@@ -93,7 +93,7 @@
 (deftest merge-into-a-sealed-parent-is-refused
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              child (core/fork! w {:mergeable? true})]
          (core/write! (core/in-world child s) 10)
@@ -107,7 +107,7 @@
 (deftest a-resolver-settles-conflicts
   (let [run (fn [resolve]
               (let [w (vworld)]
-                (binding [core/*world* w]
+                (core/with-world w
                   (let [s (core/signal 1) t (core/signal 10)
                         child (core/fork! w {:mergeable? true})
                         seen (atom nil)]
@@ -136,7 +136,7 @@
 (deftest transfer-moves-a-forks-ownership
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [k1 (core/fork! w) k2 (core/fork! w)
              m (core/fork! w {:owner k1})]
          (is (core/descendant? m w))
@@ -155,7 +155,7 @@
 (deftest transfer-refusals
   (checked
    (let [w (vworld) kid (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [pgate (core/deferred)
              k1 (core/fork! w) k2 (core/fork! w)
              m (core/fork! w {:owner k1})
@@ -185,7 +185,7 @@
   ;; the child settled
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              child (core/fork! w {:mergeable? true})
              admitting (aget ^objects child rw/W-ADMITTING)]

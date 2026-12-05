@@ -17,7 +17,7 @@
 
 (defn- now [h] (core/value h 2000 ::timeout))
 
-(defn- rid [h] (core/host-call! core/*world* #(aget ^objects (core/row-of h) rw/ID)))
+(defn- rid [h] (core/host-call! (core/current-world) #(aget ^objects (core/row-of h) rw/ID)))
 
 (defn card
   "A plain component."

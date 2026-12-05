@@ -9,11 +9,11 @@ A Spindel atom stores non-reactive state in a world. Use it for state such as a 
 
 (let [root (s/world)]
   (try
-    (binding [s/*world* root]
+    (s/with-world root
       (let [cache (s/atom [:initial])
             child (s/fork! root)]
         (try
-          [(binding [s/*world* child]
+          [(s/with-world child
              (swap! cache conj :child))
            @cache]
           (finally (s/release-world! child)))))
@@ -21,7 +21,7 @@ A Spindel atom stores non-reactive state in a world. Use it for state such as a 
 ;; => [[:initial :child] [:initial]]
 ```
 
-Use ordinary atom operations such as `deref`, `swap!`, `reset!`, and `compare-and-set!`. Construction accepts optional metadata as in `(s/atom [] :meta {:doc "Branch cache"})`. Access uses the current world. Bind `s/*world*` when calling from the host. An unrelated world has no state for the atom.
+Use ordinary atom operations such as `deref`, `swap!`, `reset!`, and `compare-and-set!`. Construction accepts optional metadata as in `(s/atom [] :meta {:doc "Branch cache"})`. Access uses the current world. Select the world with `s/with-world` when calling from the host. An unrelated world has no state for the atom.
 
 An atom allocates a cell in the world. Forking preserves its value at the fork point. Use immutable values for isolation, since a mutable host object stored in the atom can still be shared between worlds. A plain Clojure atom captured by a task or computation also remains shared. When the atom wrapper is collected, the runtime can clean up its cell across the world family. Atom values are held strongly, so an atom value that refers back to its wrapper keeps that wrapper reachable.
 
@@ -44,7 +44,7 @@ This checkout quote tracks the item count reactively. A quote in a new world can
          '[org.replikativ.spindel.incremental.interval :as iv])
 
 (defn quote-for [w item-count memo]
-  (binding [s/*world* w]
+  (s/with-world w
     (s/spin
       (let [n (iv/get-new (s/track item-count))
             unit-price (s/get-in-world w [:pricing :unit-price])]
@@ -53,7 +53,7 @@ This checkout quote tracks the item count reactively. A quote in a new world can
 
 (let [root (s/world)]
   (try
-    (binding [s/*world* root]
+    (s/with-world root
       (s/assoc-in-world! root [:pricing :unit-price] 10)
       (let [n (s/signal 2)
             memo (s/atom [])
@@ -68,7 +68,7 @@ This checkout quote tracks the item count reactively. A quote in a new world can
               {:live [initial updated]
                :hypothetical hypothetical
                :live-memo @memo
-               :hypothetical-memo (binding [s/*world* child] @memo)})
+               :hypothetical-memo (s/with-world child @memo)})
             (finally (s/release-world! child))))))
     (finally (s/release-world! root))))
 ;; => {:live [20 30], :hypothetical 24, :live-memo [2 3], :hypothetical-memo [2 3 3]}

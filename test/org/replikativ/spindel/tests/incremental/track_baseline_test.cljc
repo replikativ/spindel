@@ -15,7 +15,7 @@
 
 (defn- with-world [f]
   (let [w (core/world {:slice-ms nil})]
-    (try (binding [core/*world* w] (f w))
+    (try (core/with-world w (f w))
          (finally (core/release-world! w)))))
 
 (deftest a-t11-resume-delivers-the-baseline-its-site-saw
@@ -116,7 +116,7 @@
           (ic/swap-recording-deltas! x conj 2)
           (let [child (core/fork! w)
                 xc (core/in-world child x)
-                fresh (binding [core/*world* child] (spin (track xc)))
+                fresh (core/with-world child (spin (track xc)))
                 seen (atom [])
                 u (core/observe! fresh (fn [i _] (swap! seen conj (summary i))))]
             (try

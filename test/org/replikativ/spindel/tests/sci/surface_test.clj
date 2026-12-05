@@ -99,7 +99,7 @@
   ;; run, or a run of an unrelated world, closing it changes nothing
   (checked
    (let [w1 (s/vworld) w2 (s/vworld)
-         gate (binding [core/*world* w1] (core/deferred))
+         gate (core/with-world w1 (core/deferred))
          ctx (s/interpreter {:bindings {'gate gate}})]
      (ev w1 ctx scope-fns)
      (let [a (ev w1 ctx opener)]
@@ -120,7 +120,7 @@
   ;; the same run in a fork that inherited the scope may close it there
   (checked
    (let [w (s/vworld)
-         [gate d] (binding [core/*world* w] [(core/deferred) (core/deferred)])
+         [gate d] (core/with-world w [(core/deferred) (core/deferred)])
          p (s/interpreter {:bindings {'gate gate 'd d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (fn [w _] (get @registry w)))
@@ -146,7 +146,7 @@
   ;; and the breakpoint handler has no name
   (checked
    (let [w (s/vworld)
-         gate (binding [core/*world* w] (core/deferred))
+         gate (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'gate gate}} {:effects {'fx/eff `effect-for-read-only-test}})
          attempt (fn [src] (try (ev w ctx src) :changed (catch Exception _ :refused)))]
      (doseq [src ["(alter-var-root #'is.simm.partial-cps.ioc/invert-impl (fn [f] (fn [c x] (f c x))))"

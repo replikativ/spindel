@@ -28,7 +28,7 @@
            (is (re-find #"synchronously" (str thrown)) "a bare swap! throws after enqueueing")
            (read-later s (fn [v]
                            (is (= 1 v) "it applied once")
-                           (let [thrown (binding [core/*world* w]
+                           (let [thrown (core/with-world w
                                           (try (batch (swap! s inc)) nil (catch :default e e)))]
                              (is (nil? thrown) "in a batch: no throw")
                              (read-later s (fn [v]
@@ -41,7 +41,7 @@
          (let [done (fx/guard-done done*)
                w (core/world {:slice-ms nil})
                m (mock/make-mock)]
-           (binding [core/*world* w]
+           (core/with-world w
              (let [a (core/signal 0)
                    {:keys [state] :as ctl} (render/render! :container (spin (el/div (str (iv/get-new (track a)))))
                                                            (:discharge m))

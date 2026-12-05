@@ -55,7 +55,7 @@
         seen (atom [])]
     (core/write! a 8)
     (let [id (row-id child a)
-          c (binding [core/*world* child]
+          c (core/with-world child
               (spin (swap! n inc)
                     (if-let [h @slot] (iv/get-new (track h)) :gone)))]
       ((core/observe! c (fn [v _] (swap! seen conj v))))
@@ -101,7 +101,7 @@
         (let [h (core/in-world child s)
               counter (atom 0)
               seen (atom [])
-              c (binding [core/*world* child]
+              c (core/with-world child
                   (spin (swap! counter inc) (iv/get-new (track h))))
               observe #(core/observe! c (fn [v _] (swap! seen conj v)))]
           (core/write! h 9)
@@ -137,7 +137,7 @@
 ;; P1–P3
 
 (defn- signal-with-ref [p]
-  (let [[s action] (capture-carrier #(binding [core/*world* p] (core/signal :value)))]
+  (let [[s action] (capture-carrier #(core/with-world p (core/signal :value)))]
     {:ref (core/world-ref s) :wrapper (hs/weak s) :action action}))
 
 (deftest p1-a-ref-of-a-collected-wrapper-fails-at-its-first-operation
@@ -163,7 +163,7 @@
     (testing (pr-str opts)
       (let [div (atom [])
             p (vworld opts div)
-            s (binding [core/*world* p] (core/signal :value))
+            s (core/with-world p (core/signal :value))
             ref (core/world-ref s)
             id (row-id p s)
             _ (core/pin! s)
@@ -185,7 +185,7 @@
   (doseq [opts modes]
     (testing (pr-str opts)
       (let [p (core/world opts)
-            s (binding [core/*world* p] (core/signal 1))
+            s (core/with-world p (core/signal 1))
             r (core/world-ref s)
             c (core/fork! p)
             b (core/in-world c s)]
@@ -204,13 +204,13 @@
   (doseq [opts modes]
     (testing (pr-str opts)
       (let [p (core/world opts)
-            s (binding [core/*world* p] (core/signal 1))
+            s (core/with-world p (core/signal 1))
             c (core/fork! p)
             id (row-id p s)
             a (core/in-world c s)]
         (is (= 1 (core/value a)))
         (is (false? (copied? c id)) "a host read")
-        (is (= :x (binding [core/*world* c] (core/value (spin (track a) :x)))))
+        (is (= :x (core/with-world c (core/value (spin (track a) :x)))))
         (is (true? (copied? c id)) "a track links an edge: a write")
         (core/release-world! c)
         (core/release-world! p)))))
@@ -228,7 +228,7 @@
             a (vworld opts div)
             runs (atom 0)
             slot (volatile! nil)
-            [c sw] (binding [core/*world* a]
+            [c sw] (core/with-world a
                      (let [s (core/signal 7)]
                        (vreset! slot s)
                        [(spin (swap! runs inc) (if-let [h @slot] (iv/get-new (track h)) :gone))
@@ -256,7 +256,7 @@
       (let [div (atom [])
             a (vworld opts div)
             made (atom nil)
-            c (binding [core/*world* a]
+            c (core/with-world a
                 (spin (let [s (core/signal :inner)] (reset! made s) (iv/get-new (track s)))))
             un (core/observe! c (fn [_ _]))
             b (core/fork! a)
@@ -305,7 +305,7 @@
   (doseq [opts modes]
     (testing (pr-str opts)
       (let [p (core/world opts)
-            s (binding [core/*world* p] (core/signal 1))
+            s (core/with-world p (core/signal 1))
             r (core/world-ref s)
             a2 (core/resolve-ref p r)
             id (row-id p s)
@@ -325,11 +325,11 @@
   (doseq [opts modes]
     (testing (pr-str opts)
       (let [p (core/world opts)
-            s (binding [core/*world* p] (core/signal 1))
+            s (core/with-world p (core/signal 1))
             row (core/host-call! p #(core/row-of s))
             c (core/fork! p)
             b (core/in-world c s)]
-        (is (= :done (binding [core/*world* c] (core/value (spin (core/release! s) :done)))))
+        (is (= :done (core/with-world c (core/value (spin (core/release! s) :done)))))
         (is (released? #(core/value s)))
         (is (zero? (core/host-call! p #(aget ^objects row rw/HANDLES))) "the parent dropped its generation")
         (is (true? (aget ^objects row rw/REMOVED)))
@@ -341,7 +341,7 @@
   ;; a write admitted before `release!` acts after it: its item refuses it
   ;; (the host item fails ::released, reported), and the row is unchanged
   (let [p (core/world)
-        s (binding [core/*world* p] (core/signal 1))
+        s (core/with-world p (core/signal 1))
         r (core/world-ref s)
         gate (promise)]
     (core/pin! s)
@@ -363,7 +363,7 @@
     (testing (pr-str opts)
       (let [div (atom [])
             w (vworld opts div)
-            st (binding [core/*world* w] (core/stream))
+            st (core/with-world w (core/stream))
             p1 (core/position st)
             p2 (core/position st)
             f (core/fork! w)
@@ -392,8 +392,8 @@
 
 (deftest sf3-a-watch-cannot-strand-half-a-merge
   (let [p (core/world)
-        a (binding [core/*world* p] (core/signal 1))
-        b (binding [core/*world* p] (core/signal 1))
+        a (core/with-world p (core/signal 1))
+        b (core/with-world p (core/signal 1))
         c (core/fork! p {:mergeable? true})]
     (core/write! (core/in-world c a) 2)
     (core/write! (core/in-world c b) 2)
@@ -408,7 +408,7 @@
   (doseq [opts modes]
     (testing (pr-str opts)
       (let [p (core/world opts)
-            s (binding [core/*world* p] (core/signal 1))
+            s (core/with-world p (core/signal 1))
             c (core/fork! p)]
         (core/write! (core/in-world c s) 2)
         (is (seq (rw/g c rw/W-FWD)))

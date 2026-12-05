@@ -8,7 +8,7 @@
 
 (defmacro in-world [& body]
   `(let [w# (core/world)]
-     (try (binding [core/*world* w#] ~@body)
+     (try (core/with-world w# ~@body)
           (finally (core/release-world! w#)))))
 
 (defn- all [src] (core/value (as/into [] src) 3000 ::timeout))

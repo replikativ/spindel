@@ -10,7 +10,7 @@
 (defn- exercise! [check done]
   (let [w (core/world {:slice-ms nil})
         finish (fx/guard-done (fn [] (core/release-world! w) (done)))]
-    (-> (binding [core/*world* w] (check))
+    (-> (core/with-world w (check))
         (.catch (fn [e] (is false (str e))))
         (.finally finish))))
 

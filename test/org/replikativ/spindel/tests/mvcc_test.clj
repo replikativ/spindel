@@ -19,7 +19,7 @@
 
 (deftest the-owner-keeps-its-rows-and-no-forward-map
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             r (row x)
             forks (vec (repeatedly 10 #(core/fork! w)))]
@@ -33,7 +33,7 @@
 
 (deftest versions-are-kept-only-while-a-fork-can-read-them
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             r (row x)
             wc (let [c (core/fork! w)]
@@ -53,7 +53,7 @@
 
 (deftest a-grandchild-reads-through-a-released-intermediate-fork
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal :root)
             y (core/signal :root)
             b (core/fork! w)
@@ -73,7 +73,7 @@
 (deftest an-instance-reads-its-basis-after-the-owner-moves-on
   (let [w (core/world) pubs (atom [])]
     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 1)
             t (task (let [v (core/savepoint :s nil)] (+ v (iv/get-new (track x)))))]
         (Thread/sleep 50)
@@ -89,7 +89,7 @@
 
 (deftest a-finished-fork-needs-no-versions
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             r (row x)
             c (core/fork! w)]
@@ -109,7 +109,7 @@
 
 (deftest cancelling-and-forking-in-one-item-resolves-the-cleanup-run
   (let [w (core/world) cleaned (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [d (core/deferred)
             t (task (try (await d) (finally (swap! cleaned conj :fin))))]
         (Thread/sleep 20)
@@ -123,7 +123,7 @@
 
 (deftest a-finished-fork-drops-its-versions-on-every-row
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [xs (vec (repeatedly 80 #(core/signal 0)))
             c (core/fork! w)]
         (doseq [x xs] (core/write! x 1))
@@ -137,7 +137,7 @@
   ;; budget 1: release queues the finalizers of two cancelled runs, one per
   ;; turn; the parent's write in between must not end the fork's versions
   (let [w (core/world {:budget 1}) fins (atom []) errs (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal :before)
             d (core/deferred)
             ts (vec (for [i (range 2)]
@@ -160,7 +160,7 @@
   ;; computations are not in the root scope: two cancelled computations' finalizers
   ;; are queued (budget 1) after release; the token must outlive them
   (let [w (core/world {:budget 1}) fins (atom []) errs (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal :before)
             d (core/deferred)
             cs (vec (for [i (range 2)]

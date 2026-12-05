@@ -222,7 +222,7 @@
 
 (defn- run-spindel [kind n warmup]
   (let [w (spindel-world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [source (core/signal w 0)
             roots (spindel-graph kind source)
             values (mapv (fn [_] (volatile! nil)) roots)
@@ -362,7 +362,7 @@
         ;; *world* is bound once, outside the measured loop (missionary has no
         ;; ambient context to bind). The world barrier is inside the timed
         ;; window: every measured item has been processed when it stops.
-        measurement (binding [core/*world* w]
+        measurement (core/with-world w
                       (measure-updates step! warmup n
                                        (when (verify-rows?) #(vreset! census (settle-census w)))
                                        #?(:clj #(core/host-call! w (fn [] nil)) :cljs nil)))]
@@ -426,7 +426,7 @@
   (let [w (spindel-world)
         pub (volatile! nil)]
     (core/install-handlers! w {:choose (fn [p] (vreset! pub p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (core/task (inc (core/savepoint :choose nil)))
             _ #?(:clj (core/host-call! w (fn [] nil)) :cljs nil)
             p (or @pub (throw (ex-info "spindel particle: no publication" {})))

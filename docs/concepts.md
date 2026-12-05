@@ -4,7 +4,7 @@ The [getting-started tutorial](getting-started.md) builds one signal, `counter`,
 
 ## Worlds contain reactive state
 
-A world holds the current contents of signals, cached spin results and running tasks. The tutorial binds `s/*world*` to `parent` during creation. The resulting handles identify both the objects and their world, so a later host call to `s/write! counter 4` updates the counter in `parent` without a binding.
+A world holds the current contents of signals, cached spin results and running tasks. The tutorial selects `parent` with `s/with-world` during creation. The resulting handles identify both the objects and their world, so a later host call to `s/write! counter 4` updates the counter in `parent` without a binding.
 
 A world serializes its commits. A running body executes in slices between suspensions, and host work can enter the world between slices. Different worlds can progress independently. The [engine overview](engine.md) describes scheduling and commits.
 

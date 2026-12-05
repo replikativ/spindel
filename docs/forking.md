@@ -10,7 +10,7 @@ Suppose the counter from [Getting started](getting-started.md) is at three. You 
 
 (let [parent (s/world)]
   (try
-    (binding [s/*world* parent]
+    (s/with-world parent
       (let [counter (s/signal 3)
             doubled (spin (* 2 (iv/get-new (track counter))))
             child (s/fork! parent)]

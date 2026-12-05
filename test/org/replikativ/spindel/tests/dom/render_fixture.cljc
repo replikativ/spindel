@@ -91,7 +91,7 @@
                 :mock (mock/make-mock)}]
        (disch/collect-violations!)
        (try
-         (binding [core/*world* w] (f env))
+         (core/with-world w (f env))
          (finally
            (core/release-world! w)
            (settle-world! w q)
@@ -101,7 +101,7 @@
            env {:w w :inline? true :settle! (constantly 0) :mock (mock/make-mock)}]
        (disch/collect-violations!)
        (try
-         (binding [core/*world* w] (f env))
+         (core/with-world w (f env))
          (finally (core/release-world! w))))))
 
 #?(:cljs
@@ -204,7 +204,7 @@
                 w (core/world (assoc opts :executor ex))
                 cleanups (atom [])
                 p (promise)]
-            (try (binding [core/*world* w] (f {:w w :settle! #(settle-world! w q) :cleanups cleanups} #(deliver p true)))
+            (try (core/with-world w (f {:w w :settle! #(settle-world! w q) :cleanups cleanups} #(deliver p true)))
                  (is (true? (deref p wait-ms false)) "the test completes")
                  (finally
                    (doseq [c @cleanups] (c))
@@ -219,7 +219,7 @@
                                            (doseq [c @cleanups] (c))
                                            (core/release-world! w)
                                            (js/setTimeout done* 0)))]
-                    (binding [core/*world* w]
+                    (core/with-world w
                       (f {:w w :settle! (constantly 0) :cleanups cleanups :active? active?} done))))))
 
 (defn on-revision

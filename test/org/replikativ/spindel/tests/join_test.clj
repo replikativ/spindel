@@ -44,7 +44,7 @@
 (deftest a-complete-born-world-has-every-task-complete
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              hs (atom [])
              keep! (fn [h] (swap! hs conj h) h)
@@ -70,7 +70,7 @@
 (deftest a-finished-task-is-joined
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (+ 1 2))]
          (is (= 3 (core/value t 2000 ::timeout)))
          (is (true? (core/await-joined t 2000 ::timeout)))
@@ -81,7 +81,7 @@
 (deftest a-join-waits-for-a-child-still-unwinding
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        ;; the parent returns without awaiting its child: Q10 cancels the child,
        ;; whose host work ignores the interruption
        (let [go (core/deferred)
@@ -96,7 +96,7 @@
 (deftest a-join-waits-for-an-explicit-scope
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [go (core/deferred)
              t (task (core/with-scope (task (core/offload (stubborn stop started)))
                        (await go))
@@ -111,7 +111,7 @@
 (deftest a-detached-child-does-not-hold-its-parent
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              child (promise)
              t (task (deliver child (core/detach! (task (await d)) (core/root-scope (core/current-world)))) :parent)]
@@ -124,7 +124,7 @@
 (deftest a-withdrawn-join-does-not-fire
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (await d))
              fired (atom 0)
@@ -139,7 +139,7 @@
 (deftest a-join-is-accepted-after-release
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/offload (stubborn stop started)))]
          (deref started 2000 nil)
          (core/release-world! w)
@@ -153,7 +153,7 @@
 (deftest a-fork-does-not-inherit-host-joins
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (await d))
              parent-fired (promise)]
@@ -172,7 +172,7 @@
   (checked
    (let [w (vworld) pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task [:resumed (core/savepoint :choose :b)])]
          (loop [n 0] (when (and (< n 400) (not (get @pubs :b))) (Thread/sleep 5) (recur (inc n))))
          (let [pub (get @pubs :b)
@@ -188,10 +188,10 @@
   (checked
    (let [a (vworld) b (vworld)
          sb (promise)
-         gate (binding [core/*world* b] (core/deferred))]
-     (binding [core/*world* b]
+         gate (core/with-world b (core/deferred))]
+     (core/with-world b
        (task (let [s (core/open-scope!)] (deliver sb s) (await gate) (core/close-scope-fx! s))))
-     (binding [core/*world* a]
+     (core/with-world a
        (let [d (core/deferred)
              k (task (await d))]
          (core/detach! k (deref sb 2000 nil))
@@ -199,7 +199,7 @@
              "refused: the scope is not in this world")
          (core/deliver! d :d)
          (is (true? (core/await-joined k 2000 ::timeout)))))
-     (binding [core/*world* b] (core/deliver! gate :go)))))
+     (core/with-world b (core/deliver! gate :go)))))
 
 (deftest a-join-in-a-complete-fork-reads-no-forgotten-version
   ;; production mode (no row registry): a top-level task settled in the
@@ -208,7 +208,7 @@
   ;; row (a pin) saves no version for it. A join on the fork's alias must be
   ;; answered from the complete world, not from a version of the row.
   (let [w (core/world)
-        t (binding [core/*world* w] (task :done))]
+        t (core/with-world w (task :done))]
     (is (true? (core/await-joined t 2000 ::timeout)) "complete in the parent")
     (let [child (core/fork! w)
           alias (core/in-world child t)]

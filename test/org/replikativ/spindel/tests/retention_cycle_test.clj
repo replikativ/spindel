@@ -68,7 +68,7 @@
    `held?` the host awaits T4. C is observed, settled and let go. Returns
    the handles and the reference live IDs after the letting go."
   [w shape held?]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           gate (core/deferred)
           cells {:t1 (atom nil) :t3 (atom nil) :t4 (atom nil)}
@@ -192,7 +192,7 @@
    otherwise. P is observed; the write makes P stop awaiting K but keep
    creating it. Returns the handles."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [kself (atom nil)
           t-out (atom nil)
           x (core/signal 0)
@@ -248,7 +248,7 @@
   [w]
   (let [pub (promise)]
     (core/install-handlers! w {:sp (fn [p] (deliver pub p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [self (atom nil)
             cells {:k (atom nil) :t (atom nil)}
             c (spin (let [k (task (let [t (task (await @self))]
@@ -322,7 +322,7 @@
         baseline (settled-census w)
         fin (atom #{})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [self (atom nil)
               gate (core/deferred)
               x (core/signal 0)
@@ -358,7 +358,7 @@
       (let [w (core/world {:verify-rows? true})
             baseline (settled-census w)]
         (try
-          (binding [core/*world* w]
+          (core/with-world w
             (let [self (atom nil)
                   g (core/deferred)
                   x (core/signal 3)
@@ -394,7 +394,7 @@
         baseline (settled-census w)
         opened (atom false)]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [stop (atom nil)
               g (core/deferred)
               x (core/signal 0)
@@ -424,7 +424,7 @@
     (testing (if cycle? "with a task awaiting C" "acyclic")
       (let [w (core/world {:verify-rows? true})]
         (try
-          (binding [core/*world* w]
+          (core/with-world w
             (let [self (atom nil)
                   d-out (atom nil)
                   g (core/deferred)
@@ -492,7 +492,7 @@
   [w]
   (let [pubs (atom [])]
     (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [self (atom nil)
             g (core/deferred)
             c (spin (let [k1 (task (do (await g) [:k1 (savepoint :sp 1)]))
@@ -534,7 +534,7 @@
   ;; the epoch steps once, as in a derived world.
   (let [w (core/world {:verify-rows? true})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [g (core/deferred)
               k-out (atom nil)
               c (spin (let [k (task (await g))] (reset! k-out k) (await k)))
@@ -563,7 +563,7 @@
   ;; The later pass must search Y again and reclaim Y and Z.
   (let [w (core/world {:verify-rows? true})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [yself (atom nil) yh (atom nil) th (atom nil)
               gy (core/deferred) g (core/deferred)
               y (spin (let [_z (task (await @yself))] (await gy)))
@@ -602,7 +602,7 @@
         pubs (atom [])]
     (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [s (core/signal 0)
               never (core/deferred)
               k-out (atom nil)
@@ -635,7 +635,7 @@
   [w]
   (let [pubs (atom []) fins (atom [])]
     (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [self (atom nil)
             g (core/deferred)
             c (spin (let [_k2 (task (let [_t (task (try (await @self) (finally (swap! fins conj :t))))]
@@ -683,8 +683,8 @@
     (testing (name variant)
       (let [acc (atom [])
             w (core/world {:verify? true :hook (verify/checking-hook acc)})
-            [d lt] (binding [core/*world* w] (let [d (core/deferred)] [d (task (await d))]))
-            c (binding [core/*world* w]
+            [d lt] (core/with-world w (let [d (core/deferred)] [d (task (await d))]))
+            c (core/with-world w
                 (spin (let [k (task (core/sleep 100000) :k)]
                         [(await lt) (await k)])))
             stop (core/observe! c (fn [_ _]))]
@@ -707,7 +707,7 @@
             w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
             runs (atom 0)
             seen (atom [])]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [s (core/signal 7)
                 sv (volatile! s)                 ; the body drops it with the handle
                 c (spin (swap! runs inc) (if-let [s @sv] (iv/get-new (track s)) :gone))
@@ -725,7 +725,7 @@
   ;; the verify projection and the oracle fixture generators read a
   ;; validity entry [weak-ref version at baseline debtor-id] by its ID
   (let [w (core/world {:verify? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 7)
             c (spin (iv/get-new (track s)))
             un (core/observe! c (fn [_ _]))]
@@ -749,7 +749,7 @@
         runs (atom 0)
         seen (atom [])]
     (core/write! a 8)
-    (binding [core/*world* child]
+    (core/with-world child
       (let [c (spin (swap! runs inc) (if-let [h @slot] (iv/get-new (track h)) :gone))
             un (core/observe! c (fn [v _] (swap! seen conj v)))
             row (core/host-call! child #(core/row-of a))]
@@ -792,7 +792,7 @@
     (testing (pr-str opts)
       (let [div (atom [])
             w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [a (core/signal 1) b (core/signal 2)
                 keep-b (atom b)
                 calls (atom 0)

@@ -17,7 +17,7 @@
 (deftest custom-effects-from-sci
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'d d}} {:effects {'fx/twice `twice 'fx/park `park}})]
      (is (= 42 (v (ev w ctx "(task (fx/twice 21))"))))
      (testing "an effect that suspends resumes the SCI body on its heap"
@@ -69,7 +69,7 @@
 (deftest group-and-consuming-effects-from-sci
   (checked
    (let [w (s/vworld)
-         mb (binding [core/*world* w] (core/mailbox))
+         mb (core/with-world w (core/mailbox))
          ctx (s/interpreter {:bindings {'mb mb}})]
      (is (= [1 2] (v (ev w ctx "(task (await-all [(task 1) (task (sleep 1) 2)]))"))))
      (is (= :fast (v (ev w ctx "(task (await-any [(task (sleep 500) :slow) (task :fast)]))"))))

@@ -31,7 +31,7 @@
 (defn bodies
   "Handles built with the body macros in world `w`; their expected values."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal w 2)
           sq (spin (* (iv/get-new (track s)) (iv/get-new (track s))))
           t (task (+ (await sq) (await (task-with {} 1))))
@@ -58,7 +58,7 @@
    finally, binding, a fork, a savepoint with no handler, an external
    completion; their expected values."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [caught (task (try (throw (ex-info "boom" {}))
                             (catch #?(:clj Exception :cljs :default) _ :caught)
                             (finally nil)))
@@ -83,7 +83,7 @@
   "A root using the DOM macros, rendered in world `w` through the headless
    adapter; returns `[mock signal ctl]`."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [rows (core/signal w [{:id 1 :t "a"} {:id 2 :t "b"}])
           r (router/router [["/" :home] ["/about" :about]] {:world w})
           root (spin (el/div {:class "app"}
@@ -100,7 +100,7 @@
 (defn batched!
   "Two writes in one render batch of world `w`."
   [w rows]
-  (binding [core/*world* w]
+  (core/with-world w
     (render/batch (core/write! rows [{:id 2 :t "b"}]) (core/write! rows [{:id 2 :t "b2"}]))))
 
 (defn static-html [] (ssr/render-to-string (el/div {:id "x"} (el/b "static"))))

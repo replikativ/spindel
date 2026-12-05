@@ -49,7 +49,7 @@
         [{:keys [item proj]} fork-id]
         (with-sibling-fork
           parent a b #'core/new-resource! :after
-          #(let [h (binding [core/*world* a] (task (sleep 1) :done))]
+          #(let [h (core/with-world a (task (sleep 1) :done))]
              (is (= :done (core/value h 5000 ::timeout)))
              (last-item a :arm)))
         zid (peek item)]
@@ -68,7 +68,7 @@
   (let [parent (core/world {:verify? true :hook (verify/projecting-hook)})
         a (core/fork! parent)
         b (core/fork! parent)
-        c (binding [core/*world* a]
+        c (core/with-world a
             (let [s (core/signal 7)
                   d (spin (iv/get-new (track s)))]
               (spin (inc (await d)))))
@@ -90,7 +90,7 @@
         [{:keys [item proj]} fork-id]
         (with-sibling-fork
           parent a b #'core/new-task! :after
-          #(let [h (binding [core/*world* a] (task :done))]
+          #(let [h (core/with-world a (task :done))]
              (is (= :done (core/value h 5000 ::timeout)))
              (last-item a :spawn-top)))
         kid (nth item 3)
@@ -106,7 +106,7 @@
         [child-id fork-id]
         (with-sibling-fork
           parent a b #'core/new-activation! :after
-          #(let [h (binding [core/*world* a]
+          #(let [h (core/with-world a
                      (task (let [[role child] (core/fork)]
                              (when (= :parent role) (core/world-id child)))))]
              (core/value h 5000 ::timeout)))]

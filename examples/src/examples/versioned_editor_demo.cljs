@@ -1066,7 +1066,7 @@
     (let [world (core/world)
           source (core/signal world @model)
           pending? (atom false)
-          ctl (binding [core/*world* world]
+          ctl (core/with-world world
                 (render/render! (.getElementById js/document "app")
                                 (make-app-spin source)
                                 (browser/make-dom-discharge js/document)))]

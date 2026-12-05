@@ -13,7 +13,7 @@
         w (core/world {:verify? true :slice-ms nil :budget 100000
                      :hook (verify/projecting-hook (verify/checking-hook issues))})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [never (core/deferred)
               xs (atom {})
               ds (into {} (for [k (range 1 (inc n))]
@@ -72,7 +72,7 @@
   (let [issues (atom [])
         w (core/world {:verify? true :slice-ms nil :budget 4096
                      :hook (verify/projecting-hook (verify/checking-hook issues))})]
-    (try (binding [core/*world* w] (run w))
+    (try (core/with-world w (run w))
          (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 ::timeout)))
     (assert (empty? @issues))

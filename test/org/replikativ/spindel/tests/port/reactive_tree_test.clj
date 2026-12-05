@@ -34,7 +34,7 @@
   (testing "Index signal tracks children-by-parent derived from blocks signal"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Layer 1: Source data
                 blocks-sig (core/signal
                             {:b1 (make-block :b1 nil 0 "Block 1")
@@ -87,7 +87,7 @@
   (testing "Each node's render spin tracks only its own data"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Source data
                 blocks-sig (core/signal
                             {:b1 (make-block :b1 nil 0 "Block 1")
@@ -140,7 +140,7 @@
   (testing "Per-block signals enable truly independent re-renders"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Per-block signals (fine-grained)
                 b1-sig (core/signal (make-block :b1 nil 0 "Block 1"))
                 b2-sig (core/signal (make-block :b2 nil 1 "Block 2"))
@@ -187,7 +187,7 @@
   (testing "Moving a block updates children lists of both old and new parent"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Initial: b3 is child of b1
                 blocks-sig (core/signal
                             {:b1 (make-block :b1 nil 0 "Parent 1")
@@ -248,7 +248,7 @@
   (testing "Pattern for handling structural changes (add/remove/reorder)"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Children list signal for one parent
                 children-sig (core/signal [:c1 :c2 :c3])
 
@@ -289,7 +289,7 @@
   (testing "Recursive tree structure with nested spins"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Tree structure:
                 ;; root
                 ;; ├── a
@@ -348,7 +348,7 @@
   (testing "Index can be updated incrementally from deltas"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Initial blocks
                 blocks-sig (core/signal
                             {:b1 (make-block :b1 nil 0 "B1")
@@ -384,7 +384,7 @@
   (testing "Focus signal tracked per-block without full tree re-render"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [focus-sig (core/signal :b1)  ; Currently focused block
 
                 ;; Per-block signals
@@ -431,7 +431,7 @@
   (testing "Collapse state can be stored per-block and affects children visibility"
     (let [ctx (vworld)]
       (try
-        (binding [core/*world* ctx]
+        (core/with-world ctx
           (let [;; Blocks with collapse state in metadata
                 blocks-sig (core/signal
                             {:parent {:block/id :parent

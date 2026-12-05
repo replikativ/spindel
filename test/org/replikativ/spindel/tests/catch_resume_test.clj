@@ -19,7 +19,7 @@
 (defn- run1
   "The value of the handle `(f)` makes in `w`, or [:failed tag] when it fails."
   [w f]
-  (try (core/value (binding [core/*world* w] (f)) 5000 ::timeout)
+  (try (core/value (core/with-world w (f)) 5000 ::timeout)
        (catch clojure.lang.ExceptionInfo e [:failed (:tag (ex-data e))])))
 
 (deftest a-throw-after-a-suspension-is-caught

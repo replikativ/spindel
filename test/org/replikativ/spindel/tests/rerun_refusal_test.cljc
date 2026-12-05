@@ -28,7 +28,7 @@
   (keep #(when (= [:rerun id] (:item %)) (:accepted %)) (verify/log w)))
 
 (defn- comp-in [w]
-  (binding [core/*world* w] (spin 1)))
+  (core/with-world w (spin 1)))
 
 (deftest a-rerun-is-accepted-in-an-open-world
   (let [w (core/world {:verify? true})
@@ -88,7 +88,7 @@
      (doseq [shut [:seal :release] live? [false true]]
        (let [w (core/world {:verify? true})
              c (comp-in w)
-             d (binding [core/*world* w] (spin (inc (await c))))
+             d (core/with-world w (spin (inc (await c))))
              _ (when live? (core/observe! c (fn [_ _])) (core/observe! d (fn [_ _])))
              _ (is (= 2 (core/value d)))
              row (core/row-of c)

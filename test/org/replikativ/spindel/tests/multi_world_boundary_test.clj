@@ -43,7 +43,7 @@
   ;; on the thread processing `u`
   (let [p (core/world) u (core/world)
         seen (atom [])]
-    (binding [core/*world* p]
+    (core/with-world p
       (let [s (core/signal 1)
             r (row s)
             _ (core/observe! s (fn [v _] (swap! seen conj [v (identical? (core/processing-world) u)])))
@@ -61,7 +61,7 @@
 (defmacro ^:private in-body
   "The outcome of `form` evaluated in a task body of world `w`."
   [w form]
-  `(binding [core/*world* ~w]
+  `(core/with-world ~w
      (core/value (task (try ~form :accepted
                             (catch clojure.lang.ExceptionInfo e#
                               (or (:spindel/invalid (ex-data e#)) :refused))))
@@ -71,8 +71,8 @@
   (testing "another family: the watch was keyed by a colliding row id"
     (let [a (core/world) b (core/world)
           seen (atom [])
-          sa (binding [core/*world* a] (core/signal :a0))
-          sb (binding [core/*world* b] (core/signal :b0))]
+          sa (core/with-world a (core/signal :a0))
+          sb (core/with-world b (core/signal :b0))]
       (is (= (aget ^objects (row sa) rw/ID) (aget ^objects (row sb) rw/ID)) "the fixture: colliding row ids")
       (is (= :lineage (in-body b (add-watch sa ::k (fn [_ _ o n] (swap! seen conj [o n]))))))
       (core/write! sb :b1)
@@ -82,7 +82,7 @@
   (testing "the same family, a row the world did not inherit"
     (let [r (core/world)
           left (core/fork! r)
-          s (binding [core/*world* left] (core/signal 0))
+          s (core/with-world left (core/signal 0))
           right (core/fork! r)]
       (is (= :lineage (in-body right (core/write! s 1))) "control: writes check lineage")
       (is (= :lineage (in-body right (add-watch s ::k (fn [& _])))))
@@ -163,10 +163,10 @@
   (let [p (core/world) q (core/world)
         c (core/fork! p {:mergeable? true})
         y (core/fork! q {:mergeable? true})
-        sp (binding [core/*world* p] (core/signal 0))
-        sq (binding [core/*world* q] (core/signal 0))
-        sc (binding [core/*world* c] (core/signal 0))
-        sy (binding [core/*world* y] (core/signal 0))
+        sp (core/with-world p (core/signal 0))
+        sq (core/with-world q (core/signal 0))
+        sc (core/with-world c (core/signal 0))
+        sy (core/with-world y (core/signal 0))
         gc (aget ^objects c rw/W-LOCK)
         gy (aget ^objects y rw/W-LOCK)
         barrier (CyclicBarrier. 2)
@@ -224,7 +224,7 @@
   ;; production world (no verify registry): nine sibling snapshots of
   ;; successive values of one signal, released oldest first
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             r (row x)
             forks (vec (for [i (range 9)] (let [f (core/fork! w)] (core/write! x (inc i)) f)))
@@ -246,7 +246,7 @@
   ;; several rows written between forks
   (let [w (core/world)
         rnd (java.util.Random. 42)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [xs (vec (repeatedly 4 #(core/signal 0)))
             rows (mapv row xs)
             n 12
@@ -283,7 +283,7 @@
   ;; must receive the versions and reclaim them; before, a version stayed
   ;; with no cell listing it.
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             r (row x)
             f1 (core/fork! w)
@@ -319,7 +319,7 @@
   ;; production world: 64 sibling snapshots of successive values, released
   ;; oldest first; the census counter bounds the index at every step
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             n 64
             forks (vec (for [i (range n)] (let [f (core/fork! w)] (core/write! x (inc i)) f)))
@@ -348,7 +348,7 @@
   ;; returned true with the older value adopted. Now the gate is held through
   ;; the close request, and a world with a close requested refuses the unseal.
   (let [p (core/world)]
-    (binding [core/*world* p]
+    (core/with-world p
       (let [s (core/signal 1)
             child (core/fork! p {:mergeable? true})
             cs (core/in-world child s)
@@ -381,7 +381,7 @@
   ;; owned by the family root, so p's release does not close it.
   (let [r (core/world)
         p (core/fork! r)]
-    (binding [core/*world* p]
+    (core/with-world p
       (let [s (core/signal 1)
             c (core/fork! p {:mergeable? true :owner r})]
         (core/write! (core/in-world c s) 10)
@@ -392,7 +392,7 @@
 
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
-    (binding [core/*world* parent]
+    (core/with-world parent
       (let [first-signal (core/signal :old-first)
             second-signal (core/signal :old-second)
             child (core/fork! parent {:mergeable? true})
@@ -423,7 +423,7 @@
 (deftest random-two-world-operations-never-deadlock
   (let [rnd (java.util.Random. 7)
         roots (vec (repeatedly 2 core/world))
-        sigs (mapv #(binding [core/*world* %] (core/signal 0)) roots)
+        sigs (mapv #(core/with-world % (core/signal 0)) roots)
         ;; per family: root-owned forks to transfer, one signal each
         forks (vec (for [r roots] (vec (repeatedly 4 #(core/fork! r)))))
         fsigs (vec (for [[i fs] (map-indexed vector forks)] (mapv #(core/in-world % (sigs i)) fs)))
@@ -467,7 +467,7 @@
   ;; its owner x holds x (first in its order) and waits for c.
   (let [r (core/world)
         p (core/fork! r)
-        s (binding [core/*world* p] (core/signal 1))
+        s (core/with-world p (core/signal 1))
         x (core/fork! p {:mergeable? true})
         c (core/fork! p {:mergeable? true :owner x})
         gc (aget ^objects c rw/W-LOCK)
@@ -499,7 +499,7 @@
   ;; all cells (review of #415: N=4000 took two minutes)
   (let [run (fn [n]
               (let [w (core/world)
-                    _ (binding [core/*world* w] (core/signal 0))
+                    _ (core/with-world w (core/signal 0))
                     forks (vec (for [_ (range n)] (core/fork! w)))
                     t0 (System/nanoTime)]
                 (run! core/release-world! forks)

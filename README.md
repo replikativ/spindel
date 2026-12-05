@@ -26,7 +26,7 @@ Try a smaller version in a JVM REPL. From an `engine-v2` checkout, run `clojure 
 
 (let [parent (s/world)]
   (try
-    (binding [s/*world* parent]
+    (s/with-world parent
       (let [counter (s/signal 3)
             doubled (spin (* 2 (iv/get-new (track counter))))
             child (s/fork! parent)]

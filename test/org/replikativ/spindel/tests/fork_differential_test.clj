@@ -85,7 +85,7 @@
                        :spawn (let [d (nth defs a)] (conj acc [:sub (await (task [:in (await d)]))])))))))))
 
 (defn- build [w {:keys [comps tasks]}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [h {:sigs (vec (repeatedly n-sig #(core/signal 0)))
              :defs (vec (repeatedly n-def core/deferred))
              :mb (core/mailbox)}

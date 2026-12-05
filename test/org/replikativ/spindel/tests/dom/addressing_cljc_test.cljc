@@ -67,13 +67,13 @@
   #?(:clj (let [acc (atom [])
                 w (core/world {:verify? true :hook (verify/checking-hook acc)})
                 p (promise)]
-            (try (binding [core/*world* w] (f #(deliver p true)))
+            (try (core/with-world w (f #(deliver p true)))
                  (is (true? (deref p 5000 false)) "the test completes")
                  (finally (core/release-world! w)))
             (is (empty? @acc) (str "Rule R divergences: " (vec (take 3 @acc)))))
      :cljs (async done
                   (let [w (core/world)]
-                    (binding [core/*world* w]
+                    (core/with-world w
                       (f (fn [] (core/release-world! w) (js/setTimeout done 0))))))))
 
 (defn- addrs

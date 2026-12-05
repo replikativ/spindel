@@ -64,7 +64,7 @@
     (finish! n (:family run))))
 
 ;; 91: T28 and the derived world's collection
-(defn- in [w g] (binding [core/*world* w] (g)))
+(defn- in [w g] (core/with-world w (g)))
 (defn- settle [] (Thread/sleep 80))
 (defn- vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 

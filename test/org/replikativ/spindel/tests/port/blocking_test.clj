@@ -96,7 +96,7 @@
     ;; cost grows with n^2 and is not the engine's
     (let [w (core/world {})]
       (try
-        (binding [core/*world* w]
+        (core/with-world w
           (let [t0 (System/currentTimeMillis)
                 r (core/value (many n) 10000 ::timeout)]
             (is (= (vec (range n)) r))
@@ -155,7 +155,7 @@
 (deftest two-forks-run-it-independently
   (let [gate-a (promise) calls (atom 0)
         b (comb/blocking (fn [] (if (= 1 (swap! calls inc)) (deref gate-a 10000 :never) :b)))
-        fa (core/fork! core/*world*) fb (core/fork! core/*world*)]
+        fa (core/fork! (core/current-world)) fb (core/fork! (core/current-world))]
     (try
       (let [a-result (promise)
             stop (core/value-async (core/in-world fa b) (fn [v err?] (deliver a-result [v err?])))]
@@ -167,8 +167,8 @@
       (finally (deliver gate-a :a) (core/release-world! fa) (core/release-world! fb)))))
 
 (deftest built-in-a-parent-run-in-a-fork
-  (let [b (comb/blocking (fn [] 7)) child (core/fork! core/*world*) cb (core/in-world child b)]
+  (let [b (comb/blocking (fn [] 7)) child (core/fork! (core/current-world)) cb (core/in-world child b)]
     (try
-      (binding [core/*world* child]
+      (core/with-world child
         (is (= 8 (core/value (spin (inc (await cb))) 5000 ::timeout))))
       (finally (core/release-world! child)))))

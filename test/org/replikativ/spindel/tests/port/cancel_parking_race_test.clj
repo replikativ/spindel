@@ -16,7 +16,7 @@
     (let [divergences (atom [])
           w (core/world {:inline? false :verify? true :hook (verify/checking-hook divergences)})]
       (try
-        (binding [core/*world* w]
+        (core/with-world w
           (let [d (core/deferred) entered (promise)
                 t (task (deliver entered :starting) (await d))
                 response (promise)]

@@ -18,7 +18,7 @@
 ;; computation, writes its signal, delivers the deferred and posts to the mailbox. Then a task
 ;; parked inside try/finally on its own deferred is cancelled, and the observer is withdrawn.
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 2)
           c (spin (* 2 (iv/get-new (track s))))
           d (core/deferred)
@@ -47,7 +47,7 @@
 ;; a second task opens a scope with two children awaiting a deferred, detaches one to the root,
 ;; awaits a third child and returns the detached one; the scope's close cancels the other.
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           [sig mb] (core/value (task [(core/signal 5) (core/mailbox)]) 2000 :timeout)
           c (spin (iv/get-new (track sig)))
@@ -58,7 +58,7 @@
           t2 (task (core/with-scope
                      (task (await d))
                      (let [b (task (await d))]
-                       (core/detach! b (core/root-scope core/*world*))
+                       (core/detach! b (core/root-scope (core/current-world)))
                        (await (task :x))
                        b)))
           b (core/value t2 2000 :timeout)]

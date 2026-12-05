@@ -78,7 +78,7 @@ This JVM recipe estimates an unknown location with a normal prior and one noisy 
 (let [w (s/world)
       result (promise)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       ((smc/smc location-model 32 {:resample-threshold 1.0
                                   :resampling :systematic})
        #(deliver result [:ok %])

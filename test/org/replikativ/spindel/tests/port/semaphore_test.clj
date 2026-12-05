@@ -106,4 +106,4 @@
   (let [s (core/semaphore 5)]
     (core/value (task (acquire! s)))
     (is (= 4 (core/permits s)))
-    (binding [core/*world* core/*world*] (is (= 4 (core/permits s))))))
+    (core/with-world (core/current-world) (is (= 4 (core/permits s))))))

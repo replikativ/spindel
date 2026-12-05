@@ -37,7 +37,7 @@
 (deftest concurrent-enqueue-with-a-rejected-handoff
   (checked
    (let [w (vworld {:executor (rejecting-executor 1) :inline? false})
-         s (binding [core/*world* w] (core/signal 0))
+         s (core/with-world w (core/signal 0))
          start (promise)
          callers (mapv (fn [_] (future @start (dotimes [_ 50] (swap! s inc)) :done)) (range 4))]
      (deliver start true)
@@ -50,8 +50,8 @@
 (deftest permanent-rejection-still-drains
   (checked
    (let [w (vworld {:executor (rejecting-executor nil) :inline? false})
-         [d s] (binding [core/*world* w] [(core/deferred) (core/signal 0)])
-         t (binding [core/*world* w] (task (* 2 (await d))))]
+         [d s] (core/with-world w [(core/deferred) (core/signal 0)])
+         t (core/with-world w (task (* 2 (await d))))]
      (is (= :sent (deref (future (core/deliver! d 21) :sent) 2000 ::stuck)) "the caller gets no rejection")
      (is (= 42 (core/value t 2000 ::timeout)))
      (is (= 3 (deref (future (swap! s + 3)) 2000 ::stuck)))
@@ -133,7 +133,7 @@
   (let [w (core/world {:budget 1 :inline? false :executor ex})
         ingress (promise)]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [h (task (core/send-world! w #(deliver ingress :ran))
                       (offload #(if wait? (deref ingress 300 :stranded) :no-wait) {:pool pool}))]
           [(core/value h 5000 ::timeout) (deref ingress 2000 ::timeout)]))

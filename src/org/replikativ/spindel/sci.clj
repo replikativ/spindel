@@ -868,7 +868,7 @@
      :regions :budget-ms}` when an activation is hard-aborted (`:regions`:
      how many open finally regions were closed without their finalizers).
 
-   Code then acts in the world the host binds (`core/*world*`) or, inside a
+   Code then acts in the world the host selects (`core/with-world`) or, inside a
    body, in the world of the slice. The retired namespaces
    (`retired-spellings`) are registered read-only: a `require`, `:refer`
    or `:as` of one throws, and so does compiling a call of one of their
@@ -965,11 +965,11 @@
   nil)
 
 (defn eval-string
-  "Evaluates `source` in `ctx` with `core/*world*` bound to `world` (host:
+  "Evaluates `source` in `ctx` under `core/with-world` of `world` (host:
    top-level work, e.g. an offloaded evaluation). A program that names a
    retired spelling is rejected first (`check-retired!`): none of its forms
    runs."
   [world ctx source]
   (check-retired! source)
-  (binding [core/*world* world]
+  (core/with-world world
     (sci/eval-string* ctx source)))

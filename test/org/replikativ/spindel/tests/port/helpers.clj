@@ -7,7 +7,7 @@
   (let [divergences (atom [])
         w (core/world {:verify? true :hook (verify/checking-hook divergences)})]
     (try
-      (binding [core/*world* w] (f))
+      (core/with-world w (f))
       (finally
         (core/release-world! w)
         (is (empty? @divergences)

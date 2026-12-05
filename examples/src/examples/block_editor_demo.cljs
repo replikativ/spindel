@@ -576,7 +576,7 @@
     (let [world (core/world)
           source (core/signal world (d/unwrap-deltaable @blocks))
           container (.getElementById js/document "editor-container")
-          ctl (binding [core/*world* world]
+          ctl (core/with-world world
                 (render/render! container (make-app-spin source)
                                 (browser/make-dom-discharge js/document)))
           listeners [["keydown" handle-keydown false] ["input" handle-input false]

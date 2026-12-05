@@ -28,7 +28,7 @@
   ;; operation the Node world runs until it is idle or parked.
   (let [w (core/world (assoc opts :slice-ms nil))]
     (try
-      (binding [core/*world* w] (f w (+ (now-ms) timeout-ms)))
+      (core/with-world w (f w (+ (now-ms) timeout-ms)))
       (finally (core/release-world! w)))))
 
 (defn- observe-ready! [h expected deadline]

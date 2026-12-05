@@ -151,7 +151,7 @@
                made (atom nil)]
            (batch (reset! made (core/signal 0)))
            ;; the drainer runs the item with another world bound
-           (binding [core/*world* other] (fx/settle! env))
+           (core/with-world other (fx/settle! env))
            (is (identical? (:w env) (core/anchor-world @made))
                "the signal is in the batch's world")
            (core/release-world! other))))))

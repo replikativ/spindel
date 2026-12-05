@@ -13,7 +13,7 @@
   (spit path (with-out-str (clojure.pprint/pprint l)))
   [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
-(defn- in [w g] (binding [core/*world* w] (g)))
+(defn- in [w g] (core/with-world w (g)))
 
 (defn finish! [n w acc]
   (core/release-world! w)

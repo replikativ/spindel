@@ -39,7 +39,7 @@
 
 (deftest limits-reservation-precedes-task-admission
   (let [w (core/world {:verify? true :slice-ms 0})]
-    (binding [core/*world* w]
+    (core/with-world w
       (check-refusals w)
       (let [checks (task
                     (check-refusals w)

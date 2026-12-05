@@ -65,10 +65,10 @@
         c (spin (core/with-key :child (spin :child)) (:new (track s)))
         stop (core/observe! c (fn [_ _]))]
     (try
-      (let [offset (count (verify/log core/*world*))]
+      (let [offset (count (verify/log (core/current-world)))]
         (core/rerun! c)
         (is (= [:rerun :dispatch]
-               (->> (drop offset (verify/log core/*world*))
+               (->> (drop offset (verify/log (core/current-world)))
                     (map (comp first :item))
                     (filter #{:rerun :start :dispatch})
                     vec))))

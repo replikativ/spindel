@@ -26,7 +26,7 @@
     (deref p 3000 :timeout)))
 
 (defmacro ^:private in-body [w form]
-  `(binding [core/*world* ~w]
+  `(core/with-world ~w
      (core/value (task (try (let [v# ~form] (if (boolean? v#) v# :accepted))
                             (catch Throwable e# (refusal e#))))
                  3000 :timeout)))
@@ -35,7 +35,7 @@
   "The same sources and tasks in `w`, in the same order: in two fresh roots
    their rows get the same IDs."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal :s0)
           d (core/deferred)
           m (core/mailbox)

@@ -88,7 +88,7 @@
 (deftest caller-operands-and-host-admission
   (let [w (s/vworld) child (core/fork! w) events (atom []) starts (atom 0)
         op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :ready))))
-        cold (binding [core/*world* w] (core/spin (swap! events conj :demand)))
+        cold (core/with-world w (core/spin (swap! events conj :demand)))
         ctx (s/interpreter {:bindings {'op op 'read-cold #(core/value-async cold (fn [_ _] (swap! events conj :callback)))}})]
     (try
       (core/release-world! child)

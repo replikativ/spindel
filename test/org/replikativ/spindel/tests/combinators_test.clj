@@ -26,7 +26,7 @@
 (deftest parallel-values-and-fail-fast
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= [:ok [1 2 3]] (outcome (comb/parallel (spin 1) (spin 2) (spin 3)))))
        (is (= [:err {:boom true}]
               (outcome (comb/parallel (spin (throw (ex-info "x" {:boom true}))) (comb/never))))
@@ -35,7 +35,7 @@
 (deftest parallel-is-reactive
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              a (spin (* 10 (iv/get-new (track x))))
              p (comb/parallel a (spin :k))
@@ -47,7 +47,7 @@
 (deftest race-and-timeout
   (checked
    (let [w (vworld) loser-ran-to-end (atom false)]
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= [:ok :fast] (outcome (comb/race (comb/timer 5 :fast) (comb/timer 2000 :slow)))))
        (is (= [:ok :fallback] (outcome (comb/timeout (comb/never) 10 :fallback))))
        (is (= [:ok :in-time] (outcome (comb/timeout (comb/timer 5 :in-time) 2000 :fallback))))
@@ -60,7 +60,7 @@
 (deftest spawn-callbacks
   (checked
    (let [w (vworld) ok (promise) bad (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (comb/demand! (task :done) {:on-success #(deliver ok %)})
        (comb/demand! (task (throw (ex-info "no" {:x 1}))) {:on-error #(deliver bad (ex-data %))})
        (is (= :done (deref ok 1000 nil)))
@@ -75,9 +75,10 @@
    (let [w (vworld)
          pool (java.util.concurrent.Executors/newFixedThreadPool 1)]
      (try
-       (binding [core/*world* w *conveyed* :yes]
-         (let [main (Thread/currentThread)
-               b (comb/blocking (fn [] [*conveyed* (not= main (Thread/currentThread))]) {:pool pool})]
-           (is (= [:ok [:yes true]] (outcome (task (await b))))
-               "bindings are conveyed, and f runs on the pool")))
+       (core/with-world w
+         (binding [*conveyed* :yes]
+           (let [main (Thread/currentThread)
+                 b (comb/blocking (fn [] [*conveyed* (not= main (Thread/currentThread))]) {:pool pool})]
+             (is (= [:ok [:yes true]] (outcome (task (await b))))
+                 "bindings are conveyed, and f runs on the pool"))))
        (finally (.shutdown pool))))))

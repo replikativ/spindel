@@ -165,7 +165,7 @@
 
 ;; 43
 (let [acc (atom []) sc (sidecar) w (vworld acc) kid (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1) d (core/deferred) m (core/mailbox) sem (core/semaphore 1)
           st (core/stream) h2 (core/signal 5) c (spin 7)
           t (task (await (core/deferred)))
@@ -180,7 +180,7 @@
           _ (checkpoint! sc ws :before)
           lk (f w rw/W-LOCK)
           n (atom 0)
-          q! (fn [g] (let [fu (future (binding [core/*world* w] (try (g) nil (catch Throwable e (ex-message e)))))]
+          q! (fn [g] (let [fu (future (core/with-world w (try (g) nil (catch Throwable e (ex-message e)))))]
                        (swap! n inc)
                        (when-not (wait-until #(= @n (queued w))) (prn :43-not-queued @n))
                        fu))]
@@ -210,7 +210,7 @@
 
 ;; 44
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [cell (clojure.core/atom nil)
           a (spin (await (clojure.core/deref cell)))
           b (spin (inc (await a)))
@@ -226,7 +226,7 @@
 
 ;; 45
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [gate (core/deferred)
           ts (loop [i 0 prev gate acc []]
                (if (= i 66) acc
@@ -245,7 +245,7 @@
 
 ;; 46
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           d (core/deferred)
@@ -288,7 +288,7 @@
 
 ;; 47
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (let [c (spin 41)
                         xs (core/aseq [n 0] (when (< n 2) [n (inc n)]))
                         ys (aseq/amap inc xs)
@@ -307,7 +307,7 @@
 
 ;; 48
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [sem (core/semaphore 1)
           cp (promise)
           t (task [(core/sleep 20)
@@ -342,7 +342,7 @@
 
 ;; 49
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [gate (core/deferred) slow (core/deferred)
           bad (task (await gate) (throw (ex-info "boom" {})))
           ok (task :ok)
@@ -362,7 +362,7 @@
 
 ;; 50
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           stop (core/observe! c (fn [_ _]))

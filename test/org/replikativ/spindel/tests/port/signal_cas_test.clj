@@ -26,7 +26,7 @@
 (deftest test-signalref-watchable-and-fork-correct
   (let [s (core/signal 0) rc (atom []) fc (atom [])]
     (add-watch s :root (fn [_ _ o n] (swap! rc conj [o n])))
-    (let [child (core/fork! core/*world*) cs (core/in-world child s)]
+    (let [child (core/fork! (core/current-world)) cs (core/in-world child s)]
       (try
         (add-watch cs :fork (fn [_ _ o n] (swap! fc conj [o n])))
         (swap! cs inc)

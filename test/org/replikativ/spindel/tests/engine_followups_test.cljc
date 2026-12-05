@@ -23,7 +23,7 @@
     (fn [flush!]
       (let [w (v/world {:slice-ms nil})]
         (try
-          (binding [v/*world* w]
+          (v/with-world w
             (let [root (reduce (fn [prev i]
                                  (v/spin
                                   (binding [*chain-index* i]
@@ -42,7 +42,7 @@
       (doseq [blocked? [false true]]
         (let [w (v/world {:slice-ms nil})]
           (try
-            (binding [v/*world* w]
+            (v/with-world w
               (let [gate (v/deferred)
                     chain (fn [leaf n]
                             (reduce (fn [p _] (v/spin (v/await p))) leaf (range n)))
@@ -64,12 +64,12 @@
       (doseq [[owner fork? depth] [[:task false 0] [:spin false 0] [:spin false 24] [:spin true 24]]]
         (let [parent (v/world {:verify? true :slice-ms nil})]
           (try
-            (binding [v/*world* parent]
+            (v/with-world parent
               (let [source (v/signal 1)
                     right (v/spin (v/await source))
                     w (if fork? (v/fork! parent) parent)
                     alias (if fork? (v/in-world w right) right)]
-                (binding [v/*world* w]
+                (v/with-world w
                   (when fork? (v/write! (v/in-world w source) 2))
                   (let [gate (v/deferred)
                         final (v/deferred)
@@ -96,7 +96,7 @@
 (defn- published [w]
   (let [pub (atom nil)
         _ (v/install-handlers! w {:p #(reset! pub %)})
-        target (binding [v/*world* w] (task (v/savepoint :p nil)))]
+        target (v/with-world w (task (v/savepoint :p nil)))]
     [pub target]))
 
 (defn check-release-is-handle-local [run]
@@ -128,7 +128,7 @@
             (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
 
 (deftest release-is-handle-local
-  (check-release-is-handle-local (fn [w f] (binding [v/*world* w] (task (f))))))
+  (check-release-is-handle-local (fn [w f] (v/with-world w (task (f))))))
 
 (deftest ref-aliases-share-the-generation
   ;; A2: a ref's alias joins the live generation; it ends when every
@@ -161,9 +161,9 @@
 #?(:clj
    (defn check-pending-release [run]
      (doseq [[kind create] [[:source v/deferred]
-                            [:comp (fn [w] (binding [v/*world* w] (v/spin :value)))]
-                            [:task (fn [w] (binding [v/*world* w] (task :value)))]
-                            [:link (fn [w] (binding [v/*world* w] (v/new-aseq (fn [_] nil) nil)))]]]
+                            [:comp (fn [w] (v/with-world w (v/spin :value)))]
+                            [:task (fn [w] (v/with-world w (task :value)))]
+                            [:link (fn [w] (v/with-world w (v/new-aseq (fn [_] nil) nil)))]]]
        (let [w (v/world {:verify? true :slice-ms 0})
              wrapper (promise)
              issue (fn []
@@ -186,7 +186,7 @@
 
 #?(:clj
    (deftest pending-release
-     (check-pending-release (fn [w f] (binding [v/*world* w] (task (f)))))))
+     (check-pending-release (fn [w f] (v/with-world w (task (f)))))))
 
 (defn check-publication-routing [run]
   (doseq [op [:resume :abandon :dispose :consume :instantiate]
@@ -229,7 +229,7 @@
               (flush! w))))))))
 
 (deftest publication-routing
-  (check-publication-routing (fn [w f] (binding [v/*world* w] (task (f))))))
+  (check-publication-routing (fn [w f] (v/with-world w (task (f))))))
 
 (deftest closing-a-descendant-waits-for-its-slice-owned-instance
   (with-turns
@@ -240,7 +240,7 @@
             _ (flush! pub some?)
             fork (v/fork! origin {:owner root})
             p @pub
-            answer (binding [v/*world* fork] (result (task (v/instantiate p))))]
+            answer (v/with-world fork (result (task (v/instantiate p))))]
         (flush! answer some?)
         (let [[inst error?] @answer]
           (is (false? error?))
@@ -249,7 +249,7 @@
           (let [target (v/fork! inst)
                 ack (atom nil)
                 op (v/cleanup-operation inst target (fn [ok _] (reset! ack ok) nil))
-                cleanup (binding [v/*world* inst] (task (try :body (finally (v/await-finalization op)))))
+                cleanup (v/with-world inst (task (try :body (finally (v/await-finalization op)))))
                 origin-closed (atom nil)
                 fork-closed (atom nil)]
             (try
@@ -297,7 +297,7 @@
                              (some (fn [_] (System/gc) (.remove queue 50)) (range 100))))
              (is (nil? (:world p)))
              (is (= :owner (:spindel/invalid (failure #(v/instantiate p)))))
-             (let [answer (binding [v/*world* fork] (result (task (v/instantiate p))))]
+             (let [answer (v/with-world fork (result (task (v/instantiate p))))]
                (flush! answer some?)
                (let [[inst error?] @answer]
                  (is (false? error?) (when error? (str inst)))
@@ -337,8 +337,8 @@
             (finally (v/release-world! w) (flush! w))))))))
 
 (deftest consume-initializers-cannot-enter-the-engine
-  (check-consume-initializers (fn [w f] (binding [v/*world* w] (task (f)))))
-  (check-consume-initializers (fn [w f] (let [value (f)] (binding [v/*world* w] (task value))))))
+  (check-consume-initializers (fn [w f] (v/with-world w (task (f)))))
+  (check-consume-initializers (fn [w f] (let [value (f)] (v/with-world w (task value))))))
 
 (deftest throwing-instance-initializers-clear-the-guard
   (with-turns
@@ -372,7 +372,7 @@
                       (reset! out [(:spindel/invalid bad) (identical? stamp (rw/stamp owner))])))]
     (with-turns
       (fn [flush!]
-        (binding [v/*world* w]
+        (v/with-world w
           (task (let [[side _] (v/fork)]
                   (when (= side :parent) (try-spawn)))))
         (flush! out some?)
@@ -388,7 +388,7 @@
               pub (atom nil)
               run (atom nil)
               capture #(reset! run (#'v/processing-run*))
-              target (binding [v/*world* w]
+              target (v/with-world w
                        (v/install-handlers! w {:p #(reset! pub %)})
                        (task-with {:fork-local local?} (capture) (v/savepoint :p nil)))]
           (flush! pub some?)
@@ -454,7 +454,7 @@
                        child (case path
                                :fork (v/fork! owner)
                                :fork-effect (do
-                                              (binding [v/*world* owner]
+                                              (v/with-world owner
                                                 (task (let [[side child] (v/fork)]
                                                         (when (= :parent side) (reset! spawned child))
                                                         (v/await pending))))

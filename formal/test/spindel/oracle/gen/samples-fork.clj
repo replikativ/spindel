@@ -11,7 +11,7 @@
 (let [acc (atom [])
       w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})
       hold (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           u (core/observe! c (fn [_ _]))
@@ -21,11 +21,11 @@
           child (core/fork! w)
           cs (core/in-world child s)]
       (core/write! cs 5)
-      (binding [core/*world* child] (core/value (core/in-world child t2) 2000 :timeout))
+      (core/with-world child (core/value (core/in-world child t2) 2000 :timeout))
       (deliver hold true)
       (core/value t2 2000 :timeout)
       (core/cancel-task! t1)
-      (binding [core/*world* child] (core/cancel-task! (core/in-world child t1)))
+      (core/with-world child (core/cancel-task! (core/in-world child t1)))
       (Thread/sleep 100)
       (core/value (core/signal 0) 200 nil)
       (prn (dump! (str dir "log-sample-14-parent.edn") (verify/log w)))
@@ -38,7 +38,7 @@
 (let [acc (atom [])
       w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})
       kid (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           u (core/observe! c (fn [_ _]))
@@ -66,7 +66,7 @@
       pubs (atom {})]
   (core/install-handlers! w {:now (fn [p] (core/resume! p (* 10 (:payload p))))
                            :default (fn [p] (swap! pubs assoc (:payload p) p))})
-  (binding [core/*world* w]
+  (core/with-world w
     (let [x (core/signal 100)
           a (task (inc (core/savepoint :now 4)))
           _ (core/value a 1000 :timeout)
@@ -76,7 +76,7 @@
           p (get @pubs :b)
           i1 (doto (core/instantiate p) (core/activate! 1))
           i2 (doto (core/instantiate p) (core/activate! 2))]
-      (doseq [i [i1 i2]] (binding [core/*world* i] (core/value (core/in-world i b) 1000 :timeout) (core/value (core/in-world i c) 1000 :timeout)))
+      (doseq [i [i1 i2]] (core/with-world i (core/value (core/in-world i b) 1000 :timeout) (core/value (core/in-world i c) 1000 :timeout)))
       (core/abandon! p)
       (core/abandon! (get @pubs :c))
       (try (core/value b 1000 :timeout) (catch Exception _ nil))

@@ -7,12 +7,12 @@
 
 (defn- start-child [parent signal i]
   (let [world (s/fork! parent)
-        gate (binding [s/*world* world] (s/deferred))
+        gate (s/with-world world (s/deferred))
         inherited (s/in-world world signal)
         entered (promise)
         exits (atom 0)
         reply (promise)
-        h (binding [s/*world* world]
+        h (s/with-world world
             (task (try
                     (deliver entered true)
                     (s/await gate)

@@ -235,7 +235,17 @@
 ;; ---------------------------------------------------------------------------
 ;; World, ids, gate
 
-(def ^:dynamic *world* nil)
+(def ^:dynamic *world*
+  "The world host operations act on outside a body. Bind it with `with-world`
+   and read it with `current-world`."
+  nil)
+
+#?(:clj
+   (defmacro with-world
+     "Runs `body` with `w` as the world that host operations, and the spins
+      and tasks created in `body`, act on: a `binding` of `*world*`."
+     [w & body]
+     `(binding [*world* ~w] ~@body)))
 
 #?(:clj
    (def ^:private frame-access

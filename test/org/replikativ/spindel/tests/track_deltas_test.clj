@@ -31,7 +31,7 @@
   ;; two writes in one host item: the computation runs once, after both
   (let [s (core/signal {}) [res stop] (observed s)]
     (try
-      (core/host-call! core/*world* #(do (ic/swap-recording-deltas! s assoc :x 1) (ic/swap-recording-deltas! s assoc :y 2)))
+      (core/host-call! (core/current-world) #(do (ic/swap-recording-deltas! s assoc :x 1) (ic/swap-recording-deltas! s assoc :y 2)))
       (is (= [{:delta :add :path [:x] :value 1} {:delta :add :path [:y] :value 2}] @res))
       (finally (stop)))))
 
@@ -54,7 +54,7 @@
 (deftest truncation-beyond-the-bound-gives-nil
   (let [s (core/signal []) [res stop] (observed s)]
     (try
-      (core/host-call! core/*world* #(dotimes [i 40] (ic/swap-recording-deltas! s conj i)))
+      (core/host-call! (core/current-world) #(dotimes [i 40] (ic/swap-recording-deltas! s conj i)))
       (is (nil? @res) "40 writes since the baseline exceed the bound")
       (ic/swap-recording-deltas! s conj :next)
       (is (= [{:delta :add :path [40] :value :next}] @res) "the next delivery is known again")

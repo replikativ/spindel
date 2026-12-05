@@ -8,7 +8,7 @@
 
 (deftest concurrent-writers-converge
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [xs (vec (repeatedly 4 #(core/signal 0)))
             total (spin (loop [i 0 acc 0]
                           (if (< i 4) (recur (inc i) (+ acc (iv/get-new (track (nth xs i))))) acc)))
@@ -24,7 +24,7 @@
 
 (deftest small-budget-hands-off
   (let [w (core/world {:budget 2})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             chain (reduce (fn [prev _] (spin (inc (await prev)))) (spin (iv/get-new (track x))) (range 30))
             seen (promise)
@@ -34,7 +34,7 @@
 
 (deftest not-inline-world
   (let [w (core/world {:inline? false})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [mb (core/mailbox)
             t (task (+ (take! mb) (take! mb)))]
         (core/post! mb 1)
@@ -43,7 +43,7 @@
 
 (deftest cross-thread-delivery
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [d (core/deferred)
             t (task (* 2 (await d)))]
         (future (Thread/sleep 20) (core/deliver! d 21))

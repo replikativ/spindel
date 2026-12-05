@@ -44,7 +44,7 @@
         (let [fut (try
                     (reset! mode :park)
                     (let [spawn (future
-                                  (binding [core/*world* w]
+                                  (core/with-world w
                                     (task (let [cw (core/current-world)]
                                             (swap! seen conj [(core/world-id cw) (core/world-state cw)
                                                               (.getName (Thread/currentThread))])))))]

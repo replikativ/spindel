@@ -12,7 +12,7 @@ Start a JVM REPL with `clojure -M` from a checkout of Spindel. Evaluate the exam
 
 (def parent (s/world))
 
-(binding [s/*world* parent]
+(s/with-world parent
   (def counter (s/signal 3))
   (def doubled (spin (* 2 (iv/get-new (track counter))))))
 
@@ -84,7 +84,7 @@ ClojureScript uses `s/value-async` for a one-shot host read. This standalone nam
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (let [w (s/world)]
-  (binding [s/*world* w]
+  (s/with-world w
     (let [counter (s/signal 3)
           doubled (s/spin (* 2 (iv/get-new (s/track counter))))]
       (s/value-async doubled

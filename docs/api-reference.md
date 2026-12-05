@@ -6,7 +6,7 @@ The namespaces below are relative to `org.replikativ.spindel`. Start with `core`
 
 | API in `core` | Use |
 |---|---|
-| `world`, `*world*`, `current-world` | Create a world, select it for host-side creation, or get the effective current world. |
+| `world`, `with-world`, `current-world` | Create a world, select it for host-side creation, or get the effective current world. |
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |

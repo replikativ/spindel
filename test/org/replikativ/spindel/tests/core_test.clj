@@ -26,7 +26,7 @@
 
 (deftest signal-and-spin
   (checked (let [w (vworld)]
-             (binding [core/*world* w]
+             (core/with-world w
                (let [x (core/signal 1)
                      c (spin (* 10 (iv/get-new (track x))))
                      seen (atom [])
@@ -41,7 +41,7 @@
                  (is (= 20 (core/value c)) "idle computation validates"))))))
 (deftest chain-and-diamond
   (checked (let [w (vworld)]
-             (binding [core/*world* w]
+             (core/with-world w
                (let [x (core/signal 1)
                      runs (atom 0)
                      a (spin (inc (iv/get-new (track x))))
@@ -57,7 +57,7 @@
                  (is (= 2 @runs) "diamond runs its sink once per write"))))))
 (deftest reentry-resumes-at-the-fired-site
   (checked (let [w (vworld)]
-             (binding [core/*world* w]
+             (core/with-world w
                (let [x (core/signal 1)
                      y (core/signal 10)
                      prefix (atom 0)
@@ -75,7 +75,7 @@
                  (is (= 1 @prefix) "re-entry at the first site still skips the body start"))))))
 (deftest conditional-dependency-is-released
   (checked (let [w (vworld)]
-             (binding [core/*world* w]
+             (core/with-world w
                (let [flag (core/signal true)
                      x (core/signal 1)
                      y (core/signal 2)
@@ -89,7 +89,7 @@
                  (is (= 3 (:edges (census w))) "flag, y and the observe edge; no x edge"))))))
 (deftest nested-children-are-adopted-and-released
   (checked (let [w (vworld)]
-             (binding [core/*world* w]
+             (core/with-world w
                (let [n (core/signal 3)
                      child-runs (atom 0)
                      parent (spin (loop [i 0 acc 0]
@@ -110,7 +110,7 @@
                    (is (<= comps 2) "released children are demoted and dropped once unreferenced")))))))
 (deftest repeated-churn-is-bounded
   (checked (let [w (vworld)]
-             (binding [core/*world* w]
+             (core/with-world w
                (let [x (core/signal 0)
                      parent (spin (let [v (iv/get-new (track x))]
                                     (await (spin (inc v)))))
@@ -127,7 +127,7 @@
   (checked
    (let [w (vworld)
          runs (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [sig (promise)
              gate (core/deferred)
              t (core/task (do (deliver sig (core/signal 5)) (await gate) :done))
@@ -150,7 +150,7 @@
   ;; may survive, and a later write must not mark the creditor forever.
   (checked
    (let [w (vworld) n (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (core/signal 1) b (core/signal 2)
              c (spin (if (= 1 (swap! n inc)) (core/await-all [a b]) :no-await))
              d (spin [:saw (await c)])
@@ -173,7 +173,7 @@
   ;; not valid by its empty edge list (it was returning the stale result)
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 10)
              a (spin (iv/get-new (track s)))
              p (spin (await a))
@@ -188,7 +188,7 @@
   (checked
    (let [w (vworld)]
      (try
-       (binding [core/*world* w]
+       (core/with-world w
          (let [source (core/signal 7)
                use-child? (core/signal true)
                runs (atom 0)

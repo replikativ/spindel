@@ -26,7 +26,7 @@
 ;; synchronous read would see it pending)
 (defn- in-world [f]
   (let [w (core/world {:slice-ms nil})]
-    (try (binding [core/*world* w] (f)) (finally (core/release-world! w)))))
+    (try (core/with-world w (f)) (finally (core/release-world! w)))))
 
 (deftest a-body-binding-spans-an-effect
   (in-world

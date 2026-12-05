@@ -20,7 +20,7 @@ A race withdraws its demand from losing computations. A computation with another
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       [(s/value (c/parallel (s/spin (+ 1 2)) (c/timer 5 :ready)))
        (s/value (c/timeout (c/never) 5 :timed-out))])
     (finally (s/release-world! w))))

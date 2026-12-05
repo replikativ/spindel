@@ -75,7 +75,7 @@
 
 (defn- write-outcome [opts mk]
   (let [w (core/world opts) watched (atom 0)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0) p (mk)]
         (add-watch s :w (fn [_ _ _ _] (swap! watched inc)))
         [(outcome #(do (core/write! s p) :accepted))
@@ -95,7 +95,7 @@
    cutoff compares them in every mode, as production does)."
   [opts mk]
   (let [w (core/world opts) made (atom []) seen (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (iv/get-new (track s)) (let [p (mk)] (swap! made conj p) p))]
         (core/observe! c (fn [v err?] (swap! seen conj (if err? [:err (ex-message v)] (index-of @made v)))))
@@ -122,7 +122,7 @@
    cleanup failure: what the task fails with."
   [opts mk cleanup-fails?]
   (let [w (core/world opts) e (mk)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (try (throw e) (finally (when cleanup-fails? (throw (ex-info "cleanup" {}))))))
             r (try (core/value t 1000 ::timeout) (catch Throwable x x))]
         (if (identical? r e)
@@ -195,7 +195,7 @@
   ;; T12: the raw result's identity, and for a current computation run the
   ;; cutoff's outcome; a task completion compares nothing
   (let [w (core/world {:verify? true}) seen (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             lazy (spin (track s) (map inc [1 2 3]))
             unequal (spin [(iv/get-new (track s))])
@@ -218,7 +218,7 @@
   ;; capture is adopted (:equal) though its ID differs; a different one is
   ;; :changed (a new task, no marker)
   (let [w (core/world {:verify? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (let [k (str "capture-" (min (iv/get-new (track s)) 1))]
                       [(await (spin k)) (await (task k))]))]
@@ -238,7 +238,7 @@
   ;; item keeps each object's identity and carries the channel separately
   (doseq [[mk ctl] [[core/closed-ex 2] [#(core/cancelled-ex :test) 1]]]
     (let [w (core/world {:verify? true}) seen (atom [])]
-      (binding [core/*world* w]
+      (core/with-world w
         (let [s (core/signal 0)
               c (spin (track s) (mk))]
           (core/observe! c (fn [v _] (swap! seen conj v)))
@@ -260,7 +260,7 @@
         mk (case payload
              :lazy #(lazy-seq (throw (ex-info "forced" {})))
              :equals #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {})))))]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (track s) (let [x (mk)] (swap! made conj x) x))]
         (core/observe! c (fn [v err?] (swap! seen conj [(index-of @made v) err?])))
@@ -318,7 +318,7 @@
                       (let [^objects run (#'core/processing-run*)]
                         (aset ^objects (aget run rw/R-OF) rw/C-RESULT @raw)))
                     (log! w item))]
-      (binding [core/*world* w]
+      (core/with-world w
         (let [s (core/signal 0)
               c (spin (track s) (let [x (body)] (reset! raw x) x))]
           (core/observe! c (fn [_ _]))

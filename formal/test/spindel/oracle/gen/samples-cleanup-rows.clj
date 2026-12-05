@@ -21,7 +21,7 @@
 (defn dump! [path l]
   (spit path (str "[" (apply str (map #(str (pr-str %) "\n") l)) "]\n"))
   [path (count l) (frequencies (map (comp first :item) l))])
-(defn- in [w g] (binding [core/*world* w] (g)))
+(defn- in [w g] (core/with-world w (g)))
 (defn- settle [] (Thread/sleep 80))
 
 (let [acc (atom [])

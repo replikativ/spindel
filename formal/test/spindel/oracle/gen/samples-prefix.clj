@@ -12,7 +12,7 @@
         w (core/world {:verify? true :slice-ms nil :budget 4096
                      :hook (verify/projecting-hook (verify/checking-hook issues))})]
     (try
-      (binding [core/*world* w] (run))
+      (core/with-world w (run))
       (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 ::timeout)))
     (assert (empty? @issues) (pr-str @issues))
@@ -52,7 +52,7 @@
 ;; Sample 13 keeps both fires in one turn, followed by the skipped group
 ;; and the original two host reads. Its historical trace ends at unobserve.
 (let [w (core/world {:verify? true :slice-ms nil :budget 4096 :hook (verify/projecting-hook)})]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [a (core/signal 1) b (core/signal 2) runs (atom 0)
           c (spin (if (= 1 (swap! runs inc)) (core/await-all [a b]) :no-await))
           d (spin [:saw (core/await c)]) stop (core/observe! d (fn [_ _]))]

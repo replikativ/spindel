@@ -27,7 +27,7 @@
   #?(:clj (let [acc (atom [])
                 w (core/world {:verify? true :hook (verify/checking-hook acc)})
                 p (promise)]
-            (try (binding [core/*world* w] (f #(deliver p true)))
+            (try (core/with-world w (f #(deliver p true)))
                  (is (true? (deref p 5000 false)) "the test completes")
                  (finally (core/release-world! w)))
             (is (empty? @acc) (str "Rule R divergences: " (vec (take 3 @acc)))))
@@ -37,7 +37,7 @@
                         end (fn [] (when (compare-and-set! over false true)
                                      (core/release-world! w) (js/setTimeout done 0)))
                         t (js/setTimeout #(when-not @over (is false "the test completes") (end)) 5000)]
-                    (binding [core/*world* w]
+                    (core/with-world w
                       (f (fn [] (js/clearTimeout t) (end))))))))
 
 (defn- rid [x] (aget ^objects (core/row-of x) rw/ID))
@@ -187,9 +187,9 @@
 (defn- k18-case
   "Fresh equal keys from `key-of` readopt across a rerun and in a fork."
   [w key-of k]
-  (let [items (binding [core/*world* w] (core/signal [1 2 3]))
+  (let [items (core/with-world w (core/signal [1 2 3]))
         runs (atom {}) ids (atom [])
-        c (binding [core/*world* w] (keyed-parent items key-of runs ids))
+        c (core/with-world w (keyed-parent items key-of runs ids))
         u (core/observe! c (fn [_ _]))]
     (then c (fn [v]
               (is (= [10 20 30] v))
@@ -213,7 +213,7 @@
 (deftest k18-fresh-equal-keys-match
   (in-world
    (fn [done]
-     (let [w core/*world*
+     (let [w (core/current-world)
            cases [#(str "k" %)
                   #(parse-uuid (str "00000000-0000-0000-0000-00000000000" %))
                   #(vector % :item)

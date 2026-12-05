@@ -52,7 +52,7 @@
 (deftest a-loop-inside-try-finally-across-an-effect
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          reports (atom [])
          p (interpreter reports {'d d})
          t (ev w p "(def fin (atom 0)) (task (try (await d) (busy) (finally (swap! fin inc))))")]
@@ -67,7 +67,7 @@
 (deftest a-running-inner-clause-with-an-open-outer-region-closes-in-order
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          reports (atom [])
          p (interpreter reports {'d d})
          t (ev w p "(def log (atom []))
@@ -89,7 +89,7 @@
 (deftest a-creditor-catches-an-ordinary-error
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          p (interpreter (atom []) {'d d})
          a (ev w p "(def fin (atom 0)) (def a (task (await d) (busy))) a")
          b (ev w p "(task (try (await a)
@@ -107,7 +107,7 @@
 (deftest an-abort-in-a-cancellation-cleanup-stays-cancelled
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          reports (atom [])
          p (interpreter reports {'d d})
          t (ev w p "(def fin (atom [])) (task (try (await d) (finally (swap! fin conj :start) (busy) (swap! fin conj :end))))")]
@@ -163,7 +163,7 @@
   (testing "a resumed continuation: the engine routes the failure to the error continuation"
     (checked
      (let [w (s/vworld)
-           d (binding [core/*world* w] (core/deferred))
+           d (core/with-world w (core/deferred))
            p (interpreter (atom []) {'d d})
            t (ev w p "(def caught (atom 0))
                       (task (try (await d) (busy)
@@ -228,7 +228,7 @@
                          :hook (fn [w item]
                                  (when (= :finally-exit (first item)) (Thread/sleep 180))
                                  (check w item))})
-          sig (binding [core/*world* w] (core/signal 0))
+          sig (core/with-world w (core/signal 0))
           p (interpreter (atom []) {'sig sig})
           t (ev w p "(def c (spin (try (track sig) (busy) (finally :x))))
                      (task (try (await c) (catch Exception e [:caught (:type (ex-data e))])))")]

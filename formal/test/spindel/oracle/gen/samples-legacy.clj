@@ -11,7 +11,7 @@
 ;; (retired within the item, Z#51)
 (let [acc (atom [])
       w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [out (atom nil)
           t (task (reset! out (core/signal 1)) :made)
           _ (core/value t 1000 :timeout)

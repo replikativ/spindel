@@ -28,7 +28,7 @@
         source (core/signal w items)
         deliveries (volatile! 0)
         failed (volatile! nil)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [roots (case kind
                     :track-fanout
                     (mapv (fn [slot]

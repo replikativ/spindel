@@ -11,7 +11,7 @@
 
 (defmacro in-world [& body]
   `(let [w# (core/world)]
-     (try (binding [core/*world* w#] ~@body)
+     (try (core/with-world w# ~@body)
           (finally (core/release-world! w#)))))
 
 (defn- run [t] (core/value t 2000 ::timeout))
@@ -74,7 +74,7 @@
 
 (deftest a-savepoint-instance-continues-with-its-path
   (in-world
-   (let [w core/*world* pubs (atom [])]
+   (let [w (core/current-world) pubs (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
      (let [t (task (with-path [:a] (core/savepoint :s nil) (path-here)))]
        (loop [i 0] (when (and (empty? @pubs) (< i 200)) (Thread/sleep 5) (recur (inc i))))

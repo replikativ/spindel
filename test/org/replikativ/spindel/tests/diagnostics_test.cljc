@@ -34,7 +34,7 @@
       (let [w (core/world {mode true :slice-ms nil})
             s (core/signal w 0)
             d (core/deferred w)
-            t (binding [core/*world* w] (task (core/await d)))]
+            t (core/with-world w (task (core/await d)))]
         (core/pin! s)
         (core/pin! s)
         (flush!)
@@ -124,7 +124,7 @@
             ack (atom nil)
             op (core/cleanup-operation w target (fn [resolve _] (reset! ack resolve) nil))
             d (core/deferred w)
-            t (binding [core/*world* w]
+            t (core/with-world w
                 (task (try (core/await d)
                            (finally (core/await-finalization op)))))]
         (flush!)
@@ -146,7 +146,7 @@
       (let [w (core/world {:verify-rows? true :slice-ms nil})
             publication (atom nil)]
         (core/install-handlers! w {:site #(reset! publication %)})
-        (let [t (binding [core/*world* w] (task (core/savepoint :site 0)))]
+        (let [t (core/with-world w (task (core/savepoint :site 0)))]
           (flush! publication some?)
           (let [p @publication
                 instance (core/instantiate p)

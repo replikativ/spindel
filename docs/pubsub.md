@@ -12,7 +12,7 @@ Create a stream with `s/stream`, capture its current tail with `s/position`, and
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [stream (s/stream)
             start (s/position stream)
             a (sq/into [] start)
@@ -38,7 +38,7 @@ Positions hold the remainder of the chain. Keep a reader's current position and 
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [input (s/stream)
             router (ps/pub (s/position input) :topic)
             errors (s/value (ps/sub router :error))]

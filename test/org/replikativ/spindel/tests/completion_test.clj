@@ -38,7 +38,7 @@
 (deftest an-idle-world-completes-at-release
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= 3 (core/value (task (+ 1 2)) 2000 ::timeout))))
      (is (not (core/complete? w)))
      (core/release-world! w)
@@ -48,7 +48,7 @@
 (deftest completion-waits-for-host-work-that-ignores-interruption
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/offload (stubborn stop started)))]
          (deref started 2000 nil)
          (core/release-world! w)
@@ -61,7 +61,7 @@
   ;; its run is not under the root scope's tasks (review 4A)
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [c (spin (core/offload (stubborn stop started)))
              u (core/observe! c (fn [_ _]))]
          (deref started 2000 nil)
@@ -73,10 +73,10 @@
 (deftest an-owner-completes-after-its-forks
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              child (core/fork! w)]
-         (binding [core/*world* child] (task (core/offload (stubborn stop started))))
+         (core/with-world child (task (core/offload (stubborn stop started))))
          (deref started 2000 nil)
          (core/release-world! w)           ; F2: releases the child (root-owned, weakly)
          (is (= ::timeout (core/await-complete w 100 ::timeout)) "the child's offload still runs")
@@ -88,7 +88,7 @@
 (deftest a-fork-effect-child-is-an-obligation-of-its-owner
   (checked
    (let [w (vworld) stop (promise) started (promise) kid (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [gate (core/deferred)
              t (task (let [[side child] (core/fork)]
                        (if (= side :child)
@@ -109,7 +109,7 @@
   [w]
   (let [c (core/fork! w)
         d (core/deferred c)]
-    (binding [core/*world* c] (task (await d)))
+    (core/with-world c (task (await d)))
     c))
 
 (deftest a-collected-child-ends-its-obligation
@@ -128,7 +128,7 @@
 (deftest an-unborn-instance-discarded-is-complete
   (let [w (core/world) pubs (atom {})]
     (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (task (core/savepoint :choose :b))
       (is (wait-until #(get @pubs :b)))
       (let [i (core/instantiate (get @pubs :b))]
@@ -143,7 +143,7 @@
   ;; child has no counterpart and must not wait for it
   (checked
    (let [w (vworld) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/offload (stubborn stop started)))]
          (deref started 2000 nil)
          (core/cancel-task! t)               ; cancelling: waits for the physical return
@@ -169,7 +169,7 @@
 (deftest a-fork-starts-with-its-own-ledger
   (checked
    (let [w (vworld) calls (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (core/on-complete w #(swap! calls inc))
        (core/signal 0)
        (let [child (core/fork! w)]
@@ -188,7 +188,7 @@
   ;; which waits for the host work (a cycle)
   (checked
    (let [w (vworld) child-done (promise) waiting (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/with-scope
                        (task (try (await (core/deferred)) (finally (deliver child-done :stopped))))
                        (core/offload (fn [] (deliver waiting true) (deref child-done 3000 :late)))))]
@@ -203,7 +203,7 @@
   ;; cancellation entry; a settled await does not suspend and is allowed
   (checked
    (let [w (vworld) seen (atom [])]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              done (core/deferred)
              _ (core/deliver! done :ready)
@@ -228,7 +228,7 @@
 
 (deftest idle-is-a-snapshot-not-completion
   (let [w (core/world) stop (promise) started (promise)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [parked (task (await (core/deferred)))]
         (is (wait-until #(core/idle? w)) "a task parked on a deferred leaves the world idle")
         (let [t (task (core/offload (stubborn stop started)))]
@@ -244,7 +244,7 @@
 (deftest a-ready-await-in-a-cancellation-finalizer-is-refused-explicitly
   ;; review finding 4: never a silently dropped continuation
   (let [w (core/world) seen (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [ready (core/deferred) _ (core/deliver! ready :r) started (promise)
             t (task (try (deliver started true) (await (core/deferred))
                          (finally (swap! seen conj :entered)
@@ -260,7 +260,7 @@
   ;; review finding 5: the owner's acknowledgement precedes the child's
   ;; subscribers
   (let [w (core/world) result (promise)]
-    (binding [core/*world* w] (core/signal 0))
+    (core/with-world w (core/signal 0))
     (let [child (core/fork! w)]
       (core/on-complete child #(future (deliver result (core/await-complete w 2000 ::timeout))))
       (core/release-world! w)
@@ -268,7 +268,7 @@
 
 (deftest a-child-completed-before-its-acceptance-is-acknowledged
   ;; review finding 2: ownership by another world queued behind its busy gate
-  (let [src (core/world) _ (binding [core/*world* src] (core/signal 0))
+  (let [src (core/world) _ (core/with-world src (core/signal 0))
         owner (core/fork! src) hold (promise) holding (promise)]
     (future (core/host-call! owner (fn [] (deliver holding true) (deref hold 5000 nil) nil)))
     (deref holding 2000 nil)
@@ -287,7 +287,7 @@
   ;; after the world completed
   (checked
    (let [w (vworld) seen (atom []) runs (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              c2 (spin (swap! runs inc) (* 10 (iv/get-new (track s))))
              attempt (fn [label f] (try (f) [label :accepted]
@@ -314,7 +314,7 @@
   (doseq [op [:observe :pin]]
     (checked
      (let [w (vworld)
-           s (binding [core/*world* w] (core/signal 1))
+           s (core/with-world w (core/signal 1))
            lk (aget ^objects w rw/W-LOCK)
            got (promise)]
        (hs/lock! lk)
@@ -340,7 +340,7 @@
   (doseq [op [:observe :pin]]
     (checked
      (let [w (vworld)
-           s (binding [core/*world* w] (core/signal 1))
+           s (core/with-world w (core/signal 1))
            got (promise)
            admit @#'core/admit-world!
            armed (atom true)
@@ -379,7 +379,7 @@
                        :hook (fn [world [op]]
                                (when (= :resource-ack op)
                                  (swap! acks update (core/world-id world) (fnil inc 0))))})
-        child (binding [core/*world* w]
+        child (core/with-world w
                 (let [t (task (core/sleep 60000))]
                   (core/host-call! w #(do (core/cancel-task! t) (core/fork! w)))))
         ;; The next host fork can cut the child's state before its first drain.
@@ -414,9 +414,9 @@
         d (core/deferred w)
         pub (promise)
         _ (core/install-handlers! w {:choose #(deliver pub %)})
-        t (binding [core/*world* w] (task (core/await d)))
+        t (core/with-world w (task (core/await d)))
         waiting (run-ids w)
-        sp-task (binding [core/*world* w] (task (inc (core/savepoint :choose nil))))
+        sp-task (core/with-world w (task (inc (core/savepoint :choose nil))))
         p (deref pub 2000 nil)
         parent (run-ids w)]
     (is (some? p))

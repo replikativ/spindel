@@ -42,13 +42,13 @@
      (testing (str "entered by " entry)
        (let [log (atom [])
              w (vworld)
-             s (binding [core/*world* w] (core/stream))
-             _ (binding [core/*world* w]
+             s (core/with-world w (core/stream))
+             _ (core/with-world w
                  (ltask (loop [] (core/sleep 15) (swap! log conj [:tick (wid)]) (recur))))
              _ (Thread/sleep 50)
              c (core/fork! w)]
          (case entry
-           :task-start (binding [core/*world* c] (task :x))
+           :task-start (core/with-world c (task :x))
            :swap-world (core/swap-world! c assoc :x 1)
            :stream-append (core/append! (core/in-world c s) 1))
          (Thread/sleep 120)
@@ -62,7 +62,7 @@
          w (vworld)
          entered (promise)
          reply (promise)
-         h (binding [core/*world* w]
+         h (core/with-world w
              (ltask (try (core/offload (fn [] (deliver entered true) (deref reply 15000 ::timeout)))
                          (swap! log conj [:replied (wid)])
                          (catch Throwable e (swap! log conj [:caught (wid) (ex-data e)]))
@@ -84,8 +84,8 @@
   (checked
    (let [log (atom [])
          w (vworld)
-         d (binding [core/*world* w] (core/deferred))
-         _ (binding [core/*world* w]
+         d (core/with-world w (core/deferred))
+         _ (core/with-world w
              (ltask (try (await d) (finally (swap! log conj [:finally (wid)])))))
          _ (settle)
          c (core/fork! w)]
@@ -101,12 +101,12 @@
   (checked
    (let [log (atom [])
          w (vworld)
-         d (binding [core/*world* w] (core/deferred))
-         _ (binding [core/*world* w]
+         d (core/with-world w (core/deferred))
+         _ (core/with-world w
              (ltask (try (await d) (finally (swap! log conj [:sibling-finally (wid)])))))
          _ (settle)
          child (promise)
-         _ (binding [core/*world* w]
+         _ (core/with-world w
              (task (let [[side c] (core/fork)]
                      (if (= :parent side)
                        (do (deliver child c) (await d))   ; its scope owns the child (F2)
@@ -124,9 +124,9 @@
   (checked
    (let [log (atom [])
          w (vworld)
-         d (binding [core/*world* w] (core/deferred))
-         h (binding [core/*world* w] (task (let [v (await d)] (swap! log conj [:got v (wid)]) v)))
-         _ (binding [core/*world* w] (task (core/sleep 250) (swap! log conj [:timer (wid)])))
+         d (core/with-world w (core/deferred))
+         h (core/with-world w (task (let [v (await d)] (swap! log conj [:got v (wid)]) v)))
+         _ (core/with-world w (task (core/sleep 250) (swap! log conj [:timer (wid)])))
          _ (settle)
          c (core/fork! w)]
      (core/deliver! (core/in-world c d) 7)
@@ -141,10 +141,10 @@
   (checked
    (let [log (atom [])
          w (vworld)
-         d (binding [core/*world* w] (core/deferred))
-         lh (binding [core/*world* w]
+         d (core/with-world w (core/deferred))
+         lh (core/with-world w
               (ltask (try (await d) (finally (swap! log conj [:loop-finally (wid)])))))
-         _ (binding [core/*world* w]
+         _ (core/with-world w
              (task (try (await lh)
                         (catch Throwable e (swap! log conj [:waiter (wid) (ex-data e)])))))
          _ (settle)
@@ -160,8 +160,8 @@
 (deftest waiters-and-joins-in-the-fork
   (checked
    (let [w (vworld)
-         d (binding [core/*world* w] (core/deferred))
-         lh (binding [core/*world* w] (ltask (await d)))
+         d (core/with-world w (core/deferred))
+         lh (core/with-world w (ltask (await d)))
          _ (settle)
          host-calls (atom 0)
          _ (core/value-async lh (fn [_ _] (swap! host-calls inc)))
@@ -181,7 +181,7 @@
   (checked
    (let [w (vworld)
          res (promise)
-         _ (binding [core/*world* w]
+         _ (core/with-world w
              (task-with {:fork-local true}
                         (let [a (task 1)
                               b (core/with-scope (task 2))
@@ -194,16 +194,16 @@
      (is (true? (core/fork-local? a)) "a child of a fork-local run")
      (is (true? (core/fork-local? b)) "a child inside its explicit scope")
      (is (false? (core/fork-local? ct)) "a task of a computation it created is not")
-     (is (false? (core/fork-local? (binding [core/*world* w] (task 1)))))
+     (is (false? (core/fork-local? (core/with-world w (task 1)))))
      (testing "the option in a computation body is refused"
        (is (= :fork-local
               (:spindel/invalid
-               (binding [core/*world* w]
+               (core/with-world w
                  (core/value (core/spin (try (task-with {:fork-local true} 1) nil
                                              (catch clojure.lang.ExceptionInfo e (ex-data e))))
                              1000 ::timeout))))))
      (testing "unknown options are refused"
-       (is (thrown? clojure.lang.ExceptionInfo (binding [core/*world* w] (task-with {:nope 1} 1)))))
+       (is (thrown? clojure.lang.ExceptionInfo (core/with-world w (task-with {:nope 1} 1)))))
      (done! w))))
 
 (deftest refusals
@@ -211,17 +211,17 @@
    (let [w (vworld)]
      (testing "(fork) in a fork-local run"
        (is (= :fork-local
-              (binding [core/*world* w]
+              (core/with-world w
                 (core/value (task-with {:fork-local true}
                                        (try (core/fork) nil
                                             (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e)))))
                             1000 ::timeout)))))
      (testing "detach of an unmarked task into a fork-local scope"
-       (let [scope (promise) inner (promise) d (binding [core/*world* w] (core/deferred))]
-         (binding [core/*world* w]
+       (let [scope (promise) inner (promise) d (core/with-world w (core/deferred))]
+         (core/with-world w
            (task-with {:fork-local true}
                       (let [s (core/open-scope!)] (deliver scope s) (await d) (core/close-scope-fx! s))))
-         (binding [core/*world* w]
+         (core/with-world w
            (task (deliver inner (task (await d))) (await d)))
          (let [k (deref inner 1000 ::timeout)]
            (core/detach! k (deref scope 1000 ::timeout))
@@ -230,8 +230,8 @@
            (is (false? (core/fork-local? k)) "it stays unmarked"))
          (core/deliver! d 1)))
      (testing "a local task detached to the root keeps its mark and is retired in a later fork"
-       (let [log (atom []) inner (promise) d (binding [core/*world* w] (core/deferred))]
-         (binding [core/*world* w]
+       (let [log (atom []) inner (promise) d (core/with-world w (core/deferred))]
+         (core/with-world w
            (task-with {:fork-local true}
                       (deliver inner (task (try (await d) (finally (swap! log conj [:fin (wid)])))))
                       (await d)))
@@ -250,7 +250,7 @@
    (let [w (vworld)
          pubs (atom [])
          _ (core/install-handlers! w {:sp (fn [pub] (swap! pubs conj pub))})
-         h (binding [core/*world* w] (task-with {:fork-local true} (inc (core/savepoint :sp 1))))]
+         h (core/with-world w (task-with {:fork-local true} (inc (core/savepoint :sp 1))))]
      (settle)
      (let [pub (first @pubs)]
        (is (true? (:fork-local pub)))
@@ -267,11 +267,11 @@
    (testing "a fork entered, then forked: the grandchild retires what the child started"
      (let [log (atom [])
            w (vworld)
-           d (binding [core/*world* w] (core/deferred))
-           _ (binding [core/*world* w] (ltask (try (await d) (finally (swap! log conj [:a (wid)])))))
+           d (core/with-world w (core/deferred))
+           _ (core/with-world w (ltask (try (await d) (finally (swap! log conj [:a (wid)])))))
            _ (settle)
            c (core/fork! w)
-           _ (binding [core/*world* c] (ltask (try (await (core/in-world c d)) (finally (swap! log conj [:b (wid)])))))
+           _ (core/with-world c (ltask (try (await (core/in-world c d)) (finally (swap! log conj [:b (wid)])))))
            _ (settle)
            gc (core/fork! c)]
        (core/release-world! gc)
@@ -287,10 +287,10 @@
            w (vworld)
            pubs (atom [])
            _ (core/install-handlers! w {:sp (fn [pub] (swap! pubs conj pub))})
-           d (binding [core/*world* w] (core/deferred))
-           _ (binding [core/*world* w] (ltask (try (await d) (finally (swap! log conj [:sib (wid)])))))
+           d (core/with-world w (core/deferred))
+           _ (core/with-world w (ltask (try (await d) (finally (swap! log conj [:sib (wid)])))))
            _ (settle)
-           h (binding [core/*world* w] (task (inc (core/savepoint :sp 1))))
+           h (core/with-world w (task (inc (core/savepoint :sp 1))))
            _ (settle)
            pub (first @pubs)
            inst (core/instantiate pub)]
@@ -307,11 +307,11 @@
   (checked
    (let [w (vworld)
          mb (promise)
-         d (binding [core/*world* w] (core/deferred))
-         _ (binding [core/*world* w]
+         d (core/with-world w (core/deferred))
+         _ (core/with-world w
              (ltask (deliver mb (core/mailbox)) (await d)))
          m (deref mb 1000 ::timeout)
-         taker (binding [core/*world* w]
+         taker (core/with-world w
                  (task (try (core/take! m) (catch Throwable e (ex-data e)))))
          _ (settle)
          c (core/fork! w)]
@@ -330,9 +330,9 @@
   ;; two-world entry of a never-entered child
   (checked
    (let [w (vworld)
-         sig (binding [core/*world* w] (core/signal 0))
-         d (binding [core/*world* w] (core/deferred))
-         _ (binding [core/*world* w] (ltask (await d)))
+         sig (core/with-world w (core/signal 0))
+         d (core/with-world w (core/deferred))
+         _ (core/with-world w (ltask (await d)))
          _ (settle)
          c (core/fork! w {:mergeable? true})]
      (core/write! (core/in-world c sig) 5)
@@ -344,8 +344,8 @@
 (deftest census-after-retirement
   (checked
    (let [w (vworld)
-         d (binding [core/*world* w] (core/deferred))
-         hs (binding [core/*world* w] (vec (for [_ (range 20)] (ltask (core/with-scope (await d))))))]
+         d (core/with-world w (core/deferred))
+         hs (core/with-world w (vec (for [_ (range 20)] (ltask (core/with-scope (await d))))))]
      (settle)
      (dotimes [_ 50]
        (let [c (core/fork! w)]
@@ -361,7 +361,7 @@
    (dotimes [i 100]
      (let [log (atom [])
            w (vworld)
-           _ (binding [core/*world* w]
+           _ (core/with-world w
                (ltask (try (core/offload (fn [] (Thread/sleep (rand-int 3)) :x))
                            (core/sleep (rand-int 3))
                            (finally (swap! log conj [:fin (wid)])))))
@@ -378,13 +378,13 @@
 (deftest a-retired-consuming-waiter-leaves-the-fifo
   (checked
    (let [w (vworld)
-         m (binding [core/*world* w] (core/mailbox))
-         sem (binding [core/*world* w] (core/semaphore 1))
-         d (binding [core/*world* w] (core/deferred))
-         _ (binding [core/*world* w] (task (core/acquire! sem) (await d) (core/sem-release! sem)))   ; holds the permit
+         m (core/with-world w (core/mailbox))
+         sem (core/with-world w (core/semaphore 1))
+         d (core/with-world w (core/deferred))
+         _ (core/with-world w (task (core/acquire! sem) (await d) (core/sem-release! sem)))   ; holds the permit
          _ (settle)
-         _ (binding [core/*world* w] (ltask (core/take! m)))
-         _ (binding [core/*world* w] (ltask (core/acquire! sem)))
+         _ (core/with-world w (ltask (core/take! m)))
+         _ (core/with-world w (ltask (core/acquire! sem)))
          _ (settle)
          c (core/fork! w)]
      (core/swap-world! c assoc :x 1)
@@ -400,9 +400,9 @@
   ;; its collection enters no world (no T19, no item before T28)
   (checked
    (let [w (vworld)
-         s (binding [core/*world* w] (core/signal 0))
-         d (binding [core/*world* w] (core/deferred))
-         _ (binding [core/*world* w] (ltask (await d)))
+         s (core/with-world w (core/signal 0))
+         d (core/with-world w (core/deferred))
+         _ (core/with-world w (ltask (await d)))
          _ (settle)
          c (core/fork! w)
          a ((fn [] (hs/weak (core/in-world c s))))]   ; an alias nobody keeps

@@ -20,13 +20,13 @@
   [opts f]
   #?(:clj (let [w (core/world opts)
                 p (promise)]
-            (try (binding [core/*world* w] (f w #(deliver p true)))
+            (try (core/with-world w (f w #(deliver p true)))
                  (is (true? (deref p 5000 false)) "the test completes")
                  (finally (core/release-world! w))))
      :cljs (async done*
                   (let [w (core/world opts)
                         done (fx/guard-done done*)]
-                    (binding [core/*world* w]
+                    (core/with-world w
                       (f w (fn [] (core/release-world! w) (js/setTimeout done 0))))))))
 
 (defn- text [m] (mock/dom (:discharge m) :container))

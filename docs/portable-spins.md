@@ -15,7 +15,7 @@ Here is the cart's definition. The signal holds prices in whole units. One spin 
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (defn cart [world]
-  (binding [s/*world* world]
+  (s/with-world world
     (let [prices (s/signal [3 5])
           subtotal (spin (reduce + (iv/get-new (track prices))))
           total (spin (+ 2 (await subtotal)))]
@@ -50,7 +50,7 @@ In the same namespace the quote is a task. It starts when created, waits for a d
 
 ```clojure
 (defn quote-once [world total ready]
-  (binding [s/*world* world]
+  (s/with-world world
     (task
       (await ready)
       (await total))))
@@ -59,7 +59,7 @@ In the same namespace the quote is a task. It starts when created, waits for a d
 Try this at either REPL after the cart prints 17.
 
 ```clojure
-(def ready (binding [s/*world* w] (s/deferred)))
+(def ready (s/with-world w (s/deferred)))
 (def quote-result (cart/quote-once w (:total basket) ready))
 (s/value-async quote-result report)
 (s/deliver! ready :ready)
@@ -74,7 +74,7 @@ A helper that computes a price from plain data can be an ordinary function. A he
 
 ```clojure
 (defn read-in-order [world handles]
-  (binding [s/*world* world]
+  (s/with-world world
     (spin
       (loop [xs (seq handles) values []]
         (if xs

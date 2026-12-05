@@ -82,7 +82,7 @@
 ;; 29: a task that never materializes its run scope (it creates nothing): complete at its
 ;; retirement; a host join after that fires at once.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (+ 1 2))]
       (prn :sample-29 (core/value t 2000 :timeout))
       (checkpoint! sc seen ws :settled)
@@ -96,7 +96,7 @@
 ;; (the closed scope, the child's run scope and the grandchild stay) until the host work stops.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}
       stop (promise) started (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [go (core/deferred)
           t (task (core/with-scope
                     (await (task (task (core/offload (stubborn stop started))) (await go) :child)))
@@ -116,7 +116,7 @@
 ;; 31a: a host join on a task parked on a deferred, then release-world!: T21 cancels the task,
 ;; which completes, and the join is delivered (before world completion).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           t (task (await d))
           joined (promise)]
@@ -133,7 +133,7 @@
 ;; delivered with the world.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) pubs (atom {})]
   (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task [:resumed (core/savepoint :choose :b)])]
       (loop [n 0] (when (and (< n 400) (not (get @pubs :b))) (Thread/sleep 5) (recur (inc n))))
       (let [pub (get @pubs :b)
@@ -154,7 +154,7 @@
 ;; 32: on-joined registered after release on a task already complete: delivered at once
 ;; (internal admission, no item).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task :done)]
       (prn :sample-32 (core/value t 2000 :timeout))
       (checkpoint! sc seen ws :settled)
@@ -171,7 +171,7 @@
 ;; item, no gate). :pending-joins counts live joins only; completion delivers the live one, and
 ;; the withdrawn one never fires.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           t (task (await d))
           kept (promise)

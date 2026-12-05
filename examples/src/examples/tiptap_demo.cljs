@@ -68,7 +68,7 @@
   (when-not @cleanup
     (let [world (core/world)
           content (core/signal world initial-html)
-          ctl (binding [core/*world* world]
+          ctl (core/with-world world
                 (render/render! (.getElementById js/document "app")
                                 (make-app-spin content (atom nil))
                                 (browser/make-dom-discharge js/document)))]

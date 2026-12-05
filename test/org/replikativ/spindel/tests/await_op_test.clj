@@ -11,7 +11,7 @@
 
 (defmacro in-world [[w & opts] & body]
   `(let [~w (core/world ~@opts)]
-     (binding [core/*world* ~w] ~@body)))
+     (core/with-world ~w ~@body)))
 
 (deftest values-errors-and-a-throwing-start
   (in-world [w]
@@ -22,7 +22,7 @@
                                   (core/value (task (await-op (fn [_ _] (throw (ex-info "start blew up" {}))))) 2000 ::timeout)))
             (testing "the op sees the originating world and the run's bindings"
               (is (= [true 7] (core/value (task (binding [*print-length* 7]
-                                                  (await-op (fn [res _] (res [(identical? w core/*world*) *print-length*])))))
+                                                  (await-op (fn [res _] (res [(identical? w (core/current-world)) *print-length*])))))
                                           2000 ::timeout))))
             (core/release-world! w)
             (is (true? (core/await-complete w 2000 ::timeout)))))
@@ -48,7 +48,7 @@
         ex (reify java.util.concurrent.Executor (execute [_ r] (.add held r)))
         starts (atom 0)
         w (core/world {:executor ex})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (await-op (fn [res _] (swap! starts inc) (res :ran))))]
         (core/cancel-task! t)
         (loop [] (when-let [r (.poll held)] (.run ^Runnable r) (recur)))
@@ -164,7 +164,7 @@
         w (core/world {:executor ex})
         events (atom [])
         resolved (promise) go (promise) hook-block (promise)]
-    (binding [core/*world* w]
+    (core/with-world w
       (core/on-complete w #(swap! events conj :complete))
       (let [t (task (await-op (hooked-op events hook-block resolved go)))
             start (run-next!)]
@@ -187,7 +187,7 @@
         w (core/world {:executor ex})
         events (atom [])
         resolved (promise) go (promise) hook-block (promise)]
-    (binding [core/*world* w]
+    (core/with-world w
       (core/on-complete w #(swap! events conj :complete))
       (let [t (task (await-op (hooked-op events hook-block resolved go)))
             start (run-next!)]
@@ -216,7 +216,7 @@
         a (core/world) b (core/world)
         under-a (promise)]
     (core/host-call! a (fn []
-                         (core/host! b (fn [] (binding [core/*world* b]
+                         (core/host! b (fn [] (core/with-world b
                                                 (task (offload (fn []
                                                                  (deliver under-a (.isHeldByCurrentThread
                                                                                    ^java.util.concurrent.locks.ReentrantLock
@@ -262,7 +262,7 @@
         go (promise)
         started (promise)
         payload (atom nil)
-        t (binding [core/*world* w]
+        t (core/with-world w
             (task (await-op (fn [res _]
                               (let [p (byte-array 1000)]
                                 (reset! payload (java.lang.ref.WeakReference. p))

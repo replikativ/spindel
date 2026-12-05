@@ -137,7 +137,7 @@
                      (core/value-async h (fn [v err?]
                                            (swap! out conj [tag (if err? :err v) (context cw h)]))))]
     (core/install-handlers! w {:choose (fn [p] (vreset! pub p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (dotimes [i 3]
         ;; l0: a task that completes in its first slice
         (deliver-to w (task i) [:l0 i])

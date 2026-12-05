@@ -50,7 +50,7 @@
 
 (defn- record [path mk-old mk-new & [hook]]
   (let [w (core/world {:verify? true :hook (or hook (verify/projecting-hook))})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (if (zero? (iv/get-new (track s))) (mk-old) (mk-new)))]
         (core/observe! c (fn [_ _]))
@@ -70,7 +70,7 @@
         (verify/delivery-coherence-hook nil))
 
 (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 0)
           c (spin (let [x (iv/get-new (track s))
                         ;; a fresh String per run: equal captures (§1.6), distinct identities
@@ -100,7 +100,7 @@
                          ^objects comp (aget run rw/R-OF)]
                      (aset comp rw/C-RESULT @raw)))
                  (log! w item))]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 0)
           c (spin (track s) (let [x (String. "same")] (reset! raw x) x))]
       (core/observe! c (fn [_ _]))
@@ -111,7 +111,7 @@
 
 (defn- observe-log [path setup]
   (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
-    (binding [core/*world* w]
+    (core/with-world w
       (setup)
       (spit-log path w))))
 
@@ -132,7 +132,7 @@
 ;; line so the traces remain short without dropping any projection fields.
 (defn- terminal-observe-log [path exercise]
   (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
-    (binding [core/*world* w]
+    (core/with-world w
       (exercise)
       (spit (str dir path) (str "[\n" (apply str (map #(str (pr-str %) "\n") (verify/log w))) "]\n")))))
 

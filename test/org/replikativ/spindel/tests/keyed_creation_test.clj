@@ -57,7 +57,7 @@
 ;; K1-K5: reorder, insert, remove, changed captures, duplicates
 
 (deftest k1-reorder-readopts-every-child
-  (let [w core/*world*
+  (let [w (core/current-world)
         items (core/signal [1 2 3 4 5])
         runs (atom {}) ids (atom [])
         c (keyed-parent items runs ids)
@@ -88,7 +88,7 @@
     (u)))
 
 (deftest k3-remove
-  (let [w core/*world*
+  (let [w (core/current-world)
         items (core/signal [1 2 3])
         never (core/deferred)
         log (atom [])
@@ -211,7 +211,7 @@
     (u)))
 
 (deftest k11-keyed-tasks
-  (let [w core/*world*
+  (let [w (core/current-world)
         items (core/signal [[1 :a] [2 :b]])
         never (core/deferred)
         log (atom [])
@@ -289,7 +289,7 @@
 ;; K13-K15: forks, savepoint instances, registered effects
 
 (deftest k13-a-fork-reorders-independently
-  (let [w core/*world*
+  (let [w (core/current-world)
         items (core/signal [1 2 3])
         runs (atom {}) ids (atom [])
         c (keyed-parent items runs ids)
@@ -318,7 +318,7 @@
     (core/release-world! frozen)))
 
 (deftest k14-a-savepoint-instance-continues-the-counts
-  (let [w core/*world* pubs (atom [])]
+  (let [w (core/current-world) pubs (atom [])]
     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
     (let [t (task (loop [i 0 acc []]
                     (if (= i 2)
@@ -487,7 +487,7 @@
                   r))]
     (is (= [ok ok] (now t)) "task-owned computation and task")
     (is (= [ok ok ok ok] (now c)) "computation-owned source, sequence, computation and task")
-    (let [w core/*world*
+    (let [w (core/current-world)
           p (proj w)
           created (set (keep #(when (#{:create-comp :create-comp-top :spawn :spawn-top :create-source :create-link}
                                      (first (:item %)))
@@ -528,7 +528,7 @@
   ;; no run completes (each parks on an empty mailbox): every write is a cut.
   ;; Runs 0 and 1 create a positional and a keyed child, run 2 nothing (an
   ;; empty suffix), run 3 both again.
-  (let [w core/*world*
+  (let [w (core/current-world)
         s (core/signal 0)
         mb (core/mailbox)
         runs (atom [])
@@ -559,7 +559,7 @@
 
 (deftest keyed-superseded-tasks-at-the-cut
   (testing "a keyed task nothing else retains is cancelled at the second cut"
-    (let [w core/*world*
+    (let [w (core/current-world)
           s (core/signal 0)
           never (core/deferred)
           log (atom [])
@@ -582,7 +582,7 @@
       (is (nil? (get-in (proj w) [:tasks k])))
       (u)))
   (testing "a keyed task another live computation awaits keeps running"
-    (let [w core/*world*
+    (let [w (core/current-world)
           s (core/signal 0)
           never (core/deferred)
           fin (core/deferred)
@@ -607,7 +607,7 @@
   ;; the run after the cut parks before creating, so C-ADOPT-K holds :a and
   ;; :b at the fork; the parent then adopts :a and drops :b, the fork adopts
   ;; :b and drops :a
-  (let [w core/*world*
+  (let [w (core/current-world)
         s (core/signal 0)
         mb (core/mailbox)
         c (spin (let [_ (iv/get-new (track s))
@@ -671,7 +671,7 @@
     (u)))
 
 (deftest keyed-task-path-and-sequence-capture-replacement
-  (let [w core/*world*
+  (let [w (core/current-world)
         s (core/signal [:p 0])
         never (core/deferred)
         log (atom [])
@@ -709,7 +709,7 @@
   ;; P3: checked after every commit, for the basis and the adoption basis
   ;; separately (duplicates are injected and removed inside one world item)
   (let [kv (or (ns-resolve 'org.replikativ.spindel.testing.verify 'key-violations) (constantly ::missing))
-        w core/*world*
+        w (core/current-world)
         c (spin (let [a (spin 1) b (spin 2)] (+ (await a) (await b))))
         u (core/observe! c (fn [_ _]))
         _ (is (= 3 (now c)))
@@ -738,7 +738,7 @@
 (deftest the-verify-hook-checks-rejected-basis-rows
   ;; Z#83: malformed C-REJ states injected into a computation with basis [a b]
   ;; (`pending?`: its run not completed) and undone inside one world item
-  (let [w core/*world*
+  (let [w (core/current-world)
         c (spin (let [a (spin 1) b (spin 2)] (+ (await a) (await b))))
         u (core/observe! c (fn [_ _]))
         _ (is (= 3 (now c)))
@@ -781,7 +781,7 @@
       acc)))
 
 (deftest a-restart-readopts-keyed-prefix-creations
-  (let [w core/*world*
+  (let [w (core/current-world)
         sel (core/signal 1)
         runs (atom {}) ids (atom [])
         c (spin (let [p (spin (swap! runs update :p (fnil inc 0)) :p)
@@ -822,7 +822,7 @@
     (u)))
 
 (deftest a-restart-readopts-keyed-tasks-sources-and-sequences
-  (let [w core/*world*
+  (let [w (core/current-world)
         sel (core/signal 1)
         never (core/deferred)
         log (atom [])
@@ -881,7 +881,7 @@
     (u)))
 
 (deftest a-key-missing-from-the-restarted-run-leaves-the-basis
-  (let [w core/*world*
+  (let [w (core/current-world)
         ks (atom [1 2 3])
         sel (core/signal 1)
         runs (atom {}) ids (atom [])
@@ -905,7 +905,7 @@
 (deftest a-fork-adopts-keyed-prefix-creations-from-its-copy
   ;; the restarted run parks on the take between its two keyed creations: :a
   ;; is readopted, :b still waits for its readoption when the world forks
-  (let [w core/*world*
+  (let [w (core/current-world)
         sel (core/signal :a)
         mb (core/mailbox)
         ids (atom [])
@@ -971,7 +971,7 @@
                                          (fn [v _ _] (core/with-key :s (if (odd? v) (core/mailbox) (core/signal 0)))) false [:scalar]]]
           capture captures]
     (testing (str label ", " (name capture) " capture")
-      (let [w core/*world*
+      (let [w (core/current-world)
             sel (core/signal 1)
             never (core/deferred)
             gen (atom 0) made (atom []) fins (atom 0)
@@ -996,7 +996,7 @@
 
 (deftest a-cut-during-the-restarted-run-drops-the-rejected-predecessor
   ;; the restarted run parks on the take after rejecting; rerun! cuts it
-  (let [w core/*world*
+  (let [w (core/current-world)
         sel (core/signal 1)
         never (core/deferred)
         mb (core/mailbox)
@@ -1044,7 +1044,7 @@
 (deftest a-fork-releases-its-copy-of-a-rejected-predecessor
   ;; the world forks while the restarted run is parked after the rejection
   ;; (the keyed predecessor still waits to leave the basis)
-  (let [w core/*world*
+  (let [w (core/current-world)
         sel (core/signal 1)
         never (core/deferred)
         mb (core/mailbox)
@@ -1106,7 +1106,7 @@
 
 (deftest a-changed-computation-capture-is-replaced-in-place-without-reject
   ;; W#5: a computation is never rejected; its new captures rerun it at its row
-  (let [w core/*world*
+  (let [w (core/current-world)
         sel (core/signal 1)
         ids (atom []) runs (atom 0)
         c (spin (let [cfg (vector 1)
@@ -1129,7 +1129,7 @@
   (let [acc (atom [])
         w (core/world {:verify? true :hook (verify/checking-hook acc)})
         fins (atom 0) made (atom [])
-        [sel mb c] (binding [core/*world* w]
+        [sel mb c] (core/with-world w
                      (let [sel (core/signal 1) never (core/deferred) mb (core/mailbox)]
                        [sel mb (spin (let [cfg (vector 1)
                                            t (core/with-key :t (fin-task cfg never fins))
@@ -1149,7 +1149,7 @@
     (is (empty? @acc) (str "Rule R divergences: " (vec (take 3 @acc))))))
 
 (deftest distinct-vanished-prefix-keys-release-at-each-completion
-  (let [w core/*world* key-input (atom 0) trigger (core/signal 0)
+  (let [w (core/current-world) key-input (atom 0) trigger (core/signal 0)
         c (spin (core/with-key (deref key-input) (spin :child))
                 ;; Tracking inside an open region forces a restart from the body.
                 (try (iv/get-new (track trigger)) (finally nil)))
@@ -1163,7 +1163,7 @@
     (is (empty? (:basis (adoption w c))))))
 
 (deftest a-restarted-body-releases-a-skipped-read
-  (let [w core/*world*
+  (let [w (core/current-world)
         read? (atom true)
         trigger (core/signal 0)
         c (spin (try (if (deref read?) (iv/get-new (track trigger)) :skipped)
@@ -1192,7 +1192,7 @@
                                    (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
                                                        (if (number? unread) unread (count unread))]))))})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [key-input (atom 0) trigger (core/signal 0) gate (core/deferred) fins (atom 0)
               a (core/signal 1) b (core/signal 2)
               c (spin (core/with-key (deref key-input) (fin-task :child gate fins))
@@ -1228,7 +1228,7 @@
       (finally (stop)))))
 
 (deftest an-unread-entry-expires-before-its-replacement-body-starts
-  (let [w core/*world* a (core/signal 1) tick (core/signal 0) gate (core/deferred)
+  (let [w (core/current-world) a (core/signal 1) tick (core/signal 0) gate (core/deferred)
         parked? (atom false) starts (atom 0)
         c (spin (swap! starts inc)
                 (if (deref parked?) (await gate)
@@ -1265,7 +1265,7 @@
       (finally (stop)))))
 
 (deftest expiry-can-fire-an-earlier-entry
-  (let [w core/*world* mode (atom :first) child (atom nil)
+  (let [w (core/current-world) mode (atom :first) child (atom nil)
         never (core/deferred) gate (core/deferred) ready (core/signal 1)
         trigger (core/signal 0) u (core/signal 0)
         c (spin (if (= :first (deref mode))
@@ -1292,7 +1292,7 @@
   (doseq [expiry? [false true]]
     (let [w (core/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
       (try
-        (binding [core/*world* w]
+        (core/with-world w
           (let [never (core/deferred) xh (atom nil) yh (atom nil)
                 d (spin (let [x (task (await never))] (reset! xh x) 11))
                 ds (core/observe! d (fn [_ _]))
@@ -1338,7 +1338,7 @@
   (doseq [n [1000 2000 4000]]
     (let [w (core/world {:slice-ms nil})]
       (try
-        (binding [core/*world* w]
+        (core/with-world w
           (let [signals (vec (repeatedly n #(core/signal 1)))
                 c (spin (loop [i 0 sum 0]
                           (if (= i n) sum
@@ -1360,7 +1360,7 @@
 (deftest a-stale-await-cannot-spawn
   (let [w (core/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [never (core/deferred) gate (core/deferred) ready (core/deferred)
               child (atom nil) spawned (atom 0)
               owner (spin (reset! child (task (await never))) :owner)
@@ -1379,8 +1379,8 @@
             (core/deliver! gate :go)
             (is (= 1 (now c)))
             (is (= 1 @spawned))
-            (let [events (verify/log core/*world*)
-                  cid (hid core/*world* c)
+            (let [events (verify/log (core/current-world))
+                  cid (hid (core/current-world) c)
                   stale (first (for [{[_ creditor run :as item] :item p :proj} events
                                      :when (and (= :dispatch (first item)) (= cid creditor)
                                                 (> (get-in p [:comps cid :epoch]) (get-in p [:runs run :epoch])))]
@@ -1391,7 +1391,7 @@
       (finally (core/release-world! w)))))
 
 (deftest invalid-idle-demand-dispatches-with-no-remaining-deps
-  (let [w core/*world* s (core/signal 1) c (spin (iv/get-new (track s)))
+  (let [w (core/current-world) s (core/signal 1) c (spin (iv/get-new (track s)))
         cid (hid w c)
         first-stop (core/observe! c (fn [_ _]))]
     (is (= 1 (now c)))
@@ -1436,7 +1436,7 @@
       (finally (stop)))))
 
 (deftest a-retired-unfinished-first-run-is-still-a-predecessor
-  (let [w core/*world* gate (core/deferred) c (spin (await gate))
+  (let [w (core/current-world) gate (core/deferred) c (spin (await gate))
         cid (hid w c) stop (core/observe! c (fn [_ _]))]
     (stop)
     (let [stop-again (core/observe! c (fn [_ _]))]

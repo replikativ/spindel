@@ -59,7 +59,7 @@
 (deftest a-counted-fork-keeps-its-owner-scope
   (checked
    (let [w (vworld) kid (promise) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [pgate (core/deferred)
              t (forking-task kid identity pgate (core/offload (stubborn stop started)))
              child (deref kid 2000 nil)
@@ -86,7 +86,7 @@
   ;; collected (C1 R2) and its owner runs [:owned-done]
   (checked
    (let [w (vworld) kid (promise) parked (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [pgate (core/deferred)
              t (forking-task kid (fn [c] (java.lang.ref.WeakReference. c)) pgate
                              (core/external (fn [_complete!] (deliver parked true) nil)))
@@ -108,7 +108,7 @@
 (deftest a-host-fork-inherits-and-drains-counts
   (checked
    (let [w (vworld) kid (promise) stop (promise) started (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [pgate (core/deferred)
              t (forking-task kid identity pgate (core/offload (stubborn stop started)))
              _ (deref kid 2000 nil)
@@ -143,7 +143,7 @@
   ;; runs before [:owned-done], which alone may complete the world
   (checked
    (let [w (vworld) kid (promise) go (promise) spinning (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [pg (core/deferred)
              _t (task (let [[side child] (core/fork)]
                         (if (= side :child)
@@ -173,7 +173,7 @@
   (checked
    (let [w (vworld) kid (promise) stop (promise) started (promise) pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [pgate (core/deferred)
              t (forking-task kid identity pgate (core/offload (stubborn stop started)))
              _ (deref kid 2000 nil)
@@ -187,7 +187,7 @@
              i (core/instantiate p)]
          (is (= #{sid} (:normalize (counts i))) "the basis, and so the instance, inherits the count")
          (core/activate! i 1)
-         (is (= 2 (binding [core/*world* i] (core/value (core/in-world i b) 2000 ::timeout))))
+         (is (= 2 (core/with-world i (core/value (core/in-world i b) 2000 ::timeout))))
          (is (= #{} (:normalize (counts i))))
          (is (some #{[:normalize]} (items i)))
          (is (true? (core/await-joined (core/in-world i t) 2000 ::timeout)))
@@ -202,7 +202,7 @@
   (checked
    (let [w (vworld) pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [c (core/fork! w)
              _ (task (core/savepoint :choose :b))
              _ (eventually #(get @pubs :b))

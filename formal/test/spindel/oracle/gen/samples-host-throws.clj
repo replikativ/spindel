@@ -28,7 +28,7 @@
 (defn- f [^objects row i] (aget row (int i)))
 (defn- queued [w] (count (seq (f w rw/W-INGRESS))))
 (defn- wait-until [g] (loop [n 400] (or (g) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
-(defn- in [w g] (binding [core/*world* w] (g)))
+(defn- in [w g] (core/with-world w (g)))
 
 (defn- under-gate
   "`(g)` while holding `w`'s gate, without running a turn; queued work is

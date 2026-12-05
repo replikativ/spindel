@@ -24,7 +24,7 @@
 
 ;; 80
 (let [acc (atom []) w (vworld acc)
-      [s c] (binding [core/*world* w]
+      [s c] (core/with-world w
               (let [s (core/signal 0)]
                 [s (spin (let [v (iv/get-new (track s))]
                            (if (< v 2) (+ v (await (spin 1))) v)))]))]

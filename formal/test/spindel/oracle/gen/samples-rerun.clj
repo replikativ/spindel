@@ -9,7 +9,7 @@
 (defn sample! [n scenario]
   (let [errors (atom [])
         w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook errors))})]
-    (try (binding [core/*world* w] (scenario))
+    (try (core/with-world w (scenario))
          (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 :timeout)))
     (assert (empty? @errors) @errors)
@@ -43,7 +43,7 @@
 (defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
 (let [errors (atom [])
       w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook errors))})
-      c (binding [core/*world* w] (spin 1))
+      c (core/with-world w (spin 1))
       _ (assert (= 1 (core/value c 2000 :timeout)))
       lk (rw/g w rw/W-LOCK)
       queued #(count (seq (rw/g w rw/W-INGRESS)))]

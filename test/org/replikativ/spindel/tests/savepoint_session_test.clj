@@ -26,7 +26,7 @@
          pubs (atom [])
          src (core/fork! root)]
      (core/install-handlers! src {:s (fn [p] (swap! pubs conj p))})
-     (let [t (binding [core/*world* src] (task (inc (core/savepoint :s nil))))]
+     (let [t (core/with-world src (task (inc (core/savepoint :s nil))))]
        (settle)
        (let [p (first @pubs)
              i (doto (core/instantiate p root) (core/activate! 41))]
@@ -43,7 +43,7 @@
          cleaned (atom [])
          src (core/fork! root)]
      (core/install-handlers! src {:s (fn [p] (swap! pubs conj p))})
-     (let [t (binding [core/*world* src]
+     (let [t (core/with-world src
                (task (try (* 10 (core/savepoint :s nil))
                           (finally (swap! cleaned conj :finally)))))]
        (settle)
@@ -68,7 +68,7 @@
    (let [w (vworld)
          pubs (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (core/savepoint :s 1)))]
          (settle)
          (let [p (first @pubs)]
@@ -93,7 +93,7 @@
 (deftest effect-sites-carry-key-and-frame
   (reset! seen [])
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (loop [i 0] (when (< i 2) (probe) (recur (inc i))))
                     (core/await (task (probe)))
                     :done)]
@@ -108,7 +108,7 @@
   (reset! seen [])
   (let [w (core/world) pubs (atom [])]
     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (probe) (core/savepoint :s nil) (probe) :ok)]
         (settle)
         (let [p (first @pubs)

@@ -385,7 +385,7 @@
         (throw (ex-info "A savepoint session runs one computation" {:type ::already-started})))
       (let [root (:root s)
             hs (handlers-now root nil)
-            t (binding [core/*world* root] (f))]
+            t (core/with-world root (f))]
         (reset! (:task s) t)
         ;; With the root released meanwhile, this delivers its end at once and
         ;; the driver's continuation runs here (`complete-now`), before the

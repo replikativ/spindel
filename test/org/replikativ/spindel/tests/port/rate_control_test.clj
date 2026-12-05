@@ -6,7 +6,7 @@
             [org.replikativ.spindel.combinators :refer [debounce throttle sample relieve timeout timer accumulate]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
-(use-fixtures :each (fn [f] (binding [core/*world* (core/world)] (f))))
+(use-fixtures :each (fn [f] (core/with-world (core/world) (f))))
 
 (defn- elapsed-ms [f]
   (let [start (System/currentTimeMillis) v (f)]
@@ -81,7 +81,7 @@
   (let [s (core/signal 0)
         history (accumulate s (fn [vs interval] (conj (or vs []) (iv/get-new interval))))
         stop (core/observe! history (fn [_ _]))
-        child (core/fork! core/*world*)]
+        child (core/fork! (core/current-world))]
     (try
       (let [ch (core/in-world child history)
             cs (core/in-world child s)
@@ -113,7 +113,7 @@
   ;; publishes its result directly without an intermediate atom write.
   (let [source (core/deferred)
         latest (relieve source)
-        child (core/fork! core/*world*)
+        child (core/fork! (core/current-world))
         child-source (core/in-world child source)
         parent-value (Object.) child-value (Object.)
         parent-published (promise) child-finished (promise)

@@ -66,7 +66,7 @@
   ;; `binding` spanning an effect holds after it, whichever thread resumes
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'d d}})
          _ (ev w ctx "(def ^:dynamic *x* :root)")
          inner (ev w ctx "(task (binding [*x* :inner] (let [a *x*] (await d) [a *x*])))")
@@ -82,7 +82,7 @@
   ;; port of sci-await-registers-and-cancels-in-the-owning-spin
   (checked
    (let [w (s/vworld)
-         gate (binding [core/*world* w] (core/deferred))
+         gate (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'gate gate}})
          t (ev w ctx "(def cleaned (atom [])) (task (try (await gate) (finally (swap! cleaned conj :cleaned))))")]
      (Thread/sleep 20)
@@ -101,7 +101,7 @@
 (deftest with-scope-cancels-what-it-still-owns
   (checked
    (let [w (s/vworld)
-         gate (binding [core/*world* w] (core/deferred))
+         gate (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'gate gate}})]
      (is (= :done (ev w ctx "(def n (atom 0))
                              @(task (with-scope (task (try (await gate) (finally (swap! n inc)))) (sleep 1) :done))")))
@@ -111,11 +111,11 @@
 (deftest a-computation-reruns-from-sci
   (checked
    (let [w (s/vworld)
-         x (binding [core/*world* w] (core/signal 1))
+         x (core/with-world w (core/signal 1))
          ctx (s/interpreter {:bindings {'x x}})
          c (ev w ctx "(spin (* 2 (:new (track x))))")]
      (is (= 2 (v c)))
-     (binding [core/*world* w] (core/write! x 5))
+     (core/with-world w (core/write! x 5))
      (is (= 10 (v c)))
      (core/release-world! w))))
 
@@ -263,7 +263,7 @@
   ;; try, SCI wraps a throw with its location; the handler gets the throw
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'d d}})
          t (ev w ctx "(task (try (await d) (throw (ex-info \"x\" {:tag :x})) (catch Exception e (:tag (ex-data e)))))")]
      (core/deliver! d 1)

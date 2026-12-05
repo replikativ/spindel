@@ -7,9 +7,9 @@
 (defn -main []
   (let [w (core/world)
         out (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [a (core/atom 0) seen (atom [])]
-        (core/host-call! w #(binding [core/*world* nil]
+        (core/host-call! w #(core/with-world nil
                             (add-watch a :k (fn [_ _ o n] (swap! seen conj [o n])))))
         (swap! a inc)
         (assert (= [[0 1]] @seen))
@@ -18,8 +18,8 @@
           (swap! a (fn [v] (swap! b inc) (inc v)))
           (assert (= 1 @b)))
         (let [other (core/world)
-              b (binding [core/*world* other] (core/atom :other))]
-          (binding [core/*world* other]
+              b (core/with-world other (core/atom :other))]
+          (core/with-world other
             (assert (contains? (try (reset! a :wrong) {} (catch :default e (ex-data e))) :spindel/missing-state))
             (assert (= :other @b)))))
       (let [p (comb/parallel (spin 10) (spin 20))]

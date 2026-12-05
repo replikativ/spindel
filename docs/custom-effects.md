@@ -12,7 +12,7 @@
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (s/value
        (s/task
          [(checked-divide 12 3)

@@ -20,7 +20,7 @@
 
 ;; P1: a computation awaits any over two signals (both read at once): first fills, the second?
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s1 (core/signal 1) s2 (core/signal 2)
           c (spin (core/await-any [s1 s2]))]
       (prn :p1 (core/value c 2000 :timeout))
@@ -30,7 +30,7 @@
 
 ;; P2: a task awaits all over [failing task, long task]: fail-fast, the long task is a loser
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred) e (core/deferred)
           t (task (let [a (task (do (await d) (throw (ex-info "boom" {}))))
                         b (task (await e))]
@@ -44,7 +44,7 @@
 
 ;; P3: a task awaits all over [already-failed task, long task] (fast path)
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [e (core/deferred)
           t (task (let [a (task (throw (ex-info "boom" {})))
                         _ (try (await a) (catch Exception _ nil))
@@ -57,7 +57,7 @@
 
 ;; P4: a computation awaits all over [signal, failing computation] (fast path in a computation)
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s1 (core/signal 1)
           f (spin (throw (ex-info "bad" {})))
           _ (try (core/value f 2000 :timeout) (catch Exception _ nil))

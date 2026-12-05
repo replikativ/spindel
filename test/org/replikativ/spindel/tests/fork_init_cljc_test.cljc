@@ -40,7 +40,7 @@
                                     (swap! refusals conj (:spindel/invalid (ex-data e))))))
                            (swap! children conj (core/fork! other)))
                          :between-slices (swap! children conj (core/fork! w)))))
-          (let [writer (binding [core/*world* w] (task (core/write! signal :in-slice) :done))
+          (let [writer (core/with-world w (task (core/write! signal :in-slice) :done))
                 outcome (atom nil)]
             (core/value-async writer #(reset! outcome [%1 %2]))
             (flush! outcome some?)
@@ -89,7 +89,7 @@
               events (atom [])
               observed (atom nil)
               children (atom [])
-              target (binding [core/*world* a] (core/spin (swap! events conj :a-debtor) :ready))]
+              target (core/with-world a (core/spin (swap! events conj :a-debtor) :ready))]
           (try
             (add-watch b-signal :fork-a
                        (fn [& _]
@@ -98,7 +98,7 @@
                                 (swap! events conj (:spindel/invalid (ex-data e)))))
                          (core/value-async target #(reset! observed [%1 %2]))
                          (swap! events conj :leave-b-watch)))
-            (binding [core/*world* b]
+            (core/with-world b
               (task (core/await gate) (core/write! b-signal 1)))
             (flush!)
             (let [wake-b (fn []
@@ -108,7 +108,7 @@
                            (swap! children conj (core/fork! b))
                            (swap! events conj :leave-b))]
               (add-watch a-signal :wake-b (fn [& _] (wake-b)))
-              (binding [core/*world* a]
+              (core/with-world a
                 (task (if from-watch? (core/write! a-signal 1) (wake-b))
                       (swap! events conj :leave-a-writer))))
             (flush! observed some?)
@@ -169,7 +169,7 @@
                   w (core/world {:verify? true})
                   cid (atom nil)
                   c (core/host-call! w (fn []
-                                         (binding [core/*world* w]
+                                         (core/with-world w
                                            (task (child-slice w (fn [id st]
                                                                   (is (= @cid id) "the child's copy of the task")
                                                                   (is (= {:k :held} st) "sees its initial state")
@@ -186,7 +186,7 @@
             (let [finish (finisher done 2000)
                   w (core/world {:inline? false :verify? true})
                   ;; queued before the fork: the fork item finds the task runnable
-                  _ (binding [core/*world* w]
+                  _ (core/with-world w
                       (task (child-slice w (fn [id st]
                                              (is (= [id] (fork-ids w)) "the queued fork item committed")
                                              (is (member? w id) "published")

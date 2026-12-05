@@ -46,11 +46,11 @@
   the hooks that re-run. All cleanups of a commit run before any setup of
   it. A setup or cleanup that throws is reported (:dom/effect-error) and the
   commit goes on; a throwing setup registers no cleanup and is retried only
-  for a new fn. Effects run with core/*world* bound to the mount's world and
+  for a new fn. Effects run with `core/with-world` of the mount's world and
   may write its sources; the writes propagate after the item.
 
   Event handlers (addendum §3.8.9-§3.8.10): the mount registers every
-  :on-* handler wrapped so that it runs with core/*world* bound to the
+  :on-* handler wrapped so that it runs under `core/with-world` of the
   mount's world (what `batch` captures); the attr cache keeps the raw fn
   for diffing. After a handler on a controlled element (committed :value or
   :checked) returns, the wrapper restores the element's DOM property to the
@@ -200,11 +200,11 @@
 (defn- released? [x] (boolean (:spindel/released (ex-data x))))
 
 (defn- run-user!
-  "Calls `(f)`, user code of the mount, with core/*world* bound to the
+  "Calls `(f)`, user code of the mount, under `core/with-world` of the
    mount's world. A throw is reported (:dom/effect-error) and recorded
    under test collection. Returns [true value] or [false nil]."
   [m addr kind f]
-  (try [true (binding [core/*world* (:world @m)] (f))]
+  (try [true (core/with-world (:world @m) (f))]
        (catch #?(:clj Throwable :cljs :default) t
          (log/error :dom/effect-error {:addr addr :kind kind :error t})
          (disch/record-violation! :effect-error {:addr addr :kind kind :error t})
@@ -576,7 +576,7 @@
    then the controlled-input restore."
   [m el f]
   (fn [e]
-    (let [r (binding [core/*world* (:world @m)] (f e))]
+    (let [r (core/with-world (:world @m) (f e))]
       (restore-controlled! m e el)
       r)))
 
@@ -669,7 +669,7 @@
   (let [[old _] (swap-vals! m assoc :posted? false :next nil)]
     (when-let [[v err?] (:next old)]
       (when-not (ignores? (:phase old))
-        (binding [core/*world* (:world old)]
+        (core/with-world (:world old)
           (cond err? (show-error! m v)
                 (some? v) (commit! m v)))))
     (restore-pending! m)))
@@ -725,7 +725,7 @@
   ([container h discharge] (render! container h discharge {}))
   ([container h discharge {:keys [world]}]
    (let [w (or world (core/current-world)
-               (throw (ex-info "render!: no world (bind core/*world* or pass :world)" {})))
+               (throw (ex-info "render!: no world (use core/with-world or pass :world)" {})))
          m (atom {:world w :root h :container container
                   :phase :pending :request nil :busy false
                   :current-vdom nil :store (cache/new-store)
@@ -733,7 +733,7 @@
                   :next nil :posted? false :restore-pending []
                   :rev (new-rev)})
          _ (swap! m assoc :discharge (mount-discharge discharge m))
-         u (binding [core/*world* w] (core/observe! h (fn [v err?] (deliver! m v err?))))
+         u (core/with-world w (core/observe! h (fn [v err?] (deliver! m v err?))))
          ;; the fn holds the root's row (through its edge): dropped once used
          [old _] (swap-vals! m #(if (:unobserved? %) % (assoc % :unobserve u)))]
      (when (:unobserved? old) (u))
@@ -752,4 +752,4 @@
       before it. If the body throws, its earlier writes stay."
      [& body]
      `(let [w# (core/current-world)]
-        (core/host! w# (fn [] (binding [core/*world* w#] ~@body))))))
+        (core/host! w# (fn [] (core/with-world w# ~@body))))))

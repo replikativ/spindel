@@ -632,7 +632,7 @@
                           (let [w (@worlds world)
                                 reply (volatile! nil)]
                             (core/host! w (fn []
-                                          (binding [core/*world* w]
+                                          (core/with-world w
                                             (vreset! reply
                                                      (try
                                                        (execute! state w cmd)

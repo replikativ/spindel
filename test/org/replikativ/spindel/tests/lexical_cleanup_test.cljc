@@ -28,7 +28,7 @@
         inner (ex-info "inner" {})
         outer (ex-info "outer" {})
         seen (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task
                (try
                  (try (throw body)
@@ -97,7 +97,7 @@
                                          (fn [ok _]
                                            (reset! ack ok)
                                            #(swap! detached inc)))]
-          (binding [core/*world* w]
+          (core/with-world w
             (let [t (task (try (try :value
                                     (finally
                                       (swap! events conj :enter)
@@ -146,7 +146,7 @@
                                            (reset! ack ok)
                                            nil))
               events (atom [])]
-          (binding [core/*world* w]
+          (core/with-world w
             (let [t (task (try :body
                                (finally
                                  (let [result (try (core/await-finalization op)
@@ -181,7 +181,7 @@
                                                  (ok :ready)
                                                  #(swap! detaches inc)))]
         (doseq [world [child w w]]
-          (binding [core/*world* world]
+          (core/with-world world
             (task (try :value
                        (finally
                          (let [x (try (core/await-finalization op)
@@ -204,7 +204,7 @@
             events (atom [])
             joined (atom false)
             op (core/cleanup-operation w target (fn [ok _] (reset! ready ok) nil))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [d (core/deferred)
                 t (task (try (core/await d)
                              (finally
@@ -237,7 +237,7 @@
             releases (atom [])
             published (atom [])
             op (core/cleanup-operation w target (fn [ok _] (reset! ready ok) nil))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [source (core/signal 0)
                 c (spin (let [epoch (iv/get-new (track source))]
                           (try epoch (finally (core/await-finalization op) (swap! releases conj epoch)))))
@@ -258,7 +258,7 @@
       (let [w (core/world {:slice-ms 0 :verify? true})
             inner (ex-info "inner" {})
             outer (ex-info "outer" {})]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [d (core/deferred)]
             (task (try (try (core/await d) (finally (throw inner)))
                        (finally (throw outer))))))
@@ -282,7 +282,7 @@
                                            (swap! starts inc)
                                            (when settles-first? (ok :ready))
                                            (throw failure)))]
-          (binding [core/*world* w]
+          (core/with-world w
             (dotimes [_ 2]
               (task (try :body
                          (finally
@@ -308,7 +308,7 @@
       (let [w (core/world {:slice-ms 0}) target (core/fork! w)
             ok (atom nil) events (atom [])
             op (core/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [t (task (recovering (closing op)) (swap! events conj :suffix))
                 result (reply t)]
             (core/cancel-task! t)
@@ -326,7 +326,7 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) events (atom [])]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [r (reply
                    (task
                     (try
@@ -346,7 +346,7 @@
 
 (deftest pure-inline-finally-in-a-cleanup-clause
   (let [w (core/world {:slice-ms 0}) events (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [r (reply (task (try :body
                                 (finally (try (swap! events conj :inner)
                                               (finally (swap! events conj :exit)))))))]
@@ -360,7 +360,7 @@
       (let [p (core/world {:slice-ms 0}) w (core/fork! p) target (core/fork! p {:owner w})
             token (nth (first (rows/g w rows/W-LINEAGE)) 3)
             ok (atom nil) op (core/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
-        (binding [core/*world* w]
+        (core/with-world w
           (core/observe! (spin (try :body (finally (core/await-finalization op)))) (fn [_ _])))
         (flush!)
         (core/release-world! w)
@@ -380,7 +380,7 @@
             seen (atom []) starts (atom 0)
             op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :closed))))
             observe (fn [] (task (try :body (finally (swap! seen conj (core/await-finalization op))))))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [a (reply (observe)) b (reply (observe))]
             (core/release-world! child)
             (flush! child)
@@ -398,7 +398,7 @@
       (let [w (core/world {:slice-ms 0 :budget 1}) target (core/fork! w)
             ok (atom nil) visits (atom 0)
             op (core/cleanup-operation w target (fn [f _] (reset! ok f) nil))
-            tasks (binding [core/*world* w]
+            tasks (core/with-world w
                     (mapv (fn [_] (task (try :body (finally (try (core/await-finalization op)
                                                                  (catch #?(:clj Throwable :cljs :default) _
                                                                    (swap! visits inc))))))) (range 5)))]
@@ -427,11 +427,11 @@
                                         parent (fn [done _] (reset! ready done) nil))))]
         (is (refused? parent))
         (with-redefs [host/execute-or! (fn [_ _ f] (f))]
-          (let [resource (binding [core/*world* child] (reply (task (core/await-op start))))]
+          (let [resource (core/with-world child (reply (task (core/await-op start))))]
             (flush!)
             (is (some? @capability))
             (when @capability
-              (let [observed (binding [core/*world* parent]
+              (let [observed (core/with-world parent
                                (reply (task (try :protected (finally (core/await-finalization @capability))))))]
                 (flush!)
                 (is (nil? @observed))
@@ -448,7 +448,7 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) child (core/fork! w) starts (atom 0)
             op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (ok :ready) nil))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [opts (reply (task (core/task-with (try {} (finally (core/await-finalization op))) :child) :outer))
                 init (reply (task (core/aseq [s (try 0 (finally (core/await-finalization op)))] nil) :outer))]
             (doseq [result [opts init]] (flush! result some?))
@@ -460,7 +460,7 @@
 
 (deftest finalizer-cannot-demand-through-host-wait
   (let [w (core/world {:slice-ms 0}) events (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [cold (spin (swap! events conj :demand))
             r (reply (task (try :body (finally (core/value-async cold (fn [_ _] (swap! events conj :callback)))))))]
         (is (= :finalizer (:spindel/invalid (ex-data (first @r)))))
@@ -474,7 +474,7 @@
             op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :closed))))]
         (core/release-world! child)
         (flush! child)
-        (let [r (binding [core/*world* w] (reply (task (try :body (finally (core/await-finalization op))))))]
+        (let [r (core/with-world w (reply (task (try :body (finally (core/await-finalization op))))))]
           (flush! r some?)
           (is (= [:body false] @r))
           (is (= 1 @starts)))
@@ -490,7 +490,7 @@
                                                  (let [withdraw (core/on-complete child #(ok :closed))]
                                                    (reset! registered true)
                                                    withdraw)))
-            r (binding [core/*world* w] (reply (task (try :body (finally (core/await-finalization op))))))]
+            r (core/with-world w (reply (task (try :body (finally (core/await-finalization op))))))]
         (flush! registered true?)
         (is (core/transfer! child root))
         (is (false? (core/transfer! w child)))
@@ -506,10 +506,10 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) publication (atom nil)
             _ (core/install-handlers! w {:site #(reset! publication %)})
-            t (binding [core/*world* w] (task (core/savepoint :site 0)))]
+            t (core/with-world w (task (core/savepoint :site 0)))]
         (flush!)
         (let [p @publication instance (core/instantiate p)
-              cold (binding [core/*world* w] (spin :cold))]
+              cold (core/with-world w (spin :cold))]
           (doseq [[label f] [[:observe #(core/observe! cold (fn [_ _]))]
                              [:pin #(core/pin! cold)]
                              [:join #(core/on-joined t (fn []))]
@@ -526,7 +526,7 @@
           (flush! w))))))
 
 (deftest host-admission-entries-enforce-the-finalizer-domain
-  (check-host-admissions (fn [w f] (binding [core/*world* w] (task (try :body (finally (f))))))))
+  (check-host-admissions (fn [w f] (core/with-world w (task (try :body (finally (f))))))))
 
 (deftest terminal-target-with-unpublished-result-shares-registration
   (with-turns
@@ -535,7 +535,7 @@
             callback (atom nil) starts (atom 0)
             op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (reset! callback ok) nil))
             observe (fn [] (reply (task (try :body (finally (core/await-finalization op))))))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [first-wait (observe)]
             (flush! callback some?)
             (core/release-world! child)
@@ -577,7 +577,7 @@
             waiting (reply (wait-task w op))
             host! core/host!]
         (core/install-handlers! root {:p #(reset! pub %)})
-        (let [source (binding [core/*world* root] (task (core/savepoint :p 0)))]
+        (let [source (core/with-world root (task (core/savepoint :p 0)))]
           (flush! registered true?)
           (flush! pub some?)
           (let [candidate (case kind
@@ -616,7 +616,7 @@
                       (when (= last-event :hook-return) (core/on-cancel! (fn [] nil)))
                       (when (= last-event :start-return) (@during-start)))]
           (with-redefs [host/execute-or! (fn [_ _ f] (swap! physical conj f))]
-            (let [native (binding [core/*world* target] (task (core/await-op start {:detach true})))
+            (let [native (core/with-world target (task (core/await-op start {:detach true})))
                   detach! (fn []
                             (is (core/transfer! target root))
                             (core/cancel-task! native)
@@ -653,13 +653,13 @@
         (flush! w)))))
 
 (defn- native-wait [w op]
-  (binding [core/*world* w] (task (try :body (finally (core/await-finalization op))))))
+  (core/with-world w (task (try :body (finally (core/await-finalization op))))))
 
 (deftest all-owner-installations-preserve-joins
   (doseq [kind [:instance :consume :fork]] (check-owner-reservation native-wait kind)))
 
 (deftest finalizers-cannot-submit-deferred-host-ingress
-  (check-deferred-ingress (fn [w f] (binding [core/*world* w] (task (try :body (finally (f))))))))
+  (check-deferred-ingress (fn [w f] (core/with-world w (task (try :body (finally (f))))))))
 
 (deftest native-detachment-is-not-physical-completion (check-detached-terminal native-wait))
 (deftest reentrant-receipts-identify-their-own-transition (check-reentrant-receipts native-wait))
@@ -669,7 +669,7 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) t (core/fork! w) seen (atom []) starts (atom 0)
             op (core/cleanup-operation w t (fn [_ _] (swap! starts inc)))
-            r (binding [core/*world* w]
+            r (core/with-world w
                 (reply (task (try :body
                                   (finally
                                     (try (binding [*cleanup-test-binding* :inside] (core/await-finalization op))
@@ -789,7 +789,7 @@
        (fn [flush!]
          (let [w (core/world) target (core/fork! w) op (core/cleanup-operation w target (fn [_ _] nil))
                seen (atom nil)
-               h (binding [core/*world* w]
+               h (core/with-world w
                    (task (try :body
                               (finally
                                 (try (let []
@@ -811,7 +811,7 @@
         (let [owner (core/world {:slice-ms 0 :verify? true}) caller (if local? owner (core/world {:slice-ms 0}))
               session (sp/open! owner {:seed 0})
               p (atom nil) _ (core/install-handlers! owner {:p #(reset! p %)})
-              target (binding [core/*world* owner] (task (core/savepoint :p :payload)))
+              target (core/with-world owner (task (core/savepoint :p :payload)))
               answer (reply target)
               _ (flush! p some?)
               pub @p
@@ -865,9 +865,9 @@
     (with-turns
       (fn [flush!]
         (let [w (core/world {:slice-ms 0}) seen (atom [])
-              ref (binding [core/*world* w] (if (= kind :signal) (core/signal w 0) (core/atom 0)))
+              ref (core/with-world w (if (= kind :signal) (core/signal w 0) (core/atom 0)))
               write (fn [n] (if (= kind :signal) (core/write! ref n) (reset! ref n)))]
-          (binding [core/*world* w]
+          (core/with-world w
             (add-watch ref :test (fn [_ _ _ n] (core/send-world! w #(swap! seen conj n))))
             (let [a (reply (task (write 1))) b (reply (run-finally w #(write 2)))]
               (flush! seen #(= 2 (count %)))
@@ -885,13 +885,13 @@
           (core/release-world! w)
           (flush! w))))))
 
-(defn- finally-call [w f] (binding [core/*world* w] (task (try :body (finally (f))))))
+(defn- finally-call [w f] (core/with-world w (task (try :body (finally (f))))))
 (deftest one-shot-effects-admitted-before-claim (check-one-shot-admission finally-call))
 (deftest watches-run-as-host-callbacks (check-watch-domain finally-call))
 
 (deftest refused-region-releases-acquisitions
   (let [w (core/world {:slice-ms 0}) seen (atom []) d (core/deferred w)
-        r (binding [core/*world* w]
+        r (core/with-world w
             (reply (task
                     (try :body
                          (finally
@@ -917,7 +917,7 @@
       (fn [flush!]
         (let [root (core/world {:slice-ms 0}) parent (core/fork! root)
               pub (atom nil) _ (core/install-handlers! root {:p #(reset! pub %)})
-              h (binding [core/*world* root] (task (core/savepoint :p 0)))
+              h (core/with-world root (task (core/savepoint :p 0)))
               _ (flush! pub some?)
               cell (rows/g parent rows/W-KID-TOKEN)
               read-token host/kid-token accept host/kid-accept!
@@ -927,7 +927,7 @@
             (case path
               :default (core/fork! parent)
               :other-owner (core/fork! root {:owner parent})
-              :effect (binding [core/*world* parent]
+              :effect (core/with-world parent
                         (task (let [[side _] (core/fork)] (when (= side :parent) (core/await gate)))))
               :instantiate (core/activate! (core/instantiate @pub parent) nil)
               :consume (core/activate! (first (core/consume @pub 1 parent)) nil))
@@ -1034,7 +1034,7 @@
   (when (verify?)
     (check-copied-release
      (fn [w mode d drop-it]
-       (binding [core/*world* w]
+       (core/with-world w
          (case mode
            :instance (task (core/savepoint :p nil) (drop-it))
            :finalizer (task (try (core/await d) (finally (drop-it))))
@@ -1062,7 +1062,7 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) publication (atom nil)
             _ (core/install-handlers! w {:p #(reset! publication %)})
-            t (binding [core/*world* w] (task (core/savepoint :p nil)))]
+            t (core/with-world w (task (core/savepoint :p nil)))]
         (flush! publication some?)
         (core/release-world! w)
         (flush! w)

@@ -18,7 +18,7 @@ For a worked example of composing bodies and calling them from either host, see 
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [temperature (s/signal 21)
             fahrenheit (s/spin (+ 32 (/ (* 9 (iv/get-new (s/track temperature))) 5)))
             before (s/value fahrenheit)]
@@ -37,7 +37,7 @@ For a worked example of composing bodies and calling them from either host, see 
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [xs (s/aseq [n 0]
                  (when (< n 3)
                    (s/sleep 1)
@@ -77,7 +77,7 @@ A sequence operator takes a position and returns another position. This makes a 
 
 (let [w (s/world)]
   (try
-    (binding [s/*world* w]
+    (s/with-world w
       (let [source (s/stream)
             readings (sq/into [] (high-readings-in-celsius (s/position source)))]
         (doseq [f [50 68 77 86]]
@@ -99,7 +99,7 @@ A JVM command or test can block on `(s/value handle timeout-ms fallback)`. In a 
   (:require [org.replikativ.spindel.core :as s]))
 
 (defn read-status! [w report!]
-  (let [status (binding [s/*world* w]
+  (let [status (s/with-world w
                  (s/task (s/sleep 10) :ready))]
     (s/value-async status
       (fn [value error?]

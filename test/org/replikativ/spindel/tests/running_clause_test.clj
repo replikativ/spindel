@@ -34,7 +34,7 @@
 (deftest a-running-clause-refuses-track-and-settled-await
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              d (core/deferred)
              _ (core/deliver! d :ready)]
@@ -49,7 +49,7 @@
 (deftest a-leave-without-a-running-clause-is-refused
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/leave-finalizer!) :unreached)]
          (is (= :finally-leave (try (core/value t 2000 ::timeout)
                                     (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
