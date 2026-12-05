@@ -54,8 +54,8 @@
   "Breadth-first search over (cell, clock phase). Each move or wait costs one turn."
   [phases]
   (let [capacity (* cell-count period)
-        queue #?(:clj (int-array capacity) :cljs (js/Int32Array. capacity))
-        previous #?(:clj (int-array capacity) :cljs (js/Int32Array. capacity))
+        queue (int-array capacity)
+        previous (int-array capacity)
         initial (* (cell-id start) period)
         goal (cell-id exit)]
     (aset queue 0 (int initial))
@@ -91,20 +91,8 @@
 (defn model [world phases]
   (mapv #(s/signal world %) phases))
 
-(defn- read-phase [signal]
-  #?(:clj (s/value signal)
-     :cljs (let [result (volatile! ::pending)]
-             ;; Live signals settle immediately when read from the browser host.
-             (s/value-async signal (fn [value error?]
-                                     (vreset! result (if error? value [value]))))
-             (if (vector? @result)
-               (first @result)
-               (if (= ::pending @result)
-                 (throw (ex-info "Expected a live gate signal" {}))
-                 (throw @result))))))
-
 (defn read-phases [signals]
-  (mapv read-phase signals))
+  (mapv s/value signals))
 
 (defn fork-candidate [parent signals]
   (let [world (s/fork! parent {:mergeable? true})]

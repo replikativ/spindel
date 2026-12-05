@@ -3,8 +3,7 @@
 How much does it cost to fork a running world, evaluate an alternative,
 publish its changes, and clean up? The first workload searches a maze of
 timed gates. Every candidate gets a seeded gate schedule and finds a shortest
-route under that schedule. The [browser example](../../examples/README.md#multiverse-bench)
-and the JVM runner use the same model and solver.
+route under that schedule.
 
 ## Adopt one candidate
 
@@ -66,9 +65,7 @@ clojure -J-Xms512m -J-Xmx512m -M:multiverse 1024 5 42
 The arguments are candidates per batch, measured batches, and seed. The
 runner warms up with three batches. It checks isolation after a parent edit,
 validates every publication and waits for each world to close. Its pure
-solver comparison checks that every route and score agrees. The browser
-publishes one winner, while the JVM runner times the publication of every
-candidate. It restores the parent values between publications and accepts
+solver comparison checks that every route and score agrees. This workload times the publication of every candidate. It restores the parent values between publications and accepts
 version conflicts only when the parent still has the candidate's base value.
 Per-operation publication timing excludes those reset writes. Batch
 throughput includes them, plus evaluation and cleanup.
