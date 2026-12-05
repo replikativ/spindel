@@ -132,6 +132,9 @@
   (cond-> (select-keys m exported-meta)
     (:arglists m) (assoc :arglists (list 'quote (:arglists m)))))
 
+(def ^:private cljs-fn-info
+  [:fn-var :variadic? :max-fixed-arity :method-params :arglists-meta :top-fn :ret-tag :tag])
+
 (defn- cljs-def-info
   "The CLJS analyzer's information on the var `sym`, while compiling CLJS."
   [sym]
@@ -151,8 +154,11 @@
                        info (when cljs? (cljs-def-info target))]
                  :when (if cljs? (and info (not (:macro m))) m)]
              (cond
-               (:macro m) `(defmacro ~(with-meta n (quoted-meta m)) [~'& args#] (forward ~'&form '~target))
-               cljs? `(def ~(with-meta n (quoted-meta (or m (select-keys info [:doc])))) ~target)
+               ;; defmacro's own arglists would win over the name's: an attr-map
+               (:macro m) `(defmacro ~n ~(quoted-meta m) [~'& args#] (forward ~'&form '~target))
+               ;; the analyzer's fn information makes a facade call a direct
+               ;; arity call, as a call of the implementation's var is
+               cljs? `(def ~(with-meta n (merge (select-keys info cljs-fn-info) (quoted-meta (or m info)))) ~target)
                :else `(def ~(with-meta n (quoted-meta m)) ~target))))))
 
 (defn macro-meta

@@ -3,7 +3,8 @@
    `sp/comp`) and the staged driver of `sp/sequence`, `sp/transduce` and
    `sp/into`, against clojure.core on both platforms."
   (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.core :as sp]))
+            [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.seq :as seq]))
 
 (defn- now
   "The settled outcome of `h`; [:err message data] for an error."
@@ -145,3 +146,27 @@
              (is (= [2] (sp/with-world w (sp/value (sp/into [] nx) 2000 ::timeout))) "the parent")
              (sp/release-world! c)))
          (finally (sp/release-world! w))))))
+
+(deftest stage-admission-is-closed
+  (in-world
+   #(let [forged (seq/->Stage [{:init (volatile! 0) :step (fn [v _] [v :one (vswap! v inc) false])
+                                :complete (fn [_] [:none nil])}])
+          seeds (atom 0)
+          rf (fn ([] (swap! seeds inc) 0) ([acc] acc) ([acc x] (+ acc x)))]
+      (is (= :org.replikativ.spindel.core/unsafe-transducer
+             (:type (try (sp/into [] forged [0 0]) nil
+                         (catch #?(:clj Exception :cljs :default) e (ex-data e)))))
+          "a Stage made outside the built-in constructors is refused")
+      (is (thrown? #?(:clj Exception :cljs :default) (sp/transduce (map inc) rf [1])))
+      (let [fold (sp/transduce (sp/map inc) rf [1 2])]
+        (is (zero? @seeds) "(f) runs neither before admission nor before demand")
+        (is (= 5 (now fold)))
+        (is (= 1 @seeds))))))
+
+(deftest the-host-adapter-passes-the-accumulator-through
+  (let [completed (atom nil)
+        rf (fn ([acc] (reset! completed (reduced? acc)) (unreduced acc)) ([acc x] (+ acc x)))]
+    (transduce (map identity) rf (reduced 7) [])
+    (let [core @completed]
+      (transduce (sp/map identity) rf (reduced 7) [])
+      (is (= core @completed)))))

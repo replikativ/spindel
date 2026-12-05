@@ -29,7 +29,7 @@
 
 #?(:clj (set! *warn-on-reflection* true))
 
-(declare create-source-top-host! row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
+(declare create-source-top-host! host-call! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
          deliver-observe! value cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
 
 ;; ---------------------------------------------------------------------------
@@ -6301,14 +6301,23 @@
                      (when-not (link? x) (throw (invalid-op :ready? "ready? is for positions")))
                      (pos? (gl x rw/VERSION))))))
 
+(defn- row-kind [x]
+  (when x
+    (cond (task? x) :task (comp? x) :computation (source? x) (rw/kind-names (gl x rw/X-KIND)))))
+
 (defn ^:no-doc handle-kind
-  "The kind of `h`'s row, read without the gate (kinds never change): :link,
-   :stream, :task, :computation or a source kind (:signal, :cell, :deferred,
-   :mailbox, :semaphore); nil while its creating item is still queued."
+  "The kind of `h`'s row as the current world sees it: :link, :stream,
+   :task, :computation or a source kind (:signal, :cell, :deferred,
+   :mailbox, :semaphore); nil while its creating item is still queued. A
+   handle of another world must name a row the current world inherited
+   (:org.replikativ.spindel.core/invalid :lineage); its own world's handle
+   is read without the gate (kinds never change)."
   [h]
   (check-unreleased! h)
-  (when-let [x (aget ^objects (.-cell ^Handle h) 0)]
-    (cond (task? x) :task (comp? x) :computation (source? x) (rw/kind-names (gl x rw/X-KIND)))))
+  (let [w (current-world)]
+    (if (and w (not (identical? w (anchor-world h))))
+      (host-call! w #(row-kind (handle-row w h)))
+      (row-kind (aget ^objects (.-cell ^Handle h) 0)))))
 
 (defn position-id
   "The portable name [stream-id index] of position `h` (C3)."
@@ -9711,7 +9720,8 @@
        [env v]
        (keyword (str (or (ioc/var-name env v) v))))
      (defn- cljs-binding [env h]
-       (when (and (:ns env) (#{'binding 'cljs.core/binding} h) (not (ms/local? env h)))
+       ;; `clojure.core/binding` is what a CLJ macro's syntax quote emits (`with-world`)
+       (when (and (:ns env) (#{'binding 'cljs.core/binding 'clojure.core/binding} h) (not (ms/local? env h)))
          (fn [[_ bvec & body]]
            (ms/synchronous-region
             `(push-bindings! [~@(for [[v e] (partition 2 bvec)]

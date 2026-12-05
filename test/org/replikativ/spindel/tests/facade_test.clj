@@ -37,7 +37,8 @@
           (if (:macro (meta tv))
             (is (:macro (meta pv)) (str pub " forwards a macro"))
             (is (identical? @pv @tv) (str pub " is the implementation's value")))
-          (is (= (:doc (meta tv)) (:doc (meta pv))) (str pub " has its doc"))))))
+          (is (= (:doc (meta tv)) (:doc (meta pv))) (str pub " has its doc"))
+          (is (= (:arglists (meta tv)) (:arglists (meta pv))) (str pub " has its arglists"))))))
   (testing "the facade defines exactly the table"
     (is (= (into (sorted-set) (map (comp symbol name)) (keys ms/public-names))
            (into (sorted-set) (keys (ns-publics facade))))))
@@ -154,7 +155,9 @@
         :when (re-find #"\.clj[cs]$" (.getName f))
         :let [text (slurp f)
               aliases (into #{"org.replikativ.spindel.core"}
-                            (map second) (re-seq #"org\.replikativ\.spindel\.core\s+:as\s+([\w.-]+)" text))]
+                            (map second)
+                            ;; :as anywhere in the libspec, after :refer [...] too
+                            (re-seq #"\[org\.replikativ\.spindel\.core\b(?:[^\[\]]|\[[^\]]*\])*?:as\s+([\w.-]+)" text))]
         [i line] (map-indexed vector (str/split-lines text))
         [_ a] (re-seq #"([\w.-]+)/\*world\*" line)
         :when (aliases a)]

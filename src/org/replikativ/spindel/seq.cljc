@@ -45,6 +45,8 @@
   [coll]
   (aseq [s coll] (when-let [s (seq s)] [(first s) (rest s)])))
 
+(defn- type-name [x] #?(:clj (if (nil? x) "nil" (.getName (class x))) :cljs (pr-str (type x))))
+
 (defn- refuse [msg data]
   (throw (ex-info msg (assoc data :spindel/invalid :sequence))))
 
@@ -56,7 +58,7 @@
    :deferred "a deferred has one value, not a sequence: await it in a body"
    :stream "readers of a stream hold positions: use (sp/position s)"
    :mailbox "a mailbox is a consuming source: take! from it in a task and append! to a stream"
-   :semaphore "a semaphore is not a sequence"})
+   :semaphore "a semaphore is a consuming source: acquire! from it in a task and append! to a stream"})
 
 (defn- refuse-kind [kind]
   (refuse (str "not a sequence: " (kind-hints kind (str "a " (name kind) " handle"))) {:kind kind}))
@@ -87,12 +89,13 @@
                   (await p)))
       (refuse-kind (engine/handle-kind x)))
     (nil? x) (from-coll nil)
-    (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence ("
-                                        #?(:clj (.getName (class x)) :cljs (pr-str (type x))) ")")
+    (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
                                    {:type (type x)})
     (or (coll? x) (seq? x) (string? x)) (from-coll x)
-    :else (refuse (str "not a sequence: " #?(:clj (.getName (class x)) :cljs (pr-str (type x)))
-                       "; a sequence is a position or a Clojure collection")
+    :else (refuse (str "not a sequence: a " (type-name x)
+                       (if (re-find #"core\.async" (type-name x))
+                         "; take from a channel in a task and append! to a stream"
+                         "; a sequence is a position or a Clojure collection"))
                   {:type (type x)})))
 
 ;; ---------------------------------------------------------------------------
@@ -107,7 +110,7 @@
 ;; clojure.core transducer does.
 
 (defn- unsafe-xf [x]
-  (throw (ex-info (str "not a spindel transducer: " (pr-str x) "; build transducers from sp/map, sp/filter, "
+  (throw (ex-info (str "not a spindel transducer: a " (type-name x) "; build transducers from sp/map, sp/filter, "
                        "sp/take, … composed with sp/comp: clojure.core transducers keep host-mutable state "
                        "that forks and retries would share")
                   {:type :org.replikativ.spindel.core/unsafe-transducer :value x})))
@@ -115,7 +118,7 @@
 (defn- expansion [out]
   (if (or (nil? out) (seqable? out))
     out
-    (throw (ex-info (str "a transducer expansion must be a seqable collection, not " (pr-str (type out)))
+    (throw (ex-info (str "a transducer expansion must be a seqable collection, not a " (type-name out))
                     {:type :org.replikativ.spindel.core/unsafe-transducer :value out}))))
 
 (defn- push-out
@@ -135,7 +138,7 @@
                  (fn
                    ([] (rf))
                    ([acc] (let [[tag out] (complete @st)]
-                            (rf (unreduced (push-out rf acc tag out)))))
+                            (rf (if (= :none tag) acc (unreduced (push-out rf acc tag out))))))
                    ([acc x] (let [[s tag out stop?] (step @st x)]
                               (vreset! st s)
                               (let [acc (push-out rf acc tag out)]
@@ -149,13 +152,21 @@
       :cljs [IFn
              (-invoke [_ rf] (host-xf descs rf))]))
 
+;; Descriptors carry this token: admission accepts only descriptors the
+;; built-in constructors made, whose state is a value (no public Stage
+;; constructor in phase 1).
+(def ^:private built-in #?(:clj (Object.) :cljs #js {}))
+
 (defn- stage [init step complete]
-  (->Stage [{:init init :step step :complete complete}]))
+  (->Stage [{:init init :step step :complete complete ::made-by built-in}]))
 
 (defn- no-flush [_] [:none nil])
 
 (defn- stage-descs [x]
-  (if (instance? Stage x) (.-descs ^Stage x) (unsafe-xf x)))
+  (let [descs (when (instance? Stage x) (.-descs ^Stage x))]
+    (if (and (vector? descs) (every? #(identical? built-in (::made-by %)) descs))
+      descs
+      (unsafe-xf x))))
 
 (defn comp
   "The composition of Stages (`sp/map`, `sp/filter`, … with one argument,
@@ -177,8 +188,17 @@
   ([f] (stage nil (fn [s x] [s :one (f x) false]) no-flush))
   ([f src]
    (aseq [p (seq-source src)] (when-let [[v nx] (await p)] [(f v) nx])))
-  ([f src & srcs]
-   (let [ps (mapv seq-source (cons src srcs))
+  ;; the sources are captured one by one and the initial state is a marker,
+  ;; so a computation re-run with the same sources adopts the sequence
+  ([f a b]
+   (let [pa (seq-source a) pb (seq-source b)]
+     (aseq [ps ::start]
+           (let [[pa pb] (if (identical? ::start ps) [pa pb] ps)]
+             (when-let [[va na] (await pa)]
+               (when-let [[vb nb] (await pb)]
+                 [(f va vb) [na nb]]))))))
+  ([f src src2 & srcs]
+   (let [ps (mapv seq-source (list* src src2 srcs))
          n (count ps)]
      (aseq [ps ps]
            (loop [i 0 vs [] nxs []]
@@ -206,12 +226,14 @@
              (let [x (f v)] (if (some? x) [x nx] (recur nx))))))))
 
 (defn- concat-1 [f src]
-  (aseq [[buf p] [nil (seq-source src)]]
-        (loop [buf buf p p]
-          (if-let [s (seq buf)]
-            [(first s) [(rest s) p]]
-            (when-let [[v nx] (await p)]
-              (recur (f v) nx))))))
+  (let [p0 (seq-source src)]
+    (aseq [st ::start]
+          (let [[buf p] (if (identical? ::start st) [nil p0] st)]
+            (loop [buf buf p p]
+              (if-let [s (seq buf)]
+                [(first s) [(rest s) p]]
+                (when-let [[v nx] (await p)]
+                  (recur (f v) nx))))))))
 
 (defn mapcat
   "The concatenation of the collections `(f a b …)` over the elements of
@@ -225,18 +247,22 @@
    Stage, which stops on its `n`th input (on its first for 0)."
   ([n] (stage n (fn [n x] (let [nn (dec n)] [nn (if (pos? n) :one :none) x (not (pos? nn))])) no-flush))
   ([n src]
-   (aseq [[n p] [n (seq-source src)]]
-         (when (pos? n)
-           (when-let [[v nx] (await p)] [v [(dec n) nx]])))))
+   (let [p0 (seq-source src)]
+     (aseq [st ::start]
+           (let [[n p] (if (identical? ::start st) [n p0] st)]
+             (when (pos? n)
+               (when-let [[v nx] (await p)] [v [(dec n) nx]])))))))
 
 (defn drop
   "All but the first `n` elements. `(drop n)`: the Stage."
   ([n] (stage n (fn [n x] (if (pos? n) [(dec n) :none nil false] [n :one x false])) no-flush))
   ([n src]
-   (aseq [[n p] [n (seq-source src)]]
-         (loop [n n p p]
-           (when-let [[v nx] (await p)]
-             (if (pos? n) (recur (dec n) nx) [v [0 nx]]))))))
+   (let [p0 (seq-source src)]
+     (aseq [st ::start]
+           (let [[n p] (if (identical? ::start st) [n p0] st)]
+             (loop [n n p p]
+               (when-let [[v nx] (await p)]
+                 (if (pos? n) (recur (dec n) nx) [v [0 nx]]))))))))
 
 (defn take-while
   "The elements up to the first for which `(pred v)` is falsy.
@@ -266,10 +292,12 @@
   "The elements that differ from their predecessor. `(dedupe)`: the Stage."
   ([] (stage none (fn [prev x] (if (= prev x) [prev :none nil false] [x :one x false])) no-flush))
   ([src]
-   (aseq [[prev p] [none (seq-source src)]]
-         (loop [p p]
-           (when-let [[v nx] (await p)]
-             (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]]))))))
+   (let [p0 (seq-source src)]
+     (aseq [st ::start]
+           (let [[prev p] (if (identical? ::start st) [none p0] st)]
+             (loop [p p]
+               (when-let [[v nx] (await p)]
+                 (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]]))))))))
 
 (defn reductions
   "The intermediate values of reducing `src` with `f`, as Clojure's
@@ -277,23 +305,27 @@
    then `(f acc v)` per element. An empty `src` without `init` gives `(f)`. A
    `reduced` accumulator is the last element, unwrapped."
   ([f src]
-   (aseq [[phase acc p] [::first nil (seq-source src)]]
-         (case phase
-           ::first (if-let [[v nx] (await p)]
-                     (if (reduced? v) [@v [::done]] [v [::step v nx]])
-                     [(f) [::done]])
-           ::step (when-let [[v nx] (await p)]
-                    (let [acc (f acc v)]
-                      (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
-           ::done nil)))
+   (let [p0 (seq-source src)]
+     (aseq [st ::start]
+           (let [[phase acc p] (if (identical? ::start st) [::first nil p0] st)]
+             (case phase
+               ::first (if-let [[v nx] (await p)]
+                         (if (reduced? v) [@v [::done]] [v [::step v nx]])
+                         [(f) [::done]])
+               ::step (when-let [[v nx] (await p)]
+                        (let [acc (f acc v)]
+                          (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
+               ::done nil)))))
   ([f init src]
-   (aseq [[phase acc p] [::init init (seq-source src)]]
-         (case phase
-           ::init (if (reduced? acc) [@acc [::done]] [acc [::step acc p]])
-           ::step (when-let [[v nx] (await p)]
-                    (let [acc (f acc v)]
-                      (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
-           ::done nil))))
+   (let [p0 (seq-source src)]
+     (aseq [st ::start]
+           (let [[phase acc p] (if (identical? ::start st) [::init init p0] st)]
+             (case phase
+               ::init (if (reduced? acc) [@acc [::done]] [acc [::step acc p]])
+               ::step (when-let [[v nx] (await p)]
+                        (let [acc (f acc v)]
+                          (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
+               ::done nil))))))
 
 (defn concat
   "The elements of each source in turn."
@@ -424,7 +456,8 @@
             (cond
               (nil? k) [:need st]
               (< k n) (let [[tag out] ((:complete (nth descs k)) (nth (:states st) k))]
-                        (recur (cond-> (assoc st :phase (inc k))
+                        ;; a completed stage's state is dropped: its tails need not retain it
+                        (recur (cond-> (assoc st :phase (inc k) :states (assoc (:states st) k nil))
                                  (not= tag :none) (assoc :stack [[(inc k) (if (= tag :one) (list out) (expansion out))]]))))
               :else [:end st])))))))
 
@@ -441,9 +474,10 @@
    one item at a time."
   ([src] (seq-source src))
   ([xf src]
-   (let [descs (stage-descs xf)]
-     (aseq [st (staged descs (seq-source src) nil)]
-           (loop [st st]
+   (let [descs (stage-descs xf)
+         p0 (seq-source src)]
+     (aseq [st ::start]
+           (loop [st (if (identical? ::start st) (staged descs p0 nil) st)]
              (let [r (drive descs nil st)]
                (case (nth r 0)
                  :emit [(nth r 1) (nth r 2)]
@@ -457,11 +491,12 @@
   "A computation of reducing `src` through the Stage `xf` with `f`, as
    Clojure's `transduce`: from `init` or `(f)`; a `reduced` from `f` stops
    reading, the stages still complete, then `(f acc)`. `f` must be pure."
-  ([xf f src] (transduce xf f (f) src))
+  ([xf f src] (transduce xf f ::init src))
   ([xf f init src]
    (let [descs (stage-descs xf)
-         st0 (staged descs (seq-source src) init)]
-     (spin (loop [st st0]
+         p0 (seq-source src)]
+     ;; (f) supplies the init of the 3-arity inside the fold, after admission
+     (spin (loop [st (staged descs p0 (if (identical? ::init init) (f) init))]
              (let [r (drive descs f st)]
                (case (nth r 0)
                  :end (f (:acc (nth r 1)))

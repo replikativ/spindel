@@ -96,3 +96,17 @@
       (binding [*x* :canceller] (core/cancel-task! t))
       (is (= :inner @cleaned))
       (is (= :root *x*)))))
+
+(deftest with-world-in-a-parked-body-does-not-leak
+  ;; with-world expands to clojure.core/binding: a body region on both hosts
+  (in-world
+   #(let [a (core/current-world)
+          b (core/world {:slice-ms nil})
+          d (core/deferred)
+          t (task (core/with-world b (await d) (identical? b (core/current-world))))]
+      (try
+        (is (identical? a (core/current-world)) "the host keeps its world while the task is parked")
+        (core/deliver! d 1)
+        (is (identical? a (core/current-world)) "and after it resumed")
+        (is (false? (now t)) "inside a body, current-world is the slice's world")
+        (finally (core/release-world! b))))))
