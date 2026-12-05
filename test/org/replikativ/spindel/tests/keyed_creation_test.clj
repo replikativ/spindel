@@ -5,6 +5,7 @@
    order."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all await-any aseq take!]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -19,7 +20,7 @@
 
 (defn- rid
   "The row ID behind handle `x`, inside a body or a world item."
-  [x] (aget ^objects (core/row-of x) rw/ID))
+  [x] (aget ^objects (engine/row-of x) rw/ID))
 
 (defn- hid [w x] (core/host-call! w #(rid x)))
 
@@ -426,7 +427,7 @@
   "The creation key of the row behind `h`: the last frame entry of a
    computation or task, the KEY of a source or sequence."
   [h]
-  (let [^objects x (core/row-of h)
+  (let [^objects x (engine/row-of h)
         t (long (aget x rw/TYPE))]
     (cond (== t rw/T-COMP) (peek (aget x rw/C-FRAME))
           (== t rw/T-TASK) (peek (aget x rw/K-FRAME))
@@ -437,7 +438,7 @@
 (defn- seed-ordinal!
   "Inside a body: the running run's next positional ordinal at `site` is `n`."
   [site n]
-  (let [^objects r (#'core/processing-run*)]
+  (let [^objects r (#'engine/processing-run*)]
     (when-not (aget r rw/R-ORD) (aset r rw/R-ORD (hs/vmap)))
     (hs/mput! (aget r rw/R-ORD) site n)))
 
@@ -449,7 +450,7 @@
    kind and what the rejection changed: the run's effect index and the
    number of registered rows."
   [make]
-  (let [^objects r (#'core/processing-run*)
+  (let [^objects r (#'engine/processing-run*)
         site (site-of-key (creation-key-of (make)))
         _ (seed-ordinal! site M)
         eidx (long (aget r rw/R-EIDX))
@@ -463,7 +464,7 @@
                   (seed-ordinal! site (dec M))
                   (let [last-ok (creation-key-of (mk))
                         e (try (mk) nil (catch Throwable e e))]
-                    (aset ^objects (#'core/processing-run*) rw/R-KORD {[site [:k]] (+ M 5)})
+                    (aset ^objects (#'engine/processing-run*) rw/R-KORD {[site [:k]] (+ M 5)})
                     [site last-ok (invalid-of e) (creation-key-of (core/with-key :k (mk)))])))
         [site last-ok kind keyed] (now t)]
     (is (= (+ (* site M) (dec M)) last-ok) "ordinal 2^20 - 1 is a valid creation")
@@ -511,7 +512,7 @@
                   (if (= i 2)
                     (let [[[s _]] acc]
                       ;; site s + 1's first occurrence, from the same counter map
-                      (conj acc [(inc s) (#'core/effect-key! (#'core/processing-run*) (inc s))]))
+                      (conj acc [(inc s) (#'engine/effect-key! (#'engine/processing-run*) (inc s))]))
                     (let [[site key] (key-here)]
                       (when (zero? i) (seed-ordinal! site M))
                       (recur (inc i) (conj acc [site key]))))))
@@ -715,7 +716,7 @@
         _ (is (= 3 (now c)))
         found (fn [i]
                 (core/host-call! w (fn []
-                                     (let [^objects x (core/row-of c)
+                                     (let [^objects x (engine/row-of c)
                                            ^java.util.List l (or (aget x i) (let [l (java.util.ArrayList.)] (aset x i l) l))
                                            first-row (.get ^java.util.List (aget x rw/C-BASIS) 0)]
                                        (.add l first-row) (.add l first-row)
@@ -727,7 +728,7 @@
     (is (= #{:adoption :rows} (found rw/C-ADOPT)))
     (is (= [{:container :kept :key [0 [:x] 0] :comp (hid w c)} {:container :kept :completed true :comp (hid w c)}]
            (core/host-call! w (fn []
-                                (let [^objects x (core/row-of c)]
+                                (let [^objects x (engine/row-of c)]
                               ;; a basis row under another key, left by a completed run
                                   (aset x rw/C-KEPT-K {[0 [:x] 0] (.get ^java.util.List (aget x rw/C-BASIS) 0)})
                                   (let [v (kv w)] (aset x rw/C-KEPT-K nil) v)))))
@@ -744,7 +745,7 @@
         _ (is (= 3 (now c)))
         found (fn [pending? mutate]
                 (core/host-call! w (fn []
-                                     (let [^objects x (core/row-of c)
+                                     (let [^objects x (engine/row-of c)
                                            ^java.util.List basis (aget x rw/C-BASIS)
                                            saved (java.util.ArrayList. basis)
                                            epoch (aget x rw/C-EPOCH)]
@@ -1187,7 +1188,7 @@
         w (core/world {:verify? true :slice-ms nil
                        :hook (fn [_ [op]]
                                (when (= :dispatch op)
-                                 (let [row (core/row-of @parent)
+                                 (let [row (engine/row-of @parent)
                                        unread (aget ^objects row rw/C-UNREAD)]
                                    (swap! counts conj [(count (aget ^objects row rw/C-KEPT-K))
                                                        (if (number? unread) unread (count unread))]))))})]
@@ -1348,8 +1349,8 @@
             (is (= n (now c)))
             (stop)
             (let [comparisons (atom 0)
-                  cmp @#'core/compare-dep-sites
-                  stop (with-redefs-fn {#'core/compare-dep-sites
+                  cmp @#'engine/compare-dep-sites
+                  stop (with-redefs-fn {#'engine/compare-dep-sites
                                         (fn [a b] (swap! comparisons inc) (cmp a b))}
                          obs)]
               (is (<= (dec n) @comparisons (* 2 n)))

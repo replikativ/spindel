@@ -2,6 +2,7 @@
   "Mailboxes, semaphores and finalizers on cancellation."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await take! acquire!]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -66,7 +67,7 @@
          (core/sem-release! s)
          (is (= [:t1 :t2] @log))
          (core/sem-release! s)
-         (is (= 1 (aget ^objects (core/row-of s) rw/X-VALUE))))))))
+         (is (= 1 (aget ^objects (engine/row-of s) rw/X-VALUE))))))))
 
 (deftest finalizer-runs-on-cancel
   (checked
@@ -82,7 +83,7 @@
                                    (core/sem-release! s))))]
          (core/cancel-task! t)
          (is (= [:finally] @log) "the finally region ran in a cleanup slice")
-         (is (= 1 (aget ^objects (core/row-of s) rw/X-VALUE)) "and could release a shared semaphore")
+         (is (= 1 (aget ^objects (engine/row-of s) rw/X-VALUE)) "and could release a shared semaphore")
          (is (= :err (first (outcome t))))
          (is (= 0 (:runs (census w))) "the run retired after its finalizer"))))))
 

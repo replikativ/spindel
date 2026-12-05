@@ -62,7 +62,7 @@
   A commit that fails in the walk (a DOM or cache failure) runs no new
   setup, claims the ledger, clears the container and leaves the mount
   :failed; the next delivery mounts from scratch."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.dom.discharge :as disch]
             [org.replikativ.spindel.impl.dom.cache :as cache]
@@ -204,7 +204,7 @@
    mount's world. A throw is reported (:dom/effect-error) and recorded
    under test collection. Returns [true value] or [false nil]."
   [m addr kind f]
-  (try [true (core/with-world (:world @m) (f))]
+  (try [true (engine/with-world (:world @m) (f))]
        (catch #?(:clj Throwable :cljs :default) t
          (log/error :dom/effect-error {:addr addr :kind kind :error t})
          (disch/record-violation! :effect-error {:addr addr :kind kind :error t})
@@ -428,7 +428,7 @@
       (let [{:keys [discharge world]} old]
         (defer! discharge
                 (fn []
-                  (try (core/host! world #(flush-deferred! m))
+                  (try (engine/host! world #(flush-deferred! m))
                        (catch #?(:clj Throwable :cljs :default) t
                          (when-not (released? t) (log/error :render/deferred-refused {:error t}))))))))))
 
@@ -564,7 +564,7 @@
         k (cond (contains? attrs :value) :value (contains? attrs :checked) :checked)]
     (when (and k root (= :mounted phase))
       (let [token (atom :live)
-            withdraw (core/value-async root (settled-cb m [a target k token (calling-thread)]))]
+            withdraw (engine/value-async root (settled-cb m [a target k token (calling-thread)]))]
         (when (compare-and-set! token :live :expired)
           (withdraw))))))
 
@@ -576,7 +576,7 @@
    then the controlled-input restore."
   [m el f]
   (fn [e]
-    (let [r (core/with-world (:world @m) (f e))]
+    (let [r (engine/with-world (:world @m) (f e))]
       (restore-controlled! m e el)
       r)))
 
@@ -669,7 +669,7 @@
   (let [[old _] (swap-vals! m assoc :posted? false :next nil)]
     (when-let [[v err?] (:next old)]
       (when-not (ignores? (:phase old))
-        (core/with-world (:world old)
+        (engine/with-world (:world old)
           (cond err? (show-error! m v)
                 (some? v) (commit! m v)))))
     (restore-pending! m)))
@@ -684,7 +684,7 @@
     :else
     (let [[old _] (swap-vals! m assoc :next [v err?] :posted? true)]
       (when-not (:posted? old)
-        (try (core/send-world! (:world old) #(flush! m))
+        (try (engine/send-world! (:world old) #(flush! m))
              (catch #?(:clj Throwable :cljs :default) t
                (when-not (released? t) (log/error :render/flush-refused {:error t}))
                (swap! m assoc :next nil :posted? false)
@@ -696,7 +696,7 @@
    mount is stopped, so the request runs on the caller's thread."
   [m f]
   (let [w (:world @m)]
-    (try #?(:clj (core/host-call! w f) :cljs (core/host! w f))
+    (try #?(:clj (engine/host-call! w f) :cljs (engine/host! w f))
          (catch #?(:clj Throwable :cljs :default) t
            (if (released? t) (f) (throw t))))
     nil))
@@ -711,7 +711,7 @@
 (defn render!
   "Renders root handle `h` (a computation or source whose value is a vnode)
    into `container` through `discharge`, in the world `(:world opts)` or
-   `(core/current-world)`. Returns {:state s :stop! f :unmount! g}.
+   `(sp/current-world)`. Returns {:state s :stop! f :unmount! g}.
 
    The root's value is an element vnode, kept across commits while its
    tag, address and key stay the same and replaced as a whole otherwise. A
@@ -724,8 +724,8 @@
    cleanup), they wait until that code returns."
   ([container h discharge] (render! container h discharge {}))
   ([container h discharge {:keys [world]}]
-   (let [w (or world (core/current-world)
-               (throw (ex-info "render!: no world (use core/with-world or pass :world)" {})))
+   (let [w (or world (engine/current-world)
+               (throw (ex-info "render!: no world (use sp/with-world or pass :world)" {})))
          m (atom {:world w :root h :container container
                   :phase :pending :request nil :busy false
                   :current-vdom nil :store (cache/new-store)
@@ -733,7 +733,7 @@
                   :next nil :posted? false :restore-pending []
                   :rev (new-rev)})
          _ (swap! m assoc :discharge (mount-discharge discharge m))
-         u (core/with-world w (core/observe! h (fn [v err?] (deliver! m v err?))))
+         u (engine/with-world w (engine/observe! h (fn [v err?] (deliver! m v err?))))
          ;; the fn holds the root's row (through its edge): dropped once used
          [old _] (swap-vals! m #(if (:unobserved? %) % (assoc % :unobserve u)))]
      (when (:unobserved? old) (u))
@@ -751,5 +751,5 @@
       runs later: do event-object work (preventDefault, reading .-value)
       before it. If the body throws, its earlier writes stay."
      [& body]
-     `(let [w# (core/current-world)]
-        (core/host! w# (fn [] (core/with-world w# ~@body))))))
+     `(let [w# (engine/current-world)]
+        (engine/host! w# (fn [] (engine/with-world w# ~@body))))))

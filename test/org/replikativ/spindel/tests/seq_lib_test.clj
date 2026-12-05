@@ -87,7 +87,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Review findings (c0-review-sol.md)
 
-(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0)))
+(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0)))
 
 (defn- collected? [^java.lang.ref.WeakReference r]
   (loop [n 0] (cond (nil? (.get r)) true (> n 50) false :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))

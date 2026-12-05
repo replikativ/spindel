@@ -19,6 +19,7 @@
       the registrations of one row double with each release."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -27,7 +28,7 @@
            [java.util.concurrent.locks ReentrantLock]
            [java.lang.management ManagementFactory]))
 
-(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0))
+(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0))
 
 (defn- refusal [f]
   (try (f) :accepted
@@ -293,7 +294,7 @@
             [c0 c1] (core/host-call! w #(vec (aget ^objects w rw/W-TOKENS)))
             listed (core/host-call! w #(nth (first (filter (fn [[o]] (= 1 o)) (cells w))) 2))
             armed (atom true)
-            lookup (some #(ns-resolve 'org.replikativ.spindel.core %) ['successor-cell 'newest-live-cell])
+            lookup (some #(ns-resolve 'org.replikativ.spindel.impl.engine %) ['successor-cell 'newest-live-cell])
             orig @lookup]
         (is (= [0 1] (occurrences (cells w) r)) "the shared version is listed on the newer cell")
         (is (some #(identical? % r) listed))
@@ -302,7 +303,7 @@
                            (when (and (compare-and-set! armed true false) (= :live (aget ^objects c0 1)))
                              ;; f1 finishes now: what finish-token! does
                              (aset ^objects c0 1 :dead)
-                             (#'core/cell-ended! c0))
+                             (#'engine/cell-ended! c0))
                            (apply orig args))}
           (fn []
             (core/release-world! f2)
@@ -354,11 +355,11 @@
             cs (core/in-world child s)
             gp (aget ^objects p rw/W-LOCK)
             interloper (atom nil)
-            request-close! @#'core/request-close!]
+            request-close! @#'engine/request-close!]
         (core/write! cs 10)
         (core/seal! child)
         (let [m (with-redefs-fn
-                  {#'core/request-close!
+                  {#'engine/request-close!
                    (fn [target origin]
                      (when (and (identical? target child) (.isHeldByCurrentThread ^ReentrantLock gp)
                                 (nil? @interloper))
@@ -405,7 +406,7 @@
         (add-watch first-signal ::first
                    (fn [_ _ old new]
                      (swap! seen conj
-                            [old new (aget ^objects (core/row-of second-signal) rw/X-VALUE)
+                            [old new (aget ^objects (engine/row-of second-signal) rw/X-VALUE)
                              (try
                                (core/host! child #(do (core/unseal! child)
                                                       (core/write! child-first :late)

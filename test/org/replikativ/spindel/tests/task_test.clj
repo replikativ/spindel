@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.task-test
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await offload]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -255,10 +256,10 @@
   [w hold]
   (let [sa (promise) inner (promise) started (promise)
         ga (core/deferred) gk (core/deferred)
-        a (task (let [s (core/open-scope!)]
+        a (task (let [s (engine/open-scope!)]
                   (deliver sa s)
                   (await ga)
-                  (core/close-scope-fx! s)
+                  (engine/close-scope-fx! s)
                   :a))
         k (task (deliver inner (task (core/signal 0) (offload (hold-until started hold))))
                 (await gk))]
@@ -276,10 +277,10 @@
    (let [w (vworld)]
      (core/with-world w
        (let [sa (promise) gate (core/deferred)
-             j (task (let [s (core/open-scope!)]
+             j (task (let [s (engine/open-scope!)]
                        (deliver sa s)
                        (await gate)
-                       (core/close-scope-fx! s)
+                       (engine/close-scope-fx! s)
                        :j))
              s (deref sa 1000 nil)]
          (core/detach! j s)                            ; refused: s is j's own scope

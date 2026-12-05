@@ -9,7 +9,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]))
 
-(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0))
+(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0))
 
 (defn- eventually [f]
   (loop [n 0]

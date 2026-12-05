@@ -5,6 +5,7 @@
    is handle-local; a `Ref` is not an allowance. The review's repros and
    probes (codex-1203), in production and the registry modes."
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -26,7 +27,7 @@
   (f))
 
 (defn- copied? [w id] (core/host-call! w #(contains? (rw/g w rw/W-FWD) id)))
-(defn- row-id [w h] (core/host-call! w #(rw/g (core/row-of h) rw/ID)))
+(defn- row-id [w h] (core/host-call! w #(rw/g (engine/row-of h) rw/ID)))
 
 (defn- capture-carrier
   "Runs `make` and returns [result action]: the collection action of the
@@ -35,7 +36,7 @@
   (let [register hs/on-collect! actions (atom []) thread (Thread/currentThread)
         r (with-redefs [hs/on-collect!
                         (fn [x action]
-                          (if (and (instance? org.replikativ.spindel.core.Carrier x)
+                          (if (and (instance? org.replikativ.spindel.impl.engine.Carrier x)
                                    (identical? thread (Thread/currentThread)))
                             (swap! actions conj action)
                             (register x action)))]
@@ -174,7 +175,7 @@
           (is (= :value (core/value alias)))
           (core/write! alias :next)
           (is (= :next (core/value (core/resolve-ref p ref)))))
-        (is (>= 1 (core/host-call! p #(rw/gl (core/row-of (core/resolve-ref p ref)) rw/HANDLES)))
+        (is (>= 1 (core/host-call! p #(rw/gl (engine/row-of (core/resolve-ref p ref)) rw/HANDLES)))
             "one generation at a time")
         (when (:verify? opts)
           (is (some #(= [:handle-new id] (:item %)) (verify/log p)) "the new generation is journaled"))
@@ -265,7 +266,7 @@
         (core/release-world! b)
         (is (true? (core/await-complete b 3000 ::timeout)))
         (is (= :inner (core/value @made)) "the creating world's source is untouched")
-        (is (true? (core/host-call! a #(rw/g (core/row-of @made) rw/X-OPEN))))
+        (is (true? (core/host-call! a #(rw/g (engine/row-of @made) rw/X-OPEN))))
         (is (empty? @div) (str (vec (take 2 @div))))
         (when (:verify? opts)
           (is (nil? (hs/mget (rw/g b rw/W-REG) id)) "T21 removed the inherited source in the fork"))
@@ -288,7 +289,7 @@
         (core/pin! (core/resolve-ref p ref))
         (is (gc-until #(nil? (hs/deref-weak wrapper))))
         (let [alias (core/resolve-ref p ref)
-              handles #(core/host-call! p (fn [] (rw/gl (core/row-of alias) rw/HANDLES)))]
+              handles #(core/host-call! p (fn [] (rw/gl (engine/row-of alias) rw/HANDLES)))]
           (is (= :value (core/value alias)))
           (is (= 1 (handles)))
           (action)
@@ -309,7 +310,7 @@
             r (core/world-ref s)
             a2 (core/resolve-ref p r)
             id (row-id p s)
-            row (core/host-call! p #(core/row-of s))]
+            row (core/host-call! p #(engine/row-of s))]
         (core/release! s)
         (is (= 1 (core/value a2)) "a co-alias keeps the generation")
         (is (= 1 (aget ^objects row rw/HANDLES)))
@@ -326,7 +327,7 @@
     (testing (pr-str opts)
       (let [p (core/world opts)
             s (core/with-world p (core/signal 1))
-            row (core/host-call! p #(core/row-of s))
+            row (core/host-call! p #(engine/row-of s))
             c (core/fork! p)
             b (core/in-world c s)]
         (is (= :done (core/with-world c (core/value (spin (core/release! s) :done)))))

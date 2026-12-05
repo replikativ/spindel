@@ -2,6 +2,7 @@
   "§8.1: a world reaches only rows it inherited: created by itself, or by an
    ancestor before the fork that leads to it."
   (:require [clojure.test :refer [deftest is use-fixtures]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.tests.port.helpers :refer [checked-fixture]]))
 
@@ -46,5 +47,5 @@
 (deftest a-foreign-handle-is-refused-where-it-is-used
   (let [root (core/current-world) c (core/fork! root) s (core/signal 0)]
     (try
-      (is (refused? (core/host-call! c #(core/row-of s))))
+      (is (refused? (core/host-call! c #(engine/row-of s))))
       (finally (core/release-world! c)))))

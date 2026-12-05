@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.task-limits-test
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task task-with]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.impl.rows :as rw]))
@@ -8,7 +9,7 @@
 (defn- admission-state [w]
   (let [next (rw/g w rw/W-NEXT)
         log (rw/g w rw/W-LOG)
-        r (#'core/processing-run*)]
+        r (#'engine/processing-run*)]
     [#?(:clj (.get ^java.util.concurrent.atomic.AtomicLong next) :cljs (aget next 0))
      (count (host/mvals (rw/g w rw/W-REG)))
      #?(:clj (.size ^java.util.ArrayList log) :cljs (.-length log))

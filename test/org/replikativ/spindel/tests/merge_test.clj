@@ -36,7 +36,7 @@
     (future (let [^java.util.concurrent.locks.ReentrantLock lk (aget ^objects w rw/W-LOCK)]
               (.lock lk)
               (try (deliver held true) (Thread/sleep ms) (finally (.unlock lk)))
-              (#'org.replikativ.spindel.core/handoff! w)))
+              (#'org.replikativ.spindel.impl.engine/handoff! w)))
     (deref held 2000 nil)))
 
 (deftest merge-waits-out-a-busy-child-gate

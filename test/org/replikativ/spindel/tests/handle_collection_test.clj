@@ -5,6 +5,7 @@
    joined it in the row's creating world) has the collection action; an
    alias of an inherited row registers none."
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -13,7 +14,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (defn- carrier-world [c]
-  (hs/deref-weak (aget ^objects (.-gen ^org.replikativ.spindel.core.Carrier c) 1)))
+  (hs/deref-weak (aget ^objects (.-gen ^org.replikativ.spindel.impl.engine.Carrier c) 1)))
 
 (defn- capture-handle
   "Makes a handle in `w`, capturing the collection action of the carrier it
@@ -22,7 +23,7 @@
   (let [register hs/on-collect! actions (atom []) thread (Thread/currentThread)
         h (with-redefs [hs/on-collect!
                         (fn [x action]
-                          (if (and (instance? org.replikativ.spindel.core.Carrier x)
+                          (if (and (instance? org.replikativ.spindel.impl.engine.Carrier x)
                                    (identical? w (carrier-world x))
                                    (identical? thread (Thread/currentThread)))
                             (swap! actions conj [(hs/weak x) action])
@@ -33,7 +34,7 @@
 
 (defn- raw-row [w id] (hs/mget (aget ^objects w rw/W-REG) id))
 (defn- row-id [h]
-  (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0) rw/ID))
+  (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0) rw/ID))
 (defn- snapshot [^objects row]
   (when row
     {:id (aget row rw/ID) :type (aget row rw/TYPE)
@@ -270,7 +271,7 @@
   [child s v]
   (let [a (core/in-world child s)]
     (core/write! a v)
-    [(hs/weak a) (core/host-call! child #(core/row-of a))]))
+    [(hs/weak a) (core/host-call! child #(engine/row-of a))]))
 
 (deftest a-collected-fork-alias-leaves-the-lineage-handle-resolvable
   ;; The #414 probe, decided by fork = snapshot: a fork's `in-world` alias

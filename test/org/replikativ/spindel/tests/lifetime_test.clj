@@ -2,6 +2,7 @@
   "Controlled collection/dispatch fixtures: no dependence on host GC timing."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -97,7 +98,7 @@
    (fn [{:keys [collect! drain! queue step!]}]
      (let [w (core/world) a (core/with-world w (core/atom :a))
            b (core/with-world w (core/atom :b))
-           ref (first (get (aget ^objects w rw/W-ATOMS) (.-id ^org.replikativ.spindel.core.RAtom b)))
+           ref (first (get (aget ^objects w rw/W-ATOMS) (.-id ^org.replikativ.spindel.impl.engine.RAtom b)))
            deref-weak hs/deref-weak fired? (atom false)]
        (collect! a)
        (with-redefs [hs/deref-weak (fn [r]
@@ -117,11 +118,11 @@
      (doseq [verify? [false true]]
        (let [w (core/world {:verify? verify?}) s (core/with-world w (core/signal 0))
              alias (core/in-world w s) seen (atom [])
-             token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle s) 1)]
+             token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle s) 1)]
          (add-watch s :k (fn [k _ o n] (swap! seen conj [k o n])))
          (dotimes [_ 100]
            (let [h (core/resolve-ref w (core/world-ref s))]
-             (is (identical? token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 1)))))
+             (is (identical? token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 1)))))
          (is (= 0 (hs/msize (:owners token))))
          (reset! alias 1)
          (is (= [[:k 0 1]] @seen))
@@ -137,7 +138,7 @@
            t (core/with-world c
                (task (add-watch s :foreign (fn [_ _ o n] (swap! seen conj [o n])))
                      (reset! s 1)))
-           o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle s) 2))]
+           o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle s) 2))]
        (is (= 1 (core/value t)))
        (is (= [[0 1]] @seen))
        (is (= 1 (hs/msize (:capsules o))))
@@ -152,7 +153,7 @@
   (controlled
    (fn [{:keys [collect! cleaners]}]
      (let [p (core/world) a (core/with-world p (core/atom 1)) c (core/fork! p)
-           o (.-watch-owner ^org.replikativ.spindel.core.RAtom a)]
+           o (.-watch-owner ^org.replikativ.spindel.impl.engine.RAtom a)]
        (core/with-world c (add-watch a :k (fn [& _])))
        (is (= 1 (hs/msize (:capsules o))))
        (collect! c)
@@ -197,7 +198,7 @@
        (core/with-world w
          (let [t (task :task) c (core/spin :comp) d (core/deferred)]
            (doseq [h [t c d]]
-             (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 1))))
+             (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 1))))
            (is (= before (count @cleaners)))
            (is (= 0 (hs/msize (aget ^objects w rw/W-WATCHES))))
            (let [s (core/signal 0) n (count @cleaners)]
@@ -213,7 +214,7 @@
        (dotimes [_ 100]
          (let [h (core/in-world p s)
                t (core/with-world c (task (add-watch h :k (fn [& _]))))
-               o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 2))
+               o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 2))
                cap (hs/mget (:capsules o) (aget ^objects c rw/ID))]
            (is (some? (core/value t)))
            (is (= 1 (hs/msize (:owners cap))))
@@ -229,7 +230,7 @@
            t (core/with-world p (task (core/sleep 60000)))
            c (core/fork! p)
            alias (core/in-world c s)
-           token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle alias) 1)
+           token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle alias) 1)
            dormant (aget ^objects c rw/W-DORMANT)
            before @hooks]
        (collect! token) (drain!)
@@ -243,10 +244,10 @@
    (fn [_]
      (let [w (core/world) h (core/with-world w (core/signal 1))
            r (core/world-ref h)]
-       (is (= 1 (alength ^objects (.-cell ^org.replikativ.spindel.core.Ref r))))
+       (is (= 1 (alength ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref r))))
        ;; the row holds its generation, which holds its carrier weakly
        (is (instance? java.lang.ref.WeakReference
-                      (aget ^objects (aget ^objects (core/row-of h) rw/HREF) 5)))
+                      (aget ^objects (aget ^objects (engine/row-of h) rw/HREF) 5)))
        (core/release-world! w)))))
 
 (deftest pending-world-ref-receives-the-bound-row-without-owning-the-wrapper
@@ -258,13 +259,13 @@
            w (core/world {:inline? false :executor executor})
            h (core/with-world w (core/signal :value))
            r (core/world-ref h)]
-       (is (nil? (core/row-of h)))
+       (is (nil? (engine/row-of h)))
        (loop []
          (when-let [^Runnable f (peek @queued)]
            (swap! queued pop) (.run f) (recur)))
        (let [alias (core/resolve-ref w r)]
-         (is (identical? (core/row-of h) (core/row-of alias)))
-         (is (= :value (aget ^objects (core/row-of alias) rw/X-VALUE))))
+         (is (identical? (engine/row-of h) (engine/row-of alias)))
+         (is (= :value (aget ^objects (engine/row-of alias) rw/X-VALUE))))
        (core/release-world! w)
        (loop []
          (when-let [^Runnable f (peek @queued)]
@@ -288,13 +289,13 @@
         r (core/world-ref h)
         alias (core/resolve-ref w r)
         alias' (core/in-world w h)]
-    (is (nil? (core/row-of h)) "the creating item is still queued")
+    (is (nil? (engine/row-of h)) "the creating item is still queued")
     (is (lineage? #(core/resolve-ref sibling r)) "a world older than the row never inherits it")
     (is (lineage? #(core/in-world sibling h)))
     (drain!)
-    (is (some? (core/row-of h)))
-    (is (identical? (core/row-of h) (core/row-of alias)) "the resolved alias is bound")
-    (is (identical? (core/row-of h) (core/row-of alias')) "and so is the in-world alias")
+    (is (some? (engine/row-of h)))
+    (is (identical? (engine/row-of h) (engine/row-of alias)) "the resolved alias is bound")
+    (is (identical? (engine/row-of h) (engine/row-of alias')) "and so is the in-world alias")
     (is (= :value (core/value alias)))
     (core/write! alias :written)
     (is (= :written (core/value h) (core/value alias')))
@@ -302,7 +303,7 @@
     (core/release-world! w)
     (drain!)))
 
-(defn- carrier [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 3))
+(defn- carrier [h] (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 3))
 
 (deftest source-aliases-share-one-generation-carrier
   ;; Z#29 (fork = snapshot): the aliases of a row in its creating world share
@@ -313,7 +314,7 @@
      (let [w (core/world {:verify? true})
            original (core/with-world w (core/signal 0))
            alias (core/in-world w original)
-           row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)
+           row (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle original) 0)
            c (carrier original)]
        (is (identical? c (carrier alias)))
        (is (= 1 (aget ^objects row rw/HANDLES)))
@@ -332,7 +333,7 @@
      (let [w (core/world {:verify? true})
            original (core/with-world w (core/signal 0))
            ref (core/world-ref original)
-           row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)
+           row (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle original) 0)
            id (aget ^objects row rw/ID)]
        (core/pin! original)
        (collect! (carrier original))
@@ -353,7 +354,7 @@
      (let [w (core/world {:verify? true})
            original (core/with-world w (core/signal :value))
            ref (core/world-ref original)
-           row (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle original) 0)]
+           row (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle original) 0)]
        (collect! (carrier original)) (drain!)
        ;; A Ref is not an allowance (A4). The collection ended the last
        ;; generation, so Rule R removed the unreferenced source: the alias

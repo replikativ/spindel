@@ -21,7 +21,7 @@
   `for-keyed` is the keyed memo map: one computation per item, created
   under `core/with-key`, so a later run adopts each item's computation by
   its key, in any order, and reruns only the items whose captures changed."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.incremental.deltaable :as d]
             [org.replikativ.spindel.incremental.algebra :as a]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -33,7 +33,7 @@
    Record only edits descended from that view. Store and return the plain
    result."
   [h f & args]
-  (core/swap-deltas! h #(d/record-update % f args)))
+  (engine/swap-deltas! h #(d/record-update % f args)))
 
 (defn- transform [algebra f input]
   (let [i (iv/as-interval input)]
@@ -86,7 +86,7 @@
      "`(for-keyed [x coll :key key-fn] body...)`: the results of `body` for
       each item `x` of `coll` (a collection or an interval, read by its new
       value), in `coll` order. Each item's body is a computation created
-      under `(core/with-key (key-fn x))`: a later run of the enclosing
+      under `(sp/with-key (key-fn x))`: a later run of the enclosing
       computation adopts it by its key, in any order, and reruns it only
       when its captures changed (the item, by `identical?`, or another
       local the body uses). Use it in a computation body: it awaits the
@@ -102,8 +102,8 @@
          (throw (ex-info "for-keyed needs :key: (for-keyed [x coll :key key-fn] body...)" {:form &form})))
        `(let [~xs (iv/get-new (iv/as-interval ~coll))
               ~k ~kf]
-          (core/await-all
+          (engine/await-all
            (mapv (fn [~item]
-                   (core/with-key (~k ~item)
-                     ~(with-meta `(core/spin (let [~x ~item] ~@body)) (meta &form))))
+                   (engine/with-key (~k ~item)
+                     ~(with-meta `(engine/spin (let [~x ~item] ~@body)) (meta &form))))
                  ~xs))))))

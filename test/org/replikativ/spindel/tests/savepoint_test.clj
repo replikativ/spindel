@@ -3,6 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await with-scope]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -98,7 +99,7 @@
         (is (:spindel/cancelled (second (outcome w t))))
         (is (nil? (core/abandon! pub)))
         (is (= :abandoned @(:state pub)))
-        (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.core.Publication pub) 0)))
+        (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication pub) 0)))
         (is (some? (:basis pub)) "still an anchor")))
     (core/release-world! w)))
 
@@ -136,8 +137,8 @@
         (let [t (task (try (core/savepoint :s nil) (finally nil)))
               pub (deref published 1000 ::timeout)
               snapshot (fn []
-                         (let [r (aget ^objects (core/row-of t) rw/K-RUN)]
-                           [(#'core/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
+                         (let [r (aget ^objects (engine/row-of t) rw/K-RUN)]
+                           [(#'engine/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
                             (count (filter :accepted (verify/log w)))]))]
           (core/host-call! w
                            (fn []
@@ -315,15 +316,15 @@
    ingress of `w` that `f` reaches: between an operation's start (and any
    check it makes there) and its admission or item."
   [w f]
-  (let [admit @#'core/admit-world!
-        ingress @#'core/ingress*
+  (let [admit @#'engine/admit-world!
+        ingress @#'engine/ingress*
         armed (atom true)
         inject! (fn [x]
                   (when (and (identical? x w) (compare-and-set! armed true false))
                     (core/release-world! w)
                     (is (wait-until-true #(core/released? w)))))]
-    (with-redefs-fn {#'core/admit-world! (fn [x] (inject! x) (admit x))
-                     #'core/ingress* (fn [x g a?] (inject! x) (ingress x g a?))}
+    (with-redefs-fn {#'engine/admit-world! (fn [x] (inject! x) (admit x))
+                     #'engine/ingress* (fn [x g a?] (inject! x) (ingress x g a?))}
       #(do (f) (is (false? @armed) "the release was injected")))))
 
 (deftest an-owners-operation-racing-the-release-does-nothing
@@ -541,7 +542,7 @@
   ;; (#405). The basis, an anchor the publication still holds, reaches the
   ;; world's rows but no row reaches the world: the world is collected
   (let [[p ww] (park-and-release!)
-        cell ^objects (.-cell ^org.replikativ.spindel.core.Publication p)
+        cell ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication p)
         let-go? (nil? (aget cell 0))
         ended? (= :abandoned @(:state p))]
     (is let-go? "the cancellation dropped the strong world reference")
@@ -591,7 +592,7 @@
     (is (= 42 (core/value t 2000 ::timeout)))
     (core/release-world! w)
     (is (true? (core/await-complete w 2000 ::timeout)))
-    (is (nil? (core/anchor-world t)) "the handle no longer reaches its world")
+    (is (nil? (engine/anchor-world t)) "the handle no longer reaches its world")
     (doseq [[op f] [[:deref #(deref t)] [:value #(core/value t 100 ::timeout)]
                     [:value-async #(core/value-async t (fn [_ _]))] [:read-signal #(deref s)]
                     [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
@@ -674,7 +675,7 @@
     (core/observe! ac (fn [_ _]))
     (core/write! as 2)
     (is (= 20 (core/value ac 2000 ::timeout)))
-    (let [copies (core/host-call! a #(mapv core/row-of [as ac]))]
+    (let [copies (core/host-call! a #(mapv engine/row-of [as ac]))]
       (is (every? #(not (identical? % (rw/origin %))) copies) "a holds its own copies")
       (core/release-world! p)
       (is (true? (core/await-complete p 2000 ::timeout)))

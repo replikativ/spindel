@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.diagnostics-test
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -102,7 +103,7 @@
             (is (every? nil? [(rw/g world rw/W-LOG) (rw/g world rw/W-INTERN)
                               (rw/g world rw/W-HOOK) (:owner-events family) (:close-events family)]))))
         (is (zero? @hook-calls))
-        (is (every? core/logging? [other journaled-child]))
+        (is (every? engine/logging? [other journaled-child]))
         (is (= {:scope 1} (:rows-by-kind (diag/census journaled-child))))
         (hs/fence! s)
         (doseq [world [child w journaled-child other]]
@@ -151,7 +152,7 @@
           (let [p @publication
                 instance (core/instantiate p)
                 snapshot (diag/census instance)]
-            (is (false? (core/logging? instance)))
+            (is (false? (engine/logging? instance)))
             (is (= 1 (:runs snapshot) (get-in snapshot [:rows-by-kind :run])))
             (core/release-world! instance)
             (flush! instance)

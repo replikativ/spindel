@@ -11,7 +11,8 @@
 ;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c2.clj
 (ns samples-c2
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [task await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -27,7 +28,7 @@
 (defn- under-gate [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn- obs [^objects w]
   (under-gate
@@ -36,9 +37,9 @@
      {:released? (boolean (f w rw/W-RELEASED))
       :complete? (core/complete? w)
       :sealed? (core/sealed? w)
-      :owner (some-> (#'core/owner-world w) (f rw/ID))
+      :owner (some-> (#'impl/owner-world w) (f rw/ID))
       :kids (if-let [k (f w rw/W-KIDS)] (hs/kids-count k) 0)
-      :holder-live (when-let [h (f w rw/W-HOLDER)] (not (#'core/holder-dead? h)))})))
+      :holder-live (when-let [h (f w rw/W-HOLDER)] (not (#'impl/holder-dead? h)))})))
 
 (defn checkpoint! [sidecar worlds step]
   (Thread/sleep 60)
@@ -71,7 +72,7 @@
                    (future (core/observe! cs (fn [v err?] (deliver seen [(:spindel/sealed (ex-data v)) err?]))))]]
           (wait-until #(= 4 (queued child)))
           (hs/unlock! lk)
-          (#'core/handoff! child)
+          (#'impl/handoff! child)
           @sealer
           (run! deref ops)))
       (prn :39-observe (deref seen 2000 :timeout) :value (core/value cs 1000 :timeout))

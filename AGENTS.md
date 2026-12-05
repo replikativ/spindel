@@ -15,7 +15,8 @@ Start with the [runnable fork example](README.md#engine-v2) and the [engine over
 
 | Area | Start here |
 |---|---|
-| World operations, gate, scheduler, row transitions, and public body macros | [core.cljc](src/org/replikativ/spindel/core.cljc) |
+| Public API facade (`sp`) and its name table | [core.cljc](src/org/replikativ/spindel/core.cljc), [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) `exports` |
+| World operations, gate, scheduler, row transitions, and body macros | [impl/engine.cljc](src/org/replikativ/spindel/impl/engine.cljc) |
 | Row layout and family ownership | [impl/rows.cljc](src/org/replikativ/spindel/impl/rows.cljc), [impl/lifetime.cljc](src/org/replikativ/spindel/impl/lifetime.cljc) |
 | JVM and JavaScript host facilities | [impl/host.cljc](src/org/replikativ/spindel/impl/host.cljc) |
 | Body transformation | [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) |

@@ -23,7 +23,7 @@
 
    Resolution and settlement do I/O on the caller's thread and are JVM host
    operations: refused in a body or while the thread processes a world (B7)."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [org.replikativ.spindel.impl.engine :as engine]
             [yggdrasil.convergent.overlay :as ovl]
             [yggdrasil.protocols :as yp]))
 
@@ -70,7 +70,7 @@
 (defn- deref-weak [r] (when r #?(:clj (.get ^java.lang.ref.WeakReference r) :cljs (.deref r))))
 
 (defn- host-only! [op]
-  (when (or (core/in-run?) (core/processing-world))
+  (when (or (engine/in-run?) (engine/processing-world))
     (throw (refusal ::not-host (str op ": a host operation, refused in a body or while processing a world (B7)")
                     {:op op}))))
 
@@ -81,7 +81,7 @@
 (defn- released-ex? [e] (boolean (:spindel/released (ex-data e))))
 
 (defn- released? [w]
-  (try (core/world-state w) false
+  (try (engine/world-state w) false
        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
          (if (released-ex? e) true (throw e)))))
 
@@ -89,7 +89,7 @@
   "The holder key in `w`'s state (its own, or inherited by an engine fork),
    nil when it has none or `w` is released."
   [w]
-  (try (get (core/world-state w) ::holder)
+  (try (get (engine/world-state w) ::holder)
        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
          (if (released-ex? e) nil (throw e)))))
 
@@ -118,7 +118,7 @@
                  :complete? false})]
     (swap! holders assoc hk e)
     #?(:clj (.put ^java.util.Map world-holders w hk) :cljs (.set world-holders w hk))
-    (core/on-complete w (fn [] (run-later! #(world-completed! hk))))
+    (engine/on-complete w (fn [] (run-later! #(world-completed! hk))))
     hk))
 
 (defn- drop-holder! [hk]
@@ -135,7 +135,7 @@
             rec (:record m)]
         (when (and (or (nil? rec) (:acknowledged? @rec))
                    (empty? (:obligations m))
-                   (or (:complete? m) (some-> (deref-weak (:world m)) core/complete?)
+                   (or (:complete? m) (some-> (deref-weak (:world m)) engine/complete?)
                        (nil? (entry-world e))))
           (drop-holder! hk))))))
 
@@ -160,7 +160,7 @@
 (defn- parent-live? [r]
   (let [pe (entry (:parent r))
         pw (entry-world pe)]
-    (and pe pw (not (:complete? @pe)) (not (core/complete? pw)))))
+    (and pe pw (not (:complete? @pe)) (not (engine/complete? pw)))))
 
 (defn- parent-ended!
   "§2.5: the end of the parent's world (or a discard of the parent) discards
@@ -297,7 +297,7 @@
             (if (inherited-holder w)
               (throw (refusal ::unmanaged-world (str op ": a world the layer did not make (F10)") {}))
               (let [hk (mint-holder! w nil nil nil)]
-                (core/swap-world! w assoc ::holder hk)
+                (engine/swap-world! w assoc ::holder hk)
                 hk))))))
 
 (defn register!
@@ -325,7 +325,7 @@
         (throw (refusal ::already-registered "register!: the world already has this system" {:sid sid})))
       (swap! e #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] sys)))
       (if policy (swap! policies assoc [hk sid] policy) (swap! policies dissoc [hk sid])))
-    (try (core/swap-world! w assoc-in [::systems sid] {:base nil :meta meta})
+    (try (engine/swap-world! w assoc-in [::systems sid] {:base nil :meta meta})
          (catch #?(:clj Throwable :cljs :default) t
            (locking claim-lock
              (swap! e #(-> % (update :systems dissoc sid) (update :handles dissoc sid)))
@@ -351,7 +351,7 @@
                 (swap! e #(-> % (update :systems dissoc sid) (update :handles dissoc sid)))
                 (swap! policies dissoc [hk sid])
                 true))
-        (core/swap-world! w update ::systems dissoc sid)
+        (engine/swap-world! w update ::systems dissoc sid)
         true))))
 
 (defn systems
@@ -360,7 +360,7 @@
   [w]
   (let [m (if-let [e (entry (own-holder w))]
             (:systems @e)
-            (get (try (core/world-state w)
+            (get (try (engine/world-state w)
                       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
                         (if (released-ex? e) nil (throw e))))
                  ::systems))]
@@ -394,7 +394,7 @@
   (if (own-holder w)
     w
     (let [anc (entry-world (entry (inherited-holder w)))]
-      (when (and anc (core/descendant? w anc)) anc))))
+      (when (and anc (engine/descendant? w anc)) anc))))
 
 (defn status
   "The settlement state of `fork`: `:status`, `:phase`, `:operation`,
@@ -447,7 +447,7 @@
                {:fork/id id :children (mapv #(:fork/id @%) (unsettled-children r))})
       (and (= :discard op) (not internal?) (some #(= :settling (:status @%)) (unsettled-children r)))
       (refusal ::children-settling "a fork of this fork is settling" {:fork/id id})
-      (and (#{:transfer :partition} op) (not (some-> (entry (:child r)) entry-world core/complete?)))
+      (and (#{:transfer :partition} op) (not (some-> (entry (:child r)) entry-world engine/complete?)))
       (refusal ::runtime-live (str (name op) ": the fork's runtime has not ended") {:fork/id id}))))
 
 (defn- claim!
@@ -687,9 +687,9 @@
                  (throw (unknown-system sid)))))
          (let [ihk (inherited-holder w)
                anc (entry-world (entry ihk))]
-           (when-not (and anc (core/descendant? w anc))
+           (when-not (and anc (engine/descendant? w anc))
              (throw (refusal ::no-managed-ancestor "view: the world has no managed ancestor (F10)" {:sid sid})))
-           (let [s (get-in (core/world-state w) [::systems sid])]
+           (let [s (get-in (engine/world-state w) [::systems sid])]
              (cond
                (nil? s) (throw (unknown-system sid))
                (:base s) (as-of-base ihk sid (:base s))
@@ -713,7 +713,7 @@
            (let [{:keys [systems handles]} @e]
              (into {} (map (fn [[sid {:keys [base]}]] [sid (token handles sid base)])) systems))
            (into {} (map (fn [[sid {:keys [base]}]] [sid (token {} sid base)]))
-                 (get (core/world-state w) ::systems)))))
+                 (get (engine/world-state w) ::systems)))))
 
      ;; ------------------------------------------------------------------------
      ;; Forks
@@ -762,7 +762,7 @@
            (check-base! sid b))
          (let [id (random-uuid)
                rec (atom {:fork/id id :parent phk :parent-fork (:fork-id @pe) :status :constructing
-                          :parent-world-id (core/world-id parent)
+                          :parent-world-id (engine/world-id parent)
                           :plan nil :done #{} :cleaned #{} :children #{} :owner nil :meta meta
                           ::journal journal ::on-discard on-discard ::before-cleanup before-cleanup})
                child-world (volatile! nil)
@@ -774,31 +774,31 @@
                            (finish-pending-cleanup! phk)
                            (maybe-drop-holder! phk))]
            (locking claim-lock
-             (when (or (not (identical? pe (entry phk))) (:complete? @pe) (core/complete? parent))
+             (when (or (not (identical? pe (entry phk))) (:complete? @pe) (engine/complete? parent))
                (throw (refusal ::parent-ended "fork!: the parent completed during construction" {})))
              (check-record-open! prec "fork!")
              (swap! pe assoc-in [:obligations id] (observe-progress! rec)))
            (let [[fork ended]
                  (try
                    (let [child (vreset! child-world
-                                        (core/fork! parent (cond-> {}
-                                                             owner (assoc :owner owner)
-                                                             init-state (assoc :init-state init-state))))
+                                        (engine/fork! parent (cond-> {}
+                                                               owner (assoc :owner owner)
+                                                               init-state (assoc :init-state init-state))))
                          pm @pe
                          syss (into {} (map (fn [[sid {m :meta}]]
                                               [sid {:base (or (get bases sid) (base-of pm sid)) :meta m}]))
                                     (:systems pm))
                          hk (mint-holder! child id phk rec)]
                      (vreset! chk hk)
-                     (swap! rec assoc :child hk :child-world-id (core/world-id child))
-                     (core/swap-world! child #(-> % (assoc ::holder hk) (assoc ::systems syss)))
+                     (swap! rec assoc :child hk :child-world-id (engine/world-id child))
+                     (engine/swap-world! child #(-> % (assoc ::holder hk) (assoc ::systems syss)))
                      (swap! (entry hk) assoc :systems syss)
                      (journal! rec :created (assoc @rec :status :open))
                      ;; After successful journaling the admission must publish.
                      ;; If the parent ended, the new fork owes a discard.
                      (let [ended (locking claim-lock
                                    (let [reason (or (::parent-ended @rec)
-                                                    (when (or (:complete? @pe) (core/complete? parent)) :parent-ended))]
+                                                    (when (or (:complete? @pe) (engine/complete? parent)) :parent-ended))]
                                      (when (and prec (unsettled? (:fork/id @prec)))
                                        (swap! prec update :children conj id))
                                      (swap! rec #(cond-> (assoc % :status :open) reason (assoc ::parent-ended reason)))
@@ -812,8 +812,8 @@
                                         (when (:spindel/unpublished (ex-data t)) (:child (ex-data t))))]
                        (do (swap! rec assoc ::rollback-world child)
                            (future
-                             (try (core/on-complete child rollback!) (catch Throwable _ nil))
-                             (try (core/release-world! child) (catch Throwable _ nil))))
+                             (try (engine/on-complete child rollback!) (catch Throwable _ nil))
+                             (try (engine/release-world! child) (catch Throwable _ nil))))
                        (try (rollback!) (catch Throwable _ nil)))
                      (throw t)))]
              (when ended (run-later! #(parent-ended! rec ended)))
@@ -884,9 +884,9 @@
        "Seals `w` and returns true, or false when its runtime already ended
         (released or complete): nothing to stop, restart or close."
        [w]
-       (if (core/complete? w)
+       (if (engine/complete? w)
          false
-         (try (core/seal! w) true
+         (try (engine/seal! w) true
               (catch clojure.lang.ExceptionInfo e (if (released-ex? e) false (throw e))))))
 
      (defn- refused-ex [rec reason cause data]
@@ -900,7 +900,7 @@
         (F5). Returns the exception to throw."
        [rec child opts live? reason cause data]
        (let [restart-error (when live?
-                             (try (core/unseal! child)
+                             (try (engine/unseal! child)
                                   (when-let [f (:restart opts)] (f))
                                   nil
                                   (catch Throwable t t)))]
@@ -923,8 +923,8 @@
        (try
          (if-let [f (:close opts)]
            (f)
-           (do (core/release-world! child)
-               (when (= ::timeout (core/await-complete child (:deadline-ms opts default-deadline-ms) ::timeout))
+           (do (engine/release-world! child)
+               (when (= ::timeout (engine/await-complete child (:deadline-ms opts default-deadline-ms) ::timeout))
                  :timeout)))
          (catch Throwable t {:error t})))
 
@@ -992,7 +992,7 @@
 
      (defn- ready-to-clean? [e]
        (and (empty? (:obligations @e))
-            (or (:complete? @e) (some-> (entry-world e) core/complete?) (nil? (entry-world e)))))
+            (or (:complete? @e) (some-> (entry-world e) engine/complete?) (nil? (entry-world e)))))
 
      (defn- clean-when-ready!
        "Returns a per-system failure (the existing incomplete-discard
@@ -1063,7 +1063,7 @@
          (when-not (= h (get-in @pe [:handles sid]))   ; idempotent on recover!
            (when (contains? (:systems @pe) sid)
              (throw (refusal ::already-registered "merge: the parent already has this system" {:sid sid})))
-           (core/swap-world! pw assoc-in [::systems sid] {:base nil :meta meta})
+           (engine/swap-world! pw assoc-in [::systems sid] {:base nil :meta meta})
            (swap! pe #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] h)))
            (when-let [p (policy-of (:child r) sid)] (swap! policies assoc [phk sid] p)))))
 
@@ -1224,7 +1224,7 @@
          (swap! rec assoc ::cascade-claimed (boolean (::internal opts))
                 ::resume (assoc (select-keys opts [:close :deadline-ms]) :on-discard hook))
          (discard-children! rec)
-         (let [live? (and child (not (or (core/complete? child) (released? child))))]
+         (let [live? (and child (not (or (engine/complete? child) (released? child))))]
            (swap! rec assoc :phase :mutating :reason (or (::reason opts) :discarded))
            (journal-quietly! rec :plan)
            (finish! rec child opts live? :discarded hook))))
@@ -1313,7 +1313,7 @@
               (if (= :merge (:operation claimed))
                 (do (try (merge-systems! rec ropts)
                          (catch Throwable t (throw (incomplete! rec t))))
-                    (finish! rec child ropts (not (core/complete? child)) :merged (:on-merge ropts)))
+                    (finish! rec child ropts (not (engine/complete? child)) :merged (:on-merge ropts)))
                 (finish! rec child ropts false :discarded (:on-discard ropts))))
             (if (and (#{:merged :discarded} (:status r)) (not (:acknowledged? r)))
               (do (retry-claim! rec opts)
@@ -1400,7 +1400,7 @@
         Otherwise returns {fork-id status}; a later call may retry."
        [world deadline-ms]
        (host-only! "await-child-settlements!")
-       (when-not (core/complete? world)
+       (when-not (engine/complete? world)
          (throw (refusal ::runtime-live "await-child-settlements!: the world is still running" {})))
        (when-let [e (entry (own-holder world))]
          (let [deadline (+ (System/nanoTime) (* 1000000 (long deadline-ms)))

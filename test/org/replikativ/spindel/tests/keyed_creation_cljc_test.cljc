@@ -7,6 +7,7 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -40,7 +41,7 @@
                     (core/with-world w
                       (f (fn [] (js/clearTimeout t) (end))))))))
 
-(defn- rid [x] (aget ^objects (core/row-of x) rw/ID))
+(defn- rid [x] (aget ^objects (engine/row-of x) rw/ID))
 
 (defn- eventually
   "Calls `(k (pred))` once `pred` holds, or with false after 5 s."

@@ -7,6 +7,7 @@
    count and nothing to normalize."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -36,7 +37,7 @@
   [^objects w f]
   (let [lk (aget w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (f) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (f) (finally (hs/unlock! lk) (#'engine/handoff! w)))))
 
 (defn- counts [^objects w]
   (under-gate w (fn [] {:owned (into {} (map (fn [[sid [_ n]]] [sid n])) (aget w rw/W-OWNED-N))

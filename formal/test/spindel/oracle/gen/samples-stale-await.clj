@@ -1,6 +1,7 @@
 (ns samples-stale-await
   (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-any]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -35,7 +36,7 @@
                         (when (zero? nn) (await-any [ready (ds 1)]))
                         [vs nn]))
               cs (core/observe! c (fn [_ _]))
-              cid (core/host-call! w #(aget ^objects (core/row-of c) 1))]
+              cid (core/host-call! w #(aget ^objects (impl/row-of c) 1))]
           (assert (= [(vec (repeat n 5)) 0] (core/value c 2000 ::timeout)))
           (doseq [s stops] (s))
           (let [start (count (verify/log w))]
@@ -99,7 +100,7 @@
                         (await never)
                         [v b]))))
           cs (core/observe! c (fn [_ _]))
-          cid (core/host-call! w #(aget ^objects (core/row-of c) 1))]
+          cid (core/host-call! w #(aget ^objects (impl/row-of c) 1))]
       (assert (some? @zh))
       (ds)
       (core/deliver! gy :y)

@@ -11,6 +11,7 @@
    checked against the behaviour it changes."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task task-with await]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]))
@@ -220,7 +221,7 @@
        (let [scope (promise) inner (promise) d (core/with-world w (core/deferred))]
          (core/with-world w
            (task-with {:fork-local true}
-                      (let [s (core/open-scope!)] (deliver scope s) (await d) (core/close-scope-fx! s))))
+                      (let [s (engine/open-scope!)] (deliver scope s) (await d) (engine/close-scope-fx! s))))
          (core/with-world w
            (task (deliver inner (task (await d))) (await d)))
          (let [k (deref inner 1000 ::timeout)]
@@ -373,7 +374,7 @@
 
 (defn- waiters [c h]
   (core/host-call! c #(.size ^java.util.ArrayDeque
-                       (aget ^objects (core/row-of (core/in-world c h)) org.replikativ.spindel.impl.rows/X-WAITERS))))
+                       (aget ^objects (engine/row-of (core/in-world c h)) org.replikativ.spindel.impl.rows/X-WAITERS))))
 
 (deftest a-retired-consuming-waiter-leaves-the-fifo
   (checked

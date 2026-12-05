@@ -7,9 +7,9 @@
    run is cancelled (§3.3); a loser demanded elsewhere keeps running. Tasks
    passed in are observed, never cancelled."
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [spin task await await-all await-any]]
+  (:require [org.replikativ.spindel.impl.engine :as engine :refer [spin task await await-all await-any]]
             [org.replikativ.spindel.incremental.interval :as iv])
-  #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [spin task]])))
+  #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [spin task]])))
 
 (defn parallel
   "A computation of the vector of the values of `hs`; fail-fast on the first
@@ -33,7 +33,7 @@
    when it is demanded). Inside a body, `core/sleep` suspends the body
    itself."
   ([ms] (timer ms nil))
-  ([ms value] (spin (core/sleep ms) value)))
+  ([ms value] (spin (engine/sleep ms) value)))
 
 (defn timeout
   "A one-shot task of `h`'s value, or `fallback` after `ms`.
@@ -45,7 +45,7 @@
 (defn never
   "A deferred that is never delivered."
   []
-  (core/deferred))
+  (engine/deferred))
 
 (defn demand!
   "Holds host demand on `h` until it settles or the demand is withdrawn, and
@@ -58,12 +58,12 @@
    (let [report (fn [which t]
                   #?(:clj (binding [*out* *err*] (println "demand!" which "callback failed:" t))
                      :cljs (js/console.error "demand!" which "callback failed:" t)))]
-     (core/value-async h (fn [v err?]
-                           (try (if err?
-                                  (if on-error (on-error v) (report :on-error v))
-                                  (when on-success (on-success v)))
-                                (catch #?(:clj Throwable :cljs :default) t
-                                  (report (if err? :on-error :on-success) t))))))))
+     (engine/value-async h (fn [v err?]
+                             (try (if err?
+                                    (if on-error (on-error v) (report :on-error v))
+                                    (when on-success (on-success v)))
+                                  (catch #?(:clj Throwable :cljs :default) t
+                                    (report (if err? :on-error :on-success) t))))))))
 
 (defn blocking
   "A computation of `(f)` run off the world, on `:pool` (an Executor) or the
@@ -73,7 +73,7 @@
    a pool that rejects the work fails the computation. It is a computation,
    retained by demand: a task that awaits it does not own it, so the task's
    join (C1c) does not wait for the work. In a task body use the `offload`
-   effect (`(core/offload f)`), which the task's run owns."
+   effect (`(sp/offload f)`), which the task's run owns."
   ([f] (blocking f nil))
   ([f opts]
    #?(:clj (when-let [p (:pool opts)]
@@ -83,7 +83,7 @@
                (throw (ex-info "blocking: a CallerRunsPolicy pool would run on the world"
                                {:spindel/invalid :pool})))))
    (let [g #?(:clj (bound-fn* f) :cljs f)]
-     (spin (core/offload g opts)))))
+     (spin (engine/offload g opts)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Rate operators (old semantics: compositions of a timer with the source).
@@ -94,18 +94,18 @@
 (defn debounce
   "A computation that waits `ms`, then delivers `source`'s value."
   [source ms]
-  (if (core/handle? source)
-    (spin (core/sleep ms) (await source))
-    (spin (core/sleep ms) source)))
+  (if (engine/handle? source)
+    (spin (engine/sleep ms) (await source))
+    (spin (engine/sleep ms) source)))
 
 (defn throttle
   "A computation that waits 1000/`max-hz` ms, then delivers
    `(merge-fn nil value)`."
   [source max-hz merge-fn]
   (let [ms (/ 1000 max-hz)]
-    (if (core/handle? source)
-      (spin (core/sleep ms) (merge-fn nil (await source)))
-      (spin (core/sleep ms) (merge-fn nil source)))))
+    (if (engine/handle? source)
+      (spin (engine/sleep ms) (merge-fn nil (await source)))
+      (spin (engine/sleep ms) (merge-fn nil source)))))
 
 (defn sample
   "A computation that waits `ms`, then delivers `source`'s current value."
@@ -118,7 +118,7 @@
   [source]
   ;; Only the current run can publish. A replaced run's late delivery
   ;; is discarded by the engine before its await continuation can run.
-  (if (core/handle? source)
+  (if (engine/handle? source)
     (spin (await source))
     (spin source)))
 
@@ -132,8 +132,8 @@
    computation's whole life: it does not carry deltas through rate
    control, and a consumer recomputes from `:new`."
   [signal merge-fn]
-  (let [acc (core/atom nil)]
-    (spin (let [cur (core/track signal)]
+  (let [acc (engine/atom nil)]
+    (spin (let [cur (engine/track signal)]
             (swap! acc merge-fn cur)))))
 
 ;; ---------------------------------------------------------------------------
@@ -160,6 +160,6 @@
    new value (compare-and-set retry)."
   [sig f & args]
   (task (loop []
-          (let [cur (iv/get-new (core/track sig))
+          (let [cur (iv/get-new (engine/track sig))
                 new (await (apply f cur args))]
             (if (compare-and-set! sig cur new) new (recur))))))

@@ -5,6 +5,7 @@
    `on-joined` / `await-joined`."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
@@ -27,7 +28,7 @@
     (loop [] (when-not (realized? stop) (try (Thread/sleep 5) (catch InterruptedException _)) (recur)))
     :stopped))
 
-(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0))
+(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0))
 
 (defn- complete-world-state
   "Read once `w` is complete (nothing runs): the registered tasks that are not
@@ -190,7 +191,7 @@
          sb (promise)
          gate (core/with-world b (core/deferred))]
      (core/with-world b
-       (task (let [s (core/open-scope!)] (deliver sb s) (await gate) (core/close-scope-fx! s))))
+       (task (let [s (engine/open-scope!)] (deliver sb s) (await gate) (engine/close-scope-fx! s))))
      (core/with-world a
        (let [d (core/deferred)
              k (task (await d))]

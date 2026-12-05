@@ -6,8 +6,8 @@
    independent."
   (:refer-clojure :exclude [await amap take drop take-while concat merge reduce into dedupe partition-all])
   (:require [clojure.core :as cc]
-            [org.replikativ.spindel.core :as core :refer [aseq await await-any spin]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [aseq spin]])))
+            [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any spin]])
+  #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [aseq spin]])))
 
 ;; markers no element can equal
 (def ^:private end #?(:clj (Object.) :cljs #js {}))
@@ -140,7 +140,7 @@
         (when p
           (when-let [[v nx] (await p)]
             (loop [v v nx nx]
-              (if (core/ready? nx)
+              (if (engine/ready? nx)
                 (let [r (try (await nx) (catch #?(:clj Throwable :cljs :default) _ none))]
                   (if (and r (not (identical? none r))) (recur (nth r 0) (nth r 1)) [v nx]))
                 [v nx]))))))
@@ -154,7 +154,7 @@
         (when p
           (when-let [[v nx] (await p)]
             (loop [acc [v] nx nx]
-              (if (core/ready? nx)
+              (if (engine/ready? nx)
                 (let [r (try (await nx) (catch #?(:clj Throwable :cljs :default) _ none))]
                   (if (and r (not (identical? none r)))
                     (recur (let [acc (conj acc (nth r 0))] (if (> (count acc) n) (subvec acc 1) acc)) (nth r 1))

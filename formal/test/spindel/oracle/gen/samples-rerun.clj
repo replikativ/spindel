@@ -1,6 +1,7 @@
 ;; Run from the engine root with src and test on the classpath.
 (ns samples-rerun
   (:require [clojure.pprint :as pp]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -52,7 +53,7 @@
     (assert (wait-until #(= 1 (queued))))
     (core/release-world! w)
     (hs/unlock! lk)
-    (#'core/process! w)
+    (#'impl/process! w)
     (deref rerun 2000 ::timeout))
   (assert (true? (core/await-complete w 2000 :timeout)))
   (assert (empty? @errors) @errors)

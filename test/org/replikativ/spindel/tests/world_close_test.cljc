@@ -3,6 +3,7 @@
                :cljs [cljs.test :refer-macros [deftest is]])
             #?(:clj [org.replikativ.spindel.testing.modes :as modes])
             [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as v :refer [task]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -87,7 +88,7 @@
         events (atom [])
         t (v/with-world w
             (let [d (v/deferred)] (task (try (v/await d) (finally (throw failure))))))]
-    (with-redefs [v/log-cleanup-failure! #(swap! events conj (assoc % :under-gate (host/held? (rw/g w rw/W-LOCK))))]
+    (with-redefs [engine/log-cleanup-failure! #(swap! events conj (assoc % :under-gate (host/held? (rw/g w rw/W-LOCK))))]
       (v/cancel-task! t))
     (is (= [false] (mapv :under-gate @events)))
     (is (= [failure] (mapv :error @events)))
@@ -266,7 +267,7 @@
                                           (throw bad)))))))
             stop (v/observe! c (fn [val err?] (when-not err? (reset! fresh val))))]
         (flush! release some?)
-        (with-redefs [v/log-cleanup-failure! #(swap! events conj %)]
+        (with-redefs [engine/log-cleanup-failure! #(swap! events conj %)]
           (v/write! source 1)
           (@release nil)
           (flush! fresh some?))
@@ -451,7 +452,7 @@
      (let [w (v/world)]
        (try
          (rw/s! w rw/W-RELEASED true)
-         (is (thrown? AssertionError (#'v/maybe-complete! w)))
+         (is (thrown? AssertionError (#'engine/maybe-complete! w)))
          (finally (rw/s! w rw/W-RELEASED false) (v/release-world! w))))))
 
 (deftest a-savepoint-basis-cannot-be-released
@@ -485,14 +486,14 @@
            resource (v/fork! child) finish (promise) dispatched (promise)
            op (v/cleanup-operation child resource (fn [ok _] (deliver finish ok) nil))
            held (v/with-world child (task (try nil (finally (v/await-finalization op)))))
-           check-var #'v/maybe-complete! check @check-var caller (Thread/currentThread)]
+           check-var #'engine/maybe-complete! check @check-var caller (Thread/currentThread)]
        (try
          (is (fn? (deref finish 3000 nil)))
          (v/release-world! owner)
          (with-redefs-fn {check-var (fn [w]
                                       (when (identical? owner w) (deliver dispatched (Thread/currentThread)))
                                       (check w))}
-           #(do (#'v/kid-collected! (rw/g child rw/W-KID-TOKEN))
+           #(do (#'engine/kid-collected! (rw/g child rw/W-KID-TOKEN))
                 (let [worker (deref dispatched 3000 nil)]
                   (is (instance? Thread worker))
                   (is (not (identical? caller worker))))))

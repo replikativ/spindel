@@ -80,7 +80,7 @@
             [org.replikativ.spindel.impl.dom.vnode :as vnode]
             [org.replikativ.spindel.impl.dom.fragment :as frag]
             #?(:clj [org.replikativ.spindel.impl.hash :as hash])
-            [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.dom.addressing :as addr]
             [org.replikativ.spindel.impl.host :as host]
             #?(:clj [org.replikativ.spindel.impl.cps :as ms])
@@ -233,7 +233,7 @@
             (not (ms/special? env h))
             (not (ms/macro-meta env h))
             (not (interop? h))
-            (not (core/effectful? env (list h)))
+            (not (ms/effectful? env (list h)))
             (let [q (ms/head-name env h)]
               (boolean (and q (namespace q) (not (core-name? q)) (not= "js" (namespace q)))))))
 
@@ -356,7 +356,7 @@
         and is effect-free; warn when it cannot be placed."
        [env loc form shape]
        (let [calls? (component-call-in? env shape)
-             eff? (core/effectful? env shape)]
+             eff? (ms/effectful? env shape)]
          (when (deferred-call-in? env shape)
            (warn! loc form "a computation or task created here calls a plain component in its body"))
          (when (lazy-call-in? env shape)
@@ -489,7 +489,7 @@
        (when (lazy-call-in? env (list h bindings nil))
          (warn! loc form lazy-advice))
        (let [ienv (ioc/bind-locals env (for-locals bindings))
-             body (if (core/effectful? ienv body) body (treat ienv loc body))
+             body (if (ms/effectful? ienv body) body (treat ienv loc body))
              {:keys [line column]} (meta form)
              ;; a generated `for` without a location: its content, the same on
              ;; every platform
@@ -509,12 +509,12 @@
          (positional-for env loc form)
 
          (ms/body-of env form)
-         (if (= 'org.replikativ.spindel.core/spin (ms/head-name env (first form)))
+         (if (= 'org.replikativ.spindel.impl.engine/spin (ms/head-name env (first form)))
            ;; an inline computation: its body is treated too, it captures the locals
            (with-meta (apply list (first form) (map #(treat env loc %) (rest form))) (meta form))
            (finish env loc form))
 
-         (not (or (core/effectful? env form) (deferred-call-in? env form) (positional-in? env form)))
+         (not (or (ms/effectful? env form) (deferred-call-in? env form) (positional-in? env form)))
          (finish env loc form)
 
          (not (and (seq? form) (symbol? (first form))))
@@ -631,7 +631,7 @@
                  a (gensym "attrs") my (gensym "addr") eff (gensym "eff")
                  cenv (ioc/bind-locals env (into reserved [p s a my eff]))
                  cs (mapv (fn [_] (gensym "child")) children)]
-             `(let [~@(if (core/effectful? env attrs)
+             `(let [~@(if (ms/effectful? env attrs)
                         ;; read the context before a suspension in the attrs:
                         ;; after it, the call has returned
                         (concat (context-bindings env loc p s) [a attrs])
@@ -689,7 +689,7 @@
      [& body]
      (let [loc (source-loc &env &form)
            env (ioc/bind-locals &env reserved)]
-       (when (core/effectful? &env (cons 'do body))
+       (when (ms/effectful? &env (cons 'do body))
          (throw (ex-info "el/in-context: its body must be effect-free; await before it" {:loc loc})))
        (when (deferred-call-in? env (cons 'do body))
          (warn! loc &form "a computation or task created here calls a plain component in its body"))
@@ -712,7 +712,7 @@
      [& body]
      (let [loc (source-loc &env &form)
            env (ioc/bind-locals &env reserved)
-           spin-form (with-meta `(core/spin ~@(map #(treat env loc %) body)) (meta &form))]
+           spin-form (with-meta `(engine/spin ~@(map #(treat env loc %) body)) (meta &form))]
        (if (addr/lexical-context? &env)
          spin-form
          `(let [[~'__dom-parent ~'__dom-slot] (addr/current '~loc)]

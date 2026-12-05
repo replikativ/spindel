@@ -3,7 +3,8 @@
 ;; outer computation subscribes or reruns after the signal write.
 (ns samples-t11
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [spin task track await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
@@ -51,7 +52,7 @@
 
 ;; 65
 (let [acc (atom []) w (vworld acc)
-      t (in w #(task (core/leave-finalizer!) :unreached))
+      t (in w #(task (impl/leave-finalizer!) :unreached))
       r (try (core/value t 2000 :timeout) (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))]
   (assert (= :finally-leave r) "the task fails with the refusal")
   (finish! 65 w acc))

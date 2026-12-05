@@ -1,7 +1,8 @@
 (ns org.replikativ.spindel.impl.cps
-  "Internal, macro time: the scope walk under `core/effectful?` and the DOM
-   element macros (phase-d design §2.5), and the free-variable analysis of
-   bodies (see Free variables below). Not a public API.
+  "Internal, macro time: the public-name table of the facade (see Public
+   names below), the effect table, the scope walk under `effectful?` and the
+   DOM element macros (phase-d design §2.5), and the free-variable analysis
+   of bodies (see Free variables below). Not a public API.
 
    A macro can declare how the walk treats its calls, in its var metadata
    under `::scope`:
@@ -27,12 +28,132 @@
   [env sym]
   (if (:js-globals env) (contains? (:locals env) sym) (contains? env sym)))
 
+;; =============================================================================
+;; Public names
+;;
+;; The facade `org.replikativ.spindel.core` (`sp`) defines no logic: each of
+;; its names is a var or a forwarding macro of the same name in an
+;; implementation namespace. Clojure resolves `sp/await` to the facade's own
+;; var, never to the engine's, so every check that keys on a resolved name
+;; maps it through `canonical` first, and the breakpoint table carries both
+;; spellings for partial-cps, which looks names up itself.
+
+(def exports
+  "Every name of the facade, by the implementation namespace defining it."
+  '[[org.replikativ.spindel.impl.engine
+     [;; worlds
+      world world? world-id with-world current-world processing-world in-run?
+      fork! merge! seal! unseal! sealed? diff descendant? root-scope in-world
+      world-ref ref? resolve-ref transfer! release-world! discard! close-world!
+      observe-close! world-close-failures idle? complete? released? on-complete
+      await-complete host! host-call! send-world! without-inline-turns no-inline
+      world-state swap-world! reset-world! get-in-world assoc-in-world! update-in-world!
+      ;; sources and handles
+      signal write! rerun! swap-deltas! swap-changed? mailbox post! semaphore
+      sem-release! permits deferred deliver! atom stream append! close! position
+      ready? position-id new-aseq handle? value value-async observe! pin! unpin!
+      release! cancel-task! fork-local? owned-task? detach! on-joined await-joined
+      ;; errors
+      cancelled-ex cancelled? closed-ex cycle-ex released-ex sealed-ex unborn-ex
+      forked-ex forked-local-ex
+      ;; bodies, regions and effects
+      spin task task-with aseq with-scope with-path with-key convey defeffect
+      await await-all await-any track take! acquire! sleep offload external
+      await-op await-finalization fork savepoint on-cancel! can-register-cancel-hook?
+      cleanup-operation register-effect!
+      ;; savepoint publications
+      install-handlers! resume! abandon! instantiate consume dispose! activate!]]
+    [org.replikativ.spindel.seq
+     [from-coll amap afilter akeep amapcat take drop take-while partition-all dedupe
+      scan concat merge latest take-latest reduce into]]
+    [org.replikativ.spindel.combinators
+     [parallel race timer timeout never demand! blocking debounce throttle sample
+      relieve accumulate attempt absolve swap-await!]]
+    [org.replikativ.spindel.pubsub
+     [pub sub]]])
+
+(def facade-ns 'org.replikativ.spindel.core)
+
+(def public-names
+  "Facade name -> implementation name, for every export."
+  (into {} (for [[impl names] exports n names]
+             [(symbol (name facade-ns) (name n)) (symbol (name impl) (name n))])))
+
+(defn canonical
+  "The implementation name of `sym` when it names a facade export, else `sym`."
+  [sym]
+  (get public-names sym sym))
+
 (defn head-name
   "The qualified name `h` resolves to in `env`, or nil (locals, special
-   forms, unresolvable symbols)."
+   forms, unresolvable symbols); a facade name as its implementation name."
   [env h]
   (when (and (symbol? h) (not (local? env h)))
-    (try (ioc/var-name env h) (catch Exception _ nil))))
+    (canonical (try (ioc/var-name env h) (catch Exception _ nil)))))
+
+(defn- engine [n] (symbol "org.replikativ.spindel.impl.engine" (name n)))
+
+(def ^:private engine-breakpoints
+  (into {} (map (fn [[effect handler]] [(engine effect) (engine handler)]))
+        '{track bp-track await bp-await await-all bp-await-all await-any bp-await-any
+          take! bp-consume acquire! bp-consume offload bp-offload external bp-external
+          await-finalization bp-await-finalization finalizer-clause bp-finalizer
+          await-op bp-await-op fork bp-fork savepoint bp-savepoint sleep bp-sleep}))
+
+(def breakpoints
+  "The built-in effects of bodies, effect name -> handler name (resolved at
+   expansion), under every spelling."
+  (into engine-breakpoints
+        (keep (fn [[pub impl]] (when-let [h (engine-breakpoints impl)] [pub h])))
+        public-names))
+
+(defonce ^{:doc "Effects registered with `register-effect!`/`defeffect`: name -> handler name."}
+  extra-breakpoints (atom {}))
+
+(defn effects
+  "Built-in and registered effects, as partial-cps breakpoints."
+  []
+  (merge breakpoints @extra-breakpoints))
+
+(def opaque-scopes
+  "Body macros partial-cps's closure scan does not enter, under every spelling."
+  (into #{} (mapcat (fn [n] [(engine n) (symbol (name facade-ns) (name n))])) '[spin task]))
+
+(defn forward
+  "`form` with its head replaced by `target`, keeping its metadata (the
+   source position, so the site id): a forwarding macro's expansion, which
+   the compiler expands again in the caller's environment and namespace."
+  [form target]
+  (with-meta (cons target (rest form)) (meta form)))
+
+(def ^:private exported-meta [:doc :arglists :added ::scope :partial-cps/scope])
+
+(defn- quoted-meta [m]
+  (cond-> (select-keys m exported-meta)
+    (:arglists m) (assoc :arglists (list 'quote (:arglists m)))))
+
+(defn- cljs-def-info
+  "The CLJS analyzer's information on the var `sym`, while compiling CLJS."
+  [sym]
+  (when-let [cenv @(requiring-resolve 'cljs.env/*compiler*)]
+    (get-in @cenv [:cljs.analyzer/namespaces (symbol (namespace sym)) :defs (symbol (name sym))])))
+
+(defmacro export-api
+  "The facade's definitions: per export a `def` of the implementation's var
+   value (its doc and arglists copied, never `:inline`), or on the JVM side a
+   forwarding macro. On ClojureScript only the vars the implementation
+   defines there."
+  []
+  (let [cljs? (some? (:ns &env))]
+    `(do ~@(for [[impl names] exports n names
+                 :let [target (symbol (name impl) (name n))
+                       m (some-> (find-var target) meta)
+                       info (when cljs? (cljs-def-info target))]
+                 :when (if cljs? (and info (not (:macro m))) m)]
+             (cond
+               (:macro m) `(defmacro ~(with-meta n (quoted-meta m)) [~'& args#] (forward ~'&form '~target))
+               cljs? `(def ~(with-meta n (quoted-meta (or m (select-keys info [:doc])))) ~target)
+               :else `(def ~(with-meta n (quoted-meta m)) ~target))))))
 
 (defn macro-meta
   "The var metadata of the macro `h` names in `env`, or nil."
@@ -49,13 +170,15 @@
   (or (special-symbol? h)
       (and (:js-globals env) (contains? @(requiring-resolve 'cljs.analyzer/specials) h))))
 
-(def ^:private caller-path
+(def ^:private caller-paths
   "Index path to the single caller-evaluated operand; [] means body only."
-  {'org.replikativ.spindel.core/spin []
-   'org.replikativ.spindel.core/task []
-   'org.replikativ.spindel.core/body* []
-   'org.replikativ.spindel.core/task-with [1]
-   'org.replikativ.spindel.core/aseq [1 1]})
+  {'org.replikativ.spindel.impl.engine/spin []
+   'org.replikativ.spindel.impl.engine/task []
+   'org.replikativ.spindel.impl.engine/body* []
+   'org.replikativ.spindel.impl.engine/task-with [1]
+   'org.replikativ.spindel.impl.engine/aseq [1 1]})
+
+(defn- caller-path [sym] (caller-paths (canonical sym)))
 
 (defn- walk-operand [form [i & path] walk]
   (let [updated (assoc (vec form) i (if path (walk-operand (nth form i) path walk) (walk (nth form i))))]
@@ -126,6 +249,15 @@
               :else nil))]
     (scan env form)))
 
+(defn effectful?
+  "Macro time (A3): whether `form` performs an effect in its own scope:
+   calls a body breakpoint or a registered effect (`defeffect`), looked up
+   through `env`, locals first. Nested bodies, closures and quoted forms are
+   not its scope (see `some-call`)."
+  [env form]
+  (let [effects (effects)]
+    (boolean (some-call env form (fn [env x] (contains? effects (head-name env (first x))))))))
+
 (defn guard-catch [clause guard]
   (if (and (seq? clause) (= 'catch (first clause)))
     (let [[head cls binding & body] clause]
@@ -170,13 +302,15 @@
        (~'try ~@body
               (~'finally (~exit) (~'try (~release ~saved) (~'finally (~leave))))))))
 
+(def ^:private region-operations
+  (into #{} (map engine) '[spin task task-with aseq signal mailbox deferred semaphore with-scope with-path]))
+
 (defn region-operation?
-  "Calls that create a computation, source or engine-owned region. Suspensions
-   and registered effects are resolved by each compiler's breakpoint table."
+  "Calls that create a computation, source or engine-owned region, under
+   any spelling. Suspensions and registered effects are resolved by each
+   compiler's breakpoint table."
   [sym]
-  (and (= "org.replikativ.spindel.core" (some-> sym namespace))
-       (contains? #{"spin" "task" "task-with" "aseq" "signal" "mailbox" "deferred" "semaphore"
-                    "with-scope" "with-path"} (name sym))))
+  (contains? region-operations (canonical sym)))
 
 (defn register-regions
   "Expand in the caller's execution scope, then lower lexical try forms.

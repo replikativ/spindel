@@ -84,3 +84,12 @@
         (unmount!))
       (is (= "<div id=\"x\"><b>static</b></div>" ((resolve 'abi-consumer.fixture/static-html))))
       (finally (core/release-world! w)))))
+
+(deftest the-facade-consumer-runs
+  (require 'abi-consumer.facade)
+  (let [bodies (resolve 'abi-consumer.facade/bodies)
+        w (core/world)]
+    (try
+      (doseq [[h expected] (bodies w)]
+        (is (= expected (core/value h 5000 ::timeout))))
+      (finally (core/release-world! w)))))

@@ -2,6 +2,7 @@
   "The savepoint session layer (org.replikativ.spindel.savepoint)."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
@@ -643,8 +644,8 @@
 
 (deftest close-includes-worlds-being-made
   (doseq [[engine-op savepoint-op extract-worlds]
-          [[#'core/instantiate sp/fork (fn [w] [w])]
-           [#'core/consume #(sp/copy % 2) identity]]]
+          [[#'engine/instantiate sp/fork (fn [w] [w])]
+           [#'engine/consume #(sp/copy % 2) identity]]]
     (let [root (core/world)
           parked (promise)
           created (promise)
@@ -702,7 +703,7 @@
           (core/release-world! root))))))
 
 (deftest failed-close-submission-can-be-retried
-  (doseq [engine-op [#'core/on-complete #'core/release-world!]]
+  (doseq [engine-op [#'engine/on-complete #'engine/release-world!]]
     (let [root (core/world)
           parked (promise)
           first-close (promise)

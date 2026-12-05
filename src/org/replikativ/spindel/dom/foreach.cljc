@@ -22,7 +22,7 @@
   Keys must be distinct and neither nil nor false (`check-keys!`). Use
   `ifor-each` in a computation body: it awaits its items
   (`core/await-all`, fail-fast: one failing item fails the list)."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.dom.fragment :as frag]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.dom.addressing :as addr]
@@ -56,17 +56,17 @@
            body (if-let [[param fbody] (literal-fn &env render-fn)]
                   (el/treat item-env loc `(let [~param ~x] ~@fbody))
                   `(addr/call-with-context ~'__dom-parent ~'__dom-slot (fn [] (~render-fn ~x))))
-           item (with-meta `(core/spin (let [~v ~body] (if (core/handle? ~v) (core/await ~v) ~v))) (meta &form))]
+           item (with-meta `(engine/spin (let [~v ~body] (if (engine/handle? ~v) (engine/await ~v) ~v))) (meta &form))]
        `(let [~@(el/context-bindings &env loc p s)
               ~fa (addr/element-address '~loc ~p ~s)
               ~xs (iv/get-new (iv/as-interval ~coll))
               ~ks (mapv ~key-fn ~xs)]
           (addr/check-keys! ~ks)
           (assoc (frag/keyed-fragment
-                  (core/await-all
-                   (core/with-key ~fa
+                  (engine/await-all
+                   (engine/with-key ~fa
                      (mapv (fn [~x ~k]
-                             (core/with-key ~k
+                             (engine/with-key ~k
                                (let [~'__dom-parent (addr/keyed-child-address ~fa ~k)
                                      ~'__dom-slot 0]
                                  ~item)))

@@ -14,7 +14,7 @@ The namespaces below are relative to `org.replikativ.spindel`. Start with `core`
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
-See [core source](../src/org/replikativ/spindel/core.cljc) and [Forking](forking.md).
+See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking](forking.md).
 
 ## Computation and synchronization
 
@@ -31,7 +31,7 @@ See [core source](../src/org/replikativ/spindel/core.cljc) and [Forking](forking
 | `semaphore`, `sem-release!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
 
-See [core source](../src/org/replikativ/spindel/core.cljc), [Effects](effects.md) and [Atoms](atoms.md).
+See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](effects.md) and [Atoms](atoms.md).
 
 ## Effects within bodies
 

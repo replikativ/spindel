@@ -18,6 +18,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all with-scope savepoint]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -42,7 +43,7 @@
   [h]
   (try (core/value h 2000 ::timeout) (catch Exception e e)))
 
-(defn- id [h] (aget ^objects (core/row-of h) rw/ID))
+(defn- id [h] (aget ^objects (engine/row-of h) rw/ID))
 
 (defn- live-ids
   "IDs of the rows in the reference live set (verify/live)."
@@ -52,7 +53,7 @@
                             (hs/mkeys (verify/live w)))))
 
 (defn- running? [w h]
-  (core/host-call! w #(let [x (core/row-of h)
+  (core/host-call! w #(let [x (engine/row-of h)
                             r (if (== rw/T-TASK (long (aget ^objects x rw/TYPE)))
                                 (aget ^objects x rw/K-RUN)
                                 (aget ^objects x rw/C-RUN))]
@@ -344,7 +345,7 @@
 ;; Forward garbage: the tasks a demoted computation holds
 
 (defn- validity [w h]
-  (core/host-call! w #(aget ^objects (core/row-of h) rw/C-VALIDITY)))
+  (core/host-call! w #(aget ^objects (engine/row-of h) rw/C-VALIDITY)))
 
 (deftest a-task-of-a-let-go-computation-is-cancelled-before-it
   ;; C tracks x, spawns T2 = (task (await g)) and parks on T2; with `cycle?`
@@ -459,7 +460,7 @@
 ;; Derived worlds collect inherited garbage first (§8.1 F6)
 
 (defn- comp-field [w h field]
-  (core/host-call! w #(aget ^objects (core/row-of h) field)))
+  (core/host-call! w #(aget ^objects (engine/row-of h) field)))
 
 (deftest a-fork-collects-inherited-garbage-before-its-first-item
   ;; The parent's pending publication alone holds C, K and T; a fork does not
@@ -582,7 +583,7 @@
           (settle! w)
           (uc)
           (settle! w)
-          (is (core/host-call! w #(let [r (core/row-of y)] (boolean (or (aget ^objects r rw/C-IDLE) (aget ^objects r rw/C-DOOMED)))))
+          (is (core/host-call! w #(let [r (engine/row-of y)] (boolean (or (aget ^objects r rw/C-IDLE) (aget ^objects r rw/C-DOOMED)))))
               "Y was demoted")
           (is (not (contains? (live-ids w) (id y))) "Y is outside live")
           (reset! yself nil) (reset! yh nil) (reset! th nil)))
@@ -730,8 +731,8 @@
             c (spin (iv/get-new (track s)))
             un (core/observe! c (fn [_ _]))]
         (un)
-        (let [[sid v] (core/host-call! w #(vector (aget ^objects (core/row-of s) rw/ID)
-                                                  (aget ^objects (core/row-of c) rw/C-VALIDITY)))]
+        (let [[sid v] (core/host-call! w #(vector (aget ^objects (engine/row-of s) rw/ID)
+                                                  (aget ^objects (engine/row-of c) rw/C-VALIDITY)))]
           (is (= [[sid 0]] (verify/validity-projection v))))))
     (core/release-world! w)))
 
@@ -752,7 +753,7 @@
     (core/with-world child
       (let [c (spin (swap! runs inc) (if-let [h @slot] (iv/get-new (track h)) :gone))
             un (core/observe! c (fn [v _] (swap! seen conj v)))
-            row (core/host-call! child #(core/row-of a))]
+            row (core/host-call! child #(engine/row-of a))]
         (un)
         (vreset! slot nil)
         {:world w :s s :child child :alias (hs/weak a) :row row :comp c :runs runs :seen seen}))))
@@ -800,7 +801,7 @@
                           [(iv/get-new (track @keep-b)) (iv/get-new (track a))]
                           :new))
                 undo (core/observe! c (fn [_ _]))
-                bid (core/host-call! w #(rw/g (core/row-of b) rw/ID))
+                bid (core/host-call! w #(rw/g (engine/row-of b) rw/ID))
                 _ (do (undo) (core/release! b))
                 child (core/fork! w)
                 ch (core/in-world child c)]

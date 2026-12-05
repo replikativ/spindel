@@ -33,7 +33,8 @@
 ;; Generated logs are registered in oracle_test.clj (`keyed-specs`).
 (ns samples-keyed
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [spin task track await await-all take!]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [spin task track await await-all take!]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -136,10 +137,10 @@
    site's count seeded at 2^20 the next one is rejected, and caught."
   [make key-of]
   (let [site (Math/floorDiv (long (key-of (make))) 1048576)]
-    (hs/mput! (aget ^objects (#'core/processing-run*) rw/R-ORD) site 1048576)
+    (hs/mput! (aget ^objects (#'impl/processing-run*) rw/R-ORD) site 1048576)
     (try (make) :created (catch Exception e (:spindel/invalid (ex-data e))))))
-(defn- frame-key [h] (peek (aget ^objects (core/row-of h) rw/C-FRAME)))
-(defn- row-key [h] (aget ^objects (core/row-of h) rw/KEY))
+(defn- frame-key [h] (peek (aget ^objects (impl/row-of h) rw/C-FRAME)))
+(defn- row-key [h] (aget ^objects (impl/row-of h) rw/KEY))
 (let [acc (atom []) w (vworld acc)
       [t c] (in w #(vector (task (let [r (reject-at-limit (fn [] (spin nil)) frame-key)]
                                    [r (await (spin :after))]))

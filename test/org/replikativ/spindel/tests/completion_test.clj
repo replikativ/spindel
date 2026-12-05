@@ -6,6 +6,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task await track]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -325,7 +326,7 @@
          (core/release-world! w)                  ; T21 first, under the held gate
          (hs/unlock! lk)
          (deref queued 2000 ::timeout)
-         (is (nil? (try (#'core/process! w) nil (catch Throwable t t))) (str op ": the drainer gets no refusal"))
+         (is (nil? (try (#'engine/process! w) nil (catch Throwable t t))) (str op ": the drainer gets no refusal"))
          (when (= op :observe)
            (is (= [true true] (deref got 2000 ::timeout)) "the observer receives ::released"))
          (is (not-any? #(#{:observe :pin} (first (:item %))) (verify/log w)) "no root item")
@@ -342,10 +343,10 @@
      (let [w (vworld)
            s (core/with-world w (core/signal 1))
            got (promise)
-           admit @#'core/admit-world!
+           admit @#'engine/admit-world!
            armed (atom true)
            outcome (with-redefs-fn
-                     {#'core/admit-world!
+                     {#'engine/admit-world!
                       (fn [x]
                         (admit x)
                         ;; admitted: now T21 commits, and another item is

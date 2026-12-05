@@ -2,6 +2,7 @@
   "M5 stage 1b: copy-on-write forks (§8.1, design v3)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -358,7 +359,7 @@
              c (spin (let [v (iv/get-new (track s))]
                        (if (< v 2)
                          (let [a (spin 1)]
-                           (swap! ids conj (aget ^objects (core/row-of a) rw/ID))
+                           (swap! ids conj (aget ^objects (engine/row-of a) rw/ID))
                            (+ v (await a)))
                          v)))
              _ (core/observe! c (fn [_ _]))
@@ -412,10 +413,10 @@
             (core/write! (core/in-world child s) 1)
             (is (= 2 (core/value cc 1000 ::timeout)))
             (let [a-child @box
-                  copy (core/host-call! child #(core/row-of a-child))]
+                  copy (core/host-call! child #(engine/row-of a-child))]
               (is (= 1 (core/value a-child 1000 ::timeout)))
               (is (not (identical? copy (rw/origin copy))) "the fork holds its own copy")
-              (is (identical? (rw/origin copy) (core/host-call! w #(core/row-of (core/in-world w a-child))))
+              (is (identical? (rw/origin copy) (core/host-call! w #(engine/row-of (core/in-world w a-child))))
                   "whose origin is the root's own row")
               (is (= 1 (core/value (core/in-world w a-child) 1000 ::timeout)) "the creator reaches its row")
               (is (= 1 (core/value (core/in-world sibling a-child) 1000 ::timeout)) "so does an untouched sibling")

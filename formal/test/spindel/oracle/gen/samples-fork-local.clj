@@ -32,7 +32,8 @@
 ;; Generated logs are registered in oracle_test.clj (`fork-local-specs`).
 (ns samples-fork-local
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [task task-with spin await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [task task-with spin await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -55,7 +56,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn- validity [v] (verify/validity-projection v))
 
@@ -70,9 +71,9 @@
            wid (f w rw/ID)
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
-           rows (into {} (map (fn [[id row]] [id (#'core/peek-row w row)])) (get @seen wid))
+           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))
-           _ (when-let [o (#'core/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
+           _ (when-let [o (#'impl/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
        {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))
         :runs (long (or (f w rw/W-RUNS) 0))
@@ -98,12 +99,12 @@
         :owned-by (get @owners wid)
         :holders (into (sorted-map)
                        (keep (fn [[sid ^objects e]]
-                               (let [n (count (remove #'core/holder-dead? (aget e 0)))]
+                               (let [n (count (remove #'impl/holder-dead? (aget e 0)))]
                                  (when (pos? n) [sid n]))))
                        (some-> (f w rw/W-OWNED) hs/mentries))
         :comps (into (sorted-map)
                      (for [[id row0] live :when (= rw/T-COMP (f row0 rw/TYPE))
-                           :let [row (#'core/peek-row w row0)]]
+                           :let [row (#'impl/peek-row w row0)]]
                        [id {:epoch (f row rw/C-EPOCH) :done-epoch (f row rw/C-DONE-EPOCH)
                             :idle? (boolean (f row rw/C-IDLE)) :validity (validity (f row rw/C-VALIDITY))}]))}))))
 
@@ -270,7 +271,7 @@
         s (in w #(core/signal 0))
         scope (promise) inner (promise) linner (promise)
         _ (in w #(task-with {:fork-local true}
-                   (let [x (core/open-scope!)] (deliver scope x) (await d) (core/close-scope-fx! x))))
+                   (let [x (impl/open-scope!)] (deliver scope x) (await d) (impl/close-scope-fx! x))))
         _ (in w #(task (deliver inner (task (await d))) (await d)))
         _ (in w #(task-with {:fork-local true} (deliver linner (task (await d))) (await d)))
         k (deref inner 1000 nil)

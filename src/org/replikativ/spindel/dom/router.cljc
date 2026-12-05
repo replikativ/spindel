@@ -7,7 +7,7 @@
       in the router's world; navigation writes the signal.
    3. Browser integration (CLJS): popstate and pushState/replaceState."
   (:require [clojure.string :as str]
-            [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.dom.elements :as el])
   #?(:cljs (:require-macros [org.replikativ.spindel.dom.router :refer [link]])))
 
@@ -175,13 +175,13 @@
 
 (defn router
   "A Router: compiled `route-defs` and a signal of the route data, in the
-   world `(:world opts)` or `(core/current-world)`, starting at `(:path opts)`
+   world `(:world opts)` or `(sp/current-world)`, starting at `(:path opts)`
    (default \"/\")."
   ([route-defs] (router route-defs {}))
   ([route-defs {:keys [path world]}]
    (let [compiled (compile-routes route-defs)
-         w (or world (core/current-world))]
-     (->Router compiled (core/signal w (match-route compiled (or path "/")))))))
+         w (or world (engine/current-world))]
+     (->Router compiled (engine/signal w (match-route compiled (or path "/")))))))
 
 ;; =============================================================================
 ;; Navigation

@@ -2,7 +2,7 @@
 
 Status: describes the implemented storage and ownership representation of
 the world runtime in
-[`core`](../src/org/replikativ/spindel/core.cljc),
+[`impl.engine`](../src/org/replikativ/spindel/impl/engine.cljc),
 [`impl.rows`](../src/org/replikativ/spindel/impl/rows.cljc),
 [`impl.lifetime`](../src/org/replikativ/spindel/impl/lifetime.cljc),
 [`impl.host`](../src/org/replikativ/spindel/impl/host.cljc) and

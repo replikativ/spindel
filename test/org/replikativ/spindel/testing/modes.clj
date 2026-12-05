@@ -7,7 +7,8 @@
    instances inherit it. Assertions on the log, the registry or a hook run
    under `(verify?)` only."
   (:require [clojure.test :refer [testing]]
-            [org.replikativ.spindel.core :as core]))
+            [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.engine :as engine]))
 
 (def ^:private mode (atom nil))
 
@@ -28,6 +29,8 @@
     (doseq [m [:verify :production]]
       (reset! mode m)
       (try
-        (with-redefs [core/world (fn ([] (world (opts m {}))) ([o] (world (opts m o))))]
+        ;; the facade's var for the tests' calls, the engine's for the library's
+        (with-redefs [core/world (fn ([] (world (opts m {}))) ([o] (world (opts m o))))
+                      engine/world (fn ([] (world (opts m {}))) ([o] (world (opts m o))))]
           (testing (str "(" (name m) " mode)") (f)))
         (finally (reset! mode nil))))))

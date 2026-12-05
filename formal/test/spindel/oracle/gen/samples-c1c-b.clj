@@ -9,7 +9,8 @@
 ;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1c-b.clj
 (ns samples-c1c-b
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [task await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -27,7 +28,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn- obs
   "The world's observations; `seen` (an atom {world-id {id row}}) keeps every task and
@@ -41,7 +42,7 @@
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
            ;; a fork's write copies an inherited row: read this world's version of each
-           rows (into {} (map (fn [[id row]] [id (#'core/peek-row w row)])) (get @seen wid))
+           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))]
        {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))

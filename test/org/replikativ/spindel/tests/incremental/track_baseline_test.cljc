@@ -5,6 +5,7 @@
    a fork), and `:old-version`/`:version` name the versions it spans."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental :as ic]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -127,8 +128,8 @@
               (is (= {:baseline? true :old [1 2] :new [1 2 3] :deltas [{:delta :add :path [2] :value 3}]
                       :old-version 2 :version 3}
                      (peek @seen)))
-              (core/host-call! child #(dotimes [i (inc core/delta-bound)] (ic/swap-recording-deltas! xc conj i)))
-              (let [i (peek @seen) n (+ 3 (inc core/delta-bound))]
+              (core/host-call! child #(dotimes [i (inc engine/delta-bound)] (ic/swap-recording-deltas! xc conj i)))
+              (let [i (peek @seen) n (+ 3 (inc engine/delta-bound))]
                 (is (= [true [1 2 3] nil 3 n]
                        ((juxt :baseline? :old :deltas :old-version :version) i))
                     "evicted history: the baseline and versions stay, the deltas are unknown")

@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.incremental.swap-test
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental :as ic]
             [org.replikativ.spindel.incremental.deltaable :as d]
@@ -39,11 +40,11 @@
           (is (= [] (ops)))
           (ic/swap-recording-deltas! s (constantly (pop (conj (d/deltaable-vector []) :foreign))))
           (is (nil? (ops)))
-          (core/host-call! w #(dotimes [i (inc core/delta-bound)] (ic/swap-recording-deltas! s conj i)))
+          (core/host-call! w #(dotimes [i (inc engine/delta-bound)] (ic/swap-recording-deltas! s conj i)))
           (is (nil? (ops)))
           (is (= [] (:old (peek @deliveries))))
           (ic/swap-recording-deltas! s conj :next)
-          (is (= [{:delta :add :path [(inc core/delta-bound)] :value :next}] (ops)))
+          (is (= [{:delta :add :path [(inc engine/delta-bound)] :value :next}] (ops)))
           (let [before (count @deliveries)]
             (doseq [bad [nil [[]] [[] nil :extra] (list [] nil) [[] '()] [[] {}]]]
               (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)

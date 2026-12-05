@@ -5,6 +5,7 @@
    basis until T12."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await aseq take! offload]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -23,7 +24,7 @@
 
 (defn- rid
   "The row ID behind handle `x`, inside a body or a world item."
-  [x] (aget ^objects (core/row-of x) rw/ID))
+  [x] (aget ^objects (engine/row-of x) rw/ID))
 
 (defn- hid [w x] (core/host-call! w #(rid x)))
 

@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.engine-followups-test
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as v :refer [task task-with]]
             #?(:clj [org.replikativ.spindel.impl.lifetime :as lt])
             [org.replikativ.spindel.impl.host :as hs]
@@ -9,7 +10,7 @@
 
 (defn- handles [w id]
   (let [r (hs/mget (rw/g w rw/W-REG) id)]
-    (some->> r (#'v/peek-row w) (#(rw/gl % rw/HANDLES)))))
+    (some->> r (#'engine/peek-row w) (#(rw/gl % rw/HANDLES)))))
 
 (defn- result [h]
   (let [out (atom nil)]
@@ -110,7 +111,7 @@
         (let [w (v/world {:verify? true :slice-ms 0})
               h (v/deferred w)
               _ (flush!)
-              id (#'v/handle-row-id h)
+              id (#'engine/handle-row-id h)
               source (if (= drop-in :home) w (v/fork! w))
               before (v/fork! source)
               alias (v/in-world before h)
@@ -141,7 +142,7 @@
               cleaners (atom [])
               register (fn [_ f] (swap! cleaners conj f))
               h (with-redefs [hs/on-collect! register] (let [h (v/deferred w)] (flush!) h))
-              id (#'v/handle-row-id h)
+              id (#'engine/handle-row-id h)
               alias (v/resolve-ref w (v/world-ref h))
               drops #(filter (fn [entry] (= [:handle-drop id] (:item entry))) (rw/g w rw/W-LOG))]
           (try
@@ -172,7 +173,7 @@
                        (.start worker))
                      (let [h (deref wrapper 3000 ::timeout)]
                        (when (= ::timeout h) (throw (ex-info "creation submission timed out" {:kind kind})))
-                       (is (nil? (v/row-of h)) (name kind))
+                       (is (nil? (engine/row-of h)) (name kind))
                        (v/release! h)
                        (v/release! h)
                        :released))]
@@ -180,7 +181,7 @@
            (is (= :released (v/value (run w issue) 3000 ::timeout)) (name kind))
            (let [h (deref wrapper 3000 ::timeout)
                  ;; the released handle's removed row is refused to row-of
-                 id (#'v/handle-row-id h)]
+                 id (#'engine/handle-row-id h)]
              (is (nil? (v/host-call! w #(handles w id))) (name kind)))
            (finally (v/release-world! w)))))))
 
@@ -275,7 +276,7 @@
            pub (atom nil)]
        (v/install-handlers! origin {:p #(reset! pub %)})
        ;; A dynamic *world* binding would itself be saved in the basis's frame.
-       (with-redefs [v/*world* origin] (task (v/savepoint :p nil)))
+       (with-redefs [engine/*world* origin] (task (v/savepoint :p nil)))
        (flush! pub some?)
        (let [fork (v/fork! origin {:owner root})
              p @pub]
@@ -366,9 +367,9 @@
   (let [w (v/world {:slice-ms 0})
         out (atom nil)
         try-spawn (fn []
-                    (let [owner (rw/g (#'v/processing-run*) rw/R-OF)
+                    (let [owner (rw/g (#'engine/processing-run*) rw/R-OF)
                           stamp (rw/stamp owner)
-                          bad (failure #(v/start-task-at! nil (object-array 0) nil {:unknown true}))]
+                          bad (failure #(engine/start-task-at! nil (object-array 0) nil {:unknown true}))]
                       (reset! out [(:spindel/invalid bad) (identical? stamp (rw/stamp owner))])))]
     (with-turns
       (fn [flush!]
@@ -387,7 +388,7 @@
         (let [w (v/world {:slice-ms 0})
               pub (atom nil)
               run (atom nil)
-              capture #(reset! run (#'v/processing-run*))
+              capture #(reset! run (#'engine/processing-run*))
               target (v/with-world w
                        (v/install-handlers! w {:p #(reset! pub %)})
                        (task-with {:fork-local local?} (capture) (v/savepoint :p nil)))]
@@ -395,8 +396,8 @@
           (let [p @pub]
             (when-not local?
               ;; Give the parked run an independent outstanding descriptor.
-              (v/host-call! w #(let [r (v/resolve-row w @run)]
-                                 (#'v/new-resource! w (#'v/alloc-id! w) r :external 0)))
+              (v/host-call! w #(let [r (engine/resolve-row w @run)]
+                                 (#'engine/new-resource! w (#'engine/alloc-id! w) r :external 0)))
               ;; Creating another frozen anchor advances the epoch without
               ;; running or discarding the extra resource.
               (published w))

@@ -8,6 +8,7 @@
    requires of a world executor), so a test sees which thread handed off."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -75,7 +76,7 @@
 (defn- committed? [w id]
   (boolean (some #(= [:fork-host id] (:item %)) (verify/log w))))
 
-(defn- next-id [w] (#'core/peek-id w))
+(defn- next-id [w] (#'engine/peek-id w))
 
 (defn- recorder
   "A task body's record: [world-id world-state thread-name]."
@@ -200,7 +201,7 @@
        (is (wait-until #(= 1 (queued))) "the fork is admitted and queued")
        (core/release-world! w)               ; T21 first
        (hs/unlock! lk)
-       (#'core/process! w)
+       (#'engine/process! w)
        (let [r (deref f 2000 ::timeout)]
          (is (:spindel/released (ex-data r)) "the fork is refused when its item runs")
          (is (= n (next-id w)) "no child id")
@@ -372,7 +373,7 @@
            next-item (future (core/host-call! w (fn [] (deliver entered true) (deref go 5000 nil))))
            _ (is (wait-until #(= 2 (queued))) "and an item after it")
            _ (hs/unlock! lk)
-           drainer (future (#'core/process! w))
+           drainer (future (#'engine/process! w))
            _ (is (deref entered 5000 false) "the drainer is inside the next item")
            c (deref fork 5000 ::timeout)
            cid (core/world-id c)]

@@ -35,7 +35,8 @@
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
 (ns samples-completion
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [spin task track await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -93,10 +94,10 @@
 ;; the raw result, a distinct String equal to the cached one
 (let [w (core/world {:verify? true :hook (verify/delivery-coherence-hook nil)})
       raw (atom nil)
-      log! core/log-commit!
+      log! impl/log-commit!
       override (fn [w item]
                  (when (and (= :complete (first item)) (= :equal (peek item)))
-                   (let [^objects run (#'core/processing-run*)
+                   (let [^objects run (#'impl/processing-run*)
                          ^objects comp (aget run rw/R-OF)]
                      (aset comp rw/C-RESULT @raw)))
                  (log! w item))]
@@ -105,7 +106,7 @@
           c (spin (track s) (let [x (String. "same")] (reset! raw x) x))]
       (core/observe! c (fn [_ _]))
       (core/value c 2000 :timeout)
-      (with-redefs [core/log-commit! override] (core/write! s 1))
+      (with-redefs [impl/log-commit! override] (core/write! s 1))
       (core/value c 2000 :timeout)
       (spit-log "completion-replaced-cache.edn" w))))
 

@@ -3,6 +3,7 @@
    no world. Ports sci/{lock,context,boundary,trampoline}_test."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.cps :as ms]
             [org.replikativ.spindel.sci :as ssci]
             [org.replikativ.spindel.tests.sci.support :as s :refer [checked ev v]]
             [sci.core :as sci]))
@@ -15,6 +16,9 @@
     (is (= '#{spin task task-with aseq with-scope with-path
               track await await-all await-any take! acquire! offload external await-finalization await-op sleep savepoint}
            (set (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.core)")))))
+    (testing "each SCI name is the host facade's name"
+      (doseq [n (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.core)"))]
+        (is (contains? ms/public-names (symbol (name ms/facade-ns) (name n))) (str n))))
     (is (= '#{->thunk thunk? force-thunk scope-continuation finalizer-clause}
            (set (keys (ev w ctx "(ns-publics 'is.simm.partial-cps.runtime)")))))
     (core/release-world! w)))

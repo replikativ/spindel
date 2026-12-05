@@ -215,7 +215,7 @@
          (is (= [:a :b] (core/value (drain p) 2000 ::timeout)) "Z#18: the producer's retirement ends the stream")))
      (core/release-world! w))))
 
-(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0)))
+(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0)))
 
 (defn- collected? [^java.lang.ref.WeakReference r]
   (loop [n 0] (cond (nil? (.get r)) true (> n 50) false :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))

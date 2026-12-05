@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
             [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
@@ -140,12 +141,12 @@
   (let [w (core/world) s (sp/open! w)
         observe! core/observe!
         armed (atom true)
-        result (with-redefs-fn {#'core/observe! (fn [h cb]
-                                                  (when (compare-and-set! armed true false)
-                                                    (core/release-world! w)
-                                                    (loop [n 0] (when (and (not (core/released? w)) (< n 400))
-                                                                  (Thread/sleep 5) (recur (inc n)))))
-                                                  (observe! h cb))}
+        result (with-redefs-fn {#'engine/observe! (fn [h cb]
+                                                    (when (compare-and-set! armed true false)
+                                                      (core/release-world! w)
+                                                      (loop [n 0] (when (and (not (core/released? w)) (< n 400))
+                                                                    (Thread/sleep 5) (recur (inc n)))))
+                                                    (observe! h cb))}
                  #(driving (trace/run s (fn [] (task :done)) trace/payload-policy)))
         [k e] (deref result 5000 [::timeout])]
     (is (false? @armed) "the release was injected")

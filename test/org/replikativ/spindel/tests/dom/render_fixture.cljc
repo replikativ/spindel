@@ -13,6 +13,7 @@
    is a no-op and reads answer synchronously."
   (:require #?(:clj [clojure.test :refer [is testing]]
                :cljs [cljs.test :refer-macros [is testing async]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             #?(:cljs [org.replikativ.spindel.impl.host :as hs])
             #?(:cljs [org.replikativ.spindel.impl.rows :as rw])
@@ -65,7 +66,7 @@
            ;; Sample between items, including during teardown after release.
            ;; Outstanding timers and parked computations may legitimately remain.
            (let [answer (promise)]
-             (#'core/internal! w #(deliver answer (if (#'core/work-pending? w) :pending :settled)))
+             (#'engine/internal! w #(deliver answer (if (#'engine/work-pending? w) :pending :settled)))
              (recur answer)))))))
 
 (def configs

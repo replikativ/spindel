@@ -48,7 +48,7 @@
 (deftest live-atom-does-not-retain-dead-world-capsules
   (let [p (core/world) a (core/with-world p (core/atom 0))
         wc (atom-watch-in-dropped-world p a)
-        owner (.-watch-owner ^org.replikativ.spindel.core.RAtom a)]
+        owner (.-watch-owner ^org.replikativ.spindel.impl.engine.RAtom a)]
     (try
       (is (eventually #(nil? (hs/deref-weak wc))))
       (is (eventually #(zero? (hs/msize (:capsules owner)))))
@@ -92,7 +92,7 @@
 (deftest live-invoking-handle-does-not-retain-its-foreign-world
   (let [p (core/world) s (core/with-world p (core/signal 0))
         wc (foreign-watch p s)
-        o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle s) 2))]
+        o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle s) 2))]
     (try
       (is (eventually #(nil? (hs/deref-weak wc))))
       (is (eventually #(zero? (hs/msize (:capsules o)))))
@@ -107,7 +107,7 @@
 (deftest weak-owner-memberships-shrink-after-alias-churn
   (let [p (core/world) s (core/with-world p (core/signal 0))
         c (core/fork! p) child-source (core/in-world c s)
-        token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle child-source) 1)]
+        token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle child-source) 1)]
     (try
       (foreign-alias-churn p c s)
       (is (eventually #(zero? (hs/msize (:owners token)))))
@@ -125,7 +125,7 @@
 
 (defn- child-alias-of-self-watched-parent [p]
   (let [s (core/with-world p (core/signal :value))
-        token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle s) 1)
+        token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle s) 1)
         c (core/fork! p)]
     (add-watch s :self (fn [& _] (hs/fence! s)))
     {:alias (core/in-world c s) :refs [(hs/weak s) (hs/weak token)] :child c}))
@@ -185,7 +185,7 @@
     (let [p (core/world {:verify? true})
           h (core/with-world p (core/spin :kept))
           _ (core/value h)
-          id (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0) rw/ID)
+          id (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0) rw/ID)
           c (core/fork! p) sibling (core/fork! p)
           sh (core/in-world sibling h) target (temporary-computation-alias alias c h)]
       (try

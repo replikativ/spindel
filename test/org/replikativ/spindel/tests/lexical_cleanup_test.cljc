@@ -7,6 +7,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.rows :as rows]
             [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task spin track]]
             [org.replikativ.spindel.impl.host :as host]))
 
@@ -841,7 +842,7 @@
             (= op :release)
             (let [handles (atom nil)]
               (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
-              (core/host! owner #(reset! handles (rows/gl (core/row-of target) rows/HANDLES)))
+              (core/host! owner #(reset! handles (rows/gl (engine/row-of target) rows/HANDLES)))
               (flush! handles some?)
               (is (= 1 @handles)))
             :else
@@ -989,7 +990,7 @@
               pub (atom nil)
               _ (core/install-handlers! w {:p #(reset! pub %)})
               _ (flush!)
-              id (rows/g (core/row-of s) rows/ID)
+              id (rows/g (engine/row-of s) rows/ID)
               handles (fn [world]
                         (let [answer (atom ::pending)]
                           (core/host! world #(reset! answer (some-> (host/mget (rows/g world rows/W-REG) id)
