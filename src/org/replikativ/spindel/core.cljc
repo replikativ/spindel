@@ -4751,8 +4751,8 @@
 (defn- memo-del! [^objects m id] (hs/mdel! (aget m 1) id))
 
 ;; The search's reusable scratch, one per world (W-RR-SCRATCH), taken by a
-;; `rule-r!` call and given back: [memo frames rets visited ^longs lo ^longs
-;; nxt busy?]. A frame is a row in `frames` with its retainers at
+;; `rule-r!` call and given back emptied: [memo frames rets visited ^longs lo
+;; ^longs nxt busy?]. A frame is a row in `frames` with its retainers at
 ;; rets[lo, end): end is the next frame's lo, or the size of `rets` for the
 ;; top frame; `nxt` is the next retainer to try, negative once the scope
 ;; scan (`add-scan!`) was added.
@@ -4762,21 +4762,23 @@
     (aset 4 (long-array 16)) (aset 5 (long-array 16))))
 
 (defn- scratch-take!
-  "The world's scratch, cleared, or a fresh one when it is in use (a nested
-   `rule-r!`)."
+  "The world's scratch, or a fresh one when it is in use (a nested
+   `rule-r!`). A finished world (SF2) keeps none."
   ^objects [w]
   (let [^objects sc (g w rw/W-RR-SCRATCH)]
     (if (and sc (not (aget sc 6)))
-      (let [^objects m (aget sc 0)]
-        (hs/mclear! (aget m 0)) (hs/mclear! (aget m 1))
-        (aset sc 6 true)
-        sc)
+      (do (aset sc 6 true) sc)
       (let [^objects sc (scratch-new)]
-        (when (nil? (g w rw/W-RR-SCRATCH)) (s! w rw/W-RR-SCRATCH sc))
+        (when (and (nil? (g w rw/W-RR-SCRATCH)) (not (g w rw/W-FINISHED)))
+          (s! w rw/W-RR-SCRATCH sc))
         (aset sc 6 true)
         sc))))
 
-(defn- scratch-give! [^objects sc]
+(defn- scratch-give!
+  "Empties the scratch (it keeps no row and no ID between calls)."
+  [^objects sc]
+  (let [^objects m (aget sc 0)]
+    (hs/mclear! (aget m 0)) (hs/mclear! (aget m 1)))
   (aclear! (aget sc 1)) (aclear! (aget sc 2)) (aclear! (aget sc 3))
   (aset sc 6 false))
 
@@ -4984,10 +4986,12 @@
     l))
 
 (defn- spare-queue!
-  "`l`, processed, becomes the spare at `si` again."
+  "`l`, processed, becomes the spare at `si` again (not in a finished world,
+   SF2)."
   [w si l]
-  (aclear! l)
-  (s! w si l))
+  (when-not (g w rw/W-FINISHED)
+    (aclear! l)
+    (s! w si l)))
 
 (defn- root-scope?
   "A scope that is a §3.1 root in `add-retainers!`: the world's root scope,
@@ -4997,9 +5001,10 @@
       (and (= :explicit (g s rw/S-KIND)) (g s rw/S-OPEN))))
 
 (defn- task-held-by-root?
-  "Task `k` reaches a §3.1 root in at most two retainer steps: it is pinned,
-   a savepoint holds it, or its alive run is listed by its owner scope
-   (`add-retainers!`: task -> run -> owner scope) while that scope is a root."
+  "A sufficient (not necessary) condition for task `k` to reach a §3.1 root
+   along retainers `add-retainers!` lists: it is pinned, a savepoint holds
+   it, or its alive run is listed by its owner scope (task -> run -> owner
+   scope) while that scope is a root."
   [w k]
   (or (pinned? w k)
       (savepoint-held? w k)
@@ -5011,11 +5016,11 @@
                     (root-scope? w o)))))))
 
 (defn- held-by-root?
-  "A candidate whose backward search would reach a §3.1 root along the
-   retainers `add-retainers!` lists first, so it is live without a search: a
-   root scope; a pinned computation; a task held by a root
-   (`task-held-by-root?`); a run scope whose alive run is its task's current
-   run, the task held by a root."
+  "A sufficient (not necessary) condition for a candidate to be live: a
+   short path of retainers `add-retainers!` lists reaches a §3.1 root, so its
+   backward search would answer live and is skipped. A root scope; a pinned
+   computation; a task held by a root (`task-held-by-root?`); a run scope
+   whose alive run is its task's current run, the task held by a root."
   [w x]
   (let [t (gl x rw/TYPE)]
     (cond
@@ -8036,6 +8041,10 @@
   [w]
   (s! w rw/W-FINISHED true)
   (s! w rw/W-FWD {})
+  ;; Rule R's reusable scratch and spare lists hold capacity, not rows
+  (s! w rw/W-RR-SCRATCH nil)
+  (s! w rw/W-PURPLE-SPARE nil)
+  (s! w rw/W-RQ-SPARE nil)
   (when (g w rw/W-MBASE) (s! w rw/W-MBASE {}))
   (when-let [reg (g w rw/W-REG)]
     (doseq [x (vec (hs/mvals reg))]
@@ -8209,9 +8218,15 @@
   (into #{} (keep (fn [x] (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x rw/TYPE)) (g x rw/ID))))
         (hs/mvals reg)))
 
-(defn- copy-live-world [source]
+(defn- copy-live-world
+  "A copy of `source` for a derived world. Rule R's scratch and spare lists
+   are the source's own: the copy starts without them."
+  [source]
   (let [copy (aclone ^objects source)]
     (when (g copy rw/W-RELEASED) (throw (released-ex)))
+    (s! copy rw/W-PURPLE-SPARE nil)
+    (s! copy rw/W-RQ-SPARE nil)
+    (s! copy rw/W-RR-SCRATCH nil)
     copy))
 
 (defn- fork-world*
@@ -8277,9 +8292,6 @@
      (s! c rw/W-RETIRE (let [l (g w rw/W-LOCAL)] (if l (cons l (g w rw/W-RETIRE)) (g w rw/W-RETIRE))))
      (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ rw/W-PURPLE]]
        (s! c i (hs/lcopy (g w i))))
-     (s! c rw/W-PURPLE-SPARE nil)
-     (s! c rw/W-RQ-SPARE nil)
-     (s! c rw/W-RR-SCRATCH nil)
      ;; §3.1 root 6 stays with the parent (`pubs` start empty, §8.1): the
      ;; runs parked on its savepoints may have lost their last root path here
      (when armed (inherited-savepoints! w c (hs/oset-vals armed)))
@@ -8369,9 +8381,6 @@
     (s! c rw/W-META-CLOSED false)
     (doseq [i [rw/W-READY rw/W-RESUME rw/W-START rw/W-CLEANUP rw/W-RQ rw/W-PURPLE]]
       (s! c i (hs/lcopy (g b i))))
-    (s! c rw/W-PURPLE-SPARE nil)
-    (s! c rw/W-RQ-SPARE nil)
-    (s! c rw/W-RR-SCRATCH nil)
     ;; the run parked on this instance's pending activation is held by §3.1
     ;; root 5 here: the basis's search entry for its entity is not inherited
     (when-let [z (some #(when (== (long act) (id-of %)) %) (g b rw/W-DORMANT))]
