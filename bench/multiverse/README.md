@@ -44,7 +44,7 @@ the separate experiment below.
 ### Recorded example
 
 The [README animation](sample/showcase.gif) replays [this CSV](sample/showcase.csv)
-at 6× speed. The engine source was revision `f401ec3f`. The command above ran on an Intel Core Ultra 7 258V using OpenJDK
+at 6× speed. The engine source was revision `c6bf02de`. The command above ran on an Intel Core Ultra 7 258V using OpenJDK
 25.0.5.1, G1 and a fixed 512 MiB JVM heap. The 3,000 measured rounds settled
 768,000 candidates in 57.65 s (13,322/s). All child worlds completed. The
 largest sampled used heap was 333.2 MiB and collector-reported time increased
