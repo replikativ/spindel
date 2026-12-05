@@ -45,8 +45,10 @@ partial-cps
 simmis
 zeitlauf
 
-# Benchmarks — kept locally, not shipped in this release
-/bench/
+# Other local benchmark experiments
+/bench/*
+!/bench/README.md
+!/bench/multiverse/
 
 # shadow-cljs / CLJS build
 .shadow-cljs/
