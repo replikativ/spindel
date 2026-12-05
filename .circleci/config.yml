@@ -93,6 +93,15 @@ jobs:
             bin/engine-baseline inference | tee /tmp/spindel-weekly/inference.edn
             clojure -M dev/scripts/weekly-perf/report.clj /tmp/spindel-weekly /tmp/previous-spindel-baseline | tee /tmp/spindel-weekly/summary.txt
       - run:
+          name: Multiverse isolation, scheduling and SCI lifecycle benchmarks
+          command: |
+            set -eo pipefail
+            clojure -J-Xms512m -J-Xmx512m -M:sci:multiverse sci-cost 64 8 > /tmp/spindel-weekly/multiverse-sci-cost.edn
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse concurrent 128 8 16 > /tmp/spindel-weekly/multiverse-concurrent.edn
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse showcase 32 5 42 > /tmp/spindel-weekly/multiverse-showcase.csv
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse 256 5 42 > /tmp/spindel-weekly/multiverse.edn
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse history > /tmp/spindel-weekly/multiverse-history.edn
+      - run:
           name: Extended engine and model comparison
           no_output_timeout: 20m
           command: |

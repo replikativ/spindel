@@ -28,6 +28,13 @@
                                      :depends-on #{:shared}}}
    :devtools {:repl-init-ns examples.todo-demo}}
 
+  :multiverse
+  {:target :browser
+   :output-dir "public/multiverse-js"
+   :asset-path "/multiverse-js"
+   :modules {:multiverse {:entries [examples.multiverse-browser]
+                          :init-fn examples.multiverse-browser/init}}}
+
   ;; Individual builds (for standalone use)
   :todo-demo
   {:target :browser

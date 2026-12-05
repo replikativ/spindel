@@ -47,3 +47,27 @@ of a `foreign-node` and destroys its editor in `:on-unmount`.
 
 The demos' reload hooks remove host listeners and watches, unmount the
 render controller, and release the world before initializing again.
+
+## Multiverse Bench
+
+The timed-gate maze uses the same seeded schedule generator and shortest-path
+solver in the browser and JVM. Each future takes a snapshot of the parent
+world, edits its own gate signals, and finds a shortest route for that
+schedule. A wait costs one turn, and you may enter a gate only at its open
+phase. The browser shows a sample of candidate routes and keeps one winner
+open for publication.
+
+From `examples/`, compile and serve the demo:
+
+```sh
+clojure -M:dev -m shadow.cljs.devtools.cli compile multiverse
+python3 -m http.server 8080 --directory public
+```
+
+Open [the maze with seed 42](http://localhost:8080/multiverse.html?seed=42).
+Click **Try 1,024 futures**, then **Change Gate B** while candidates run.
+The candidates keep their snapshot. **Adopt winner** publishes the winner's
+signal edits or shows a conflict if the parent also changed an edited gate.
+The live count uses world completion callbacks.
+
+For the JVM workload, metrics, and reproduction commands, see [Multiverse Bench](../bench/multiverse/README.md).

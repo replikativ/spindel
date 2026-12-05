@@ -12,6 +12,10 @@ Suppose an editor shows a document and its word count. You want to preview a cha
 
 Spindel puts the inputs, computations, and their dependencies in a *world*. Fork the world and the preview starts from a committed snapshot. Each branch can then change its inputs, recompute what it needs, and release the work it owns.
 
+[![Recorded JVM benchmark showing completed candidates per second, live children, used heap, and GC activity](bench/multiverse/sample/showcase.gif)](bench/multiverse/README.md#adopt-one-candidate)
+
+In this run each round forked 256 five-signal worlds, evaluated a gate schedule in each, adopted one schedule, and waited for all children to close. The JVM settled 768,000 candidates in 57.6 seconds. [Workload, recording, and reproduction](bench/multiverse/README.md#adopt-one-candidate).
+
 ## Engine v2
 
 Try a smaller version in a JVM REPL. From an `engine-v2` checkout, run `clojure -M`. Here the input is a counter and the derived value is twice its value. Predict the last two numbers before evaluating the expression.
@@ -64,7 +68,7 @@ From a sibling project, use a local checkout with `org.replikativ/spindel {:loca
 
 The [specification](docs/engine-spec.md#what-a-caller-can-observe) defines the cut a fork may see. The [formal model](formal/README.md#runtime-linearizability) proves the two possible orders of a fork racing a write to one signal. The runtime uses shared versioned rows to implement that contract. Its history tests and replay checks compare observations with the model. A proof covering arbitrary concurrent runtime histories remains open. The [fork guide](docs/forking.md) follows the example down to the test and theorem.
 
-For measurements of reactive updates and task waits on the JVM and Node, see [Performance](docs/performance.md). It gives the workloads, engine revision, comparison with Missionary, and commands to repeat the measurements.
+[Multiverse Bench](bench/multiverse/README.md) measures fork, evaluation, publication, and cleanup on the JVM. For measurements of reactive updates and task waits on the JVM and Node, see [Performance](docs/performance.md). It gives the workloads, engine revision, comparison with Missionary, and commands to repeat the measurements.
 
 ## Documentation
 
