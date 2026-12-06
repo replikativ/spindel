@@ -338,8 +338,8 @@
          (core/value-async ct (fn [_ _]))
          (is (wait-until #(= 1 (get @caught (core/world-id child) 0))) "the child caught its injection and parked")
          (is (nil? (core/host-call! child #(let [k (#'engine/row-view-of child ct)
-                                                  r (#'engine/peek-row child (aget ^objects k rw/K-RUN))]
-                                              (aget ^objects r rw/R-FORKED))))
+                                                 r (#'engine/peek-row child (aget ^objects k rw/K-RUN))]
+                                             (aget ^objects r rw/R-FORKED))))
              "no evidence on the parked run")
          (core/deliver! (core/in-world child d) :go)
          (deliver gate :v)
