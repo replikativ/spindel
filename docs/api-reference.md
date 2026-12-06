@@ -67,9 +67,9 @@ A position is a value: `(await p)` in a body returns `[v next-position]`, or nil
 | `from-coll`, `sequence` | A position over a collection, or of a source transformed by a transducer. |
 | `comp`, `cat` | Compose transducers; concatenate collections. |
 
-Each source argument is coerced once, when the sequence is made: a position is used as is; a plain Clojure value (a collection, a lazy seq, a string, nil) is read lazily as by `from-coll`, and its elements must be replayable values. A signal, task, computation, deferred, stream, mailbox or semaphore is refused with a hint, and so is any other value, such as a foreign asynchronous sequence. Transformers always return a position, folds a computation. Functions given to them run synchronously in the step that realizes an element: they must be pure and must not await. For effectful work per element, write an `aseq` or a task over the positions.
+Each source argument is coerced once, when the sequence is made: a position is used as is; a plain Clojure value (a collection, a lazy seq, a string, nil) is read lazily as by `from-coll`, and its elements must be replayable values. A signal, task, computation, deferred, stream, mailbox or semaphore is refused with a hint, and so is any other value, such as a foreign asynchronous sequence. Transformers always return a position, folds a computation. `(sp/sequence p)` is `p` itself, so a host read of it uses the world it was made in. Read another world's image through `in-world`. A handle is checked when the sequence is made, by its kind and its lineage. Whether its row is still live there is checked when it is read. Functions given to them run synchronously in the step that realizes an element: they must be pure and must not await. For effectful work per element, write an `aseq` or a task over the positions.
 
-With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` return a transducer whose state is a value, so a fork or a retried step never shares it. Compose them with `sp/comp` and run them with `sequence`, `transduce` or `into`:
+Transducer state must be a value. A fork, a re-run, or the retry after `::forked` can continue the same unread tail, and each must start from the state that tail was reached with. A `clojure.core` transducer keeps hidden mutable state that they would share. With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` (and `cat`) return transducers that satisfy this rule. Each is plain data, an operation name and its arguments such as `[:take 3]`, run by the sequence functions' own implementations. Compose them with `sp/comp` and run them with `sequence`, `transduce` or `into`:
 
 ```clojure
 (sp/with-world w
@@ -77,7 +77,7 @@ With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `tak
 ;; => [2 4]
 ```
 
-`sp/comp`, `sequence`, `transduce` and `into` accept only these transducers. A `clojure.core` transducer, `clojure.core/comp` of them, or a function is refused before it runs, because its state is host-mutable. They are still ordinary transducers for `clojure.core` consumers, as in `(into [] (sp/take 2) xs)`. Expansions (`mapcat`, `cat`) are consumed one item at a time, and completion and early termination follow `clojure.core/transduce` call for call.
+`sp/comp`, `sequence`, `transduce` and `into` accept only these transducers. A `clojure.core` transducer, `clojure.core/comp` of them, or a function is refused before it runs. The check guards against mistakes. It is not a security boundary: an edited operation is either one the constructors make or is refused. They are still ordinary transducers for `clojure.core` consumers, as in `(into [] (sp/take 2) xs)`. Expansions (`mapcat`, `cat`) are consumed one item at a time, and completion and early termination follow `clojure.core/transduce` call for call.
 
 ## Combinators and pub/sub
 
