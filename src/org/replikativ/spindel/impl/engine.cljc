@@ -2030,6 +2030,18 @@
   [w x]
   (not (same-id? (rw/creator x) (g w rw/ID))))
 
+(defn- forked-retry?
+  "B3: whether `v`, the error the completing run `r` of a realizer ends
+   with, is the ::forked this world injected into it at its first turn
+   (`activate-dormant!`): `r` was inherited by `w`, and `v` is the very
+   instance recorded on `w`'s image of it for `w`. Anything else (a
+   wrapped, forged, fork-local or inherited ::forked, one from another
+   world's injection) is an ordinary error."
+  [w r v]
+  (and (inherited-row? w r)
+       (when-let [rec (g r rw/R-FORKED)]
+         (and (identical? v (nth rec 1)) (same-id? (nth rec 0) (g w rw/ID))))))
+
 (defn- held?
   "§3.4 `held_W(x)`: an own row with an unended generation (`handles > 0`),
    or an inherited row until T21 starts in `w` (A1: then ordinary Rule R
@@ -2357,7 +2369,10 @@
           ;; replay consumes and never recomputes; :none for a stale run
           (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v]
                       (case changed? true :changed false :equal :none)]))
-        (do
+        (let [l (g x rw/K-LINK)
+              ;; B3: decided from this run before it can retire, on the
+              ;; error path of a realizer only
+              retry? (and err? l (forked-retry? w r v))]
           (s! r rw/R-ACT rw/ACT-DONE)
           (run-ended! w r)
           ;; Q10: children not awaited and not detached are cancelled, in the
@@ -2368,7 +2383,7 @@
           (retire-check! w r)
           (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v] :none])
           ;; a realizer's completion realizes its link in the next item (C0)
-          (when-let [l (g x rw/K-LINK)] (link-done! w (rv w l) v err?))))))
+          (when l (link-done! w (rv w l) v err? retry?))))))
   nil)
 
 ;; ---------------------------------------------------------------------------
@@ -6194,12 +6209,15 @@
 (defn- link-done!
   "After the realizer of `x` completed (its T12 item) with `res`: [v s'] →
    the next link; nil → the end; an error → memoized (also a cancellation
-   its body propagated), except :org.replikativ.spindel.core/forked (V2), which leaves the link
-   unrealized and restarts it when it is demanded. One item:
-   [:link-realize x tag v next] (tag 1 value, 0 end, 2 error; next 0 when
-   none). A link nothing reaches any more (no position, no reader) is left
-   alone: nobody can read it."
-  [w x res err?]
+   its body propagated). B3: once per link and world, the ::forked this
+   world injected into the realizer's own run (`retry?`, decided at T12)
+   leaves the link unrealized instead: the retry is marked with `w`'s id
+   on `w`'s image of the link, and a demanded link restarts in this item, a
+   cold one at its next demand. A second one, as any other ::forked, is
+   memoized. One item: [:link-realize x tag v next] (tag 1 value, 0 end, 2
+   error; next 0 when none); a retry has none. A link nothing reaches any
+   more (no position, no reader) is left alone: nobody can read it."
+  [w x res err? retry?]
   (s! x rw/X-RTASK nil)
   (when (and (zero? (gl x rw/VERSION)) (g x rw/X-OPEN)
              (or (pos? (gl x rw/REFS)) (held? w x))
@@ -6207,8 +6225,9 @@
     (let [fail (fn [e] (realize! w x (Failure. e))
                  (commit! w [:link-realize (g x rw/ID) 2 [:opaque e] 0]))]
       (cond
-        (and err? (:spindel/forked (ex-data res)))
-        (when (hot? x) (start-realizer! w x))
+        (and retry? (not (same-id? (g w rw/ID) (g x rw/X-RETRIED))))
+        (do (s! x rw/X-RETRIED (g w rw/ID))
+            (when (hot? x) (start-realizer! w x)))
         err? (fail res)
         (nil? res) (do (realize! w x nil)
                        (commit! w [:link-realize (g x rw/ID) 0 [:opaque nil] 0]))
@@ -7235,8 +7254,12 @@
             (let [left (max 0 (- (long (g z rw/Z-DEADLINE)) (hs/now-ms)))]
               (hs/oset-add! (armed-set w) (id-of z) z)
               (set-ctl! w z (hs/schedule! left (fn [] (join! w z [nil false])))))
-            (do (resource-fire! w z [(forked-ex) true])
-                (resource-ack! w z))))))))
+            (let [ex (forked-ex)]
+              ;; B3: the injection is recorded on this world's image of the
+              ;; owning run before it fires (`forked-retry?`)
+              (s! (rv w (g z rw/OWNER)) rw/R-FORKED [(g w rw/ID) ex])
+              (resource-fire! w z [ex true])
+              (resource-ack! w z))))))))
 
 (defn ^:no-doc forked-local-ex
   "The error a waiter on a task retired in a fork receives (Z#77)."
