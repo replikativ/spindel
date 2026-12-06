@@ -817,6 +817,80 @@
           (core/abandon! (first @pubs))
           (run!))))))
 
+(defn- closed-operation
+  "A world close operation whose report is out: observing it from inside a
+   gate queues the user callback after that gate at once."
+  []
+  (let [w (core/world)
+        op (core/close-world! w (core/fork! w))
+        closed (promise)]
+    (core/observe-close! op (fn [_] (deliver closed true)))
+    (is (deref closed 5000 false) "the close completed")
+    op))
+
+(deftest a-retry-handoff-runs-before-the-callbacks-after-the-gate
+  ;; An inline item of A queues a user callback that parks after A's gate,
+  ;; then sends to an unrelated B: the send pauses before its enqueue while
+  ;; B is released on another thread and its finish deferred for the send.
+  ;; Resumed, the send leaves the last reservation: B's retry handoff is
+  ;; engine work after A's gate, before A's callback, so B finishes while
+  ;; that callback parks.
+  (let [op (closed-operation)
+        a (core/world)
+        b (core/world {:inline? false})
+        add hs/mpsc-add!
+        armed (atom false) deferred (atom nil)
+        parked (promise) unpark (promise)
+        call (future
+               (core/host! a (fn []
+                               (core/observe-close! op (fn [_] (deliver parked true) (deref unpark 10000 nil)))
+                               (reset! armed true)
+                               (with-redefs [hs/mpsc-add!
+                                             (fn [q y]
+                                               (when (and (identical? q (aget ^objects b (int rw/W-INGRESS)))
+                                                          (compare-and-set! armed true false))
+                                                 @(future (core/release-world! b))
+                                                 (reset! deferred (within-5s #(finish-deferred? b))))
+                                               (add q y))]
+                                 (core/send-world! b (fn [] nil)))
+                               :sent)))]
+    (is (deref parked 5000 false) "A's callback runs, and parks, after the gate")
+    (is (not @armed) "the race was forced")
+    (is (true? @deferred) "B's finish waited for the send")
+    (is (within-5s #(finished? b)) "B finishes while A's callback parks")
+    (deliver unpark true)
+    (is (= :sent (deref call 5000 ::timeout)))))
+
+(deftest a-requeue-runs-before-the-callback-that-waits-for-its-reply
+  ;; A merge! of forks of P waits in the first fork's ingress (P's drainer
+  ;; held). An inline item of A queues a user callback that waits for the
+  ;; merge's reply after A's gate, then enters the fork (a nested host!),
+  ;; which takes the merge's item and queues it again after A's gate. That
+  ;; requeue is engine work: it runs before the callback, so the fork's
+  ;; drainer replies while the callback waits.
+  (let [op (closed-operation)
+        {:keys [ex run!]} (held-executor)
+        p (core/world {:executor ex})
+        c1 (core/fork! p {:owner p})
+        c2 (core/fork! p {:owner p})
+        a (core/world)
+        merge-call (future (core/without-inline-turns
+                            #(try (core/merge! c1 c2) :merged
+                                  (catch Exception e e))))
+        reply (promise) nested (promise)]
+    (is (within-5s #(not (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))) "the merge's item waits")
+    (let [call (future (core/host! a (fn []
+                                       (core/observe-close! op (fn [_] (deliver reply (deref merge-call 3000 ::timeout))))
+                                       (core/host! c1 (fn [] nil))
+                                       (deliver nested (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))
+                                       :entered)))]
+      ;; c1's drainer is held until the nested entry took the merge's item
+      (is (true? (deref nested 5000 false)) "the nested entry took the merge's item")
+      (is (within-5s #(do (run!) (realized? reply))) "the callback received a reply")
+      (is (= :merged (deref reply 0 ::none)) "the merge replied while the callback waited")
+      (is (= :entered (deref call 5000 ::timeout)))
+      (run!))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent

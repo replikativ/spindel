@@ -5480,24 +5480,35 @@
 
 (declare holding-gate?)
 
+(deftype ^:no-doc EngineAfter [f])
+
 (defn- run-after!
-  "After the gate is released: schedule the released children's drains, and
-   run the after-gate actions (C1: completion callbacks, child acks), each
-   isolated."
+  "After the gate is released, two lanes. First the engine's work, in order:
+   the handoffs of worlds (released children, cross-world sends, deferred
+   finish retries) and two-world items queued again after a nested entry
+   (`EngineAfter`). Then the after-gate actions (C1: completion callbacks,
+   child acks, close observers, operation starts), in order. An action may
+   block this thread (park, or wait for a reply that engine work delivers),
+   so no engine work waits behind one. Each entry is isolated."
   [cs]
   (when cs
-    (dotimes [i (acount cs)]
-      (let [x (anth cs i)]
-        (cond
-          ;; still under an enclosing world's gate (a nested entry): the
-          ;; action, and the handoff of a world (which can run its turn on
-          ;; this thread), waits for that gate to be left too
-          (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) x)
-          (fn? x)
-          (try (x)
-               (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t)))
-          ;; a failed handoff skips none of the others
-          :else (isolated! "handoff" #(handoff! x)))))))
+    (if (holding-gate?)
+      ;; still under an enclosing world's gate (a nested entry): everything,
+      ;; also the handoff of a world (which can run its turn on this
+      ;; thread), waits for that gate to be left too, lanes in order
+      (let [l (g (processing-world*) rw/W-AFTER)]
+        (dotimes [i (acount cs)] (aadd! l (anth cs i))))
+      (do (dotimes [i (acount cs)]
+            (let [x (anth cs i)]
+              (cond (fn? x) nil
+                    (instance? EngineAfter x) (isolated! "after-gate requeue" (.-f ^EngineAfter x))
+                    ;; a failed handoff skips none of the others
+                    :else (isolated! "handoff" #(handoff! x)))))
+          (dotimes [i (acount cs)]
+            (let [x (anth cs i)]
+              (when (fn? x)
+                (try (x)
+                     (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t))))))))))
 
 (defn- own-item
   "H2 (Z#78): the caller's queued item `f`. Run on the calling thread while
@@ -8809,12 +8820,15 @@
                       ;; also after T21, as the item was admitted before it. A
                       ;; failed enqueue settles the reply with its throw
                       (do (hs/submit-hold! (g lo rw/W-SUBMITTING))
+                          ;; engine work: never behind an after-gate action
+                          ;; (which may wait for this reply)
                           (aadd! (g (aget (ctx) 4) rw/W-AFTER)
-                                 (fn [] (try (hs/mpsc-add! (ingress lo) item)
-                                             (catch Throwable t
-                                               (deliver p [:org.replikativ.spindel.core/threw t]))
-                                             (finally (unreserve! lo)))
-                                   (handoff! lo))))
+                                 (EngineAfter.
+                                  (fn [] (try (hs/mpsc-add! (ingress lo) item)
+                                              (catch Throwable t
+                                                (deliver p [:org.replikativ.spindel.core/threw t]))
+                                              (finally (unreserve! lo)))
+                                    (handoff! lo)))))
                       (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))))]
          (require-world op lo)
          (admit-host-domain! lo false)
