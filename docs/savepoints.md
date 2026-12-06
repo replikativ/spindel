@@ -97,6 +97,6 @@ With this seed the run returns 32 particles and resamples at the observation. Th
 
 ## Engine publications and limits
 
-For direct management, `sp/install-handlers!` installs handlers for `(sp/savepoint site payload)`. A handler receives a publication. Use `sp/resume!` or `sp/abandon!` on the original, `sp/instantiate` (options `:owner`, `:init-state`) or `sp/consume!` (options `:owner`, `:init-of`) and `sp/activate!` on a branch, and `sp/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
+For direct management, `sp/install-handlers!` installs handlers for `(sp/savepoint site payload)`. A handler receives a publication, an opaque value whose lookup answers `:site`, `:payload`, `:address` and `:world` only. Use `sp/resume!` or `sp/abandon!` on the original, `sp/instantiate` (options `:owner`, `:init-state`) or `sp/consume!` (options `:owner`, `:init-of`) and `sp/activate!` on a branch, and `sp/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
 
 Handled savepoints suspend task bodies. The engine refuses publishing from a reactive computation, a nested slice, or a finalizer. An anchor retains an in-process world basis and continuation. For storage-backed subsystem history and its separate capture boundary, see [Historical worlds](historical-workspaces.md). For the runtime contract, see [Engine specification](engine-spec.md).

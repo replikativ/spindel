@@ -201,7 +201,7 @@
               caller (or caller (v/fork! w))
               answer (result target)
               p @pub
-              basis (:basis p)
+              basis (engine/publication-basis p)
               instance (atom nil)
               call #(failure (case op
                                :resume (fn [] (v/resume! p :wrong))
@@ -218,8 +218,8 @@
                         :else {:type ::v/forked}) false] (update @out 0 #(when % (select-keys % [:type :reason])))) [op relation]))
             (when (and (= :instantiate op) (= :inherited relation))
               (is (identical? caller (some-> @instance (rw/g rw/W-PUB-WORLD)))))
-            (is (identical? basis (:basis p)) [op relation])
-            (is (= :pending @(:state p)) [op relation])
+            (is (identical? basis (engine/publication-basis p)) [op relation])
+            (is (= :pending (engine/publication-phase p)) [op relation])
             (v/resume! p :host)
             (flush! answer some?)
             (is (= [:host false] @answer) [op relation])
@@ -319,7 +319,7 @@
         (let [w (v/world {:slice-ms 0})
               [pub target] (published w)
               _ (flush! pub some?)
-              p @pub basis (:basis p)
+              p @pub basis (engine/publication-basis p)
               answer (result target)
               reenter (case op :cancel #(v/cancel-task! target)
                             :dispose #(v/dispose! p)
@@ -330,8 +330,8 @@
             (let [out (result (run w #(failure (fn [] (v/consume! p 1 {:init-of init-of})))))]
               (flush! out some?)
               (is (= :init-state (-> @out first :reason)) [op stage]))
-            (is (= :pending @(:state p)) [op stage])
-            (is (identical? basis (:basis p)) [op stage])
+            (is (= :pending (engine/publication-phase p)) [op stage])
+            (is (identical? basis (engine/publication-basis p)) [op stage])
             (v/resume! p :resumed)
             (flush! answer some?)
             (is (= [:resumed false] @answer) [op stage])
@@ -352,7 +352,7 @@
             reenter (fn [_] (v/host-call! w (constantly :unreachable)))]
         (try
           (is (= :init-state (:reason (failure #(v/instantiate p {:init-state reenter})))))
-          (is (= :pending @(:state p)))
+          (is (= :pending (engine/publication-phase p)))
           (let [inst (v/instantiate p {:init-state identity})]
             (v/release-world! inst)
             (flush! inst))
@@ -405,7 +405,7 @@
               (is (= (if local? :fork-local :consume)
                      (:reason (failure #(v/consume! p 1)))))
               (is (identical? stamp (rw/stamp @run)))
-              (is (= :pending @(:state p))))
+              (is (= :pending (engine/publication-phase p))))
             (v/dispose! p))
           (v/release-world! w)
           (flush! w)

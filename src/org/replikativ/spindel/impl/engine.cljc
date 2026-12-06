@@ -9550,19 +9550,44 @@
   [^objects cell ww]
   (or (aget cell 0) (hs/deref-weak ww)))
 
-(deftype ^:no-doc Publication [^objects cell ww family-id origin act site payload address state local]
+(deftype ^:no-doc Publication [^objects cell ww family-id rank origin act site payload address state local]
   ;; cell: [world (strong while pending) basis (nil once disposed)]
   ;; address: the occurrence's address, beside the payload (S1; nil when
-  ;; the effect gave none)
+  ;; the effect gave none). Opaque (§3): lookup answers :site, :payload,
+  ;; :address and :world only; the engine reads its fields
   #?@(:clj [clojure.lang.ILookup
             (valAt [this k] (.valAt this k nil))
-            (valAt [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
-                                  :address address :basis (aget cell 1) :state state :fork-local local nf))]
+            (valAt [_ k nf] (case k :world (pub-world cell ww) :site site :payload payload :address address nf))]
       :cljs [ILookup
              (-lookup [this k] (-lookup this k nil))
-             (-lookup [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
-                                     :address address :basis (aget cell 1) :state state :fork-local local nf))]))
+             (-lookup [_ k nf] (case k :world (pub-world cell ww) :site site :payload payload :address address nf))]))
 #?(:clj (doseq [v [#'->Publication]] (alter-meta! v assoc :no-doc true)))
+
+(defn- require-publication [op pub]
+  (when-not (instance? Publication pub) (throw (wrong-kind op :publication (input-kind pub))))
+  pub)
+
+(defn- pub-state [^Publication pub] (.-state pub))
+(defn- pub-act [^Publication pub] (.-act pub))
+(defn- pub-basis [^Publication pub] (aget ^objects (.-cell pub) 1))
+(defn- pub-local? [^Publication pub] (.-local pub))
+
+(defn ^:no-doc publication-phase
+  "Library and test reader: :pending, :resumed, :consumed or :abandoned."
+  [pub]
+  @(pub-state (require-publication :publication-phase pub)))
+
+(defn ^:no-doc publication-basis
+  "Library and test reader: the frozen basis world, nil once disposed."
+  [pub]
+  (pub-basis (require-publication :publication-basis pub)))
+
+(defn ^:no-doc publication-identity
+  "[family-rank origin-world-id act-id]: numbers fixed at publication,
+   naming it within its family (`trace/anchor-id`)."
+  [pub]
+  (let [^Publication p (require-publication :publication-identity pub)]
+    [(.-rank p) (.-origin p) (.-act p)]))
 
 (defn- publication-world
   "Choose the slice's world for a publication operation (Z#46), or the
@@ -9597,7 +9622,7 @@
         ;; weakly: the world may reach the publication (a handler storing it),
         ;; and a strong reference here would keep that cycle alive forever
         ww (hs/weak w)
-        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (id-of w) aid site payload address state local)]
+        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (:rank (g w rw/W-FAMILY)) (id-of w) aid site payload address state local)]
     (hs/on-collect! p (fn []
                         (when (= :pending @state)
                           (when-let [w (hs/deref-weak ww)]
@@ -9721,7 +9746,8 @@
    changes nothing (a refused log entry); it does not throw."
   [pub v]
   (require-body!)
-  (let [state (:state pub)
+  (require-publication :resume pub)
+  (let [state (pub-state pub)
         w (publication-world pub false)]
     (when (= :pending @state)
       (when w
@@ -9729,7 +9755,7 @@
         (admit-host-domain! w false)
         (ingress* w
                   #(when (= :pending @state)
-                     (let [zid (:act pub)]
+                     (let [zid (pub-act pub)]
                        (if-let [z (sp-res w zid)]
                          (do (reset! state :resumed)
                              (let-go-world! pub)
@@ -9759,8 +9785,9 @@
 (defn ^:no-doc abandon!
   "S7: cancels the run suspended at the publication with err :org.replikativ.spindel.core/abandoned."
   [pub]
+  (require-publication :abandon pub)
   (when-let [w (publication-world pub false)]
-    (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub)))
+    (abandon-act! w (pub-act pub) (pub-state pub) #(let-go-world! pub)))
   nil)
 
 (defn- require-instance-family! [basis owner]
@@ -9775,20 +9802,21 @@
 
 (defn- instantiate* [pub owner init-state]
   (require-body!)
-  (let [b (or (:basis pub)
+  (require-publication :instantiate pub)
+  (let [b (or (pub-basis pub)
               (throw (invalid-ex :disposed "instantiate: the publication is disposed")))
         selected (publication-world pub true)
         owner (or owner selected
                   (throw (invalid-ex :owner "instantiate: the publication's world is gone; name an owner")))]
     (require-world :instantiate owner)
     (require-instance-family! b owner)
-    (when (:fork-local pub)
+    (when (pub-local? pub)
       (throw (invalid-ex :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
      ;; Compute the initial state before allocating the instance, then set
      ;; it directly while the instance is still private.
     (let [initial (g b rw/W-STATE)
           st (if init-state (with-instance-initializer init-state initial) initial)
-          act (:act pub)]
+          act (pub-act pub)]
       (publish-instance! (instance-world* b act owner st nil) b act owner))))
 
 (defn ^:no-doc instantiate
@@ -9830,8 +9858,9 @@
   ([pub k opts]
    (let [{:keys [owner init-of]} (options :consume #{:owner :init-of} opts)]
      (require-body!)
+     (require-publication :consume pub)
      (let [w0 (publication-world pub false)]
-       (if (and (= :abandoned @(:state pub)) (:basis pub))
+       (if (and (= :abandoned @(pub-state pub)) (pub-basis pub))
          (let [owner (or owner w0 (throw (invalid-ex :owner "consume!: the publication's world is gone; name an owner")))]
            (mapv (fn [i] (instantiate* pub owner (when init-of (init-of i)))) (range k)))
          (consume-pending pub k owner init-of w0))))))
@@ -9841,19 +9870,19 @@
   [pub k owner init-of w0]
   (let [w (or w0 (throw (invalid-ex :consume "consume: the savepoint is not pending")))
         owner (require-world :consume (or owner w))
-        act (:act pub)
-        state (:state pub)]
+        act (pub-act pub)
+        state (pub-state pub)]
     (host-call!
      w
      (fn []
        (let [z (sp-res w act)
              run (when z (g z rw/OWNER))
-             basis (:basis pub)]
+             basis (pub-basis pub)]
          (cond
            (or (nil? z) (nil? basis) (not= :pending @state))
            (do (refuse! w [:consume act])
                (throw (invalid-ex :consume "consume: the savepoint is not pending")))
-           (:fork-local pub)
+           (pub-local? pub)
            (do (refuse! w [:consume act])
                (throw (invalid-ex :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
            (> (acount (g (peek-row w run) rw/R-RES)) 1)
@@ -9889,9 +9918,10 @@
    first (S7); then it drops its basis and its world. Instantiating it
    afterwards is refused."
   [pub]
+  (require-publication :dispose pub)
   (let [w (publication-world pub false)]
-    (when (and w (= :pending @(:state pub)))
-      (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub))))
+    (when (and w (= :pending @(pub-state pub)))
+      (abandon-act! w (pub-act pub) (pub-state pub) #(let-go-world! pub))))
   (let [^objects cell (.-cell ^Publication pub)]
     (aset cell 0 nil)
     (aset cell 1 nil))

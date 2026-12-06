@@ -143,7 +143,7 @@
                    s (task (core/savepoint :s 1))]
                (is (some #{(core/value t 2000 ::timeout)} @regs) "the effect's child")
                (is (wait-until #(= 1 (count @pubs))))
-               (is (some #{(core/world-id (:basis (first @pubs)))} @regs) "the basis")
+               (is (some #{(core/world-id (engine/publication-basis (first @pubs)))} @regs) "the basis")
                (core/abandon! (first @pubs))
                (is (= ::core/cancelled (:type (ex-data (try (core/value s 2000 ::timeout) (catch Exception e e))))))))))))))
 
@@ -457,7 +457,7 @@
                               (task (swap! seen conj (recorder)))))))
      (quiesce!)
      (let [p (first @pubs)
-           bid (core/world-id (:basis p))]
+           bid (core/world-id (engine/publication-basis p))]
        (is (member? w bid) "the basis is registered")
        (is (= [] (filterv #(= bid (first %)) @seen)) "no work runs in the basis")
        (testing "an instance of it runs the inherited work once activated"
@@ -500,13 +500,13 @@
          in-handler (atom nil)]
      (core/install-handlers! w {:s (fn [p]
                                      (swap! pubs conj p)
-                                     (reset! in-handler (refusal #(core/install-handlers! (:basis p) {:s (fn [_] :replaced)}))))})
+                                     (reset! in-handler (refusal #(core/install-handlers! (engine/publication-basis p) {:s (fn [_] :replaced)}))))})
      (core/host-call! w (fn []
                           (core/with-world w
                             (task (core/savepoint :s nil) :after)
                             (task (swap! seen conj (recorder))))))
      (let [p (first @pubs)
-           b (:basis p)
+           b (engine/publication-basis p)
            bid (core/world-id b)]
        (let [child (core/fork! w {:owner b})]
          (is (true? (core/await-complete child 2000 false)) "a frozen basis cannot accept a child")

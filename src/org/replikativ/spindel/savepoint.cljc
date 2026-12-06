@@ -137,7 +137,7 @@
   [sp]
   (if (instance-sp? sp)
     (= :unborn @(::instance sp))
-    (= :pending @(:state (::pub sp)))))
+    (= :pending (engine/publication-phase (::pub sp)))))
 
 (defn- ended?
   "Whether `sp` is a publication its run's cancellation ended (`:abandoned`:
@@ -147,7 +147,7 @@
    it was spent, and spending it again throws ::not-pending."
   [sp]
   (and (not (instance-sp? sp))
-       (= :abandoned @(:state (::pub sp)))))
+       (= :abandoned (engine/publication-phase (::pub sp)))))
 
 (defn- live-pub
   "The publication of a pending `sp`, else throws."
@@ -483,7 +483,7 @@
   "Whether `sp` can still be forked: its publication keeps its basis (it was
    not disposed), whether or not it was resumed."
   [sp]
-  (some? (:basis (::pub sp))))
+  (some? (engine/publication-basis (::pub sp))))
 
 (defn fork-world!
   "Forks a world's current state, with the session's root as the new

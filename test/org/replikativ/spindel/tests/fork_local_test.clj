@@ -253,7 +253,7 @@
          h (core/with-world w (task-with {:fork-local? true} (inc (core/savepoint :sp 1))))]
      (settle)
      (let [pub (first @pubs)]
-       (is (true? (:fork-local pub)))
+       (is (nil? (:fork-local pub)) "not in the opaque lookup (§3)")
        (is (= :fork-local (:reason (try (core/instantiate pub) nil
                                         (catch clojure.lang.ExceptionInfo e (ex-data e))))))
        (is (= :fork-local (:reason (try (core/consume! pub 1) nil

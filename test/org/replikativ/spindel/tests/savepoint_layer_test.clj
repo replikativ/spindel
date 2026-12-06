@@ -465,7 +465,7 @@
   (let [rnd (java.util.Random. seed)
         bases (atom [])
         given (atom [])
-        weak-basis #(java.lang.ref.WeakReference. (:basis (::sp/pub %)))
+        weak-basis #(java.lang.ref.WeakReference. (engine/publication-basis (::sp/pub %)))
         take-n (fn [m] (vec (repeatedly m #(.poll ^java.util.concurrent.BlockingQueue (::parked s)
                                                   20 java.util.concurrent.TimeUnit/SECONDS))))]
     (sp/start! (::session s) #(task (loop [i 0 acc 0]
@@ -577,7 +577,7 @@
           _ (sp/resume! x1 1)
           x2 (take!)
           w (:savepoint/world x2)
-          basis (:basis (::sp/pub x2))]
+          basis (engine/publication-basis (::sp/pub x2))]
       (sp/resume! x2 1)
       (sp/release-world! s w)
       [basis (java.lang.ref.WeakReference. w)])))

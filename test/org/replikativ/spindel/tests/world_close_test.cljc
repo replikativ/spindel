@@ -468,7 +468,7 @@
             publisher (v/with-world w (task (v/savepoint :p nil)))
             refusal #(try (%) nil (catch #?(:clj Exception :cljs :default) e (:reason (ex-data e))))]
         (flush! pub some?)
-        (let [b (:basis @pub)]
+        (let [b (engine/publication-basis @pub)]
           (is (= :frozen (refusal #(v/release-world! b))))
           (is (= :frozen (refusal #(v/release-world! b))))
           (is (not (v/released? b)) "the basis stays an anchor"))

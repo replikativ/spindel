@@ -837,9 +837,9 @@
             (= op :settled) (is (= [:body false] @result))
             (#{:abandon :dispose} op)
             (if local?
-              (do (is (= [:body false] @result)) (is (= :abandoned @(:state pub))))
+              (do (is (= [:body false] @result)) (is (= :abandoned (engine/publication-phase pub))))
               (do (is (= :lineage (some-> @result first ex-data :reason)))
-                  (is (= :pending @(:state pub)))))
+                  (is (= :pending (engine/publication-phase pub)))))
             (= op :release)
             (let [handles (atom nil)]
               (is (= :lineage (some-> @result first ex-data :reason)))
@@ -848,7 +848,7 @@
               (is (= 1 @handles)))
             :else
             (do (is (= :finalizer (some-> @result first ex-data :reason)) (name op))
-                (is (= :pending @(:state pub)) (name op))
+                (is (= :pending (engine/publication-phase pub)) (name op))
                 (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
                 (is (nil? @(:task session)))
                 (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon! instance)))))
@@ -1068,8 +1068,8 @@
         (flush! publication some?)
         (core/release-world! w)
         (flush! w)
-        (is (= :abandoned @(:state @publication)))
+        (is (= :abandoned (engine/publication-phase @publication)))
         (is (not (released-call? #(core/abandon! @publication))))
         (flush! w)
-        (is (= :abandoned @(:state @publication)))
+        (is (= :abandoned (engine/publication-phase @publication)))
         (host/fence! t)))))

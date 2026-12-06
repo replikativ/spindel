@@ -3,6 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.testing.verify :as verify]))
 
 (def ^:dynamic *divergences* nil)
@@ -79,7 +80,7 @@
                (is (= [:ok 6] (outcome i t)))
                (core/release-world! i)))
            (core/dispose! p)
-           (is (nil? (:basis p)))
+           (is (nil? (engine/publication-basis p)))
            (is (thrown? Exception (core/instantiate p {:owner w})))))
        (let [t (task (core/savepoint :s 2))]
          (settle)
