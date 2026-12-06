@@ -7389,7 +7389,12 @@
             (let [ex (forked-ex)]
               ;; B3: the injection is recorded on this world's image of the
               ;; owning run before it fires (`forked-retry?`)
-              (s! (rv w (g z rw/OWNER)) rw/R-FORKED [(g w rw/ID) ex])
+              (let [r (rv w (g z rw/OWNER))
+                    k (g r rw/R-OF)]
+                ;; only a realizer task's run consults it (K-LINK is fixed
+                ;; at creation), so no other run keeps the error
+                (when (and (task? k) (g k rw/K-LINK))
+                  (s! r rw/R-FORKED [(g w rw/ID) ex])))
               (resource-fire! w z [ex true])
               (resource-ack! w z))))))))
 

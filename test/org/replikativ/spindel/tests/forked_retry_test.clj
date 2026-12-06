@@ -318,3 +318,31 @@
          (is (= 0 (starts-in starts child)))
          (is (= 1 (starts-in starts w)))))
      (core/release-world! w))))
+
+(deftest an-ordinary-run-keeps-no-injection-evidence
+  ;; retention: only a realizer's run consults the injection record, so an
+  ;; ordinary task that catches its ::forked and parks keeps no reference
+  ;; to it on its run
+  (checked
+   (let [w (vworld) gate (promise) started (atom 0) caught (atom {})]
+     (core/with-world w
+       (let [d (core/deferred)
+             t (task (swap! started inc)
+                     (try (core/offload #(deref gate 3000 :late))
+                          (catch Exception e
+                            (swap! caught update (core/world-id (core/current-world)) (fnil inc 0))
+                            (await d))))
+             _ (is (wait-until #(= 1 @started)))
+             child (core/fork! w)
+             ct (core/in-world child t)]
+         (core/value-async ct (fn [_ _]))
+         (is (wait-until #(= 1 (get @caught (core/world-id child) 0))) "the child caught its injection and parked")
+         (is (nil? (core/host-call! child #(let [k (#'engine/row-view-of child ct)
+                                                  r (#'engine/peek-row child (aget ^objects k rw/K-RUN))]
+                                              (aget ^objects r rw/R-FORKED))))
+             "no evidence on the parked run")
+         (core/deliver! (core/in-world child d) :go)
+         (deliver gate :v)
+         (is (= [:ok :v] (outcome t)))
+         (core/release-world! child)))
+     (core/release-world! w))))
