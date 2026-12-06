@@ -316,12 +316,12 @@
             back (if back? (add :transfer [child root true] [self]) self)
             r (emit! instructions child :read [s #{[:ok y]}] [s back])]
         ;; still owned by the new owner: releasing it closes the child, which completes; its old owner
-        ;; no longer counts it (the checkpoints' :kids)
+        ;; no longer counts it (the checkpoints' :kids). A transfer skipped (JS, not inline) leaves it live
         (if back?
           (when (.nextBoolean rng)
             (emit! instructions owner :release-world [] [owner r]))
           (let [gone (emit! instructions owner :release-world [] [owner r])]
-            (add :completed [child] [child gone]))))
+            (add :completed [child moved] [child gone]))))
 
       ;; C tracks s and creates a computation that depends on C: directly
       ;; (K awaits C), through a sibling (K awaits D, D awaits C, both created
@@ -672,16 +672,33 @@
    writes and is sealed; B's merge of G is refused (:lineage); A's merge of G must be accepted. Returns the
    aligned signals by root."
   [instructions]
-  (let [pa (emit! instructions :root :signal [(aligned-values :root)] [])
+  (let [add (partial emit! instructions :root)
+        pa (add :signal [(aligned-values :root)] [])
         pb (emit! instructions :root-b :signal [(aligned-values :root-b)] [])
-        _ (emit! instructions :root :aligned [pa pb] [pa pb])
-        q (emit! instructions :root :signal [7] [])
-        g (emit! instructions :root :fork [] [q])
-        written (emit! instructions g :write [q 8] [q g])
+        _ (add :aligned [pa pb] [pa pb])
+        q (add :signal [7] [])
+        ;; a task done before the fork, its handle kept: a retired task the child's registry retains
+        d (add :deferred [] [])
+        k (add :task [d] [d])
+        given (add :deliver [d 5] [k])
+        done (add :read [k #{[:ok 5]}] [k given])
+        g (add :fork [] [q done])
+        retained (add :retained-task [g k] [g k])
+        written (emit! instructions g :write [q 8] [q retained])
         sealed (emit! instructions g :seal [] [written])
         refused (emit! instructions :root-b :cross [:merge g g] [g sealed])
-        merged (emit! instructions :root :merge [g :required] [sealed refused])]
-    (emit! instructions :root :read [q #{[:ok 8]}] [q merged])
+        merged (add :merge [g :required] [sealed refused])
+        _ (add :read [q #{[:ok 8]}] [q merged])
+        ;; a busy child: H inherits a parked task's run, so its merge is refused
+        d2 (add :deferred [] [merged])
+        k2 (add :task [d2] [d2])
+        parked (add :fence [] [k2])
+        h (add :fork [] [q parked])
+        h-written (emit! instructions h :write [q 9] [q h])
+        h-sealed (emit! instructions h :seal [] [h-written])
+        busy (add :merge [h] [h-sealed])
+        _ (add :read [q #{[:ok 8]}] [q busy])]
+    (add :deliver [d2 6] [k2 busy])
     {:root pa :root-b pb}))
 
 (defn- mixed-seed [seed index]
