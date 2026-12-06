@@ -9,16 +9,25 @@
             [ansatz.kernel.env :as kernel-env]
             [ansatz.kernel.tc :as tc]
             [spindel.inv.members.await-post :as h11]
+            [spindel.proof.inv.members.await-post]
             [spindel.inv.members.await-fill :as h10]
+            [spindel.proof.inv.members.await-fill]
             [spindel.inv.members.await-fill-test :as fill]
             [spindel.inv.members.await-prep-test :as fixture]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.edits :as edits]
+            [spindel.proof.edits]
             [spindel.step :as step]
+            [spindel.proof.step]
             [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.rule :as rule]
+            [spindel.proof.rule]
             [spindel.inv.members.bundle :as hm3]
+            [spindel.proof.inv.members.bundle]
             [spindel.inv.marks :as hmk]
+            [spindel.proof.inv.marks]
             [spindel.inv.members.cascade-test :as certification]
             [spindel.inv.members.react-test :as closed])
   (:import [ansatz.kernel ConstantInfo Env Name]
@@ -81,11 +90,15 @@
          (mapv :name public-contracts))))
 
 
-(defn source-forms []
-  (with-open [reader (PushbackReader. (io/reader (io/resource "spindel/inv/members/await_post.clj")))]
+(defn- forms-in [path]
+  (with-open [reader (PushbackReader. (io/reader (io/resource path)))]
     (loop [forms []]
       (let [form (read {:eof ::end} reader)]
         (if (= ::end form) forms (recur (conj forms form)))))))
+
+;; the definitions (src/) and then the theorems (proof/)
+(defn source-forms []
+  (into (forms-in "spindel/inv/members/await_post.clj") (forms-in "spindel/proof/inv/members/await_post.clj")))
 
 (def theorems (mapv second (filter #(and (seq? %) (= 'a/theorem (first %))) (source-forms))))
 (defn declaration [name] (.lookup ^Env @a/ansatz-env (Name/fromString (str name))))

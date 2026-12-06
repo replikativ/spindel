@@ -35,7 +35,7 @@
 
 (defn files-under [dir ext]
   (->> (file-seq (io/file dir)) (filter #(and (.isFile %) (str/ends-with? (str %) ext))) (map str) sort))
-(def src-files (files-under "src" ".clj"))
+(def src-files (concat (files-under "src" ".clj") (files-under "proof" ".clj")))
 (def test-files (files-under "test" ".clj"))
 (def doc-files (concat ["README.md"]
                        (->> (concat (files-under "notes" ".md") (files-under "notes" ".clj") (files-under "notes" ".edn"))
@@ -604,7 +604,7 @@
 (let [sub (filter #(= :subst (:what %)) occs)]
   (say "occurrences that change" (count sub) "in" (count (distinct (map :file sub))) "files;"
        "by context" (pr-str (frequencies (map :kind sub))))
-  (say "by tree" (pr-str (into (sorted-map) (frequencies (map #(cond (str/starts-with? (:file %) "src") :src
+  (say "by tree" (pr-str (into (sorted-map) (frequencies (map #(cond (re-find #"^(src|proof)/" (:file %)) :src
                                                                       (re-find #"oracle" (:file %)) :test-oracle
                                                                       (str/starts-with? (:file %) "test") :test
                                                                       :else :docs) sub)))))

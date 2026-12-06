@@ -7,10 +7,15 @@
   (:require [clojure.test :refer [deftest is]]
             [spindel.trust :as trust]
             [spindel.top]
+            [spindel.proof.top]
             [spindel.layer2.top]
+            [spindel.proof.layer2.top]
             [spindel.layer2.mvcc]
+            [spindel.proof.layer2.mvcc]
             [spindel.local]
-            [spindel.inv.i15]))
+            [spindel.proof.local]
+            [spindel.inv.i15]
+            [spindel.proof.inv.i15]))
 
 (load-file "dev/status/status.clj")
 

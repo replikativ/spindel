@@ -6,7 +6,8 @@
   step theorem for current-members is still open (notes/history/PLAN.md, branch hm4); the tripwire is hm3_test."
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.inv.members.fires]))
+            [spindel.inv.members.fires]
+            [spindel.proof.inv.members.fires]))
 
 (def theorems
   '[current-members-fill-contrib-act current-members-freeb-of current-members-freeb-frame current-members-free-fill current-members-edge-not-comp current-members-edge-not-debtor current-members-free-self current-members-xm-cons

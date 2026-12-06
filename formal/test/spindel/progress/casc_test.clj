@@ -8,10 +8,15 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.rule :as r]
+            [spindel.proof.rule]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.progress.casc :as c]
+            [spindel.proof.progress.casc :as cp]
             [spindel.inv.acts :as ac]
+            [spindel.proof.inv.acts :as acp]
             [spindel.engine-test :as et]))
 
 (def theorems
@@ -29,9 +34,9 @@
 
 (deftest theorems-kernel-checked
   (doseq [t theorems] (is (present? t) (str t)))
-  (is (< 30 (count @(:copied c/BC))))
-  (is (< 100 (count @(:copied ac/GA))))
-  (doseq [t (concat @(:copied c/BC) @(:copied ac/GA) @(:copied ac/GX))] (is (present? t) (str t))))
+  (is (< 30 (count @(:copied cp/BC))))
+  (is (< 100 (count @(:copied acp/GA))))
+  (doseq [t (concat @(:copied cp/BC) @(:copied acp/GA) @(:copied acp/GX))] (is (present? t) (str t))))
 
 (deftest invariant-runs
   (is (true? (ac/acts-parked s/empty-world)))

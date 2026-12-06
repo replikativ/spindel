@@ -7,7 +7,9 @@
             [clojure.set :as set]
             [ansatz.core :as a]
             [spindel.state :as s]
-            [spindel.retain :as r]))
+            [spindel.proof.state]
+            [spindel.retain :as r]
+            [spindel.proof.retain]))
 
 (def theorems
   '[reach-frame reach-frame-roots reach-closure-frame reach-run-frame reach-closure-l-eq reach-run-l-eq

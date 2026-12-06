@@ -7,9 +7,13 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.edits :as e]
+            [spindel.proof.edits]
             [spindel.step :as st]
-            [spindel.engine :as en]))
+            [spindel.proof.step]
+            [spindel.engine :as en]
+            [spindel.proof.engine]))
 
 (def theorems
   '[;; appended to edits.clj

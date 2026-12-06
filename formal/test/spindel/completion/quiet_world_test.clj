@@ -2,11 +2,17 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.completion.quiet :as q]
+            [spindel.proof.completion.quiet]
             [spindel.completion.quiet-world :as qw]
+            [spindel.proof.completion.quiet-world]
             [spindel.completion.open-scopes]
+            [spindel.proof.completion.open-scopes]
             [spindel.completion.savepoint-owner :as svo]
+            [spindel.proof.completion.savepoint-owner]
             [spindel.engine-test :as et]))
 
 (def theorems '[step-cleanup-runs-exist step-cleanup-runs-exist-rest cleanup-runs-exist-empty step-quiet-world-inv quiet-world-inv-empty quiet-rows transition-quiet quiet-refused quiet-step quiet-stays

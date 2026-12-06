@@ -5,7 +5,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
-            [spindel.edits :as e]))
+            [spindel.proof.state]
+            [spindel.edits :as e]
+            [spindel.proof.edits]))
 
 (def theorems
   '[tbl-count-upd tbl-count-del tbl-all-upd tbl-all-del tbl-all-mono tbl-all-mono2

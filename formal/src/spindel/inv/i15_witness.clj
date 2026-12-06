@@ -1,6 +1,6 @@
 (ns ^:ansatz/lean spindel.inv.i15-witness
-  "Run and result evidence for I15. Provenance is independent of the graph
-  and validity caches that it checks."
+  "Definitions only: the executable part of this namespace. Its theorems, and the
+  description of what they establish, are in spindel.proof.inv.i15-witness."
   (:require [ansatz.core :as a]
             [spindel.state :refer :all]))
 
@@ -37,16 +37,9 @@
                       (some u) (i15-exact t u))))
 
 (a/defn i15-result-id [p :- I15Result] Nat (:creditor p))
-(a/theorem i15-track-version [r :- RunRow, s :- SourceRow]
-  (= (:version (i15-track-read r s)) (:version s)) (rfl))
 
 (a/defn i15-result-epoch [c :- CompRow, p :- I15Result] Bool
   (Bool.and (Nat.beq (:done-epoch c) (:epoch c)) (Nat.beq (:epoch p) (:epoch c))))
-
-(a/theorem i15-dirty-epoch [c :- CompRow, p :- I15Result]
-  (=> (= (Nat.beq (:done-epoch c) (:epoch c)) false)
-      (= (i15-result-epoch c p) false))
-  (intro he) (simp only [i15-result-epoch he Bool.false_and]))
 
 ;; Run-local delivery tape and cache of the last accepted result. Hosts of
 ;; body continuations pass the read that was delivered (including prefix
@@ -72,11 +65,6 @@
                  (tbl-del i15-result-id (:of r) (:results g)))
       (:results g)) (:captures g)))
 
-(a/theorem i15-stale-completion [g :- I15Ghost, r :- RunRow, c :- CompRow, res :- RunResult]
-  (=> (= (Nat.beq (:epoch r) (:epoch c)) false)
-      (= (:results (i15-publish g r c res)) (:results g)))
-  (intro h) (simp only [i15-publish h]))
-
 
 (a/defn i15-capture-id [p :- I15Capture] Nat (:edge p))
 (a/defn i15-capture [g :- I15Ghost, r :- RunRow, edge :- Nat] I15Ghost
@@ -87,10 +75,3 @@
 (a/defn i15-resume [g :- I15Ghost, r :- RunRow, rd :- I15Read, p :- I15Capture] I15Ghost
   (I15Ghost.mk (List.cons I15Run (I15Run.mk (:stamp r) (List.cons I15Read rd (:prefix p))) (:runs g))
                (:results g) (:captures g)))
-
-(a/theorem i15-stale-single-read [v :- Valid, rd :- I15Read]
-  (=> (= (Nat.beq (:version v) (:version rd)) false)
-      (= (i15-exact (List.cons Valid v (List.nil Valid))
-                    (List.cons I15Read rd (List.nil I15Read))) false))
-  (intro hv)
-  (simp only [i15-exact i15-remove i15-read-at hv Bool.and_false]))

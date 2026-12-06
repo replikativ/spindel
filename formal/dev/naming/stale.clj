@@ -19,7 +19,7 @@
 (def prose-words #{"post" "finish" "retire" "dispatch" "raw" "inv" "marks" "live" "chain" "admit" "transition"})
 (defn files-under [dir ext]
   (->> (file-seq (io/file dir)) (filter #(and (.isFile %) (str/ends-with? (str %) ext))) (map str) sort))
-(def files (concat (files-under "src" ".clj") (files-under "test" ".clj") ["README.md"]
+(def files (concat (files-under "src" ".clj") (files-under "proof" ".clj") (files-under "test" ".clj") ["README.md"]
                    (->> (mapcat #(files-under "notes" %) [".md" ".clj" ".edn"])
                         (remove #(or (str/includes? % "notes/history/") (str/ends-with? % "notes/renames.edn"))))))
 (defn old-names-section

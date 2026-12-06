@@ -1,6 +1,7 @@
 (ns spindel.cleanup-test
   (:require [clojure.test :refer [deftest is]]
-            [spindel.cleanup :as cl]))
+            [spindel.cleanup :as cl]
+            [spindel.proof.cleanup]))
 
 (deftest adapter-arbitrates-shared-registration
   (let [cold [0]

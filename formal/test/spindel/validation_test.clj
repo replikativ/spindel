@@ -4,8 +4,11 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.inv.i14]
+            [spindel.proof.inv.i14]
             [spindel.inv.validation-root]
-            [spindel.oracle :as oracle]))
+            [spindel.proof.inv.validation-root]
+            [spindel.oracle :as oracle]
+            [spindel.proof.all]))
 
 (deftest validation-theorems-kernel-checked
   (doseq [theorem '[validation-result-well-formed validation-fuel-suffices

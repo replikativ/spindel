@@ -8,7 +8,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.java.io :as io]
             [clojure.set :as set]
-            [spindel.oracle :as o]))
+            [spindel.oracle :as o]
+            [spindel.proof.all]))
 
 (defn- row-key-sets
   "[[fields-key field-set] ...] for every row of the projection's row tables."

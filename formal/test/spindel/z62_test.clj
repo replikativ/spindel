@@ -4,9 +4,13 @@
   is a retention root."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.retain :as r]
-            [spindel.oracle :as o]))
+            [spindel.proof.retain]
+            [spindel.oracle :as o]
+            [spindel.proof.all]))
 
 (defn- it [tag & fields] (into [(o/ctor-idx tag)] fields))
 (defn- row [w t id] (some #(when (= id (:id %)) %) (get w t)))

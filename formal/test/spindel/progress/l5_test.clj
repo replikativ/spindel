@@ -7,12 +7,17 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.progress.measures :as pr]
+            [spindel.proof.progress.measures]
             [spindel.progress.l5 :as l5]
+            [spindel.proof.progress.l5]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]
-            [spindel.oracle :as o]))
+            [spindel.oracle :as o]
+            [spindel.proof.all]))
 
 (def theorems '[l5-cur-ok l5-h-cur l5-safety-chain-to-i10-current l5-step-chain-to-i10-current task-base-q mem-y-q h-mem-of2 l5-safety-inv es-nm-upd nm-settle-edge sd-settle-edge sd-pop settle-loop-done settle-done-ok])
 

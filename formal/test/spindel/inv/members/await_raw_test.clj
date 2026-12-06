@@ -2,21 +2,31 @@
   "Independent manifest-first contracts and raw/post checkpoints; no normalized-step H3 claim."
   (:require [clojure.test :refer [deftest is testing]] [clojure.edn :as edn] [clojure.java.io :as io]
             [ansatz.core :as a] [ansatz.kernel.env :as env] [ansatz.surface.elaborate :as elab]
-            [ansatz.kernel.tc :as tc] [spindel.inv.members.await-raw]
+            [ansatz.kernel.tc :as tc] [spindel.proof.inv.members.await-raw]
             [spindel.inv.members.await-guard-test :as prior] [spindel.inv.members.await-fill-test :as fill]
             [spindel.inv.members.await-wire-test :as wiring] [spindel.inv.members.await-prep-test :as fixture]
             [spindel.inv.members.react-test :as closed] [spindel.inv.members.cascade-test :as certification]
             [spindel.state :as s] [spindel.step :as step] [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.rule :as rule] [spindel.retain :as retain] [spindel.inv.members.base :as base]
+            [spindel.proof.inv.members.base]
             [spindel.inv.members.bundle :as hm3] [spindel.inv.marks :as hmk] [spindel.inv.members.cascade :as hm6]
-            [spindel.inv.i10 :as i10])
+            [spindel.proof.inv.members.cascade]
+            [spindel.inv.i10 :as i10]
+            [spindel.proof.inv.i10]
+            [spindel.proof.state]
+            [spindel.proof.step]
+            [spindel.proof.rule]
+            [spindel.proof.retain]
+            [spindel.proof.inv.members.bundle]
+            [spindel.proof.inv.marks])
   (:import [ansatz.kernel ConstantInfo]))
 (def manifest (edn/read-string (slurp "notes/hm13-contracts.edn")))
 (def public-contracts (:public-contracts manifest))
 (def dependency-contracts (:dependency-contracts manifest))
 (def helper-definitions (:helpers manifest))
 (defn declaration [name] (prior/declaration name))
-(defn source-forms [] (prior/forms-at "spindel/inv/members/await_raw.clj"))
+(defn source-forms [] (prior/forms-at "spindel/proof/inv/members/await_raw.clj"))
 (def theorems (mapv second (filter #(= 'a/theorem (first %)) (source-forms))))
 (def expected-definitions
   '{any-resolved

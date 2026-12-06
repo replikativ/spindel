@@ -9,12 +9,17 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv.i14 :as i14]
+            [spindel.proof.inv.i14]
             [spindel.inv.i8 :as i8]
+            [spindel.proof.inv.i8]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[dom14-key cpres-upd i14-idle-entries-ok-pres i14-idle-entries-ok-next i14-validity-raw-keys-ok-frame i14-validity-raw-keys-ok-up i14-validity-rule-r-keys-ok-frame i14-validity-raw-insert-edge-fresh i14-validity-raw-comp-ins-fresh

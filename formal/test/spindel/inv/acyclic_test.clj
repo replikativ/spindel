@@ -2,7 +2,9 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
-            [spindel.inv.acyclic :as acyc]))
+            [spindel.proof.state]
+            [spindel.inv.acyclic :as acyc]
+            [spindel.proof.inv.acyclic]))
 
 (def theorems
   '[cy-acyc-sub cy-acyc-fresh cy-acyc-reparent cy-acyc-of cy-acyc-intro scope-parents-acyclic-scope-ins-fresh scope-parents-acyclic-set-parent

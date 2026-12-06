@@ -7,11 +7,15 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv.members.bundle :as h3]
+            [spindel.proof.inv.members.bundle]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[current-members-well-formed current-members-intro current-members-m-rel current-members-s-edge current-members-x-rel current-members-r-rel current-members-a-rel current-members-rest-rel current-members-rest-cs current-members-rest-ts current-members-rest-rs current-members-rest-es current-members-rest-nid

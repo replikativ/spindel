@@ -3,7 +3,8 @@
   checked after every step of the engine scenarios and the random driver (engine-test)."
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.inv.rank]))
+            [spindel.inv.rank]
+            [spindel.proof.inv.rank]))
 
 (def theorems
   '[tbl-all-mem-mono tbl-any-app tbl-any-mono tbl-find-upd-ne comp-rank-set-ne crank-upd-eq comp-rank-set-eq

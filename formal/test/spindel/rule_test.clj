@@ -10,11 +10,17 @@
             [clojure.set :as set]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.edits :as e]
+            [spindel.proof.edits]
             [spindel.retain :as rt]
+            [spindel.proof.retain]
             [spindel.step :as st]
+            [spindel.proof.step]
             [spindel.rule :as r]
+            [spindel.proof.rule]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.retain-test :as rtt]))
 
 (def theorems

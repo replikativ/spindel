@@ -5,9 +5,13 @@
   probes oracle/log-probe-z61-*.edn (generator oracle/gen/probe-z61.clj)."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.step :as st]
+            [spindel.proof.step]
             [spindel.engine :as en]
-            [spindel.oracle :as o]))
+            [spindel.proof.engine]
+            [spindel.oracle :as o]
+            [spindel.proof.all]))
 
 (def dir "test/spindel/oracle/")
 (defn- probe [n] (o/read-log (str dir "log-probe-z61-" n ".edn")))

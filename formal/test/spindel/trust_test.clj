@@ -19,9 +19,7 @@
             [ansatz.clj-model.proof :as proof]
             [ansatz.surface.pp :as pp]
             [spindel.trust :as trust]
-            [spindel.top]
-            [spindel.layer2.top]
-            [spindel.layer2.mvcc]))
+            [spindel.proof.all]))
 
 (def headlines '[inv-empty inv-step reach-inv reach-d0 reach-i4 reach-l1 sys-reach-inv sys-reach-rinv mv-refinement])
 

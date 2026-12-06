@@ -33,7 +33,6 @@
             [spindel.step :refer :all]
             [spindel.engine :refer :all]))
 
-
 ;; The three are layer-1 items (spindel.step 45-47, engine.clj `t-own`, `t-owned-done`, `t-drain`): world-step
 ;; runs them, then Rule R. Each is refused (world unchanged) when it has nothing to do.
 ;; +1: the marker of the child cell m owned by s, with the parent's fresh id. The early branch (released, or the
@@ -48,34 +47,3 @@
 
 (a/defn marker-ids [w :- World] (List Nat) (tbl-ids fork-id (:forks w)))
 (a/defn no-markers [w :- World] Bool (forks-nil (:forks w)))
-(a/theorem no-markers-nil [w :- World] (=> (= (no-markers w) true) (= (forks-nil (:forks w)) true)) (intro h) (exact h))
-(a/theorem nil-no-markers [w :- World] (=> (= (forks-nil (:forks w)) true) (= (no-markers w) true)) (intro h) (exact h))
-
-;; a refused internal item leaves the world as it is
-(a/theorem internal-refused [w :- World, it :- Item]
-  (=> (= (host-item it) false) (= (:accepted (transition w it)) false) (= (:world (world-step w it)) w))
-  (intros hh ha)
-  (have r (= (:accepted (raw w it)) false))
-  (simp only [raw then-cancel-losers host-guarded-transition host-item-refused hh Bool.false_and Bool.and_false ha])
-  (rw [(step-refuse w it r)]))
-
-;; a world without markers is left as it is by owned-done and the drain; a released one by own
-(a/theorem owned-done-none [w :- World, s :- Nat, c :- Nat] (=> (= (forks-nil (:forks w)) true) (= (owned-done-world w s c) w))
-  (intro h)
-  (have hf (= (:forks w) (List.nil ForkRow)))
-  (cases e (:forks w)) (case [nil] (rfl)) (case [cons a t] (rw [e] at h) (simp [forks-nil] at h))
-  (simp only [owned-done-world])
-  (apply (internal-refused w (Item.owned-done s c) (rfl)))
-  (simp only [transition t-owned-done hf tbl-any refuse]))
-(a/theorem drain-none [w :- World, ids :- (List Nat)] (=> (= (forks-nil (:forks w)) true) (= (drain-world w ids) w))
-  (intro h)
-  (have hf (= (:forks w) (List.nil ForkRow)))
-  (cases e (:forks w)) (case [nil] (rfl)) (case [cons a t] (rw [e] at h) (simp [forks-nil] at h))
-  (simp only [drain-world])
-  (apply (internal-refused w (Item.drain ids) (rfl)))
-  (simp only [transition t-drain hf tbl-any refuse]))
-(a/theorem own-released [w :- World, s :- Nat, m :- Nat] (=> (= (:released w) true) (= (own-world w s m) w))
-  (intro h)
-  (simp only [own-world])
-  (apply (internal-refused w (Item.own s m) (rfl)))
-  (simp only [transition t-own own-ok h Bool.not_true Bool.false_and refuse]))

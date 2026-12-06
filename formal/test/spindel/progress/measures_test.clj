@@ -7,9 +7,13 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv.base :as p3]
+            [spindel.proof.inv.base]
             [spindel.progress.measures :as pr]
+            [spindel.proof.progress.measures]
             [spindel.engine-test :as et :refer [step! find-row stamp root]]
             [spindel.inv-test :as it]))
 

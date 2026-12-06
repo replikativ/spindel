@@ -4,7 +4,8 @@
   (:require [clojure.test :refer [deftest is]]
             [clojure.java.io :as io]
             [ansatz.core :as a]
-            [spindel.inv.members.cascade])
+            [spindel.inv.members.cascade]
+            [spindel.proof.inv.members.cascade])
   (:import [ansatz.kernel ConstantInfo Env Name]
            [java.io PushbackReader]))
 
@@ -53,8 +54,8 @@
   (is (= {:parameters '[xm :- (List Nat), hx :- (List Nat), gx :- (List Nat), gk :- (List Nat), w :- World, js :- (List Job)]
           :statement '(=> (= (i10-current-exempt gx gk w) true) (= (marks-waiting hx w) true) (= (edge-kinds w) true) (= (current-members xm w) true)
                           (= (current-members xm (run-cascade w js)) true))}
-         (source-statement "spindel/inv/members/cascade.clj" 'current-members-run-cascade-g)))
+         (source-statement "spindel/proof/inv/members/cascade.clj" 'current-members-run-cascade-g)))
   (is (= {:parameters '[w :- World, it :- Item]
           :statement '(=> (= (edge-kinds w) true) (= (rule-r-safe (:world (raw w it))) true)
                           (= (edge-kinds (:world (world-step w it))) true))}
-         (source-statement "spindel/inv/members/cascade.clj" 'step-edge-kinds))))
+         (source-statement "spindel/proof/inv/members/cascade.clj" 'step-edge-kinds))))

@@ -1,5 +1,5 @@
 (ns spindel.layer2.mvcc-test
-  "Loading spindel.layer2.mvcc kernel-checks the MVCC fork representation (notes/LAYER2.md §9): every
+  "Loading spindel.proof.layer2.mvcc kernel-checks the MVCC fork representation (notes/LAYER2.md §9): every
   family state the engine's operations reach reads, in every active world, exactly the value-copy
   tables; the barrier, pruning, token ends and the row monitor protocol are what makes it so.
 
@@ -11,7 +11,10 @@
             [ansatz.core :as a]
             [spindel.layer2.fork-write]
             [spindel.layer2.mvcc :as m]
-            [spindel.layer2.mvcc-refinement]))
+            [spindel.layer2.mvcc-refinement]
+            [spindel.proof.layer2.fork-write]
+            [spindel.proof.layer2.mvcc]
+            [spindel.proof.layer2.mvcc-refinement]))
 
 (def theorems
   '[mv-vat-pres mv-look-prune mv-prune-covered

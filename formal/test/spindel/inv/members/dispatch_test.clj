@@ -4,7 +4,8 @@
   helpers planned there are replaced by the copied bundle `edge-kind-kept` (kind and creditor of an edge id)."
   (:require [clojure.test :refer [deftest is]]
             [clojure.edn :as edn]
-            [spindel.inv.members.dispatch]))
+            [spindel.inv.members.dispatch]
+            [spindel.proof.inv.members.dispatch]))
 
 (def manifest (edn/read-string (slurp "notes/hm14-contracts.edn")))
 (def contracts
@@ -30,7 +31,7 @@
             "h14-edge-predicate-job-apply"} (str (:name %))) (concat (:helper-contracts manifest) (:public-contracts manifest)))))
 (def replaced '#{h14-edge-predicate-job-apply h14-edge-predicate-cascade h14-cancel-pred-entry-keys})
 (def forms
-  (let [rdr (java.io.PushbackReader. (java.io.StringReader. (slurp "src/spindel/inv/members/dispatch.clj"))) eof (Object.)]
+  (let [rdr (java.io.PushbackReader. (java.io.StringReader. (slurp "proof/spindel/proof/inv/members/dispatch.clj"))) eof (Object.)]
     (vec (take-while #(not (identical? % eof)) (repeatedly #(read {:eof eof} rdr))))))
 (def statements
   (into {} (for [[op nm binders type] forms :when (= op 'a/theorem)] [nm (list 'forall binders type)])))
@@ -42,4 +43,4 @@
   (is (not-any? statements replaced)))
 
 (deftest no-sorry
-  (is (not (re-find #"sorry" (slurp "src/spindel/inv/members/dispatch.clj")))))
+  (is (not (re-find #"sorry" (slurp "proof/spindel/proof/inv/members/dispatch.clj")))))

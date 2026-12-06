@@ -2,7 +2,9 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
-            [spindel.completion.open-scopes :as os]))
+            [spindel.proof.state]
+            [spindel.completion.open-scopes :as os]
+            [spindel.proof.completion.open-scopes]))
 
 (def theorems
   '[wi-mono rp-within keep-within open-scopes-have-runs-rest-keep open-scopes-have-runs-scope-ins open-scopes-have-runs-open open-scopes-have-runs-set-parent sub-conv sub-within cur-cases

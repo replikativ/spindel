@@ -9,10 +9,15 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.step :as st]
+            [spindel.proof.step]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.retain :as retain]
+            [spindel.proof.retain]
             [spindel.inv :as inv]
+            [spindel.proof.inv]
             [spindel.engine-test :as et]))
 
 (def theorems

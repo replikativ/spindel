@@ -7,7 +7,8 @@
   or, in older logs, `[:complete r tag v ev]` and `[:complete r tag v]`; ev is always last."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.oracle :as oracle]
-            [spindel.oracle.i15 :as i15]))
+            [spindel.oracle.i15 :as i15]
+            [spindel.proof.all]))
 
 (defn- log [f] (oracle/read-log (str "test/spindel/oracle/" f)))
 (defn- replay [l] (oracle/replay l :logged-only? true))
