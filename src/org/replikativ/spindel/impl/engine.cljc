@@ -6056,19 +6056,33 @@
   ([w] (create-source-top! w rw/SRC-MAILBOX (hs/deque)
                            #(s! % rw/X-WAITERS (hs/deque)))))
 
+(defn- shut-operand-id
+  "T21/C2, H2: a command refused because its world is shut decides before it
+   resolves its handle (world shut first, as the API cut's probe orders it),
+   so a handle whose creation T21 refused, or one released meanwhile, gets
+   the same refused journal entry. The operand's row ID without resolving
+   it; nil for a handle that never bound."
+  [h]
+  (if (instance? Handle h)
+    (when-let [^objects x (aget ^objects (.-cell ^Handle h) 0)] (g x rw/ID))
+    (g h rw/ID)))
+
 (defn post!
   "Appends `v`, or hands it to the first waiter, atomically (§4.3)."
   [h v]
   (admit-kind! h :post)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
-           (if (or (closed? x) (not (kind-ok? x :post)) (host-shut? w))
-             (refuse! w [:post (g x rw/ID) [:opaque v]])
-             (do (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                 (when-not (serve-waiter! w x v)
-                   (hs/dq-push! (deque x rw/X-VALUE) v))
-                 (when-not (gone? w x) (commit! w [:post (g x rw/ID) [:opaque v]]))))))
+         (let [w (processing-world*)]
+           (if (host-shut? w)
+             (refuse! w [:post (shut-operand-id h) [:opaque v]])
+             (let [x (row-of h)]
+               (if (or (closed? x) (not (kind-ok? x :post)))
+                 (refuse! w [:post (g x rw/ID) [:opaque v]])
+                 (do (s! x rw/VERSION (inc (gl x rw/VERSION)))
+                     (when-not (serve-waiter! w x v)
+                       (hs/dq-push! (deque x rw/X-VALUE) v))
+                     (when-not (gone? w x) (commit! w [:post (g x rw/ID) [:opaque v]]))))))))
   nil)
 
 (defn semaphore
@@ -6087,10 +6101,11 @@
   (admit-kind! h :release)
   (admit-change! (world-of h))
   (let [over? (host-call! (world-of h)
-                          #(let [x (row-of h) w (processing-world*)]
+                          #(let [w (processing-world*)
+                                 x (when-not (host-shut? w) (row-of h))]
                              (cond
+                               (host-shut? w) (do (refuse! w [:release (shut-operand-id h)]) false)
                                (or (closed? x) (not (kind-ok? x :release))) (do (refuse! w [:release (g x rw/ID)]) false)
-                               (host-shut? w) (do (refuse! w [:release (g x rw/ID)]) false)
                                (and (some? (g x rw/X-MAX)) (>= (gl x rw/X-VALUE) (gl x rw/X-MAX)))
                                (do (refuse! w [:release (g x rw/ID)]) true)
                                :else
@@ -6122,13 +6137,16 @@
   (admit-kind! h :deliver)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
-           (if (or (final? x) (not (kind-ok? x :deliver)) (host-shut? w))
-             (refuse! w [:deliver (g x rw/ID) [:opaque v]])
-             (do (s! x rw/X-VALUE v)
-                 (s! x rw/VERSION 1)
-                 (settle! w x)
-                 (when-not (gone? w x) (commit! w [:deliver (g x rw/ID) [:opaque v]]))))))
+         (let [w (processing-world*)]
+           (if (host-shut? w)
+             (refuse! w [:deliver (shut-operand-id h) [:opaque v]])
+             (let [x (row-of h)]
+               (if (or (final? x) (not (kind-ok? x :deliver)))
+                 (refuse! w [:deliver (g x rw/ID) [:opaque v]])
+                 (do (s! x rw/X-VALUE v)
+                     (s! x rw/VERSION 1)
+                     (settle! w x)
+                     (when-not (gone? w x) (commit! w [:deliver (g x rw/ID) [:opaque v]]))))))))
   v)
 
 ;; ---------------------------------------------------------------------------
@@ -6315,10 +6333,11 @@
   (admit-kind! h :append)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
+         (let [w (processing-world*)
+               x (when-not (host-shut? w) (row-of h))]
            (cond
+             (host-shut? w) (refuse! w [:append (shut-operand-id h) [:opaque v] 0])
              (not (stream? x)) (throw (invalid-op :append "append! is for streams"))
-             (host-shut? w) (refuse! w [:append (g x rw/ID) [:opaque v] 0])
              ;; a released world's root scope is closed: no new root-owned
              ;; link (an append from a cleanup finalizer is refused like one
              ;; to a closed stream)
@@ -6342,14 +6361,15 @@
    (admit-kind! h :close)
    (admit-change! (world-of h))
    (gated (world-of h)
-          (let [x (row-of h) w (processing-world*)]
-            (when-not (stream? x) (throw (invalid-op :close "close! is for streams")))
+          (let [w (processing-world*)]
             (if (host-shut? w)
-              (refuse! w [:close (g x rw/ID) (if err 2 0) [:opaque err]])
-              (when (g x rw/X-OPEN)
-                (end-stream! w x err)
-                (close-source! w x)
-                (when-not (gone? w x) (commit! w [:close (g x rw/ID) (if err 2 0) [:opaque err]]))))))
+              (refuse! w [:close (shut-operand-id h) (if err 2 0) [:opaque err]])
+              (let [x (row-of h)]
+                (when-not (stream? x) (throw (invalid-op :close "close! is for streams")))
+                (when (g x rw/X-OPEN)
+                  (end-stream! w x err)
+                  (close-source! w x)
+                  (when-not (gone? w x) (commit! w [:close (g x rw/ID) (if err 2 0) [:opaque err]])))))))
    nil))
 
 (defn position
@@ -6448,10 +6468,13 @@
   (admit-kind! h :write)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
-           (if (or (closed? x) (not (kind-ok? x :write)) (host-shut? w))
-             (refuse! w [:write (g x rw/ID) [:opaque v]])
-             (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))
+         (let [w (processing-world*)]
+           (if (host-shut? w)
+             (refuse! w [:write (shut-operand-id h) [:opaque v]])
+             (let [x (row-of h)]
+               (if (or (closed? x) (not (kind-ok? x :write)))
+                 (refuse! w [:write (g x rw/ID) [:opaque v]])
+                 (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))))
   v)
 
 (defn write!
@@ -6478,9 +6501,10 @@
     (admit-change! w)
     (admit-world! w)
     (host-call! w
-                #(let [c (row-of h) w (processing-world*)]
-                   (if (or (nil? c) (not (kind-ok? c :rerun)) (host-shut? w))
-                     (refuse! w [:rerun (some-> c (g rw/ID))])
+                #(let [w (processing-world*)
+                       c (if (host-shut? w) ::shut (row-of h))]
+                   (if (or (identical? ::shut c) (nil? c) (not (kind-ok? c :rerun)))
+                     (refuse! w [:rerun (if (identical? ::shut c) (shut-operand-id h) (some-> c (g rw/ID)))])
                      (do (if (g c rw/C-IDLE)
                            (s! c rw/C-VALIDITY :invalid)
                            (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
@@ -7105,37 +7129,41 @@
     ;; T21 already refuses this root with :org.replikativ.spindel.core/released through its callback.
     (when-not (g w rw/W-RELEASED) (require-body!))
     (gated w
-           ;; read-only until it links an edge (SF4: no fork copy for a read)
-           (let [x (handle-row w h)
-                 d (row-view-of w h)]
-             (cond
-               (g w rw/W-UNBORN)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
-               ;; T21: no new host wait after release, also from a cleanup slice
-               (g w rw/W-RELEASED)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
-               (consuming? d)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-op :value "a host read of a mailbox or semaphore (Z#54)") true]])
-               (stream? d)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-               (and (source? d) (not (deferred? d)))
-               (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-               :else
+           (cond
+             (g w rw/W-UNBORN)
+             (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
+             ;; T21: no new host wait after release, also from a cleanup slice;
+             ;; decided before the handle resolves (H2: a handle whose
+             ;; creation T21 refused never binds)
+             (g w rw/W-RELEASED)
+             (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+             :else
+             ;; read-only until it links an edge (SF4: no fork copy for a read)
+             (let [x (handle-row w h)
+                   d (row-view-of w h)]
+               (cond
+                 (consuming? d)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-op :value "a host read of a mailbox or semaphore (Z#54)") true]])
+                 (stream? d)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                 (and (source? d) (not (deferred? d)))
+                 (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                 :else
           ;; T22 allocates the host-wait edge first (the model's order); a
           ;; debtor that is settled consumes it at once, so no edge row is made.
-               (let [idle? (and (comp? d) (g d rw/C-IDLE))]
-                 (if (and (not idle?) (settled? d))
-                   (let [eid (alloc-id! w)]
-                     (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-                     (commit! w [:host-await (g d rw/ID) eid]))
-                   (let [d (rv w x)
-                         e (link-host-demand! w rw/EK-WAIT cb d)]
-                     (vreset! ev e)
-                     (if (settled? d)
-                       (do (fire-wait! w e)
-                           (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
-                       (do (commit! w [:host-await (g d rw/ID) (g e rw/ID)])
-                           (demand! w d)))))))))
+                 (let [idle? (and (comp? d) (g d rw/C-IDLE))]
+                   (if (and (not idle?) (settled? d))
+                     (let [eid (alloc-id! w)]
+                       (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                       (commit! w [:host-await (g d rw/ID) eid]))
+                     (let [d (rv w x)
+                           e (link-host-demand! w rw/EK-WAIT cb d)]
+                       (vreset! ev e)
+                       (if (settled? d)
+                         (do (fire-wait! w e)
+                             (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
+                         (do (commit! w [:host-await (g d rw/ID) (g e rw/ID)])
+                             (demand! w d))))))))))
     (fn []
       (withdraw!
        (fn []

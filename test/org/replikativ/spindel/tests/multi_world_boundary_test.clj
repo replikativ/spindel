@@ -618,6 +618,27 @@
         (is (within-5s #(finished? c)) "the world finishes")
         (is (zero? (reservations c)))))))
 
+(deftest an-unbound-handle-of-a-released-world-gets-the-release-outcome
+  ;; H2: release-world!, a signal and a value-async and a write on its
+  ;; (unbound) handle are all submitted before T21 runs. T21 refuses the
+  ;; creation (the handle never binds) and completes the world; the
+  ;; value-async item then receives :released and the write is refused in
+  ;; its item (a refused journal entry with no row), never a :lineage throw
+  ;; isolated in the drainer.
+  (let [{:keys [ex run!]} (held-executor)
+        w (core/world {:inline? false :executor ex :verify? true})
+        _ (core/release-world! w)
+        h (core/with-world w (core/signal 0))
+        p (promise)]
+    (core/value-async h (fn [v err?] (deliver p [v err?])))
+    (core/write! h 5)
+    (within-5s #(do (run!) (realized? p)))
+    (let [[v err?] (deref p 0 [::timeout])]
+      (is (true? err?))
+      (is (:spindel/released (ex-data v)) (str v)))
+    (is (= [[:write nil]] (mapv #(vec (take 2 (:item %))) (refused-entries w :write))))
+    (is (= 1 (count (refused-entries w :create-source-top))))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent
