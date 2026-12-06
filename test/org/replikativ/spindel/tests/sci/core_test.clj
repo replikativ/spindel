@@ -22,6 +22,19 @@
      (is (= 7 (ev w ctx "@(task 7)")) "a top-level deref is a host wait")
      (core/release-world! w))))
 
+(deftest an-extra-effect-argument-is-refused-at-expansion
+  ;; as the host emitters: an argument beyond an effect's arity is not dropped
+  (let [w (s/vworld) ctx (s/interpreter)
+        refused (fn [src]
+                  (try (ev w ctx src) :expanded
+                       (catch Exception e
+                         (some #(:reason (ex-data %)) (take-while some? (iterate ex-cause e))))))]
+    (is (= :arity (refused "(task (await-op (fn [r _] (r 1)) nil {:detach? true}))")))
+    (is (= :arity (refused "(task (savepoint :s 1 {:id :x}))")))
+    (is (= :arity (refused "(task (offload (fn [] 1) nil :x))")))
+    (is (= 1 (v (ev w ctx "(task (offload (fn [] 1)))"))) "the optional map may be omitted")
+    (core/release-world! w)))
+
 (deftest loop-recur-across-effects-trampolines
   (checked
    (let [w (s/vworld) ctx (s/interpreter)]

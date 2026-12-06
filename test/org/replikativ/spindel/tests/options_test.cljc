@@ -180,3 +180,22 @@
          (is (= [:ok nil] (deref closed 2000 ::timeout))))
        (core/release-world! w))))
 
+#?(:clj
+   (defn- expansion-refusal
+     "The arity refusal expanding `form` throws, or ::expanded."
+     [form]
+     (try (eval form) ::expanded
+          (catch Exception e
+            (some #(when (= :arity (:reason (ex-data %))) (ex-data %))
+                  (take-while some? (iterate ex-cause e)))))))
+
+#?(:clj
+   (deftest an-extra-effect-argument-is-refused-at-expansion
+     (doseq [[form effect n] [[`(core/task (core/await-op (fn [r# _#] (r# 1)) nil {:detach true})) 'await-op 3]
+                              [`(core/task (core/savepoint :s 1 {:id :x})) 'savepoint 3]
+                              [`(core/task (core/offload (fn [] 1) nil :x)) 'offload 3]
+                              [`(core/task (core/await 1 2)) 'await 2]
+                              [`(core/task (core/acquire! 1 2)) 'acquire! 2]
+                              [`(core/task (core/fork 1)) 'fork 1]]]
+       (is (= {:spindel/invalid :effect :effect effect :reason :arity :arguments n} (expansion-refusal form))
+           (pr-str form)))))

@@ -9794,38 +9794,63 @@
 
 #?(:clj
    (do
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-track [_ctx r e]
-       (fn [[x]] `(track-effect! (row-of :track ~x) ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await [_ctx r e]
-       (fn [[x]] `(await-effect! ~x ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-all [_ctx r e]
-       (fn [[xs]] `(await-all-effect! ~xs ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-any [_ctx r e]
-       (fn [[xs]] `(await-any-effect! ~xs ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-savepoint [_ctx r e]
-       (fn [[site payload]] `(savepoint-effect! ~site ~payload ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-fork [_ctx r e]
-       (fn [_] `(fork-effect! ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-offload [_ctx r e]
-       (fn [[f opts]] `(offload-effect! ~f ~opts ~r ~e)))
+     (def ^:no-doc effect-arities
+       "The argument counts of each built-in effect, [least most]. The native
+        emitters below and the SCI emitter refuse any other count when they
+        expand the call, so an extra argument is never dropped."
+       '{track [1 1] await [1 1] await-all [1 1] await-any [1 1] take! [1 1] acquire! [1 1]
+         offload [1 2] external [1 1] await-finalization [1 1] await-op [1 2] fork [0 0]
+         savepoint [2 2] sleep [1 1]})
+     (defn ^:no-doc check-effect-arity!
+       "`args` of a call of the built-in effect `effect` (its unqualified
+        name), or throws at expansion."
+       [effect args]
+       (let [[lo hi] (effect-arities effect)
+             n (count args)]
+         (when-not (<= lo n hi)
+           (throw (ex-info (str effect " takes " (if (= lo hi) lo (str lo " or " hi)) " arguments, not " n
+                                (when (= 'savepoint effect)
+                                  "; a savepoint with options is org.replikativ.spindel.savepoint/savepoint"))
+                           {:spindel/invalid :effect :effect effect :reason :arity :arguments n})))
+         args))
+     (defn- arity!
+       "The arguments of the call in `ctx` of the built-in effect `effect`;
+        a refusal names the effect as written (`take!` or `acquire!`)."
+       [ctx effect args]
+       (let [written (some-> (:form ctx) first name symbol)]
+         (check-effect-arity! (if (contains? effect-arities written) written effect) args)))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-track [ctx r e]
+       (fn [args] (let [[x] (arity! ctx 'track args)] `(track-effect! (row-of :track ~x) ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await [ctx r e]
+       (fn [args] (let [[x] (arity! ctx 'await args)] `(await-effect! ~x ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-all [ctx r e]
+       (fn [args] (let [[xs] (arity! ctx 'await-all args)] `(await-all-effect! ~xs ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-any [ctx r e]
+       (fn [args] (let [[xs] (arity! ctx 'await-any args)] `(await-any-effect! ~xs ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-savepoint [ctx r e]
+       (fn [args] (let [[site payload] (arity! ctx 'savepoint args)] `(savepoint-effect! ~site ~payload ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-fork [ctx r e]
+       (fn [args] (arity! ctx 'fork args) `(fork-effect! ~r ~e)))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-offload [ctx r e]
+       (fn [args] (let [[f opts] (arity! ctx 'offload args)] `(offload-effect! ~f ~opts ~r ~e))))
      (defn ^:no-doc bp-finalizer [ctx k ek]
        (ms/finalizer-breakpoint ioc/invert `begin-finalizer! `finish-finalizer! ctx k ek))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-finalization [_ctx r e]
-       (fn [[op]] `(await-finalization-effect! ~op ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-op [_ctx r e]
-       (fn [[op opts]] `(await-op-effect! ~op ~opts ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-external [_ctx r e]
-       (fn [[f]] `(external-effect! ~f ~r ~e)))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-finalization [ctx r e]
+       (fn [args] (let [[op] (arity! ctx 'await-finalization args)] `(await-finalization-effect! ~op ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-op [ctx r e]
+       (fn [args] (let [[op opts] (arity! ctx 'await-op args)] `(await-op-effect! ~op ~opts ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-external [ctx r e]
+       (fn [args] (let [[f] (arity! ctx 'external args)] `(external-effect! ~f ~r ~e))))
      (declare site-of)
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
        (let [form (:form ctx)
              sym (ms/canonical (ioc/var-name (:env ctx) (first form)))
              site (site-of form)]
          (fn [args] `(custom-effect! '~sym [~@args] ~site ~r ~e))))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [_ctx r e]
-       (fn [[ms]] `(sleep-effect! ~ms ~r ~e)))
-     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [_ctx r e]
-       (fn [[x]] `(consume-effect! (row-of :take ~x) ~r ~e)))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [ctx r e]
+       (fn [args] (let [[ms] (arity! ctx 'sleep args)] `(sleep-effect! ~ms ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [ctx r e]
+       (fn [args] (let [[x] (arity! ctx 'take! args)] `(consume-effect! (row-of :take ~x) ~r ~e))))
      (defn- opaque-head? [env h]
        (or (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h)
            (contains? #{'clojure.core/fn 'cljs.core/fn}

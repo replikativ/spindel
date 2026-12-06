@@ -505,10 +505,6 @@
    'take! :consume 'acquire! :consume 'offload :offload 'external :external
    'await-finalization :await-finalization 'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
 
-(def ^:private effect-arity
-  {:track 1 :await 1 :await-all 1 :await-any 1 :consume 1 :offload 2 :external 1
-   :await-finalization 1 :await-op 2 :sleep 1 :savepoint 2})
-
 (def ^:private body-macros
   (into #{} (map #(symbol (str core-ns) %)) ["spin" "task" "task-with" "aseq"]))
 
@@ -598,8 +594,11 @@
       (fn [args]
         (realize
          (if-let [k (builtin-effects (when (= (str core-ns) (namespace sym)) (symbol (name sym))))]
-          ;; as the host emitters destructure their arguments
-           `(~(a k) ~@(take (effect-arity k) (concat args (repeat nil))) ~r ~e)
+          ;; the host emitters' arities: an extra argument is refused, a
+          ;; missing optional one is nil
+           (let [effect (symbol (name sym))]
+             (engine/check-effect-arity! effect args)
+             `(~(a k) ~@(take (second (engine/effect-arities effect)) (concat args (repeat nil))) ~r ~e))
            (if-let [f (get (:effects @cfg) sym)]
              `(~f [~@args] ~(site-of form) ~r ~e)
              (throw (ex-info "not an exposed effect" {:effect sym})))))))))
