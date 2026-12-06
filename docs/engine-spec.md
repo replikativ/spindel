@@ -1188,10 +1188,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       published, it waits for the publication, whichever drainer handles
       it. So by the time a completion is announced, `observe-close!` finds
       the report. `complete?` remains a snapshot of the complete mark.
-      This contract does not cover a discarded unborn instance (E4), which
-      abandons its host joins (`on-joined`, `await-joined` of its copied
-      tasks) early, before its publication. Those are joins, not
-      completion notifications.
+      The one exception is a discarded unborn instance (E4, §5.1). Its
+      discard satisfies `complete?`, `on-complete` and `await-complete` at
+      once and abandons its host joins (`on-joined`, `await-joined` of its
+      copied tasks). Its physical close, and so `observe-close!`'s report,
+      still waits for its accepted child acknowledgements.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A

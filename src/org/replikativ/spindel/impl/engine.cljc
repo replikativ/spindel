@@ -8019,11 +8019,23 @@
   (or (g w rw/W-COMPLETE-SUBS)
       (let [a (clojure.core/atom [])] (s! w rw/W-COMPLETE-SUBS a) a)))
 
+(defn- announce-completion-at-discard!
+  "E4, under the gate: a discarded unborn instance satisfies `on-complete`
+   (and `await-complete`) at once, before its physical close publishes
+   (that waits for its accepted child acks). Its completion subscriptions
+   are taken, delivered after the gate; later ones are delivered at once."
+  [w]
+  (let [[taken _] (reset-vals! (complete-subs! w) subs-published)]
+    (when-not (identical? taken subs-published)
+      (doseq [[live cb] taken]
+        (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
+
 (defn- complete-host-joins!
   "W-COMPLETE and the host joins. Completion itself is announced (on-complete,
    await-complete) only by the terminal publication (`publish-close-outcome!`,
-   H2), never on W-COMPLETE alone. An unborn instance's early abandonment
-   of its host joins (E4) is separate: it delivers the joins here."
+   H2), never on W-COMPLETE alone, except at an unborn instance's discard
+   (E4, `announce-completion-at-discard!`). Its early abandonment of its
+   host joins is delivered here."
   [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
@@ -8229,7 +8241,8 @@
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
    (released, all its runs retired, its owned worlds complete) and its
    terminal close is published (H2: completion is announced only by the
-   publication); at once if it is. Accepted after release. Returns a fn
+   publication; a discarded unborn instance at its discard, E4); at once if
+   it is. Accepted after release. Returns a fn
    that withdraws it."
   [w cb]
   (require-body!)
@@ -8478,6 +8491,7 @@
         ;; E4 abandons host joins immediately. Existing child reservations
         ;; still acknowledge through ingress before publishing physical close.
         (complete-host-joins! w)
+        (announce-completion-at-discard! w)
         (release-owned! w (id-of (g w rw/W-ROOT)))
         (maybe-complete! w))
       ;; one :org.replikativ.spindel.core/released error per release, made only when a root callback
