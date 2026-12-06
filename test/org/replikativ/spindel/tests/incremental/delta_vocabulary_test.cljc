@@ -379,3 +379,24 @@
     (is (= [nil] (d/unwrap-deltaable (d/apply-delta (d/deltaable-vector [:keep]) {:delta :update :path [0] :value nil}))))
     (is (= {:a nil} (d/unwrap-deltaable (d/apply-delta (d/deltaable-map {:a 1}) {:delta :update :path [:a] :value nil}))))
     (is (= #{nil 1} (d/unwrap-deltaable (d/apply-delta (d/deltaable-set #{1}) {:delta :add :path [nil] :value nil}))))))
+
+(defn- persistent-vector? [x]
+  (instance? #?(:clj clojure.lang.PersistentVector :cljs cljs.core/PersistentVector) x))
+
+(deftest vector-edits-build-fresh-vectors
+  ;; a subvector result keeps its backing vector, and with it the removed
+  ;; element, alive
+  (doseq [v [[0 1 2 3] (subvec [9 0 1 2 3 9] 1 5)]]
+    (doseq [k (range 4)]
+      (is (persistent-vector? (d/apply-delta v {:delta :remove :path [k]})) (str :remove k))
+      (is (persistent-vector? (d/apply-delta v {:delta :add :path [k] :value :x})) (str :add k))
+      (is (persistent-vector? (d/apply-delta v {:delta :move :from-path [k] :to-path [(- 3 k)]})) (str :move k)))
+    (is (= [0 1 3] (d/apply-delta v {:delta :remove :path [2]})))
+    (is (= [0 1 2] (d/apply-delta v {:delta :remove :path [3]}))))
+  #?(:clj
+     (let [[r ref] ((fn [] (let [o (byte-array 1000000)]
+                             [(d/apply-delta [:keep o] {:delta :remove :path [1]})
+                              (java.lang.ref.WeakReference. o)])))]
+       (loop [n 0] (when (and (< n 50) (.get ^java.lang.ref.WeakReference ref)) (System/gc) (Thread/sleep 10) (recur (inc n))))
+       (is (nil? (.get ^java.lang.ref.WeakReference ref)) "the removed element is not retained")
+       (is (= [:keep] r)))))

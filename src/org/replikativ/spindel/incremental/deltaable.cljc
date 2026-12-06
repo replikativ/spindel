@@ -480,19 +480,29 @@
 
 (defn- dvector? [x] (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) x))
 
+(defn- fresh-vec
+  "A new persistent vector of the elements of `parts`. Not a subvector: that
+   would keep its backing vector, and a removed element, alive."
+  [& parts]
+  (persistent! (reduce (fn [t p] (reduce conj! t p)) (transient []) parts)))
+
 (defn- vec-insert [v k x]
   (cond (>= k (count v)) (conj v x)
         (dvector? v) (dvec/insert-at v k x)
-        :else (into (conj (subvec v 0 k) x) (subvec v k))))
+        :else (fresh-vec (subvec v 0 k) [x] (subvec v k))))
 
 (defn- vec-remove [v k]
-  (if (dvector? v) (dvec/remove-at v k) (into (subvec v 0 k) (subvec v (inc k)))))
+  (cond (dvector? v) (dvec/remove-at v k)
+        ;; pop drops the last element from a persistent vector
+        (and (== k (dec (count v)))
+             (instance? #?(:clj clojure.lang.PersistentVector :cljs PersistentVector) v)) (pop v)
+        :else (fresh-vec (subvec v 0 k) (subvec v (inc k)))))
 
 (defn- vec-move [v i j]
   (if (dvector? v)
     (dvec/move-to v i j)
-    (let [x (nth v i) without (into (subvec v 0 i) (subvec v (inc i)))]
-      (into (conj (subvec without 0 j) x) (subvec without j)))))
+    (let [x (nth v i) without (fresh-vec (subvec v 0 i) (subvec v (inc i)))]
+      (fresh-vec (subvec without 0 j) [x] (subvec without j)))))
 
 (defn- apply-at
   "The single-level rule of `op` at `parent`, key `k` (D-V1)."
