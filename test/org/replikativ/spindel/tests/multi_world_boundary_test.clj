@@ -639,6 +639,57 @@
     (is (= [[:write nil]] (mapv #(vec (take 2 (:item %))) (refused-entries w :write))))
     (is (= 1 (count (refused-entries w :create-source-top))))))
 
+(deftest a-failed-enqueue-leaves-no-reservation-or-gate-behind
+  (let [add hs/mpsc-add!
+        fail-next (atom false)
+        fault (ex-info "enqueue fault" {::fault true})
+        faulty (fn [q x] (if (compare-and-set! fail-next true false) (throw fault) (add q x)))
+        fault? (fn [f] (try (f) :ok (catch clojure.lang.ExceptionInfo e (if (::fault (ex-data e)) :fault e))))]
+    (testing "queued (no inline turns): the reservation is ended"
+      (let [r (core/world)
+            s (core/with-world r (core/signal 0))]
+        (with-redefs [hs/mpsc-add! faulty]
+          (reset! fail-next true)
+          (is (= :fault (fault? #(core/without-inline-turns (fn [] (core/write! s 1)))))))
+        (is (zero? (reservations r)))))
+    (testing "fast path with queued work: the gate is released"
+      (let [r (core/world)
+            s (core/with-world r (core/signal 0))
+            lk (aget ^objects r (int rw/W-LOCK))]
+        ;; a queued item makes the gate holder queue behind it
+        (add (aget ^objects r (int rw/W-INGRESS)) (fn [] nil))
+        (with-redefs [hs/mpsc-add! faulty]
+          (reset! fail-next true)
+          (is (= :fault (fault? #(core/write! s 1)))))
+        (is (not (.isLocked ^java.util.concurrent.locks.ReentrantLock lk)) "the gate is not stranded")
+        (is (zero? (reservations r)))
+        (is (= 2 (deref (future (core/write! s 2) (core/value s 1000 ::timeout)) 5000 ::timeout)))))
+    (testing "a two-world item queued again after the outer gate: the reply settles"
+      (let [{:keys [ex run!]} (held-executor)
+            root (core/world {:executor ex})
+            a (core/fork! root {:owner root})
+            b (core/fork! root {:owner root})
+            x (core/world)
+            xs (core/with-world x (core/signal 0))
+            ;; the merge's item waits in a's ingress (its drainer held)
+            call (future (core/without-inline-turns
+                          #(fault? (fn [] (core/merge! a b)))))]
+        (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS)))))
+        ;; a callback of x enters a: the merge's item is reached nested
+        ;; and queued again after x's gate, where the enqueue fails
+        (core/observe! xs (fn [v _]
+                            (when (= 1 v)
+                              (core/host! a (fn [] (reset! fail-next true) nil)))))
+        (with-redefs [hs/mpsc-add! (fn [q y]
+                                     (if (and (identical? q (aget ^objects a (int rw/W-INGRESS)))
+                                              (compare-and-set! fail-next true false))
+                                       (throw fault)
+                                       (add q y)))]
+          (core/write! xs 1))
+        (is (= :fault (deref call 5000 ::timeout)) "the caller gets the enqueue's throw")
+        (is (zero? (reservations a)))
+        (run!)))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent

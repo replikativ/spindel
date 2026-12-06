@@ -5794,41 +5794,61 @@
                 ;; ingress node. Queued items precede it (H1): it is enqueued
                 ;; behind them and this thread runs the ordinary turn.
                 (and ~inline (hs/try-lock! ~lk))
-                (do ~leave
-                    (if (hs/mpsc-empty? (ingress ~w'))
-                      (let [~prev (enter-world! ~w')
-                            ~v (try (s! ~w' rw/W-DRAINING true)
-                                    (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                                      (turn-after-item! ~w')
-                                      ~v)
-                                    (finally
-                                      (let [~l (g ~w' rw/W-AFTER)]
-                                        (if (zero? (acount ~l))
-                                          (do (hs/unlock! ~lk) (leave-world! ~prev))
-                                          (let [~cs (take-after! ~w')]
-                                            (hs/unlock! ~lk) (leave-world! ~prev)
-                                            ;; the next drain first: after-gate work may
-                                            ;; block this thread (process-held!)
-                                            (try (handoff! ~w') (finally (run-after! ~cs))))))
-                                      ;; also when the item throws: a drainer that lost
-                                      ;; the gate meanwhile relies on this handoff (H2)
-                                      (handoff! ~w')))]
-                        ~v)
-                      (let [st# (volatile! :open)]
-                        (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
-                        (process-held! ~w' ~lk)
-                        (own-result! st#))))
+                ~(if cljs?
+                   `(ingress-held ~w' ~f' ~lk)
+                   ;; the reservation ends once the gate is held; the last one
+                   ;; of a deferred finish schedules its turn after this
+                   ;; thread left the gate
+                   `(if (and ~r (hs/submit-leave! (g ~w' rw/W-SUBMITTING)))
+                      (try (ingress-held ~w' ~f' ~lk) (finally (poke! ~w')))
+                      (ingress-held ~w' ~f' ~lk)))
                 ~inline
                 (let [st# (volatile! :open)]
-                  (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
-                  ~leave
+                  ;; balanced also when the enqueue throws
+                  (try (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                       (finally ~leave))
                   (process! ~w')
                   (own-result! st#))
                 :else
-                (do (hs/mpsc-add! (ingress ~w') ~f')
-                    ~leave
+                (do (try (hs/mpsc-add! (ingress ~w') ~f')
+                         (finally ~leave))
                     (handoff! ~w')
                     nil))))))))
+
+#?(:clj
+   (defmacro ^:no-doc ingress-held
+     "ingress-body's fast path under the gate `lk` it acquired: the item runs
+      now when nothing is queued, else it is queued behind and this thread
+      runs the turn. The gate is released (and handed off) on every path,
+      also when the enqueue throws."
+     [w f lk]
+     (let [w' (gensym "w") f' (gensym "f") lk' (gensym "lk") prev (gensym "prev")
+           v (gensym "v") l (gensym "l") cs (gensym "cs")]
+       `(let [~w' ~w ~f' ~f ~lk' ~lk]
+          (if (hs/mpsc-empty? (ingress ~w'))
+            (let [~prev (enter-world! ~w')
+                  ~v (try (s! ~w' rw/W-DRAINING true)
+                          (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                            (turn-after-item! ~w')
+                            ~v)
+                          (finally
+                            (let [~l (g ~w' rw/W-AFTER)]
+                              (if (zero? (acount ~l))
+                                (do (hs/unlock! ~lk') (leave-world! ~prev))
+                                (let [~cs (take-after! ~w')]
+                                  (hs/unlock! ~lk') (leave-world! ~prev)
+                                  ;; the next drain first: after-gate work may
+                                  ;; block this thread (process-held!)
+                                  (try (handoff! ~w') (finally (run-after! ~cs))))))
+                            ;; also when the item throws: a drainer that lost
+                            ;; the gate meanwhile relies on this handoff (H2)
+                            (handoff! ~w')))]
+              ~v)
+            (let [st# (volatile! :open)]
+              ;; the gate is released by the turn, also when the enqueue throws
+              (try (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                   (finally (process-held! ~w' ~lk')))
+              (own-result! st#)))))))
 
 (defn- ingress* [w f admit?]
   (ingress-body w f admit?))
@@ -8777,10 +8797,15 @@
                       ;; queued again after the outer gate: reserved meanwhile,
                       ;; so `lo` does not finish before the item runs (T21);
                       ;; `lo` is in its turn here, so it has not finished; held
-                      ;; also after T21, as the item was admitted before it
+                      ;; also after T21, as the item was admitted before it. A
+                      ;; failed enqueue settles the reply with its throw
                       (do (hs/submit-hold! (g lo rw/W-SUBMITTING))
                           (aadd! (g (aget (ctx) 4) rw/W-AFTER)
-                                 (fn [] (hs/mpsc-add! (ingress lo) item) (unreserve! lo) (handoff! lo))))
+                                 (fn [] (try (hs/mpsc-add! (ingress lo) item)
+                                             (catch Throwable t
+                                               (deliver p [:org.replikativ.spindel.core/threw t]))
+                                             (finally (unreserve! lo)))
+                                   (handoff! lo))))
                       (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))))]
          (require-world op lo)
          (admit-host-domain! lo false)
