@@ -546,6 +546,22 @@
         (is (= [(count (:log (spec k))) 0 0] ((juxt :checked :n-divergences :resyncs) res)) (str "sample " n " " k)))
       (is (= [] (o/check-observations spec fam obs)) (str "sample " n ": host observations")))))
 
+(deftest pre-entry-runs-is-for-derived-worlds-only
+  ;; F6: only a derived world not entered yet reports :pre-entry-runs. A
+  ;; root with an empty journal reporting it (at least the model's zero
+  ;; runs) is a divergence, not a lower bound
+  (let [spec (get c1c-b-specs "37")
+        fam (o/replay-family spec)
+        obs (o/read-observations "test/spindel/oracle/log-sample-37-observations.edn")
+        root-pre-entry (fn [n] (-> (first obs)
+                                   (assoc :log-length {:parent 0})
+                                   (update :obs #(-> (select-keys % [:parent])
+                                                     (update :parent (fn [e] (-> e (dissoc :runs) (assoc :pre-entry-runs n))))))))]
+    (doseq [n [0 1]]
+      (is (some #(= [:parent :pre-entry-runs] ((juxt :world :field) %))
+                (o/check-observations spec fam [(root-pre-entry n)]))
+          (str ":pre-entry-runs " n " on a root")))))
+
 (deftest c1-sample-shapes
   (is (= [[:cancel 4] [:finalize 4]] (map :item (subvec (log "22-parent") 17 19))) "22: one cancel item for the subtree")
   (is (= [[:release-world]] (map :item (log "24-instance"))) "24: the unborn instance's release")

@@ -206,6 +206,109 @@
      :cljs (aset k 0 (+ (aget k 0) d))))
 (defn ^:no-doc kids-count [k]
   (if k #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)) 0))
+;; T21 finish reservation: the host submissions of a world between their
+;; release check and their enqueue (or the gate), one atomic word. The count
+;; is in the low bits; `sub-released` publishes T21 (later submissions are
+;; refused without touching the count), `sub-want` marks a finish deferred
+;; for the submissions in flight (with no count left it is a retry due,
+;; which the scheduler sees as work until a turn consumes it), and
+;; `sub-closed` a finish that went ahead.
+;; Every transition is one read-modify-write of the word, so a submission
+;; and the finisher are ordered (no release flag read outside the gate). A
+;; refused entry only reads the word. JS runs a submission to its enqueue
+;; without interruption: no word.
+(def ^:no-doc ^:const sub-released 0x1000000000000000)
+(def ^:no-doc ^:const sub-want 0x2000000000000000)
+(def ^:no-doc ^:const sub-closed 0x4000000000000000)
+(def ^:no-doc ^:const sub-count 0x0fffffffffffffff)
+#?(:clj (def ^:private ^:const sub-slot 12))
+(defn ^:no-doc submissions
+  "The word, padded to a cache line of its own: every submission of the
+   world writes it, so a neighbour's word must not share its line (each
+   world's producers would invalidate the others')."
+  []
+  #?(:clj (java.util.concurrent.atomic.AtomicLongArray. 24) :cljs nil))
+#?(:clj
+   (defn ^:no-doc submit-word
+     "The word's value (tests, diagnostics)."
+     ^long [^java.util.concurrent.atomic.AtomicLongArray a]
+     (.get a sub-slot)))
+#?(:clj
+   (defn- submit-add!
+     "Increments the count unless the word has a bit of `refuse`: true when it
+      did. A refusal only reads the word."
+     [^java.util.concurrent.atomic.AtomicLongArray a ^long refuse]
+     (loop []
+       (let [v (.get a sub-slot)]
+         (cond (not (zero? (bit-and v refuse))) false
+               (.compareAndSet a sub-slot v (inc v)) true
+               :else (recur))))))
+#?(:clj
+   (defn ^:no-doc submit-enter!
+     "Reserves a host submission; false (nothing reserved) once T21 was
+      published or the world finished."
+     [a]
+     (submit-add! a (bit-or sub-released sub-closed))))
+#?(:clj
+   (defn ^:no-doc submit-hold!
+     "Reserves for an item admitted already (queued again): counted after
+      T21 too; false only once the world finished."
+     [a]
+     (submit-add! a sub-closed)))
+#?(:clj
+   (defn- retry-due? [^long v]
+     (and (zero? (bit-and v sub-count)) (not (zero? (bit-and v sub-want))))))
+#?(:clj
+   (defn ^:no-doc submit-leave!
+     "Ends a reservation: true when it was the last one a deferred finish
+      waited for. The retry stays due in the word (`submit-retry-due?`) until
+      a turn consumes it; the caller hands the world off to run that turn."
+     [^java.util.concurrent.atomic.AtomicLongArray a]
+     (retry-due? (.decrementAndGet a sub-slot))))
+(defn ^:no-doc submit-retry-due?
+  "Whether a deferred finish waits for a turn (no reservation left): work
+   for the scheduler (`handoff!`), never lost to a failed queue operation."
+  [a]
+  #?(:clj (retry-due? (.get ^java.util.concurrent.atomic.AtomicLongArray a sub-slot)) :cljs false))
+(defn ^:no-doc submit-consume!
+  "A turn's end, under the gate: a due retry is consumed (the finish is
+   tried again, or not due). A want with reservations left stays."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
+            (loop []
+              (let [v (.get a sub-slot)]
+                (when (and (retry-due? v) (not (.compareAndSet a sub-slot v (bit-and-not v sub-want))))
+                  (recur)))))
+     :cljs nil))
+(defn ^:no-doc submit-release!
+  "Publishes T21 in the word, once, by the gate holder: one atomic add of a
+   bit no one else sets (a fetch-or), so it never retries against producers."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
+            (when (zero? (bit-and (.get a sub-slot) sub-released))
+              (.getAndAdd a sub-slot sub-released)))
+     :cljs nil)
+  nil)
+(defn ^:no-doc submit-close!
+  "The finisher, under the gate: true when no submission is in flight, and
+   the word is closed; else the finish is marked deferred (the last
+   submission to leave schedules a turn) and false."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
+            (loop []
+              (let [v (.get a sub-slot)]
+                (if (zero? (bit-and v sub-count))
+                  (if (.compareAndSet a sub-slot v (bit-or sub-closed (bit-and v sub-released))) true (recur))
+                  (if (.compareAndSet a sub-slot v (bit-or v sub-want)) false (recur))))))
+     :cljs true))
+(defn ^:no-doc submit-reopen!
+  "Undoes `submit-close!` when the finish does not go ahead after all."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
+            (loop []
+              (let [v (.get a sub-slot)]
+                (when-not (.compareAndSet a sub-slot v (bit-and-not v sub-closed)) (recur)))))
+     :cljs nil))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.
