@@ -1175,6 +1175,23 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       (`await-joined`). Blocking `value`, `host-call!` and the two-world
       calls still combine inline (H1): their caller may run queued work and
       its after-gate actions before it returns.
+    - **Contract (completion is announced only after the terminal
+      publication).** A world's complete mark is set under its gate once
+      its runs, cleanup and owned worlds have retired, and on its own it
+      announces nothing. Every completion notification is delivered from
+      the publication step of the world's terminal close. `await-complete`
+      and the engine's other completion waits run in the engine lane,
+      right after the published flag is set. The public `on-complete`
+      callbacks run in the action lane, after the close observers. If a
+      registration finds the close already published, it is delivered at
+      once (after its gate). If it finds the world complete but not yet
+      published, it waits for the publication, whichever drainer handles
+      it. So by the time a completion is announced, `observe-close!` finds
+      the report. `complete?` remains a snapshot of the complete mark.
+      This contract does not cover a discarded unborn instance (E4), which
+      abandons its host joins (`on-joined`, `await-joined` of its copied
+      tasks) early, before its publication. Those are joins, not
+      completion notifications.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A

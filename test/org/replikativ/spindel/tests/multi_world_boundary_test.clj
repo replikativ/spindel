@@ -920,7 +920,7 @@
         parked (promise) unpark (promise)]
     (engine/host! w (fn [] (core/on-complete w (fn [] (deliver parked true) (deref unpark 10000 nil))) nil))
     (let [waiter (future (core/await-complete w 3000 ::timeout))]
-      (is (within-5s #(= 2 (count (aget ^objects w (int rw/W-COMPLETE-SUBS))))) "both are registered")
+      (is (within-5s #(= 2 (count (some-> (aget ^objects w (int rw/W-COMPLETE-SUBS)) deref)))) "both are registered")
       (let [release (future (core/release-world! w))]
         (is (deref parked 5000 false) "the callback parks")
         (is (true? (deref waiter 5000 ::none)) "await-complete returned while it parks")
@@ -1017,6 +1017,43 @@
           (is (true? (core/await-complete c 5000 ::timeout)))
           (core/observe-close! op (fn [r] (deliver seen r)))
           (is (realized? seen) "the report is published once await-complete returned"))))))
+
+(deftest completion-is-announced-only-after-the-publication
+  ;; C's drainer completes C, unlocks, and pauses before its engine lane
+  ;; publishes the close. Then a blocking await-complete registers (a
+  ;; second drainer takes the item), and so does a public on-complete:
+  ;; neither is announced before the publication; when they are, observing
+  ;; the close (observe-close!'s subscription) finds the report at once.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        orig @#'engine/publish-close-outcome!
+        subscribe-close! @#'engine/subscribe-close!
+        close-state #(:result (aget ^objects c (int rw/W-CLOSE)))
+        reported? (fn [] (let [seen (promise)]
+                           (subscribe-close! (close-state) (fn [r] (deliver seen r)))
+                           (realized? seen)))
+        paused (promise) go (promise)
+        cb-saw (promise)]
+    (with-redefs [engine/publish-close-outcome! (fn [state & more]
+                                                  (when (identical? state (close-state))
+                                                    (deliver paused true)
+                                                    (deref go 5000 nil))
+                                                  (apply orig state more))]
+      (let [closing (future (core/close-world! p c))]
+        (is (deref paused 5000 false) "the drainer unlocked C and paused before its engine lane")
+        (is (core/complete? c))
+        (engine/host! p (fn []
+                          (core/on-complete c (fn [] (deliver cb-saw (reported?))))
+                          nil))
+        (let [waiter (future (let [r (core/await-complete c 5000 ::timeout)]
+                               [r (reported?)]))]
+          (is (= ::pending (deref waiter 500 ::pending))
+              "a registered wait is not announced before the publication")
+          (is (not (realized? cb-saw)) "nor a public completion callback")
+          (deliver go true)
+          (is (= [true true] (deref waiter 5000 ::hung)) "announced with the report out")
+          (is (true? (deref cb-saw 5000 ::none)) "the callback ran with the report out")
+          (is (some? (deref closing 5000 nil))))))))
 
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every

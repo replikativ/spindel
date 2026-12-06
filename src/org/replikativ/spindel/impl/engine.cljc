@@ -8007,18 +8007,30 @@
                async? (do (hs/mpsc-add! (ingress o) item) (handoff! o))
                :else (dispatch-after! o item)))))))))
 
-(defn- complete-host-joins! [w]
+(def ^:private subs-published
+  ;; W-COMPLETE-SUBS once the terminal close is published: completion is
+  ;; announced, later subscriptions are delivered at once
+  #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- complete-subs!
+  "Under the gate: the world's completion subscriptions, an atom of
+   [live cb] pairs until the publication takes them (`subs-published`)."
+  [w]
+  (or (g w rw/W-COMPLETE-SUBS)
+      (let [a (clojure.core/atom [])] (s! w rw/W-COMPLETE-SUBS a) a)))
+
+(defn- complete-host-joins!
+  "W-COMPLETE and the host joins. Completion itself is announced (on-complete,
+   await-complete) only by the terminal publication (`publish-close-outcome!`,
+   H2), never on W-COMPLETE alone. An unborn instance's early abandonment
+   of its host joins (E4) is separate: it delivers the joins here."
+  [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
     ;; released and complete: its handles no longer reach it, so a snapshot
     ;; that keeps one (a basis, a body's capture, a cached handle) keeps no
     ;; released world. Not at T21 itself: joins are accepted until completion
     (let [^objects anchor (g w rw/W-ANCHOR)] (aset anchor 0 nil))
-    (when-let [subs (g w rw/W-COMPLETE-SUBS)]
-      (s! w rw/W-COMPLETE-SUBS nil)
-      (dotimes [i (acount subs)]
-        (let [[live cb] (anth subs i)]
-          (when (hs/flag? live) (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
     ;; C1c: host joins still pending name tasks that never run again (an
     ;; unborn instance's copies): abandoned, delivered with the world
     (when-let [m (g w rw/W-JOIN-SUBS)]
@@ -8036,15 +8048,30 @@
    (`notify-close-observers!`, in the action lane: after the
    acknowledgement, as a child subscriber may wait for that owner). Last,
    the world's `published` flag (W-PUBLISHED, await-complete's fast path):
-   set after the report is out and the owner acknowledged."
-  [state report owner-token published]
+   set after the report is out and the owner acknowledged. Then completion
+   is announced (H2): the completion subscriptions so far are taken (later
+   ones are delivered at once); engine waits are delivered here, and the
+   public callbacks are returned too: [observers callbacks]."
+  [state report owner-token published completion-subs]
   (let [[pending _] (reset-vals! state {:outcome report})
         subs (:subscribers pending)
         engine? (fn [[_ cb]] (instance? EngineAfter cb))]
     (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
     (notify-close-observers! (filter engine? subs) report)
     (hs/flag-set! published true)
-    (into [] (remove engine?) subs)))
+    (let [[taken _] (reset-vals! completion-subs subs-published)
+          taken (if (identical? taken subs-published) [] taken)]
+      (doseq [[live cb] taken]
+        (when (and (engine? [live cb]) (hs/flag-cas! live true false))
+          (isolated! "completion wait" cb)))
+      [(into [] (remove engine?) subs) (into [] (remove engine?) taken)])))
+
+(defn- notify-completion!
+  "Action lane: the public completion callbacks the publication took."
+  [subs]
+  (doseq [[live cb] subs]
+    (when (hs/flag-cas! live true false)
+      (isolated! "completion callback" cb))))
 
 (defn- notify-close-observers! [subscribers report]
   (doseq [[live notify] subscribers]
@@ -8094,11 +8121,15 @@
        (s! w rw/W-CLOSE-FAILURES nil)
        (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))
              published (g w rw/W-PUBLISHED)
-             observers (volatile! nil)]
+             completion-subs (complete-subs! w)
+             public (volatile! nil)]
          ;; the owner waits for this acknowledgement: engine lane; the
-         ;; observers are user callbacks, in their place among the actions
-         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! observers (publish-close-outcome! state report owner-token published))))
-         (aadd! (g w rw/W-AFTER) #(notify-close-observers! @observers report))))
+         ;; observers and completion callbacks are user callbacks, in their
+         ;; place among the actions
+         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! public (publish-close-outcome! state report owner-token published completion-subs))))
+         (aadd! (g w rw/W-AFTER) #(let [[observers callbacks] @public]
+                                    (notify-close-observers! observers report)
+                                    (notify-completion! callbacks)))))
      (complete-host-joins! w))))
 
 (defn- owned-done!
@@ -8196,24 +8227,29 @@
 
 (defn ^:no-doc on-complete
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
-   (released, all its runs retired, its owned worlds complete); at once if
-   it is. Accepted after release. Returns a fn that withdraws it."
+   (released, all its runs retired, its owned worlds complete) and its
+   terminal close is published (H2: completion is announced only by the
+   publication); at once if it is. Accepted after release. Returns a fn
+   that withdraws it."
   [w cb]
   (require-body!)
   (require-world :on-complete w)
   (let [live (hs/flag true)]
     (dispatch-after! w (fn []
-                         (if (g w rw/W-COMPLETE)
-                           (aadd! (g w rw/W-AFTER) (sub-after live cb))
-                           (let [subs (or (g w rw/W-COMPLETE-SUBS) (let [l (alist)] (s! w rw/W-COMPLETE-SUBS l) l))]
-                             ;; withdrawn entries are pruned as the list grows
-                             (when (and (>= (acount subs) 16) (zero? (mod (acount subs) 16)))
-                               (s! w rw/W-COMPLETE-SUBS
-                                   (let [l (alist)]
-                                     (dotimes [i (acount subs)]
-                                       (when (hs/flag? (first (anth subs i))) (aadd! l (anth subs i))))
-                                     l)))
-                             (aadd! (g w rw/W-COMPLETE-SUBS) [live cb])))))
+                         ;; before the publication (also once W-COMPLETE is
+                         ;; set) the subscription waits for it; after, it is
+                         ;; delivered at once
+                         (let [[old _] (swap-vals! (complete-subs! w)
+                                                   (fn [v]
+                                                     (if (identical? v subs-published)
+                                                       v
+                                                       ;; withdrawn entries are pruned as the list grows
+                                                       (conj (if (and (>= (count v) 16) (zero? (mod (count v) 16)))
+                                                               (filterv (comp hs/flag? first) v)
+                                                               v)
+                                                             [live cb]))))]
+                           (when (identical? old subs-published)
+                             (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
     (fn [] (hs/flag-set! live false) nil)))
 
 (defn ^:no-doc idle?
