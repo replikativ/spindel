@@ -155,6 +155,23 @@
          (is (= [::sp/invalid :window] (refusal #(sp/take-latest n p))) (pr-str n)))
        (doseq [n [0 0.5 -2]]
          (is (= [::sp/invalid :semaphore] (refusal #(sp/semaphore n))) (pr-str n)))
+       ;; the permit count is one the host counts exactly
+       #?(:clj (do (is (= :none (refusal #(sp/semaphore Long/MAX_VALUE))))
+                   (is (= [::sp/invalid :semaphore] (refusal #(sp/semaphore (inc' Long/MAX_VALUE))))))
+          :cljs (do (is (= :none (refusal #(sp/semaphore js/Number.MAX_SAFE_INTEGER))))
+                    (is (= [::sp/invalid :semaphore] (refusal #(sp/semaphore (inc js/Number.MAX_SAFE_INTEGER)))))
+                    (is (= [::sp/invalid :semaphore] (refusal #(sp/semaphore (js/Math.pow 2 54)))))))
+       ;; a refusal never forces its argument: a lazy seq passed by mistake
+       (let [forced (atom 0)
+             trap (lazy-seq (swap! forced inc) (throw (ex-info "forced" {})))
+             data (fn [f] (try (f) nil (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (ex-data e))))]
+         (doseq [[nm f reason] [["partition-all 1" #(sp/partition-all trap) :partition-size]
+                                ["partition-all 2" #(sp/partition-all trap p) :partition-size]
+                                ["take-latest" #(sp/take-latest trap p) :window]]]
+           (let [d (data f)]
+             (is (= [::sp/invalid reason] ((juxt :type :reason) d)) nm)
+             (is (identical? trap (:value d)) (str nm ": the original value"))))
+         (is (zero? @forced) "never forced"))
        (is (= {:op :take-latest :value 0}
               (try (sp/take-latest 0 p) nil
                    (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (select-keys (ex-data e) [:op :value]))))

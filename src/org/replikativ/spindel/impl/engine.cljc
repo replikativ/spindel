@@ -6132,11 +6132,14 @@
   nil)
 
 (defn ^:no-doc semaphore
-  "T1 at top level: a counting semaphore with `n` permits (§4.3)."
+  "T1 at top level: a counting semaphore with `n` permits (§4.3), a
+   positive integer the host counts exactly: at most Long/MAX_VALUE on the
+   JVM, Number.MAX_SAFE_INTEGER on CLJS."
   ([n] (semaphore (source-world) n))
   ([w n]
-   (when-not (and (integer? n) (pos? n))
-     (throw (invalid-ex :semaphore "a semaphore needs a positive integer permit count" {:value n})))
+   (when-not (and (integer? n) (pos? n)
+                  (<= n #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))
+     (throw (invalid-ex :semaphore "a semaphore needs a positive integer permit count within the host's exact range" {:value n})))
    (create-source-top! w rw/SRC-SEMAPHORE (long n)
                        #(do (s! % rw/X-WAITERS (hs/deque)) (s! % rw/X-MAX (long n))))))
 

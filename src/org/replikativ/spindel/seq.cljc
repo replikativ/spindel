@@ -352,8 +352,9 @@
   [op reason n]
   (if (and (integer? n) (pos? n))
     n
-    (throw (engine/invalid-ex reason (str (name op) " needs a positive integer, not " (pr-str n))
-                              {:op op :value n}))))
+    ;; a constant message: printing `n` could force user input (an
+    ;; infinite or throwing lazy seq passed by mistake)
+    (throw (engine/invalid-ex reason (str (name op) " needs a positive integer size") {:op op :value n}))))
 
 (defn ^:no-doc partition-all
   "Vectors of `n` consecutive elements (a positive integer); the last may be
