@@ -164,6 +164,33 @@
     ;; the wrapper stays reachable through the collection check
     (java.lang.ref.Reference/reachabilityFence wrapper)))
 
+(deftest a-home-completed-during-admission-reports-the-release
+  ;; Facade review round 5: with no world selected, `sequence` of a pending
+  ;; alias reads the alias's home twice: `handle-kind`, then the world of the
+  ;; wrapper. A completion in between cleared the anchor, and the wrapper's
+  ;; creation failed with {:spindel/invalid :aseq :actual :nil} instead of
+  ;; the release error callers handle (spec H2, release). Forced: the world
+  ;; is released and completes right after `handle-kind` read its home.
+  (let [held (java.util.concurrent.LinkedBlockingQueue.)
+        run-held! #(loop [] (when-let [t (.poll held)] (.run ^Runnable t) (recur)))
+        ex (reify java.util.concurrent.Executor (execute [_ r] (.add held r)))
+        w (sp/world {:inline? false :executor ex})
+        p (sp/with-world w (sp/from-coll [1]))
+        a (sp/resolve-ref w (sp/world-ref p))
+        kind engine/handle-kind
+        forced (atom false)]
+    (is (nil? (engine/handle-kind a)) "the fixture: a pending alias, its kind unknown")
+    (with-redefs [engine/handle-kind (fn [h]
+                                       (let [k (kind h)]
+                                         (when (and (identical? h a) (compare-and-set! forced false true))
+                                           (sp/release-world! w)
+                                           (run-held!)
+                                           (reset! forced (nil? (engine/anchor-world a))))
+                                         k))]
+      (let [e (try (sp/sequence a) nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (true? @forced) "the fixture: the home completed between the two reads")
+        (is (:spindel/released (ex-data e)) (str "the release error, not " (ex-data e)))))))
+
 (deftest a-queued-position-is-its-own-sequence
   (let [hold? (atom true)
         q (java.util.concurrent.LinkedBlockingQueue.)
