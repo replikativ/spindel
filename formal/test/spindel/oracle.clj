@@ -1590,10 +1590,16 @@
                  mo (frequencies (keep #(when-not (norm (:id %)) (:owner %)) (:forks mw)))
                  mn (set (keep #(when (norm (:id %)) (:owner %)) (:forks mw)))]
            d (concat
-              ;; a field the sidecar leaves out is not observable at that checkpoint (`:runs` before a derived
-              ;; world's first gate entry, spec F6)
-              (for [f [:runs :released? :complete?] :when (and (contains? e f) (not= (get e f) (get m f)))]
+              ;; F6: before a derived world's first gate entry its run count still includes the runs that
+              ;; entry retires or collects, which the model drops at derivation: the sidecar reports it as
+              ;; :pre-entry-runs, at least the model's count, in place of :runs
+              (for [f [:runs :released? :complete?]
+                    :when (not (and (= :runs f) (contains? e :pre-entry-runs)))
+                    :when (not= (get e f) (get m f))]
                 {:step step :world k :field f :engine (get e f) :model (get m f)})
+              (when-let [n (:pre-entry-runs e)]
+                (when (or (contains? e :runs) (not (nat-int? n)) (not (nat-int? (:runs m))) (< n (:runs m)))
+                  [{:step step :world k :field :pre-entry-runs :engine n :model (:runs m)}]))
               (when (not= (or (:kids e) 0) (:open-kids m))
                 [{:step step :world k :field :kids :engine (:kids e) :model (:open-kids m)}])
               (for [t [:tasks :scopes] :when (contains? e t)

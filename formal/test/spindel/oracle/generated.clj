@@ -364,7 +364,9 @@
         (update :outcomes #(merge-with + % (:outcomes run)))
         (update :commit-tags #(merge-with + % (:commits run)))
         ;; S2/S7/S9 calls by kind and the engine's pending state before them; [:cancel _] commits by acceptance
-        (update :pub-ops #(merge-with + % (frequencies (map (juxt :op :pending?) (:pub-ops run)))))
+        ;; a run of several families keeps them per family
+        (update :pub-ops #(merge-with + % (frequencies (map (juxt :op :pending?)
+                                                            (or (:pub-ops run) (mapcat (comp :pub-ops val) (:families run)))))))
         (update :cancel-commits #(merge-with + % (frequencies (for [[_ {:keys [log]}] (run-logs run) e log
                                                                     :when (= :cancel (first (:item e)))]
                                                                 (if (:accepted e) :accepted :refused)))))

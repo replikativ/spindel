@@ -312,10 +312,16 @@
             written (emit! instructions child :write [s y] [s child])
             moved (add :transfer [child owner true] [child owner written])
             self (add :transfer [child child false] [moved])
-            back (if (.nextBoolean rng) (add :transfer [child root true] [self]) self)
+            back? (.nextBoolean rng)
+            back (if back? (add :transfer [child root true] [self]) self)
             r (emit! instructions child :read [s #{[:ok y]}] [s back])]
-        (when (.nextBoolean rng)
-          (emit! instructions owner :release-world [] [owner r])))
+        ;; still owned by the new owner: releasing it closes the child, which completes; its old owner
+        ;; no longer counts it (the checkpoints' :kids)
+        (if back?
+          (when (.nextBoolean rng)
+            (emit! instructions owner :release-world [] [owner r]))
+          (let [gone (emit! instructions owner :release-world [] [owner r])]
+            (add :completed [child] [child gone]))))
 
       ;; C tracks s and creates a computation that depends on C: directly
       ;; (K awaits C), through a sibling (K awaits D, D awaits C, both created
@@ -610,11 +616,16 @@
           (add :unobserve [again] [again done]))))))
 
 ;; Cross-family operations (§8.1 handle lineage, Z#74): `a` and `b` are the roots of two families whose world
-;; and row ids collide. A's mergeable fork F changes A's signal and is sealed; then each host operation of a
-;; world of B that names an object of A is refused (driver `cross-refusals`) without a commit in either
-;; world, a task of B whose body uses A's signal fails :lineage, and B's detach of its own task to A's root
-;; scope is a refused item of B's log. Then A merges F.
-(defn- cross-fragment! [instructions ^Random rng a b]
+;; and row ids collide, `aligned` their first signals (same row id, values `aligned-values`). A's mergeable fork
+;; F changes A's signal and is sealed; then each host operation of a world of B that names an object of A is
+;; refused (driver `cross-refusals`) without a commit in any world, a task of B whose body uses A's signal
+;; fails :lineage, and B's detach of its own computation-owned task to A's root scope is a refused item of B's
+;; log; the same detach of a scope-owned task to B's root scope is accepted (the control; the discriminating
+;; foreign detach of a scope-owned task is a host test, multi-world-boundary-test, since a journal names the
+;; scope by its id only). Both aligned signals keep their values. Then A merges F.
+(def aligned-values {:root 1001 :root-b 2002})
+
+(defn- cross-fragment! [instructions ^Random rng a b aligned]
   (let [x (.nextInt rng 30)
         y (+ x 1 (.nextInt rng 30))
         in-a (partial emit! instructions a)
@@ -630,23 +641,48 @@
         owner (in-b :task-owner [gate] [gate])
         stop (in-b :observe [owner] [owner])
         started (in-b :read [owner #{[:ok :owner]}] [owner stop])
+        scoped (in-b :inner-task [gate] [gate])
         where (fn [] (if (.nextBoolean rng) b bf))
-        ops (mapv (fn [[kind k needs]] (emit! instructions (where) :cross [kind k a] (conj needs sealed bf)))
+        ;; [kind object the world operated on, its needs]
+        ops (mapv (fn [[kind k operand needs]]
+                    (emit! instructions (where) :cross [kind k operand] (conj needs sealed bf)))
                   (let [l (java.util.ArrayList. ^java.util.Collection
-                           [[:in-world s [s]] [:resolve-ref c [c]] [:merge f [f]] [:transfer f [f]]
-                            [:fork-owner a []] [:close-world f [f]] [:cleanup-operation f [f]]])]
+                           [[:in-world s a [s]] [:in-world (aligned a) a []] [:resolve-ref c a [c]]
+                            [:merge f f [f]] [:transfer f f [f]] [:fork-owner a a []] [:close-world f f [f]]
+                            [:cleanup-operation f f [f]]])]
                     (java.util.Collections/shuffle l rng)
                     (vec l)))
         detached (in-b :cross [:detach owner a] [owner started])
+        control (in-b :detach-local [scoped] [scoped detached])
         bodies (mapv (fn [[kind k]]
                        (let [w (where)
                              t (emit! instructions w :cross-body [kind k] [k bf])]
                          (emit! instructions w :read [t #{[:ok :lineage]}] [t bf])))
-                     [[:write s] [:track s] [:await c]])
-        merged (in-a :merge [f] (into [sealed] (concat ops bodies)))]
+                     [[:write s] [:write (aligned a)] [:track s] [:await c]])
+        kept [(in-a :read [(aligned a) #{[:ok (aligned-values a)]}] bodies)
+              (in-b :read [(aligned b) #{[:ok (aligned-values b)]}] bodies)]
+        merged (in-a :merge [f] (into [sealed] (concat ops bodies kept)))]
     (in-a :read-merged [s merged #{[:ok x]} #{[:ok y]}] [s merged])
     (in-b :unobserve [stop] [stop detached])
-    (in-b :deliver [gate x] [gate detached])))
+    (in-b :deliver [gate x] [gate detached control])))
+
+(defn- families-prefix!
+  "Before the fragments of `generate-families`: each root's first signal (the aligned pair, checked to share
+   its row id), then a guaranteed-positive merge: A's fork G, made while nothing runs in A (quiescent),
+   writes and is sealed; B's merge of G is refused (:lineage); A's merge of G must be accepted. Returns the
+   aligned signals by root."
+  [instructions]
+  (let [pa (emit! instructions :root :signal [(aligned-values :root)] [])
+        pb (emit! instructions :root-b :signal [(aligned-values :root-b)] [])
+        _ (emit! instructions :root :aligned [pa pb] [pa pb])
+        q (emit! instructions :root :signal [7] [])
+        g (emit! instructions :root :fork [] [q])
+        written (emit! instructions g :write [q 8] [q g])
+        sealed (emit! instructions g :seal [] [written])
+        refused (emit! instructions :root-b :cross [:merge g g] [g sealed])
+        merged (emit! instructions :root :merge [g :required] [sealed refused])]
+    (emit! instructions :root :read [q #{[:ok 8]}] [q merged])
+    {:root pa :root-b pb}))
 
 (defn- mixed-seed [seed index]
   (unchecked-add (long seed) (unchecked-multiply -7046029254386353131 (long index))))
@@ -669,19 +705,22 @@
 (def family-roots [:root :root-b])
 
 (defn generate-families
-  "Program `index` of `seed` over two root families (`family-roots`) whose world and row ids collide: each
-   family's fragments from `pool`, and with probability 1/2 a transfer fragment, then one or two
+  "Program `index` of `seed` over two root families (`family-roots`) whose world and row ids collide: first
+   `families-prefix!` (the aligned signal pair and a guaranteed-positive merge after a foreign refusal), then
+   each family's fragments from `pool`, and with probability 1/2 a transfer fragment, then one or two
    cross-family fragments, interleaved at random. A family runs its fragments one after another, as
    `generate` does, unless `within?`: then every fragment is interleaved with every other (each keeps
    its own order)."
   [seed index size pool within?]
   (let [rng (Random. (mixed-seed (bit-xor seed 1640531527) index))
         instructions (volatile! [])
+        aligned (families-prefix! instructions)
+        prefix (count @instructions)
         lane (fn [kind root]
                (let [start (count @instructions)]
                  (if (= :cross kind)
                    (let [[a b] (if (.nextBoolean rng) family-roots (reverse family-roots))]
-                     (cross-fragment! instructions rng a b))
+                     (cross-fragment! instructions rng a b aligned))
                    (fragment! instructions rng size kind root))
                  [kind start (count @instructions) root]))
         spans (into []
@@ -706,7 +745,7 @@
                 (into [] (map (fn [ls] (reduce (fn [a l] (-> a (update :ids concat (:ids l)) (update :pub? #(or % (:pub? l)))))
                                                (assoc (first ls) :ids [] :pub? false) ls)))
                       (partition-by :root lanes)))
-        order (loop [lanes lanes out []]
+        order (loop [lanes lanes out (subvec by-id 0 prefix)]
                 (let [ready (filterv (fn [i]
                                        (let [{:keys [ids root pub?]} (lanes i)]
                                          (and (seq ids)
