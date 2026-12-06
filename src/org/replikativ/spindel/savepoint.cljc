@@ -35,7 +35,10 @@
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.hash :as h]))
+            [org.replikativ.spindel.impl.hash :as h])
+  ;; the compiler JVM loads this namespace too, so the `savepoint` effect is
+  ;; registered where CLJS bodies expand (a consumer's require implies it)
+  #?(:cljs (:require-macros [org.replikativ.spindel.savepoint])))
 
 (defn off-world
   "`f` as a callback that runs as host code: called inside a world (a slice
@@ -73,7 +76,8 @@
 (defn savepoint
   "`(savepoint site payload)` / `(savepoint site payload {:id address})` in a
    task body: publishes to the world's handler for `site` and evaluates to
-   what it is resumed with; to `payload` when no handler is installed."
+   what it is resumed with; to `payload` itself when no handler matches,
+   inside a session or not."
   [& _]
   (throw (engine/invalid-ex :outside-body "savepoint outside a body")))
 
@@ -89,9 +93,12 @@
 
 (defn publish-op
   "The op a registered effect's handler returns to publish a savepoint at
-   `address` (`core/register-effect!`)."
+   `address` (`core/register-effect!`): `[:savepoint site payload {:address
+   address}]`. The address travels beside the payload: the publication
+   carries it as `(:address pub)`, and with no matching handler the effect
+   evaluates to `payload` itself."
   [site payload address]
-  [:savepoint site {::payload payload ::address address}])
+  [:savepoint site payload {:address address}])
 
 (engine/register-effect!
  `savepoint
@@ -108,24 +115,18 @@
                                {:op `savepoint :expected [2 3] :actual (count args)})))
    (engine/options :savepoint #{:id} (nth args 2 nil))))
 
-(defn- unwrap
-  "The payload a handler or a no-handler run sees."
-  [p]
-  (if (and (map? p) (contains? p ::payload)) (::payload p) p))
-
 ;; ---------------------------------------------------------------------------
 ;; Savepoints over publications
 
 (defn- sp-of [session w pub seq]
-  (let [p (:payload pub)]
-    {:savepoint/world w
-     :savepoint/site (:site pub)
-     :savepoint/payload (unwrap p)
-     :savepoint/address (when (map? p) (::address p))
-     :savepoint/seq seq
-     ::seed (engine/get-in-world w [:savepoint/seed])
-     ::pub pub
-     ::session session}))
+  {:savepoint/world w
+   :savepoint/site (:site pub)
+   :savepoint/payload (:payload pub)
+   :savepoint/address (:address pub)
+   :savepoint/seq seq
+   ::seed (engine/get-in-world w [:savepoint/seed])
+   ::pub pub
+   ::session session})
 
 (defn- instance-sp? [sp] (some? (::instance sp)))
 
@@ -354,7 +355,7 @@
       (if h
         ((off-world (fn [sp] (unless-released w #(h sp)))) (sp-of s w pub seq))
         ;; Law 1: no handler, no savepoint: continue with the payload
-        (engine/resume! pub (unwrap (:payload pub)))))))
+        (engine/resume! pub (:payload pub))))))
 
 (defn- merge-handlers [cur table]
   (reduce-kv (fn [m site f] (if f (assoc m site f) (dissoc m site))) (or cur {}) table))

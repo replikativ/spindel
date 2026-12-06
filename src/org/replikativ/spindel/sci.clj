@@ -460,7 +460,7 @@
                                                           (k* cap k) (err* cap ek)))))
      :savepoint (fn [site payload k ek]
                   (let [cap (capture home false)]
-                    (thunk-or-nil (engine/savepoint-effect! site payload (k* cap k) (err* cap ek)))))
+                    (thunk-or-nil (engine/savepoint-effect! site payload nil (k* cap k) (err* cap ek)))))
      :custom (fn [sym]
                (fn [args site k ek]
                  (let [cap (capture home false)]
