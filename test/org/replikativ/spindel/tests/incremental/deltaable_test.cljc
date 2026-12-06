@@ -449,11 +449,12 @@
           result (d/apply-delta v delta)]
       (is (= [:a :d :b :c] result))))
 
-  (testing "apply-delta move ignores non-vectors"
+  (testing "apply-delta refuses a move on a non-vector (D-V1)"
     (let [m {:a 1 :b 2}
           delta {:delta :move :from-path [0] :to-path [1] :value :a}
-          result (d/apply-delta m delta)]
-      (is (= {:a 1 :b 2} result) "Maps unchanged by move"))))
+          ex (try (d/apply-delta m delta) nil (catch #?(:clj Exception :cljs :default) e e))]
+      (is (= {:type :org.replikativ.spindel.core/invalid :reason :delta :op :move}
+             (select-keys (ex-data ex) [:type :reason :op]))))))
 
 ;; =============================================================================
 ;; Delta Transducer Tests

@@ -50,8 +50,11 @@
     (testing "compose of two replaces takes the later one"
       (is (= (a/scalar-replace :b)
              (a/compose-deltas a (a/scalar-replace :a) (a/scalar-replace :b)))))
-    (testing "compose with no args returns empty"
-      (is (= nc (a/compose-deltas a))))
+    #?(:clj
+       (testing "compose takes at least two deltas (D-V4)"
+         (is (= '([algebra d1 d2] [algebra d1 d2 & more]) (:arglists (meta #'a/compose-deltas))))
+         (is (thrown? clojure.lang.ArityException (apply a/compose-deltas [a])))
+         (is (thrown? clojure.lang.ArityException (apply a/compose-deltas [a nc])))))
     (testing "variadic compose left-folds"
       (is (= (a/scalar-replace :c)
              (a/compose-deltas a
