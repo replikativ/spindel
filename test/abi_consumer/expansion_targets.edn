@@ -2,9 +2,9 @@
 ;; compiler targets, not documented API. :clj is exactly what the JVM
 ;; macroexpansion names (tests.abi-test); :cljs lists the further targets
 ;; only the CLJS expansion emits (test/abi_consumer/check_cljs_references.clj
-;; allows :clj, :cljs and :direct). :direct lists the ^:no-doc vars the
-;; fixture calls itself: the router its link targets (dom.router) and its
-;; test discharge (testing.dom), both ^:no-doc namespaces.
+;; allows :clj and :cljs in the fixture). :direct is exactly the set of
+;; ^:no-doc vars abi-consumer.fixture-setup calls itself: the router the
+;; fixture's link targets and its test discharge.
 {:clj #{org.replikativ.spindel.impl.engine/*world*
         org.replikativ.spindel.impl.engine/await-all-effect!
         org.replikativ.spindel.impl.engine/await-any-effect!

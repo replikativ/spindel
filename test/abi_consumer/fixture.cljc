@@ -19,7 +19,7 @@
             [org.replikativ.spindel.dom.ssr :as ssr]
             [org.replikativ.spindel.incremental :as ic :refer [for-keyed]]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.testing.dom :as tdom]))
+            [abi-consumer.fixture-setup :as setup]))
 
 (def ^:dynamic *label* :root)
 (convey *label*)
@@ -84,7 +84,7 @@
   [w]
   (core/with-world w
     (let [rows (core/signal w [{:id 1 :t "a"} {:id 2 :t "b"}])
-          r (router/router [["/" :home] ["/about" :about]] {:world w})
+          r (setup/router w)
           root (spin (el/div {:class "app"}
                              (el/element :h1 "title")
                              (el/ul (ifor-each :id (track rows) (fn [r] (el/li (:t r)))))
@@ -92,7 +92,7 @@
                              (el/in-context (el/p "in"))
                              (foreign-node {:tag :pre :on-mount (fn [_] nil) :on-unmount (fn [_] nil)})
                              (router/link r :about {} "About")))
-          mock (tdom/make-mock)
+          mock (setup/mock)
           ctl (render/render! :container root (:discharge mock) {:world w})]
       [mock rows ctl])))
 

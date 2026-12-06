@@ -1,9 +1,10 @@
 ;; CLJS side of the ABI check (design rev 3 §2), run by bin/run-abi-cljs:
 ;; compiles abi-consumer.fixture for Node without optimization, reads the
 ;; spindel names its emitted JS references, and requires each one to be a
-;; public var that is either documented API, a listed ^:no-doc expansion
-;; target or a listed ^:no-doc direct call (abi_consumer/expansion_targets.edn).
-;; Exits nonzero otherwise.
+;; public var that is either documented API or a listed ^:no-doc expansion
+;; target (abi_consumer/expansion_targets.edn :clj and :cljs). The fixture's
+;; setup namespace (abi-consumer.fixture-setup) is checked on its own: the
+;; ^:no-doc vars it references are exactly :direct. Exits nonzero otherwise.
 (require '[cljs.build.api :as cljs]
          '[clojure.edn :as edn]
          '[clojure.java.io :as io]
@@ -14,10 +15,13 @@
             {:main 'org.replikativ.spindel.tests.abi-node :target :nodejs :optimizations :none
              :output-dir (str out "/out") :output-to (str out "/main.js")})
 
-(def js (slurp (io/file out "out/abi_consumer/fixture.js")))
-(def refs (set (re-seq #"org\.replikativ\.spindel\.[A-Za-z0-9_$.]+" js)))
-(def targets (let [{:keys [clj cljs direct]} (edn/read-string (slurp (io/file "test/abi_consumer/expansion_targets.edn")))]
-               (into clj (concat cljs direct))))
+(def listed (edn/read-string (slurp (io/file "test/abi_consumer/expansion_targets.edn"))))
+
+(defn- refs-of [file]
+  (set (re-seq #"org\.replikativ\.spindel\.[A-Za-z0-9_$.]+" (slurp (io/file out "out/abi_consumer" file)))))
+
+(def refs (refs-of "fixture.js"))
+(def targets (into (:clj listed) (:cljs listed)))
 
 (defn- resolve-ref
   "[ns-sym var label] for a munged JS reference: the longest prefix that
@@ -53,14 +57,24 @@
   (for [ref (sort refs) :when (nil? (resolve-ref ref))]
     ref))
 
-(def cljs-only (:cljs (edn/read-string (slurp (io/file "test/abi_consumer/expansion_targets.edn")))))
+(def cljs-only (:cljs listed))
 (def emitted (set (keep :var checked)))
 (def unused-cljs (remove emitted cljs-only))
+
+(def setup-undocumented
+  ;; the ^:no-doc (or unresolved) spindel vars the setup namespace references
+  (set (for [ref (refs-of "fixture_setup.js")
+             :let [[ns-sym var label] (resolve-ref ref)]
+             :when (and label (or (nil? var) (:no-doc (meta var)) (:private (meta var))))]
+         (if var (symbol (str ns-sym) (str (:name (meta var)))) (symbol label)))))
+(def setup-ok? (= (:direct listed) setup-undocumented))
 
 (doseq [r unresolved] (println "FAIL unresolved" r))
 (doseq [t unused-cljs] (println "FAIL listed :cljs target not emitted" t))
 (doseq [{:keys [ref var ok?]} checked]
   (println (if ok? "OK  " "FAIL") ref "->" var))
+(println (if setup-ok? "OK  " "FAIL") "fixture-setup references" (sort setup-undocumented)
+         "listed :direct" (sort (:direct listed)))
 (println (count checked) "references," (count (remove :ok? checked)) "not allowed")
 (shutdown-agents)
-(System/exit (if (and (every? :ok? checked) (empty? unresolved) (empty? unused-cljs)) 0 1))
+(System/exit (if (and (every? :ok? checked) (empty? unresolved) (empty? unused-cljs) setup-ok?) 0 1))
