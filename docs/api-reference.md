@@ -37,6 +37,8 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `semaphore`, `release-permit!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
 
+`write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`, `release-permit!`, `detach!` and `activate!` are commands. Admission errors (a released handle or world, a sealed world, the wrong kind on a bound handle) throw at the call. Otherwise the call returns its status: `true` committed during the call, `false` refused during the call with no state change (a second `deliver!`, a release at the maximum, an append to a closed stream, a handle released or of another world's lineage by the time the item ran), `nil` submitted but decided later or by another thread. Never resubmit on `nil`; to learn the outcome, issue the command from an item of the target world (`send-world!` or, on the JVM, `host-call!`), where it decides inline. `reset!` and `swap!` on a handle return the value, as `IAtom` requires; invoking a deferred returns `deliver!`'s status. See [engine spec §4.3](engine-spec.md#43-source-kinds-and-host-operations).
+
 See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](effects.md) and [Atoms](atoms.md).
 
 ## Effects within bodies
@@ -131,7 +133,7 @@ Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the mes
 
 `savepoint` session refusals have `:type` `::savepoint/not-pending`, `::savepoint/session-closing`, `::savepoint/session-exists` or `::savepoint/already-started` and an `:operation`; `trace` has `::trace/duplicate-address` and `::trace/no-anchor` with an `:address`.
 
-The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :over-release :invariant`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
+The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :invariant`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
 
 ## Library namespaces
 
