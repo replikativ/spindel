@@ -85,7 +85,8 @@
           left (core/fork! r)
           s (core/with-world left (core/signal 0))
           right (core/fork! r)]
-      (is (= :lineage (in-body right (core/write! s 1))) "control: writes check lineage")
+      (is (false? (core/value (core/with-world right (task (core/write! s 1))) 3000 ::timeout))
+          "control: writes check lineage (a command refused in its item, §4.4)")
       (is (= :lineage (in-body right (add-watch s ::k (fn [& _])))))
       (is (= :lineage (in-body right (remove-watch s ::k)))))))
 

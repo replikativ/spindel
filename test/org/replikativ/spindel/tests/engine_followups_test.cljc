@@ -462,8 +462,8 @@
                                               (flush! spawned some?)
                                               @spawned)
                                :other-owner (v/fork! w {:owner owner})
-                               :instantiate (v/activate! (v/instantiate @p {:owner owner}) :instance)
-                               :consume (v/activate! (first (v/consume! @p 1 {:owner owner})) :instance)
+                               :instantiate (doto (v/instantiate @p {:owner owner}) (v/activate! :instance))
+                               :consume (doto (first (v/consume! @p 1 {:owner owner})) (v/activate! :instance))
                                :transfer (let [c (v/fork! owner)]
                                            (is (v/transfer! c w))
                                            c))]

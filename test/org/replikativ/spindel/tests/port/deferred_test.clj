@@ -39,7 +39,7 @@
   (let [d (core/deferred) reader (task (await d))
         delivery (future (core/deliver! d :async-delivered))]
     (is (= :async-delivered (core/value reader 5000 ::timeout)))
-    (is (= :async-delivered (deref delivery 5000 ::timeout)))))
+    (is (contains? #{true nil} (deref delivery 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-deferred-concurrent-delivery-has-one-winner
   (let [executor (java.util.concurrent.Executors/newFixedThreadPool 16)]

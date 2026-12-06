@@ -6,8 +6,8 @@
 
 (use-fixtures :each checked-fixture)
 
-(deftest test-mailbox-post-returns-nil
-  (let [m (core/mailbox)] (is (nil? (m :msg)))))
+(deftest test-mailbox-post-returns-its-status
+  (let [m (core/mailbox)] (is (true? (m :msg)))))
 
 (deftest test-mailbox-fifo-order
   (let [m (core/mailbox)]
@@ -40,7 +40,7 @@
   (let [m (core/mailbox) t (task (take! m))
         posted (future (core/post! m :external-msg))]
     (is (= :external-msg (core/value t 5000 ::timeout)))
-    (is (nil? (deref posted 5000 ::timeout)))))
+    (is (contains? #{true nil} (deref posted 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-mailbox-queue-buildup
   (let [m (core/mailbox)]

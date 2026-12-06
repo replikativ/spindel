@@ -107,6 +107,13 @@
    :resolve-ref   #(outcome (fn [] (core/resolve-ref target (core/world-ref (:s h)))))
    :host-item     #(outcome (fn [] (core/host-call! target (fn [] (engine/row-of (:s h))))))))
 
+(def ^:private command-refusals
+  "§4.4: a command decides a handle outside the world's lineage in its
+   item: refused, status false (a stamped `:lineage` diagnostic). reset!
+   keeps its IAtom contract and returns the value it was given."
+  {:write! false :reset! :accepted :deliver! false :invoke false :post! false
+   :release-permit! false :append! false :close! false :rerun! false :detach! false})
+
 (defn- check-isolated [label run expected before-a before-b a-hs b-hs wrong]
   (testing (name label)
     (is (= expected (run)) "refused")
@@ -124,7 +131,7 @@
     (is (= (map rid (vals ha)) (map rid (vals hb))) "the fixture: colliding row ids")
     (let [before-a (snapshot ha) before-b (snapshot hb)]
       (doseq [[label run] (concat (body-cases b ha) (host-handle-cases b ha))]
-        (check-isolated label run :lineage before-a before-b ha hb wrong))
+        (check-isolated label run (get command-refusals label :lineage) before-a before-b ha hb wrong))
       (testing "two-world host operations"
         (doseq [[label run expected]
                 [[:merge! #(let [c (core/fork! a {:mergeable? true})]
@@ -135,8 +142,8 @@
                  [:fork!-owner #(core/fork! a {:owner b}) :lineage]
                  [:close-world! #(core/close-world! b (core/fork! a)) :close-world]
                  [:cleanup-operation #(engine/cleanup-operation b (core/fork! a) (fn [_ _])) :cleanup-operation]
-                 ;; a refused item (logged), as every detach! refusal
-                 [:detach!-scope #(engine/detach-to! (:k ha) (engine/root-scope b)) :accepted]
+                 ;; a refused item (logged), as every detach! refusal: status false
+                 [:detach!-scope #(engine/detach-to! (:k ha) (engine/root-scope b)) false]
                  [:descendant? #(core/descendant? (core/fork! a) b) false]]]
           (check-isolated label #(outcome run) expected before-a before-b ha hb wrong))))))
 
@@ -151,7 +158,7 @@
     (observe-all! right hr wrong)
     (let [before-l (snapshot hl) before-r (snapshot hr)]
       (doseq [[label run] (concat (body-cases right hl) (host-handle-cases right hl))]
-        (check-isolated label run :lineage before-l before-r hl hr wrong))
+        (check-isolated label run (get command-refusals label :lineage) before-l before-r hl hr wrong))
       (testing "two-world host operations within the family"
         (doseq [[label run expected]
                 [[:merge!-non-parent-above-the-child

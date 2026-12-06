@@ -114,9 +114,13 @@
 
 (defn- on-rev!
   "Calls `(f :ok)` once `(kind @rev)` reaches `n`, at once when it has;
-   `(f ::unmounted)` when the mount is torn down first."
+   `(f ::unmounted)` when the mount is torn down first. Every delivery
+   path, the immediate ones too, claims the registration first (§4.3): at
+   most one invocation."
   [rev kind n f]
-  (let [[old _] (swap-vals! rev (fn [r]
+  (let [claim (atom false)
+        f (fn [x] (when (compare-and-set! claim false true) (f x)))
+        [old _] (swap-vals! rev (fn [r]
                                   (if (or (::closed r) (>= (get r kind 0) n))
                                     r
                                     (update r :waiters conj [kind n f]))))]

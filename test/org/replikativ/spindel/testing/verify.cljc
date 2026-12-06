@@ -788,6 +788,12 @@
 
 (defn close-events [^objects w] @(:close-events (aget w rw/W-FAMILY)))
 
+(defn handle-events
+  "§4.4: the family's stamped handle events ([:h-release hid s], [:h-bind hid s
+   creator row], [:h-refused hid s])."
+  [^objects w]
+  @(:handle-events (aget w rw/W-FAMILY)))
+
 (defn log
   "The commit log (opaque payloads are interned Nats already)."
   [w]
