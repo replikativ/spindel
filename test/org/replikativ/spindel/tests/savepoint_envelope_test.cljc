@@ -6,7 +6,7 @@
    inside one, also for a payload that looks like the old envelope. A
    registered effect's op is one of the frozen vocabulary; the
    three-element savepoint op publishes with address nil, any other op
-   settles `:spindel/invalid :effect` in the body."
+   settles `::invalid :effect` in the body."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
@@ -139,8 +139,8 @@
                             (task (returns [:savepoint :s 2 {:address nil}]))
                             (task (returns [:savepoint :s 3 {:address :a}]))])
                      (fn [vs]
-                       (is (= (repeat (count bad) :effect)
-                              (map #(:spindel/invalid (second %)) (take (count bad) vs))))
+                       (is (= (repeat (count bad) [::core/invalid :effect])
+                              (map #((juxt :type :reason) (second %)) (take (count bad) vs))))
                        (is (= [1 2 3] (drop (count bad) vs)))
                        (done))))))))
 

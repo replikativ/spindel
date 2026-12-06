@@ -310,7 +310,7 @@
      (core/with-world w
        (let [{:keys [a k]} (i1-detach-trace! w hold)]
          (is (= [:ok :a] (outcome a)))
-         (is (= :spindel/cancelled (first (keys (second (outcome k))))))
+         (is (= ::core/cancelled (:type (second (outcome k)))))
          (is (= 5 (:scopes (census w)))
              "the inner run scope and its current chain stay: k's run scope, the explicit scope, a's run scope, root")
          (deliver hold true)

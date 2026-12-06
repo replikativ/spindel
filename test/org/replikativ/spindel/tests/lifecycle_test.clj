@@ -117,7 +117,7 @@
          (core/abandon! (first @pubs))
          (core/cancel-task! loop-t)
          (is (wait-until #(= 1 @fin)) "only the source's own finalizer runs")
-         (is (:spindel/cancelled (second (outcome sp)))))))))
+         (is (= ::core/cancelled (:type (second (outcome sp))))))))))
 
 (deftest activated-instances-are-owned-then-collected
   ;; E4/E2: activation gives the instance its marker; once its runs retire it
@@ -147,7 +147,7 @@
    (let [w (vworld)]
      (core/install-handlers! w {:s (fn [_] nil)})
      (let [t (publish-and-drop! w)]
-       (is (wait-until #(do (System/gc) (= [:err {:spindel/cancelled ::core/abandoned}] (outcome t)))))))))
+       (is (wait-until #(do (System/gc) (= [:err {:type ::core/cancelled :reason ::core/abandoned}] (outcome t)))))))))
 
 (deftest a-resumed-publication-drops-quietly
   (checked
@@ -292,7 +292,7 @@
    (let [w (vworld {:inline? false}) pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
      (core/with-world w
-       (let [a (task (try (core/savepoint :s :a) (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
+       (let [a (task (try (core/savepoint :s :a) (catch Exception e (if (= ::core/forked (:type (ex-data e))) :forked (throw e)))))
              b (task (core/savepoint :s :b))]
          (is (wait-until #(= 2 (count @pubs))))
          (let [i (doto (core/instantiate (get @pubs :b)) (core/activate! :went))]
@@ -312,7 +312,7 @@
              _ (task (core/savepoint :s nil))]
          (is (wait-until #(seq @pubs)))
          (let [i (core/instantiate (first @pubs))]
-           (is (= :unborn (try (core/value (core/in-world i c) 100 nil) (catch Exception e (when (:spindel/unborn (ex-data e)) :unborn)))))
+           (is (= :unborn (try (core/value (core/in-world i c) 100 nil) (catch Exception e (when (= ::core/unborn (:type (ex-data e))) :unborn)))))
            (is (thrown? Exception (core/observe! (core/in-world i c) (fn [_ _]))))
            (is (zero? @runs) "no computation ran in the unborn instance")
            (core/write! (core/in-world i x) 5)

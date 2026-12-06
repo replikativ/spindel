@@ -18,7 +18,7 @@
   (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div)))))
 
 (defn- released? [f]
-  (boolean (:spindel/released (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))
+  (boolean (= ::core/released (:type (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e)))))))
 
 (defn- gc-until [f]
   (loop [n 0]

@@ -25,7 +25,7 @@
   ([p c] (sm! p c nil))
   ([p c opts]
    (when-not (identical? p c)
-     (try (core/seal! c) (catch clojure.lang.ExceptionInfo e (when-not (:spindel/released (ex-data e)) (throw e)))))
+     (try (core/seal! c) (catch clojure.lang.ExceptionInfo e (when-not (= ::core/released (:type (ex-data e))) (throw e)))))
    (core/merge! p c opts)))
 
 (defn- hold-gate!

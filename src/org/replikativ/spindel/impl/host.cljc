@@ -106,16 +106,17 @@
      :cljs (let [v (.get wm x)]
              (if (some? v) v (let [v (make)] (.set wm x v) v)))))
 
-;; Provenance of engine-made objects (§11.4): the engine's control signals
-;; (cancelled, closed) and its lexical cleanup-failure wrapper are registered
-;; here when the engine makes them, kind by object. Recognition is a lookup
-;; by identity, so no method of the object runs and no user object (of any
-;; class, implementing any interface) is mistaken for one.
+;; Provenance of engine-made objects (§11.4): every condition the engine
+;; makes is registered here, kind by object, when it is made (:cancelled
+;; :closed :released :sealed :forked :unborn :invalid :frozen
+;; :unsafe-transducer, and :lexical for the cleanup-failure wrapper).
+;; Recognition is a lookup by identity, so no method of the object runs and
+;; no user object (of any class, implementing any interface, carrying any
+;; data) is mistaken for one.
 (defonce ^:private engine-made (weak-id-map))
 
 (defn ^:no-doc engine-made!
-  "Registers `x`, made by the engine, as kind `k` (:cancelled, :closed,
-   :lexical); returns `x`."
+  "Registers `x`, made by the engine, as kind `k`; returns `x`."
   [x k]
   (wid-put! engine-made x k)
   x)
@@ -124,6 +125,13 @@
   "The kind `x` was registered with by `engine-made!`, else nil."
   [x]
   (when (some? x) (wid-lookup engine-made x)))
+
+(defn ^:no-doc condition?
+  "Whether `x` is an engine condition of kind `kind`: registered so by
+   `engine-made!`. Reads no data of `x`."
+  [x kind]
+  ;; `=`: CLJS keywords are not interned objects; no kind is no condition
+  (and (some? kind) (= kind (engine-kind x))))
 
 ;; ---------------------------------------------------------------------------
 ;; Lists (ArrayList / array): the operations rows.cljc's macros do not cover
@@ -237,7 +245,11 @@
    a holder of `lk` could wait for (B7)."
   [lk]
   #?(:clj (.lock ^java.util.concurrent.locks.ReentrantLock lk)
-     :cljs (if (aget lk 0) (throw (js/Error. "lock! on a held gate")) (aset lk 0 true)))
+     :cljs (if (aget lk 0)
+             (throw (engine-made! (ex-info "lock! on a held gate"
+                                           {:type :org.replikativ.spindel.core/invalid :reason :invariant})
+                                  :invalid))
+             (aset lk 0 true)))
   nil)
 (defn ^:no-doc unlock!
   #?(:clj {:inline (fn [lk] (let [t (with-meta (gensym "lk") {:tag 'java.util.concurrent.locks.ReentrantLock})]
@@ -361,19 +373,22 @@
 ;; ---------------------------------------------------------------------------
 ;; Weak handles (§1): a weak reference and a collection callback
 
+#?(:cljs
+   (defn- collected!
+     "Runs the collection action `f`. A late T19 may meet a released world or
+      a frozen basis: the collector has no caller to receive that refusal
+      (the JVM Cleaner also isolates its actions), so the engine's own
+      refusals are dropped and every other throw escapes."
+     [f]
+     (try (f)
+          (catch :default e
+            (when-not (or (condition? e :released) (condition? e :frozen))
+              (throw e))))))
+
 #?(:clj (def ^:private cleaner (delay (java.lang.ref.Cleaner/create)))
    :cljs (def ^:private registry
            (when (exists? js/FinalizationRegistry)
-             (js/FinalizationRegistry.
-              (fn [f]
-                (try (f)
-                     (catch :default e
-                       ;; A late T19 may meet a released world or a frozen
-                       ;; basis. The collector has no caller to receive that
-                       ;; refusal (the JVM Cleaner also isolates its actions).
-                       (let [data (ex-data e)]
-                         (when-not (or (:spindel/released data) (= :frozen (:spindel/invalid data)))
-                           (throw e))))))))))
+             (js/FinalizationRegistry. collected!))))
 
 (defn ^:no-doc on-collect!
   "Calls `f` after `x` is collected. `f` must not reference `x`."

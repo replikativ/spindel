@@ -164,7 +164,7 @@ that set it in `Z-ORIGIN`. A copy of the row in any other world drops
 
 **Write checks.** With `-Dspindel.check-writes=true` (test builds, JVM),
 `s!` and `gm` expand to a check that the world being processed owns the
-row's epoch. A violation throws `ex-info` with `:spindel/unowned-write`.
+row's epoch. A violation throws `::invalid :invariant` with the row (`:row-type`, `:row`, `:field`).
 World rows are not checked. The flag is read at macro expansion, so
 production code contains no check.
 
@@ -217,7 +217,7 @@ can read the row, nothing is saved.
    map at the fork has a copy of the row, use that copy's state at the fork
    ordinal. If the row is owned by that ancestor, use the row's state at the
    fork ordinal. If no entry applies, the reference fails lineage
-   (`:spindel/invalid :lineage`);
+   (`::invalid :lineage`);
 3. `version-of` returns a clone of the live row if its stamp ordinal is not
    newer than the fork ordinal, else the saved version covering that
    ordinal. It never returns the live row (F1). A missing version throws
@@ -402,13 +402,13 @@ references lives as long as any of them.
 the update function inside the world's gate (via `host-call!`) and commit.
 A fork shares the map by value: the cloned world row points to the same
 immutable map, and a host fork may replace it through `:init-state`
-(F7). A `Handle` stored in world state is refused (`:spindel/invalid
+(F7). A `Handle` stored in world state is refused (`::invalid
 :world-state`); store a `world-ref` instead.
 
 **Atoms (`W-ATOMS`).** A persistent map from atom ID to
 `[weak-wrapper value]`. The `RAtom` wrapper names an ID and a family, not a
 world: each operation acts on the current world of the same family, inside
-its gate, and fails with `:spindel/missing-state` if that world has no
+its gate, and fails with `::invalid :missing-state` if that world has no
 entry. The update function runs under the gate. When the value changes,
 watches are called synchronously under the gate, with no run active (they
 have no body or finalizer capability). Forks share the map by value.

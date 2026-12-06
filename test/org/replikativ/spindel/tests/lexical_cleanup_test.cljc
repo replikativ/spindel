@@ -25,7 +25,7 @@
 
 (deftest body-error-survives-throwing-finalizers
   (let [w (core/world {:slice-ms 0})
-        body (ex-info "body" {:spindel/cleanup-failures [:application-data]})
+        body (ex-info "body" {:type ::core/cleanup-failed :failures [:application-data]})
         inner (ex-info "inner" {})
         outer (ex-info "outer" {})
         seen (atom [])]
@@ -41,7 +41,7 @@
         (is failed?)
         (is (= [:inner :outer] @seen))
         (is (identical? body (ex-cause failure)))
-        (is (= [inner outer] (:spindel/cleanup-failures (ex-data failure))))))
+        (is (= [inner outer] (:failures (ex-data failure))))))
     (core/release-world! w)))
 
 (defn with-turns
@@ -152,7 +152,7 @@
                                (finally
                                  (let [result (try (core/await-finalization op)
                                                    (catch #?(:clj Throwable :cljs :default) e
-                                                     (if (:spindel/forked (ex-data e)) :forked :unexpected)))]
+                                                     (if (= ::core/forked (:type (ex-data e))) :forked :unexpected)))]
                                    (swap! events conj [(core/world-id (core/current-world)) result])))))
                   child (core/host-call! w (fn []
                                              (when queued? (@ack :ok))
@@ -187,7 +187,7 @@
                        (finally
                          (let [x (try (core/await-finalization op)
                                       (catch #?(:clj Throwable :cljs :default) e
-                                        (if (:spindel/forked (ex-data e)) :forked :other)))]
+                                        (if (= ::core/forked (:type (ex-data e))) :forked :other)))]
                            (swap! events conj x))))))
           (flush!))
         (is (= [:forked :ready :ready] @events))
@@ -420,7 +420,7 @@
             capability (atom nil) finish-resource (atom nil) ready (atom nil)
             refused? (fn [w] (try (engine/cleanup-operation w (fn [_ _])) false
                                   (catch #?(:clj Exception :cljs :default) e
-                                    (= :cleanup-operation (:spindel/invalid (ex-data e))))))
+                                    (= :cleanup-operation (:reason (ex-data e))))))
             start (fn [ok _]
                     (is (refused? child))
                     (reset! finish-resource ok)
@@ -464,7 +464,7 @@
     (core/with-world w
       (let [cold (spin (swap! events conj :demand))
             r (reply (task (try :body (finally (core/value-async cold (fn [_ _] (swap! events conj :callback)))))))]
-        (is (= :finalizer (:spindel/invalid (ex-data (first @r)))))
+        (is (= :finalizer (:reason (ex-data (first @r)))))
         (is (empty? @events))))
     (core/release-world! w)))
 
@@ -520,7 +520,7 @@
                              [:consume #(core/consume! p 0)]]]
             (let [r (reply (body w f))]
               (flush! r some?)
-              (is (= :finalizer (:spindel/invalid (ex-data (first @r)))) (name label))))
+              (is (= :finalizer (:reason (ex-data (first @r)))) (name label))))
           (core/release-world! instance)
           (core/dispose! p)
           (core/release-world! w)
@@ -560,7 +560,7 @@
           (let [ran (atom false)
                 result (reply (clause w #(submit target (fn [] (reset! ran true)))))]
             (flush! result some?)
-            (is (= :finalizer (:spindel/invalid (ex-data (first @result)))))
+            (is (= :finalizer (:reason (ex-data (first @result)))))
             (is (false? @ran))))
         (core/release-world! w)
         (flush! w)))))
@@ -623,7 +623,7 @@
                             (core/cancel-task! native)
                             (flush!))
                   refused! (fn []
-                             (is (= :await-finalization (:spindel/invalid (ex-data (first (observe))))) (name last-event))
+                             (is (= :await-finalization (:reason (ex-data (first (observe))))) (name last-event))
                              (is (zero? @starts)))]
               (flush!)
               (reset! during-start (fn [] (detach!) (@settle :done) (refused!)))
@@ -675,7 +675,7 @@
                                   (finally
                                     (try (binding [*cleanup-test-binding* :inside] (core/await-finalization op))
                                          (catch #?(:clj Throwable :cljs :default) e
-                                           (swap! seen conj [(:spindel/invalid (ex-data e)) *cleanup-test-binding*])))
+                                           (swap! seen conj [(:reason (ex-data e)) *cleanup-test-binding*])))
                                     (swap! seen conj *cleanup-test-binding*))))))]
         (flush!)
         (is (= [[:finalizer :outside] :outside] @seen))
@@ -837,16 +837,16 @@
             (#{:abandon :dispose} op)
             (if local?
               (do (is (= [:body false] @result)) (is (= :abandoned @(:state pub))))
-              (do (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
+              (do (is (= :lineage (some-> @result first ex-data :reason)))
                   (is (= :pending @(:state pub)))))
             (= op :release)
             (let [handles (atom nil)]
-              (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
+              (is (= :lineage (some-> @result first ex-data :reason)))
               (engine/host! owner #(reset! handles (rows/gl (engine/row-of target) rows/HANDLES)))
               (flush! handles some?)
               (is (= 1 @handles)))
             :else
-            (do (is (= :finalizer (some-> @result first ex-data :spindel/invalid)) (name op))
+            (do (is (= :finalizer (some-> @result first ex-data :reason)) (name op))
                 (is (= :pending @(:state pub)) (name op))
                 (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
                 (is (nil? @(:task session)))
@@ -879,7 +879,7 @@
                   removed (reply (run-finally w #(remove-watch ref :test)))]
               (flush! registered some?)
               (flush! removed some?)
-              (is (= :finalizer (some-> @registered first ex-data :spindel/invalid)))
+              (is (= :finalizer (some-> @registered first ex-data :reason)))
               (is (= [:body false] @removed))
               (write 3)
               (is (= [1 2] @seen))))
@@ -1019,8 +1019,8 @@
           (is (nil? (handles w)) (name mode))
           (if (= mode :cleaner)
             (do (is (= 1 (count @actions))) ((first @actions)) ((first @actions)))
-            (do (is (true? (:spindel/released (ex-data (try (core/value-async s (fn [_ _])) nil
-                                                            (catch #?(:clj Throwable :cljs :default) e e))))))
+            (do (is (true? (= ::core/released (:type (ex-data (try (core/value-async s (fn [_ _])) nil
+                                                                   (catch #?(:clj Throwable :cljs :default) e e)))))))
                 (is (nil? (core/release! s)) "idempotent")))
           (flush!)
           (is (nil? (handles w)))
@@ -1043,7 +1043,7 @@
 
 (defn- released-call? [f]
   (try (f) false
-       (catch #?(:clj Throwable :cljs :default) e (true? (:spindel/released (ex-data e))))))
+       (catch #?(:clj Throwable :cljs :default) e (true? (= ::core/released (:type (ex-data e)))))))
 
 (deftest explicit-release-always-checks-host-admission
   (with-turns

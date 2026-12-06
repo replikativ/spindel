@@ -197,7 +197,7 @@
     (core/release-world! w)
     (let [[k e] (deref result 1000 ::timeout)]
       (is (= :err k))
-      (is (:spindel/released (ex-data e))))))
+      (is (= ::core/released (:type (ex-data e)))))))
 
 (deftest a-fork-released-by-its-owner-ends-abandoned
   ;; an activated instance is owned by the session's root: releasing the
@@ -339,7 +339,7 @@
                                                     (core/release-world! (:savepoint/world e))
                                                     (is (wait-until #(core/released? w)))
                                                     (swap! es conj [:result (core/get-in-world (:savepoint/world e) [:x])]))
-                                   sp/abandoned-site (fn [e] (swap! es conj [:abandoned (:spindel/released (ex-data (:savepoint/payload e)))]))}})]
+                                   sp/abandoned-site (fn [e] (swap! es conj [:abandoned (= ::core/released (:type (ex-data (:savepoint/payload e))))]))}})]
      (sp/start! s #(task 42))
      (is (wait-until #(seq @es)))
      (is (= [[:abandoned true]] @es)))))
@@ -389,7 +389,7 @@
                                                     (wait-until #(core/released? w))
                                                     (try (core/get-in-world (:savepoint/world e) [:x])
                                                          (catch Exception x (throw (ex-info "handler failed" {} x)))))
-                                   sp/abandoned-site (fn [e] (swap! es conj (:spindel/released (ex-data (:savepoint/payload e)))))}})]
+                                   sp/abandoned-site (fn [e] (swap! es conj (= ::core/released (:type (ex-data (:savepoint/payload e))))))}})]
      (sp/start! s #(task 42))
      (is (wait-until #(seq @es)))
      (is (= [true] @es)))))

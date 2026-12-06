@@ -70,7 +70,7 @@
     (let [x (core/signal 100)
           a (task (inc (core/savepoint :now 4)))
           _ (core/value a 1000 :timeout)
-          c (task (try (core/savepoint :hold :c) (catch Exception e (if (:spindel/forked (ex-data e)) :forked :other))))
+          c (task (try (core/savepoint :hold :c) (catch Exception e (if (= :org.replikativ.spindel.core/forked (:type (ex-data e))) :forked :other))))
           b (task (+ (core/savepoint :choose :b) (iv/get-new (track x))))
           _ (core/value (core/signal 0) 200 nil)
           p (get @pubs :b)

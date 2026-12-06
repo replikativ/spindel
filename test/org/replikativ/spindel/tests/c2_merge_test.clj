@@ -20,7 +20,7 @@
 
 (defn- sealed-refusal [f]
   (try (f) :accepted
-       (catch clojure.lang.ExceptionInfo e (if (:spindel/sealed (ex-data e)) :sealed (throw e)))))
+       (catch clojure.lang.ExceptionInfo e (if (= ::core/sealed (:type (ex-data e))) :sealed (throw e)))))
 
 (deftest a-sealed-world-refuses-host-changes-and-admissions
   (checked

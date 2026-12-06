@@ -101,16 +101,16 @@
                               ["computation" (sp/spin 1) :computation]
                               ["task" (sp/task 1) :task]]]
         (let [data (refusal (fn [] (sp/map inc x)))]
-          (is (= :sequence (:spindel/invalid data)) label)
+          (is (= :sequence (:reason data)) label)
           (is (= kind (:kind data)) label)))
-      (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/map inc (->Foreign))))))
+      (is (= :sequence (:reason (refusal (fn [] (sp/map inc (->Foreign))))))
           "a record implementing PAsyncSeq is not read as map entries")
       (doseq [x [42 :k (atom 1) #?(:clj (Object.) :cljs #js {})]]
-        (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/filter any? x))))) (pr-str x)))
+        (is (= :sequence (:reason (refusal (fn [] (sp/filter any? x))))) (pr-str x)))
       (let [unprintable (reify Object (toString [_] (throw (ex-info "printed" {}))))]
-        (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/map inc unprintable)))))
+        (is (= :sequence (:reason (refusal (fn [] (sp/map inc unprintable)))))
             "the refusal names the type, it does not print the value")
-        (is (= :org.replikativ.spindel.core/unsafe-transducer
+        (is (= ::sp/unsafe-transducer
                (:type (try (sp/comp unprintable) nil (catch #?(:clj Exception :cljs :default) e (ex-data e)))))))
       (let [p (sp/position s)]
         (sp/append! s 1) (sp/append! s 2) (sp/close! s)

@@ -17,8 +17,8 @@
   (try (f) :accepted
        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
          (let [d (ex-data e)]
-           (cond (:spindel/sealed d) :sealed
-                 (:spindel/released d) :released
+           (cond (= ::core/sealed (:type d)) :sealed
+                 (= ::core/released (:type d)) :released
                  :else (throw e))))))
 
 (defn- id-of [c] (rw/g (engine/row-of c) rw/ID))
@@ -153,7 +153,7 @@
          (#'engine/process! w)
          (is (= :returned (deref rerun 2000 ::timeout)))
          (is (= [false] (reruns w (id-of sig))))
-         (is (= :rerun (:spindel/invalid (try (core/rerun! sig) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))))
+         (is (= :rerun (:reason (try (core/rerun! sig) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))))
              "bound: refused at the call")
          (is (= [false] (reruns w (id-of sig))) "no item for the bound call"))
        (core/release-world! w))))

@@ -37,7 +37,7 @@ Use `(sp/register-effect! qualified-symbol handler)` when defining the callable 
 | `[:savepoint site payload]` | Publish a [savepoint](savepoints.md) at `site`, with no address. |
 | `[:savepoint site payload {:address a}]` | Publish a savepoint at `site` with address `a`; `savepoint/publish-op` builds it. |
 
-Any other value settles `:spindel/invalid :effect` through the body's error path. With no handler for `site`, a savepoint op evaluates to `payload` itself. The address travels beside the payload: a raw handler reads `(:address pub)`, a session handler `:savepoint/address`.
+Any other value settles `::sp/invalid :effect` through the body's error path. With no handler for `site`, a savepoint op evaluates to `payload` itself. The address travels beside the payload: a raw handler reads `(:address pub)`, a session handler `:savepoint/address`.
 
 The context supplies `:effect`, the stable compiled `:site`, `:frame`, `:key`, and `:path`. For addresses, pass the context to `savepoint/address`. `:run` is an opaque token for the current run: it is never nil, stays equal throughout one run, and differs between successive runs of the same frame in a world. Compare it only with `=`, because its representation is unspecified. A computation that reruns from a changed read does not execute the effects before that read again, so their results, including any token they returned, come from the earlier run. `:effect-index` is diagnostic only. A handler executes inside a world slice. Return promptly and use `:external` for callback-driven work.
 

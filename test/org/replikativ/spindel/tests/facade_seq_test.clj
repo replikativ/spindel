@@ -183,7 +183,7 @@
     (try
       (let [p (sp/with-world a (sp/from-coll [17]))]
         (doseq [f [#(sp/sequence p) #(sp/map identity p) #(sp/take 0 p)]]
-          (is (= :lineage (:spindel/invalid (try (sp/with-world b (f)) nil (catch Exception e (ex-data e)))))))
+          (is (= :lineage (:reason (try (sp/with-world b (f)) nil (catch Exception e (ex-data e)))))))
         (is (= [17] (sp/with-world a (sp/value (sp/into [] (sp/map identity p)) 2000 ::timeout)))))
       (finally (sp/release-world! a) (sp/release-world! b)))))
 
@@ -198,10 +198,10 @@
     (try
       (sp/release-world! w)
       (is (wait-until #(nil? (engine/anchor-world p))) "its world completed")
-      (is (:spindel/released (try (sp/sequence p) nil (catch Exception e (ex-data e))))
+      (is (= ::sp/released (:type (try (sp/sequence p) nil (catch Exception e (ex-data e)))))
           "no world selected: refused at construction")
-      (is (= :lineage (:spindel/invalid (try (sp/with-world before (sp/sequence p)) nil
-                                             (catch Exception e (ex-data e)))))
+      (is (= :lineage (:reason (try (sp/with-world before (sp/sequence p)) nil
+                                    (catch Exception e (ex-data e)))))
           "a fork made before the position does not inherit it")
       (is (= [2] (sp/with-world after (sp/value (sp/into [] (sp/drop 1 p)) 2000 ::timeout)))
           "a fork made after it inherits it, also once its own world completed")

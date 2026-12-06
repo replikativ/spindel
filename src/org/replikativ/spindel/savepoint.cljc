@@ -79,7 +79,7 @@
    what it is resumed with; to `payload` itself when no handler matches,
    inside a session or not."
   [& _]
-  (throw (ex-info "savepoint outside a body" {})))
+  (throw (engine/invalid-ex :outside-body "savepoint outside a body")))
 
 (defn address
   "The address of an effect occurrence: an explicit `id`, else `[frame key]`
@@ -111,8 +111,8 @@
  `savepoint
  (fn [args]
    (when-not (<= 2 (count args) 3)
-     (throw (ex-info "savepoint takes [site payload] or [site payload opts]"
-                     {:spindel/invalid :savepoint :reason :arity :arguments (count args)})))
+     (throw (engine/invalid-ex :effect "savepoint takes [site payload] or [site payload opts]"
+                               {:op `savepoint :expected [2 3] :actual (count args)})))
    (engine/options :savepoint #{:id} (nth args 2 nil))))
 
 ;; ---------------------------------------------------------------------------
@@ -228,7 +228,7 @@
 (defn- released? [w]
   (try (engine/get-in-world w [::probe]) false
        (catch #?(:clj Throwable :cljs :default) e
-         (if (:spindel/released (ex-data e)) true (throw e)))))
+         (if (hs/condition? e :released) true (throw e)))))
 
 (defn- unless-released
   "`(f)`, an operation on world `w` alone; a refusal because `w` was released
@@ -239,11 +239,11 @@
   ([f]
    (try (f)
         (catch #?(:clj Throwable :cljs :default) e
-          (when-not (:spindel/released (ex-data e)) (throw e)))))
+          (when-not (hs/condition? e :released) (throw e)))))
   ([w f]
    (try (f)
         (catch #?(:clj Throwable :cljs :default) e
-          (when-not (and (:spindel/released (ex-data e)) (released? w)) (throw e))))))
+          (when-not (and (hs/condition? e :released) (released? w)) (throw e))))))
 
 (defn- handlers-now
   "`w`'s handler table, or `fallback` once `w` is released (its state is
@@ -251,7 +251,7 @@
   [w fallback]
   (try (engine/get-in-world w [:savepoint/handlers])
        (catch #?(:clj Throwable :cljs :default) e
-         (if (:spindel/released (ex-data e)) fallback (throw e)))))
+         (if (hs/condition? e :released) fallback (throw e)))))
 
 (defn- given-back?
   "Whether the session gave `w` back itself (`release-world!`, `abandon!`,
@@ -263,9 +263,14 @@
 
 (defn- released-refusal
   "The ::released refusal `e` carries, itself or as one of its causes (a
-   handler may wrap what it caught), or nil."
+   handler may wrap what it caught), or nil. The walk stops at the first
+   object it already visited: a handler's causes may form a cycle."
   [e]
-  (some #(when (:spindel/released (ex-data %)) %) (take-while some? (iterate ex-cause e))))
+  (loop [x e seen []]
+    (cond
+      (or (nil? x) (some #(identical? x %) seen)) nil
+      (hs/condition? x :released) x
+      :else (recur (ex-cause x) (conj seen x)))))
 
 (defn- dispatch-terminal!
   "Delivers the end of `w`'s computation to its handler for `site`. A world
@@ -328,12 +333,12 @@
                        (when (compare-and-set! done false true)
                          (dispatch-terminal! s w hs0
                                              (cond (not err?) result-site
-                                                   (or (engine/cancelled? v) (:spindel/released (ex-data v))) abandoned-site
+                                                   (or (hs/condition? v :cancelled) (hs/condition? v :released)) abandoned-site
                                                    :else error-site)
                                              v))))]
     (try (engine/observe! t (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (if (:spindel/released (ex-data e)) (complete-now #(f [e true])) (throw e))))))
+           (if (hs/condition? e :released) (complete-now #(f [e true])) (throw e))))))
 
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint
@@ -382,7 +387,7 @@
       w
       (fn []
         (when (session w)
-          (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists})))
+          (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists :operation :open!})))
         (let [s (->Session w (atom nil)
                            (atom {:phase :open :admitted 0 :worlds {} :waiters []})
                            (atom {}) (atom []))]
@@ -402,7 +407,7 @@
     s :start
     (fn []
       (when-not (engine/claim-body-state! (:task s) nil ::starting)
-        (throw (ex-info "A savepoint session runs one computation" {:type ::already-started})))
+        (throw (ex-info "A savepoint session runs one computation" {:type ::already-started :operation :start!})))
       (let [root (:root s)
             hs (handlers-now root nil)
             t (engine/with-world root (f))]
@@ -568,7 +573,7 @@
           (try (engine/activate! w v)
                (engine/host! w (fn [] (watch-world-end! s w hs)))
                (catch #?(:clj Throwable :cljs :default) e
-                 (if (:spindel/released (ex-data e)) (watch-world-end! s w hs) (throw e))))))
+                 (if (hs/condition? e :released) (watch-world-end! s w hs) (throw e))))))
       (engine/resume! pub v))
     nil))
 
@@ -663,7 +668,7 @@
             (try
               (engine/host! root detach)
               (catch #?(:clj Throwable :cljs :default) e
-                (finish (if (:spindel/released (ex-data e)) [:ok nil] [:error e]))))))
+                (finish (if (hs/condition? e :released) [:ok nil] [:error e]))))))
          nil)))))
 
 (defn close-op

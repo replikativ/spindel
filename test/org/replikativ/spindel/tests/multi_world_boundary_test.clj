@@ -32,7 +32,7 @@
 
 (defn- refusal [f]
   (try (f) :accepted
-       (catch clojure.lang.ExceptionInfo e (or (:spindel/invalid (ex-data e)) :refused))))
+       (catch clojure.lang.ExceptionInfo e (or (:reason (ex-data e)) :refused))))
 
 ;; ---------------------------------------------------------------------------
 ;; 1. World isolation
@@ -65,7 +65,7 @@
   `(core/with-world ~w
      (core/value (task (try ~form :accepted
                             (catch clojure.lang.ExceptionInfo e#
-                              (or (:spindel/invalid (ex-data e#)) :refused))))
+                              (or (:reason (ex-data e#)) :refused))))
                  3000 ::timeout)))
 
 (deftest a-watch-through-a-foreign-handle-is-refused
@@ -365,7 +365,7 @@
                                 (nil? @interloper))
                        (let [[_ r] (daemon #(try (core/unseal! child) (core/write! cs 99) :written
                                                  (catch clojure.lang.ExceptionInfo e
-                                                   (if (:spindel/released (ex-data e)) :refused (throw e)))))]
+                                                   (if (= ::core/released (:type (ex-data e))) :refused (throw e)))))]
                          (reset! interloper r)
                          ;; give it the time to commit, if it can
                          (deref r 300 nil)))
@@ -412,7 +412,7 @@
                                                         (core/write! child-first :late)
                                                         :written))
                                (catch clojure.lang.ExceptionInfo e
-                                 (if (:spindel/released (ex-data e)) :released e)))])))
+                                 (if (= ::core/released (:type (ex-data e))) :released e)))])))
         (add-watch second-signal ::second (fn [_ _ old new] (swap! seen conj [old new])))
         (is (true? (core/merge! parent child)))
         (is (= [[:old-first :new-first :new-second :released] [:old-second :new-second]] @seen))
@@ -430,7 +430,7 @@
         fsigs (vec (for [[i fs] (map-indexed vector forks)] (mapv #(core/in-world % (sigs i)) fs)))
         failures (atom [])
         ok? (fn [e] (and (instance? clojure.lang.ExceptionInfo e)
-                         (some #(contains? (ex-data e) %) [:spindel/released :spindel/sealed :spindel/invalid])))
+                         (contains? #{::core/released ::core/sealed ::core/invalid} (:type (ex-data e)))))
         guarded (fn [f] (try (f) (catch Throwable e (when-not (ok? e) (swap! failures conj e)))))]
     ;; nested entries: a callback of each fork of the first family writes into
     ;; a fork of the second (one direction: no write ping-pong between them)
