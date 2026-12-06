@@ -86,3 +86,67 @@
         (is (= :returned (try (core/on-joined t #(deliver joined true)) :returned
                               (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
       (is (true? (deref joined 2000 false)) "joined: the task is complete"))))
+
+(defn- entries [w tag]
+  (keep (fn [{:keys [item accepted reason]}] (when (= tag (first item)) [accepted reason])) (verify/log w)))
+
+(deftest the-cleanup-exception-is-per-command
+  ;; Z#40: a finalizer of a cancelled run after T21 still delivers; it may
+  ;; not invalidate a computation, detach a task or append to a stream: each
+  ;; is the refused command (:released), not a throw
+  (let [w (core/world {:verify? true})
+        d (core/deferred w)
+        st (core/stream w)
+        c (core/with-world w (spin 1))
+        t2 (core/with-world w (task (await (core/deferred))))
+        out (promise)
+        status (fn [f] (try (f) (catch Exception e [(:type (ex-data e)) (:reason (ex-data e))])))
+        _ (core/with-world w
+            (task (try (await (core/deferred))
+                       (finally
+                         (deliver out [(status #(core/deliver! d :fin))
+                                       (status #(core/rerun! c))
+                                       (status #(core/detach! t2))
+                                       (status #(core/append! st 1))])))))]
+    (Thread/sleep 50)
+    (core/release-world! w)
+    (is (= [true false false false] (deref out 2000 ::timeout)))
+    ;; the delivery reaches a row nothing retains after T21: no item (Z#40)
+    (is (= [[false :released]] (entries w :rerun)))
+    (is (= [[false :released]] (entries w :detach)))
+    (is (= [[false :released]] (entries w :append)))))
+
+(deftest sealed-activation-and-detach
+  (testing "activate! of a sealed unborn instance: refused at admission"
+    (let [[w i] (instance)]
+      (core/seal! i)
+      (is (= ::core/sealed (try (core/activate! i 1) :returned (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+      (is (true? (core/sealed? i)))
+      (core/release-world! w)))
+  (testing "... and in the item when the seal landed while it was queued"
+    (let [[w i] (instance)
+          lk (rw/g i rw/W-LOCK)]
+      (hs/lock! lk)
+      (let [sealing (future (core/seal! i))
+            _ (is (wait-until #(= 1 (queued i))))
+            r (future (core/activate! i 1))]
+        (is (wait-until #(= 2 (queued i))))
+        (hs/unlock! lk)
+        (#'engine/process! i)
+        (deref sealing 2000 nil)
+        (is (nil? (deref r 2000 ::timeout)))
+        (is (= [false :sealed] ((juxt :accepted :reason) (last (verify/log i)))))
+        (core/release-world! w))))
+  (testing "detach! in a sealed world from the host: refused at admission"
+    (let [w (core/world {:verify? true})
+          t (core/with-world w (task (await (core/deferred))))]
+      (core/seal! w)
+      (is (= ::core/sealed (try (core/detach! t) :returned (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+      (core/unseal! w)
+      (core/release-world! w)))
+  (testing "an unborn instance without a pending ID: :missing"
+    (let [[w i] (instance)]
+      (aset ^objects i rw/W-PENDING-ACT nil)
+      (is (false? (core/activate! i 1)))
+      (is (= :missing (:reason (last (verify/log i)))))
+      (core/release-world! w))))

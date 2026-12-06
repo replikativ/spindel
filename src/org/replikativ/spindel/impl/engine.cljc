@@ -8640,9 +8640,12 @@
    (§4.4) without the cleanup exception: true committed, false refused, nil
    queued and not decided during this call."
   [h s]
-  (require-body!)
   (admit-kind! h :detach)
   (let [w (command-world :detach h)]
+    ;; the lexical finalizer guard, except after T21: a finalizer's detach!
+    ;; is then the refused command (:released, no cleanup exception)
+    (when-not (g w rw/W-RELEASED) (require-body!))
+    (admit-change! w)
     (gated w
            (let [w (processing-world*)
                  ev (command-evidence w)
@@ -9865,13 +9868,15 @@
   "The savepoint resource `zid` as `w` holds it while armed: its own row, or
    one it inherited (dormant)."
   [w zid]
-  (let [zid (long zid)
-        ;; the armed set is keyed by ID; the dormant list is short
-        z (or (some-> (g w rw/W-ARMED) (hs/oset-get zid))
-              (loop [zs (seq (g w rw/W-DORMANT))]
-                (when zs
-                  (let [z (first zs)] (if (== (id-of z) zid) z (recur (next zs)))))))]
-    (when (and z (== rw/Z-ARMED (gl (peek-row w z) rw/Z-PHASE))) z)))
+  ;; an unborn instance without a pending ID has none (activate!: :missing)
+  (when (some? zid)
+    (let [zid (long zid)
+          ;; the armed set is keyed by ID; the dormant list is short
+          z (or (some-> (g w rw/W-ARMED) (hs/oset-get zid))
+                (loop [zs (seq (g w rw/W-DORMANT))]
+                  (when zs
+                    (let [z (first zs)] (if (== (id-of z) zid) z (recur (next zs)))))))]
+      (when (and z (== rw/Z-ARMED (gl (peek-row w z) rw/Z-PHASE))) z))))
 
 (defn- sp-fire!
   "S2/S4 = T18 then T15: the savepoint fires `ok v` and joins."
@@ -10090,12 +10095,16 @@
   [w v]
   (require-body!)
   (require-world :activate w)
+  ;; C2: a sealed instance refuses at admission, and in the item when the
+  ;; seal landed while it was queued
+  (admit-change! w)
   (gated w
          (let [zid (g w rw/W-PENDING-ACT)
                refuse #(do (refuse! w [:resource-fire (or zid 0)] nil %) false)]
            (cond
              (g w rw/W-RELEASED) (refuse :released)
              (not (g w rw/W-UNBORN)) (refuse :born)
+             (host-sealed? w) (refuse :sealed)
              :else
              (if-let [z (sp-res w zid)]
                (do
