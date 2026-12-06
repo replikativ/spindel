@@ -549,6 +549,75 @@
           (is (true? err?))
           (is (:spindel/released (ex-data v)) (str v)))))))
 
+(defn- reservations [w]
+  (bit-and (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-count))
+
+(defn- held-executor []
+  (let [q (java.util.concurrent.LinkedBlockingQueue.)]
+    {:q q
+     :ex (reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
+     :run! #(loop [] (when-let [t (.poll q)] (.run ^Runnable t) (recur)))}))
+
+(deftest a-finish-reopened-for-queued-work-keeps-its-retry
+  ;; The finisher F (the release's turn) checks the queue (empty), then a
+  ;; reserved submitter S queues its item and leaves, then F closes the
+  ;; word. A submitter R arriving now is refused; F finds S's item and
+  ;; reopens. R (a bare host item: T21 released the world's handles)
+  ;; must leave no count behind: a count it adds and takes back
+  ;; later would consume the retry the next turn's deferred finish waits
+  ;; for, and the world would never finish (SF2).
+  (let [r (core/world)
+        s (core/with-world r (core/signal 0))
+        c (core/fork! r {:owner r})
+        hc (core/in-world c s)
+        admit @#'engine/admit-world!
+        close hs/submit-close!
+        leave hs/submit-leave!
+        s-thread (atom nil) s-admitted (promise) go-s (promise)
+        r-thread (atom nil) r-at-undo (promise) go-r (promise)
+        r-call (atom nil) s-call (atom nil)
+        close-armed (atom true)]
+    (with-redefs [engine/admit-world!
+                  (fn [w]
+                    (admit w)
+                    (when (and (identical? w c) (identical? @s-thread (Thread/currentThread)))
+                      (deliver s-admitted true)
+                      (deref go-s 5000 nil)))
+                  hs/submit-leave!
+                  (fn [a]
+                    (when (identical? @r-thread (Thread/currentThread))
+                      (deliver r-at-undo true)
+                      (deref go-r 5000 nil))
+                    (leave a))
+                  hs/submit-close!
+                  (fn [a]
+                    (if (and (identical? a (aget ^objects c (int rw/W-SUBMITTING)))
+                             (compare-and-set! close-armed true false))
+                      (do (deliver go-s true)        ; S queues its item and leaves
+                          (deref @s-call 5000 nil)
+                          (let [closed (close a)]
+                            (reset! r-call (future (reset! r-thread (Thread/currentThread))
+                                                   (try (core/host! c (fn [] :ran)) :accepted
+                                                        (catch clojure.lang.ExceptionInfo e
+                                                          (if (:spindel/released (ex-data e)) :released e)))))
+                            ;; R refused, or (entering a closed word) about to take its count back
+                            (within-5s #(or (realized? r-at-undo) (future-done? @r-call)))
+                            closed))
+                      (close a)))]
+      (reset! s-call (future (reset! s-thread (Thread/currentThread)) (core/write! hc 1)))
+      (is (deref s-admitted 5000 false) "S passed admission")
+      (core/release-world! c)
+      (is (= 1 (deref @s-call 5000 ::timeout)))
+      (do
+        (is (not @close-armed) "the close was forced")
+        ;; the next turn drains S's item and tries again
+        (when (realized? r-at-undo)
+          (within-5s #(or (finished? c) (finish-deferred? c)))
+          (deliver go-r true))
+        (is (= :released (deref @r-call 5000 ::timeout)))
+        (is (within-5s #(finished? c)) "the world finishes")
+        (is (zero? (reservations c)))))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent

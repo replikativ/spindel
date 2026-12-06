@@ -197,29 +197,61 @@
   (if k #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)) 0))
 ;; T21 finish reservation: the host submissions of a world between their
 ;; release check and their enqueue (or the gate), one atomic word. The count
-;; is in the low bits; `sub-want` marks a finish deferred for them, and
-;; `sub-closed` a finish that went ahead (later submissions are refused).
+;; is in the low bits; `sub-released` publishes T21 (later submissions are
+;; refused without touching the count), `sub-want` marks a finish deferred
+;; for the submissions in flight, and `sub-closed` a finish that went ahead.
 ;; Every transition is one read-modify-write of the word, so a submission
-;; and the finisher are ordered (no release flag read outside the gate).
-;; JS runs a submission to its enqueue without interruption: no word.
+;; and the finisher are ordered (no release flag read outside the gate). A
+;; refused entry only reads the word. JS runs a submission to its enqueue
+;; without interruption: no word.
+(def ^:const sub-released 0x1000000000000000)
 (def ^:const sub-want 0x2000000000000000)
 (def ^:const sub-closed 0x4000000000000000)
-(def ^:const sub-count 0x1fffffffffffffff)
+(def ^:const sub-count 0x0fffffffffffffff)
 (defn submissions [] #?(:clj (java.util.concurrent.atomic.AtomicLong.) :cljs nil))
+#?(:clj
+   (defn- submit-add!
+     "Increments the count unless the word has a bit of `refuse`: true when it
+      did. A refusal only reads the word."
+     [^java.util.concurrent.atomic.AtomicLong a ^long refuse]
+     (loop []
+       (let [v (.get a)]
+         (cond (not (zero? (bit-and v refuse))) false
+               (.compareAndSet a v (inc v)) true
+               :else (recur))))))
+#?(:clj
+   (defn submit-enter!
+     "Reserves a host submission; false (nothing reserved) once T21 was
+      published or the world finished."
+     [a]
+     (submit-add! a (bit-or sub-released sub-closed))))
+#?(:clj
+   (defn submit-hold!
+     "Reserves for an item admitted already (queued again): counted after
+      T21 too; false only once the world finished."
+     [a]
+     (submit-add! a sub-closed)))
 #?(:clj
    (defn submit-leave!
      "Ends a reservation: true when it was the last one a deferred finish
-      waited for; the caller then schedules a turn of the world."
+      waited for (the want is consumed); the caller then schedules a turn of
+      the world."
      [^java.util.concurrent.atomic.AtomicLong a]
      (let [v (.decrementAndGet a)]
-       (and (== v sub-want) (.compareAndSet a sub-want 0)))))
-#?(:clj
-   (defn submit-enter!
-     "Reserves a submission; false (nothing reserved) once the world finished."
-     [^java.util.concurrent.atomic.AtomicLong a]
-     (if (zero? (bit-and (.incrementAndGet a) sub-closed))
-       true
-       (do (submit-leave! a) false))))
+       (loop [v v]
+         (if (and (zero? (bit-and v sub-count)) (not (zero? (bit-and v sub-want))))
+           (if (.compareAndSet a v (bit-and-not v sub-want))
+             true
+             (recur (.get a)))
+           false)))))
+(defn submit-release!
+  "Publishes T21 in the word: later submissions are refused at entry."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong a a]
+            (loop []
+              (let [v (.get a)]
+                (when-not (.compareAndSet a v (bit-or v sub-released)) (recur)))))
+     :cljs nil))
 (defn submit-close!
   "The finisher, under the gate: true when no submission is in flight, and
    the word is closed; else the finish is marked deferred (the last
@@ -229,7 +261,7 @@
             (loop []
               (let [v (.get a)]
                 (if (zero? (bit-and v sub-count))
-                  (if (.compareAndSet a v sub-closed) true (recur))
+                  (if (.compareAndSet a v (bit-or sub-closed (bit-and v sub-released))) true (recur))
                   (if (.compareAndSet a v (bit-or v sub-want)) false (recur))))))
      :cljs true))
 (defn submit-reopen!

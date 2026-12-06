@@ -5756,6 +5756,7 @@
       refused: nothing stays reserved. A world that finished meanwhile
       refuses as released."
      [w]
+     ;; refused without touching the count once T21 was published
      (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex)))
      (try (admit-world! w)
           (catch Throwable t (unreserve! w) (throw t)))))
@@ -8028,7 +8029,10 @@
 
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (ex-info "T21 requires a close request" {})))
-  (s! w rw/W-RELEASED true))
+  (s! w rw/W-RELEASED true)
+  ;; later host submissions are refused at their reservation, without
+  ;; touching its count (`reserve!`)
+  (hs/submit-release! (g w rw/W-SUBMITTING)))
 
 (defn- scope-run
   "The run whose scope `s` is or lies under: the run of the nearest run
@@ -8744,8 +8748,9 @@
                     (if (nested-entry?)
                       ;; queued again after the outer gate: reserved meanwhile,
                       ;; so `lo` does not finish before the item runs (T21);
-                      ;; `lo` is in its turn here, so it has not finished
-                      (do (hs/submit-enter! (g lo rw/W-SUBMITTING))
+                      ;; `lo` is in its turn here, so it has not finished; held
+                      ;; also after T21, as the item was admitted before it
+                      (do (hs/submit-hold! (g lo rw/W-SUBMITTING))
                           (aadd! (g (aget (ctx) 4) rw/W-AFTER)
                                  (fn [] (hs/mpsc-add! (ingress lo) item) (unreserve! lo) (handoff! lo))))
                       (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))))]
