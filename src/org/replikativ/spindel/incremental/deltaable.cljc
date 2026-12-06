@@ -24,6 +24,7 @@
      (get-deltas dm))  ; => [{:delta :add :path [:b] :value 2}
                        ;;     {:delta :update :path [:users] :value [\"Alice\"] :old-value []}]"
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.deltaable.vector :as dvec]
             [org.replikativ.spindel.impl.deltaable.map :as dmap]
             [org.replikativ.spindel.impl.deltaable.set :as dset])
@@ -466,24 +467,86 @@
 ;; Delta Application - Apply deltas to collections
 ;; =============================================================================
 
+(defn- delta-ex
+  "::sp/invalid :delta for an op `apply-delta` refuses (D-V1)."
+  [op msg]
+  (hs/engine-made! (ex-info (str "apply-delta: " msg)
+                            {:type :org.replikativ.spindel.core/invalid :reason :delta :op op})
+                   :invalid))
+
+(defn- index? [k] (and (integer? k) (<= 0 k)))
+
+(defn- dvector? [x] (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) x))
+
+(defn- vec-insert [v k x]
+  (cond (>= k (count v)) (conj v x)
+        (dvector? v) (dvec/insert-at v k x)
+        :else (into (conj (subvec v 0 k) x) (subvec v k))))
+
+(defn- vec-remove [v k]
+  (if (dvector? v) (dvec/remove-at v k) (into (subvec v 0 k) (subvec v (inc k)))))
+
+(defn- vec-move [v i j]
+  (if (dvector? v)
+    (dvec/move-to v i j)
+    (let [x (nth v i) without (into (subvec v 0 i) (subvec v (inc i)))]
+      (into (conj (subvec without 0 j) x) (subvec without j)))))
+
+(defn- apply-at
+  "The single-level rule of `op` at `parent`, key `k` (D-V1)."
+  [op parent k delta]
+  (case op
+    :add (cond (vector? parent) (if (index? k)
+                                  (vec-insert parent k (:value delta))
+                                  (throw (delta-ex op "a vector :add needs an integer index >= 0")))
+               (map? parent) (assoc parent k (:value delta))
+               (set? parent) (conj parent (:value delta))
+               :else (throw (delta-ex op "an :add needs a vector, map or set parent")))
+    :remove (cond (vector? parent) (if (and (index? k) (< k (count parent)))
+                                     (vec-remove parent k)
+                                     (throw (delta-ex op "a vector :remove needs an index in [0, count)")))
+                  (map? parent) (dissoc parent k)
+                  (set? parent) (disj parent k)
+                  :else (throw (delta-ex op "a :remove needs a vector, map or set parent")))
+    :update (cond (vector? parent) (if (and (index? k) (< k (count parent)))
+                                     (assoc parent k (:value delta))
+                                     (throw (delta-ex op "a vector :update needs an index in [0, count)")))
+                  (map? parent) (assoc parent k (:value delta))
+                  :else (throw (delta-ex op "an :update needs a vector or map parent")))))
+
+(defn- addressable!
+  "Throws unless every key of `ks` leads into `coll`: a map containing it or
+   a vector index in range (Q10)."
+  [op coll ks]
+  (loop [x coll ks (seq ks)]
+    (when ks
+      (let [k (first ks)]
+        (cond (and (map? x) (contains? x k)) (recur (get x k) (next ks))
+              (and (vector? x) (index? k) (< k (count x))) (recur (nth x k) (next ks))
+              :else (throw (delta-ex op "a nested path needs every intermediate key present (Q10)")))))))
+
 (defn apply-delta
-  "Reducing function that applies a delta to a collection.
+  "Reducing function applying one shallow delta (the D-V1 vocabulary) to
+   `coll`, a plain collection or a deltaable wrapper (which records the
+   application through its own operations):
 
-   Supports:
-   - Plain collections (vectors, maps, sets)
-   - DeltaableVector/Map/Set (preserves delta tracking)
-   - Nested paths (uses assoc-in/update-in semantics)
+   | op | input | applied as |
+   |---|---|---|
+   | `{:delta :add :path [] :value x}` | a vector or set | `conj` |
+   | `{:delta :add :path [k] :value x}` | a vector (integer `k >= 0`), map, set | insert at `k` (at or past the end appends), `assoc`, `conj x` |
+   | `{:delta :remove :path []}` | any collection | `empty` |
+   | `{:delta :remove :path [k]}` | a vector (`0 <= k < count`), map, set | remove the index, `dissoc`, `disj` |
+   | `{:delta :update :path [] :value x}` | any value | `x` |
+   | `{:delta :update :path [k] :value x}` | a vector (`0 <= k < count`), map | `assoc` |
+   | `{:delta :move :from-path [i] :to-path [j]}` | a vector, `0 <= i, j < count` | remove `i`, insert so it ends at `j` |
+   | `{:delta :replace :value x}` | any value | `x` |
 
-   Delta formats:
-   {:delta :add/:remove/:update
-    :path [0] or [:users 0 :name]
-    :value new-value
-    :old-value old-value}  ; For :update/:remove
-
-   {:delta :move
-    :from-path [from-idx]
-    :to-path [to-idx]
-    :value element}  ; For vector reordering
+   `:old-value` and a `:move`'s `:value` are informative. A longer path
+   applies the single-level rule at its parent, `(get-in coll (pop path))`;
+   every intermediate key must be present: a map containing it or a vector
+   index in range (Q10). Anything else, including an unknown op or a
+   non-vector path, throws `{:type ::sp/invalid :reason :delta :op op}`
+   before any change.
 
    Example:
      (reduce d/apply-delta [] deltas)
@@ -491,95 +554,32 @@
   ([] [])  ; 0-arity: init
   ([coll] coll)  ; 1-arity: completion (identity)
   ([coll delta]  ; 2-arity: step
-   (let [path (:path delta)
-         value (:value delta)]
-     (case (:delta delta)
-       :add
-       (if (empty? path)
-        ;; Top-level add (conj)
-         (conj coll value)
-        ;; Nested add
-         (if (= 1 (count path))
-          ;; Single level
-           (let [k (first path)]
-             (cond
-               (vector? coll)
-               ;; Vector: insert at the index, as insert-at records it and
-               ;; the DOM discharge reads it. An index at or past the end
-               ;; appends, so a stream transduced from another vector (e.g.
-               ;; through filter-delta) still appends.
-               (if (and (integer? k) (<= 0 k) (< k (count coll)))
-                 (if (instance? #?(:clj DeltaableVector :cljs dvec/DeltaableVector) coll)
-                   (dvec/insert-at coll k value)
-                   (into (conj (subvec coll 0 k) value) (subvec coll k)))
-                 (conj coll value))
-               ;; Set: the path is the element
-               (set? coll) (conj coll value)
-               ;; Map: use key from path
-               :else (assoc coll k value)))
-          ;; Multi-level: use assoc-in
-           (assoc-in coll path value)))
-
-       :update
-       (if (empty? path)
-        ;; Top-level update (replace entire collection)
-         value
-        ;; Nested update
-         (if (= 1 (count path))
-          ;; Single level: use assoc
-           (assoc coll (first path) value)
-          ;; Multi-level: use assoc-in
-           (assoc-in coll path value)))
-
-       :remove
-       (if (empty? path)
-        ;; Top-level remove (clear collection)
-         (empty coll)
-        ;; Nested remove
-         (if (= 1 (count path))
-          ;; Single level: remove by index/key
-           (cond
-             (vector? coll)
-            ;; Vector: remove by creating new vector without item
-             (vec (concat (subvec coll 0 (first path))
-                          (subvec coll (inc (first path)))))
-
-             (map? coll)
-             (dissoc coll (first path))
-
-             (set? coll)
-             (disj coll (first path))
-
-             :else coll)
-          ;; Multi-level: use update-in with recursive remove
-           (update-in coll (butlast path)
-                      (fn [parent]
-                        (let [k (last path)]
-                          (cond
-                            (vector? parent)
-                            (vec (concat (subvec parent 0 k)
-                                         (subvec parent (inc k))))
-                            (map? parent) (dissoc parent k)
-                            (set? parent) (disj parent k)
-                            :else parent))))))
-
-       :move
-      ;; Move element within a vector from from-path to to-path
-       (let [from-idx (first (:from-path delta))
-             to-idx (first (:to-path delta))]
-         (if (vector? coll)
-           (let [element (nth coll from-idx)
-                ;; Remove from original position
-                 without-elem (into (subvec coll 0 from-idx) (subvec coll (inc from-idx)))
-                ;; Insert at new position
-                 result (into (conj (subvec without-elem 0 to-idx) element)
-                              (subvec without-elem to-idx))]
-             result)
-          ;; Non-vector: ignore move (doesn't make sense for maps/sets)
-           coll))
-
-      ;; Unknown delta type - return unchanged
-       coll))))  ; Close 2-arity body
+   (let [op (when (map? delta) (:delta delta))]
+     (case op
+       :replace (:value delta)
+       :move (let [from (:from-path delta) to (:to-path delta)
+                   n (when (vector? coll) (count coll))
+                   ok? (fn [p] (and (vector? p) (== 1 (count p)) (index? (nth p 0)) (< (nth p 0) n)))]
+               (if (and n (ok? from) (ok? to))
+                 (vec-move coll (nth from 0) (nth to 0))
+                 (throw (delta-ex op "a :move needs a top-level vector and indices in [0, count)"))))
+       (:add :remove :update)
+       (let [path (:path delta)]
+         (when-not (vector? path) (throw (delta-ex op "the :path must be a vector")))
+         (case (count path)
+           0 (case op
+               :add (if (or (vector? coll) (set? coll))
+                      (conj coll (:value delta))
+                      (throw (delta-ex op "a top-level :add needs a vector or set")))
+               :remove (if (coll? coll)
+                         (empty coll)
+                         (throw (delta-ex op "a top-level :remove needs a collection")))
+               :update (:value delta))
+           1 (apply-at op coll (nth path 0) delta)
+           (let [ks (pop path)]
+             (addressable! op coll ks)
+             (update-in coll ks #(apply-at op % (peek path) delta)))))
+       (throw (delta-ex op "unknown delta op"))))))
 
 (defn transduce-deltas
   "Transduce deltas through xf and apply to initial collection.
