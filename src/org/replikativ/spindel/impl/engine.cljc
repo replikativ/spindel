@@ -393,36 +393,38 @@
 ;; Option maps (Q2). Every entry point that takes options checks them
 ;; before it submits anything.
 
-(defn- option-error
-  "The refusal of the options map `opts` of the entry point `op`, or nil: a
-   non-map, a key outside `known` (`:reason :unknown-option`), on CLJS a
-   non-nil key of `jvm-only` (`:reason` the key). A key given as nil counts
-   as omitted."
-  [op known jvm-only opts]
-  (when (some? opts)
-    (if-not (map? opts)
-      (ex-info (str (name op) ": options must be a map") {:spindel/invalid op :reason :options})
-      (some (fn [[k v]]
-              (cond
-                (not (contains? known k))
-                (ex-info (str (name op) ": unknown option " (pr-str k))
-                         {:spindel/invalid op :reason :unknown-option :key k})
-                #?@(:cljs [(and (some? v) (contains? jvm-only k))
-                           (ex-info (str (name op) ": option " (pr-str k) " is JVM-only")
-                                    {:spindel/invalid op :reason k :key k})])
-                :else nil))
-            opts))))
-
 (defn ^:no-doc options
   "Q2: the options map `opts` of the entry point `op`, checked before any
-   submission and with its nil-valued keys dropped (nil means omitted).
-   Throws the refusal of `option-error`. `known` includes `jvm-only`."
+   submission, in one pass that also drops its nil-valued keys (nil means
+   omitted); `opts` itself when none is nil. Throws for a non-map
+   (`:reason :options`), a key outside `known` (`:reason :unknown-option`)
+   and, on CLJS, a non-nil key of `jvm-only` (`:reason` the key). `known`
+   includes `jvm-only`."
   ([op known opts] (options op known #{} opts))
   ([op known jvm-only opts]
-   (if-let [e (option-error op known jvm-only opts)]
-     (throw e)
-     (when opts
-       (reduce-kv (fn [m k v] (if (nil? v) (dissoc m k) m)) opts opts)))))
+   (cond
+     (nil? opts) nil
+     (not (map? opts))
+     (throw (ex-info (str (name op) ": options must be a map") {:spindel/invalid op :reason :options}))
+     :else
+     (reduce-kv (fn [m k v]
+                  (cond
+                    (not (contains? known k))
+                    (throw (ex-info (str (name op) ": unknown option " (pr-str k))
+                                    {:spindel/invalid op :reason :unknown-option :key k}))
+                    (nil? v) (dissoc m k)
+                    #?@(:cljs [(contains? jvm-only k)
+                               (throw (ex-info (str (name op) ": option " (pr-str k) " is JVM-only")
+                                               {:spindel/invalid op :reason k :key k}))])
+                    :else m))
+                opts opts))))
+
+(defn- option-error
+  "The refusal `options` throws for `opts`, or nil: a body effect delivers
+   it to its run."
+  [op known jvm-only opts]
+  (try (options op known jvm-only opts) nil
+       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e e)))
 
 ;; A turn's time slice (H2). JS: 5 ms, so a long drain yields to paint and
 ;; input. JVM: none by default; the drainer runs on its own thread, and the
