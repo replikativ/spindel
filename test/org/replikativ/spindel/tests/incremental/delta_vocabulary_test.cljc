@@ -358,3 +358,24 @@
                (is (= [:a :b] (iv/get-new (iv/merge-intervals p k)))))
              (finally (cstop) (stop) (sp/release-world! child))))
          (finally (sp/release-world! root))))))
+
+;; ---------------------------------------------------------------------------
+;; Review of #452
+
+(deftest a-missing-value-is-refused
+  ;; D-V1 requires :value on :add, :update and :replace; nil is a value
+  (doseq [[c dls] [[[:keep] [{:delta :replace} {:delta :add :path []} {:delta :add :path [0]}
+                             {:delta :update :path []} {:delta :update :path [0]}]]
+                   [{:a 1} [{:delta :add :path [:b]} {:delta :update :path [:a]}]]
+                   [#{1} [{:delta :add :path [2]} {:delta :add :path []}]]
+                   [{:xs [1]} [{:delta :add :path [:xs 0]} {:delta :update :path [:xs 0]}]]]
+          c [c (d/wrap-deltaable c)]
+          dl dls]
+    (is (= (refused (:delta dl)) (refusal #(d/apply-delta c dl))) (str (pr-str c) " " dl)))
+  (testing "an explicit nil applies"
+    (is (nil? (d/apply-delta [:keep] {:delta :replace :value nil})))
+    (is (nil? (d/apply-delta [:keep] {:delta :update :path [] :value nil})))
+    (is (= [nil :keep] (d/apply-delta [:keep] {:delta :add :path [0] :value nil})))
+    (is (= [nil] (d/unwrap-deltaable (d/apply-delta (d/deltaable-vector [:keep]) {:delta :update :path [0] :value nil}))))
+    (is (= {:a nil} (d/unwrap-deltaable (d/apply-delta (d/deltaable-map {:a 1}) {:delta :update :path [:a] :value nil}))))
+    (is (= #{nil 1} (d/unwrap-deltaable (d/apply-delta (d/deltaable-set #{1}) {:delta :add :path [nil] :value nil}))))))

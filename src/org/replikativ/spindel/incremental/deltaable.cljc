@@ -543,7 +543,8 @@
    | `{:delta :move :from-path [i] :to-path [j]}` | a vector, `0 <= i, j < count` | remove `i`, insert so it ends at `j` |
    | `{:delta :replace :value x}` | any value | `x` |
 
-   `:old-value` and a `:move`'s `:value` are informative. A longer path
+   `:add`, `:update` and `:replace` require `:value` (an explicit nil is a
+   value). `:old-value` and a `:move`'s `:value` are informative. A longer path
    applies the single-level rule at its parent, `(get-in coll (pop path))`;
    every intermediate key must be present: a map containing it or a vector
    index in range (Q10). Anything else, including an unknown op or a
@@ -557,6 +558,11 @@
   ([coll] coll)  ; 1-arity: completion (identity)
   ([coll delta]  ; 2-arity: step
    (let [op (when (map? delta) (:delta delta))]
+     (case op
+       (:add :update :replace)
+       (when-not (contains? delta :value)
+         (throw (delta-ex op "the op needs a :value (nil is a value)")))
+       nil)
      (case op
        :replace (:value delta)
        :move (let [from (:from-path delta) to (:to-path delta)
