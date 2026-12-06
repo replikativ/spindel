@@ -1985,7 +1985,7 @@ effect's handler is `(fn [args ctx] op)`, called inside the slice.
   is diagnostic, not contract.
 - *Ops.* `[:value v]`, `[:error e]`, `[:external f]`, `[:await h]`,
   `[:savepoint site payload]` and `[:savepoint site payload {:address a}]`
-  (the fourth element is nil or a map of `:address` alone). The
+  (the fourth element is nil or exactly `{:address a}`). The
   three-element savepoint op publishes with address nil, as the built-in
   `savepoint` effect does. Any other op settles `:spindel/invalid :effect`
   through the body's error path.

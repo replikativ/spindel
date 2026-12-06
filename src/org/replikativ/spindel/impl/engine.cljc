@@ -9781,7 +9781,7 @@
 (defn- effect-op
   "R3: `op`, a registered effect handler's result, as `[tag x y address]`
    when it is one of the frozen vocabulary (`register-effect!`), else nil.
-   A savepoint op's fourth element is nil or a map of `:address` alone."
+   A savepoint op's fourth element is nil or exactly `{:address a}`."
   [op]
   (when (vector? op)
     (let [n (count op)]
@@ -9791,7 +9791,7 @@
                      3 [:savepoint (nth op 1) (nth op 2) nil]
                      4 (let [opts (nth op 3)]
                          (when (or (nil? opts)
-                                   (and (map? opts) (every? #{:address} (keys opts))))
+                                   (and (map? opts) (== 1 (count opts)) (contains? opts :address)))
                            [:savepoint (nth op 1) (nth op 2) (:address opts)]))
                      nil)
         nil))))

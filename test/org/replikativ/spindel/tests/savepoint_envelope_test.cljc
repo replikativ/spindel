@@ -132,7 +132,7 @@
   (in-world
    (fn [w done]
      (core/with-world w
-       (let [bad [[:savepoint :s 1 {:addr 1}] [:savepoint :s 1 :x] [:savepoint :s]
+       (let [bad [[:savepoint :s 1 {:addr 1}] [:savepoint :s 1 {}] [:savepoint :s 1 :x] [:savepoint :s]
                   [:savepoint :s 1 {:address :a} 5] [:value 1 2] [:await] [] :value nil]]
          (settle-all (into (mapv #(task (returns %)) bad)
                            [(task (returns [:savepoint :s 1 nil]))
