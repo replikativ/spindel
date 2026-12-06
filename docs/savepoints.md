@@ -53,7 +53,7 @@ Handlers can subscribe to `savepoint/result-site`, `savepoint/error-site`, and `
 
 `(savepoint/savepoint site payload {:id address})` supplies an explicit address. The default uses the engine's frame and occurrence key. `sp/with-path` prefixes the address with its path. Explicit addresses are useful when a trace must identify the same program point after code moves. Use unique addresses within each trace.
 
-`org.replikativ.spindel.trace/run` executes a session under a policy and records its site decisions. Supply `:anchor?` to choose which sites to retain or `:until` to stop at a pending site. `trace/replay` starts an independent execution from a retained anchor and applies a policy from there. Both return partial-cps operations. `trace/release!` gives back retained worlds and anchors, with an optional retained trace for anchors shared with another result.
+`org.replikativ.spindel.trace/run` executes a session under a policy and records its site decisions. Supply `:anchor?` to choose which sites to retain or `:until` to stop at a pending site. `trace/replay` starts an independent execution from a retained anchor and applies a policy from there. Both return partial-cps operations. `trace/release!` gives back retained worlds and anchors, with an optional retained trace for anchors shared with another result. `trace/anchor-id` names an anchor by an opaque value compared with `=`; it holds neither the anchor's publication nor its world.
 
 ## Infer a latent value with Foerster
 

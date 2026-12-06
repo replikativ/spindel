@@ -199,11 +199,36 @@
   (let [wanted (set addresses)]
     (first (filter wanted (:trace/order trace)))))
 
+;; Numbers only (§3): the family rank, the publishing world's id and the
+;; act id, fixed at publication. No publication, world or address: an
+;; address is application data and may hold a world.
+(deftype ^:no-doc AnchorId [rank origin act]
+  #?@(:clj [Object
+            (equals [this o]
+                    (or (identical? this o)
+                        (and (instance? AnchorId o)
+                             (== rank (.-rank ^AnchorId o))
+                             (== origin (.-origin ^AnchorId o))
+                             (== act (.-act ^AnchorId o)))))
+            (hashCode [_] (hash [rank origin act]))]
+      :cljs [IEquiv
+             (-equiv [this o]
+                     (or (identical? this o)
+                         (and (instance? AnchorId o)
+                              (== rank (.-rank ^AnchorId o))
+                              (== origin (.-origin ^AnchorId o))
+                              (== act (.-act ^AnchorId o)))))
+             IHash
+             (-hash [_] (hash [rank origin act]))]))
+#?(:clj (doseq [v [#'->AnchorId]] (alter-meta! v assoc :no-doc true)))
+
 (defn anchor-id
-  "The identity of an anchor. Two traces that share an upstream entry share
-  its anchor."
+  "The identity of an anchor, an opaque value compared with `=`. Two traces
+  that share an upstream entry share its anchor. It retains neither the
+  anchor's publication nor its world."
   [anchor]
-  [(::sp/pub anchor) (:savepoint/address anchor)])
+  (let [[rank origin act] (engine/publication-identity (::sp/pub anchor))]
+    (AnchorId. rank origin act)))
 
 (defn release!
   "Gives back what `trace` holds that `retained` (another trace, or nil)

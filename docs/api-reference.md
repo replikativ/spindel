@@ -8,13 +8,15 @@ The public API is one namespace, `org.replikativ.spindel.core`, used under the a
 
 It covers worlds, reactive computation and suspension, sequences, combinators and pub/sub. Several of its names (`map`, `filter`, `take`, `reduce`, `into`, `merge`, `comp`, `atom`, `await`, …) shadow `clojure.core`, so use it through the alias rather than `:refer :all`. Its functions are the implementation's own and its macros forward to the implementation's, so `sp/spin` compiles exactly as the engine's `spin` does. The docstrings give complete arities. Other namespaces below are relative to `org.replikativ.spindel`.
 
+Values returned by `sp` and library functions are opaque unless this reference lists their keys. Do not store engine internals reached by reflection or interop; their identity can keep storage alive.
+
 ## Worlds and host access
 
 | API in `sp` | Use |
 |---|---|
 | `world`, `with-world`, `current-world` | Create a world, select it for host-side creation (`(sp/with-world w body…)`), or get the effective current world. The world var itself is not part of the API. |
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
-| `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
+| `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. A ref taken while its object exists compares `=` to every such ref of it, also through a fork's alias; one taken before the object's creation committed equals only itself. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
 | `release-world!`, `on-complete` | Request release of a world or fork (returns nil), or observe completion after its cleanup and dependent world shutdown. Rows left are reported by `diagnostics/census`. |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |

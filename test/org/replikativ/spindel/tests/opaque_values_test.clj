@@ -6,7 +6,8 @@
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.incremental.deltaable :as d]
-            [org.replikativ.spindel.savepoint :as sp])
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace])
   (:import [java.lang.ref WeakReference]
            [org.replikativ.spindel.savepoint Session]))
 
@@ -175,3 +176,51 @@
         (is (= ::sp/session-closing
                (:type (ex-data (try (sp/next-seed! s w ::k) nil (catch clojure.lang.ExceptionInfo e e)))))))
       (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; anchor-id
+
+(deftest anchor-ids-are-equal-for-a-shared-anchor
+  (let [w (core/world)
+        got (atom [])
+        s (sp/open! w {:handlers {:s (fn [x] (swap! got conj x))}})
+        t (sp/start! s #(task (+ (sp/savepoint :s 1 {:id :a}) (sp/savepoint :s 2 {:id :b}))))]
+    (try
+      (is (wait-until #(= 1 (count @got))))
+      (let [a (first @got)
+            id (trace/anchor-id a)
+            copy (sp/fork! a)]
+        (is (= id (trace/anchor-id a)))
+        (is (= id (trace/anchor-id copy)) "an instance shares its anchor")
+        (is (= (hash id) (hash (trace/anchor-id copy))))
+        (is (contains? #{id} (trace/anchor-id copy)))
+        (sp/abandon! copy)
+        (sp/resume! a 1)
+        (is (wait-until #(= 2 (count @got))))
+        (is (not= id (trace/anchor-id (second @got))) "another publication")
+        (sp/resume! (second @got) 2)
+        (is (= 3 (core/value t 2000 ::timeout))))
+      (finally (close! s) (core/release-world! w)))))
+
+(deftest an-anchor-id-retains-neither-publication-nor-world
+  ;; the explicit address names the world: storing it would keep it alive
+  (let [held (atom nil)
+        out (fn []
+              (let [w (core/world)
+                    got (atom nil)
+                    s (sp/open! w {:handlers {:s (fn [x] (reset! got x))}})
+                    t (sp/start! s #(task (inc (sp/savepoint :s 1 {:id [::site w]}))))]
+                (is (wait-until #(some? @got)))
+                (let [a @got]
+                  (is (= [::site w] (:savepoint/address a)))
+                  (reset! held (trace/anchor-id a))
+                  (sp/resume! a 1)
+                  (is (= 2 (core/value t 2000 ::timeout)))
+                  (sp/dispose! a)
+                  (close! s)
+                  (core/release-world! w)
+                  [(WeakReference. w) (WeakReference. (::sp/pub a))])))
+        [ww wp] (out)]
+    (is (collected? wp) "the token does not hold the publication")
+    (is (collected? ww) "nor the world its address names")
+    (is (some? @held))))
