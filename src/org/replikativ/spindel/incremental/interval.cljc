@@ -31,7 +31,7 @@
    `as-interval-with-old`) carries known deltas across a junction only when
    both legs have the same provenance (none for manual and transformed
    intervals; a private token naming the source and the world for those
-   `track` delivers) and either the first leg's new endpoint is `identical?`
+   `track` delivers to a computation) and either the first leg's new endpoint is `identical?`
    to the second leg's old one, or both legs were delivered from one source
    in one world and the versions meet. Equal endpoints are not enough.
    Otherwise the composed deltas are unknown. The token is not part of

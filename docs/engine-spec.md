@@ -934,7 +934,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   parent takes `:add` at an integer `k >= 0` (`k >= count` appends) and
   `:remove`/`:update` at `0 <= k < count`; a map parent takes any key; a set
   parent takes `:add` and `:remove` of the element. The empty path adds to
-  a vector or set, empties a collection, or replaces the value. A longer
+  a vector or set, empties a collection that has an empty value (a record
+  or map entry refuses), or replaces the value. `:add`, `:update` and
+  `:replace` require `:value` (nil is a value). A longer
   path needs every intermediate key present (a map containing it, a vector
   index in range); the single-level rule then applies at the parent.
   Anything else throws `::sp/invalid {:reason :delta :op op}` before any
@@ -949,9 +951,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   when supplied, match the algebra and check that the delta is valid. If a
   check fails, recompute from the new endpoint and update the consumer's
   baseline.
-- **Junctions:** a delivered `Interval` carries a private token, the
-  delivering world's `[family source world]`, excluded from equality,
-  lookup and printing; `commit` keeps it. `merge-intervals` and the
+- **Junctions:** an `Interval` that `track` delivers to a computation
+  carries a private token, the delivering world's `[family source world]`,
+  excluded from equality, lookup and printing; `commit` keeps it. A task's
+  `track` snapshot has no baseline, version or token. `merge-intervals` and the
   shortcut of `as-interval-with-old` carry known deltas across a junction
   only if the tokens agree (both absent, or equal) and the junction is
   either identical (`identical?` endpoints) or authoritative (one token,
@@ -960,7 +963,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   own world id. Otherwise `merge-intervals` yields unknown deltas (with the
   first baseline, the last endpoint and version and the second leg's
   token; unknown is absorbing) and `as-interval-with-old` diffs or
-  replaces, without a token. A track edge's old endpoint is the value it
+  replaces, without a token (a typed fallback is a scalar replace, or
+  unknown deltas under another algebra, so that its deltas replay to the
+  new endpoint itself). A track edge's old endpoint is the value it
   delivered last, so successive deliveries meet identically.
 - **Delta log:** a source keeps its log back to the oldest armed baseline,
   truncated at a constant bound `B`. A truncated range yields `nil`.

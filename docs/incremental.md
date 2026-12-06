@@ -47,14 +47,14 @@ A shallow map edit such as adding `:b` with value `2` is recorded as `{:delta :a
 | --- | --- | --- |
 | `{:delta :add :path [] :value x}` | a vector or set | `conj` |
 | `{:delta :add :path [k] :value x}` | a vector parent with an integer `k >= 0`, a map parent, a set parent | insert at `k` (`k >= count` appends), `assoc`, `conj x` |
-| `{:delta :remove :path []}` | any collection | `empty` |
+| `{:delta :remove :path []}` | a collection with an empty value (not a record or map entry) | `empty`; a wrapper keeps its log and records the clear |
 | `{:delta :remove :path [k]}` | a vector parent with `0 <= k < count`, a map or set parent | remove the index, `dissoc`, `disj` |
 | `{:delta :update :path [] :value x}` | any value | `x` |
 | `{:delta :update :path [k] :value x}` | a vector parent with `0 <= k < count`, a map parent | `assoc` |
 | `{:delta :move :from-path [i] :to-path [j]}` | a top-level vector, `0 <= i, j < count` | remove `i`, then insert so that the element ends at `j` |
 | `{:delta :replace :value x}` | any value | `x` |
 
-`:old-value`, and the `:value` of a `:move`, are informative. For a path longer than one, every intermediate key must be present: a map containing it, or a vector index in range. The op then applies the single-level rule at the parent. On `{:xs [1 2]}`, `{:delta :add :path [:xs 1] :value v}` inserts, giving `{:xs [1 v 2]}`; use `:update` to replace at an index. On `{}`, `{:delta :add :path [:a :b] :value 1}` throws, because `:a` is missing. Anything outside these rules, including an unknown op, throws `{:type ::sp/invalid :reason :delta :op op}` before any change. On a deltaable wrapper `apply-delta` applies through the wrapper's own operations, so the result records the delta again.
+`:add`, `:update` and `:replace` require `:value`; an explicit nil is a value. `:old-value`, and the `:value` of a `:move`, are informative. For a path longer than one, every intermediate key must be present: a map containing it, or a vector index in range. The op then applies the single-level rule at the parent. On `{:xs [1 2]}`, `{:delta :add :path [:xs 1] :value v}` inserts, giving `{:xs [1 v 2]}`; use `:update` to replace at an index. On `{}`, `{:delta :add :path [:a :b] :value 1}` throws, because `:a` is missing. Anything outside these rules, including an unknown op, throws `{:type ::sp/invalid :reason :delta :op op}` before any change. On a deltaable wrapper `apply-delta` applies through the wrapper's own operations, so the result records the delta again.
 
 ## Advisory deltas
 
