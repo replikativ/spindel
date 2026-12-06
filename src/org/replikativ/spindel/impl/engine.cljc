@@ -1798,11 +1798,27 @@
           (when (g x rw/K-LOCAL) (s! s rw/S-LOCAL true)))   ; Z#77
         s)))
 
+(deftype ^:no-doc EngineAfter [f]
+  ;; An after-gate entry of the engine lane (`run-after!`): work another
+  ;; world, an owner or an engine host wait depends on. Callable as `(f)`.
+  #?@(:clj [clojure.lang.IFn (invoke [_] (f))]
+      :cljs [IFn (-invoke [_] (f))]))
+
+(defn- sub-after
+  "The after-gate entry delivering subscription [live cb] once: engine work
+   when the engine registered it for its own host wait (an `EngineAfter`
+   delivery of `await-complete`/`await-joined`, which never blocks), else
+   an after-gate action (a user callback)."
+  [live cb]
+  (if (instance? EngineAfter cb)
+    (EngineAfter. #(when (hs/flag-cas! live true false) (cb)))
+    #(when (hs/flag-cas! live true false) (cb))))
+
 (defn- deliver-subs!
   "Runs each live subscription [live cb] of `subs` once, after the gate."
   [w subs]
   (doseq [[live cb] subs]
-    (when (hs/flag? live) (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb))))))
+    (when (hs/flag? live) (aadd! (g w rw/W-AFTER) (sub-after live cb)))))
 
 (defn- task-complete!
   "C1c L1: task `k` is complete once done, its run retired, and its run
@@ -5480,16 +5496,18 @@
 
 (declare holding-gate?)
 
-(deftype ^:no-doc EngineAfter [f])
-
 (defn- run-after!
   "After the gate is released, two lanes. First the engine's work, in order:
    the handoffs of worlds (released children, cross-world sends, deferred
-   finish retries) and two-world items queued again after a nested entry
-   (`EngineAfter`). Then the after-gate actions (C1: completion callbacks,
-   child acks, close observers, operation starts), in order. An action may
-   block this thread (park, or wait for a reply that engine work delivers),
-   so no engine work waits behind one. Each entry is isolated."
+   finish retries) and the `EngineAfter` entries (two-world items queued
+   again after a nested entry, a closed world's terminal publication and
+   owner acknowledgement, deliveries to engine host waits). Then the
+   after-gate actions, in order: user callbacks (completion and join
+   callbacks, close observers) and operation starts that run user code
+   (offload and await-op starts, cancel hooks, cleanup registration). An
+   action may block this thread (park, or wait for something engine work
+   delivers), so no engine work waits behind one; engine work never runs
+   a turn or user code on this thread. Each entry is isolated."
   [cs]
   (when cs
     (if (holding-gate?)
@@ -7743,29 +7761,35 @@
    owner's obligation ends. Completion calls this after the child's gate and
    collection calls it on the Cleaner. Transfer uses the same acknowledgement
    for the old token or a rolled-back reservation. A counted child also
-   needs [:owned-done s child] in owner ingress before its scope can close."
-  [^objects t reason]
-  (when (hs/flag-cas! (aget t 1) false true)
-    (when-let [o (hs/deref-weak (aget t 0))]
+   needs [:owned-done s child] in owner ingress before its scope can close.
+   `async?`: from the engine lane after a gate, the owner's item is queued
+   and its turn scheduled, never run on this thread (the turn could run the
+   owner's callbacks, which may block)."
+  ([t reason] (kid-done! t reason false))
+  ([^objects t reason async?]
+   (when (hs/flag-cas! (aget t 1) false true)
+     (when-let [o (hs/deref-weak (aget t 0))]
       ;; Request and direct acknowledgement linearize under the same lock.
       ;; Only a counted scope or pending close needs an owner turn.
-      (let [pending? (with-close-lock o #(if (g o rw/W-CLOSE)
-                                           true
-                                           (do (acknowledge-child! o t reason) false)))
-            sid (aget t 2)]
-        (when (or pending? sid)
-          (let [item (fn []
-                       (when pending?
-                         (when-let [pending (g o rw/W-CLOSING-KIDS)]
-                           (s! o rw/W-CLOSING-KIDS (not-empty (dissoc pending t))))
-                         (with-close-lock o #(acknowledge-child! o t reason)))
-                       (when sid (owned-done! o sid (aget t 3)))
-                       (maybe-complete! o))]
-            ;; An inline owner must never run its turn on the Cleaner.
-            (if (= reason :collected)
-              (do (hs/mpsc-add! (ingress o) item)
-                  (hs/execute-surely! (hs/executor) #(handoff! o)))
-              (dispatch-after! o item))))))))
+       (let [pending? (with-close-lock o #(if (g o rw/W-CLOSE)
+                                            true
+                                            (do (acknowledge-child! o t reason) false)))
+             sid (aget t 2)]
+         (when (or pending? sid)
+           (let [item (fn []
+                        (when pending?
+                          (when-let [pending (g o rw/W-CLOSING-KIDS)]
+                            (s! o rw/W-CLOSING-KIDS (not-empty (dissoc pending t))))
+                          (with-close-lock o #(acknowledge-child! o t reason)))
+                        (when sid (owned-done! o sid (aget t 3)))
+                        (maybe-complete! o))]
+             (cond
+               ;; An inline owner must never run its turn on the Cleaner.
+               (= reason :collected)
+               (do (hs/mpsc-add! (ingress o) item)
+                   (hs/execute-surely! (hs/executor) #(handoff! o)))
+               async? (do (hs/mpsc-add! (ingress o) item) (handoff! o))
+               :else (dispatch-after! o item)))))))))
 
 (defn- complete-host-joins! [w]
   (when-not (g w rw/W-COMPLETE)
@@ -7778,21 +7802,28 @@
       (s! w rw/W-COMPLETE-SUBS nil)
       (dotimes [i (acount subs)]
         (let [[live cb] (anth subs i)]
-          (when (hs/flag? live) (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb)))))))
+          (when (hs/flag? live) (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
     ;; C1c: host joins still pending name tasks that never run again (an
     ;; unborn instance's copies): abandoned, delivered with the world
     (when-let [m (g w rw/W-JOIN-SUBS)]
       (s! w rw/W-JOIN-SUBS nil)
       (doseq [subs (vals m)] (deliver-subs! w subs)))))
 
-(defn- publish-close-outcome! [state report owner-token]
+(defn- publish-close-outcome!
+  "Engine lane: publishes the terminal report (later subscribers are told at
+   once) and acknowledges the owner, whose turn is scheduled, never run on
+   this thread. Returns the subscribers to notify (`notify-close-observers!`,
+   in the action lane: after the acknowledgement, as a child subscriber may
+   wait for that owner)."
+  [state report owner-token]
   (let [[pending _] (reset-vals! state {:outcome report})]
-    ;; An owner subscriber can now observe this outcome. A child subscriber
-    ;; may in turn wait for that owner, so acknowledge before invoking it.
-    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done)))
-    (doseq [[live notify] (:subscribers pending)]
-      (when (hs/flag-cas! live true false)
-        (isolated! "close observer" #(notify report))))))
+    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
+    (:subscribers pending)))
+
+(defn- notify-close-observers! [subscribers report]
+  (doseq [[live notify] subscribers]
+    (when (hs/flag-cas! live true false)
+      (isolated! "close observer" #(notify report)))))
 
 (defn- owner-path
   "The ids of `w` and its close owners (§9 request path): `w`, its owner,
@@ -7834,8 +7865,12 @@
       ;; Record terminal authority before removing the owner edge. Publish
       ;; to host observers only after this gate (and any enclosing gate).
        (s! w rw/W-CLOSE-FAILURES nil)
-       (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))]
-         (aadd! (g w rw/W-AFTER) #(publish-close-outcome! state report owner-token))))
+       (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))
+             observers (volatile! nil)]
+         ;; the owner waits for this acknowledgement: engine lane; the
+         ;; observers are user callbacks, in their place among the actions
+         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! observers (publish-close-outcome! state report owner-token))))
+         (aadd! (g w rw/W-AFTER) #(notify-close-observers! @observers report))))
      (complete-host-joins! w))))
 
 (defn- owned-done!
@@ -7941,7 +7976,7 @@
   (let [live (hs/flag true)]
     (dispatch-after! w (fn []
                          (if (g w rw/W-COMPLETE)
-                           (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb)))
+                           (aadd! (g w rw/W-AFTER) (sub-after live cb))
                            (let [subs (or (g w rw/W-COMPLETE-SUBS) (let [l (alist)] (s! w rw/W-COMPLETE-SUBS l) l))]
                              ;; withdrawn entries are pruned as the list grows
                              (when (and (>= (acount subs) 16) (zero? (mod (acount subs) 16)))
@@ -8009,7 +8044,8 @@
       (when (processing-run*) (throw (ex-info "blocking await-complete inside a body (B7)" {})))
       (when (holding-gate?) (throw (ex-info "blocking await-complete while processing a world (B7)" {})))
       (let [p (promise)
-            withdraw (on-complete w #(deliver p true))]
+            ;; an engine host wait: delivered in the engine lane
+            withdraw (on-complete w (EngineAfter. #(deliver p true)))]
         (if timeout-ms
           (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
             (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
@@ -8068,7 +8104,8 @@
       (when (processing-run*) (throw (ex-info "blocking await-joined inside a body (B7)" {})))
       (when (holding-gate?) (throw (ex-info "blocking await-joined while processing a world (B7)" {})))
       (let [p (promise)
-            withdraw (on-joined h #(deliver p true))]
+            ;; an engine host wait: delivered in the engine lane
+            withdraw (on-joined h (EngineAfter. #(deliver p true)))]
         (if timeout-ms
           (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
             (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))

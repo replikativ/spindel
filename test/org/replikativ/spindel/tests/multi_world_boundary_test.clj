@@ -891,6 +891,71 @@
       (is (= :entered (deref call 5000 ::timeout)))
       (run!))))
 
+(deftest a-closed-child-acknowledges-its-owner-before-the-callbacks-after-the-gate
+  ;; C is a fork owned by P. An inline item of C queues a user callback
+  ;; after C's gate that releases P and waits for P's completion, then
+  ;; releases C. C's terminal publication and its acknowledgement of P are
+  ;; engine work after C's gate, before that callback: P, waiting for C's
+  ;; token, completes while the callback waits.
+  (let [op (closed-operation)
+        p (core/world)
+        c (core/fork! p {:owner p})
+        waited (promise)
+        call (future (core/host! c (fn []
+                                     (core/observe-close! op (fn [_]
+                                                               (core/release-world! p)
+                                                               (deliver waited (core/await-complete p 3000 ::timeout))))
+                                     (core/release-world! c)
+                                     :released)))]
+    (is (= :released (deref call 10000 ::timeout)))
+    (is (true? (deref waited 10000 ::none)) "P completed while the callback waited")
+    (is (within-5s #(core/complete? c)))))
+
+(deftest an-engine-host-wait-is-delivered-before-the-callbacks-after-the-gate
+  ;; A user completion callback of W that parks is registered before a
+  ;; blocking await-complete of W. When W completes both are after its
+  ;; gate: the wait's delivery is engine work, so await-complete returns
+  ;; while the callback parks.
+  (let [w (core/world)
+        parked (promise) unpark (promise)]
+    (core/host! w (fn [] (core/on-complete w (fn [] (deliver parked true) (deref unpark 10000 nil))) nil))
+    (let [waiter (future (core/await-complete w 3000 ::timeout))]
+      (is (within-5s #(= 2 (count (aget ^objects w (int rw/W-COMPLETE-SUBS))))) "both are registered")
+      (let [release (future (core/release-world! w))]
+        (is (deref parked 5000 false) "the callback parks")
+        (is (true? (deref waiter 5000 ::none)) "await-complete returned while it parks")
+        (deliver unpark true)
+        (deref release 5000 nil)))))
+
+(deftest a-parking-action-never-holds-back-the-engine-lane
+  ;; One unlock's after-gate batch, an action that parks first: every
+  ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs
+  ;; while it parks; the actions keep their order. Also when the batch is
+  ;; passed on to an enclosing gate (run under another world's gate).
+  (let [run-after! @#'engine/run-after!]
+    (doseq [forwarded? [false true]]
+      (testing (if forwarded? "passed on to an enclosing gate" "after the gate")
+        (let [a (core/world)
+              w (core/world {:inline? false})
+              order (atom [])
+              parked (promise) unpark (promise) engine-ran (promise) drained (promise)
+              cs (doto (java.util.ArrayList.)
+                   (.add (fn [] (swap! order conj :a1) (deliver parked true) (deref unpark 10000 nil)))
+                   (.add (org.replikativ.spindel.impl.engine.EngineAfter. #(deliver engine-ran true)))
+                   (.add (fn [] (swap! order conj :a2)))
+                   (.add w))
+              _ (hs/mpsc-add! (aget ^objects w (int rw/W-INGRESS)) (fn [] (deliver drained true)))
+              call (future (if forwarded?
+                             (core/host! a (fn [] (run-after! cs) :ok))
+                             (do (run-after! cs) :ok)))]
+          (is (deref parked 5000 false) "the action parks")
+          (is (deref engine-ran 5000 false) "the EngineAfter entry ran")
+          (is (deref drained 5000 false) "the world was handed off and drained")
+          (is (= [:a1] @order))
+          (deliver unpark true)
+          (is (= :ok (deref call 5000 ::timeout)))
+          (is (= [:a1 :a2] @order) "the actions in order"))))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent
