@@ -1127,6 +1127,41 @@
         (deref releasing 5000 nil)
         (is (core/complete? c))))))
 
+(deftest a-callback-may-wait-for-engine-progress-on-a-blocked-submitter
+  ;; The callback-threads contract (spec §5.0), allowed case: t1 is inside
+  ;; a blocking value on A when t2's host item on A queues behind it; that
+  ;; item's after-gate callback runs on t1, which combined inline, and
+  ;; waits there for engine progress (a host-call! reply of B, the
+  ;; completion of D). Both arrive, and t1's value returns.
+  (let [a (core/world)
+        b (core/world)
+        d (core/world)
+        s (core/with-world a (core/signal 1))
+        op (closed-operation)
+        orig-result @#'engine/debtor-result
+        armed (atom false)
+        t1 (atom nil)
+        cb-result (promise)]
+    (with-redefs [engine/debtor-result
+                  (fn [x]
+                    (when (compare-and-set! armed true false)
+                      (future (engine/host! a (fn []
+                                                (core/observe-close!
+                                                 op (fn [_]
+                                                      (future (Thread/sleep 50) (core/release-world! d))
+                                                      (deliver cb-result
+                                                               [(identical? (Thread/currentThread) @t1)
+                                                                (core/host-call! b (fn [] :b-reply))
+                                                                (core/await-complete d 5000 ::timeout)])))
+                                                nil)))
+                      (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS))))))
+                    (orig-result x))]
+      (reset! armed true)
+      (let [v (deref (future (reset! t1 (Thread/currentThread)) (core/value s 10000 ::timeout)) 10000 ::hung)]
+        (is (= 1 v) "t1's value returned")
+        (is (= [true :b-reply true] (deref cb-result 5000 ::none))
+            "the callback ran on t1 and got its engine progress")))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs
