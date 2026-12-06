@@ -1906,6 +1906,7 @@
   ;; world, an owner or an engine host wait depends on. Callable as `(f)`.
   #?@(:clj [clojure.lang.IFn (invoke [_] (f))]
       :cljs [IFn (-invoke [_] (f))]))
+#?(:clj (doseq [v [#'->EngineAfter]] (alter-meta! v assoc :no-doc true)))
 
 (defn- sub-after
   "The after-gate entry delivering subscription [live cb] once: engine work

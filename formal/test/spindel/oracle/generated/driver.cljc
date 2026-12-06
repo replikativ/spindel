@@ -583,8 +583,8 @@
                        :transfer #(core/transfer! other w)
                        :fork-owner #(core/fork! w {:owner other :mergeable? true})
                        :close-world #(core/close-world! w other)
-                       :cleanup-operation #(core/cleanup-operation w other (fn [_ _] nil))
-                       :detach #(core/detach! @(get-result b) (impl/root-scope other))))
+                       :cleanup-operation #(impl/cleanup-operation w other (fn [_ _] nil))
+                       :detach #(impl/detach-to! @(get-result b) (impl/root-scope other))))
             after (counts)
             ^objects log (aget ^objects w row/W-LOG)]
         (put {:outcome outcome
@@ -607,7 +607,7 @@
                                   {:failure {:kind :tooling :event :detach-local :instruction id}})))
             ^objects log (aget ^objects w row/W-LOG)
             n (acount log)]
-        (core/detach! k (impl/root-scope w))
+        (impl/detach-to! k (impl/root-scope w))
         (put {:expected [:detach (aget ^objects (aget ^objects (.-cell ^#?(:clj org.replikativ.spindel.impl.engine.Handle :cljs impl/Handle) k) 0) row/ID)
                          (aget ^objects (impl/root-scope w) row/ID)]
               :own (mapv #(select-keys (anth log %) [:item :accepted]) (range n (acount log)))}))

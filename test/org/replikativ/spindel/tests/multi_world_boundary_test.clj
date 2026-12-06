@@ -394,7 +394,7 @@
         (is (core/handle? k) "the fixture: a running task")
         (is (= (root-id a) (root-id b)) "the fixture: the two root scopes share their ID")
         (is (not= (root-id b) parent-scope) "the fixture: K is owned by its parent's run scope")
-        (core/detach! k (engine/root-scope a))
+        (engine/detach-to! k (engine/root-scope a))
         (settle b)
         (is (= [{:item [:detach kid (root-id a)] :accepted false}]
                (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) n)))
@@ -402,7 +402,7 @@
         (is (= before-b (verify/projection b)) "B unchanged")
         (is (= before-a (verify/projection a)) "A unchanged")
         (let [m (count (verify/log b))]
-          (core/detach! k (engine/root-scope b))
+          (engine/detach-to! k (engine/root-scope b))
           (settle b)
           (is (= [{:item [:detach kid (root-id b)] :accepted true}]
                  (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) m)))
