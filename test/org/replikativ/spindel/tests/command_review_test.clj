@@ -150,3 +150,25 @@
       (is (false? (core/activate! i 1)))
       (is (= :missing (:reason (last (verify/log i)))))
       (core/release-world! w))))
+
+(deftest a-pending-world-ref-does-not-retain-the-handle
+  ;; the ref links only its creation's verification record, never the
+  ;; creating handle's cell, whose carrier ends the generation when collected
+  (doseq [verify? [false true]]
+    (testing (if verify? "verify mode" "production")
+      (let [queued (atom clojure.lang.PersistentQueue/EMPTY)
+            executor (reify java.util.concurrent.Executor (execute [_ f] (swap! queued conj f)))
+            drain! #(loop [] (when-let [^Runnable f (peek @queued)] (swap! queued pop) (.run f) (recur)))
+            w (core/world {:inline? false :executor executor :verify? verify?})
+            r (let [h (core/with-world w (core/signal :value))]
+                (core/world-ref h))]
+        (drain!)
+        (let [row (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref r) 0)
+              ^java.lang.ref.WeakReference carrier (aget ^objects (aget ^objects row rw/HREF) 5)]
+          (is (some? row) "bound")
+          (is (loop [n 0] (cond (nil? (.get carrier)) true (> n 50) false
+                                :else (do (System/gc) (Thread/sleep 10) (recur (inc n)))))
+              "only the ref is kept: the handle's carrier is collected"))
+        (is (some? r))
+        (core/release-world! w)
+        (drain!)))))

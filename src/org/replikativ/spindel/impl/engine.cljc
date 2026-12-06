@@ -325,7 +325,7 @@
                    (finally (.decrementAndGet instance-initializers))))
      :cljs (binding [*initializing-instance* true] (f x))))
 
-(declare require-body! admit-host-domain!)
+(declare require-body! admit-host-domain! intern-identity! verify-stamp! handle-event!)
 
 (defn ^:no-doc push-bindings!
   "CLJS body `binding` (B10): binds `entries` [[k getter setter value] ...]
@@ -604,6 +604,9 @@
                                  (java.util.concurrent.atomic.AtomicLong. 2)]
                            :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
       (s! w rw/W-HOOK hook))
+    ;; §4.4 evidence: the family's identity, which a :lineage refusal names
+    (when verify?
+      (swap! (:handle-events (g w rw/W-FAMILY)) conj [:h-family (intern-identity! w (g w rw/W-FAMILY))]))
     (let [id (alloc-ids! w 2)]
       (s! w rw/ID id)
       (s! w rw/W-EPOCH (rw/epoch id 0 (g w rw/W-FAMILY)))
@@ -3791,6 +3794,10 @@
         h (Handle. (g w rw/W-ANCHOR) cell row)]
     (aset cell 0 row)
     (attach-watch-token! w cell row)
+    ;; verify mode: a handle bound at creation records its binding (§4.4)
+    (when row
+      (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
+        (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-identity! w h) st (rw/creator row) (id-of row)])))
     h))
 
 (defn- start-gen!
@@ -3891,6 +3898,9 @@
          ^objects cell (.-cell ^Handle h)]
      (aset cell 3 unbound-slot)
      (when kind (aset cell 2 {:kind kind}))
+     ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
+     (when-let [es (:handle-events (g w rw/W-FAMILY))]
+       (swap! es conj [:h-create (intern-identity! w h)]))
      h)))
 
 (defn- verify-stamp!
@@ -3905,16 +3915,33 @@
   [fam event]
   (swap! (:handle-events fam) conj event))
 
-(defn- top-refused!
-  "The creating item of top handle `h` was refused (admitted before T21,
-   processed after it): `h` stays unbound for good (verify mode:
-   `[:h-refused hid stamp]`)."
+(deftype ^:no-doc Creation [^long hid refused])
+#?(:clj (doseq [v [#'->Creation]] (alter-meta! v assoc :no-doc true)))
+
+(defn- creation!
+  "Verify mode: the identity and disposition (refused or not) of top handle
+   `h`'s creation, the command probe's :unbound evidence (§4.4). It is kept
+   apart from the handle: a pending ref or alias that links it must not
+   retain the handle's cell, whose carrier ends the generation."
   [w h]
   (let [^objects cell (.-cell ^Handle h)
-        st (rw/locking-row cell
-                           (lt/locked #(aset cell 2 (assoc (aget cell 2) :refused true)))
-                           (verify-stamp! (g w rw/W-FAMILY)))]
-    (when st (handle-event! (g w rw/W-FAMILY) [:h-refused (intern-identity! w h) st]))))
+        hid (intern-identity! w h)]
+    (lt/locked #(or (:creation (aget cell 2))
+                    (let [c (Creation. hid (hs/flag false))]
+                      (aset cell 2 (assoc (aget cell 2) :creation c))
+                      c)))))
+
+(defn- top-refused!
+  "The creating item of top handle `h` was refused (admitted before T21,
+   processed after it): `h` stays unbound for good (verify mode: its
+   creation is marked refused, `[:h-refused hid stamp]`)."
+  [w h]
+  (when (logging? w)
+    (let [^Creation c (creation! w h)
+          st (rw/locking-row (.-cell ^Handle h)
+                             (hs/flag-set! (.-refused c) true)
+                             (verify-stamp! (g w rw/W-FAMILY)))]
+      (when st (handle-event! (g w rw/W-FAMILY) [:h-refused (.-hid c) st])))))
 
 (defn- bind-alias!
   "An alias handle resolved from a pending ref (`resolve-ref`) receives the
@@ -4180,19 +4207,18 @@
 ;; during the call.
 
 (defn- command-evidence
-  "Verify mode: the buffer [hid stamp detail] the probe fills; nil
-   otherwise, where the probe costs one uncontended monitor enter."
+  "Verify mode: the buffer [hid stamp detail row-id] the probe fills (the
+   row ID it sampled, for the refusal's journal entry); nil otherwise,
+   where the probe costs one uncontended monitor enter."
   [w]
-  (when (logging? w) (object-array 3)))
+  (when (logging? w) (object-array 4)))
 
 (defn- unbound-evidence
   "The creation that binds `h`: its handle's identity, and whether it was
    refused (:refused) or has not committed (:pending)."
   [w ^Handle h]
-  (let [m (aget ^objects (.-cell h) 2)
-        creation (or (:creation m) (.-cell h))]
-    [(or (:creation-hid m) (intern-identity! w h))
-     (if (:refused (aget ^objects creation 2)) :refused :pending)]))
+  (let [^Creation c (or (:creation (aget ^objects (.-cell h) 2)) (creation! w h))]
+    [(.-hid c) (if (hs/flag? (.-refused c)) :refused :pending)]))
 
 (defn- lineage-evidence
   "Why row `x` of family `fam` is outside `w`'s lineage: the families'
@@ -4218,7 +4244,11 @@
         x (rw/locking-row cell
                           (when ev (aset ^objects ev 1 (verify-stamp! fam)))
                           (if (identical? released-slot (aget cell 3)) released-slot (aget cell 0)))]
-    (when ev (aset ^objects ev 0 (intern-identity! w h)))
+    (when ev
+      (aset ^objects ev 0 (intern-identity! w h))
+      (when (and x (not (identical? released-slot x))) (aset ^objects ev 3 (g x rw/ID)))
+      ;; every probe is answered by one journal entry (commit or refusal)
+      (handle-event! fam [:h-probe (aget ^objects ev 0) (aget ^objects ev 1)]))
     (cond
       (identical? released-slot x) :released-handle
       (nil? x) (do (when ev (aset ^objects ev 2 (unbound-evidence w h))) :unbound)
@@ -4253,23 +4283,31 @@
    without re-syncing (the evidence pass checks it). Returns false."
   [w reason ev item operand]
   (when-let [log (g w rw/W-LOG)]
-    (let [it (item (operand-id operand))
+    (let [probed? (and ev (some? (aget ^objects ev 1)))
+          ;; the row ID the probe sampled: a release after it must not lose it
+          it (item (or (when (and probed? (instance? Handle operand)) (aget ^objects ev 3)) (operand-id operand)))
           local? (case reason (:released-handle :unbound :lineage) true false)]
-      (aadd! log {:item (opaque-item w (if local?
-                                         [:refused-local it reason (aget ^objects ev 0) (aget ^objects ev 1) (aget ^objects ev 2)]
-                                         it))
-                  :accepted false
-                  :reason reason})))
+      (aadd! log (cond-> {:item (opaque-item w (if local?
+                                                 [:refused-local it reason (aget ^objects ev 0) (aget ^objects ev 1) (aget ^objects ev 2)]
+                                                 it))
+                          :accepted false
+                          :reason reason}
+                   ;; a row or own-state refusal after the probe carries its fields
+                   (and probed? (not local?)) (assoc :probe [(aget ^objects ev 0) (aget ^objects ev 1) (aget ^objects ev 2)])))))
   false)
 
 (defn- probed!
   "Verify mode: the probe's fields [hid stamp binding] on the commit entry
    `i` of an accepted command."
   [w i ev]
-  (when (and i ev)
-    (let [log (g w rw/W-LOG)
-          e (assoc (anth log i) :probe [(aget ^objects ev 0) (aget ^objects ev 1) (aget ^objects ev 2)])]
-      #?(:clj (.set ^java.util.ArrayList log (int i) e) :cljs (aset log i e))))
+  (when ev
+    (if i
+      (let [log (g w rw/W-LOG)
+            e (assoc (anth log i) :probe [(aget ^objects ev 0) (aget ^objects ev 1) (aget ^objects ev 2)])]
+        #?(:clj (.set ^java.util.ArrayList log (int i) e) :cljs (aset log i e)))
+      ;; a commit that is no item of the log (Z#40: a finalizer's command
+      ;; on a row Rule R removed) still answers its probe
+      (handle-event! (g w rw/W-FAMILY) [:h-unlogged (aget ^objects ev 0) (aget ^objects ev 1)])))
   nil)
 
 (defn- public-link-value
@@ -6293,7 +6331,7 @@
         (s! x rw/VERSION (inc (gl x rw/VERSION)))
         (when-not (serve-waiter! w x v)
           (hs/dq-push! (deque x rw/X-VALUE) v))
-        (when-not (gone? w x) (probed! w (receipt-commit! w [:post (g x rw/ID) [:opaque v]]) ev))
+        (probed! w (when-not (gone? w x) (receipt-commit! w [:post (g x rw/ID) [:opaque v]])) ev)
         true))))
 
 (defn ^:no-doc post!
@@ -6338,7 +6376,7 @@
                    (s! x rw/VERSION (inc (gl x rw/VERSION)))
                    (when-not (serve-waiter! w x :acquired)
                      (s! x rw/X-VALUE (inc (gl x rw/X-VALUE))))
-                   (when-not (gone? w x) (probed! w (receipt-commit! w [:release (g x rw/ID)]) ev))
+                   (probed! w (when-not (gone? w x) (receipt-commit! w [:release (g x rw/ID)])) ev)
                    true)))))))
 
 (defn ^:no-doc permits
@@ -6366,7 +6404,7 @@
         (s! x rw/X-VALUE v)
         (s! x rw/VERSION 1)
         (settle! w x)
-        (when-not (gone? w x) (probed! w (receipt-commit! w [:deliver (g x rw/ID) [:opaque v]]) ev))
+        (probed! w (when-not (gone? w x) (receipt-commit! w [:deliver (g x rw/ID) [:opaque v]])) ev)
         true))))
 
 (defn ^:no-doc deliver!
@@ -6606,7 +6644,7 @@
               (let [x (rv w o)]
                 (end-stream! w x err)
                 (close-source! w x)
-                (when-not (gone? w x) (probed! w (receipt-commit! w [:close (g x rw/ID) tag [:opaque err]]) ev))
+                (probed! w (when-not (gone? w x) (receipt-commit! w [:close (g x rw/ID) tag [:opaque err]])) ev)
                 true))))))
 
 (defn ^:no-doc position
@@ -6698,7 +6736,7 @@
          (let [e (rv w (anth outs i)) k (gl e rw/E-KIND)]
            (cond (== k rw/EK-DEP) (fire-dep! w e)
                  (== k rw/EK-OBSERVE) (deliver-observe! w e)))))
-     (when-not (gone? w x) (probed! w (receipt-commit! w [:write (g x rw/ID) [:opaque v]]) ev))
+     (probed! w (when-not (gone? w x) (receipt-commit! w [:write (g x rw/ID) [:opaque v]])) ev)
      old)))
 
 (deftype ^:no-doc Refusal [op reason data])
@@ -6723,6 +6761,18 @@
       :closed (closed-ex)
       (invalid-ex reason (str (name (.-op r)) ": refused (" (name reason) ")") (assoc (.-data r) :op (.-op r))))))
 
+(defn- write-decided
+  "The decision of a write through `h` once its probe answered `o` (the
+   validated operand, or a refusal reason): true committed, or a Refusal."
+  [w h o ev v ds]
+  (cond
+    (keyword? o) (refused w o ev #(vector :write % [:opaque v]) h :write)
+    (closed? (peek-row w o)) (refused w :closed ev #(vector :write % [:opaque v]) o :write)
+    :else
+    (let [x (rv w o)]
+      (notify-watches! w (g x rw/ID) h (write-row! w x v ds ev) v)
+      true)))
+
 (defn- write-d*
   "T2 with the write's deltas (nil when unknown): true committed, a Refusal
    decided during this call, nil queued."
@@ -6731,15 +6781,8 @@
   (admit-change! (command-world :write h))
   (gated (world-of h)
          (let [w (processing-world*)
-               ev (command-evidence w)
-               o (or (shut-reason w true) (probe w h :write ev))]
-           (cond
-             (keyword? o) (refused w o ev #(vector :write % [:opaque v]) h :write)
-             (closed? (peek-row w o)) (refused w :closed ev #(vector :write % [:opaque v]) o :write)
-             :else
-             (let [x (rv w o)]
-               (notify-watches! w (g x rw/ID) h (write-row! w x v ds ev) v)
-               true)))))
+               ev (command-evidence w)]
+           (write-decided w h (or (shut-reason w true) (probe w h :write ev)) ev v ds))))
 
 (defn- write-d!
   "T2 with the write's deltas: the command's status (§4.4)."
@@ -7157,15 +7200,13 @@
           ;; a pending ref has a second slot: the aliases resolved from it
           ;; before the row is bound (weakly; `bind-handle!` binds them).
           ;; A bound one names the creator's row (S1), not a fork's copy
-          ;; a pending one also links its creation, for the command probe's
-          ;; evidence (§4.4): the creating handle's cell and identity
+          ;; a pending one also links its creation's record in verify mode,
+          ;; for the command probe's evidence (§4.4): never the handle
           ref-cell (if row
                      (object-array [(rw/origin row)])
-                     (let [m (aget ^objects cell 2)]
-                       (object-array [nil nil [(or (:creation m) cell)
-                                               (or (:creation-hid m)
-                                                   (when-let [w (anchor-world h)]
-                                                     (when (logging? w) (intern-identity! w h))))]])))]
+                     (object-array [nil nil (or (:creation (aget ^objects cell 2))
+                                                (when-let [w (anchor-world h)]
+                                                  (when (logging? w) (creation! w h))))]))]
       (when-not row
         ;; The creating item may still be queued. Publish the pending ref
         ;; before rechecking row publication, closing bind-vs-ref races without
@@ -7199,8 +7240,10 @@
   [w ^objects ref-cell creator]
   (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil)))
   (let [h (top-handle w)
-        _ (when-let [[creation hid] (aget ref-cell 2)]
-            (aset ^objects (.-cell ^Handle h) 2 {:creation creation :creation-hid hid}))
+        _ (when-let [^Creation c (aget ref-cell 2)]
+            (aset ^objects (.-cell ^Handle h) 2 {:creation c})
+            ;; verify mode: the alias names its creation (§4.4)
+            (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-identity! w h) (.-hid c)]))
         ;; recheck under the monitor `bind-handle!` publishes the row under
         row (lt/locked #(or (aget ref-cell 0)
                             (do (aset ref-cell 1 (conj (or (aget ref-cell 1) []) (hs/weak h))) nil)))]
@@ -7239,13 +7282,13 @@
   ([op h f ret deltas?] (handle-swap! op h f ret deltas? false))
   ([op h f ret deltas? cas?]
    (admit-kind! h op)
-   (host-call! (command-world op h)
+   (host-call! (doto (command-world op h) admit-change!)
                #(let [w (processing-world*)
                       ev (command-evidence w)
                       o (or (shut-reason w true) (probe w h op ev))]
                   (if (keyword? o)
                     ;; decided before f runs (§4.4 probe): the refused write
-                    (let [r (refused w o ev (fn [id] [:write id [:opaque nil]]) h :write)]
+                    (let [r (write-decided w h o ev nil nil)]
                       (if cas? false (throw (refusal-ex r))))
                     (let [x (peek-row w o)
                           old (g x rw/X-VALUE)
@@ -7262,10 +7305,11 @@
                             ;; f may have written the source: its deltas then
                             ;; describe a replaced value (unknown)
                             ds (when (and deltas? (== ver (gl (peek-row w o) rw/VERSION))) (nth result 1))
-                            ;; the write runs inline (this item holds the
-                            ;; gate): decided now. A refusal throws its
+                            ;; the write is decided on the probe's operand
+                            ;; (its linearization point; the handle is not
+                            ;; consulted again). A refusal throws its
                             ;; condition; compareAndSet answers false
-                            r (write-d* h n ds)]
+                            r (write-decided w h o ev n ds)]
                         (cond (not (instance? Refusal r)) (ret old n)
                               cas? false
                               :else (throw (refusal-ex r))))))))))
@@ -8774,6 +8818,9 @@
     ;; lineage: w's rows below the child's id are its basis (§8.1), read at
     ;; ordinal o (the token keeps those versions); w's copy map as it is now
      (s! c rw/W-LINEAGE (cons [(g w rw/ID) id o tok (g w rw/W-FWD)] (g w rw/W-LINEAGE)))
+     ;; verify mode: the child's fork cuts, which its :lineage refusals name (§4.4)
+     (when-let [es (:handle-events (g w rw/W-FAMILY))]
+       (swap! es conj [:h-fork id (mapv (fn [l] [(nth l 0) (nth l 1)]) (g c rw/W-LINEAGE))]))
      (s! c rw/W-FWD {})
      (s! c rw/W-TOKENS nil)
      (s! c rw/W-LOCK (hs/lock))

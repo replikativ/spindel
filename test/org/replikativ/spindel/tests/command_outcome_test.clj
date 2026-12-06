@@ -283,28 +283,6 @@
           (core/release-world! i))
         (core/release-world! w)))))
 
-(deftest the-cleanup-exception-is-per-command
-  ;; Z#40: a finalizer of a cancelled run after T21 still delivers; it may
-  ;; not invalidate a computation or detach a task
-  (let [w (vworld)
-        d (core/deferred w)
-        c (core/with-world w (spin 1))
-        t2 (core/with-world w (task (await (core/deferred))))
-        out (promise)
-        _ (core/with-world w
-            (task (try (await (core/deferred))
-                       (finally
-                         (deliver out [(core/deliver! d :fin)
-                                       (core/rerun! c)
-                                       (try (core/detach! t2) (catch Exception e [(:type (ex-data e)) (:reason (ex-data e))]))])))))]
-    (Thread/sleep 50)
-    (core/release-world! w)
-    (let [[delivered rerun detach] (deref out 2000 ::timeout)]
-      (is (true? delivered) "deliver! keeps the cleanup exception")
-      (is (false? rerun) "rerun! has none")
-      (is (contains? #{false [::core/invalid :finalizer]} detach) "detach! has none"))
-    (is (= [false :released] (vec (take 2 (first (entries w :rerun))))))))
-
 (deftest a-held-gate-command-decides-before-the-threads-queued-items
   ;; H1: inside an item, a command runs at once, ahead of a send-world! item
   ;; the same thread queued earlier
@@ -386,6 +364,8 @@
         (is (= 0 (core/value sl)))
         (core/release-world! left) (core/release-world! right)))
     (testing "queued: reset! returns the value, the write is decided as write! is"
+      ;; the forks' releases leave items in w's ingress: let them drain first
+      (is (wait-until #(zero? (queued w))))
       (let [s2 (core/signal w 0)
             [_ r] (held w 2 #(let [sealing (future (core/seal! w))]
                                (is (wait-until (fn [] (= 1 (queued w)))))

@@ -122,7 +122,7 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:create-source-top 2 :signal 7 7],
+    {:item [:create-source-top 2 :signal 9 7],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -164,7 +164,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1}},
@@ -222,7 +222,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
@@ -287,7 +287,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
@@ -352,7 +352,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
@@ -375,7 +375,7 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:deliver 3 10],
+    {:item [:deliver 3 14],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -385,7 +385,7 @@
       {3
        {:owner 2,
         :kind :deferred,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -417,7 +417,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
@@ -440,8 +440,11 @@
       :acts {},
       :edges {},
       :cleanup {}},
-     :probe [3 7 [1 3]]}
-    {:item [:deliver 3 11], :accepted false, :reason :final}
+     :probe [4 10 [1 3]]}
+    {:item [:deliver 3 15],
+     :accepted false,
+     :reason :final,
+     :probe [4 11 [1 3]]}
     {:item [:close 4 0 0],
      :accepted true,
      :proj
@@ -452,7 +455,7 @@
       {3
        {:owner 2,
         :kind :deferred,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -484,7 +487,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
@@ -507,11 +510,20 @@
       :acts {},
       :edges {},
       :cleanup {}},
-     :probe [4 9 [1 4]]}
-    {:item [:close 4 0 0], :accepted false, :reason :closed}
-    {:item [:append 4 10 0], :accepted false, :reason :closed}
-    {:item [:release 6], :accepted false, :reason :over-release}
-    {:item [:create-source-top 2 :signal 7 12],
+     :probe [5 12 [1 4]]}
+    {:item [:close 4 0 0],
+     :accepted false,
+     :reason :closed,
+     :probe [5 13 [1 4]]}
+    {:item [:append 4 14 0],
+     :accepted false,
+     :reason :closed,
+     :probe [5 14 [1 4]]}
+    {:item [:release 6],
+     :accepted false,
+     :reason :over-release,
+     :probe [7 15 [1 6]]}
+    {:item [:create-source-top 2 :signal 9 12],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -521,7 +533,7 @@
       {3
        {:owner 2,
         :kind :deferred,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -553,7 +565,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
@@ -567,7 +579,7 @@
        12
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1}},
@@ -583,11 +595,14 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:deliver 12 10], :accepted false, :reason :kind}
-    {:item [:refused-local [:deliver 0 10] :released-handle 8 16 nil],
+    {:item [:deliver 12 14],
+     :accepted false,
+     :reason :kind,
+     :probe [16 17 nil]}
+    {:item [:refused-local [:deliver 0 14] :released-handle 10 19 nil],
      :accepted false,
      :reason :released-handle}
-    {:item [:write 7 10],
+    {:item [:write 7 14],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -597,7 +612,7 @@
       {3
        {:owner 2,
         :kind :deferred,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -629,7 +644,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -643,7 +658,7 @@
        12
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1}},
@@ -659,12 +674,12 @@
       :acts {},
       :edges {},
       :cleanup {}},
-     :probe [13 17 [1 7]]}
+     :probe [12 20 [1 7]]}
     {:item
-     [:refused-local [:deliver 0 10] :unbound 14 19 [14 :pending]],
+     [:refused-local [:deliver 0 14] :unbound 17 22 [17 :pending]],
      :accepted false,
      :reason :unbound}
-    {:item [:create-source-top 2 :signal 7 13],
+    {:item [:create-source-top 2 :signal 9 13],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -674,7 +689,7 @@
       {3
        {:owner 2,
         :kind :deferred,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -706,7 +721,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -720,14 +735,14 @@
        12
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
        13
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1}},
@@ -743,7 +758,7 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:create-source-top 2 :signal 7 18],
+    {:item [:create-source-top 2 :signal 9 18],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -753,7 +768,7 @@
       {3
        {:owner 2,
         :kind :deferred,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -785,7 +800,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 10,
+        :state 14,
         :version 1,
         :open true,
         :handles 1},
@@ -799,21 +814,21 @@
        12
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
        13
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1},
        18
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1}},
@@ -833,7 +848,7 @@
    :engine-id 1},
   :left
   {:log
-   [{:item [:create-source-top 2 :signal 7 10],
+   [{:item [:create-source-top 2 :signal 9 10],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -875,7 +890,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 0},
@@ -889,7 +904,7 @@
        10
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 1}},
@@ -911,7 +926,7 @@
    :engine-id 9},
   :right
   {:log
-   [{:item [:spawn-top 2 16 14 [9]],
+   [{:item [:spawn-top 2 19 14 [13]],
      :accepted true,
      :proj
      {:scopes
@@ -955,7 +970,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 0},
@@ -971,7 +986,7 @@
       {14
        {:owner 2,
         :run 15,
-        :inputs [9],
+        :inputs [13],
         :result nil,
         :handles 1,
         :local false}},
@@ -1042,7 +1057,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 0},
@@ -1058,7 +1073,7 @@
       {14
        {:owner 2,
         :run 15,
-        :inputs [9],
+        :inputs [13],
         :result nil,
         :handles 1,
         :local false}},
@@ -1087,14 +1102,14 @@
       :cleanup {}}}
     {:item
      [:refused-local
-      [:write 10 10]
+      [:write 10 14]
       :lineage
-      9
-      22
-      [17 17 9 10 [[1 11]]]],
+      13
+      25
+      [3 3 9 10 [[1 11]]]],
      :accepted false,
      :reason :lineage}
-    {:item [:complete 15 1 18 0 :none],
+    {:item [:complete 15 1 20 0 :none],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -1136,7 +1151,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 0},
@@ -1152,8 +1167,8 @@
       {14
        {:owner 2,
         :run nil,
-        :inputs [9],
-        :result [:ok 18],
+        :inputs [13],
+        :result [:ok 20],
         :handles 1,
         :local false}},
       :armed-pubs #{},
@@ -1208,7 +1223,7 @@
        7
        {:owner 2,
         :kind :signal,
-        :state 7,
+        :state 9,
         :version 0,
         :open true,
         :handles 0},
@@ -1224,8 +1239,8 @@
       {14
        {:owner 2,
         :run nil,
-        :inputs [9],
-        :result [:ok 18],
+        :inputs [13],
+        :result [:ok 20],
         :handles 1,
         :local false}},
       :armed-pubs #{},
@@ -1243,15 +1258,42 @@
    :at 6,
    :engine-id 11}},
  :handle-events
- [[:h-bind 3 1 1 3]
-  [:h-bind 4 2 1 4]
-  [:h-bind 5 3 1 6]
-  [:h-bind 6 4 1 7]
-  [:h-bind 8 5 1 8]
-  [:h-bind 9 6 9 10]
-  [:h-bind 12 13 1 12]
-  [:h-release 8 15]
-  [:h-release 13 18]
-  [:h-bind 14 20 1 13]
-  [:h-bind 15 21 11 14]
-  [:h-bind 19 23 1 18]]}
+ [[:h-family 3]
+  [:h-create 4]
+  [:h-bind 4 1 1 3]
+  [:h-create 5]
+  [:h-bind 6 2 1 5]
+  [:h-bind 5 3 1 4]
+  [:h-create 7]
+  [:h-bind 7 4 1 6]
+  [:h-create 8]
+  [:h-bind 8 5 1 7]
+  [:h-create 10]
+  [:h-bind 10 6 1 8]
+  [:h-bind 11 7 1 8]
+  [:h-bind 12 8 1 7]
+  [:h-fork 9 [[1 9]]]
+  [:h-create 13]
+  [:h-bind 13 9 9 10]
+  [:h-fork 11 [[1 11]]]
+  [:h-probe 4 10]
+  [:h-probe 4 11]
+  [:h-probe 5 12]
+  [:h-probe 5 13]
+  [:h-probe 5 14]
+  [:h-probe 7 15]
+  [:h-create 16]
+  [:h-bind 16 16 1 12]
+  [:h-probe 16 17]
+  [:h-release 10 18]
+  [:h-probe 10 19]
+  [:h-probe 12 20]
+  [:h-release 12 21]
+  [:h-create 17]
+  [:h-probe 17 22]
+  [:h-bind 17 23 1 13]
+  [:h-create 18]
+  [:h-bind 18 24 11 14]
+  [:h-probe 13 25]
+  [:h-create 21]
+  [:h-bind 21 26 1 18]]}
