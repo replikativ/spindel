@@ -465,52 +465,6 @@
         (is (not (core/released? c)) "the child was not closed")
         (is (= 10 (core/value (core/in-world c s) 1000 ::timeout)) "the child keeps its change")))))
 
-(defn- finished? [w] (boolean (aget ^objects w (int rw/W-FINISHED))))
-
-(defn- release-after-admission
-  "Runs `(f)` with world `c` released and finished on another thread
-   right after `c`'s next host admission passed (admission and enqueue are
-   separate steps)."
-  [c f]
-  (let [admit @#'engine/admit-world!
-        armed (atom true)]
-    (with-redefs [engine/admit-world!
-                  (fn [w]
-                    (admit w)
-                    (when (and (identical? w c) (compare-and-set! armed true false))
-                      @(future (core/release-world! c))
-                      (let [t (+ (System/nanoTime) 5000000000)]
-                        (while (and (not (finished? c)) (< (System/nanoTime) t))
-                          (Thread/sleep 1)))
-                      (is (finished? c) "released and finished before the enqueue")))]
-      (f))))
-
-(deftest a-host-item-of-a-world-finished-after-its-admission-is-refused
-  ;; T21: the write passed admission before the release; by the time it
-  ;; runs the world has finished (SF2: lineage relinquished). It is refused
-  ;; as released, never resolved through the relinquished lineage.
-  (testing "inline: the caller runs the item and gets the refusal"
-    (let [r (core/world)
-          s (core/with-world r (core/signal 0))
-          c (core/fork! r {:owner r})]
-      (is (= :released
-             (release-after-admission
-              c #(try (core/write! (core/in-world c s) 1) :accepted
-                      (catch clojure.lang.ExceptionInfo e
-                        (if (:spindel/released (ex-data e)) :released e))))))
-      (is (= 0 (core/value s 1000 ::timeout)))))
-  (testing "queued: the drainer refuses the item"
-    (let [r (core/world {:inline? false})
-          s (core/with-world r (core/signal 0))
-          c (core/fork! r {:owner r})
-          reported (promise)]
-      (with-redefs [engine/report! (fn [what t] (deliver reported [what t]) nil)]
-        (release-after-admission c #(core/write! (core/in-world c s) 1))
-        (let [[what t] (deref reported 5000 nil)]
-          (is (= "host item" what))
-          (is (:spindel/released (ex-data t)) (str t))))
-      (is (= 0 (core/value s 1000 ::timeout))))))
-
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent

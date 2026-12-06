@@ -5730,20 +5730,6 @@
     (when-not (and (identical? w (processing-world*)) (processing-run*))
       (throw (if (g w rw/W-RELEASED) (released-ex) (shut-ex w))))))
 
-(defn- refuse-if-finished!
-  "T21: a host item admitted before its world's release whose world has
-   finished by the time it runs (admission and enqueue are not one step) is
-   refused as released before it runs, as if admitted after the release: a
-   finished world has relinquished its lineage (SF2) and resolves no
-   inherited row. Checked under the gate, where `W-FINISHED` is set."
-  [w]
-  (when (g w rw/W-FINISHED) (throw (released-ex))))
-
-(defn- unless-finished
-  "A queued host item of `w`, refused when `w` has finished (`refuse-if-finished!`)."
-  [w f]
-  (fn [] (refuse-if-finished! w) (f)))
-
 #?(:clj
    (defmacro ^:no-doc ingress-body
      "The body of host!/internal!: `admit?` is a literal, so the release
@@ -5753,8 +5739,6 @@
      [w f admit?]
      (let [w' (gensym "w") f' (gensym "f") lk (gensym "lk") prev (gensym "prev")
            v (gensym "v") l (gensym "l") cs (gensym "cs")
-           ;; a queued host item: refused if its world finished meanwhile
-           q `(if ~admit? (unless-finished ~w' ~f') ~f')
            inline (if (rw/cljs? &env)
                     `(g ~w' rw/W-INLINE)
                     `(and (g ~w' rw/W-INLINE) (inline-turns?)))]
@@ -5773,8 +5757,7 @@
             (if (hs/mpsc-empty? (ingress ~w'))
               (let [~prev (enter-world! ~w')
                     ~v (try (s! ~w' rw/W-DRAINING true)
-                            (let [~v (try (when ~admit? (refuse-if-finished! ~w'))
-                                          (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                            (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
                               (turn-after-item! ~w')
                               ~v)
                             (finally
@@ -5791,16 +5774,16 @@
                               (handoff! ~w')))]
                 ~v)
               (let [st# (volatile! :open)]
-                (hs/mpsc-add! (ingress ~w') (own-item ~q st#))
+                (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
                 (process-held! ~w' ~lk)
                 (own-result! st#)))
             ~inline
             (let [st# (volatile! :open)]
-              (hs/mpsc-add! (ingress ~w') (own-item ~q st#))
+              (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
               (process! ~w')
               (own-result! st#))
             :else
-            (do (hs/mpsc-add! (ingress ~w') ~q)
+            (do (hs/mpsc-add! (ingress ~w') ~f')
                 (handoff! ~w')
                 nil))))))
 
