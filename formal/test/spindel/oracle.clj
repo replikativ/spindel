@@ -1593,14 +1593,16 @@
               ;; F6: before a derived world's first gate entry its run count still includes the runs that
               ;; entry retires or collects, which the model drops at derivation: the sidecar reports it as
               ;; :pre-entry-runs, at least the model's count, in place of :runs. A world not entered has
-              ;; committed nothing: its journal is empty at that checkpoint
+              ;; committed nothing: its journal is empty at that checkpoint. A root has no first entry
+              ;; to wait for: it never reports :pre-entry-runs
               (for [f [:runs :released? :complete?]
                     :when (not (and (= :runs f) (contains? e :pre-entry-runs)))
                     :when (not= (get e f) (get m f))]
                 {:step step :world k :field f :engine (get e f) :model (get m f)})
               (when (contains? e :pre-entry-runs)
                 (let [n (:pre-entry-runs e)]
-                  (when (or (contains? e :runs) (not (nat-int? n)) (not (nat-int? (:runs m))) (< n (:runs m))
+                  (when (or (let [{:keys [kind from]} (spec k)] (or (nil? from) (not (#{:fork :fork-host :instance} kind))))
+                            (contains? e :runs) (not (nat-int? n)) (not (nat-int? (:runs m))) (< n (:runs m))
                             (not= 0 (get log-length k)))
                     [{:step step :world k :field :pre-entry-runs :engine n :model (:runs m)
                       :log-length (get log-length k)}])))
