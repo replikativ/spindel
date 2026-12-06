@@ -172,9 +172,12 @@
          (cache/store-empty? (:store s)))))
 
 (defn on-revision
-  "Calls `(cb :ok)` once the mount's render revision is at least `n` (at
-   once when it is), or `(cb ::unmounted)` when it is torn down first. The
-   callback runs on the thread that commits, under the world's gate."
+  "Calls `(cb :ok)` once the mount's render revision is at least `n`, or
+   `(cb ::unmounted)` when it is torn down first; exactly once (§4.3: one
+   claim). When the revision is already reached or the mount already torn
+   down, `cb` runs at once on the calling thread, before this returns.
+   Otherwise it runs later on the thread that commits the revision or the
+   teardown, under the world's gate."
   [state n cb]
   (on-rev! (:rev @state) :revision n cb))
 
