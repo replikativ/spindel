@@ -129,10 +129,18 @@
        (is (= [::sp/invalid :stream-id] (refusal #(sp/stream {:id sid}))) "reserved: refused as an explicit :id")
        (let [e (sp/stream {:id 7})]
          (is (= [7 0] (sp/position-id (sp/position e))) "an explicit id is returned as given"))
-       (then (task (await (sp/drop 1 p)))
-             (fn [[v _]]
-               (is (= 2 v))
-               (done)))))))
+       (let [f (sp/stream {:id false})
+             fp (sp/position f)]
+         (is (= [false 0] (sp/position-id fp)) "an explicit false id is kept")
+         (sp/append! f :x)
+         (then (task (await fp))
+               (fn [[v nx]]
+                 (is (= :x v))
+                 (is (= [false 1] (sp/position-id nx)) "and on the next tail")
+                 (then (task (await (sp/drop 1 p)))
+                       (fn [[v _]]
+                         (is (= 2 v))
+                         (done))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; §2.8 sizes

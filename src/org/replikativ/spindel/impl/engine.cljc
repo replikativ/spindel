@@ -6459,7 +6459,7 @@
                          (fn [x]
                            (let [sid (id-of x)
                                  pw (processing-world*)]
-                             (s! x rw/X-VALUE (new-link! pw [nil nil nil (or id (stream-id pw sid)) 0]
+                             (s! x rw/X-VALUE (new-link! pw [nil nil nil (if (nil? id) (stream-id pw sid) id) 0]
                                                          nil (inc sid)))))))))
 
 (defn- end-stream!
