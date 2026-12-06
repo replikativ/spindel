@@ -573,6 +573,7 @@
     (s! w rw/W-SEALED (hs/flag false))
     (s! w rw/W-ADMITTING (hs/kids))
     (s! w rw/W-SUBMITTING (hs/submissions))
+    (s! w rw/W-PUBLISHED (hs/flag false))
     (s! w rw/W-EXEC (or executor (hs/executor)))
     (s! w rw/W-INLINE (boolean inline?))
     (s! w rw/W-BUDGET (long budget))
@@ -7903,13 +7904,16 @@
    finalizer's close join through the built-in adapter, which enqueues and
    hands off). Returns the public observers to notify
    (`notify-close-observers!`, in the action lane: after the
-   acknowledgement, as a child subscriber may wait for that owner)."
-  [state report owner-token]
+   acknowledgement, as a child subscriber may wait for that owner). Last,
+   the world's `published` flag (W-PUBLISHED, await-complete's fast path):
+   set after the report is out and the owner acknowledged."
+  [state report owner-token published]
   (let [[pending _] (reset-vals! state {:outcome report})
         subs (:subscribers pending)
         engine? (fn [[_ cb]] (instance? EngineAfter cb))]
     (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
     (notify-close-observers! (filter engine? subs) report)
+    (hs/flag-set! published true)
     (into [] (remove engine?) subs)))
 
 (defn- notify-close-observers! [subscribers report]
@@ -7959,10 +7963,11 @@
       ;; to host observers only after this gate (and any enclosing gate).
        (s! w rw/W-CLOSE-FAILURES nil)
        (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))
+             published (g w rw/W-PUBLISHED)
              observers (volatile! nil)]
          ;; the owner waits for this acknowledgement: engine lane; the
          ;; observers are user callbacks, in their place among the actions
-         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! observers (publish-close-outcome! state report owner-token))))
+         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! observers (publish-close-outcome! state report owner-token published))))
          (aadd! (g w rw/W-AFTER) #(notify-close-observers! @observers report))))
      (complete-host-joins! w))))
 
@@ -8136,10 +8141,14 @@
      ([w timeout-ms timeout-val]
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-complete inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-complete while processing a world (B7)")))
-      (if (complete? w)
-        ;; completion is published, terminal and monotonic: no registration,
-        ;; no item, no drain needed (an executor this thread occupies may
-        ;; be the one the drain would need)
+      (require-world :await-complete w)
+      (if (hs/flag? (g w rw/W-PUBLISHED))
+        ;; the terminal close is published (set in the engine lane after the
+        ;; report, the verify commit and the owner acknowledgement; a
+        ;; volatile read): no registration, no item, no drain needed (an
+        ;; executor this thread occupies may be the one the drain would
+        ;; need). W-COMPLETE is not enough: it is set under the gate before
+        ;; the publication, and early in a discarded unborn instance.
         true
         (let [p (promise)
               ;; an engine host wait: delivered in the engine lane, and
@@ -8668,6 +8677,7 @@
      (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
      (s! c rw/W-ADMITTING (hs/kids))
      (s! c rw/W-SUBMITTING (hs/submissions))
+     (s! c rw/W-PUBLISHED (hs/flag false))
      (s! c rw/W-MPARENT nil)
      (when-let [reg (g w rw/W-REG)]
       ;; verify mode: the child's registry holds the rows as they are at the
@@ -8751,6 +8761,7 @@
     (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
     (s! c rw/W-ADMITTING (hs/kids))
     (s! c rw/W-SUBMITTING (hs/submissions))
+    (s! c rw/W-PUBLISHED (hs/flag false))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
       (s! c rw/W-REG (hs/mcopy reg))

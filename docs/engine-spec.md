@@ -1158,8 +1158,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       executor (the capacity contract below), as with any thread pool.
       `await-complete` and `await-joined` register without inline turns,
       so their thread never runs other work's user actions, and they
-      register nothing when the outcome is already published: a completed
-      world (`await-complete`), or a task of a completed world
+      register nothing when the outcome is already published: a world
+      whose terminal close is published (`await-complete`, read from a
+      per-world flag set in the engine lane after the report, the verify
+      commit and the owner acknowledgement), or a task of a completed world
       (`await-joined`). Blocking `value`, `host-call!` and the two-world
       calls still combine inline (H1): their caller may run queued work and
       its after-gate actions before it returns.

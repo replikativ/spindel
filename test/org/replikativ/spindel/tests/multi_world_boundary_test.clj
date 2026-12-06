@@ -993,6 +993,31 @@
         (is (= [true true] (deref out 10000 ::none)) "both returned on the occupied worker"))
       (finally (.shutdownNow ex)))))
 
+(deftest await-complete-returns-only-once-the-close-is-published
+  ;; C's drainer pauses after it set C complete, still under C's gate, before
+  ;; the terminal publication: await-complete does not return early. Once it
+  ;; returns, observe-close! finds the published report.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        orig @#'engine/complete-host-joins!
+        paused (promise) go (promise)]
+    (with-redefs [engine/complete-host-joins! (fn [w]
+                                                (orig w)
+                                                (when (identical? w c)
+                                                  (deliver paused true)
+                                                  (deref go 5000 nil)))]
+      (let [op-f (future (core/close-world! p c))]
+        (is (deref paused 5000 false) "the drainer paused after completion, before the publication")
+        (is (core/complete? c))
+        (is (= ::early (deref (future (core/await-complete c 300 ::early)) 5000 ::hung))
+            "not published: no early return")
+        (deliver go true)
+        (let [op (deref op-f 5000 nil)
+              seen (promise)]
+          (is (true? (core/await-complete c 5000 ::timeout)))
+          (core/observe-close! op (fn [r] (deliver seen r)))
+          (is (realized? seen) "the report is published once await-complete returned"))))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs
