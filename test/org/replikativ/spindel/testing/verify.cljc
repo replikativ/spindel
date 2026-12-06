@@ -29,6 +29,19 @@
     (or (hs/mget *reg* (f x rw/ID)) x)
     x))
 
+(defn- canon-in
+  "`canon` for the projection of world `w` (`reg-map` its registry): a row of
+   another family, whose ID can collide with one of `w`'s, is reported, never
+   replaced by `w`'s row of that ID. A fork's ancestor rows are of its family."
+  [w reg-map x]
+  (when (row-array? x)
+    (let [e (rw/stamp x)]
+      (when-not (and (instance? #?(:clj org.replikativ.spindel.impl.rows.Epoch :cljs rw/Epoch) e)
+                     (identical? (rw/epoch-family e) (f w rw/W-FAMILY)))
+        (throw (ex-info "projection: a row of another family"
+                        {:verify/foreign-row (f x rw/ID) :world (f w rw/ID)})))))
+  (binding [*reg* reg-map] (canon x)))
+
 (defn- current-or-predecessor
   "§3.2 (Z#1): C.run if current, or if C needs a run and C.run is not done."
   [c]
@@ -515,7 +528,7 @@
               ;; run scopes not materialized yet (their ids come from the run, Z#26 parent)
               ;; the run's task is read through this world's own row (`canon`): R-OF may reference another
               ;; world's live row (MVCC), whose owner can change after the fork (Q10 detach)
-              (into {} (map (fn [r] (let [x (binding [*reg* reg-map] (canon (f r rw/R-OF)))
+              (into {} (map (fn [r] (let [x (canon-in w reg-map (f r rw/R-OF))
                                           o (f x rw/OWNER)]
                                       [(f r rw/R-SCOPE)
                                        {:parent (when (and (== rw/T-TASK (t x)) (row-array? o)
@@ -540,13 +553,12 @@
                           :validity (validity-projection (f c rw/C-VALIDITY))
                           ;; a basis row may be a reference to another world's live row (MVCC): its
                           ;; creation site is read through this world's own row (`canon`)
-                          :basis (binding [*reg* reg-map]
-                                   (mapv (fn [x] [(id x) (f (canon x) rw/AT)]) (basis-rows c)))
+                          :basis (mapv (fn [x] [(id x) (f (canon-in w reg-map x) rw/AT)]) (basis-rows c))
                           :adoption (when (or (f c rw/C-ADOPT) (f c rw/C-ADOPT-K) (f c rw/C-REJ) (f c rw/C-ADOPT-BASE))
                                       ;; the adoption basis: the positional list, the keyed map's rows
                                       ;; (Z#82) and the rejected basis rows (Z#83)
                                       {:basis (mapv id (adoption-rows c))
-                                       :baselines (mapv (fn [e] [(f (binding [*reg* reg-map] (canon e)) rw/E-AT)
+                                       :baselines (mapv (fn [e] [(f (canon-in w reg-map e) rw/E-AT)
                                                                  (id (f e rw/E-DEBTOR))
                                                                  (intern! w (f e rw/E-BASE))])
                                                         (f c rw/C-ADOPT-BASE))})
