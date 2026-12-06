@@ -38,6 +38,6 @@ Use `demand!` to hold host demand until settlement or until the returned withdra
 
 `(blocking f opts)` wraps a host function in a lazy computation. On the JVM, `:pool` can select an executor. In JavaScript, the function may return a promise. For offloaded work that should belong to a task and participate in its join, use `(sp/offload f)` in that task body.
 
-For concurrency limits, create a semaphore with `sp/semaphore`, acquire with `sp/acquire!` in a body, and return permits with `sp/sem-release!`.
+For concurrency limits, create a semaphore with `sp/semaphore`, acquire with `sp/acquire!` in a body, and return permits with `sp/release-permit!`.
 
 See [Effects](effects.md) for dependency, stream, and synchronization primitives.

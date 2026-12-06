@@ -28,7 +28,7 @@ Positions hold the remainder of the chain. Keep a reader's current position and 
 
 ## Route by topic
 
-`(pub src topic-fn)` starts an eager router for the source position. It evaluates `topic-fn` once per element and appends the element to the corresponding topic stream if that topic has been subscribed to. With `{:multi true}` the function returns a collection of topic keys.
+`(pub src topic-fn)` starts an eager router for the source position. It evaluates `topic-fn` once per element and appends the element to the corresponding topic stream if that topic has been subscribed to. With `{:multi? true}` the function returns a collection of topic keys.
 
 `(sub router topic)` returns a deferred of the topic's tail position. Await it before producing any values that must reach the new subscriber. The subscription starts when the router handles the request. The position is a reader's starting point and carries no earlier history.
 
