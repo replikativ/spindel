@@ -217,3 +217,22 @@
                 (fn [log]
                   (is (= (conj (vec (range k-tasks)) :probe) log) "without a slice, one turn runs everything")
                   (done))))))))
+
+#?(:cljs
+   (deftest nil-slice-ms-is-the-default-slice
+     ;; Q2: a key given as nil is omitted, so `:slice-ms nil` is the default
+     ;; 5 ms slice on JS, as an omitted key is; 0 has no slice
+     (async done
+            (expensive-slices!
+             {:slice-ms nil} nil
+             (fn [log]
+               (is (not= :probe (peek log)) (str "nil: the default slice handed off: " log))
+               (expensive-slices!
+                {} nil
+                (fn [log]
+                  (is (not= :probe (peek log)) (str "omitted: the default slice handed off: " log))
+                  (expensive-slices!
+                   {:slice-ms 0} nil
+                   (fn [log]
+                     (is (= (conj (vec (range k-tasks)) :probe) log) "0: one turn runs everything")
+                     (done))))))))))
