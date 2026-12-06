@@ -45,7 +45,7 @@
 (defn- realizations [w l]
   (filterv #(and (= :link-realize (first %)) (= l (second %))) (items w)))
 
-(defn- forked? [e] (true? (:spindel/forked (ex-data e))))
+(defn- forked? [e] (= :org.replikativ.spindel.core/forked (:type (ex-data e))))
 
 (deftest a-forged-forked-is-memoized
   ;; (a)
@@ -53,7 +53,7 @@
    (let [w (vworld) starts (atom 0)]
      (core/with-world w
        (let [xs (aseq [n 0] (swap! starts inc) (throw (ex-info "forged" {:type :org.replikativ.spindel.core/forked
-                                                                         :spindel/forked true})))
+                                                                         :fork-local? false})))
              a (outcome (task (await xs)))
              b (outcome (task (await xs)))]
          (is (= :err (first a) (first b)))
@@ -74,7 +74,7 @@
              child (core/fork! w)
              [tag e] (outcome (core/in-world child reader))]
          (is (= :err tag))
-         (is (and (forked? e) (:spindel/fork-local (ex-data e))) "the fork-local ::forked")
+         (is (and (forked? e) (:fork-local? (ex-data e))) "the fork-local ::forked")
          (is (= 1 @starts) "no retry in the child")
          (is (= 0 (demands child (link-id xs))))
          (deliver gate :v)
@@ -178,7 +178,7 @@
              child (core/fork! w)
              [tag e] (outcome (core/in-world child reader))]
          (is (= :err tag))
-         (is (and (forked? e) (:spindel/fork-local (ex-data e))) "the other link's terminal ::forked")
+         (is (and (forked? e) (:fork-local? (ex-data e))) "the other link's terminal ::forked")
          (is (= 2 @starts) "attempt count 2, no third start")
          (is (= 1 (demands child (link-id xs))) "one replacement")
          (is (= 1 (count (realizations child (link-id xs)))) "memoized")

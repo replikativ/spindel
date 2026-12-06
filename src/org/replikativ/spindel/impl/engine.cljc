@@ -6225,8 +6225,8 @@
   "An explicit stream id `id`, refused when it is of the automatic type."
   [op id]
   (when (instance? StreamId id)
-    (throw (ex-info (str (name op) ": an automatic stream id cannot be given as :id")
-                    {:spindel/invalid op :reason :stream-id})))
+    (throw (invalid-ex :stream-id (str (name op) ": an automatic stream id cannot be given as :id")
+                       {:op op})))
   id)
 
 (defn- new-link!

@@ -348,12 +348,12 @@
            (when (pred v) [v nx])))))
 
 (defn- positive-size!
-  "`n` when it is a positive integer, else throws `{:spindel/invalid op :reason reason}`."
+  "`n` when it is a positive integer, else throws ::invalid with `reason`."
   [op reason n]
   (if (and (integer? n) (pos? n))
     n
-    (throw (ex-info (str (name op) " needs a positive integer, not " (pr-str n))
-                    {:spindel/invalid op :reason reason :n n}))))
+    (throw (engine/invalid-ex reason (str (name op) " needs a positive integer, not " (pr-str n))
+                              {:op op :value n}))))
 
 (defn ^:no-doc partition-all
   "Vectors of `n` consecutive elements (a positive integer); the last may be

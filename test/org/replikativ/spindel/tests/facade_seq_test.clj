@@ -126,9 +126,9 @@
           (doseq [x [1 2 3 4 5]] (sp/append! s x))
           (is (= [4 5] (first (sp/value (sp/take-latest 2 p) 2000 ::timeout))))
           (doseq [n [0 -1 2.0 1.5 nil]]
-            (is (= [:take-latest :window]
+            (is (= [::sp/invalid :window]
                    (try (sp/take-latest n p) nil
-                        (catch clojure.lang.ExceptionInfo e ((juxt :spindel/invalid :reason) (ex-data e)))))
+                        (catch clojure.lang.ExceptionInfo e ((juxt :type :reason) (ex-data e)))))
                 (str "n = " (pr-str n))))))
       (finally (sp/release-world! w)))))
 

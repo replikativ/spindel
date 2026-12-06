@@ -46,7 +46,7 @@
   [f]
   (try (f) :none
        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
-         ((juxt :spindel/invalid :reason) (ex-data e)))))
+         ((juxt :type :reason) (ex-data e)))))
 
 (defn- link-id [p] (aget ^objects (engine/row-of p) rw/ID))
 
@@ -126,7 +126,7 @@
                      (first (sp/position-id (sp/position (sp/with-world w (sp/stream))))))
                "automatic ids of two families never collide")
            (finally (sp/release-world! w2))))
-       (is (= [:stream :stream-id] (refusal #(sp/stream {:id sid}))) "reserved: refused as an explicit :id")
+       (is (= [::sp/invalid :stream-id] (refusal #(sp/stream {:id sid}))) "reserved: refused as an explicit :id")
        (let [e (sp/stream {:id 7})]
          (is (= [7 0] (sp/position-id (sp/position e))) "an explicit id is returned as given"))
        (then (task (await (sp/drop 1 p)))
@@ -142,11 +142,15 @@
    (fn [w done]
      (let [p (sp/sequence [1 2 3])]
        (doseq [n [0 -1 0.5 nil]]
-         (is (= [:partition-all :partition-size] (refusal #(sp/partition-all n p))) (pr-str n))
-         (is (= [:partition-all :partition-size] (refusal #(sp/partition-all n))) (pr-str n))
-         (is (= [:take-latest :window] (refusal #(sp/take-latest n p))) (pr-str n)))
+         (is (= [::sp/invalid :partition-size] (refusal #(sp/partition-all n p))) (pr-str n))
+         (is (= [::sp/invalid :partition-size] (refusal #(sp/partition-all n))) (pr-str n))
+         (is (= [::sp/invalid :window] (refusal #(sp/take-latest n p))) (pr-str n)))
        (doseq [n [0 0.5 -2]]
-         (is (= [:semaphore nil] (refusal #(sp/semaphore n))) (pr-str n)))
+         (is (= [::sp/invalid :semaphore] (refusal #(sp/semaphore n))) (pr-str n)))
+       (is (= {:op :take-latest :value 0}
+              (try (sp/take-latest 0 p) nil
+                   (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (select-keys (ex-data e) [:op :value]))))
+           "the refusal names the operation and the value")
        (then (task (await (sp/partition-all 2 p)))
              (fn [[v _]]
                (is (= [1 2] v))
