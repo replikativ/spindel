@@ -1973,6 +1973,30 @@ their instances keys are stable; in a computation run re-entered by T11 only
 creation counts are restored (§5.2), so effect-only keys after the re-entry
 point count from there.
 
+**Registered effects and the savepoint op (0.2, B6).** A registered
+effect's handler is `(fn [args ctx] op)`, called inside the slice.
+- *Context.* The contract keys of `ctx` are `:effect`, `:site`, `:frame`,
+  `:key` and `:path` (an address needs the last three), and `:run`, an
+  opaque equality token: non-nil, equal throughout one run, and distinct
+  across successive runs of the same frame in a world. Its representation
+  is unspecified. A computation rerun re-entered at a `dep` edge (T11)
+  does not execute the occurrences before that edge again, so the values
+  they returned, tokens included, are the earlier run's. `:effect-index`
+  is diagnostic, not contract.
+- *Ops.* `[:value v]`, `[:error e]`, `[:external f]`, `[:await h]`,
+  `[:savepoint site payload]` and `[:savepoint site payload {:address a}]`
+  (the fourth element is nil or exactly `{:address a}`). The
+  three-element savepoint op publishes with address nil, as the built-in
+  `savepoint` effect does. Any other op settles `:spindel/invalid :effect`
+  through the body's error path.
+- *The address travels beside the payload.* S1's publication carries the
+  occurrence's address as `(:address P)` next to `(:payload P)`; its
+  documented lookup keys are `:site`, `:payload`, `:address` and `:world`. The
+  payload is never wrapped: with no matching handler the effect evaluates
+  to `payload` itself on every path, raw or under a savepoint session's
+  dispatcher, also for a payload that is a map shaped like an address
+  envelope.
+
 **Paths of effect sites (2026-11-14).** Readable, hierarchical names for
 effect occurrences (Gen's `:step => i => :x`), for consumers that let callers
 name sites from outside:

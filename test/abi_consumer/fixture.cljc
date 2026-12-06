@@ -3,8 +3,8 @@
    namespace outside the library (design rev 3 §2, internal ABI): body forms,
    regions, keys, conveyance, custom effects, keyed comprehension, the
    control forms inside bodies (try/catch/finally, binding, fork, savepoint,
-   external, await-finalization) and the DOM element, list,
-   component, foreign-node, router link and batch macros. The ABI test
+   the library savepoint effect, external, await-finalization) and the DOM
+   element, list, component, foreign-node, router link and batch macros. The ABI test
    macroexpands it (JVM), AOT-compiles and runs it; the CLJS build compiles
    it with advanced optimization and runs `run-all` on Node."
   (:refer-clojure :exclude [await])
@@ -19,6 +19,7 @@
             [org.replikativ.spindel.dom.ssr :as ssr]
             [org.replikativ.spindel.incremental :as ic :refer [for-keyed]]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.savepoint :as savepoint]
             [abi-consumer.fixture-setup :as setup]))
 
 (def ^:dynamic *label* :root)
@@ -54,8 +55,9 @@
 
 (defn control-bodies
   "Handles built with control forms inside bodies in world `w`: try/catch/
-   finally, binding, a fork, a savepoint with no handler, an external
-   completion; their expected values."
+   finally, binding, a fork, a savepoint with no handler (the built-in
+   effect and the library's registered one, which evaluates to its
+   payload), an external completion; their expected values."
   [w]
   (core/with-world w
     (let [caught (task (try (throw (ex-info "boom" {}))
@@ -64,12 +66,13 @@
           bound (task (binding [*label* :inner] (await (task 1)) *label*))
           forked (task (let [[side _] (core/fork)] side))
           saved (task (inc (core/savepoint :site 41)))
+          library-saved (task (inc (savepoint/savepoint :site 41 {:id :x})))
           external (task (inc (core/external (fn [complete!] (complete! 41) nil))))
           inline #?(:clj (core/without-inline-turns (fn [] (task 7))) :cljs (task 7))
           ;; a binding with an effect inside a region (an effect inside a
           ;; finally clause is await-finalization only: finalization-body)
           scoped (task (with-scope (binding [*label* :scoped] (await (task 1)) *label*)))]
-      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [external 42] [inline 7]
+      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [library-saved 42] [external 42] [inline 7]
        [scoped :scoped]])))
 
 (defn finalization-body

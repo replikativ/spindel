@@ -9348,16 +9348,18 @@
   [^objects cell ww]
   (or (aget cell 0) (hs/deref-weak ww)))
 
-(deftype ^:no-doc Publication [^objects cell ww family-id origin act site payload state local]
+(deftype ^:no-doc Publication [^objects cell ww family-id origin act site payload address state local]
   ;; cell: [world (strong while pending) basis (nil once disposed)]
+  ;; address: the occurrence's address, beside the payload (S1; nil when
+  ;; the effect gave none)
   #?@(:clj [clojure.lang.ILookup
             (valAt [this k] (.valAt this k nil))
             (valAt [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
-                                  :basis (aget cell 1) :state state :fork-local local nf))]
+                                  :address address :basis (aget cell 1) :state state :fork-local local nf))]
       :cljs [ILookup
              (-lookup [this k] (-lookup this k nil))
              (-lookup [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
-                                     :basis (aget cell 1) :state state :fork-local local nf))]))
+                                     :address address :basis (aget cell 1) :state state :fork-local local nf))]))
 #?(:clj (doseq [v [#'->Publication]] (alter-meta! v assoc :no-doc true)))
 
 (defn- publication-world
@@ -9389,12 +9391,12 @@
   "S1: a read-only publication (no assoc, so it is never copied by accident).
    Dropping it while pending abandons its run (S7): the collection action
    holds the world, the activation id and the state, never the publication."
-  [w aid site payload basis local]
+  [w aid site payload address basis local]
   (let [state (clojure.core/atom :pending)
         ;; weakly: the world may reach the publication (a handler storing it),
         ;; and a strong reference here would keep that cycle alive forever
         ww (hs/weak w)
-        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (id-of w) aid site payload state local)]
+        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (id-of w) aid site payload address state local)]
     (hs/on-collect! p (fn []
                         (when (= :pending @state)
                           (when-let [w (hs/deref-weak ww)]
@@ -9418,16 +9420,19 @@
 (defn ^:no-doc savepoint-effect!
   "S1 `(savepoint site payload)`: with a handler for `site`, the run arms a
    savepoint resource and parks on it (T17), and a publication is offered to
-   the handler, holding a frozen basis of the world at this commit; without
-   one the effect is the identity on `payload`. The resource has no
-   controller: cancelled, it joins at once, and its publication is no
-   longer pending (:abandoned; the basis stays an anchor). No savepoint is
-   armed in a released world (T21, §8.2 S1): the release cancels every run
-   that is not already in cleanup, and a finalizer cannot publish (B8); as
-   a guard, the effect fails with :org.replikativ.spindel.core/released in the body before any state
-   change, as a creation there throws. Other resources (timer, offload, op,
-   external) of a cleanup run still arm: they complete on their own."
-  [site payload k ek]
+   the handler, holding a frozen basis of the world at this commit and
+   `address` (nil for the built-in effect, else what a registered effect's
+   savepoint op carried) beside `payload`; without one the effect is the
+   identity on `payload`. The resource has no controller: cancelled, it
+   joins at once, and its publication is no longer pending (:abandoned;
+   the basis stays an anchor). No savepoint is armed in a released world
+   (T21, §8.2 S1): the release cancels every run that is not already in
+   cleanup, and a finalizer cannot publish (B8); as a guard, the effect
+   fails with :org.replikativ.spindel.core/released in the body before any
+   state change, as a creation there throws. Other resources (timer,
+   offload, op, external) of a cleanup run still arm: they complete on
+   their own."
+  [site payload address k ek]
   (if-let [refusal (finalizer-refusal)] (ek refusal)
           (if-let [r (valid-run)]
             (let [w (processing-world*)
@@ -9452,7 +9457,7 @@
                                        _ (s! basis rw/W-UNBORN true)
                                        _ (s! basis rw/W-SHUT :frozen)
                                        _ (publish-world! basis)
-                                       pub (publication w (id-of z) site payload basis
+                                       pub (publication w (id-of z) site payload address basis
                                                         (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
                                    ;; the publication ends with its run (its state, its
                                    ;; strong world reference); only this world's copy
@@ -9757,15 +9762,40 @@
 
 (defn ^:no-doc register-effect!
   "R3: makes `sym` (qualified) an effect of spin/task bodies. `handler` is
-   `(fn [args ctx] op)`, called inside the slice; `ctx` is {:effect :site
-   :run :effect-index}, `:site` stable per call site. `op` is one of
-   [:value v], [:error e], [:external f] (R2), [:savepoint site payload]
-   (S1, multi-shot) or [:await h]. Bodies compiled before the registration
-   do not see the effect."
+   `(fn [args ctx] op)`, called inside the slice. The contract keys of
+   `ctx` are `:effect`, `:site` (stable per call site), `:frame`, `:key`
+   and `:path` (§8.2 addresses), and `:run`: an opaque equality token,
+   non-nil, equal throughout one run and distinct across successive runs
+   of the same frame in a world (its representation is unspecified).
+   `:effect-index` is diagnostic. `op` is one of [:value v], [:error e],
+   [:external f] (R2), [:await h], [:savepoint site payload] or
+   [:savepoint site payload {:address a}] (S1, multi-shot; the
+   three-element op publishes with address nil). Any other op settles `:spindel/invalid :effect` through the
+   body's error path. Bodies compiled before the registration do not see
+   the effect."
   [sym handler]
   (swap! effect-handlers assoc sym handler)
   #?(:clj (swap! ms/extra-breakpoints assoc sym `bp-custom))
   sym)
+
+(defn- effect-op
+  "R3: `op`, a registered effect handler's result, as `[tag x y address]`
+   when it is one of the frozen vocabulary (`register-effect!`), else nil:
+   a two-element op is returned as it is. A savepoint op's fourth element
+   is nil or exactly `{:address a}`."
+  [op]
+  (when (vector? op)
+    (let [n (count op)]
+      (case (when (pos? n) (nth op 0))
+        (:value :error :external :await) (when (== n 2) op)
+        :savepoint (case n
+                     3 [:savepoint (nth op 1) (nth op 2) nil]
+                     4 (let [opts (nth op 3)]
+                         (when (or (nil? opts)
+                                   (and (map? opts) (== 1 (count opts)) (contains? opts :address)))
+                           [:savepoint (nth op 1) (nth op 2) (:address opts)]))
+                     nil)
+        nil))))
 
 (defn ^:no-doc custom-effect!
   [sym args site k ek]
@@ -9783,12 +9813,13 @@
                 op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
                                  :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
                         (catch #?(:clj Throwable :cljs :default) t [:error t]))]
-            (case (when (vector? op) (first op))
-              :value (k (nth op 1))
-              :error (ek (nth op 1))
-              :external (external-effect! (nth op 1) k ek)
-              :savepoint (savepoint-effect! (nth op 1) (nth op 2) k ek)
-              :await (await-effect! (nth op 1) k ek)
+            (if-let [[tag x y address] (effect-op op)]
+              (case tag
+                :value (k x)
+                :error (ek x)
+                :external (external-effect! x k ek)
+                :savepoint (savepoint-effect! x y address k ek)
+                :await (await-effect! x k ek))
               (ek (ex-info "an effect handler returned no op" {:spindel/invalid :effect :effect sym :op op}))))))
       (unwind! ek))))
 
@@ -9831,7 +9862,7 @@
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-await-any [ctx r e]
        (fn [args] (let [[xs] (arity! ctx 'await-any args)] `(await-any-effect! ~xs ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-savepoint [ctx r e]
-       (fn [args] (let [[site payload] (arity! ctx 'savepoint args)] `(savepoint-effect! ~site ~payload ~r ~e))))
+       (fn [args] (let [[site payload] (arity! ctx 'savepoint args)] `(savepoint-effect! ~site ~payload nil ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-fork [ctx r e]
        (fn [args] (arity! ctx 'fork args) `(fork-effect! ~r ~e)))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-offload [ctx r e]
