@@ -684,7 +684,7 @@
           closed (promise)]
       (try
         (core/seal! root)
-        (future (core/host! root #(do (deliver entering true) (deref leave 5000 nil))))
+        (future (engine/host! root #(do (deliver entering true) (deref leave 5000 nil))))
         (is (true? (deref entering 5000 nil)))
         (when release-root? (core/release-world! root))
         (is (= :submitted

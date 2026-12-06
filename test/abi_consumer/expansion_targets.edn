@@ -20,6 +20,7 @@
         org.replikativ.spindel.impl.engine/finish-finalizer!
         org.replikativ.spindel.impl.engine/fork-effect!
         org.replikativ.spindel.impl.engine/guard-catch!
+        org.replikativ.spindel.impl.engine/host!
         org.replikativ.spindel.impl.engine/leave-finalizer!
         org.replikativ.spindel.impl.engine/new-aseq-at
         org.replikativ.spindel.impl.engine/offload-effect!

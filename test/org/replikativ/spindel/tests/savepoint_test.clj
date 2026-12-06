@@ -403,7 +403,7 @@
   (let [w (core/world {:verify? true :slice-ms 0})
         child (core/fork! w)
         ack (atom nil)
-        op (core/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
+        op (engine/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
         log (atom [])
         t (core/with-world w
             (task (with-scope
@@ -434,7 +434,7 @@
   (let [w (core/world {:slice-ms 0})
         child (core/fork! w)
         ack (atom nil)
-        op (core/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
+        op (engine/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
         log (atom [])]
     (core/with-world w
       (task (let [_c (task (try (await (core/deferred))

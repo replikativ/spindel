@@ -11,6 +11,7 @@
    callbacks as between other units."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing async]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]))
@@ -89,7 +90,7 @@
            log (atom [])
            s (core/signal w 0)
            k (+ budget 4)
-           flush! #(core/no-inline (core/host! w (fn [] (swap! log conj :flush))))]
+           flush! #(engine/no-inline (engine/host! w (fn [] (swap! log conj :flush))))]
        (dotimes [i k]
          (core/observe! s (fn [v _]
                             (when (= 1 v)
@@ -227,7 +228,7 @@
         cb (fn [v _] (swap! seen conj v))]
     (core/observe! s cb)
     (core/observe! s cb)
-    (core/host! w #(do (core/write! s 1) (core/write! s 2)))
+    (engine/host! w #(do (core/write! s 1) (core/write! s 2)))
     (is (= [0 0 2 2] @seen))
     (core/release-world! w)))
 
@@ -240,8 +241,8 @@
              items (atom 0)
              delivery (atom nil)]
          (core/observe! s (fn [v _] (when (= 1 v) (reset! delivery @items))))
-         (core/host! w #(do (core/write! s 1)
-                            (dotimes [_ 30] (core/send-world! w (fn [] (swap! items inc))))))
+         (engine/host! w #(do (core/write! s 1)
+                              (dotimes [_ 30] (core/send-world! w (fn [] (swap! items inc))))))
          (loop [] (when-let [r (.poll q)] (.run ^Runnable r) (recur)))
          (is (= 30 @items))
          (is (and (number? @delivery) (< @delivery 30)))
@@ -254,7 +255,7 @@
         seen (atom nil)]
     (core/observe! s (fn [v _] (when (= 1 v) (reset! seen @ran))))
     (core/with-world w
-      (core/host! w #(do (core/write! s 1)
-                         (dotimes [_ 20] (core/task (swap! ran inc))))))
+      (engine/host! w #(do (core/write! s 1)
+                           (dotimes [_ 20] (core/task (swap! ran inc))))))
     (is (and (number? @seen) (< @seen 20)))
     (core/release-world! w)))

@@ -15,7 +15,7 @@ Clojure gives you values for your data. Spindel gives you values for asynchronou
 Because nothing hides in mutable state, a fork is just "take this value and continue differently". Spindel gives you that even if you never fork.
 
 **What you get:**
-- ⏱️ **[Structured async](docs/combinators.md)**: tasks, `await`, `parallel`, `race`, `timeout`, `debounce`, `throttle` and scopes. A task's children are cancelled with it.
+- ⏱️ **[Structured async](docs/combinators.md)**: tasks, `await`, `parallel`, `race`, `timeout` and scopes. A task's children are cancelled with it.
 - 🔁 **[Reactive and incremental computations](docs/concepts.md)**: signals hold inputs, and spins derive values from them. A spin re-runs only when what it read has changed, and [incremental collections](docs/incremental.md) pass on just the edits, down to [DOM rendering](examples/README.md) that keeps existing nodes.
 - 🌊 **[Streams as values](docs/pubsub.md)**: push streams and lazy pull sequences share one reader model, with Clojure-named sequence functions, transducers and pub/sub. You don't need channels or `mult`.
 - 🌿 **[Forks and savepoints](docs/forking.md)**: branch a running world, compare branches, merge one back. Savepoints let you resume a run with different values, which [Foerster](https://github.com/replikativ/foerster) uses for probabilistic inference.
@@ -29,7 +29,7 @@ Everything is under one namespace, `org.replikativ.spindel.core`, usually aliase
 - A **task** starts at once and runs once. Inside its body, `await` waits for another result without blocking a thread.
 - A **signal** holds an input; change it with `write!`. A **spin** describes how to compute a value from signals: `track` reads a signal and records the dependency. On the JVM, read a result with `value`. On either host, receive it with `value-async`, or follow it with `observe!`.
 - A **position** is a point in a stream. `(await p)` gives `[value next-position]`, or `nil` at the end. Reading consumes nothing.
-- A **world** holds all of this. Select it with `with-world`. `fork!` branches it, `in-world` selects a branch's copy of a handle, and `discard!` or `merge!` ends the branch.
+- A **world** holds all of this. Select it with `with-world`. `fork!` branches it, `in-world` selects a branch's copy of a handle, and `release-world!` or `merge!` ends the branch.
 
 ## Tasks
 
@@ -98,12 +98,11 @@ The full toolbox, all in `sp`:
 |---|---|
 | Tasks | `task`, `await`, `await-all`, `await-any`, `sleep`, `with-scope`, `deferred`/`deliver!`, `mailbox`/`post!`/`take!`, `semaphore`/`acquire!` |
 | Concurrency ([guide](docs/combinators.md)) | `parallel`, `race`, `timeout`, `timer`, `attempt`/`absolve`, `blocking` |
-| Time | `debounce`, `throttle`, `sample`, `relieve`, `accumulate` |
-| State and derivation | `signal`, `write!`, `spin`, `track`, `atom`, `observe!`, `value`, `value-async` |
+| State and derivation | `signal`, `write!`, `spin`, `track`, `accumulate`, `atom`, `observe!`, `value`, `value-async` |
 | Sequences | `aseq`, `stream`/`append!`/`close!`/`position`, `from-coll`, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe`, `reductions`, `concat`, `merge`, `latest`, `take-latest`, `reduce`, `into`, `sequence`, `transduce`, `comp`, `cat` |
 | Pub/sub ([guide](docs/pubsub.md)) | `pub`, `sub` |
 | Incremental ([guide](docs/incremental.md), `spindel.incremental`) | `imap`, `ifilter`, `ireduce`, `islice`, deltaable vector, map and set |
-| Worlds ([guide](docs/forking.md)) | `world`, `with-world`, `fork!`, `in-world`, `merge!`, `discard!`, `release-world!`, savepoints ([guide](docs/savepoints.md)) |
+| Worlds ([guide](docs/forking.md)) | `world`, `with-world`, `fork!`, `in-world`, `merge!`, `release-world!`, savepoints ([guide](docs/savepoints.md)) |
 
 ## Forks
 
@@ -119,7 +118,7 @@ The input is a counter, and the derived value is twice the counter. Predict the 
         (try
           (sp/write! counter 4)
           [(sp/value doubled) (sp/value (sp/in-world child doubled))]
-          (finally (sp/discard! child)))))
+          (finally (sp/release-world! child)))))
     (finally (sp/release-world! parent))))
 ```
 

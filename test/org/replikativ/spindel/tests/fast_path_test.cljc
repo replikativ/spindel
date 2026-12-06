@@ -168,21 +168,21 @@
               t (task (try (await d) (finally (swap! fin conj [:cleanup i]))))]
           (swap! keep conj d t)
           (drain!)
-          (core/host! w (fn []
-                          (core/cancel-task! t)
-                          (deliver-to w (task (swap! fin conj [:start-after-cleanup i]) i) [:after-cleanup i]))))
+          (engine/host! w (fn []
+                            (core/cancel-task! t)
+                            (deliver-to w (task (swap! fin conj [:start-after-cleanup i]) i) [:after-cleanup i]))))
         (drain!)
         ;; one item sends an item and spawns: the sent item runs first
-        (core/host! w (fn []
-                        (core/send-world! w #(swap! fin conj [:sent i]))
-                        (deliver-to w (task (swap! fin conj [:started i]) i) [:after-send i])))
+        (engine/host! w (fn []
+                          (core/send-world! w #(swap! fin conj [:sent i]))
+                          (deliver-to w (task (swap! fin conj [:started i]) i) [:after-send i])))
         (drain!)
         ;; one item sends an item and queues a callback: the sent item runs first
         (let [done (task [:done i])]
           (drain!)
-          (core/host! w (fn []
-                          (core/send-world! w #(swap! out conj [:sent-before-callback i]))
-                          (deliver-to w done [:callback-after-send i]))))
+          (engine/host! w (fn []
+                            (core/send-world! w #(swap! out conj [:sent-before-callback i]))
+                            (deliver-to w done [:callback-after-send i]))))
         (drain!))
       ;; review of #397: an owed delivery (W-CALLBACK-DUE) whose callback spawns
       ;; is delivered alone, the start runs, then the next callback; with the
@@ -190,13 +190,13 @@
       (let [done (task :due-done)]
         (drain!)
         (swap! keep conj done)
-        (core/host! w (fn []
-                        (swap! keep conj (task :x) (task :y))
-                        (let [z (task :z)]
-                          (swap! keep conj z)
-                          (core/value-async z (fn [_ _]
-                                                (swap! out conj [:due-cb-z (context w z)])
-                                                (swap! keep conj (task (swap! out conj [:due-started]))))))))
+        (engine/host! w (fn []
+                          (swap! keep conj (task :x) (task :y))
+                          (let [z (task :z)]
+                            (swap! keep conj z)
+                            (core/value-async z (fn [_ _]
+                                                  (swap! out conj [:due-cb-z (context w z)])
+                                                  (swap! keep conj (task (swap! out conj [:due-started]))))))))
         (swap! out conj [:due-owed (boolean (aget ^objects w rw/W-CALLBACK-DUE))])
         (deliver-to w done [:due-cb-2])
         (drain!))

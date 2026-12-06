@@ -133,7 +133,7 @@
       (task (core/savepoint :choose :b))
       (is (wait-until #(get @pubs :b)))
       (let [i (core/instantiate (get @pubs :b))]
-        (core/discard! i)
+        (core/release-world! i)
         (is (true? (core/await-complete i 2000 ::timeout)) "nothing in it ever ran")
         (core/abandon! (get @pubs :b))))
     (core/release-world! w)
@@ -387,7 +387,7 @@
         grandchild (core/fork! child)
         worlds [grandchild child w]]
     (try
-      (doseq [world worlds] (core/host! world (fn [] nil)))
+      (doseq [world worlds] (engine/host! world (fn [] nil)))
       (loop [] (when-let [r (.poll queue)] (.run ^Runnable r) (recur)))
       (when (modes/verify?) (is (= (zipmap (map core/world-id worlds) (repeat 1)) @acks)))
       (finally (doseq [world worlds] (core/release-world! world))))
@@ -405,7 +405,7 @@
   "The IDs of `w`'s unretired runs (W-RUN-ROWS), read under its gate."
   [w]
   (let [p (promise)]
-    (core/host! w #(deliver p (set (some-> (rw/g w rw/W-RUN-ROWS) hs/mkeys))))
+    (engine/host! w #(deliver p (set (some-> (rw/g w rw/W-RUN-ROWS) hs/mkeys))))
     (deref p 2000 ::timeout)))
 
 (deftest forks-and-instances-retire-runs-in-their-own-run-map

@@ -160,10 +160,10 @@
         n (ids w)
         identity-of (identity-ids w)]
     (testing "in a value position the engine's signals are the model's constants"
-      (is (= 1 (n (core/cancelled-ex :x)) (n (core/cancelled-ex ::other))))
-      (is (= 2 (n (core/closed-ex)) (n (core/closed-ex)))))
+      (is (= 1 (n (engine/cancelled-ex :x)) (n (engine/cancelled-ex ::other))))
+      (is (= 2 (n (engine/closed-ex)) (n (engine/closed-ex)))))
     (testing "fresh control objects keep their own identity IDs"
-      (let [a (core/closed-ex) b (core/closed-ex)]
+      (let [a (engine/closed-ex) b (engine/closed-ex)]
         (is (< 2 (identity-of a)))
         (is (not= (identity-of a) (identity-of b)))
         (is (= (identity-of a) (identity-of a)))))
@@ -237,7 +237,7 @@
   ;; a computation returning a fresh engine closed (cancelled) signal per
   ;; rerun: distinct objects, so the cutoff publishes each (:changed); the
   ;; item keeps each object's identity and carries the channel separately
-  (doseq [[mk ctl] [[core/closed-ex 2] [#(core/cancelled-ex :test) 1]]]
+  (doseq [[mk ctl] [[engine/closed-ex 2] [#(engine/cancelled-ex :test) 1]]]
     (let [w (core/world {:verify? true}) seen (atom [])]
       (core/with-world w
         (let [s (core/signal 0)

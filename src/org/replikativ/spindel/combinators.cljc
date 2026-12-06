@@ -91,14 +91,14 @@
 ;; (returned as is). Inside a computation that tracks a signal, the enclosing
 ;; computation re-runs on a change, which re-arms the timer: debounce.
 
-(defn debounce
+(defn ^:no-doc debounce
   "A computation that waits `ms`, then delivers `source`'s value."
   [source ms]
   (if (engine/handle? source)
     (spin (engine/sleep ms) (await source))
     (spin (engine/sleep ms) source)))
 
-(defn throttle
+(defn ^:no-doc throttle
   "A computation that waits 1000/`max-hz` ms, then delivers
    `(merge-fn nil value)`."
   [source max-hz merge-fn]
@@ -107,12 +107,12 @@
       (spin (engine/sleep ms) (merge-fn nil (await source)))
       (spin (engine/sleep ms) (merge-fn nil source)))))
 
-(defn sample
+(defn ^:no-doc sample
   "A computation that waits `ms`, then delivers `source`'s current value."
   [source ms]
   (debounce source ms))
 
-(defn relieve
+(defn ^:no-doc relieve
   "A computation of `source`'s latest value: a run whose value was overtaken
    while it waited delivers the newest one."
   [source]

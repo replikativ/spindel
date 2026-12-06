@@ -3,7 +3,7 @@
    namespace outside the library (design rev 3 §2, internal ABI): body forms,
    regions, keys, conveyance, custom effects, keyed comprehension, the
    control forms inside bodies (try/catch/finally, binding, fork, savepoint,
-   external, await-finalization, no-inline) and the DOM element, list,
+   external, await-finalization) and the DOM element, list,
    component, foreign-node, router link and batch macros. The ABI test
    macroexpands it (JVM), AOT-compiles and runs it; the CLJS build compiles
    it with advanced optimization and runs `run-all` on Node."
@@ -66,7 +66,7 @@
           forked (task (let [[side _] (core/fork)] side))
           saved (task (inc (core/savepoint :site 41)))
           external (task (inc (core/external (fn [complete!] (complete! 41) nil))))
-          inline #?(:clj (core/no-inline (task 7)) :cljs (task 7))
+          inline #?(:clj (core/without-inline-turns (fn [] (task 7))) :cljs (task 7))
           ;; a binding with an effect inside a region (an effect inside a
           ;; finally clause is await-finalization only: finalization-body)
           scoped (task (with-scope (binding [*label* :scoped] (await (task 1)) *label*)))]

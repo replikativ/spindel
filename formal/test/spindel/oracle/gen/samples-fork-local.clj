@@ -278,7 +278,7 @@
         lk (deref linner 1000 nil)
         _ (settle)
         _ (core/detach! k (deref scope 1000 nil))
-        _ (core/detach! lk (core/root-scope w))
+        _ (core/detach! lk (impl/root-scope w))
         _ (settle)
         _ (prn :58-marks (core/fork-local? k) (core/fork-local? lk))
         c (core/fork! w)

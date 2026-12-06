@@ -2,6 +2,7 @@
   "Host ingress (H1-H4): concurrent host threads, bounded turns, handoff."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await take!]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -68,7 +69,7 @@
                                    (deref b-queued 2000 nil))
                                  (try-lock! lk))]
       (let [a (future (reset! a-thread (Thread/currentThread))
-                      (core/host! w #(swap! order conj :a)))]
+                      (engine/host! w #(swap! order conj :a)))]
         (is (true? (deref a-at-gate 2000 ::timeout)))
         (core/send-world! w #(swap! order conj :b))
         (deliver b-queued true)
@@ -85,8 +86,8 @@
         events (atom [])]
     (core/send-world! w #(swap! events conj :first))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"same caller"
-                          (core/host! w (fn [] (swap! events conj :second)
-                                          (throw (ex-info "same caller" {}))))))
+                          (engine/host! w (fn [] (swap! events conj :second)
+                                            (throw (ex-info "same caller" {}))))))
     (is (= [:first :second] @events))
     (core/send-world! w #(swap! events conj :third))
-    (is (= :value (core/host! w (fn [] :value))) "and its value")))
+    (is (= :value (engine/host! w (fn [] :value))) "and its value")))

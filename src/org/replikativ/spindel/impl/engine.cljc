@@ -551,14 +551,14 @@
   #?(:clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
      :cljs (traceless-ex-info msg data)))
 
-(defn cancelled-ex
+(defn ^:no-doc cancelled-ex
   "The error a cancelled entity's creditors and cleanup slices receive."
   [reason]
   (hs/engine-made! (control-ex "cancelled" {:spindel/cancelled reason}) :cancelled))
 
 (defn cancelled? [t] (some? (:spindel/cancelled (ex-data t))))
 
-(defn closed-ex
+(defn ^:no-doc closed-ex
   "The error a waiter on a closed source without a value receives (Z#53)."
   []
   (hs/engine-made! (control-ex "source closed" {:spindel/closed true}) :closed))
@@ -2610,7 +2610,7 @@
           (do (doseq [[x n] (vals plan)] (s! x rw/C-RANK n))
               true))))))
 
-(defn cycle-ex [c d]
+(defn ^:no-doc cycle-ex [c d]
   (ex-info "dependency cycle" {:spindel/cycle [(g c rw/ID) (g d rw/ID)]}))
 
 (defn- revisit-dep! [w c d at unread]
@@ -5592,7 +5592,7 @@
                   (throw (ex-info "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)"
                                   {:spindel/invalid :executor}))))))))
 
-(defn released-ex [] (control-ex "world released" {:spindel/released true}))
+(defn ^:no-doc released-ex [] (control-ex "world released" {:spindel/released true}))
 
 (defn- shut-ex
   "The refusal of a host admission to `w`, whose admission is shut
@@ -5612,7 +5612,7 @@
   [w]
   (when (= :frozen (g w rw/W-SHUT)) (throw (shut-ex w))))
 
-(defn sealed-ex [] (control-ex "world sealed" {:spindel/sealed true}))
+(defn ^:no-doc sealed-ex [] (control-ex "world sealed" {:spindel/sealed true}))
 
 (defn- host-sealed?
   "C2 (§9, model F1): `w` is sealed and the operation is the host's, not an
@@ -5719,7 +5719,7 @@
        (try (f) (finally (aset c 3 prev))))))
 
 #?(:clj
-   (defmacro no-inline
+   (defmacro ^:no-doc no-inline
      "D (H2): runs `body` with this JVM thread running no inline turns; see
       `without-inline-turns`."
      [& body]
@@ -5790,7 +5790,7 @@
 (defn- ingress* [w f admit?]
   (ingress-body w f admit?))
 
-(defn host!
+(defn ^:no-doc host!
   "H1: a host operation `f` of world `w`. A thread that already holds the
    world (inside a slice or a callback) runs it at once; any other thread
    enqueues it, then tries the gate (H2) unless the world is not inline. A
@@ -6176,7 +6176,7 @@
   [x]
   (s! x rw/X-RTASK nil))
 
-(defn new-aseq
+(defn ^:no-doc new-aseq
   "A pull sequence from state `init`: `(f s)` returns a body whose value is
    `[v s']` or nil (the end). Returns its head position. Use the `aseq`
    macro. Item: [:create-link run link] in a body, [:create-link-top root
@@ -6447,7 +6447,7 @@
                          (commit! w [:rerun (g c rw/ID)])))
                    nil))))
 
-(defn unborn-ex []
+(defn ^:no-doc unborn-ex []
   (control-ex "instance not activated: only writes before activate! (S3)" {:spindel/unborn true}))
 
 (defn- calling-frame
@@ -7118,7 +7118,7 @@
 (defn- armed-set [w]
   (or (g w rw/W-ARMED) (let [s (hs/oset)] (s! w rw/W-ARMED s) s)))
 
-(defn forked-ex [] (control-ex "forked" {:spindel/forked true}))
+(defn ^:no-doc forked-ex [] (control-ex "forked" {:spindel/forked true}))
 
 (declare join! cancel-resource! resource-fire! resource-ack! op-cancel!)
 
@@ -7182,7 +7182,7 @@
             (do (resource-fire! w z [(forked-ex) true])
                 (resource-ack! w z))))))))
 
-(defn forked-local-ex
+(defn ^:no-doc forked-local-ex
   "The error a waiter on a task retired in a fork receives (Z#77)."
   []
   (control-ex "forked" {:spindel/forked true :spindel/fork-local true}))
@@ -7970,11 +7970,6 @@
   ;; the root scope is the administrative allowance (I11a): not a row left
   (fn [] (when-let [reg (g w rw/W-REG)] (dec (hs/msize reg)))))
 
-(defn discard!
-  "F4: releases a fork (T21 in it); its owner's marker goes (F2)."
-  [w]
-  (release-world! w))
-
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (ex-info "T21 requires a close request" {})))
   (s! w rw/W-RELEASED true))
@@ -8248,7 +8243,7 @@
                  (commit! w [:detach (g k rw/ID) (g s rw/ID)])))))
     h))
 
-(defn root-scope [w] (g (require-world :root-scope w) rw/W-ROOT))
+(defn ^:no-doc root-scope [w] (g (require-world :root-scope w) rw/W-ROOT))
 
 (defn in-world
   "A handle naming the same row as `h`, in world `w` (e.g. a fork). The row
@@ -8986,7 +8981,7 @@
                              (mapv id-of path))
                            (when (logging? origin) (count @(:owner-events (g origin rw/W-FAMILY)))) nil)))))
 
-(defn cleanup-operation
+(defn ^:no-doc cleanup-operation
   "Declare a one-shot observation of physical cleanup. The three-argument
    form targets the owned child world. During a native await-op start, the
    two-argument form targets that operation's resource in its owning world.

@@ -16,7 +16,7 @@ It covers worlds, reactive computation and suspension, sequences, combinators an
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
-| `release-world!`, `discard!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. |
+| `release-world!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
@@ -85,7 +85,7 @@ Transducer state must be a value. A fork, a re-run, or the retry after `::forked
 |---|---|
 | `parallel`, `race`, `timer`, `timeout`, `never` | Await all results, the first completion, a delay or a fallback. |
 | `demand!`, `blocking` | Hold host demand with callbacks, or run blocking work off the world as a computation. |
-| `debounce`, `throttle`, `sample`, `relieve`, `accumulate`, `attempt`, `absolve`, `swap-await!` | Rate control, errors as values and asynchronous signal updates. |
+| `accumulate`, `attempt`, `absolve`, `swap-await!` | Interval accumulation, errors as values and asynchronous signal updates. |
 | `pub`, `sub` | Route a source into one stream per topic and subscribe to a topic. |
 
 See [Combinators](combinators.md) and [Pub/sub](pubsub.md).

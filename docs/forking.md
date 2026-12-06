@@ -21,7 +21,7 @@ Suppose the counter from [Getting started](getting-started.md) is at three. You 
             (let [inherited (sp/value child-doubled)]
               (sp/write! child-counter 5)
               [(sp/value doubled) inherited (sp/value child-doubled)]))
-          (finally (sp/discard! child)))))
+          (finally (sp/release-world! child)))))
     (finally (sp/release-world! parent))))
 ;; => [8 6 10]
 ```
@@ -54,7 +54,7 @@ Create a fork with `{:mergeable? true}` to retain a basis for merging inherited 
         [(first (vals (sp/diff child)))
          (sp/merge! parent child)
          (sp/value quantity)]
-        (finally (sp/discard! child))))
+        (finally (sp/release-world! child))))
     (finally (sp/release-world! parent))))
 ;; => [{:base 3, :value 5} true 5]
 ```
@@ -63,7 +63,7 @@ If the parent also wrote an inherited signal, `merge!` refuses the conflict by d
 
 ## Own and close a fork
 
-By default the parent owns the fork. You can designate a different owner in the same family with `{:owner world}`. Ownership controls who is responsible for the child's shutdown. Lineage determines which state the child inherited. Use `discard!` to request release of a fork and `release-world!` for a root world. When you need to observe physical world completion, use `on-complete`. A body joining an owned child's close can use `close-world!` with `await-finalization`.
+By default the parent owns the fork. You can designate a different owner in the same family with `{:owner world}`. Ownership controls who is responsible for the child's shutdown. Lineage determines which state the child inherited. Use `release-world!` to request release of a fork or a root world. When you need to observe physical world completion, use `on-complete`. A body joining an owned child's close can use `close-world!` with `await-finalization`.
 
 If a host owns an external store, it needs to know when it can free it. Request engine release first, then wait for world completion. A managed Yggdrasil fork also has store cleanup and final hooks. Its owner can await settlement and check `:acknowledged?` before reusing the external resources. [Historical workspaces](historical-workspaces.md) walks through that second boundary.
 

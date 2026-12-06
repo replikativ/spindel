@@ -43,32 +43,30 @@
   '[[org.replikativ.spindel.impl.engine
      [;; worlds
       world world? world-id with-world current-world processing-world in-run?
-      fork! merge! seal! unseal! sealed? diff descendant? root-scope in-world
-      world-ref ref? resolve-ref transfer! release-world! discard! close-world!
+      fork! merge! seal! unseal! sealed? diff descendant? in-world
+      world-ref ref? resolve-ref transfer! release-world! close-world!
       observe-close! world-close-failures idle? complete? released? on-complete
-      await-complete host! host-call! send-world! without-inline-turns no-inline
+      await-complete host-call! send-world! without-inline-turns
       world-state swap-world! reset-world! get-in-world assoc-in-world! update-in-world!
       ;; sources and handles
       signal write! rerun! swap-deltas! swap-changed? mailbox post! semaphore
       sem-release! permits deferred deliver! atom stream append! close! position
-      ready? position-id new-aseq handle? value value-async observe! pin! unpin!
+      ready? position-id handle? value value-async observe! pin! unpin!
       release! cancel-task! fork-local? owned-task? detach! on-joined await-joined
       ;; errors
-      cancelled-ex cancelled? closed-ex cycle-ex released-ex sealed-ex unborn-ex
-      forked-ex forked-local-ex
+      cancelled?
       ;; bodies, regions and effects
       spin task task-with aseq with-scope with-path with-key convey defeffect
       await await-all await-any track take! acquire! sleep offload external
       await-op await-finalization fork savepoint on-cancel! can-register-cancel-hook?
-      cleanup-operation register-effect!
+      register-effect!
       ;; savepoint publications
       install-handlers! resume! abandon! instantiate consume dispose! activate!]]
     [org.replikativ.spindel.seq
      [from-coll map filter keep mapcat take drop take-while partition-all dedupe
       reductions concat merge latest take-latest reduce into sequence transduce comp cat]]
     [org.replikativ.spindel.combinators
-     [parallel race timer timeout never demand! blocking debounce throttle sample
-      relieve accumulate attempt absolve swap-await!]]
+     [parallel race timer timeout never demand! blocking accumulate attempt absolve swap-await!]]
     [org.replikativ.spindel.pubsub
      [pub sub]]])
 

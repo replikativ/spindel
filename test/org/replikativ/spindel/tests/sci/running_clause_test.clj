@@ -29,7 +29,7 @@
    (let [w (s/vworld)
          child (core/fork! w)
          ready (promise)
-         op (core/cleanup-operation w child (fn [ok _] (deliver ready ok) nil))
+         op (engine/cleanup-operation w child (fn [ok _] (deliver ready ok) nil))
          p (s/interpreter {:bindings {'op op}})
          t (ev w p "(task (try :body (finally (await-finalization op))))")
          finish (deref ready 2000 nil)]
@@ -42,7 +42,7 @@
 (deftest macro-catch-and-nested-finalizers
   (checked
    (let [w (s/vworld) child (core/fork! w) ready (promise) events (atom [])
-         op (core/cleanup-operation w child (fn [ok _] (deliver ready ok) nil))
+         op (engine/cleanup-operation w child (fn [ok _] (deliver ready ok) nil))
          p (s/interpreter {:bindings {'op op 'note #(swap! events conj %)}})]
      (try
        (let [t (ev w p "(defmacro recover [& b] (list 'try (cons 'do b) '(catch java.lang.Throwable e :recovered)))
@@ -69,12 +69,12 @@
   (checked
    (let [w (s/vworld) child (core/fork! w)
          starts (atom 0) registered (promise)
-         op (core/cleanup-operation w child
-                                    (fn [ok _]
-                                      (swap! starts inc)
-                                      (let [withdraw (core/on-complete child #(ok :closed))]
-                                        (deliver registered true)
-                                        withdraw)))
+         op (engine/cleanup-operation w child
+                                      (fn [ok _]
+                                        (swap! starts inc)
+                                        (let [withdraw (core/on-complete child #(ok :closed))]
+                                          (deliver registered true)
+                                          withdraw)))
          ctx (s/interpreter {:bindings {'op op}})
          body "(task (try :body (finally (await-finalization op))))"]
      (try
@@ -88,7 +88,7 @@
 
 (deftest caller-operands-and-host-admission
   (let [w (s/vworld) child (core/fork! w) events (atom []) starts (atom 0)
-        op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :ready))))
+        op (engine/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :ready))))
         cold (core/with-world w (core/spin (swap! events conj :demand)))
         ctx (s/interpreter {:bindings {'op op 'read-cold #(core/value-async cold (fn [_ _] (swap! events conj :callback)))}})]
     (try
@@ -105,8 +105,8 @@
 
 (deftest transfer-respects-an-interpreted-wait
   (let [root (s/vworld) w (core/fork! root) child (core/fork! w) ready (promise)
-        op (core/cleanup-operation w child (fn [ok _] (let [off (core/on-complete child #(ok :closed))]
-                                                        (deliver ready true) off)))
+        op (engine/cleanup-operation w child (fn [ok _] (let [off (core/on-complete child #(ok :closed))]
+                                                          (deliver ready true) off)))
         ctx (s/interpreter {:bindings {'op op}})]
     (try
       (let [t (ev w ctx "(task (try :body (finally (await-finalization op))))")]
@@ -135,7 +135,7 @@
   (lexical/check-deferred-ingress
    (fn [w f] (ev w (s/interpreter {:bindings {'submit f}}) "(task (try :body (finally (submit))))"))))
 (deftest interpreted-refused-binding-restores-frame
-  (let [w (core/world) t (core/fork! w) op (core/cleanup-operation w t (fn [_ _] nil))
+  (let [w (core/world) t (core/fork! w) op (engine/cleanup-operation w t (fn [_ _] nil))
         cx (s/interpreter {:bindings {'op op}})
         h (ev w cx "(def ^:dynamic *label* :outside) (def seen (atom []))
                     (task (try :body (finally (try (binding [*label* :inside] (await-finalization op))
@@ -147,7 +147,7 @@
 (deftest interpreted-terminal-evidence-uses-one-snapshot (lexical/check-terminal-snapshot interpreted-wait))
 
 (deftest interpreted-expanded-binding-installation-is-guarded
-  (let [w (core/world) t (core/fork! w) op (core/cleanup-operation w t (fn [_ _] nil))
+  (let [w (core/world) t (core/fork! w) op (engine/cleanup-operation w t (fn [_ _] nil))
         cx (s/interpreter {:bindings {'op op}})
         h (ev w cx "(def ^:dynamic *label* :outside) (def seen (atom nil))
                     (task (try :body (finally
@@ -223,7 +223,7 @@
            p (s/interpreter {:bindings {'child target 'close-child core/close-world!
                                         'observed #(deliver report %)}})]
        (try
-         (when implicit? (core/discard! target) (is (true? (core/await-complete target 3000 false))))
+         (when implicit? (core/release-world! target) (is (true? (core/await-complete target 3000 false))))
          (is (= :protected
                 (s/outcome (ev w p "(task (try :protected (finally (observed (await-finalization (close-child child))))))"))))
          (is (= [] (deref report 2000 ::timeout)))

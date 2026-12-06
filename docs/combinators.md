@@ -28,15 +28,9 @@ A race withdraws its demand from losing computations. A computation with another
 
 Use `demand!` to hold host demand until settlement or until the returned withdrawal function is invoked. Its options map accepts `:on-success` and `:on-error` callbacks.
 
-## Rate control
+## Accumulation
 
-These helpers return computations. Build the helper from a tracked value within an enclosing computation to re-arm it when that source changes.
-
-- `(debounce source ms)` waits before yielding a plain value or awaiting a handle.
-- `(sample source ms)` has the same delay-and-read behavior for one run.
-- `(throttle source max-hz merge-fn)` waits `1000/max-hz` milliseconds and returns `(merge-fn nil value)` for that run.
-- `(relieve source)` yields the latest value. A replaced run's late result is discarded.
-- `(accumulate signal merge-fn)` folds tracked intervals into an accumulator for the computation's lifetime. With `iv/merge-intervals`, the initial read has no baseline, so the accumulated result carries the current endpoint and unknown deltas.
+`(accumulate signal merge-fn)` returns a computation that folds tracked intervals into an accumulator for the computation's lifetime. With `iv/merge-intervals`, the initial read has no baseline, so the accumulated result carries the current endpoint and unknown deltas.
 
 ## Errors and blocking work
 

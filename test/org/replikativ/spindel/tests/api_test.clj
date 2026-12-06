@@ -2,6 +2,7 @@
   "M6 phase A: host calls, world state, refs, atoms (.internal/m6-phase-a-design.md)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -387,6 +388,6 @@
              quiet (core/signal 0)]
          (core/observe! s (fn [v err?] (swap! seen conj [:s (if err? (ex-data v) v)])))
          (core/observe! quiet (fn [v err?] (swap! seen conj [:quiet (if err? (ex-data v) v)])))
-         (core/host! w (fn [] (core/write! s 1) (core/release-world! w)))
+         (engine/host! w (fn [] (core/write! s 1) (core/release-world! w)))
          (is (= [[:s 0] [:quiet 0] [:s {:spindel/released true}] [:quiet {:spindel/released true}]]
                 @seen)))))))
