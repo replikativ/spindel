@@ -678,5 +678,6 @@
                                                              :observation (get-in obs [:obs k])}))
                                     [k (assoc (get @(:boundaries state) k)
                                               :log log :engine-id (core/world-id w) :refusal-state? true)]))) @worlds)]
-          {:family family :close-events events :observations [settled obs] :failures @failures
+          {:family family :close-events events :handle-events (verify/handle-events root)
+           :observations [settled obs] :failures @failures
            :trace @trace :decisions @(:decisions scheduler) :limits limits :ids ids :pub-ops @(:pub-ops state)})))))

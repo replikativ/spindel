@@ -72,7 +72,7 @@
               {:kind :model-replay :event op :world world :commit log-length :engine-pending pending? :model-pending model?})))
         pub-ops))
 
-(defn- replay-failure [family observations checked-step close-events pub-ops]
+(defn- replay-failure [family observations checked-step close-events pub-ops handle-events]
   (or
    (some (fn [[k {:keys [log from at]}]]
            (or (when (and from (not (nat-int? at)))
@@ -102,6 +102,7 @@
             model)
       (pub-op-failure model pub-ops)
       (oracle/check-close-events close-events family model)
+      (oracle/check-handle-evidence family handle-events)
       (when-let [obs (first (oracle/check-observations family model observations))]
         (assoc obs :kind :host-model :event (:field obs)))))))
 
@@ -111,10 +112,10 @@
 
 (defn check-run
   "Check one recorded engine execution, including journals exported by Node."
-  [{:keys [family observations failures trace close-events pub-ops] :as run} checked-step]
+  [{:keys [family observations failures trace close-events pub-ops handle-events] :as run} checked-step]
   (let [allocation (allocator-trace family trace)]
     (assoc run :failure (or (:failure allocation)
-                            (replay-failure (:family allocation) observations checked-step close-events pub-ops)
+                            (replay-failure (:family allocation) observations checked-step close-events pub-ops handle-events)
                             (first failures))
            :commits (log-coverage family))))
 

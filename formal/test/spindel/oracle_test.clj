@@ -750,6 +750,61 @@
       (is (= 1 (:root (divergences (with-pre fork-at n)))) (str "body fork with pre-counter " n)))
     (is (= 1 (:root (divergences (with-pre host-at 16)))) "host fork with pre-counter 16")))
 
+;; ---------------------------------------------------------------------------
+;; The command decision (spindel 0.2 API cut §4.4, generator oracle/gen/samples-commands.clj): refusals of both
+;; replay classes. Row and world reasons (:final, :closed, :over-release, :kind) are model-checked refused items;
+;; handle-local reasons (:released-handle, :unbound, :lineage) are stamped `[:refused-local ...]` diagnostics that
+;; replay skips without re-syncing, checked by `check-handle-evidence` against the family's handle events.
+(def ^:private commands-sample (edn/read-string (slurp (str dir "log-sample-commands.edn"))))
+
+(deftest command-refusals-replay-in-two-classes
+  (let [{:keys [spec handle-events]} commands-sample
+        fam (o/replay-family spec :strict? true :logged-only? true)
+        refused (fn [k] (keep (fn [{:keys [item accepted reason]}] (when (false? accepted) [(first item) reason]))
+                              (:log (spec k))))]
+    (doseq [[k {:keys [res]}] fam]
+      (is (= [0 0 {}] ((juxt :n-divergences :resyncs :skipped) res)) (str (name k) ": no divergence, no re-sync")))
+    (is (= {:refused-local 2} (get-in fam [:root :res :diagnostics])))
+    (is (= {:refused-local 1} (get-in fam [:right :res :diagnostics])))
+    (is (= [[:deliver :final] [:close :closed] [:append :closed] [:release :over-release] [:deliver :kind]
+            [:refused-local :released-handle] [:refused-local :unbound]]
+           (refused :root)))
+    (is (= [[:refused-local :lineage]] (refused :right)))
+    (is (some :probe (:log (:root spec))) "accepted commands carry their probe fields")
+    (is (nil? (o/check-handle-evidence spec handle-events)))))
+
+(deftest command-handle-evidence-is-checked
+  (let [{:keys [spec handle-events]} commands-sample
+        root (vec (:log (:root spec)))
+        local (fn [reason] (first (keep-indexed (fn [i {:keys [item]}]
+                                                  (when (and (= :refused-local (first item)) (= reason (nth item 2))) i))
+                                                root)))
+        with-root (fn [l] (assoc-in spec [:root :log] l))
+        event (fn [e] (:event (o/check-handle-evidence (with-root root) e)))
+        released (local :released-handle)
+        [_ _ _ hid s] (:item (root released))
+        flip? #(and (= :h-release (first %)) (= hid (second %)))
+        late (map #(if (flip? %) (assoc % 2 (inc s)) %) handle-events)
+        committed (first (keep-indexed (fn [i e] (when (and (:probe e) (= :write (first (:item e)))) i)) root))
+        [phid ps] (:probe (root committed))
+        early (map #(if (and (= :h-release (first %)) (= phid (second %))) (assoc % 2 (dec ps)) %) handle-events)
+        unbound (local :unbound)
+        [_ _ _ uhid us [creation]] (:item (root unbound))
+        bound-early (map #(if (and (= :h-bind (first %)) (= creation (second %))) (assoc % 2 (dec us)) %) handle-events)]
+    (is (some #(and (= :h-release (first %)) (= phid (second %)) (> (nth % 2) ps)) handle-events)
+        "the sample's write was probed before its handle's release")
+    (is (= :released-handle (event (remove flip? handle-events))) "a released-handle refusal needs a flip")
+    (is (= :released-handle (event late)) "... below the probe's stamp")
+    (is (= :commit-after-release (event early)) "a commit after its handle's flip is caught")
+    (is (= :unbound-pending (event bound-early)) "an unbound refusal after the binding is caught")
+    (is (= :binding-row (:event (o/check-handle-evidence
+                                 (with-root (update-in root [committed :probe 2 1] inc)) handle-events))))
+    (let [right (vec (:log (:right spec)))
+          i (first (keep-indexed (fn [i {:keys [item]}] (when (= :refused-local (first item)) i)) right))
+          inherited (assoc-in right [i :item 5 4] [[9 1000]])]
+      (is (= :lineage-inherited (:event (o/check-handle-evidence (assoc-in spec [:right :log] inherited) handle-events)))
+          "a lineage refusal of an inherited row is caught"))))
+
 (deftest refusal-sample-shapes
   (let [refused (fn [n] (mapv :item (filter #(false? (:accepted %)) (log n))))]
     (is (= [:write :spawn-top :create-comp-top :deliver :post :release :append :close :cancel :unpin :handle-drop]

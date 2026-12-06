@@ -755,6 +755,9 @@
           (#{:finalizer-enter :await-finalization :cleanup-complete :finalizer-exit} tag)) {:lexical tag}
       (= tag :owned-done) {:owned-done (vec args)}
       (= tag :normalize) {:normalize true}
+      ;; §4.4: a command refused for a handle-local reason (released handle, unbound, lineage) is a projected
+      ;; diagnostic: no model item, no re-sync; `check-handle-evidence` checks its stamped evidence
+      (= tag :refused-local) {:diagnostic tag}
       :else {:skip tag})))
 
 ;; The `(fork)` effect, child side (notes/LAYER2.md L3): the forking run's copy is parked at the
@@ -1314,6 +1317,8 @@
                    (cond-> (keep (update acc :checked inc) w1)
                      div? (update :divergences conj {:commit i :item item :model-items [] :class :real
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
+          (:diagnostic a)
+          (recur (inc i) w prev (-> acc (update-in [:diagnostics (:diagnostic a)] (fnil inc 0)) (keep w)))
           (:skip a)
           (let [w1 (if proj (resync proj w) w)]
             (recur (inc i) w1 (or proj prev)
@@ -1608,6 +1613,80 @@
               (when (and (contains? e :normalize) (not= (set (:normalize e)) mn))
                 [{:step step :world k :field :normalize :engine (:normalize e) :model mn}]))]
        d))))
+
+;; ---------------------------------------------------------------------------
+;; §4.4 handle evidence (spindel 0.2, the command decision). A command decides its handle operand by one probe:
+;; a snapshot of the row pointer and the released slot under the handle cell's monitor. `release!` flips the slot
+;; under the same monitor, outside any gate, and its T19 item can follow the command in the journal either way, so
+;; journal order cannot check a release race. In verify mode the flip, the probe, a creation's binding and a refused
+;; creation each take a stamp from one per-family counter inside that monitor. The family's handle events are
+;;   [:h-release hid s]               the flip of handle hid's released slot
+;;   [:h-bind hid s creator row]      a creation (or a pending ref's alias) binding hid to row
+;;   [:h-refused hid s]               hid's creation was refused: it never binds
+;; and the evidence sits in the journals:
+;;   a commit's :probe [hid s [creator row]]         an accepted command's snapshot and the operand it bound
+;;   [:refused-local item reason hid s evidence]     a handle-local refusal (replay skips it without re-syncing):
+;;     :released-handle  -                           a flip of hid came first
+;;     :unbound          [creation state]            :pending: not bound yet, :refused: refused for good
+;;     :lineage          [row-family world-family creator row cuts]   the row is outside the deciding world
+;; This pass never re-syncs a replayed model; nil when the evidence agrees.
+
+(defn- inherited-by?
+  "Whether a world with id `world` and fork `cuts` ([ancestor cut] ..., nearest first) inherits row `row` created
+  by `creator` (the engine's `inherited-id?`)."
+  [world cuts creator row]
+  (or (= creator world)
+      (loop [l cuts]
+        (when-let [[ancestor cut] (first l)]
+          (when (< row cut)
+            (or (= creator ancestor) (recur (rest l))))))))
+
+(defn check-handle-evidence
+  "The first mismatch of the §4.4 handle evidence in the journals of `family` ({key {:log :engine-id :from}})
+  against the family's handle `events`, or nil."
+  [family events]
+  (let [flips (into {} (keep (fn [[t hid s]] (when (= t :h-release) [hid s]))) events)
+        binds (group-by second (filter #(= :h-bind (first %)) events))
+        refused (into #{} (keep (fn [[t hid]] (when (= t :h-refused) hid))) events)]
+    (some
+     (fn [[k {:keys [log engine-id from]}]]
+       (some
+        (fn [[i {:keys [item probe]}]]
+          (let [fail #(assoc % :kind :handle-evidence :world k :commit i :item item)]
+            (cond
+              probe
+              (let [[hid s [_ row]] probe
+                    f (flips hid)]
+                (cond
+                  (and f (< f s)) (fail {:event :commit-after-release :flip f :stamp s})
+                  (not= row (second item)) (fail {:event :binding-row :binding row})
+                  (some (fn [[_ _ bs _ brow]] (or (> bs s) (not= brow row))) (binds hid))
+                  (fail {:event :binding :binds (binds hid) :stamp s})))
+
+              (= :refused-local (first item))
+              (let [[_ _ reason hid s evidence] item]
+                (case reason
+                  :released-handle
+                  (let [f (flips hid)]
+                    (when-not (and f (< f s)) (fail {:event :released-handle :flip f :stamp s})))
+                  :unbound
+                  (let [[creation state] evidence]
+                    (case state
+                      :pending (when (some (fn [[_ _ bs]] (< bs s)) (binds creation))
+                                 (fail {:event :unbound-pending :binds (binds creation) :stamp s}))
+                      :refused (when-not (refused creation) (fail {:event :unbound-refused :creation creation}))
+                      (fail {:event :unbound-evidence :evidence evidence})))
+                  :lineage
+                  (let [[row-family world-family creator row cuts] evidence
+                        parent (some-> from family :engine-id)]
+                    (cond
+                      (not= row-family world-family) nil
+                      (inherited-by? engine-id cuts creator row) (fail {:event :lineage-inherited :evidence evidence})
+                      (and parent (seq cuts) (not= parent (ffirst cuts)))
+                      (fail {:event :lineage-cut :parent parent :evidence evidence})))
+                  (fail {:event :handle-local-reason :reason reason}))))))
+        (map-indexed vector log)))
+     family)))
 
 (defn check-close-events
   "Check reservation and terminal receipts against ingress order and the model
