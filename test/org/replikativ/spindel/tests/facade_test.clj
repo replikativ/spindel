@@ -146,6 +146,39 @@
 ;; binding of the removed `<facade>/*world*` would compile there and bind
 ;; nothing the engine reads.
 
+(defn- facade-aliases
+  "The aliases of the facade in the libspecs of `text`'s ns form, read as
+   ClojureScript (prefix lists, `:refer [...]` anywhere, any whitespace)."
+  [text]
+  (let [ns-form (try (binding [*read-eval* false]
+                       (read-string {:read-cond :allow :features #{:cljs} :eof nil} text))
+                     (catch Exception _ nil))
+        specs (when (and (seq? ns-form) (= 'ns (first ns-form)))
+                (for [clause (rest ns-form)
+                      :when (and (seq? clause) (#{:require :require-macros} (first clause)))
+                      spec (rest clause)
+                      spec (if (and (sequential? spec) (symbol? (first spec)) (some sequential? (rest spec))
+                                    (not (some keyword? (rest spec))))
+                             ;; a prefix list: (prefix [suffix :as a] ...)
+                             (for [s (rest spec) :when (sequential? s)]
+                               (into [(symbol (str (first spec) "." (first s)))] (rest s)))
+                             [spec])]
+                  spec))]
+    (into #{"org.replikativ.spindel.core"}
+          (keep (fn [spec]
+                  (when (and (vector? spec) (= 'org.replikativ.spindel.core (first spec)))
+                    (some (fn [[k v]] (when (#{:as :as-alias} k) (str v))) (partition 2 (rest spec))))))
+          specs)))
+
+(defn- world-var-lines
+  "The lines of `text` that spell `<alias>/*world*` for an alias of the facade."
+  [text]
+  (let [aliases (facade-aliases text)]
+    (for [[i line] (map-indexed vector (str/split-lines text))
+          [_ a] (re-seq #"([\w.-]+)/\*world\*" line)
+          :when (aliases a)]
+      [(inc i) (str/trim line)])))
+
 (defn world-var-spellings
   "Occurrences of `<alias>/*world*` (alias of the facade) or the qualified
    facade name in the ClojureScript sources (.cljs, .cljc) under `roots`."
@@ -153,15 +186,17 @@
   (for [root roots
         f (file-seq (io/file root))
         :when (re-find #"\.clj[cs]$" (.getName f))
-        :let [text (slurp f)
-              aliases (into #{"org.replikativ.spindel.core"}
-                            (map second)
-                            ;; :as anywhere in the libspec, after :refer [...] too
-                            (re-seq #"\[org\.replikativ\.spindel\.core\b(?:[^\[\]]|\[[^\]]*\])*?:as\s+([\w.-]+)" text))]
-        [i line] (map-indexed vector (str/split-lines text))
-        [_ a] (re-seq #"([\w.-]+)/\*world\*" line)
-        :when (aliases a)]
-    (str (.getPath f) ":" (inc i) ": " (str/trim line))))
+        [n line] (world-var-lines (slurp f))]
+    (str (.getPath f) ":" n ": " line)))
+
+(deftest the-gate-reads-libspecs
+  (doseq [[label text] [["plain" "(ns a (:require [org.replikativ.spindel.core :as sp]))\n(binding [sp/*world* w])"]
+                        ["whitespace" "(ns a (:require [ \n org.replikativ.spindel.core\n :refer [spin]\n :as  sp]))\n(binding [sp/*world* w])"]
+                        ["prefix list" "(ns a (:require (org.replikativ.spindel [core :as sp])))\n(binding [sp/*world* w])"]
+                        ["qualified" "(ns a)\n(binding [org.replikativ.spindel.core/*world* w])"]]]
+    (is (= 1 (count (world-var-lines text))) label))
+  (is (empty? (world-var-lines "(ns a (:require [org.replikativ.spindel.impl.engine :as sp]))\n(binding [sp/*world* w])"))
+      "the implementation's var is not the removed spelling"))
 
 (deftest no-clojurescript-source-binds-the-removed-world-var
   (is (empty? (world-var-spellings ["src" "test" "test-cljs" "dev" "examples"]))))

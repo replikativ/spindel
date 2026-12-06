@@ -1,9 +1,13 @@
 (ns org.replikativ.spindel.tests.facade-seq-test
   "JVM witnesses for the facade's sequence functions: a computation re-run
-   with the same sources adopts their sequences, and a handle of an
-   unrelated world is refused at construction."
-  (:require [clojure.test :refer [deftest is]]
+   with the same sources adopts their sequences, a moving reader does not
+   retain the input it passed, and source admission checks lineage from
+   immutable data without a host turn."
+  (:require [clojure.test :refer [deftest is testing]]
+            [clojure.core.async :as async]
             [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (deftest a-rerun-with-the-same-sources-adopts-the-sequences
@@ -12,19 +16,59 @@
       (sp/with-world w
         (let [p (sp/from-coll [1 2 3])
               q (sp/from-coll [10 20 30])
+              r (sp/from-coll [100 200 300])
               xf (sp/comp (sp/map inc) (sp/filter odd?))
               trigger (sp/signal 0)
               c (sp/spin (iv/get-new (sp/track trigger))
-                         [(sp/map inc p) (sp/map + p q) (sp/sequence xf p) (sp/take 2 p) (sp/drop 1 p)
-                          (sp/dedupe p) (sp/mapcat list p) (sp/reductions + p) (sp/reductions + 0 p)])
+                         [(sp/map inc p) (sp/map + p q) (sp/map + p q r) (sp/sequence xf p) (sp/take 2 p) (sp/drop 1 p)
+                          (sp/dedupe p) (sp/mapcat list p) (sp/mapcat list p q r) (sp/reductions + p)
+                          (sp/reductions + 0 p) (sp/concat p q) (sp/merge p q)])
               seen (atom nil)
               unobserve (sp/observe! c (fn [v _] (reset! seen v)))   ; live: its basis is kept
-              ids #(mapv sp/position-id (sp/value c 2000 ::timeout))
-              before (ids)]
+              heads #(sp/value c 2000 ::timeout)
+              before (mapv sp/position-id (heads))]
+          (doseq [h (heads)] (sp/value h 2000 ::timeout))           ; one element read
           (sp/write! trigger 1)
-          (is (= before (ids)))
+          (is (= before (mapv sp/position-id (heads))) "the same heads")
+          (is (every? sp/ready? (heads)) "with the element already read")
           (unobserve)))
       (finally (sp/release-world! w)))))
+
+(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0)))
+
+(defn- collected? [^java.lang.ref.WeakReference r]
+  (loop [n 0] (cond (nil? (.get r)) true (> n 50) false :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))
+
+(defn- wait-until [f]
+  (loop [n 0] (cond (f) true (> n 500) false :else (do (Thread/sleep 5) (recur (inc n))))))
+
+(deftest a-moving-reader-does-not-retain-the-consumed-input
+  ;; production retention (no verify registry): rows live by their handles
+  (doseq [[label op] [["drop" #(sp/drop 0 %)]
+                      ["take" #(sp/take 1000 %)]
+                      ["map, two sources" #(sp/map + % (range))]
+                      ["map, three sources" #(sp/map + % (range) (range))]
+                      ["mapcat" #(sp/mapcat list %)]
+                      ["dedupe" sp/dedupe]
+                      ["reductions" #(sp/reductions + %)]
+                      ["reductions, init" #(sp/reductions + 0 %)]
+                      ["concat" #(sp/concat % [])]
+                      ["sequence" #(sp/sequence (sp/comp (sp/map inc) (sp/partition-all 1)) %)]]]
+    (let [w (sp/world) n 100]
+      (try
+        (sp/with-world w
+          (let [s (sp/stream)
+                first-row (weak-row (sp/position s))
+                seen (atom 0)
+                ;; the task keeps only its cursor once its body has started
+                reader (sp/task (loop [p (op (sp/position s))]
+                                  (when-let [[_ nx] (sp/await p)] (swap! seen inc) (recur nx))))]
+            (dotimes [i n] (sp/append! s i))
+            (is (wait-until #(<= (dec n) @seen)) label)
+            (is (collected? first-row) (str label ": the first input row is collected"))
+            (sp/close! s)
+            (sp/value reader 2000 ::timeout)))
+        (finally (sp/release-world! w))))))
 
 (deftest a-handle-of-an-unrelated-world-is-refused
   (let [a (sp/world) b (sp/world)]
@@ -34,3 +78,53 @@
           (is (= :lineage (:spindel/invalid (try (sp/with-world b (f)) nil (catch Exception e (ex-data e)))))))
         (is (= [17] (sp/with-world a (sp/value (sp/into [] (sp/map identity p)) 2000 ::timeout)))))
       (finally (sp/release-world! a) (sp/release-world! b)))))
+
+(deftest a-released-position-is-refused-without-a-world
+  ;; the forks are owned by the root, so they outlive the position's world
+  (let [root (sp/world)
+        w (sp/fork! root)
+        before (sp/fork! w {:owner root})
+        p (sp/with-world w (sp/from-coll [1 2]))
+        _ (sp/with-world w (sp/value p 2000 ::timeout))
+        after (sp/fork! w {:owner root})]
+    (try
+      (sp/release-world! w)
+      (is (wait-until #(nil? (engine/anchor-world p))) "its world completed")
+      (is (:spindel/released (try (sp/sequence p) nil (catch Exception e (ex-data e))))
+          "no world selected: refused at construction")
+      (is (= :lineage (:spindel/invalid (try (sp/with-world before (sp/sequence p)) nil
+                                             (catch Exception e (ex-data e)))))
+          "a fork made before the position does not inherit it")
+      (is (= [2] (sp/with-world after (sp/value (sp/into [] (sp/drop 1 p)) 2000 ::timeout)))
+          "a fork made after it inherits it, also once its own world completed")
+      (finally (sp/release-world! root)))))
+
+(deftest admission-takes-no-host-turn
+  ;; an executor that holds the world's turns: a synchronous host turn at
+  ;; construction would wait for it
+  (let [hold? (atom false)
+        q (java.util.concurrent.LinkedBlockingQueue.)
+        ex (reify java.util.concurrent.Executor
+             (execute [_ r] (if @hold? (.add q r) (.execute ^java.util.concurrent.Executor @hs/default-executor r))))
+        w (sp/world {:inline? false :executor ex})
+        p (sp/with-world w (sp/from-coll [1 2]))
+        r (sp/with-world w (sp/from-coll [10 20]))
+        _ (sp/value p 2000 ::timeout)
+        _ (sp/value r 2000 ::timeout)
+        c (sp/fork! w)]
+    (try
+      (reset! hold? true)
+      (let [made (future (sp/with-world c (sp/map + p r)))
+            h (deref made 2000 ::blocked)]
+        (is (sp/handle? h) "constructed without a turn of the child")
+        (reset! hold? false)
+        (loop [] (when-let [t (.poll q)] (.run ^Runnable t) (recur)))
+        (is (= [11 22] (sp/with-world c (sp/value (sp/into [] h) 2000 ::timeout))) "read in the child"))
+      (finally (reset! hold? false)
+               (loop [] (when-let [t (.poll q)] (.run ^Runnable t) (recur)))
+               (sp/release-world! c) (sp/release-world! w)))))
+
+(deftest a-channel-gets-the-channel-hint
+  (let [msg (fn [x] (try (sp/sequence x) nil (catch Exception e (ex-message e))))]
+    (is (re-find #"take from a channel" (msg (async/chan))))
+    (is (not (re-find #"channel" (msg (Object.)))))))

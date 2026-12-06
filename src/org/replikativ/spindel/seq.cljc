@@ -18,10 +18,13 @@
    that realizes an element: they must not await (an effect there is a
    runtime error) and should be pure.
 
-   **Transducers.** With one argument fewer (`(map f)`, `(filter pred)`,
-   `(take n)`, …, `(dedupe)`, and `cat`) these return a Stage: a transducer
-   whose state is a value, composed with `comp` and run by `sequence`,
-   `transduce` and `into`, which accept Stages only. A Stage is also an
+   **Transducers.** Transducer state must be a value: a fork, a re-run or a
+   ::forked retry may continue the same unread tail, so clojure.core
+   transducers, whose state is hidden and mutable, are refused. With one
+   argument fewer (`(map f)`, `(filter pred)`, `(take n)`, …, `(dedupe)`, and
+   `cat`) these return a Stage, plain data that satisfies the rule, composed
+   with `comp` and run by `sequence`, `transduce` and `into`, which accept
+   Stages only (a check against mistakes, not a security boundary). A Stage is also an
    ordinary transducer for clojure.core consumers. `(map f)` asserts that `f`
    is pure and returns replayable values, as does every function given to a
    Stage."
@@ -74,26 +77,36 @@
                          (instance? cljs.core/IndexedSeq x) (instance? cljs.core/Range x)
                          (instance? cljs.core/Subvec x) (instance? cljs.core/IntegerRange x))))))
 
+(defn- channel?
+  "A core.async channel, recognized by its read-port interface (core.async
+   is not a dependency)."
+  [x]
+  #?(:clj (boolean (some #(= "clojure.core.async.impl.protocols.ReadPort" (.getName ^Class %)) (supers (class x))))
+     :cljs (let [c (some-> x .-constructor)]
+             (and (some? c) (= "cljs.core.async.impl.channels/ManyToManyChannel" (.-cljs$lang$ctorStr c))))))
+
 (defn ^:no-doc seq-source
   "The position a sequence function reads for argument `x` (see the
-   namespace doc): checked once, at construction. A handle whose creation is
-   still queued is checked by the first read of the result."
+   namespace doc): checked once, at construction, by immutable data only (a
+   handle's kind and lineage); the read checks that its row is live. A
+   handle whose creation is still queued is checked by the first read of
+   the result."
   [x]
   (cond
     (engine/handle? x)
-    (case (engine/handle-kind x)
-      :link x
-      nil (aseq [p x]
-                (if-let [kind (let [k (engine/handle-kind p)] (when-not (= :link k) k))]
-                  (refuse-kind kind)
-                  (await p)))
-      (refuse-kind (engine/handle-kind x)))
+    (let [kind (engine/handle-kind x)]
+      (case kind
+        :link x
+        nil (aseq [p x]
+                  (let [k (engine/handle-kind p)]
+                    (if (and k (not= :link k)) (refuse-kind k) (await p))))
+        (refuse-kind kind)))
     (nil? x) (from-coll nil)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
                                    {:type (type x)})
     (or (coll? x) (seq? x) (string? x)) (from-coll x)
     :else (refuse (str "not a sequence: a " (type-name x)
-                       (if (re-find #"core\.async" (type-name x))
+                       (if (channel? x)
                          "; take from a channel in a task and append! to a stream"
                          "; a sequence is a position or a Clojure collection"))
                   {:type (type x)})))
@@ -101,13 +114,20 @@
 ;; ---------------------------------------------------------------------------
 ;; Transducers: Stage values
 ;;
-;; A Stage is a vector of stage descriptors, each with explicit immutable
-;; state: `init`; `step`, (fn [s x] -> [s' tag out stop?]); `complete`,
-;; (fn [s] -> [tag out]). `tag` is :none, :one (`out` is the value) or
-;; :many (`out` is a seqable of values). The sequence driver keeps the
-;; states in its own (value) state, so forks, restarts and adoption copy
-;; them; host consumers of a Stage keep them in volatiles, as any
-;; clojure.core transducer does.
+;; Transducer state must be a value: a fork, a re-run or a ::forked retry
+;; may continue the same unread tail, and each must start from the state
+;; that tail was reached with. clojure.core transducers keep hidden mutable
+;; state, so they are refused. A Stage is plain data, a vector of ops
+;; `[name & args]` (`[:take 3]`, `[:map f]`, `[:partition-all n]`); the
+;; implementations (initial state, step, completion) are this namespace's
+;; private table, `op-init`, `op-step` and `op-complete`. Admission checks
+;; that each op is a known name with its arguments, nothing more: this is
+;; not a security boundary, an edited op is either one the constructors make
+;; or refused. A step returns [s' tag out stop?] and a completion [tag out],
+;; `tag` :none, :one (`out` is the value) or :many (`out` is a seqable of
+;; values). The sequence driver keeps the states in its own (value) state,
+;; so forks, restarts and adoption copy them; host consumers of a Stage keep
+;; them in volatiles, as any clojure.core transducer does.
 
 (defn- unsafe-xf [x]
   (throw (ex-info (str "not a spindel transducer: a " (type-name x) "; build transducers from sp/map, sp/filter, "
@@ -121,6 +141,33 @@
     (throw (ex-info (str "a transducer expansion must be a seqable collection, not a " (type-name out))
                     {:type :org.replikativ.spindel.core/unsafe-transducer :value out}))))
 
+(def ^:private op-arity
+  "The ops: each name with its argument count."
+  {:map 1 :filter 1 :keep 1 :mapcat 1 :cat 0 :take 1 :drop 1 :take-while 1 :partition-all 1 :dedupe 0})
+
+(defn- op-init [op]
+  (case (nth op 0)
+    (:take :drop) (nth op 1)
+    :partition-all []
+    :dedupe none
+    nil))
+
+(defn- op-step [op s x]
+  (case (nth op 0)
+    :map [s :one ((nth op 1) x) false]
+    :filter (if ((nth op 1) x) [s :one x false] [s :none nil false])
+    :keep (let [v ((nth op 1) x)] (if (nil? v) [s :none nil false] [s :one v false]))
+    :mapcat [s :many ((nth op 1) x) false]
+    :cat [s :many x false]
+    :take (let [nn (dec s)] [nn (if (pos? s) :one :none) x (not (pos? nn))])
+    :drop (if (pos? s) [(dec s) :none nil false] [s :one x false])
+    :take-while (if ((nth op 1) x) [s :one x false] [s :none nil true])
+    :partition-all (let [acc (conj s x)] (if (= (nth op 1) (count acc)) [[] :one acc false] [acc :none nil false]))
+    :dedupe (if (= s x) [s :none nil false] [x :one x false])))
+
+(defn- op-complete [op s]
+  (if (and (= :partition-all (nth op 0)) (seq s)) [:one s] [:none nil]))
+
 (defn- push-out
   "The rf of a host consumer applied to one stage output."
   [rf acc tag out]
@@ -130,43 +177,43 @@
     :many (cc/reduce (fn [acc x] (let [r (rf acc x)] (if (reduced? r) (reduced r) r))) acc (expansion out))))
 
 (defn- host-xf
-  "The descriptors as an ordinary transducer over `rf`; the stage states in
-   volatiles owned by this application."
-  [descs rf]
-  (cc/reduce (fn [rf {:keys [init step complete]}]
-               (let [st (volatile! init)]
+  "The ops as an ordinary transducer over `rf`; the op states in volatiles
+   owned by this application."
+  [ops rf]
+  (cc/reduce (fn [rf op]
+               (let [st (volatile! (op-init op))]
                  (fn
                    ([] (rf))
-                   ([acc] (let [[tag out] (complete @st)]
+                   ([acc] (let [[tag out] (op-complete op @st)]
                             (rf (if (= :none tag) acc (unreduced (push-out rf acc tag out))))))
-                   ([acc x] (let [[s tag out stop?] (step @st x)]
+                   ([acc x] (let [[s tag out stop?] (op-step op @st x)]
                               (vreset! st s)
                               (let [acc (push-out rf acc tag out)]
                                 (if stop? (ensure-reduced acc) acc)))))))
-             rf (rseq descs)))
+             rf (rseq ops)))
 
-(deftype Stage [descs]
+(deftype Stage [ops]
   #?@(:clj [clojure.lang.IFn
-            (invoke [_ rf] (host-xf descs rf))
+            (invoke [_ rf] (host-xf ops rf))
             (applyTo [this args] (clojure.lang.AFn/applyToHelper this args))]
       :cljs [IFn
-             (-invoke [_ rf] (host-xf descs rf))]))
+             (-invoke [_ rf] (host-xf ops rf))]))
 
-;; Descriptors carry this token: admission accepts only descriptors the
-;; built-in constructors made, whose state is a value (no public Stage
-;; constructor in phase 1).
-(def ^:private built-in #?(:clj (Object.) :cljs #js {}))
+(defn- stage [& op] (->Stage [(vec op)]))
 
-(defn- stage [init step complete]
-  (->Stage [{:init init :step step :complete complete ::made-by built-in}]))
-
-(defn- no-flush [_] [:none nil])
-
-(defn- stage-descs [x]
-  (let [descs (when (instance? Stage x) (.-descs ^Stage x))]
-    (if (and (vector? descs) (every? #(identical? built-in (::made-by %)) descs))
-      descs
-      (unsafe-xf x))))
+(defn- stage-ops
+  "The ops of Stage `x`: refused unless `x` is a Stage whose every op is a
+   known name with its argument count."
+  [x]
+  (if-not (instance? Stage x)
+    (unsafe-xf x)
+    (let [ops (.-ops ^Stage x)]
+      (doseq [op (if (vector? ops) ops [ops])]
+        (when-not (and (vector? op) (some-> (op-arity (nth op 0 nil)) inc (== (count op))))
+          (throw (ex-info (str "not a known Stage op: " (if (vector? op) (pr-str (nth op 0 nil)) (type-name op))
+                               "; the ops are " (pr-str (sort (keys op-arity))) ", made by sp/map, sp/take, …")
+                          {:type :org.replikativ.spindel.core/unsafe-transducer :op op}))))
+      ops)))
 
 (defn comp
   "The composition of Stages (`sp/map`, `sp/filter`, … with one argument,
@@ -175,32 +222,33 @@
    clojure.core transducers keep host-mutable state that forks and retries
    would share."
   [& xfs]
-  (->Stage (cc/into [] (cc/mapcat stage-descs) xfs)))
+  (->Stage (cc/into [] (cc/mapcat stage-ops) xfs)))
 
 (def cat
   "The Stage that concatenates its inputs (seqable collections)."
-  (stage nil (fn [s x] [s :many x false]) no-flush))
+  (stage :cat))
+
+;; Operator heads (.internal/head-tail-design.md): a sequence's operands are
+;; its initial state, never captures of its step, so a tail link (which
+;; keeps only the step and its own state) does not reach the consumed
+;; input. A computation re-run with the same operands adopts the head: the
+;; engine compares a vector initial state element by element.
 
 (defn map
   "`(f a b …)` of the elements of `src` and `srcs` read in lockstep: one
    element of each per step, read in argument order; the first end or error
    in that order ends or fails the result. `(map f)`: the Stage."
-  ([f] (stage nil (fn [s x] [s :one (f x) false]) no-flush))
+  ([f] (stage :map f))
   ([f src]
    (aseq [p (seq-source src)] (when-let [[v nx] (await p)] [(f v) nx])))
-  ;; the sources are captured one by one and the initial state is a marker,
-  ;; so a computation re-run with the same sources adopts the sequence
   ([f a b]
-   (let [pa (seq-source a) pb (seq-source b)]
-     (aseq [ps ::start]
-           (let [[pa pb] (if (identical? ::start ps) [pa pb] ps)]
-             (when-let [[va na] (await pa)]
-               (when-let [[vb nb] (await pb)]
-                 [(f va vb) [na nb]]))))))
+   (aseq [ps [(seq-source a) (seq-source b)]]
+         (when-let [[va na] (await (nth ps 0))]
+           (when-let [[vb nb] (await (nth ps 1))]
+             [(f va vb) [na nb]]))))
   ([f src src2 & srcs]
-   (let [ps (mapv seq-source (list* src src2 srcs))
-         n (count ps)]
-     (aseq [ps ps]
+   (let [n (+ 2 (count srcs))]
+     (aseq [ps (mapv seq-source (list* src src2 srcs))]
            (loop [i 0 vs [] nxs []]
              (if (< i n)
                (when-let [[v nx] (await (nth ps i))]
@@ -209,7 +257,7 @@
 
 (defn filter
   "The elements for which `(pred v)` is truthy. `(filter pred)`: the Stage."
-  ([pred] (stage nil (fn [s x] (if (pred x) [s :one x false] [s :none nil false])) no-flush))
+  ([pred] (stage :filter pred))
   ([pred src]
    (aseq [p (seq-source src)]
          (loop [p p]
@@ -218,7 +266,7 @@
 
 (defn keep
   "The non-nil values of `(f v)`. `(keep f)`: the Stage."
-  ([f] (stage nil (fn [s x] (let [v (f x)] (if (nil? v) [s :none nil false] [s :one v false]))) no-flush))
+  ([f] (stage :keep f))
   ([f src]
    (aseq [p (seq-source src)]
          (loop [p p]
@@ -226,48 +274,43 @@
              (let [x (f v)] (if (some? x) [x nx] (recur nx))))))))
 
 (defn- concat-1 [f src]
-  (let [p0 (seq-source src)]
-    (aseq [st ::start]
-          (let [[buf p] (if (identical? ::start st) [nil p0] st)]
-            (loop [buf buf p p]
-              (if-let [s (seq buf)]
-                [(first s) [(rest s) p]]
-                (when-let [[v nx] (await p)]
-                  (recur (f v) nx))))))))
+  (aseq [st [nil (seq-source src)]]
+        (loop [buf (nth st 0) p (nth st 1)]
+          (if-let [s (seq buf)]
+            [(first s) [(rest s) p]]
+            (when-let [[v nx] (await p)]
+              (recur (f v) nx))))))
 
 (defn mapcat
   "The concatenation of the collections `(f a b …)` over the elements of
    the sources in lockstep (see `map`). `(mapcat f)`: the Stage."
-  ([f] (stage nil (fn [s x] [s :many (f x) false]) no-flush))
+  ([f] (stage :mapcat f))
   ([f src] (concat-1 f src))
   ([f src & srcs] (concat-1 identity (apply map f src srcs))))
 
 (defn take
   "The first `n` elements; `(take 0 src)` never reads `src`. `(take n)`: the
    Stage, which stops on its `n`th input (on its first for 0)."
-  ([n] (stage n (fn [n x] (let [nn (dec n)] [nn (if (pos? n) :one :none) x (not (pos? nn))])) no-flush))
+  ([n] (stage :take n))
   ([n src]
-   (let [p0 (seq-source src)]
-     (aseq [st ::start]
-           (let [[n p] (if (identical? ::start st) [n p0] st)]
-             (when (pos? n)
-               (when-let [[v nx] (await p)] [v [(dec n) nx]])))))))
+   (aseq [st [n (seq-source src)]]
+         (let [n (nth st 0)]
+           (when (pos? n)
+             (when-let [[v nx] (await (nth st 1))] [v [(dec n) nx]]))))))
 
 (defn drop
   "All but the first `n` elements. `(drop n)`: the Stage."
-  ([n] (stage n (fn [n x] (if (pos? n) [(dec n) :none nil false] [n :one x false])) no-flush))
+  ([n] (stage :drop n))
   ([n src]
-   (let [p0 (seq-source src)]
-     (aseq [st ::start]
-           (let [[n p] (if (identical? ::start st) [n p0] st)]
-             (loop [n n p p]
-               (when-let [[v nx] (await p)]
-                 (if (pos? n) (recur (dec n) nx) [v [0 nx]]))))))))
+   (aseq [st [n (seq-source src)]]
+         (loop [n (nth st 0) p (nth st 1)]
+           (when-let [[v nx] (await p)]
+             (if (pos? n) (recur (dec n) nx) [v [0 nx]]))))))
 
 (defn take-while
   "The elements up to the first for which `(pred v)` is falsy.
    `(take-while pred)`: the Stage."
-  ([pred] (stage nil (fn [s x] (if (pred x) [s :one x false] [s :none nil true])) no-flush))
+  ([pred] (stage :take-while pred))
   ([pred src]
    (aseq [p (seq-source src)]
          (when-let [[v nx] (await p)]
@@ -276,8 +319,7 @@
 (defn partition-all
   "Vectors of `n` consecutive elements; the last may be shorter.
    `(partition-all n)`: the Stage."
-  ([n] (stage [] (fn [acc x] (let [acc (conj acc x)] (if (= n (count acc)) [[] :one acc false] [acc :none nil false])))
-              (fn [acc] (if (seq acc) [:one acc] [:none nil]))))
+  ([n] (stage :partition-all n))
   ([n src]
    (aseq [p (seq-source src)]
          (when p
@@ -290,14 +332,13 @@
 
 (defn dedupe
   "The elements that differ from their predecessor. `(dedupe)`: the Stage."
-  ([] (stage none (fn [prev x] (if (= prev x) [prev :none nil false] [x :one x false])) no-flush))
+  ([] (stage :dedupe))
   ([src]
-   (let [p0 (seq-source src)]
-     (aseq [st ::start]
-           (let [[prev p] (if (identical? ::start st) [none p0] st)]
-             (loop [p p]
-               (when-let [[v nx] (await p)]
-                 (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]]))))))))
+   (aseq [st [none (seq-source src)]]
+         (let [prev (nth st 0)]
+           (loop [p (nth st 1)]
+             (when-let [[v nx] (await p)]
+               (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]])))))))
 
 (defn reductions
   "The intermediate values of reducing `src` with `f`, as Clojure's
@@ -305,33 +346,31 @@
    then `(f acc v)` per element. An empty `src` without `init` gives `(f)`. A
    `reduced` accumulator is the last element, unwrapped."
   ([f src]
-   (let [p0 (seq-source src)]
-     (aseq [st ::start]
-           (let [[phase acc p] (if (identical? ::start st) [::first nil p0] st)]
-             (case phase
-               ::first (if-let [[v nx] (await p)]
-                         (if (reduced? v) [@v [::done]] [v [::step v nx]])
-                         [(f) [::done]])
-               ::step (when-let [[v nx] (await p)]
-                        (let [acc (f acc v)]
-                          (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
-               ::done nil)))))
+   (aseq [st [:first nil (seq-source src)]]
+         (case (nth st 0)
+           :first (if-let [[v nx] (await (nth st 2))]
+                    (if (reduced? v) [@v [:done]] [v [:step v nx]])
+                    [(f) [:done]])
+           :step (when-let [[v nx] (await (nth st 2))]
+                   (let [acc (f (nth st 1) v)]
+                     (if (reduced? acc) [@acc [:done]] [acc [:step acc nx]])))
+           :done nil)))
   ([f init src]
-   (let [p0 (seq-source src)]
-     (aseq [st ::start]
-           (let [[phase acc p] (if (identical? ::start st) [::init init p0] st)]
-             (case phase
-               ::init (if (reduced? acc) [@acc [::done]] [acc [::step acc p]])
-               ::step (when-let [[v nx] (await p)]
-                        (let [acc (f acc v)]
-                          (if (reduced? acc) [@acc [::done]] [acc [::step acc nx]])))
-               ::done nil))))))
+   (aseq [st [:init init (seq-source src)]]
+         (case (nth st 0)
+           :init (let [acc (nth st 1)]
+                   (if (reduced? acc) [@acc [:done]] [acc [:step acc (nth st 2)]]))
+           :step (when-let [[v nx] (await (nth st 2))]
+                   (let [acc (f (nth st 1) v)]
+                     (if (reduced? acc) [@acc [:done]] [acc [:step acc nx]])))
+           :done nil))))
 
 (defn concat
   "The elements of each source in turn."
   [& srcs]
-  (aseq [ps (seq (mapv seq-source srcs))]
-        (loop [ps ps]
+  (aseq [ps (cc/into [] (cc/map seq-source) srcs)]
+        ;; a list: a tail's state must not share the head's vector
+        (loop [ps (if (vector? ps) (seq (apply list ps)) ps)]
           (when ps
             (if-let [[v nx] (await (first ps))]
               [v (cons nx (next ps))]
@@ -350,7 +389,7 @@
   "The elements of all sources in the order they become ready (by
    readiness, `await-any`); ends when every source has ended."
   [& srcs]
-  (aseq [ps (vec (map-indexed (fn [i src] (tagged i (seq-source src))) srcs))]
+  (aseq [ps (cc/into [] (map-indexed (fn [i src] (tagged i (seq-source src)))) srcs)]
         (loop [ps ps]
           (let [live (vec (keep-indexed (fn [i p] (when p i)) ps))]
             (when (seq live)
@@ -413,16 +452,16 @@
 ;; The staged driver: `sequence`, `transduce`, `into` with a Stage.
 ;;
 ;; Its state is a value {:states [s0 …] :stack [[i outs] …] :src p
-;; :phase k :acc a}: `outs` still to be fed into stage i (i = n: emitted, or
+;; :phase k :acc a}: `outs` still to be fed into op i (i = n: emitted, or
 ;; reduced into `acc` by the terminal `f`); `src` nil once the source ended or
-;; was cut off; `phase` nil while reading the source, then the next stage to
-;; complete (n: done). A stop (`reduced`) at stage i drops the source and the
-;; remainders at stages <= i; those above are still delivered. Completion
-;; runs once per stage, first to last, each flush passing through the later
-;; stages; a stop during a flush cuts the rest of that flush.
+;; was cut off; `phase` nil while reading the source, then the next op to
+;; complete (n: done). A stop (`reduced`) at op i drops the source and the
+;; remainders at ops <= i; those above are still delivered. Completion runs
+;; once per op, first to last, each flush passing through the later ops; a
+;; stop during a flush cuts the rest of that flush.
 
-(defn- staged [descs src acc]
-  {:states (mapv :init descs) :stack [] :src src :phase nil :acc acc})
+(defn- staged [ops src acc]
+  {:states (mapv op-init ops) :stack [] :src src :phase nil :acc acc})
 
 (defn- cut [st i]
   (assoc st :stack (filterv (fn [[j _]] (> j i)) (:stack st)) :src nil :phase (or (:phase st) 0)))
@@ -431,8 +470,8 @@
   "Runs the pure part of the driver until it emits an element
    ([:emit x st]), needs the source's next element ([:need st]) or ends
    ([:end st]). With a terminal `f`, emitted values are reduced into :acc."
-  [descs f st]
-  (let [n (count descs)]
+  [ops f st]
+  (let [n (count ops)]
     (loop [st st]
       (let [stack (:stack st)]
         (if-let [[i outs] (peek stack)]
@@ -446,8 +485,7 @@
                       (recur (cut (assoc st :acc @acc) n))
                       (recur (assoc st :acc acc))))
                   [:emit x st])
-                (let [{:keys [step]} (nth descs i)
-                      [s' tag out stop?] (step (nth (:states st) i) x)
+                (let [[s' tag out stop?] (op-step (nth ops i) (nth (:states st) i) x)
                       st (cond-> (assoc-in st [:states i] s')
                            (not= tag :none) (update :stack conj [(inc i) (if (= tag :one) (list out) (expansion out))]))]
                   (recur (if stop? (cut st i) st)))))
@@ -455,8 +493,8 @@
           (let [k (:phase st)]
             (cond
               (nil? k) [:need st]
-              (< k n) (let [[tag out] ((:complete (nth descs k)) (nth (:states st) k))]
-                        ;; a completed stage's state is dropped: its tails need not retain it
+              (< k n) (let [[tag out] (op-complete (nth ops k) (nth (:states st) k))]
+                        ;; a completed op's state is dropped: its tails need not retain it
                         (recur (cond-> (assoc st :phase (inc k) :states (assoc (:states st) k nil))
                                  (not= tag :none) (assoc :stack [[(inc k) (if (= tag :one) (list out) (expansion out))]]))))
               :else [:end st])))))))
@@ -468,17 +506,18 @@
   (assoc st :src nil :phase 0))
 
 (defn sequence
-  "The position of `src` (`(sequence src)`), or of its elements transformed
-   by the Stage `xf` (`sp/map`, `sp/filter`, … with one argument, composed
-   with `sp/comp`), one element per read: an expansion is consumed lazily,
-   one item at a time."
+  "The position of `src` (`(sequence src)`, a position itself: a host read
+   of it uses the world it was made in, `in-world` names another world's
+   image), or of its elements transformed by the Stage `xf` (`sp/map`,
+   `sp/filter`, … with one argument, composed with `sp/comp`), one element
+   per read: an expansion is consumed lazily, one item at a time."
   ([src] (seq-source src))
   ([xf src]
-   (let [descs (stage-descs xf)
-         p0 (seq-source src)]
-     (aseq [st ::start]
-           (loop [st (if (identical? ::start st) (staged descs p0 nil) st)]
-             (let [r (drive descs nil st)]
+   (let [ops (stage-ops xf)]
+     ;; the head's state is the source position, each tail's a driver state
+     (aseq [st (seq-source src)]
+           (loop [st (if (engine/handle? st) (staged ops st nil) st)]
+             (let [r (drive ops nil st)]
                (case (nth r 0)
                  :emit [(nth r 1) (nth r 2)]
                  :end nil
@@ -487,23 +526,27 @@
                            (recur (fed st v nx))
                            (recur (source-ended st)))))))))))
 
+(defn- fold
+  "The computation of `transduce`: from `init` when `seed?`, else from `(f)`,
+   called inside the fold after admission."
+  [xf f seed? init src]
+  (let [ops (stage-ops xf)
+        p0 (seq-source src)]
+    (spin (loop [st (staged ops p0 (if seed? init (f)))]
+            (let [r (drive ops f st)]
+              (case (nth r 0)
+                :end (f (:acc (nth r 1)))
+                :need (let [st (nth r 1)]
+                        (if-let [[v nx] (await (:src st))]
+                          (recur (fed st v nx))
+                          (recur (source-ended st))))))))))
+
 (defn transduce
   "A computation of reducing `src` through the Stage `xf` with `f`, as
    Clojure's `transduce`: from `init` or `(f)`; a `reduced` from `f` stops
    reading, the stages still complete, then `(f acc)`. `f` must be pure."
-  ([xf f src] (transduce xf f ::init src))
-  ([xf f init src]
-   (let [descs (stage-descs xf)
-         p0 (seq-source src)]
-     ;; (f) supplies the init of the 3-arity inside the fold, after admission
-     (spin (loop [st (staged descs p0 (if (identical? ::init init) (f) init))]
-             (let [r (drive descs f st)]
-               (case (nth r 0)
-                 :end (f (:acc (nth r 1)))
-                 :need (let [st (nth r 1)]
-                         (if-let [[v nx] (await (:src st))]
-                           (recur (fed st v nx))
-                           (recur (source-ended st)))))))))))
+  ([xf f src] (fold xf f false nil src))
+  ([xf f init src] (fold xf f true init src)))
 
 (defn into
   "A computation of `to` with every element of `src` added (`conj`), or
@@ -514,4 +557,4 @@
              (if-let [[v nx] (await p)]
                (recur (conj acc v) nx)
                acc)))))
-  ([to xf src] (transduce xf conj to src)))
+  ([to xf src] (fold xf conj true to src)))

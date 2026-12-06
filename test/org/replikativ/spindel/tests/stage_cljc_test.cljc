@@ -147,21 +147,47 @@
              (sp/release-world! c)))
          (finally (sp/release-world! w))))))
 
-(deftest stage-admission-is-closed
+(deftest an-edited-stage-is-an-op-or-refused
+  ;; not a security boundary: a Stage is plain data, and admission checks only
+  ;; that every op is a known name with its arguments
   (in-world
-   #(let [forged (seq/->Stage [{:init (volatile! 0) :step (fn [v _] [v :one (vswap! v inc) false])
-                                :complete (fn [_] [:none nil])}])
-          seeds (atom 0)
-          rf (fn ([] (swap! seeds inc) 0) ([acc] acc) ([acc x] (+ acc x)))]
-      (is (= :org.replikativ.spindel.core/unsafe-transducer
-             (:type (try (sp/into [] forged [0 0]) nil
-                         (catch #?(:clj Exception :cljs :default) e (ex-data e)))))
-          "a Stage made outside the built-in constructors is refused")
+   #(let [refusal (fn [x] (try (sp/into [] x [0 0]) nil
+                               (catch #?(:clj Exception :cljs :default) e
+                                 [(:type (ex-data e)) (ex-message e)])))
+          refused? (fn [x] (= :org.replikativ.spindel.core/unsafe-transducer (first (refusal x))))
+          op (first #?(:clj (.-ops ^org.replikativ.spindel.seq.Stage (sp/take 2)) :cljs (.-ops ^seq/Stage (sp/take 2))))]
+      (testing "an edit that is not an op is refused"
+        (is (refused? (seq/->Stage [{:init (volatile! 0) :step (fn [v _] [v :one (vswap! v inc) false])
+                                     :complete (fn [_] [:none nil])}])) "a hand-built descriptor")
+        (is (refused? (seq/->Stage [(assoc op 0 :step)])) "an unknown name")
+        (is (refused? (seq/->Stage [(conj op (fn [_ x] x))])) "an extra argument")
+        (is (refused? (seq/->Stage [(pop op)])) "a missing argument")
+        (is (refused? (seq/->Stage nil)))
+        (is (refused? (seq/->Stage (list op))))
+        (is (re-find #"not a known Stage op: :step" (second (refusal (seq/->Stage [[:step identity]])))) "the hint"))
+      (testing "an edit that is an op is the op a constructor makes, its state per fold"
+        (let [edited (seq/->Stage [(assoc op 1 1)])]
+          (is (= (now (sp/into [] (sp/take 1) [5 6])) (now (sp/into [] edited [5 6]))))
+          (is (= [5] (now (sp/into [] edited [5 6]))))
+          (is (= [5] (into [] edited [5 6])) "and per host application"))
+        (is (= [2 3] (now (sp/into [] (seq/->Stage [[:map inc]]) [1 2]))))))))
+
+(deftest the-seed-is-an-arity-not-a-value
+  (in-world
+   #(let [seeds (atom 0)
+          rf (fn ([] (swap! seeds inc) 0) ([acc] acc) ([acc x] (+ acc x)))
+          ;; built at run time: no constant pooling can make it identical to a marker
+          seed (keyword "org.replikativ.spindel.seq" "init")
+          tag (fn ([acc] [:done acc]) ([acc x] (conj acc x)))]
       (is (thrown? #?(:clj Exception :cljs :default) (sp/transduce (map inc) rf [1])))
       (let [fold (sp/transduce (sp/map inc) rf [1 2])]
         (is (zero? @seeds) "(f) runs neither before admission nor before demand")
         (is (= 5 (now fold)))
-        (is (= 1 @seeds))))))
+        (is (= 1 @seeds)))
+      (is (= (transduce (map inc) tag seed []) (now (sp/transduce (sp/map inc) tag seed [])))
+          "an explicit seed equal to an internal keyword reaches the reducer")
+      (is (= (transduce (map inc) tag :org.replikativ.spindel.seq/init [])
+             (now (sp/transduce (sp/map inc) tag :org.replikativ.spindel.seq/init [])))))))
 
 (deftest the-host-adapter-passes-the-accumulator-through
   (let [completed (atom nil)

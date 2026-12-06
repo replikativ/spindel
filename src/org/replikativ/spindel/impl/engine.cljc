@@ -29,7 +29,7 @@
 
 #?(:clj (set! *warn-on-reflection* true))
 
-(declare create-source-top-host! host-call! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
+(declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
          deliver-observe! value cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
 
 ;; ---------------------------------------------------------------------------
@@ -3340,6 +3340,19 @@
                      (or (keyword? a) (symbol? a) (string? a)) (= a b)
                      :else false))))
 
+(defn- same-init?
+  "C0 adoption: a pull sequence's initial state is the same if it is
+   `same-capture?`, or if both are vectors of one type and count whose
+   elements are, one by one (an operator's operands, compared like
+   captures). Anything else keeps the conservative rule."
+  [a b]
+  (or (same-capture? a b)
+      (and (vector? a) (vector? b) (identical? (type a) (type b))
+           (== (count a) (count b))
+           (loop [i 0]
+             (or (== i (count a))
+                 (and (same-capture? (nth a i) (nth b i)) (recur (inc i))))))))
+
 (defn- same-inputs? [a b]
   (let [^objects a a ^objects b b]
     (and (== (alength a) (alength b))
@@ -6193,7 +6206,7 @@
               old (adopt! w r x key #(when (link? %)
                                        (let [spec (g % rw/X-REALIZE)]
                                          (and spec (same-inputs? inputs (nth spec 5))
-                                              (same-capture? init (nth spec 1))))))
+                                              (same-init? init (nth spec 1))))))
               at (next-at! r)]
           (if old
             (do (s! old rw/AT at)
@@ -6306,18 +6319,25 @@
     (cond (task? x) :task (comp? x) :computation (source? x) (rw/kind-names (gl x rw/X-KIND)))))
 
 (defn ^:no-doc handle-kind
-  "The kind of `h`'s row as the current world sees it: :link, :stream,
+  "The kind of `h`'s row as the addressed world sees it: :link, :stream,
    :task, :computation or a source kind (:signal, :cell, :deferred,
-   :mailbox, :semaphore); nil while its creating item is still queued. A
-   handle of another world must name a row the current world inherited
-   (:org.replikativ.spindel.core/invalid :lineage); its own world's handle
-   is read without the gate (kinds never change)."
+   :mailbox, :semaphore); nil while its creating item is still queued. The
+   addressed world is the current world, else the handle's own (refused
+   with :org.replikativ.spindel.core/released once that completed). A row
+   of another world must be one the addressed world inherited, by family
+   and fork cut (:org.replikativ.spindel.core/invalid :lineage). Only
+   immutable data is read, without the gate (kinds never change): whether
+   the row is still live there is checked by the operation that reads it."
   [h]
   (check-unreleased! h)
-  (let [w (current-world)]
-    (if (and w (not (identical? w (anchor-world h))))
-      (host-call! w #(row-kind (handle-row w h)))
-      (row-kind (aget ^objects (.-cell ^Handle h) 0)))))
+  (let [home (anchor-world h)
+        w (or (current-world) home)
+        x (aget ^objects (.-cell ^Handle h) 0)]
+    (cond
+      (nil? w) (throw (released-ex))
+      (identical? w home) (row-kind x)
+      (nil? x) (throw (lineage-ex nil))
+      :else (row-kind (require-inherited! w (handle-family h) x)))))
 
 (defn position-id
   "The portable name [stream-id index] of position `h` (C3)."

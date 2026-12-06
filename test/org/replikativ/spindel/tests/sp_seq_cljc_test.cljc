@@ -78,38 +78,43 @@
       (is (= [1 2 3] (all p)))
       (is (= [] (all (sp/take 0 counted))))
       (is (zero? @reads) "(take 0 src) never reads src")
-      (is (= [0 1 2] (all (sp/take 3 (sp/map identity (range)))))) "an infinite lazy seq"))
+      (is (= [0 1 2] (all (sp/take 3 (sp/map identity (range)))))) "an infinite lazy seq")))
 
-  (defn- refusal
-    "The ex-data with which reading `(f)` fails: at construction, or at the
+(defn- refusal
+  "The ex-data with which reading `(f)` fails: at construction, or at the
    first read of the position it returns."
-    [f]
-    (try (let [p (f) r (now (sp/take 1 p))]
-           (when (and (vector? r) (= :err (first r))) (nth r 2)))
-         (catch #?(:clj Exception :cljs :default) e (ex-data e))))
+  [f]
+  (try (let [p (f) r (now (sp/take 1 p))]
+         (when (and (vector? r) (= :err (first r))) (nth r 2)))
+       (catch #?(:clj Exception :cljs :default) e (ex-data e))))
 
-  (defrecord Foreign [] pseq/PAsyncSeq (anext [_] (fn [resolve _] (resolve nil))))
+(defrecord Foreign [] pseq/PAsyncSeq (anext [_] (fn [resolve _] (resolve nil))))
 
-  (deftest sources-that-are-not-sequences-are-refused
-    (in-world
-     #(let [s (sp/stream)]
-        (doseq [[label x kind] [["signal" (sp/signal 1) :signal]
-                                ["deferred" (sp/deferred) :deferred]
-                                ["mailbox" (sp/mailbox) :mailbox]
-                                ["semaphore" (sp/semaphore 1) :semaphore]
-                                ["stream" s :stream]
-                                ["computation" (sp/spin 1) :computation]
-                                ["task" (sp/task 1) :task]]]
-          (let [data (refusal (fn [] (sp/map inc x)))]
-            (is (= :sequence (:spindel/invalid data)) label)
-            (is (= kind (:kind data)) label)))
-        (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/map inc (->Foreign))))))
-            "a record implementing PAsyncSeq is not read as map entries")
-        (doseq [x [42 :k (atom 1) #?(:clj (Object.) :cljs #js {})]]
-          (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/filter any? x))))) (pr-str x)))
-        (let [p (sp/position s)]
-          (sp/append! s 1) (sp/append! s 2) (sp/close! s)
-          (is (= [2 3] (all (sp/map inc p))) "a stream's position is read"))))))
+(deftest sources-that-are-not-sequences-are-refused
+  (in-world
+   #(let [s (sp/stream)]
+      (doseq [[label x kind] [["signal" (sp/signal 1) :signal]
+                              ["deferred" (sp/deferred) :deferred]
+                              ["mailbox" (sp/mailbox) :mailbox]
+                              ["semaphore" (sp/semaphore 1) :semaphore]
+                              ["stream" s :stream]
+                              ["computation" (sp/spin 1) :computation]
+                              ["task" (sp/task 1) :task]]]
+        (let [data (refusal (fn [] (sp/map inc x)))]
+          (is (= :sequence (:spindel/invalid data)) label)
+          (is (= kind (:kind data)) label)))
+      (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/map inc (->Foreign))))))
+          "a record implementing PAsyncSeq is not read as map entries")
+      (doseq [x [42 :k (atom 1) #?(:clj (Object.) :cljs #js {})]]
+        (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/filter any? x))))) (pr-str x)))
+      (let [unprintable (reify Object (toString [_] (throw (ex-info "printed" {}))))]
+        (is (= :sequence (:spindel/invalid (refusal (fn [] (sp/map inc unprintable)))))
+            "the refusal names the type, it does not print the value")
+        (is (= :org.replikativ.spindel.core/unsafe-transducer
+               (:type (try (sp/comp unprintable) nil (catch #?(:clj Exception :cljs :default) e (ex-data e)))))))
+      (let [p (sp/position s)]
+        (sp/append! s 1) (sp/append! s 2) (sp/close! s)
+        (is (= [2 3] (all (sp/map inc p))) "a stream's position is read")))))
 
 (deftest multi-source-map-decides-in-input-order
   (doseq [a-first? [true false]]
