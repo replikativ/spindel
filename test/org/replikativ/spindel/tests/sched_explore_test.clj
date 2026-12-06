@@ -68,7 +68,7 @@
   "Explores scenario `k` and asserts it clean and fully explored."
   [k sc]
   (let [{:keys [dfs pct failure]} (explore sc {:bound bound :pct-runs pct-runs :seed seed})]
-    (is (nil? failure) (when failure (report-str k failure)))
+    (is (= nil (when failure k)) (when failure (report-str k failure)))
     (when-not failure
       (is (:exhausted? dfs) (str (name k) ": DFS cut short after " (:runs dfs) " runs"))
       (is (:complete? pct) (str (name k) ": PCT cut short after " (:runs pct) " runs")))
