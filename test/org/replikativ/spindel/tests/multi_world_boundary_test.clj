@@ -792,6 +792,31 @@
         (reset! fault-armed false)
         (is (within-5s #(finished? c)) "the world finishes")))))
 
+(deftest value-async-on-a-discarded-unborn-instance-gets-the-release
+  ;; H2: an unactivated instance is released (discarded) while a
+  ;; value-async on an inherited handle is queued behind the release: the
+  ;; instance stays unborn, but the read receives :released
+  (let [{:keys [ex run!]} (held-executor)
+        w (core/world {:inline? false :executor ex})
+        pubs (atom [])]
+    (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+    (core/with-world w
+      (let [x (core/signal 1)
+            _ (core/task (core/savepoint :s nil))]
+        (is (within-5s #(do (run!) (seq @pubs))))
+        (let [i (core/instantiate (first @pubs))
+              hx (core/in-world i x)
+              p (promise)]
+          (run!)
+          (core/release-world! i)
+          (core/value-async hx (fn [v err?] (deliver p [v err?])))
+          (is (within-5s #(do (run!) (realized? p))))
+          (let [[v err?] (deref p 0 [::timeout])]
+            (is (true? err?))
+            (is (:spindel/released (ex-data v)) (str (ex-data v))))
+          (core/abandon! (first @pubs))
+          (run!))))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent

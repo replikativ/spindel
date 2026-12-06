@@ -7156,13 +7156,14 @@
     (when-not (g w rw/W-RELEASED) (require-body!))
     (gated w
            (cond
-             (g w rw/W-UNBORN)
-             (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
              ;; T21: no new host wait after release, also from a cleanup slice;
-             ;; decided before the handle resolves (H2: a handle whose
-             ;; creation T21 refused never binds)
+             ;; decided first (H2): before the handle resolves (a handle whose
+             ;; creation T21 refused never binds) and before E4 (a discarded
+             ;; instance stays unborn)
              (g w rw/W-RELEASED)
              (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+             (g w rw/W-UNBORN)
+             (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
              :else
              ;; read-only until it links an edge (SF4: no fork copy for a read)
              (let [x (handle-row w h)
