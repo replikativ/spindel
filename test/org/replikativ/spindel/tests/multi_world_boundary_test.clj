@@ -23,7 +23,8 @@
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.rows :as rw])
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.verify :as verify])
   (:import [java.util.concurrent CyclicBarrier TimeUnit TimeoutException]
            [java.util.concurrent.locks ReentrantLock]
            [java.lang.management ManagementFactory]))
@@ -366,6 +367,51 @@
         (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))) "and changed nothing")
         (is (empty? (rw/versions r)))
         (is (= 1 (core/value x 1000 ::timeout)))))))
+
+(deftest a-foreign-detach-is-refused-for-its-lineage-only
+  ;; Q10, §8.1: detach names a scope of the task's own world. B's task K is
+  ;; running and owned by its parent's run scope, so a detach to B's root
+  ;; scope is accepted (the control below); a detach to A's root scope, whose
+  ;; ID is B's root scope's, is refused for its lineage alone: one refused
+  ;; item of B, neither world changes. The journal names the scope by its ID
+  ;; only, so this host test is the evidence that the target was foreign
+  (let [a (core/world {:verify? true})
+        b (core/world {:verify? true})
+        gate (core/with-world b (core/deferred))
+        inner (promise)]
+    (try
+      (core/with-world b (task (deliver inner (task (core/await gate))) (core/await gate)))
+      (let [k (deref inner 2000 ::timeout)
+            kid (aget ^objects (row k) rw/ID)
+            root-id #(aget ^objects (core/root-scope %) rw/ID)
+            settle #(core/host-call! % (fn [] nil))
+            owner #(get-in (verify/projection b) [:tasks kid :owner])
+            _ (do (settle a) (settle b))
+            before-a (verify/projection a)
+            before-b (verify/projection b)
+            n (count (verify/log b))
+            parent-scope (owner)]
+        (is (core/handle? k) "the fixture: a running task")
+        (is (= (root-id a) (root-id b)) "the fixture: the two root scopes share their ID")
+        (is (not= (root-id b) parent-scope) "the fixture: K is owned by its parent's run scope")
+        (core/detach! k (core/root-scope a))
+        (settle b)
+        (is (= [{:item [:detach kid (root-id a)] :accepted false}]
+               (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) n)))
+            "one refused item of B")
+        (is (= before-b (verify/projection b)) "B unchanged")
+        (is (= before-a (verify/projection a)) "A unchanged")
+        (let [m (count (verify/log b))]
+          (core/detach! k (core/root-scope b))
+          (settle b)
+          (is (= [{:item [:detach kid (root-id b)] :accepted true}]
+                 (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) m)))
+              "the control: the same detach to B's own root scope is accepted")
+          (is (= (root-id b) (owner)) "K is now owned by B's root scope")))
+      (finally
+        (core/deliver! gate 1)
+        (core/release-world! a)
+        (core/release-world! b)))))
 
 ;; ---------------------------------------------------------------------------
 ;; B3: merge admission
