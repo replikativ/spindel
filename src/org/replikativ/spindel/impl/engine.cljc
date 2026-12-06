@@ -5734,15 +5734,20 @@
 #?(:clj
    (defn- poke!
      "A turn of `w` is due although nothing may be queued (a deferred finish
-      whose last reservation left): an empty item, handed off unless this
-      thread holds the gate (the holder hands off after it)."
+      whose last reservation left): an empty item, handed off as an
+      admitted item is (`dispatch-after!`'s route): after the gate this
+      thread holds, if any; never while it holds `w`'s own gate (its holder
+      hands off after it)."
      [w]
      (hs/mpsc-add! (ingress w) (fn [] nil))
-     (when-not (hs/held? (g w rw/W-LOCK)) (handoff! w))))
+     (cond (hs/held? (g w rw/W-LOCK)) nil
+           (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w)
+           :else (handoff! w))))
 
 #?(:clj
    (defn- unreserve!
-     "Ends a submission's finish reservation (`reserve!`)."
+     "Ends a submission's finish reservation (`reserve!`), scheduling the
+      deferred finish's turn when it was the last."
      [w]
      (when (hs/submit-leave! (g w rw/W-SUBMITTING)) (poke! w))))
 

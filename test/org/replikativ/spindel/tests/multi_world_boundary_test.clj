@@ -690,6 +690,40 @@
         (is (zero? (reservations a)))
         (run!)))))
 
+(deftest a-deferred-finish-of-a-send-target-is-handed-off-after-the-gate
+  ;; send-world! from a callback of A to B: B is released meanwhile and its
+  ;; finish deferred for the send. The send's last reservation schedules
+  ;; B's turn through A's after-gate work, as the send itself is, never
+  ;; while A's gate is held.
+  (let [{:keys [q ex run!]} (held-executor)
+        b (core/world {:inline? false :executor ex})
+        a (core/world)
+        as (core/with-world a (core/signal 0))
+        add hs/mpsc-add!
+        armed (atom false)
+        deferred (atom nil)
+        in-gate (promise)]
+    (core/observe! as (fn [v _]
+                        (when (= 1 v)
+                          ;; paused after its release check, before its enqueue
+                          (reset! armed true)
+                          (with-redefs [hs/mpsc-add!
+                                        (fn [q y]
+                                          (when (and (identical? q (aget ^objects b (int rw/W-INGRESS)))
+                                                     (compare-and-set! armed true false))
+                                            @(future (core/release-world! b) (run!))
+                                            (reset! deferred (within-5s #(finish-deferred? b))))
+                                          (add q y))]
+                            (core/send-world! b (fn [] nil)))
+                          (deliver in-gate (.size ^java.util.concurrent.LinkedBlockingQueue q)))))
+    (core/write! as 1)
+    (is (not @armed) "the race was forced")
+    (is (true? @deferred) "B's finish waited for the send")
+    (is (= 0 (deref in-gate 5000 ::timeout)) "nothing handed off while A's gate is held")
+    (is (pos? (.size ^java.util.concurrent.LinkedBlockingQueue q)) "handed off after it")
+    (run!)
+    (is (within-5s #(finished? b)))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent
