@@ -1,6 +1,6 @@
 ;; Naming pass, step 1 (JVM): load the whole model and dump what the rename map is computed from.
 ;;
-;;   cd formal && clojure -Sdeps '{:aliases {:nm {:jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm dev/naming/dump.clj OUT.edn
+;;   cd formal && clojure -Sdeps '{:aliases {:nm {:extra-paths ["proof"] :jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm dev/naming/dump.clj OUT.edn
 ;;
 ;; OUT.edn = {:constants {name kind}      every constant the model adds (kind: :thm :def :ind :ctor :rec :other)
 ;;            :init      #{name}          Init names with no "." (the ones a kebab-case name could meet)
@@ -11,7 +11,7 @@
 ;;            :order     [ns ...]}
 (require '[clojure.java.io :as io] '[clojure.string :as str])
 (def out (first *command-line-args*))
-(def files (->> (file-seq (io/file "src/spindel")) (filter #(str/ends-with? (str %) ".clj"))))
+(def files (->> ["src/spindel" "proof/spindel"] (mapcat #(file-seq (io/file %))) (filter #(str/ends-with? (str %) ".clj"))))
 (defn ns-form [f] (with-open [r (java.io.PushbackReader. (io/reader f))] (read r)))
 (defn sym-deps [form]
   (let [req (some #(when (and (seq? %) (= :require (first %))) (rest %)) form)]

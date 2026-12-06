@@ -1,7 +1,7 @@
 ;; Naming pass, the gate (JVM): load the whole model and write a name-independent fingerprint of
 ;; every constant's statement.
 ;;
-;;   cd formal && clojure -Sdeps '{:aliases {:nm {:jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm \
+;;   cd formal && clojure -Sdeps '{:aliases {:nm {:extra-paths ["proof"] :jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm \
 ;;       dev/naming/fingerprint.clj OUT.edn
 ;;
 ;; fp(theorem)     = hash(type)                      the proof is ignored
@@ -14,7 +14,7 @@
 ;; substitution; compare.clj maps the first output's names through notes/renames.edn.
 (require '[clojure.java.io :as io] '[clojure.string :as str] '[clojure.edn :as edn])
 (def out (first *command-line-args*))
-(def files (->> (file-seq (io/file "src/spindel")) (filter #(str/ends-with? (str %) ".clj"))))
+(def files (->> ["src/spindel" "proof/spindel"] (mapcat #(file-seq (io/file %))) (filter #(str/ends-with? (str %) ".clj"))))
 (defn ns-form [f] (with-open [r (java.io.PushbackReader. (io/reader f))] (read r)))
 (defn sym-deps [form]
   (let [req (some #(when (and (seq? %) (= :require (first %))) (rest %)) form)]

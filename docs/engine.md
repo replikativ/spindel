@@ -35,7 +35,8 @@ flowchart TB
   O["engine.md: this page"]
   R["formal/README.md: the model"]
   N["formal/notes: design and proof notes"]
-  C["formal/src: definitions and theorems"]
+  C["formal/src: definitions, the executable model"]
+  P["formal/proof: theorems about those definitions"]
   U --> S
   F1 -->|"Parts 1 to 3 carry over"| S
   M -.->|"refines"| S
@@ -44,6 +45,8 @@ flowchart TB
   S -->|"section 11"| R
   R --> N
   R --> C
+  R --> P
+  P -->|"states facts about"| C
 ```
 
 | Document | What it is for | When to read it |

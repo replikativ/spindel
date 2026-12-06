@@ -9,8 +9,8 @@ All commands from `formal/`. JVM steps go through `~/Development/ansatz/.interna
 1. On the tree BEFORE the substitution (the commit "names as reviewed …", or 53258048 plus the
    current `dev/naming`):
 
-       clojure -Sdeps '{:aliases {:nm {:jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm dev/naming/dump.clj dev/naming/out/model.edn
-       clojure -Sdeps '{:aliases {:nm {:jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm dev/naming/fingerprint.clj dev/naming/out/fp-old.edn
+       clojure -Sdeps '{:aliases {:nm {:extra-paths ["proof"] :jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm dev/naming/dump.clj dev/naming/out/model.edn
+       clojure -Sdeps '{:aliases {:nm {:extra-paths ["proof"] :jvm-opts ["-Xmx1g" "-Xss16m"]}}}' -M:nm dev/naming/fingerprint.clj dev/naming/out/fp-old.edn
 
    Both load the whole model (about 10 to 12 minutes each). They do not depend on the rules, so they
    are needed once per base commit; `dev/naming/out/` is not tracked.
