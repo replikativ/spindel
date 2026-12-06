@@ -131,27 +131,38 @@
   "A task in a non-inline world returns the wrapper `sequence` makes, in its
    slice, of a pending alias the host resolved while that slice held the
    world: the wrapper, unread, and a weak reference to the world, released
-   and completed. Nothing else of the run is kept."
+   and completed. Nothing else of the run is kept. A timeout on either side
+   fails the test instead of letting a stand-in (an empty sequence) pass."
   []
   (let [w (sp/world {:inline? false})
         entered (java.util.concurrent.CountDownLatch. 1)
         alias (promise)
-        t (sp/with-world w (sp/task (.countDown entered) (sp/sequence (deref alias 2000 nil))))]
-    (.await entered 2000 java.util.concurrent.TimeUnit/MILLISECONDS)
-    (let [p (sp/with-world w (sp/from-coll [1]))
-          a (sp/resolve-ref w (sp/world-ref p))]
-      (is (nil? (engine/handle-kind a)) "the alias is pending: its kind is unknown")
-      (deliver alias a))
-    (let [wrapper (sp/value t 2000 ::timeout)]
-      (is (sp/handle? wrapper))
-      (sp/release-world! w)
-      (is (wait-until #(nil? (engine/anchor-world wrapper))) "its world completed")
-      [wrapper (java.lang.ref.WeakReference. w)])))
+        t (sp/with-world w (sp/task (.countDown entered)
+                                    (let [a (deref alias 10000 ::timeout)]
+                                      (when (= ::timeout a)
+                                        (throw (ex-info "the host did not deliver the alias" {})))
+                                      (sp/sequence a))))]
+    (try
+      (is (.await entered 10000 java.util.concurrent.TimeUnit/MILLISECONDS) "the task holds the world")
+      (let [p (sp/with-world w (sp/from-coll [1]))
+            a (sp/resolve-ref w (sp/world-ref p))]
+        (is (nil? (engine/handle-kind a)) "the alias is pending: its kind is unknown")
+        (deliver alias a))
+      (let [wrapper (sp/value t 10000 ::timeout)]
+        (is (sp/handle? wrapper) (str "the task returned a wrapper, not " wrapper))
+        (sp/release-world! w)
+        (is (wait-until #(nil? (engine/anchor-world wrapper))) "its world completed")
+        [wrapper (java.lang.ref.WeakReference. w)])
+      (finally
+        (deliver alias ::timeout)
+        (sp/release-world! w)))))
 
 (deftest an-unread-wrapper-does-not-keep-its-world
   (let [[wrapper weak-world] (wrapper-made-in-a-run)]
+    (is (sp/handle? wrapper))
     (is (collected? weak-world) "the wrapper made in a run holds no world binding")
-    (is (sp/handle? wrapper))))
+    ;; the wrapper stays reachable through the collection check
+    (java.lang.ref.Reference/reachabilityFence wrapper)))
 
 (deftest a-queued-position-is-its-own-sequence
   (let [hold? (atom true)
