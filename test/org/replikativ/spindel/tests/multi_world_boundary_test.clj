@@ -471,8 +471,7 @@
 
 (defn- finished? [w] (boolean (aget ^objects w (int rw/W-FINISHED))))
 (defn- finish-deferred? [w]
-  (not (zero? (bit-and (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects w (int rw/W-SUBMITTING)))
-                       hs/sub-want))))
+  (not (zero? (bit-and (hs/submit-word (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-want))))
 (defn- within-5s [p] (let [t (+ (System/nanoTime) 5000000000)]
                        (loop [] (cond (p) true (< (System/nanoTime) t) (do (Thread/sleep 1) (recur)) :else false))))
 (defn- row-id [h] (aget ^objects (row h) (int rw/ID)))
@@ -550,7 +549,7 @@
           (is (:spindel/released (ex-data v)) (str v)))))))
 
 (defn- reservations [w]
-  (bit-and (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-count))
+  (bit-and (hs/submit-word (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-count))
 
 (defn- held-executor []
   (let [q (java.util.concurrent.LinkedBlockingQueue.)]

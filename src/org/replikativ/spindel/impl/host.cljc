@@ -208,16 +208,27 @@
 (def ^:const sub-want 0x2000000000000000)
 (def ^:const sub-closed 0x4000000000000000)
 (def ^:const sub-count 0x0fffffffffffffff)
-(defn submissions [] #?(:clj (java.util.concurrent.atomic.AtomicLong.) :cljs nil))
+#?(:clj (def ^:private ^:const sub-slot 12))
+(defn submissions
+  "The word, padded to a cache line of its own: every submission of the
+   world writes it, so a neighbour's word must not share its line (each
+   world's producers would invalidate the others')."
+  []
+  #?(:clj (java.util.concurrent.atomic.AtomicLongArray. 24) :cljs nil))
+#?(:clj
+   (defn submit-word
+     "The word's value (tests, diagnostics)."
+     ^long [^java.util.concurrent.atomic.AtomicLongArray a]
+     (.get a sub-slot)))
 #?(:clj
    (defn- submit-add!
      "Increments the count unless the word has a bit of `refuse`: true when it
       did. A refusal only reads the word."
-     [^java.util.concurrent.atomic.AtomicLong a ^long refuse]
+     [^java.util.concurrent.atomic.AtomicLongArray a ^long refuse]
      (loop []
-       (let [v (.get a)]
+       (let [v (.get a sub-slot)]
          (cond (not (zero? (bit-and v refuse))) false
-               (.compareAndSet a v (inc v)) true
+               (.compareAndSet a sub-slot v (inc v)) true
                :else (recur))))))
 #?(:clj
    (defn submit-enter!
@@ -236,41 +247,40 @@
      "Ends a reservation: true when it was the last one a deferred finish
       waited for (the want is consumed); the caller then schedules a turn of
       the world."
-     [^java.util.concurrent.atomic.AtomicLong a]
-     (let [v (.decrementAndGet a)]
-       (loop [v v]
-         (if (and (zero? (bit-and v sub-count)) (not (zero? (bit-and v sub-want))))
-           (if (.compareAndSet a v (bit-and-not v sub-want))
-             true
-             (recur (.get a)))
-           false)))))
+     [^java.util.concurrent.atomic.AtomicLongArray a]
+     (loop [v (.decrementAndGet a sub-slot)]
+       (if (and (zero? (bit-and v sub-count)) (not (zero? (bit-and v sub-want))))
+         (if (.compareAndSet a sub-slot v (bit-and-not v sub-want))
+           true
+           (recur (.get a sub-slot)))
+         false))))
 (defn submit-release!
   "Publishes T21 in the word: later submissions are refused at entry."
   [a]
-  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong a a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
             (loop []
-              (let [v (.get a)]
-                (when-not (.compareAndSet a v (bit-or v sub-released)) (recur)))))
+              (let [v (.get a sub-slot)]
+                (when-not (.compareAndSet a sub-slot v (bit-or v sub-released)) (recur)))))
      :cljs nil))
 (defn submit-close!
   "The finisher, under the gate: true when no submission is in flight, and
    the word is closed; else the finish is marked deferred (the last
    submission to leave schedules a turn) and false."
   [a]
-  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong a a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
             (loop []
-              (let [v (.get a)]
+              (let [v (.get a sub-slot)]
                 (if (zero? (bit-and v sub-count))
-                  (if (.compareAndSet a v (bit-or sub-closed (bit-and v sub-released))) true (recur))
-                  (if (.compareAndSet a v (bit-or v sub-want)) false (recur))))))
+                  (if (.compareAndSet a sub-slot v (bit-or sub-closed (bit-and v sub-released))) true (recur))
+                  (if (.compareAndSet a sub-slot v (bit-or v sub-want)) false (recur))))))
      :cljs true))
 (defn submit-reopen!
   "Undoes `submit-close!` when the finish does not go ahead after all."
   [a]
-  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong a a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
             (loop []
-              (let [v (.get a)]
-                (when-not (.compareAndSet a v (bit-and-not v sub-closed)) (recur)))))
+              (let [v (.get a sub-slot)]
+                (when-not (.compareAndSet a sub-slot v (bit-and-not v sub-closed)) (recur)))))
      :cljs nil))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
