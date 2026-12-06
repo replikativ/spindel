@@ -24,7 +24,10 @@
 
    Addresses: `(savepoint site payload)` in a task body publishes at
    `[frame key]` (§8.2 addresses), or at `(:id opts)` with
-   `(savepoint site payload opts)`."
+   `(savepoint site payload opts)`.
+
+   A session is opaque: the `Session` type, its factories and its fields
+   are not API."
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
@@ -159,7 +162,8 @@
 ;; One atom orders admissions, child release claims and close waiters. In
 ;; :worlds, true means the session has requested (or is about to request)
 ;; release, and the entry stays until the world physically completes.
-(defrecord Session [root task lifecycle fork-indices waiting])
+(defrecord ^:no-doc Session [root task lifecycle fork-indices waiting])
+#?(:clj (doseq [v [#'->Session #'map->Session]] (alter-meta! v assoc :no-doc true)))
 
 (declare finish-close! notify-close!)
 
@@ -201,7 +205,7 @@
     (when-not (= :open (:phase before))
       (run! #(request-release! s %) ws))))
 
-(defn session
+(defn ^:no-doc session
   "The session owning world `w`, or nil."
   [w]
   (engine/get-in-world w [:savepoint/session]))
@@ -472,7 +476,7 @@
         (register-worlds! s [child])
         child))))
 
-(defn live-world-count
+(defn ^:no-doc live-world-count
   "The number of worlds the session has made and has yet to give back.
    The root and children being released are excluded."
   [s]
@@ -577,7 +581,7 @@
     (when (pending? sp) (abandon sp))
     (engine/dispose! (::pub sp))))
 
-(defn spend-key
+(defn ^:no-doc spend-key
   "An identity for what is spent continuing from `sp`: per world and
    publication occurrence."
   [sp]

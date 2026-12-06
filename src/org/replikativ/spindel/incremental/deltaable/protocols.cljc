@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.incremental.deltaable.protocols
+(ns ^:no-doc org.replikativ.spindel.incremental.deltaable.protocols
   "Protocols for deltaable collections.
 
    Defines the core protocols that deltaable types implement:
@@ -8,7 +8,7 @@
 
 ;; Protocol: Collection-Level Structural Deltas
 
-(defprotocol PDeltaable
+(defprotocol ^:no-doc PDeltaable
   "Protocol for collections that track structural changes as deltas.
 
    Collections implementing this protocol record operations (conj, assoc, dissoc)
@@ -19,18 +19,18 @@
     :path [:users 0 :name]
     :value new-value
     :old-value old-value}  ; For :update only"
-  (get-deltas [this]
+  (^:no-doc get-deltas [this]
     "Returns sequence of deltas since last reset, or nil if no structural deltas.
 
      For simple values (numbers, strings, keywords): returns nil
      For collections (vectors, maps, sets): returns [{:delta ...} ...]")
-  (deltaable? [this]
+  (^:no-doc deltaable? [this]
     "Returns true if this is a deltaable collection (DeltaableVector/Map/Set).
      Returns false for plain values and non-deltaable collections."))
 
 ;; Protocol: Wrapping Custom Types as Deltaable (for extensibility)
 
-(defprotocol PWrapDeltaable
+(defprotocol ^:no-doc PWrapDeltaable
   "Protocol for wrapping custom types as deltaable collections.
 
    Extend this protocol to add deltaable tracking to your custom types.
@@ -38,7 +38,7 @@
 
    Note: With shallow wrapping, this only wraps the TOP-LEVEL.
    Nested values remain plain collections."
-  (wrap-deltaable [x]
+  (^:no-doc wrap-deltaable [x]
     "Wrap x as a top-level deltaable collection.
 
      - For already-deltaable collections: returns unchanged
@@ -48,12 +48,12 @@
 
 ;; Protocol: Unwrapping Deltaables to Plain Collections
 
-(defprotocol PUnwrapDeltaable
+(defprotocol ^:no-doc PUnwrapDeltaable
   "Protocol for unwrapping deltaable collections to plain collections.
 
    Symmetric counterpart to IWrapDeltaable. Extend this protocol to provide
    custom unwrapping behavior for your types."
-  (unwrap-deltaable [x]
+  (^:no-doc unwrap-deltaable [x]
     "Recursively unwrap deltaable collections to plain collections.
 
      - For deltaable collections: recursively unwraps to plain vectors/maps/sets

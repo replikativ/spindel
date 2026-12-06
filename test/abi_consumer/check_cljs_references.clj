@@ -1,8 +1,9 @@
 ;; CLJS side of the ABI check (design rev 3 §2), run by bin/run-abi-cljs:
 ;; compiles abi-consumer.fixture for Node without optimization, reads the
 ;; spindel names its emitted JS references, and requires each one to be a
-;; public var that is either documented API or a listed ^:no-doc expansion
-;; target (abi_consumer/expansion_targets.edn). Exits nonzero otherwise.
+;; public var that is either documented API, a listed ^:no-doc expansion
+;; target or a listed ^:no-doc direct call (abi_consumer/expansion_targets.edn).
+;; Exits nonzero otherwise.
 (require '[cljs.build.api :as cljs]
          '[clojure.edn :as edn]
          '[clojure.java.io :as io]
@@ -15,8 +16,8 @@
 
 (def js (slurp (io/file out "out/abi_consumer/fixture.js")))
 (def refs (set (re-seq #"org\.replikativ\.spindel\.[A-Za-z0-9_$.]+" js)))
-(def targets (let [{:keys [clj cljs]} (edn/read-string (slurp (io/file "test/abi_consumer/expansion_targets.edn")))]
-               (into clj cljs)))
+(def targets (let [{:keys [clj cljs direct]} (edn/read-string (slurp (io/file "test/abi_consumer/expansion_targets.edn")))]
+               (into clj (concat cljs direct))))
 
 (defn- resolve-ref
   "[ns-sym var label] for a munged JS reference: the longest prefix that

@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.engine
+(ns ^:no-doc org.replikativ.spindel.impl.engine
   "The world runtime, layer 1 core (docs/engine-spec.md). The public API is
    the facade `org.replikativ.spindel.core`; its error and marker keywords
    keep that namespace (`:org.replikativ.spindel.core/...`).
@@ -40,7 +40,7 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ctx-cell (doto (object-array 8) (aset 2 0))))
+   :cljs (def ^:no-doc ctx-cell (doto (object-array 8) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -73,7 +73,7 @@
   #?(:clj {:inline (fn [] `(aget ~(ctx-form) 1))})
   [] (aget (ctx) 1))
 
-(defn in-run?
+(defn ^:no-doc in-run?
   "Whether this thread is running a body slice now."
   [] (some? (aget (ctx) 1)))
 (defn- set-active! #?(:clj {:inline (fn [r] `(let [r# ~r] (aset (ctx) 1 r#)))})
@@ -104,7 +104,7 @@
   #?(:clj {:inline (fn [] `(aget ~(ctx-form) 0))})
   [] (aget (ctx) 0))
 
-(defn processing-world
+(defn ^:no-doc processing-world
   "The world this thread is processing, or nil. Unlike `current-world` it
    ignores `*world*`: it is the world whose gate the thread holds."
   [] (aget (ctx) 0))
@@ -241,13 +241,13 @@
 ;; ---------------------------------------------------------------------------
 ;; World, ids, gate
 
-(def ^:dynamic *world*
+(def ^:no-doc ^:dynamic *world*
   "The world host operations act on outside a body. Bind it with `with-world`
    and read it with `current-world`."
   nil)
 
 #?(:clj
-   (defmacro with-world
+   (defmacro ^:no-doc with-world
      "Runs `body` with `w` as the world that host operations, and the spins
       and tasks created in `body`, act on: a `binding` of `*world*`."
      [w & body]
@@ -395,7 +395,7 @@
 ;; clock read per unit cost 2-7% in the quickbench graphs.
 (def ^:private default-slice-ms #?(:clj nil :cljs 5))
 
-(defn world
+(defn ^:no-doc world
   "A new world. `:verify? true` keeps an id->row registry and a commit log
    (test only); `:hook` runs after every commit in verify mode.
    `:verify-rows? true` alone keeps the registry for diagnostics (row counts
@@ -556,7 +556,7 @@
   [reason]
   (hs/engine-made! (control-ex "cancelled" {:spindel/cancelled reason}) :cancelled))
 
-(defn cancelled? [t] (some? (:spindel/cancelled (ex-data t))))
+(defn ^:no-doc cancelled? [t] (some? (:spindel/cancelled (ex-data t))))
 
 (defn ^:no-doc closed-ex
   "The error a waiter on a closed source without a value receives (Z#53)."
@@ -1148,7 +1148,8 @@
 (defn- stream? [d] (and (source? d) (== rw/SRC-STREAM (gl d rw/X-KIND))))
 
 ;; A link's memoized error (C0 Q1): every reader of the position gets it.
-(deftype Failure [err])
+(deftype ^:no-doc Failure [err])
+#?(:clj (doseq [v [#'->Failure]] (alter-meta! v assoc :no-doc true)))
 (defn- failure-err [^Failure f] (.-err f))
 (defn- closed? [d] (and (source? d) (not (g d rw/X-OPEN))))
 
@@ -3346,6 +3347,7 @@
 ;; where the operator, not user code, decides how its step reads them.
 ;; Every other initial state keeps the conservative comparison.
 (deftype ^:no-doc Operands [xs])
+#?(:clj (doseq [v [#'->Operands]] (alter-meta! v assoc :no-doc true)))
 
 (defn ^:no-doc operands [xs] (Operands. xs))
 (defn ^:no-doc operands? [x] (instance? Operands x))
@@ -3376,7 +3378,7 @@
 ;; (own rows), unbound, released, or nil (an inherited row's alias).
 (declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
-(deftype Handle [^objects anchor ^objects cell row]
+(deftype ^:no-doc Handle [^objects anchor ^objects cell row]
   ;; anchor: its world's W-ANCHOR, [world family], shared by all the world's
   ;; handles; the released world's completion clears the world, so a handle a row, a body or a snapshot
   ;; keeps does not keep a released world (no world in a row)
@@ -3439,6 +3441,7 @@
              (-add-watch [this k f] (handle-watch! this k f) this)
              (-remove-watch [this k] (handle-unwatch! this k) this)
              (-notify-watches [_ _ _] nil)]))
+#?(:clj (doseq [v [#'->Handle]] (alter-meta! v assoc :no-doc true)))
 
 (defn ^:no-doc anchor-world
   "The world of handle `h`, or nil once it was released (T21)."
@@ -3464,7 +3467,7 @@
 
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
-(defn world?
+(defn ^:no-doc world?
   "Whether x is a world, including a released world."
   [x]
   (and #?(:clj (identical? world-array-class (class x)) :cljs (array? x))
@@ -3526,6 +3529,7 @@
 ;; the creating world's gate, so it happens exactly once.
 
 (deftype ^:no-doc Carrier [gen])
+#?(:clj (doseq [v [#'->Carrier]] (alter-meta! v assoc :no-doc true)))
 
 (defn- gput! [^objects gen ^long i ^long v]
   (aset gen i #?(:clj (Long/valueOf v) :cljs v)))
@@ -3886,6 +3890,7 @@
 ;; reopen through these opaque values. Rows and lineage stay here.
 
 (deftype ^:no-doc Activation [world run])
+#?(:clj (doseq [v [#'->Activation]] (alter-meta! v assoc :no-doc true)))
 
 (defn ^:no-doc capture-activation
   "The world and run this thread processes now, as an opaque activation."
@@ -3924,6 +3929,7 @@
                     (g w rw/W-LINEAGE)))))))
 
 (deftype ^:no-doc Owned [x row activation])
+#?(:clj (doseq [v [#'->Owned]] (alter-meta! v assoc :no-doc true)))
 
 (defn ^:no-doc seal-owned
   "`x` (a scope or a saved path) sealed to the run processed now. `row` is
@@ -5698,7 +5704,7 @@
            (when-let [w (aget c 0)] (hs/held? (g w rw/W-LOCK)))))))
 
 #?(:clj
-   (defn without-inline-turns
+   (defn ^:no-doc without-inline-turns
      "D (H2): calls `(f)` with this JVM thread running no inline turns. A host
       operation it issues while holding no gate is enqueued and handed to the
       world's drainer, as on a world created with `:inline? false`, and
@@ -5937,7 +5943,7 @@
 (defn- source-world []
   (if (processing-run*) (processing-world*) *world*))
 
-(defn signal
+(defn ^:no-doc signal
   "T1 at top level: a signal in `w` (default `*world*`)."
   ([v] (signal (source-world) v))
   ([w v] (create-source-top! w rw/SRC-SIGNAL v nil)))
@@ -6007,13 +6013,13 @@
                 true)
             (recur)))))))
 
-(defn mailbox
+(defn ^:no-doc mailbox
   "T1 at top level: a FIFO mailbox (§4.3)."
   ([] (mailbox (source-world)))
   ([w] (create-source-top! w rw/SRC-MAILBOX (hs/deque)
                            #(s! % rw/X-WAITERS (hs/deque)))))
 
-(defn post!
+(defn ^:no-doc post!
   "Appends `v`, or hands it to the first waiter, atomically (§4.3)."
   [h v]
   (admit-kind! h :post)
@@ -6028,7 +6034,7 @@
                  (when-not (gone? w x) (commit! w [:post (g x rw/ID) [:opaque v]]))))))
   nil)
 
-(defn semaphore
+(defn ^:no-doc semaphore
   "T1 at top level: a counting semaphore with `n` permits (§4.3)."
   ([n] (semaphore (source-world) n))
   ([w n]
@@ -6037,7 +6043,7 @@
    (create-source-top! w rw/SRC-SEMAPHORE (long n)
                        #(do (s! % rw/X-WAITERS (hs/deque)) (s! % rw/X-MAX (long n))))))
 
-(defn sem-release!
+(defn ^:no-doc sem-release!
   "Gives the permit to the first armed waiter, or returns it (§4.3). A
    release at the maximum is refused and throws (Z#62, old over-release)."
   [h]
@@ -6060,19 +6066,19 @@
       (throw (ex-info "release beyond the semaphore's maximum" {:spindel/invalid :over-release}))))
   nil)
 
-(defn permits
+(defn ^:no-doc permits
   "The available permits of a semaphore (old @semaphore)."
   [h]
   (admit-kind! h :permits)
   (let [w (world-of h)]
     (host-call! w #(g (require-row-kind :permits (row-view-of w h)) rw/X-VALUE))))
 
-(defn deferred
+(defn ^:no-doc deferred
   "T1 at top level: a deferred, delivered once (§4.3)."
   ([] (deferred (source-world)))
   ([w] (create-source-top! w rw/SRC-DEFERRED nil nil)))
 
-(defn deliver!
+(defn ^:no-doc deliver!
   "Delivers a deferred once: fires its edges and finalizes it (§4.3, T10).
    A second delivery is refused."
   [h v]
@@ -6240,7 +6246,7 @@
               (commit! w [:create-link (g r rw/ID) (g nx rw/ID)])
               h)))))))
 
-(defn stream
+(defn ^:no-doc stream
   "A push stream (C0): `append!` adds elements, `close!` ends it, and it ends
    when the scope that created it closes (Z#18: a task's stream at the task's
    retirement) or, created in a computation, when it leaves the
@@ -6264,7 +6270,7 @@
     (when (zero? (gl t rw/VERSION))
       (realize! w t (when err (Failure. err))))))
 
-(defn append!
+(defn ^:no-doc append!
   "Appends `v` to stream `h`: one item [:append s v new-tail] creates the new
    tail, realizes the old one with [v new-tail] and fires its readers.
    Refused on a closed stream."
@@ -6291,7 +6297,7 @@
                (commit! w [:append (g x rw/ID) [:opaque v] (handle-id nh)])))))
   nil)
 
-(defn close!
+(defn ^:no-doc close!
   "Ends stream `h`: its readers reach the end, or the error `err`. One item
    [:close s tag v] (tag 0 end, 2 error)."
   ([h] (close! h nil))
@@ -6309,7 +6315,7 @@
                 (when-not (gone? w x) (commit! w [:close (g x rw/ID) (if err 2 0) [:opaque err]]))))))
    nil))
 
-(defn position
+(defn ^:no-doc position
   "The current tail of stream `h`: a reader there sees what is appended
    after (and, once the stream ends, the end)."
   [h]
@@ -6319,7 +6325,7 @@
                      (when-not (stream? x) (throw (invalid-op :position "position is for streams")))
                      (public-position w (g x rw/X-VALUE))))))
 
-(defn ready?
+(defn ^:no-doc ready?
   "Whether position `h` is realized, so awaiting it returns at once. Never
    demands it."
   [h]
@@ -6357,7 +6363,7 @@
       (nil? x) (throw (lineage-ex nil))
       :else (row-kind (require-inherited! w (handle-family h) x)))))
 
-(defn position-id
+(defn ^:no-doc position-id
   "The portable name [stream-id index] of position `h` (C3)."
   [h]
   (admit-kind! h :position-id)
@@ -6411,13 +6417,13 @@
              (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))
   v)
 
-(defn write!
+(defn ^:no-doc write!
   "T2: `version += 1`, fire dep edges and deliver observe edges (§4.5.1).
    A plain write carries no deltas."
   [h v]
   (write-d! h v nil))
 
-(defn rerun!
+(defn ^:no-doc rerun!
   "§4.1: a write to the rerun source of computation `h` (old `rerun!`,
    `mark-dirty!`). Its next run starts from the body. A live computation is
    invalidated at once (an epoch step, marking its creditors) and runs again
@@ -6492,7 +6498,7 @@
       (do (vreset! m (released-ex)) :refused)
       :revoked)))
 
-(defn observe!
+(defn ^:no-doc observe!
   "T8: `cb` receives (value err?) with its newest pending result. Returns an unobserve fn."
   [h cb]
   (require-handle :observe h)
@@ -6534,7 +6540,7 @@
                     (commit! w [:unobserve (g e rw/ID)]))))))
       nil)))
 
-(defn pin!
+(defn ^:no-doc pin!
   "T20: a row is a root while its pin count is positive (Z#16)."
   [h]
   (admit-kind! h :pin)
@@ -6556,7 +6562,7 @@
     (refused! m))
   h)
 
-(defn unpin! [h]
+(defn ^:no-doc unpin! [h]
   (require-handle :unpin h)
   (gated (world-of h)
          (let [x (row-of h) w (processing-world*)
@@ -6569,7 +6575,7 @@
                  (commit! w [:unpin (g x rw/ID)])))))
   h)
 
-(defn release!
+(defn ^:no-doc release!
   "T19 by hand (A2, A3): invalidates this handle object, in every world
    (later operations through it fail :org.replikativ.spindel.core/released; a second call does
    nothing). For an own row's alias in its creating world it also spends
@@ -6609,7 +6615,7 @@
                 (internal! w #(gen-drop! w gen)))))))))
   nil)
 
-(defn cancel-task!
+(defn ^:no-doc cancel-task!
   "T14 from the host on a task."
   [h]
   (admit-kind! h :cancel-task)
@@ -6621,7 +6627,7 @@
              (refuse! w [:cancel (g k rw/ID)]))))
   nil)
 
-(defn fork-local?
+(defn ^:no-doc fork-local?
   "Whether the task of handle `h` is fork-local (Z#77; `task-with`)."
   [h]
   (admit-kind! h :fork-local?)
@@ -6729,7 +6735,7 @@
                  (throw (ex-info "host-call!: the world did not process the item synchronously" {}))
                  (let [[tag x] @box] (if (= :org.replikativ.spindel.core/threw tag) (throw x) x)))))))
 
-(defn host-call!
+(defn ^:no-doc host-call!
   "R5: runs `(f)` as a host item of `w` and returns its value. Inside `w`
    (its slice, item or callback) it runs at once. Elsewhere the JVM caller
    waits outside the gate; a thread processing another world may not wait
@@ -6740,7 +6746,7 @@
 
 (declare current-world)
 
-(defn send-world!
+(defn ^:no-doc send-world!
   "R5: enqueues `(f)` as a host item of `w` and returns nil. Usable from a
    body or callback of another world: the item is only scheduled after the
    current gate is left, so no thread processes two worlds at once."
@@ -6759,11 +6765,12 @@
 ;; World state (M6 R1): application data of a world, outside the reactive
 ;; graph, forked by value. Engine references go in as world-neutral refs.
 
-(defn handle? [x] (instance? Handle x))
+(defn ^:no-doc handle? [x] (instance? Handle x))
 
-(deftype Ref [^objects cell family creator])
+(deftype ^:no-doc Ref [^objects cell family creator])
+#?(:clj (doseq [v [#'->Ref]] (alter-meta! v assoc :no-doc true)))
 
-(defn world-ref
+(defn ^:no-doc world-ref
   "A world-neutral row reference. It is not an allowance (A4): it holds the
    creator's row, never a generation's carrier."
   [h]
@@ -6790,9 +6797,9 @@
       (Ref. ref-cell (handle-family h) (if row (rw/creator row) (some-> (anchor-world h) id-of))))
     (finally (hs/fence! h))))
 
-(defn ref? [x] (instance? Ref x))
+(defn ^:no-doc ref? [x] (instance? Ref x))
 
-(defn current-world
+(defn ^:no-doc current-world
   "The world an operation acts on: the slice's world inside a body, else the
    bound *world*, else the world this thread is processing (a host item or a
    callback on a drainer thread)."
@@ -6815,7 +6822,7 @@
     (when row (bind-alias! h row (g row rw/HREF)))
     h))
 
-(defn resolve-ref
+(defn ^:no-doc resolve-ref
   "The handle of `r`'s row in `w` (default: the current world). The row must
    be in `w`'s lineage (created by `w` or inherited from an ancestor before
    its fork), as for `in-world`: a row created in a child, or in a sibling
@@ -6862,14 +6869,14 @@
                     (write-d! h n (when (and deltas? (== ver (gl x rw/VERSION))) (nth result 1)))
                     (ret old n))))))
 
-(defn swap-deltas!
+(defn ^:no-doc swap-deltas!
   "Update a signal or cell in one host item. f receives its plain value
    and returns [new-value ops]. ops is a vector of operations that compose
    by concatenation, or nil for unknown deltas. Returns the new value."
   [h f]
   (handle-swap! :swap-deltas h f (fn [_ n] n) true))
 
-(defn swap-changed?
+(defn ^:no-doc swap-changed?
   "swap! on a signal or cell, returning whether its value changed (old
    swap-signal-changed?)."
   [h f & args]
@@ -6919,7 +6926,7 @@
   (when (instance? Handle v)
     (throw (ex-info "a handle in world state: store (world-ref h)" {:spindel/invalid :world-state}))))
 
-(defn world-state
+(defn ^:no-doc world-state
   "The world's application state (a persistent map)."
   [w]
   (host-call-for! :world-state w #(g w rw/W-STATE)))
@@ -6932,18 +6939,18 @@
                      (commit! w [:world-state (some-> (processing-run*) (g rw/ID)) [:opaque old] [:opaque new]])
                      new)))
 
-(defn swap-world!
+(defn ^:no-doc swap-world!
   "Atomically sets the world state to `(apply f state args)`; returns it. An
    effect at its site inside a body (not rolled back on re-run)."
   [w f & args]
   (swap-world-for! :swap-world w f args))
 
-(defn reset-world! [w m] (swap-world-for! :reset-world w (constantly m) nil))
-(defn get-in-world [w path] (host-call-for! :get-in-world w #(get-in (g w rw/W-STATE) path)))
-(defn assoc-in-world! [w path v]
+(defn ^:no-doc reset-world! [w m] (swap-world-for! :reset-world w (constantly m) nil))
+(defn ^:no-doc get-in-world [w path] (host-call-for! :get-in-world w #(get-in (g w rw/W-STATE) path)))
+(defn ^:no-doc assoc-in-world! [w path v]
   (check-state-value! v)
   (swap-world-for! :assoc-in-world w assoc-in [path v]))
-(defn update-in-world! [w path f & args]
+(defn ^:no-doc update-in-world! [w path f & args]
   (swap-world-for! :update-in-world w
                    (fn [m] (let [new (apply update-in m path f args)]
                              (check-state-value! (get-in new path))
@@ -6988,7 +6995,7 @@
                          (throw (missing-state id))))))
     (finally (hs/fence! ref))))
 
-(deftype RAtom [^long id family ^:volatile-mutable mta watch-owner]
+(deftype ^:no-doc RAtom [^long id family ^:volatile-mutable mta watch-owner]
   #?@(:clj
       [clojure.lang.IDeref
        (deref [this] (atom-op! this family id (fn [v] [v v])))
@@ -7030,8 +7037,9 @@
        (-swap! [this f a] (atom-op! this family id (fn [v] (let [n (f v a)] [n n]))))
        (-swap! [this f a b] (atom-op! this family id (fn [v] (let [n (f v a b)] [n n]))))
        (-swap! [this f a b xs] (atom-op! this family id (fn [v] (let [n (apply f v a b xs)] [n n]))))]))
+#?(:clj (doseq [v [#'->RAtom]] (alter-meta! v assoc :no-doc true)))
 
-(defn atom
+(defn ^:no-doc atom
   "A fork-safe atom in the current world. Values are strong; a value that
    references its wrapper makes that wrapper application-reachable."
   [init & {:keys [meta]}]
@@ -7044,7 +7052,7 @@
                      (lt/clean-atom-on-collection! a family request-atom-sweep!)
                      a))))
 
-(defn value-async
+(defn ^:no-doc value-async
   "T22/H3: demands `h` through a host wait edge and calls `(cb v err?)` once
    it settles. Returns a fn that withdraws the wait (host-unawait)."
   [h cb]
@@ -7096,7 +7104,7 @@
       nil)))
 
 #?(:clj
-   (defn value
+   (defn ^:no-doc value
      "Host read (H3), JVM only: blocks the calling host thread on a host
       promise, outside the gate. Never call it inside a body (B7). With a
       timeout, returns `timeout-val` when the result is not there in time."
@@ -7478,7 +7486,7 @@
 
 (def ^:private ^:dynamic *op-ctl* nil)
 
-(defn can-register-cancel-hook?
+(defn ^:no-doc can-register-cancel-hook?
   "Whether `on-cancel!` may register a hook here: inside an `await-op` op's
    start, also after a cancel was requested."
   [] (some? *op-ctl*))
@@ -7529,7 +7537,7 @@
       (when w (internal! w #(let [z (rv w z)] (when (== rw/Z-ARMED (gl z rw/Z-PHASE)) (resource-fire! w z [v (boolean err?)]))))))
     (op-finish! c)))
 
-(defn on-cancel!
+(defn ^:no-doc on-cancel!
   "Inside an `await-op` op's start: registers `f` to run once when the op is
    cancelled (at once if it already is). Hooks run on the executor, outside
    every world, and the op's join waits for them."
@@ -7813,7 +7821,7 @@
         (aadd! (g (processing-world*) rw/W-AFTER) w))
     (ingress* w f false)))
 
-(defn on-complete
+(defn ^:no-doc on-complete
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
    (released, all its runs retired, its owned worlds complete); at once if
    it is. Accepted after release. Returns a fn that withdraws it."
@@ -7835,7 +7843,7 @@
                              (aadd! (g w rw/W-COMPLETE-SUBS) [live cb])))))
     (fn [] (hs/flag-set! live false) nil)))
 
-(defn idle?
+(defn ^:no-doc idle?
   "W6: a snapshot of world `w`: nothing runnable, no cleanup queued, no
    outstanding resource in any phase, nothing dormant and no queued ingress.
    Parked runs may remain (waiting on deferreds, positions, ...): idle is not
@@ -7846,7 +7854,7 @@
                                  (nil? (g w rw/W-DORMANT))
                                  (nil? (g w rw/W-DISCHARGE)))))
 
-(defn world-close-failures
+(defn ^:no-doc world-close-failures
   "The current close report, in stable run and lexical unwind order.
    Each entry identifies the run, region, release index and failure."
   [w]
@@ -7858,13 +7866,13 @@
                                   {:run run :region region :release release :error error}) failures)))
               entries))))
 
-(defn complete?
+(defn ^:no-doc complete?
   "Whether world `w` is complete (W1): a snapshot."
   [w]
   (require-world :complete? w)
   (boolean (g w rw/W-COMPLETE)))
 
-(defn released?
+(defn ^:no-doc released?
   "Whether world `w` is released: its release (T21) has committed. A
    snapshot, like `complete?`. A requested release whose item has not run
    yet (`release-world!` returned while the gate was busy) is not released
@@ -7883,7 +7891,7 @@
   (boolean (g w rw/W-RELEASED)))
 
 #?(:clj
-   (defn await-complete
+   (defn ^:no-doc await-complete
      "JVM host: blocks until world `w` is complete; with a timeout, returns
       `timeout-val` if it is not in time (and withdraws). Returns true."
      ([w] (await-complete w nil nil))
@@ -7899,7 +7907,7 @@
 
 (declare on-joined*)
 
-(defn on-joined
+(defn ^:no-doc on-joined
   "C1c: calls `(cb)` once, after the gate, when task `h` is complete: done,
    its run retired, and its run scope removed. A fork counted on that scope
    or a nested scope holds it until the fork completes or is collected.
@@ -7941,7 +7949,7 @@
     (fn [] (hs/flag-set! live false) nil)))
 
 #?(:clj
-   (defn await-joined
+   (defn ^:no-doc await-joined
      "JVM host: blocks until task `h` is complete (`on-joined`); with a
       timeout, returns `timeout-val` if it is not in time (and withdraws).
       Returns true."
@@ -7956,7 +7964,7 @@
             (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
           @p)))))
 
-(defn release-world!
+(defn ^:no-doc release-world!
   "T21: revokes the roots (observe callbacks and host waits receive
    :org.replikativ.spindel.core/released, pins are dropped), closes the root scope, and lets Rule R
    reclaim the rest. Later host operations fail with :org.replikativ.spindel.core/released. Returns a
@@ -8187,7 +8195,7 @@
           :else (recur (when-let [parent (g x rw/S-PARENT)]
                          (peek-row w parent))))))
 
-(defn owned-task?
+(defn ^:no-doc owned-task?
   "Whether `h` names a task in this world whose owner scope lies in the
    current task run's scope tree. False outside a task body, for borrowed
    or detached tasks, and for other values. This is a snapshot of ownership."
@@ -8206,7 +8214,7 @@
                    (and (== rw/T-SCOPE (gl owner rw/TYPE))
                         (within? w owner scope))))))))))))
 
-(defn detach!
+(defn ^:no-doc detach!
   "Q10: re-owns a running task to an outer scope `s` (an explicit scope, or
    the world's root with `(root-scope w)`), so it outlives its creator. A
    scope in the task's own run-scope subtree is refused: the scope tree
@@ -8245,7 +8253,7 @@
 
 (defn ^:no-doc root-scope [w] (g (require-world :root-scope w) rw/W-ROOT))
 
-(defn in-world
+(defn ^:no-doc in-world
   "A handle naming the same row as `h`, in world `w` (e.g. a fork). The row
    resolves to `w`'s copy when `w` processes it."
   [w h]
@@ -8546,7 +8554,7 @@
     (aadd! (g w rw/W-AFTER) c)
     c))
 
-(defn fork!
+(defn ^:no-doc fork!
   "D3, host form: a frozen fork of `w` between slices. Returns the child
    world; act on it through `in-world` handles. With `{:mergeable? true}`
    the child keeps the basis of every source it inherited and touches, so
@@ -8730,7 +8738,7 @@
        ;; in id order: the writes are items, and their order is part of the log
        [] (into (sorted-map) (g child rw/W-MBASE))))))
 
-(defn merge!
+(defn ^:no-doc merge!
   "L12/C2: adopts the writes of the mergeable fork `child` into its parent
    `parent`: every inherited signal the child changed is written in the
    parent (T2 each, one host item), then the child is released. The child
@@ -8785,7 +8793,7 @@
                 ;; the child's queued work runs after the parent's gate (S4)
                 (aadd! (g parent rw/W-AFTER) child))))))))))
 
-(defn seal!
+(defn ^:no-doc seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
    observe) and host source changes (write, swap, deliver, post, release,
    append, close, rerun) until `unseal!`; its bodies and propagation
@@ -8794,7 +8802,7 @@
   [w]
   (host-call-for! :seal w #(do (hs/flag-set! (g w rw/W-SEALED) true) nil)))
 
-(defn unseal!
+(defn ^:no-doc unseal!
   "C2: lifts `seal!`. A diff or preflight read before is stale: reseal and
    reread. Refused (:org.replikativ.spindel.core/released) in a released world, a merged one included,
    and once a close of the world is requested (merge! requests one)."
@@ -8803,9 +8811,9 @@
                                  (hs/flag-set! (g w rw/W-SEALED) false)
                                  nil)))
 
-(defn sealed? [w] (hs/flag? (g (require-world :sealed? w) rw/W-SEALED)))
+(defn ^:no-doc sealed? [w] (hs/flag? (g (require-world :sealed? w) rw/W-SEALED)))
 
-(defn diff
+(defn ^:no-doc diff
   "C2 (§9): the inherited sources the mergeable fork `w` changed, as
    {source-handle {:base base-value :value value}} (in the parent's terms,
    a handle of `w`). Sources created in `w` are not listed. nil for a fork
@@ -8871,7 +8879,8 @@
               (when-not old (s! child rw/W-PUB-WORLD nil))
               installed?)))))))
 
-(deftype CleanupOperation [origin origin-id target child terminal state declaration-path declaration-cut close-result])
+(deftype ^:no-doc CleanupOperation [origin origin-id target child terminal state declaration-path declaration-cut close-result])
+#?(:clj (doseq [v [#'->CleanupOperation]] (alter-meta! v assoc :no-doc true)))
 
 (defn- close-withdrawal [state live]
   ;; A retained withdrawal must not share its callback's JS closure context.
@@ -8888,7 +8897,7 @@
         (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) notify) (notify))))
     (close-withdrawal state live)))
 
-(defn observe-close!
+(defn ^:no-doc observe-close!
   "Call cb with the ordered report when the target completes. Returns a withdrawal."
   [op cb]
   (require-body!)
@@ -8926,7 +8935,7 @@
     (when first? (dispatch-after! target #(release-world* target)))
     request))
 
-(defn close-world!
+(defn ^:no-doc close-world!
   "Request the physical close of an owned descendant. The observation origin
    is explicit on the host, or selected by *world*. A slice acts in its world."
   ([target] (close-world! (if (processing-run*) (processing-world*) *world*) target))
@@ -9124,7 +9133,7 @@
                 (vector? old) (abandoned! (first old))))
         (throw e)))))
 
-(defn transfer!
+(defn ^:no-doc transfer!
   "C2 R6: `new-owner` (a world of the same family) takes over the ownership
    of the fork `child` from its current owner: the child's completion (or
    collection) acknowledges `new-owner`, and closing `new-owner` releases
@@ -9193,7 +9202,7 @@
             (when-not moved (kid-done! t2 :rollback))
             (boolean moved)))))))
 
-(defn world-id
+(defn ^:no-doc world-id
   "The world's id: unique within its family (a world, its forks and
    instances share one allocator), stable for the world's life. A fork
    copies its parent's state but has its own id, so state keyed by the id
@@ -9203,7 +9212,7 @@
   (require-world :world-id w)
   (g w rw/ID))
 
-(defn descendant?
+(defn ^:no-doc descendant?
   "R2: whether `w` descends from `ancestor` (a fork, a fork of a fork, an
    instance of its publication's world, ...). A world is not its own
    descendant; worlds of unrelated families never are. Ownership transfers
@@ -9274,7 +9283,7 @@
                     (k [:parent child])))))
             (unwind! ek))))
 
-(defn fork [] (throw (ex-info "fork outside a body" {})))
+(defn ^:no-doc fork [] (throw (ex-info "fork outside a body" {})))
 
 ;; ---------------------------------------------------------------------------
 ;; Savepoints (§8.2, S1-S7)
@@ -9285,7 +9294,7 @@
   [^objects cell ww]
   (or (aget cell 0) (hs/deref-weak ww)))
 
-(deftype Publication [^objects cell ww family-id origin act site payload state local]
+(deftype ^:no-doc Publication [^objects cell ww family-id origin act site payload state local]
   ;; cell: [world (strong while pending) basis (nil once disposed)]
   #?@(:clj [clojure.lang.ILookup
             (valAt [this k] (.valAt this k nil))
@@ -9295,6 +9304,7 @@
              (-lookup [this k] (-lookup this k nil))
              (-lookup [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
                                      :basis (aget cell 1) :state state :fork-local local nf))]))
+#?(:clj (doseq [v [#'->Publication]] (alter-meta! v assoc :no-doc true)))
 
 (defn- publication-world
   "Choose the slice's world for a publication operation (Z#46), or the
@@ -9338,7 +9348,7 @@
                                  (catch #?(:clj Throwable :cljs :default) _ nil))))))
     p))
 
-(defn install-handlers!
+(defn ^:no-doc install-handlers!
   "Merges `table` ({site handler}) into `w`'s savepoint handlers; a handler is
    called with the publication after the publishing commit (H3). `:default`
    matches every site without its own entry. Not a host item: it works on
@@ -9405,7 +9415,7 @@
                                    (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]]))))))
             (unwind! ek))))
 
-(defn savepoint [_ _] (throw (ex-info "savepoint outside a body" {})))
+(defn ^:no-doc savepoint [_ _] (throw (ex-info "savepoint outside a body" {})))
 
 (defn- sp-res
   "The savepoint resource `zid` as `w` holds it while armed: its own row, or
@@ -9443,7 +9453,7 @@
   [w]
   (when (and (g w rw/W-SHUT) (not (g w rw/W-RELEASED))) (admit-world! w)))
 
-(defn resume!
+(defn ^:no-doc resume!
   "S2: continues the publication's savepoint with `v`, at most once. After
    its world's release it does nothing and returns nil: T21 cancelled the
    run and ended the publication (`:abandoned`). A resume racing the
@@ -9486,7 +9496,7 @@
                           (refuse! w [:cancel zid])))))
   nil)
 
-(defn abandon!
+(defn ^:no-doc abandon!
   "S7: cancels the run suspended at the publication with err :org.replikativ.spindel.core/abandoned."
   [pub]
   (when-let [w (publication-world pub false)]
@@ -9503,7 +9513,7 @@
                                                      [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act (id-of owner)])))
   child)
 
-(defn instantiate
+(defn ^:no-doc instantiate
   "S3: a frozen fork of the publication's basis, not yet activated: the
    run's copy is parked on its savepoint, which is the fork's pending
    activation. Any number of instances are independent. The root scope of
@@ -9534,7 +9544,7 @@
 
 (declare consume-pending)
 
-(defn consume
+(defn ^:no-doc consume
   "S8: continues the run suspended at the publication only in `k` new
    instances (owned by `owner`, default the publication's world), never in
    its own world: its savepoint is consumed, so it can no longer be resumed
@@ -9610,7 +9620,7 @@
                (doseq [child instances] (publish-instance! child basis act owner))
                instances))))))))
 
-(defn dispose!
+(defn ^:no-doc dispose!
   "S9: ends a publication used as an anchor. A pending one is abandoned
    first (S7); then it drops its basis and its world. Instantiating it
    afterwards is refused."
@@ -9623,7 +9633,7 @@
     (aset cell 1 nil))
   nil)
 
-(defn activate!
+(defn ^:no-doc activate!
   "S4: resumes an instantiated fork's pending activation with `v`. The fork
    is born here: the root scope of its owner (`instantiate`) owns it (F2)."
   [w v]
@@ -9647,21 +9657,21 @@
                (refuse! w [:resource-fire zid])))))
   w)
 
-(defn offload [& _] (throw (ex-info "offload outside a body" {})))
+(defn ^:no-doc offload [& _] (throw (ex-info "offload outside a body" {})))
 
-(defn external [_] (throw (ex-info "external outside a body" {})))
+(defn ^:no-doc external [_] (throw (ex-info "external outside a body" {})))
 (defn ^:no-doc finalizer-clause [_ _] (throw (ex-info "finalizer clause outside a body" {})))
-(defn await-finalization [_] (throw (ex-info "await-finalization outside a body" {})))
-(defn await-op [& _] (throw (ex-info "await-op outside a body" {})))
+(defn ^:no-doc await-finalization [_] (throw (ex-info "await-finalization outside a body" {})))
+(defn ^:no-doc await-op [& _] (throw (ex-info "await-op outside a body" {})))
 
-(defn sleep [_] (throw (ex-info "sleep outside a body" {})))
+(defn ^:no-doc sleep [_] (throw (ex-info "sleep outside a body" {})))
 
-(defn track [_] (throw (ex-info "track outside a body" {})))
-(defn await [_] (throw (ex-info "await outside a body" {})))
-(defn await-all [_] (throw (ex-info "await-all outside a body" {})))
-(defn take! [_] (throw (ex-info "take! outside a body" {})))
-(defn acquire! [_] (throw (ex-info "acquire! outside a body" {})))
-(defn await-any [_] (throw (ex-info "await-any outside a body" {})))
+(defn ^:no-doc track [_] (throw (ex-info "track outside a body" {})))
+(defn ^:no-doc await [_] (throw (ex-info "await outside a body" {})))
+(defn ^:no-doc await-all [_] (throw (ex-info "await-all outside a body" {})))
+(defn ^:no-doc take! [_] (throw (ex-info "take! outside a body" {})))
+(defn ^:no-doc acquire! [_] (throw (ex-info "acquire! outside a body" {})))
+(defn ^:no-doc await-any [_] (throw (ex-info "await-any outside a body" {})))
 
 ;; ---------------------------------------------------------------------------
 ;; Custom effects (M6 R3): a handler returns an op, the engine executes it;
@@ -9673,7 +9683,7 @@
 ;; and `task` refers to it, so it exists on both platforms
 (def ^:no-doc empty-inputs (object-array 0))
 
-(defn register-effect!
+(defn ^:no-doc register-effect!
   "R3: makes `sym` (qualified) an effect of spin/task bodies. `handler` is
    `(fn [args ctx] op)`, called inside the slice; `ctx` is {:effect :site
    :run :effect-index}, `:site` stable per call site. `op` is one of
@@ -9788,25 +9798,25 @@
               ~a))))
      (defn- site-of [form]
        (bit-and 0x3fffffff (hash [(str *ns*) (:line (meta form)) (:column (meta form))])))
-     (defmacro spin
+     (defmacro ^:no-doc spin
        "A cached reactive computation (T3). Inside a body it is created in the
         running computation's basis and adopted by later runs."
        [& body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(create-comp! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
-     (defmacro with-scope
+     (defmacro ^:no-doc with-scope
        "An explicit scope (T16): tasks spawned inside are owned by it and are
         cancelled when it closes, at normal exit, on error or on cancel."
        [& body]
        (ms/synchronous-region `(open-scope!) `close-scope-fx! body `enter-finally! `exit-finally! `leave-finalizer!))
-     (defmacro convey
+     (defmacro ^:no-doc convey
        "B10: host-level `binding`s of dynamic var `v` reach the tasks and
         computations created under them. JVM: every binding does; no-op. CLJS:
         only declared vars (bindings inside bodies need no declaration)."
        [v]
        (when (:ns &env)
          `(register-conveyed! ~(var-key &env v) (fn [] ~v) (fn [x#] (set! ~v x#)))))
-     (defmacro with-path
+     (defmacro ^:no-doc with-path
        "§8.2 P1-P6: labels the effect sites reached in `body` with the vector
         `p` appended to the run's path; a registered effect receives the path
         in its context (`:path`), and tasks and computations created inside
@@ -9814,7 +9824,7 @@
         body it runs `body` unlabeled."
        [p & body]
        (ms/synchronous-region `(push-path! ~p) `pop-path! body `enter-finally! `exit-finally! `leave-finalizer!))
-     (defmacro with-key
+     (defmacro ^:no-doc with-key
        "§5.2 (Z#82): the creations in `body` (also in the functions it calls),
         in the running run, have the creation key [site K n]: K the keys of
         the active `with-key` forms, outermost first, `n` the run's earlier
@@ -9826,7 +9836,7 @@
         `body` unkeyed."
        [k & body]
        `(with-key* ~k (fn [] ~@body)))
-     (defmacro defeffect
+     (defmacro ^:no-doc defeffect
        "R3: defines effect `name` in this namespace: `(defeffect choose [args
         ctx] op-form)`; see register-effect!. It registers at expansion too,
         so later bodies in the same file see it."
@@ -9835,12 +9845,12 @@
          (swap! ms/extra-breakpoints assoc sym `bp-custom)
          `(do (defn ~name [& _#] (throw (ex-info ~(str name " outside a body") {})))
               (register-effect! '~sym (fn [~args ~ctx] ~@body)))))
-     (defmacro task
+     (defmacro ^:no-doc task
        "A task (T4): started at once; structured child of the creating run."
        [& body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(start-task-at! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
-     (defmacro task-with
+     (defmacro ^:no-doc task-with
        "`task` with options, a map evaluated at run time. `{:fork-local true}`
         (Z#77): the task, and every task its runs create under their scopes,
         is retired in every fork of the world without running anything (no
@@ -9854,7 +9864,7 @@
        "A body (fn [ok err]) compiled like a spin's, in the enclosing scope."
        [& body]
        (body-fn &env body))
-     (defmacro aseq
+     (defmacro ^:no-doc aseq
        "A pull sequence (C0): `(aseq [s init] body...)`. For state `s` the body
         returns `[v s']` (the element and the next state) or nil (the end); it
         may await. Elements are realized on first read, once per world, and

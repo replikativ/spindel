@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.deltaable.vector
+(ns ^:no-doc org.replikativ.spindel.impl.deltaable.vector
   "DeltaableVector - vector with top-level delta tracking.
 
    Tracks conj, assoc, pop, and other top-level vector operations as deltas.
@@ -6,7 +6,7 @@
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]))
 
 #?(:clj
-   (deftype DeltaableVector [v deltas _meta recording]
+   (deftype ^:no-doc DeltaableVector [v deltas _meta recording]
      ;; NO path field - always top-level
      ;; NO nested wrapping - inner values are plain
 
@@ -135,7 +135,7 @@
                 (= deltas (.-deltas other))))))
 
    :cljs
-   (deftype DeltaableVector [v deltas _meta recording]
+   (deftype ^:no-doc DeltaableVector [v deltas _meta recording]
      ;; NO path field - always top-level
      ;; NO nested wrapping - inner values are plain
 
@@ -245,8 +245,9 @@
                                 (.-v other)
                                 other)]
                   (= v other-v)))))))
+#?(:clj (doseq [v [#'->DeltaableVector]] (alter-meta! v assoc :no-doc true)))
 
-(defn deltaable-vector
+(defn ^:no-doc deltaable-vector
   "Create a DeltaableVector with initial values (NO deep wrapping).
 
    Values are stored as-is without wrapping nested collections.
@@ -258,7 +259,7 @@
   [coll]
   (DeltaableVector. (vec coll) [] nil nil))
 
-(defn remove-at
+(defn ^:no-doc remove-at
   "Remove element at index from a DeltaableVector, recording a :remove delta.
 
    Returns a new DeltaableVector with the element removed and delta tracked.
@@ -281,7 +282,7 @@
       (throw (#?(:clj IllegalArgumentException. :cljs js/Error.)
               (str "Index out of bounds: " idx))))))
 
-(defn insert-at
+(defn ^:no-doc insert-at
   "Insert element at index in a DeltaableVector, recording an :add delta.
 
    Returns a new DeltaableVector with the element inserted and delta tracked.
@@ -316,7 +317,7 @@
       (throw (#?(:clj IllegalArgumentException. :cljs js/Error.)
               (str "Index out of bounds: " idx " (count=" n ")"))))))
 
-(defn move-to
+(defn ^:no-doc move-to
   "Move element from one index to another in a DeltaableVector, recording a :move delta.
 
    Returns a new DeltaableVector with the element moved and delta tracked.
@@ -361,7 +362,7 @@
       (throw (#?(:clj IllegalArgumentException. :cljs js/Error.)
               (str "Index out of bounds: from=" from-idx " to=" to-idx " count=" n))))))
 
-(defn filter-vec
+(defn ^:no-doc filter-vec
   "Filter a DeltaableVector, recording :remove deltas for filtered-out elements.
 
    Returns a new DeltaableVector with only items matching pred.
@@ -388,7 +389,7 @@
         new-v (vec (filter pred v))]
     (DeltaableVector. new-v (into deltas remove-deltas) meta-val (.-recording dv))))
 
-(defn find-index
+(defn ^:no-doc find-index
   "Find index of first item matching predicate in a collection.
 
    Returns the index (0-based) or nil if not found.
@@ -399,7 +400,7 @@
   [pred coll]
   (first (keep-indexed #(when (pred %2) %1) coll)))
 
-(defn update-first-where
+(defn ^:no-doc update-first-where
   "Update first item matching pred in a DeltaableVector.
 
    Applies (f item & args) to the first item where (pred item) is truthy.
@@ -421,7 +422,7 @@
       (assoc dv idx new-value))
     dv))
 
-(defn update-by-key
+(defn ^:no-doc update-by-key
   "Update item in DeltaableVector where (key-fn item) equals target-key.
 
    Convenience wrapper around update-first-where for common key-based lookups.

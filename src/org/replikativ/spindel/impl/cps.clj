@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.cps
+(ns ^:no-doc org.replikativ.spindel.impl.cps
   "Internal, macro time: the public-name table of the facade (see Public
    names below), the effect table, the scope walk under `effectful?` and the
    DOM element macros (phase-d design §2.5), and the free-variable analysis
@@ -23,7 +23,7 @@
             [clojure.tools.analyzer.jvm :as ana.jvm]
             [is.simm.partial-cps.ioc :as ioc]))
 
-(defn local?
+(defn ^:no-doc local?
   "Whether `sym` is a local in macro environment `env` (CLJ or CLJS)."
   [env sym]
   (if (:js-globals env) (contains? (:locals env) sym) (contains? env sym)))
@@ -38,7 +38,7 @@
 ;; maps it through `canonical` first, and the breakpoint table carries both
 ;; spellings for partial-cps, which looks names up itself.
 
-(def exports
+(def ^:no-doc exports
   "Every name of the facade, by the implementation namespace defining it."
   '[[org.replikativ.spindel.impl.engine
      [;; worlds
@@ -70,19 +70,19 @@
     [org.replikativ.spindel.pubsub
      [pub sub]]])
 
-(def facade-ns 'org.replikativ.spindel.core)
+(def ^:no-doc facade-ns 'org.replikativ.spindel.core)
 
-(def public-names
+(def ^:no-doc public-names
   "Facade name -> implementation name, for every export."
   (into {} (for [[impl names] exports n names]
              [(symbol (name facade-ns) (name n)) (symbol (name impl) (name n))])))
 
-(defn canonical
+(defn ^:no-doc canonical
   "The implementation name of `sym` when it names a facade export, else `sym`."
   [sym]
   (get public-names sym sym))
 
-(defn head-name
+(defn ^:no-doc head-name
   "The qualified name `h` resolves to in `env`, or nil (locals, special
    forms, unresolvable symbols); a facade name as its implementation name."
   [env h]
@@ -98,26 +98,26 @@
           await-finalization bp-await-finalization finalizer-clause bp-finalizer
           await-op bp-await-op fork bp-fork savepoint bp-savepoint sleep bp-sleep}))
 
-(def breakpoints
+(def ^:no-doc breakpoints
   "The built-in effects of bodies, effect name -> handler name (resolved at
    expansion), under every spelling."
   (into engine-breakpoints
         (keep (fn [[pub impl]] (when-let [h (engine-breakpoints impl)] [pub h])))
         public-names))
 
-(defonce ^{:doc "Effects registered with `register-effect!`/`defeffect`: name -> handler name."}
+(defonce ^:no-doc ^{:doc "Effects registered with `register-effect!`/`defeffect`: name -> handler name."}
   extra-breakpoints (atom {}))
 
-(defn effects
+(defn ^:no-doc effects
   "Built-in and registered effects, as partial-cps breakpoints."
   []
   (merge breakpoints @extra-breakpoints))
 
-(def opaque-scopes
+(def ^:no-doc opaque-scopes
   "Body macros partial-cps's closure scan does not enter, under every spelling."
   (into #{} (mapcat (fn [n] [(engine n) (symbol (name facade-ns) (name n))])) '[spin task]))
 
-(defn forward
+(defn ^:no-doc forward
   "`form` with its head replaced by `target`, keeping its metadata (the
    source position, so the site id): a forwarding macro's expansion, which
    the compiler expands again in the caller's environment and namespace."
@@ -139,7 +139,7 @@
   (when-let [cenv @(requiring-resolve 'cljs.env/*compiler*)]
     (get-in @cenv [:cljs.analyzer/namespaces (symbol (namespace sym)) :defs (symbol (name sym))])))
 
-(defmacro export-api
+(defmacro ^:no-doc export-api
   "The facade's definitions: per export a `def` of the implementation's var
    value (its doc and arglists copied, never `:inline`), or on the JVM side a
    forwarding macro. On ClojureScript only the vars the implementation
@@ -159,7 +159,7 @@
                cljs? `(def ~(with-meta n (merge (select-keys info cljs-fn-info) (quoted-meta (or m info)))) ~target)
                :else `(def ~(with-meta n (quoted-meta m)) ~target))))))
 
-(defn macro-meta
+(defn ^:no-doc macro-meta
   "The var metadata of the macro `h` names in `env`, or nil."
   [env h]
   (when (and (symbol? h) (not (local? env h)))
@@ -168,7 +168,7 @@
       (let [v (try (resolve env h) (catch Exception _ nil))]
         (when (and (var? v) (:macro (meta v))) (meta v))))))
 
-(defn special?
+(defn ^:no-doc special?
   "Whether `h` is a special form of the target platform."
   [env h]
   (or (special-symbol? h)
@@ -188,7 +188,7 @@
   (let [updated (assoc (vec form) i (if path (walk-operand (nth form i) path walk) (walk (nth form i))))]
     (with-meta (if (vector? form) updated (apply list updated)) (meta form))))
 
-(defn body-of
+(defn ^:no-doc body-of
   "The body forms of `form` when it is a body form (`spin`, `task`,
    `task-with`, `body*`, `aseq`) in `env`, else nil."
   [env form]
@@ -196,7 +196,7 @@
     (when-let [path (caller-path (head-name env (first form)))]
       (if (seq path) (rest (rest form)) (rest form)))))
 
-(defn some-call
+(defn ^:no-doc some-call
   "The first truthy `(f env call)` over the calls of `form` that execute in
    its own scope, `env` the macro environment there; `::skip` from `f`
    skips that call's subforms. The walk tracks `let`/`loop`/`letfn`/`catch`
@@ -253,7 +253,7 @@
               :else nil))]
     (scan env form)))
 
-(defn effectful?
+(defn ^:no-doc effectful?
   "Macro time (A3): whether `form` performs an effect in its own scope:
    calls a body breakpoint or a registered effect (`defeffect`), looked up
    through `env`, locals first. Nested bodies, closures and quoted forms are
@@ -262,7 +262,7 @@
   (let [effects (effects)]
     (boolean (some-call env form (fn [env x] (contains? effects (head-name env (first x))))))))
 
-(defn guard-catch [clause guard]
+(defn ^:no-doc guard-catch [clause guard]
   (if (and (seq? clause) (= 'catch (first clause)))
     (let [[head cls binding & body] clause]
       (with-meta (list* head cls binding (list guard) body) (meta clause)))
@@ -273,7 +273,7 @@
     (list* 'try (concat body (butlast clauses)))
     (cons 'do body)))
 
-(defn lexical-finally
+(defn ^:no-doc lexical-finally
   "Keep the clause as compiler input until its outer continuations are known.
    The protected body and the finalizer each capture their own outcome."
   [form body clauses catch-type enter intrinsic]
@@ -287,7 +287,7 @@
            (~intrinsic ~(capture protected) (~'quote ~(capture cleanup))))
       (meta form))))
 
-(defn finalizer-breakpoint [invert begin finish ctx k ek]
+(defn ^:no-doc finalizer-breakpoint [invert begin finish ctx k ek]
   (let [clause (second (nth (:form ctx) 2))
         ok (gensym "clause_result")
         err (gensym "clause_error")]
@@ -297,7 +297,7 @@
                  ~err (fn [error#] (~finish [error# true]))]
              ~(invert (assoc ctx :r ok :e err) clause))))))
 
-(defn synchronous-region
+(defn ^:no-doc synchronous-region
   "Resource acquisition must succeed before an exit handler is installed."
   [acquire release body enter exit leave]
   (let [saved (gensym "saved")]
@@ -309,14 +309,14 @@
 (def ^:private region-operations
   (into #{} (map engine) '[spin task task-with aseq signal mailbox deferred semaphore with-scope with-path]))
 
-(defn region-operation?
+(defn ^:no-doc region-operation?
   "Calls that create a computation, source or engine-owned region, under
    any spelling. Suspensions and registered effects are resolved by each
    compiler's breakpoint table."
   [sym]
   (contains? region-operations (canonical sym)))
 
-(defn register-regions
+(defn ^:no-doc register-regions
   "Expand in the caller's execution scope, then lower lexical try forms.
    Each nested spin/closure owns its body. An inline synchronous try inside
    cleanup has ordinary language semantics when it contains no engine call."
@@ -499,14 +499,14 @@
 ;; Free-variable entry points
 ;; =============================================================================
 
-(defn enclosing-locals
+(defn ^:no-doc enclosing-locals
   "The full set of enclosing lexical locals visible at the macro site."
   [env]
   (if (:js-globals env)
     (set (keys (:locals env)))
     (set (keys env))))
 
-(defn free-variables
+(defn ^:no-doc free-variables
   "Set of enclosing lexical locals referenced by `body`.
 
    `env`  — the macro `&env` (CLJ: sym→LocalBinding; CLJS: analyzer env
@@ -520,7 +520,7 @@
     (cljs-free-variables env body)
     (clj-free-variables (set (keys env)) body)))
 
-(defn free-variables-or-all
+(defn ^:no-doc free-variables-or-all
   "Like `free-variables` but never throws: on any analyzer failure, fall
    back to ALL enclosing locals — a correct, less-precise
    over-approximation (an unchanged spin may re-run, but it is never

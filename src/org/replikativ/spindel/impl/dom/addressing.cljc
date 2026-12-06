@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.dom.addressing
+(ns ^:no-doc org.replikativ.spindel.impl.dom.addressing
   "DOM element addresses (phase-d design §2.3-§2.4, A3).
 
   An element's address hashes its source location, its parent's address
@@ -69,9 +69,10 @@
 ;; ---------------------------------------------------------------------------
 ;; The synchronous context
 
-(defrecord Ctx [parent slot live run keys reads])
+(defrecord ^:no-doc Ctx [parent slot live run keys reads])
+#?(:clj (doseq [v [#'->Ctx #'map->Ctx]] (alter-meta! v assoc :no-doc true)))
 
-(def ^:dynamic *context*
+(def ^:no-doc ^:dynamic *context*
   "The synchronous context of a plain component call (a Ctx), or nil."
   nil)
 
@@ -145,7 +146,7 @@
                [nil nil])))))))
 
 #?(:clj
-   (defn lexical-context?
+   (defn ^:no-doc lexical-context?
      "Macro time: whether the reserved locals are bound in `env`."
      [env]
      (if (:js-globals env)
@@ -156,7 +157,7 @@
 ;; Macro time: the source identity an address hashes
 
 #?(:clj
-   (defn canonical-source
+   (defn ^:no-doc canonical-source
      "The classpath-relative path of source file `path`, as a compiler names
       it: a resource path (the JVM's `*file*`, shadow-cljs), a path relative
       to the working directory `cwd` or an absolute one (the stock
@@ -185,7 +186,7 @@
                  vec))))
 
 #?(:clj
-   (defn source-file
+   (defn ^:no-doc source-file
      "Macro time: the canonical source path of the form being compiled in
       `env`. The JVM names it in `*file*`; ClojureScript compilers in
       `cljs.analyzer/*cljs-file*` (shadow-cljs leaves `*file*` as

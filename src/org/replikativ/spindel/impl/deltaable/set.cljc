@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.deltaable.set
+(ns ^:no-doc org.replikativ.spindel.impl.deltaable.set
   "DeltaableSet - set with top-level delta tracking.
 
    Tracks conj and disj operations as deltas.
@@ -6,7 +6,7 @@
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]))
 
 #?(:clj
-   (deftype DeltaableSet [s deltas _meta recording]
+   (deftype ^:no-doc DeltaableSet [s deltas _meta recording]
      ;; NO nested wrapping - inner values are plain
 
      proto/PDeltaable
@@ -97,7 +97,7 @@
                 (= deltas (.-deltas other))))))
 
    :cljs
-   (deftype DeltaableSet [s deltas _meta recording]
+   (deftype ^:no-doc DeltaableSet [s deltas _meta recording]
      ;; NO nested wrapping - inner values are plain
 
      proto/PDeltaable
@@ -172,8 +172,9 @@
      Object
      (toString [_]
        (str s))))
+#?(:clj (doseq [v [#'->DeltaableSet]] (alter-meta! v assoc :no-doc true)))
 
-(defn deltaable-set
+(defn ^:no-doc deltaable-set
   "Create a DeltaableSet that tracks all conj/disj operations as deltas (NO deep wrapping).
 
    Values are stored as-is without wrapping nested collections.

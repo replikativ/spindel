@@ -61,7 +61,11 @@
 
   A commit that fails in the walk (a DOM or cache failure) runs no new
   setup, claims the ledger, clears the container and leaves the mount
-  :failed; the next delivery mounts from scratch."
+  :failed; the next delivery mounts from scratch.
+
+  The public names are `render!`, `batch` and the mount readers `phase`,
+  `error`, `revision` and `on-revision`. `PMountHost`, the
+  `MountDischarge` type and its factory are not API."
   (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.dom.discharge :as disch]
@@ -74,14 +78,14 @@
 ;; ---------------------------------------------------------------------------
 ;; What a mount needs of its discharge besides PDischarge
 
-(defprotocol PMountHost
-  (defer! [d f]
+(defprotocol ^:no-doc PMountHost
+  (^:no-doc defer! [d f]
     "Runs `f` later, in a macrotask of its own.")
-  (clear-container! [d container]
+  (^:no-doc clear-container! [d container]
     "Removes every child of `container`.")
-  (dom-prop [d el k]
+  (^:no-doc dom-prop [d el k]
     "The live DOM property `k` (:value, :checked) of `el`.")
-  (set-dom-prop! [d el k v]
+  (^:no-doc set-dom-prop! [d el k v]
     "Writes the DOM property `k` of `el`."))
 
 (extend-protocol PMountHost
@@ -146,14 +150,14 @@
 ;; Reading a mount (tests, tooling)
 
 (defn phase "The mount's lifecycle phase." [state] (:phase @state))
-(defn committed "The committed vdom, nil before a commit and after teardown." [state] (:current-vdom @state))
-(defn ledger "The ledger: addr -> {kind {:cleanup :seq}}." [state] (:ledger @state))
+(defn ^:no-doc committed "The committed vdom, nil before a commit and after teardown." [state] (:current-vdom @state))
+(defn ^:no-doc ledger "The ledger: addr -> {kind {:cleanup :seq}}." [state] (:ledger @state))
 (defn error "The last error delivery shown, nil after a successful commit." [state] (:error @state))
-(defn store "The mount's commit store." [state] (:store @state))
+(defn ^:no-doc store "The mount's commit store." [state] (:store @state))
 (defn revision "The committed render revision." [state] (:revision @(:rev @state)))
-(defn deferred-revision "How many deferred-effect flushes have ended." [state] (:deferred @(:rev @state)))
+(defn ^:no-doc deferred-revision "How many deferred-effect flushes have ended." [state] (:deferred @(:rev @state)))
 
-(defn clean?
+(defn ^:no-doc clean?
   "Whether the mount holds no committed tree, caches or effects."
   [state]
   (let [s @state]
@@ -170,14 +174,14 @@
   [state n cb]
   (on-rev! (:rev @state) :revision n cb))
 
-(defn on-deferred
+(defn ^:no-doc on-deferred
   "As `on-revision`, for the count of ended deferred-effect flushes (the
    completion barrier of `:on-commit-deferred`)."
   [state n cb]
   (on-rev! (:rev @state) :deferred n cb))
 
 #?(:clj
-   (defn await-revision
+   (defn ^:no-doc await-revision
      "Blocks until the render revision is at least `n`: :ok, ::unmounted, or
       ::timeout after `timeout-ms`."
      [state n timeout-ms]
@@ -186,7 +190,7 @@
        (deref p timeout-ms ::timeout))))
 
 #?(:clj
-   (defn await-deferred
+   (defn ^:no-doc await-deferred
      "Blocks until `n` deferred-effect flushes have ended: :ok, ::unmounted,
       or ::timeout after `timeout-ms`."
      [state n timeout-ms]
@@ -580,7 +584,7 @@
       (restore-controlled! m e el)
       r)))
 
-(deftype MountDischarge [d m el->addr]
+(deftype ^:no-doc MountDischarge [d m el->addr]
   disch/PDischarge
   (create-element! [_ vnode] (disch/create-element! d vnode))
   (create-text! [_ text] (disch/create-text! d text))
@@ -613,6 +617,7 @@
   #?(:clj clojure.lang.ILookup :cljs ILookup)
   (#?(:clj valAt :cljs -lookup) [_ k] (when (= k :el->addr) el->addr))
   (#?(:clj valAt :cljs -lookup) [_ k nf] (if (= k :el->addr) el->addr nf)))
+#?(:clj (doseq [v [#'->MountDischarge]] (alter-meta! v assoc :no-doc true)))
 
 (defn- mount-discharge
   "The mount's view of `d`: handlers wrapped, and an element -> address

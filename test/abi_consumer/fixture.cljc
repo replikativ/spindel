@@ -11,7 +11,6 @@
   (:require [org.replikativ.spindel.core :as core
              :refer [spin task task-with aseq await track with-scope with-path with-key
                      convey defeffect]]
-            [org.replikativ.spindel.combinators :as comb]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.dom.foreign :refer [foreign-node]]
@@ -44,7 +43,7 @@
           comp (spin (for-keyed [x (track items) :key :id] [(:id x) (:v x)]))
           custom (task (echo 5))
           conveyed (binding [*label* :conveyed] (task *label*))
-          timer (comb/timer 1 :timer)
+          timer (core/timer 1 :timer)
           m (core/mailbox w)
           _ (core/post! m :m)
           effects (task [(core/take! m) (core/await-any [(task :any)]) (do (core/sleep 1) :slept)
