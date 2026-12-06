@@ -348,7 +348,7 @@
            (when (pred v) [v nx])))))
 
 (defn- positive-size!
-  "`n` when it is a positive integer, else throws ::invalid `reason`."
+  "`n` when it is a positive integer, else throws `{:spindel/invalid op :reason reason}`."
   [op reason n]
   (if (and (integer? n) (pos? n))
     n

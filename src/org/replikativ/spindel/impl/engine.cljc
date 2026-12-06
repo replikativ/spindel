@@ -2032,10 +2032,10 @@
 
 (defn- forked-retry?
   "B3: whether `v`, the error the completing run `r` of a realizer ends
-   with, is the ::forked this world injected into it at its first turn
+   with, is the forked error this world injected into it at its first turn
    (`activate-dormant!`): `r` was inherited by `w`, and `v` is the very
    instance recorded on `w`'s image of it for `w`. Anything else (a
-   wrapped, forged, fork-local or inherited ::forked, one from another
+   wrapped, forged, fork-local or inherited forked error, one from another
    world's injection) is an ordinary error."
   [w r v]
   (and (inherited-row? w r)
@@ -6241,11 +6241,11 @@
 (defn- link-done!
   "After the realizer of `x` completed (its T12 item) with `res`: [v s'] →
    the next link; nil → the end; an error → memoized (also a cancellation
-   its body propagated). B3: once per link and world, the ::forked this
+   its body propagated). B3: once per link and world, the forked error this
    world injected into the realizer's own run (`retry?`, decided at T12)
    leaves the link unrealized instead: the retry is marked with `w`'s id
    on `w`'s image of the link, and a demanded link restarts in this item, a
-   cold one at its next demand. A second one, as any other ::forked, is
+   cold one at its next demand. A second one, as any other forked error, is
    memoized. One item: [:link-realize x tag v next] (tag 1 value, 0 end, 2
    error; next 0 when none); a retry has none. A link nothing reaches any
    more (no position, no reader) is left alone: nobody can read it."
