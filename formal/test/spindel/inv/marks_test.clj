@@ -16,7 +16,8 @@
             [spindel.proof.inv.marks-step]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[marks-waiting-comp-upd-m hkr-mark-edge hkr-unmark-edge hkr-remove-edge hkr-drop-edges hkr-filter-world hkr-comp-del

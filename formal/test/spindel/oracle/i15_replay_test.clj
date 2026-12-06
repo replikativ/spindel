@@ -3,7 +3,11 @@
             [spindel.inv.i15-test :as trace]
             [spindel.oracle :as oracle]
             [spindel.top :as top]
-            [spindel.proof.top]))
+            [spindel.proof.top]
+            [spindel.proof.completion.drained]
+            [spindel.proof.layer2.sys]
+            [spindel.proof.owned]
+            [spindel.proof.util]))
 
 (deftest coherence-traces-satisfy-inv
   (doseq [program [trace/redemotion-program trace/await-any-program trace/skipped-read-program]

@@ -18,7 +18,8 @@
             [spindel.proof.inv.i8]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[dom14-key cpres-upd i14-idle-entries-ok-pres i14-idle-entries-ok-next i14-validity-raw-keys-ok-frame i14-validity-raw-keys-ok-up i14-validity-rule-r-keys-ok-frame i14-validity-raw-insert-edge-fresh i14-validity-raw-comp-ins-fresh

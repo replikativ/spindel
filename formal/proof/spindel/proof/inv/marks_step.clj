@@ -170,7 +170,9 @@
                               :else y)) f))
 (let [l5-forms (@#'spindel.proof.pres.part/ns-source-forms 'spindel.proof.progress.l5)]
   (doseq [n ek-names]
-    (eval (ek-tr (first (filter #(and (seq? %) (= 'a/theorem (first %)) (= n (second %))) l5-forms))))))
+    (let [f (first (filter #(and (seq? %) (= 'a/theorem (first %)) (= n (second %))) l5-forms))]
+      (when-not f (throw (ex-info (str "no theorem " n " in spindel.proof.progress.l5 to restate for hk-ek") {:name n})))
+      (eval (ek-tr f)))))
 
 ;; ===========================================================================
 ;; Part B. Survival of an edge through fires of other ids

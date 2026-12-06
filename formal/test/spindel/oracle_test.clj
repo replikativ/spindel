@@ -48,7 +48,9 @@
             [spindel.layer2.sys :as sys]
             [spindel.proof.layer2.sys]
             [spindel.local :as lc]
-            [spindel.proof.local]))
+            [spindel.proof.local]
+            [spindel.proof.inv.i15]
+            [spindel.proof.inv.i15-witness]))
 
 (def dir "test/spindel/oracle/")
 (defn- log [n] (o/read-log (str dir "log-sample-" n ".edn")))

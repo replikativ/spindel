@@ -13,7 +13,8 @@
             [spindel.proof.inv.comp-facts]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[comp-facts-c-mono gdk-comp-m gdk-run-m gdk-run-ins comp-facts-comp-ins comp-facts-park-if comp-facts-take-park comp-facts-add-run-scope comp-facts-spawn-rows

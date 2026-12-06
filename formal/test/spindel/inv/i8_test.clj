@@ -15,7 +15,8 @@
             [spindel.proof.inv.i8]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[i8-closed-close-local i8-closed-keys-ok-close i8-closed-cancel-run-local-x i8-closed-t13-retire-with-subtree-x i8-closed-job i8-closed-cascade i8-closed-cascade-done

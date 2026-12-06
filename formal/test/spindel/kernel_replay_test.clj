@@ -29,7 +29,8 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [spindel.oracle :as o]
-            [spindel.top]))
+            [spindel.top]
+            [spindel.proof.all]))
 
 (def max-chars 6000)
 

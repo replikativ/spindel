@@ -10,7 +10,8 @@
             [spindel.proof.step]
             [spindel.engine :as en]
             [spindel.proof.engine]
-            [spindel.oracle :as o]))
+            [spindel.oracle :as o]
+            [spindel.proof.all]))
 
 (def dir "test/spindel/oracle/")
 (defn- probe [n] (o/read-log (str dir "log-probe-z61-" n ".edn")))

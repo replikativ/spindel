@@ -13,7 +13,13 @@
             [spindel.inv.members.bundle :as hm3] [spindel.inv.marks :as hmk] [spindel.inv.members.cascade :as hm6]
             [spindel.proof.inv.members.cascade]
             [spindel.inv.i10 :as i10]
-            [spindel.proof.inv.i10])
+            [spindel.proof.inv.i10]
+            [spindel.proof.state]
+            [spindel.proof.step]
+            [spindel.proof.rule]
+            [spindel.proof.retain]
+            [spindel.proof.inv.members.bundle]
+            [spindel.proof.inv.marks])
   (:import [ansatz.kernel ConstantInfo]))
 (def manifest (edn/read-string (slurp "notes/hm13-contracts.edn")))
 (def public-contracts (:public-contracts manifest))

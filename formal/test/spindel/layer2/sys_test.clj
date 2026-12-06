@@ -20,7 +20,9 @@
             [ansatz.surface.pp :as pp]
             [clojure.string :as str]
             [spindel.layer2.top]
-            [spindel.proof.layer2.top]))
+            [spindel.proof.layer2.top]
+            [spindel.proof.inv.i15]
+            [spindel.proof.inv.i15-witness]))
 
 (def theorems
   '[sinv-put step-frame sinv-step fork-refused fork-effect-refused fork-frame fork-copy sinv-fork chain-to-marks-waiting-fork-effect-world

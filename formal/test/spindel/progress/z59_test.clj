@@ -22,7 +22,8 @@
             [spindel.proof.progress.z59-step]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
-            [spindel.inv-test :as it]))
+            [spindel.inv-test :as it]
+            [spindel.proof.all]))
 
 (def theorems
   '[z59-earliest-min z59-entry-least z59-cut-p1 z59-cut-edges z59-t11-dispatch-no-fired z59-selection-clears-fired z59-post-expiry-selection z59-committed-dispatch z59-install-stamp z59-world-step z59-armed-creditors-mem

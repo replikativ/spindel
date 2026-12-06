@@ -9,7 +9,8 @@
             [spindel.proof.engine]
             [spindel.retain :as r]
             [spindel.proof.retain]
-            [spindel.oracle :as o]))
+            [spindel.oracle :as o]
+            [spindel.proof.all]))
 
 (defn- it [tag & fields] (into [(o/ctor-idx tag)] fields))
 (defn- row [w t id] (some #(when (= id (:id %)) %) (get w t)))
