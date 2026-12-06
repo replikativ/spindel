@@ -4,9 +4,29 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [task]]
-            [org.replikativ.spindel.impl.engine :as engine]))
+            [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.incremental.deltaable :as d]
+            [org.replikativ.spindel.savepoint :as sp])
+  (:import [java.lang.ref WeakReference]
+           [org.replikativ.spindel.savepoint Session]))
 
 (defn- settle [] (Thread/sleep 50))
+
+(defn- wait-until [f]
+  (let [deadline (+ (System/currentTimeMillis) 5000)]
+    (loop [] (cond (f) true (> (System/currentTimeMillis) deadline) false :else (do (Thread/sleep 5) (recur))))))
+
+(defn- collected?
+  "Whether `r` clears, collecting until it does (at most 50 rounds)."
+  [^WeakReference r]
+  (loop [n 0]
+    (System/gc)
+    (Thread/sleep 20)
+    (cond (nil? (.get r)) true (>= n 50) false :else (recur (inc n)))))
+
+(defn- close! [s] ((sp/close-op s) identity identity))
+
+(defn- seed-counts [^Session s] @(.-seed-counts s))
 
 (defn- error-data [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))
 
@@ -38,4 +58,120 @@
           (is (= {:type ::core/invalid :reason op :expected :publication}
                  (select-keys (error-data f) [:type :reason :expected]))
               (str op))))
+      (finally (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; next-seed!: determinism
+
+(deftest next-seed-derives-like-foersters-keyed-update
+  ;; foerster 16b08fa runtime/trace.cljc:994-996: (derive-seed base key
+  ;; (dec count)), counted per world and key
+  (let [w (core/world)
+        s (sp/open! w {:seed 42})]
+    (try
+      (is (= (mapv #(sp/derive-seed 42 ::keyed-update %) [0 1 2])
+             (vec (repeatedly 3 #(sp/next-seed! s w ::keyed-update)))))
+      (testing "another key counts on its own"
+        (is (= (sp/derive-seed 42 [::branch 1] 0) (sp/next-seed! s w [::branch 1])))
+        (is (= (sp/derive-seed 42 ::keyed-update 3) (sp/next-seed! s w ::keyed-update))))
+      (testing "another world of the session counts on its own"
+        (let [child (sp/fork-world! s w)]
+          (is (= 42 (sp/seed child)))
+          (is (= (sp/derive-seed 42 ::keyed-update 0) (sp/next-seed! s child ::keyed-update)))
+          (sp/release-world! s child)))
+      (testing "the session's own instance seeds are kept apart"
+        (is (= {} @(.-fork-indices ^Session s))))
+      (finally (close! s) (core/release-world! w)))))
+
+(deftest an-unseeded-call-consumes-no-index
+  (let [w (core/world)
+        s (sp/open! w)]
+    (try
+      (core/assoc-in-world! w [:savepoint/seed] nil)
+      (is (nil? (sp/next-seed! s w ::k)))
+      (is (nil? (sp/next-seed! s w ::k)))
+      (core/assoc-in-world! w [:savepoint/seed] 7)
+      (is (= (sp/derive-seed 7 ::k 0) (sp/next-seed! s w ::k)) "seeding starts at index 0")
+      (finally (close! s) (core/release-world! w)))))
+
+(deftest numbers-count-by-their-canonical-value
+  (let [w (core/world)
+        s (sp/open! w {:seed 1})]
+    (try
+      (is (= (sp/derive-seed 1 [:k 1] 0) (sp/next-seed! s w [:k (int 1)])))
+      (is (= (sp/derive-seed 1 [:k 1] 1) (sp/next-seed! s w [:k 1])) "(int 1) and 1 are one key")
+      (is (= (sp/derive-seed 1 [:k 1] 2) (sp/next-seed! s w [:k (short 1)])))
+      (is (= (sp/derive-seed 1 [:k 1] 3) (sp/next-seed! s w [:k (byte 1)])))
+      (is (= (sp/derive-seed 1 1.5 0) (sp/next-seed! s w (float 1.5))))
+      (is (= (sp/derive-seed 1 10N 0) (sp/next-seed! s w (biginteger 10))))
+      (is (= (sp/derive-seed 1 {:a #{'x "y" true nil 2/3 1.5M} :b '(1 [2])} 0)
+             (sp/next-seed! s w {:a #{'x "y" true nil 2/3 1.5M} :b '(1 [2])})))
+      (finally (close! s) (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; next-seed!: lifetime and refusals
+
+(defrecord R [x])
+
+(defn- big-sub
+  "A BigInteger subclass instance too large for a long, capturing `w`."
+  [w]
+  (proxy [java.math.BigInteger] ["123456789012345678901234567890"]
+    (toString [] (str "captures " w))))
+
+(defn- reason [f] (:reason (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e)))))
+
+(deftest next-seed-entries-go-with-their-world
+  (let [root (core/world)
+        s (sp/open! root {:seed 3})
+        id (volatile! nil)
+        stored (volatile! nil)
+        wr (let [child (sp/fork-world! s root)]
+             (vreset! id (core/world-id child))
+             (is (some? (sp/next-seed! s child (with-meta [::branch] {:world child}))))
+             (is (some? (sp/next-seed! s child [(with-meta [::nested] {:world child}) {:at 1}])))
+             (vreset! stored (keys (get (seed-counts s) @id)))
+             (sp/release-world! s child)
+             (WeakReference. child))]
+    (try
+      (is (= #{[::branch] [[::nested] {:at 1}]} (set @stored)))
+      (is (every? #(and (nil? (meta %)) (every? (comp nil? meta) (filter coll? %))) @stored)
+          "the stored keys carry no metadata")
+      (is (collected? wr) "world-bearing metadata does not keep the world alive")
+      (is (wait-until #(not (contains? (seed-counts s) @id))) "the entry is gone after collection")
+      (finally (close! s) (core/release-world! root)))))
+
+(deftest next-seed-refuses-keys-that-could-hold-a-world
+  (let [w (core/world)
+        s (sp/open! w {:seed 5})
+        sub (big-sub w)]
+    (try
+      (doseq [[label k] [["a record" (->R 1)]
+                         ["a custom collection" (reify clojure.lang.IPersistentCollection
+                                                  (seq [_] nil) (count [_] 0) (cons [this _] this)
+                                                  (empty [this] this) (equiv [_ _] false))]
+                         ["a sorted collection" (sorted-set 1)]
+                         ["a deltaable wrapper" (d/deltaable-vector [1])]
+                         ["a world" [::branch w]]
+                         ["a foreign Number" (proxy [Number] []
+                                               (longValue [] 1) (intValue [] 1)
+                                               (doubleValue [] 1.0) (floatValue [] 1.0)
+                                               (toString [] (str w)))]
+                         ["a BigInteger subclass" sub]
+                         ["a BigInt wrapping one" (clojure.lang.BigInt/fromBigInteger sub)]
+                         ["a Ratio wrapping one" (clojure.lang.Ratio. sub java.math.BigInteger/TWO)]
+                         ["a Java collection" (java.util.ArrayList. [1])]]]
+        (is (= :seed-key (reason #(sp/next-seed! s w [:k k]))) label))
+      (is (empty? (seed-counts s)) "a refused key consumes nothing")
+      (testing "a BigDecimal made from one: the JDK copies its unscaled value"
+        (let [bd (java.math.BigDecimal. ^java.math.BigInteger sub)]
+          (is (identical? java.math.BigInteger (class (.unscaledValue bd))))
+          (is (= (sp/derive-seed 5 bd 0) (sp/next-seed! s w bd)))))
+      (testing "a foreign world, then a closing session"
+        (let [other (core/world)]
+          (is (= :lineage (reason #(sp/next-seed! s other ::k))))
+          (core/release-world! other))
+        (close! s)
+        (is (= ::sp/session-closing
+               (:type (ex-data (try (sp/next-seed! s w ::k) nil (catch clojure.lang.ExceptionInfo e e)))))))
       (finally (core/release-world! w)))))

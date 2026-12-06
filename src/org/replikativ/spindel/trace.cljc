@@ -159,7 +159,7 @@
      (fn [resolve reject]
        (let [resolve (sp/off-world resolve) reject (sp/off-world reject)]
          (try
-           (sp/install-handlers! (:root session)
+           (sp/install-handlers! (sp/root session)
                                  (:table (handlers-of (assoc opts :policy policy) session resolve reject)))
            (sp/start! session f)
            (catch #?(:clj Throwable :cljs :default) error

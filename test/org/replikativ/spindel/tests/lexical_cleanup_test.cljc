@@ -830,7 +830,7 @@
                      :fork #(sp/fork! anchor)
                      :copy #(sp/copy! anchor 1))
               _ (when (= op :settled) (core/resume! pub :retry))
-              indexes @(:fork-indices session)
+              indexes @(.-fork-indices session)
               result (reply (run-finally caller call))]
           (flush! result some?)
           (cond
@@ -849,8 +849,8 @@
             :else
             (do (is (= :finalizer (some-> @result first ex-data :reason)) (name op))
                 (is (= :pending (engine/publication-phase pub)) (name op))
-                (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
-                (is (nil? @(:task session)))
+                (is (= (vals indexes) (vals @(.-fork-indices session))) (name op))
+                (is (nil? @(.-task session)))
                 (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon! instance)))))
           (core/resume! pub :retry)
           (flush! answer some?)

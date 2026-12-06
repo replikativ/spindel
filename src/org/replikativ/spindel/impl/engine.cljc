@@ -3980,6 +3980,15 @@
   (when-not (same-family? a b)
     (throw (invalid-ex :lineage (str (name op) ": the world belongs to an unrelated family") {:op op}))))
 
+(defn ^:no-doc require-lineage!
+  "`w` is a world of `root`'s family, else :org.replikativ.spindel.core/invalid
+   (the wrong kind, or :lineage), checked before any family-local id of `w`
+   is used (`savepoint/next-seed!`)."
+  [op root w]
+  (require-world op w)
+  (require-family! op root w)
+  w)
+
 (defn- require-inherited!
   "Row `x`, reached through a handle or reference of family `family`, is
    one `w` inherited: its family, created by `w` or by an ancestor below the
