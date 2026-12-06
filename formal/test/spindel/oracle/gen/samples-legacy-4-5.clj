@@ -59,7 +59,7 @@
           t2 (task (core/with-scope
                      (task (await d))
                      (let [b (task (await d))]
-                       (core/detach! b (impl/root-scope (core/current-world)))
+                       (impl/detach-to! b (impl/root-scope (core/current-world)))
                        (await (task :x))
                        b)))
           b (core/value t2 2000 :timeout)]

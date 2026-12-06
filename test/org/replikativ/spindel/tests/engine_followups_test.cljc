@@ -22,7 +22,7 @@
 (deftest first-demand-through-a-deep-chain
   (with-turns
     (fn [flush!]
-      (let [w (v/world {:slice-ms nil})]
+      (let [w (v/world {:slice-ms 0})]
         (try
           (v/with-world w
             (let [root (reduce (fn [prev i]
@@ -41,7 +41,7 @@
   (with-turns
     (fn [flush!]
       (doseq [blocked? [false true]]
-        (let [w (v/world {:slice-ms nil})]
+        (let [w (v/world {:slice-ms 0})]
           (try
             (v/with-world w
               (let [gate (v/deferred)
@@ -63,7 +63,7 @@
   (with-turns
     (fn [flush!]
       (doseq [[owner fork? depth] [[:task false 0] [:spin false 0] [:spin false 24] [:spin true 24]]]
-        (let [parent (v/world {:verify? true :slice-ms nil})]
+        (let [parent (v/world {:verify? true :slice-ms 0})]
           (try
             (v/with-world parent
               (let [source (v/signal 1)
@@ -207,7 +207,7 @@
                                :resume (fn [] (v/resume! p :wrong))
                                :abandon (fn [] (v/abandon! p))
                                :dispose (fn [] (v/dispose! p))
-                               :consume (fn [] (v/consume p 1))
+                               :consume (fn [] (v/consume! p 1))
                                :instantiate (fn [] (reset! instance (v/instantiate p)))))]
           (try
             (let [out (result (run caller call))]
@@ -327,7 +327,7 @@
               init-of (if (= stage :factory) (fn [_] (reenter) identity)
                           (fn [_] (fn [initial] (reenter) initial)))]
           (try
-            (let [out (result (run w #(failure (fn [] (v/consume p 1 nil init-of)))))]
+            (let [out (result (run w #(failure (fn [] (v/consume! p 1 {:init-of init-of})))))]
               (flush! out some?)
               (is (= :init-state (-> @out first :spindel/invalid)) [op stage]))
             (is (= :pending @(:state p)) [op stage])
@@ -351,9 +351,9 @@
             answer (result target)
             reenter (fn [_] (v/host-call! w (constantly :unreachable)))]
         (try
-          (is (= :init-state (:spindel/invalid (failure #(v/instantiate p nil reenter)))))
+          (is (= :init-state (:spindel/invalid (failure #(v/instantiate p {:init-state reenter})))))
           (is (= :pending @(:state p)))
-          (let [inst (v/instantiate p nil identity)]
+          (let [inst (v/instantiate p {:init-state identity})]
             (v/release-world! inst)
             (flush! inst))
           (v/resume! p :resumed)
@@ -391,7 +391,7 @@
               capture #(reset! run (#'engine/processing-run*))
               target (v/with-world w
                        (v/install-handlers! w {:p #(reset! pub %)})
-                       (task-with {:fork-local local?} (capture) (v/savepoint :p nil)))]
+                       (task-with {:fork-local? local?} (capture) (v/savepoint :p nil)))]
           (flush! pub some?)
           (let [p @pub]
             (when-not local?
@@ -403,7 +403,7 @@
               (published w))
             (let [stamp (rw/stamp @run)]
               (is (= (if local? :fork-local :consume)
-                     (:spindel/invalid (failure #(v/consume p 1)))))
+                     (:spindel/invalid (failure #(v/consume! p 1)))))
               (is (identical? stamp (rw/stamp @run)))
               (is (= :pending @(:state p))))
             (v/dispose! p))
@@ -462,8 +462,8 @@
                                               (flush! spawned some?)
                                               @spawned)
                                :other-owner (v/fork! w {:owner owner})
-                               :instantiate (v/activate! (v/instantiate @p owner) :instance)
-                               :consume (v/activate! (first (v/consume @p 1 owner)) :instance)
+                               :instantiate (v/activate! (v/instantiate @p {:owner owner}) :instance)
+                               :consume (v/activate! (first (v/consume! @p 1 {:owner owner})) :instance)
                                :transfer (let [c (v/fork! owner)]
                                            (is (v/transfer! c w))
                                            c))]
@@ -482,7 +482,7 @@
             owner (v/fork! root)
             [pub target] (published root)
             _ (flush! pub some?)
-            inst (v/instantiate @pub owner)
+            inst (v/instantiate @pub {:owner owner})
             done (atom nil)]
         (v/release-world! owner)
         (flush! owner)

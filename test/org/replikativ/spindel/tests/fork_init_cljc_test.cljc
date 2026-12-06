@@ -24,7 +24,7 @@
 (deftest a-synchronous-watch-can-fork-only-between-target-world-slices
   (with-turns
     (fn [flush!]
-      (let [w (core/world {:verify? true :slice-ms nil})
+      (let [w (core/world {:verify? true :slice-ms 0})
             other (core/fork! w)
             signal (core/signal w :initial)
             refusals (atom [])
@@ -82,8 +82,8 @@
   (with-turns
     (fn [flush!]
       (doseq [from-watch? [true false]]
-        (let [a (core/world {:slice-ms nil :verify? true})
-              b (core/world {:slice-ms nil :verify? true})
+        (let [a (core/world {:slice-ms 0 :verify? true})
+              b (core/world {:slice-ms 0 :verify? true})
               a-signal (core/signal a 0)
               b-signal (core/signal b 0)
               gate (core/deferred b)

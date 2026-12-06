@@ -24,7 +24,7 @@
 ;; slow the host is (#363's default 5 ms slice can spill a slow turn, and a
 ;; synchronous read would see it pending)
 (defn- in-world [f]
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (try (core/with-world w (f)) (finally (core/release-world! w)))))
 
 (deftest pull-sequences-realize-once

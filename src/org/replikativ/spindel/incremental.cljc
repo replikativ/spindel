@@ -94,9 +94,10 @@
       are positional within the key. The item computations keep this
       form's source location as their creation site; two invocations of a
       helper containing it are told apart by their creators or by an
-      enclosing `with-key`."
+      enclosing `with-key`. `:key` is the one option; another is refused
+      when the form is expanded."
      [[x coll & opts] & body]
-     (let [{kf :key} (apply hash-map opts)
+     (let [{kf :key} (engine/options :for-keyed #{:key} (apply hash-map opts))
            xs (gensym "xs") k (gensym "kf") item (gensym "x")]
        (when-not kf
          (throw (ex-info "for-keyed needs :key: (for-keyed [x coll :key key-fn] body...)" {:form &form})))

@@ -13,7 +13,7 @@
         doc (.-document win)
         base (.createElement doc "base")
         el (.querySelector doc "main")
-        w (core/world {:slice-ms nil})
+        w (core/world {:slice-ms 0})
         old-window (.-window js/globalThis)
         MouseEvent (.-MouseEvent win)]
     (set! (.-window js/globalThis) win)

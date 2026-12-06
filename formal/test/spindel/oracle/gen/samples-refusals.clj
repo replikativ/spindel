@@ -29,7 +29,7 @@
 ;;     an external cancelled while its operation ignores the cancel (cancel fn returns nil): its
 ;;     late completion is refused (refused resource-fire x1); a semaphore served to a parked
 ;;     acquirer by a release, a release back to the maximum, and one over the maximum (refused
-;;     release x1, sem-release! throws ::over-release, Z#62).
+;;     release x1, release-permit! throws ::over-release, Z#62).
 ;; 49  await-all fail-fast (Z#61): `(await-all [ok slow bad])`, bad fails while slow is pending:
 ;;     the awaiting task fails at once with bad's error; slow is delivered afterwards. No refusal.
 ;; 50  one slice holder at a time (D0, engine 47f0609): (a) a task body awaits an idle computation
@@ -191,7 +191,7 @@
                  (q! #(spin 9))
                  (q! #(core/deliver! d 1))
                  (q! #(core/post! m 1))
-                 (q! #(core/sem-release! sem))
+                 (q! #(core/release-permit! sem))
                  (q! #(core/append! st 1))
                  (q! #(core/close! st))
                  (q! #(core/cancel-task! t))
@@ -330,10 +330,10 @@
           t2 (task (acquire! sem) :t2)
           _ (wait-until #(= 2 (count (filter (fn [e] (= :take (first (:item e)))) (verify/log w)))))
           _ (checkpoint! sc ws :acquirer-parked)
-          _ (core/sem-release! sem)                         ; served to t2
+          _ (core/release-permit! sem)                         ; served to t2
           _ (prn :48-t2 (try-val t2))
-          _ (core/sem-release! sem)                         ; back to the maximum
-          over (try (core/sem-release! sem) :no-throw (catch Throwable e (:spindel/invalid (ex-data e))))]
+          _ (core/release-permit! sem)                         ; back to the maximum
+          over (try (core/release-permit! sem) :no-throw (catch Throwable e (:spindel/invalid (ex-data e))))]
       (prn :48-over over :permits (core/permits sem))
       (checkpoint! sc ws :over-released)
       (core/release-world! w)

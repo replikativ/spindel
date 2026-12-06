@@ -8,7 +8,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (deftest source-writes-carry-the-chosen-deltas
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (core/with-world w
       (let [s (core/signal [])
             last-interval (atom nil)
@@ -24,7 +24,7 @@
           (finally (stop) (core/release-world! w)))))))
 
 (deftest source-baselines-and-recording-origin
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (core/with-world w
       (let [s (core/signal nil)
             deliveries (atom [])
@@ -58,7 +58,7 @@
 (deftest a-delivery-spanning-a-trailing-no-op-reports-the-change
   ;; a missed advisory no-op: the last write recorded no operations, but the
   ;; delivery spans an earlier change, so it must not certify no change
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (core/with-world w
       (let [s (core/signal [])
             seen (atom [])
@@ -83,7 +83,7 @@
           (finally (stop) (core/release-world! w)))))))
 
 (deftest a-refused-update-leaves-value-and-log-intact
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (core/with-world w
       (let [s (core/signal [])
             seen (atom [])
@@ -103,7 +103,7 @@
           (finally (stop) (core/release-world! w)))))))
 
 (deftest only-the-invocations-own-wrapper-records
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (core/with-world w
       (let [s (core/signal [:a])
             seen (atom [])
@@ -133,7 +133,7 @@
   ;; updates. Its operations then describe its stale input, not the value
   ;; the write replaces: the outer write records unknown deltas, as a plain
   ;; swap! (whose nested update is lost the same way) always does.
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (core/with-world w
       (let [s (core/signal [])
             seen (atom [])

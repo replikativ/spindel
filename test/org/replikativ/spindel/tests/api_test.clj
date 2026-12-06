@@ -170,8 +170,8 @@
      (core/with-world w
        (let [s (core/semaphore 1)]
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
-         (core/sem-release! s)
-         (is (= :over-release (:spindel/invalid (try (core/sem-release! s) nil (catch Exception e (ex-data e)))))
+         (core/release-permit! s)
+         (is (= :over-release (:spindel/invalid (try (core/release-permit! s) nil (catch Exception e (ex-data e)))))
              "a release at the maximum is refused and throws")
          (is (= 1 (core/permits s)))
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))

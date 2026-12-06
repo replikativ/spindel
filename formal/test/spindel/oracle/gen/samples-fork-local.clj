@@ -130,7 +130,7 @@
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
   (let [d (in w #(core/deferred))
         s (in w #(core/signal 0))
-        lt (in w #(task-with {:fork-local true} (await d)))
+        lt (in w #(task-with {:fork-local? true} (await d)))
         _ (in w #(task (try (await lt) (catch Throwable e (ex-data e)))))
         _ (settle)
         c (core/fork! w)
@@ -147,7 +147,7 @@
 ;; 52
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
   (let [s (in w #(core/signal 0))
-        _ (in w #(task-with {:fork-local true} (loop [] (core/sleep 30) (recur))))
+        _ (in w #(task-with {:fork-local? true} (loop [] (core/sleep 30) (recur))))
         _ (settle)
         c (core/fork! w)
         ws {:root w :child c}]
@@ -163,7 +163,7 @@
 ;; 53
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
   (let [s (in w #(core/signal 0))
-        _ (in w #(task-with {:fork-local true} (core/offload (fn [] (Thread/sleep 200) :local))))
+        _ (in w #(task-with {:fork-local? true} (core/offload (fn [] (Thread/sleep 200) :local))))
         _ (in w #(task (try (core/offload (fn [] (Thread/sleep 200) :plain)) (catch Throwable e (ex-data e)))))
         _ (settle)
         c (core/fork! w)
@@ -180,7 +180,7 @@
 ;; 54
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
   (let [d (in w #(core/deferred))
-        _ (in w #(task-with {:fork-local true} (try (await d) (finally :cleanup))))
+        _ (in w #(task-with {:fork-local? true} (try (await d) (finally :cleanup))))
         _ (settle)
         c (core/fork! w)
         ws {:root w :child c}]
@@ -197,7 +197,7 @@
 ;; 55
 (let [acc (atom []) sc (sidecar) w (vworld acc) kid (promise) refused (promise)]
   (let [d (in w #(core/deferred))
-        _ (in w #(task-with {:fork-local true}
+        _ (in w #(task-with {:fork-local? true}
                    (try (core/fork) (catch Throwable e (deliver refused (ex-data e))))
                    (await d)))
         _ (settle)
@@ -220,7 +220,7 @@
   (let [s (in w #(core/signal 0))
         d (in w #(core/deferred))
         _ (in w #(task (await d) :plain-done))
-        _ (in w #(task-with {:fork-local true} (await d) :local-done))
+        _ (in w #(task-with {:fork-local? true} (await d) :local-done))
         _ (settle)
         c (core/fork! w)
         ws {:root w :child c}]
@@ -237,7 +237,7 @@
 (let [acc (atom []) sc (sidecar) w (vworld acc) pubs (atom [])]
   (core/install-handlers! w {:sp (fn [pub] (swap! pubs conj pub))})
   (let [d (in w #(core/deferred))
-        _ (in w #(task-with {:fork-local true} (try (await d) (finally :sibling-finally))))
+        _ (in w #(task-with {:fork-local? true} (try (await d) (finally :sibling-finally))))
         _ (settle)
         h (in w #(task (inc (core/savepoint :sp 1))))
         _ (settle)
@@ -250,7 +250,7 @@
     (settle)
     (checkpoint! sc ws :activated)
     ;; a fork-local run's publication: instantiate is refused (a throw, no item)
-    (let [lh (in w #(task-with {:fork-local true} (inc (core/savepoint :sp 2))))
+    (let [lh (in w #(task-with {:fork-local? true} (inc (core/savepoint :sp 2))))
           _ (settle)
           lpub (second @pubs)]
       (prn :57-local-instantiate (try (core/instantiate lpub) :accepted (catch clojure.lang.ExceptionInfo e (ex-data e))))
@@ -270,15 +270,15 @@
   (let [d (in w #(core/deferred))
         s (in w #(core/signal 0))
         scope (promise) inner (promise) linner (promise)
-        _ (in w #(task-with {:fork-local true}
+        _ (in w #(task-with {:fork-local? true}
                    (let [x (impl/open-scope!)] (deliver scope x) (await d) (impl/close-scope-fx! x))))
         _ (in w #(task (deliver inner (task (await d))) (await d)))
-        _ (in w #(task-with {:fork-local true} (deliver linner (task (await d))) (await d)))
+        _ (in w #(task-with {:fork-local? true} (deliver linner (task (await d))) (await d)))
         k (deref inner 1000 nil)
         lk (deref linner 1000 nil)
         _ (settle)
-        _ (core/detach! k (deref scope 1000 nil))
-        _ (core/detach! lk (impl/root-scope w))
+        _ (impl/detach-to! k (deref scope 1000 nil))
+        _ (impl/detach-to! lk (impl/root-scope w))
         _ (settle)
         _ (prn :58-marks (core/fork-local? k) (core/fork-local? lk))
         c (core/fork! w)
@@ -297,7 +297,7 @@
   (let [d (in w #(core/deferred))
         s (in w #(core/signal 0))
         mb (promise) cp (promise)
-        _ (in w #(task-with {:fork-local true} (deliver mb (core/mailbox)) (deliver cp (spin 7)) (await d)))
+        _ (in w #(task-with {:fork-local? true} (deliver mb (core/mailbox)) (deliver cp (spin 7)) (await d)))
         m (deref mb 1000 nil)
         cmp (deref cp 1000 nil)
         taker (in w #(task (try (core/take! m) (catch Throwable e (ex-data e)))))
@@ -321,7 +321,7 @@
 ;; 60
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
   (let [d (in w #(core/deferred))
-        lh (in w #(task-with {:fork-local true} (try (await d) (finally :loop-finally))))
+        lh (in w #(task-with {:fork-local? true} (try (await d) (finally :loop-finally))))
         _ (in w #(task (try (await lh) (catch Throwable e (ex-data e)))))
         _ (settle)
         c (core/fork! w)

@@ -145,9 +145,9 @@
                              (let [before (snapshot)
                                    error (try
                                            (case refusal
-                                             :foreign-owner (core/consume pub 1 foreign)
+                                             :foreign-owner (core/consume! pub 1 {:owner foreign})
                                              :second-initializer
-                                             (core/consume pub 2 w (fn [i] (fn [s] (if (zero? i) s (throw failure))))))
+                                             (core/consume! pub 2 {:owner w :init-of (fn [i] (fn [s] (if (zero? i) s (throw failure))))}))
                                            nil
                                            (catch Exception e e))]
                                (case refusal
@@ -289,7 +289,7 @@
             p (deref pub 2000 nil)]
         (core/release-world! w)
         (is (wait-until-true #(= :abandoned @(:state p))))
-        (let [i (doto (core/instantiate p owner) (core/activate! 21))]
+        (let [i (doto (core/instantiate p {:owner owner}) (core/activate! 21))]
           (is (= [:ok 42] (outcome i t)) "the instance continues from the basis")
           (core/release-world! i))
         (core/release-world! owner))))
@@ -303,7 +303,7 @@
             p (deref pub 2000 nil)]
         (core/release-world! w)
         (is (wait-until-true #(= :abandoned @(:state p))))
-        (let [insts (core/consume p 2 owner)]
+        (let [insts (core/consume! p 2 {:owner owner})]
           (is (= 2 (count insts)))
           (doseq [[i v] (map vector insts [10 20])]
             (core/activate! i v))

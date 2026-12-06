@@ -20,17 +20,17 @@ This JVM example forks a savepoint, continues the child with a different value, 
                        #(sp/task (+ 100 (savepoint/savepoint :choose 1 {:id :choice}))))
           p (or (deref published 2000 nil)
                 (throw (ex-info "Savepoint publication timed out" {})))
-          branch (savepoint/fork p)]
+          branch (savepoint/fork! p)]
       (try
-        (savepoint/resume branch 9)
-        (savepoint/resume p (:savepoint/payload p))
+        (savepoint/resume! branch 9)
+        (savepoint/resume! p (:savepoint/payload p))
         [(sp/value t 2000 :timed-out)
          (sp/value (sp/in-world (:savepoint/world branch) t) 2000 :timed-out)]
-        (finally (savepoint/dispose p))))
+        (finally (savepoint/dispose! p))))
     (finally
       (try
         (let [closed (promise)]
-          ((savepoint/close! session) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+          ((savepoint/close-op session) #(deliver closed [:ok %]) #(deliver closed [:error %]))
           (let [[status error] (deref closed 2000 [:timeout])]
             (case status
               :ok nil
@@ -40,11 +40,11 @@ This JVM example forks a savepoint, continues the child with a different value, 
 ;; => [101 109] (JVM)
 ```
 
-- `savepoint/fork` creates a pending savepoint in an independent world. A resumed publication remains an anchor until disposed.
-- `savepoint/copy` takes a pending publication and makes a fixed number of instances. Its original computation does no further work.
-- `savepoint/resume` continues the selected publication or instance once. `savepoint/abandon` cancels the suspended computation or discards an instance that has yet to run.
-- `savepoint/dispose` drops an anchor and abandons it first if still pending.
-- `savepoint/close!` returns a partial-cps operation. Invoking it closes admission and resolves after all session-owned child worlds complete, including children already being released. The caller still owns the root.
+- `savepoint/fork!` creates a pending savepoint in an independent world. A resumed publication remains an anchor until disposed.
+- `savepoint/copy!` takes a pending publication and makes a fixed number of instances. Its original computation does no further work.
+- `savepoint/resume!` continues the selected publication or instance once. `savepoint/abandon!` cancels the suspended computation or discards an instance that has yet to run.
+- `savepoint/dispose!` drops an anchor and abandons it first if still pending.
+- `savepoint/close-op` returns a partial-cps operation; making it has no effect. Invoking it closes admission and resolves after all session-owned child worlds complete, including children already being released. The caller still owns the root.
 
 Handlers can subscribe to `savepoint/result-site`, `savepoint/error-site`, and `savepoint/abandoned-site` for terminal events. The payload is the result, error, or cancellation, respectively.
 
@@ -58,7 +58,7 @@ Handlers can subscribe to `savepoint/result-site`, `savepoint/error-site`, and `
 
 Foerster uses savepoint sites to implement sequential Monte Carlo. A model specifies the prior with `sample` and scores the measured value with `observe`. At an observation barrier the SMC driver can copy more promising particle worlds from their saved continuations, then continue each copy independently. The model defines these sites and their addresses while the driver manages the session and its worlds. [Pinned Foerster source](https://github.com/replikativ/foerster/tree/0fd30b7ee2bed0afa803ed47d8300e7ee3798eff)
 
-This JVM recipe estimates an unknown location with a normal prior and one noisy reading of 2. Run `clojure` from `dev/scripts/weekly-perf/foerster` in the Spindel checkout. Its dependency file pins Foerster and uses the local Spindel checkout. [Benchmark dependencies](../dev/scripts/weekly-perf/foerster/deps.edn)
+This JVM recipe estimates an unknown location with a normal prior and one noisy reading of 2. It needs a compatible pair of revisions. The pinned Foerster `0fd30b7` predates the 0.2 API cut: it uses the session names this revision renamed and the `select` namespace it removed. Until a Foerster migrated to the 0.2 API is pinned, run the recipe with Foerster `0fd30b7` against Spindel `5619bee3`, the last `engine-v2` revision before the cut. Run `clojure` from `dev/scripts/weekly-perf/foerster` in a Spindel checkout of that revision. Its dependency file pins Foerster and uses that local checkout. [Benchmark dependencies](../dev/scripts/weekly-perf/foerster/deps.edn)
 
 ```clojure
 (require '[org.replikativ.foerster.dist :as dist]
@@ -97,6 +97,6 @@ With this seed the run returns 32 particles and resamples at the observation. Th
 
 ## Engine publications and limits
 
-For direct management, `sp/install-handlers!` installs handlers for `(sp/savepoint site payload)`. A handler receives a publication. Use `sp/resume!` or `sp/abandon!` on the original, `sp/instantiate` and `sp/activate!` on a branch, and `sp/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
+For direct management, `sp/install-handlers!` installs handlers for `(sp/savepoint site payload)`. A handler receives a publication. Use `sp/resume!` or `sp/abandon!` on the original, `sp/instantiate` (options `:owner`, `:init-state`) or `sp/consume!` (options `:owner`, `:init-of`) and `sp/activate!` on a branch, and `sp/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
 
 Handled savepoints suspend task bodies. The engine refuses publishing from a reactive computation, a nested slice, or a finalizer. An anchor retains an in-process world basis and continuation. For storage-backed subsystem history and its separate capture boundary, see [Historical worlds](historical-workspaces.md). For the runtime contract, see [Engine specification](engine-spec.md).

@@ -15,7 +15,7 @@
    :old-version (:old-version i) :version (:version i)})
 
 (defn- with-world [f]
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (try (core/with-world w (f w))
          (finally (core/release-world! w)))))
 

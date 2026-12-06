@@ -34,7 +34,7 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `pin!`, `unpin!`, `release!` | Add or remove explicit retention for a row, or release a handle. |
 | `deferred`, `deliver!` | Settle a one-shot result that a body can await. |
 | `mailbox`, `post!`, `take!` | Post and consume messages. `take!` is a body effect. |
-| `semaphore`, `sem-release!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
+| `semaphore`, `release-permit!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
 
 See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](effects.md) and [Atoms](atoms.md).
@@ -90,6 +90,29 @@ Transducer state must be a value. A fork, a re-run, or the retry after `::forked
 
 See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
 
+## Options
+
+An entry point that takes options takes one map, and each documents its keys. Two take keyword arguments instead and follow the same rules: `atom` (`:meta`), and the binding vector of `incremental/for-keyed`, whose `:key` is required and checked when the form is expanded. A key it does not know is refused before anything is submitted, with `{:spindel/invalid op :reason :unknown-option :key k}`; a value that is not a map is refused with `:reason :options`. A key given as `nil` means the key is omitted. `:executor` and `:pool` are JVM-only: on CLJS a non-nil one is refused with `:reason :executor` or `:reason :pool`.
+
+| Entry point | Keys |
+|---|---|
+| `world` | `:budget`, `:slice-ms` (`0`: no time slice), `:inline?`, `:executor` (JVM); diagnostics `:verify-rows?` |
+| `fork!` | `:mergeable?`, `:owner`, `:init-state` |
+| `merge!` | `:resolve` |
+| `stream` | `:id` |
+| `atom` | `:meta` (keyword arguments) |
+| `task-with` | `:fork-local?`; `:limits` is reserved and must be omitted or nil |
+| `offload`, `blocking` | `:pool` (JVM) |
+| `await-op` | `:detach?` |
+| `instantiate` | `:owner`, `:init-state` |
+| `consume!` | `:owner`, `:init-of` |
+| `demand!` | `:on-success`, `:on-error` |
+| `pub` | `:multi?` |
+| `savepoint/open!`, `savepoint/fork!` | `:handlers`, `:seed` |
+| `savepoint/savepoint` (effect) | `:id` |
+| `trace/run` | `:anchor?`, `:until`; `trace/replay` also `:seed` |
+| `dom.render/render!` | `:world` |
+
 ## Library namespaces
 
 | Namespace | Entry points |
@@ -98,7 +121,7 @@ See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
 | [`incremental.interval`](../src/org/replikativ/spindel/incremental/interval.cljc) | `get-new`, `get-old`, `baseline?`, `get-deltas` |
 | [`dom.elements`](../src/org/replikativ/spindel/dom/elements.cljc), [`dom.foreach`](../src/org/replikativ/spindel/dom/foreach.cljc) | Element macros and `ifor-each` for keyed reactive lists |
 | [`dom.render`](../src/org/replikativ/spindel/dom/render.cljc), [`dom.ssr`](../src/org/replikativ/spindel/dom/ssr.cljc) | `render!` and server-side `render-to-string` |
-| [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork`, `resume`, `dispose`, `close!` for managed savepoint sessions |
+| [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork!`, `copy!`, `resume!`, `abandon!`, `dispose!`, `close-op` for managed savepoint sessions |
 | [`diagnostics`](../src/org/replikativ/spindel/diagnostics.cljc) | `census` for lifetime diagnostics |
 
 The sequence, combinator and pub/sub implementations live in [`seq`](../src/org/replikativ/spindel/seq.cljc), [`combinators`](../src/org/replikativ/spindel/combinators.cljc) and [`pubsub`](../src/org/replikativ/spindel/pubsub.cljc); use them through `sp`.

@@ -857,7 +857,7 @@ the gate, with the run's bindings (B10) and the originating world.
   settled), the acknowledgement is claimed and a later cancellation commits no
   hook. A cancellation that commits its hooks first holds the claim back until
   they return. An adapter's hook therefore never starts after the claim.
-- `{:detach true}`: cancel acknowledges at once and later results are dropped.
+- `{:detach? true}`: cancel acknowledges at once and later results are dropped.
 
 **`idle?` (C1).** A host snapshot: nothing runnable, no cleanup queued, no
 outstanding resource in any phase, nothing dormant, no queued ingress. Parked
@@ -1057,7 +1057,7 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
         unbound until its item commits;
       - `release-world!` returns its rows-left fn without waiting for the
         release;
-      - a `host-call!` client (`swap!`, `get-in-world`, `fork!`, `consume`,
+      - a `host-call!` client (`swap!`, `get-in-world`, `fork!`, `consume!`,
         ...) waits for the reply as before, but an interrupt now ends the
         wait also for an uncontended item; that item still runs later and
         may succeed or fail, unreported to the caller. A host fork schedules
@@ -1362,7 +1362,7 @@ spawn a task or create a computation, source or sequence in its released
 world throws `::released` before any item or state change.
 
 **Reserved task limits.** The top-level `task-with` options are
-`:fork-local` and `:limits`. An omitted or nil `:limits` preserves existing
+`:fork-local?` and `:limits`. An omitted or nil `:limits` preserves existing
 behavior. A non-nil `:limits` is a nonempty map whose keys are any subset of
 the following. Each value is a portable nonnegative integer from 0 through
 9,007,199,254,740,991 inclusive.
@@ -1379,7 +1379,9 @@ preserve its effective limits. Changing that envelope requires fresh
 admission. These keys reserve engine resources. External spend, credits
 and capacity remain Dvergr policy.
 
-The current implementation rejects unknown top-level keys. A malformed
+An unknown top-level key, the old `:fork-local` among them, is refused
+with ex-data `{:spindel/invalid :task-with :reason :unknown-option :key k}`;
+a key given as nil is omitted, as for every options map. A malformed
 non-nil `:limits` is refused with ex-data
 `{:spindel/invalid :task-with :reason :invalid-limits}`. A valid non-nil
 `:limits` is refused with ex-data
@@ -1889,8 +1891,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - its marker is created at activation (S4), owned by the root scope of
     its *owner*. In a slice this defaults to the slice's own world,
     which must contain the publication in its lineage. On the host this
-    defaults to the publication's world. `instantiate(P, owner)` can name
-    an owner of the same family, e.g. a session's root, so that instances
+    defaults to the publication's world. `instantiate(P, owner)`, in the
+    API `(sp/instantiate p {:owner w})`, can name an owner of the same family, e.g. a session's root, so that instances
     outlive the world that published them (S8). S3 reads the frozen anchor
     and leaves the original savepoint edge alone. The handler runs as host
     code;
@@ -1930,8 +1932,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - The handler returning without resuming is **not** abandonment. `P`
     stays valid while it has handles.
 
-- **S8 – consume (copy).** `consume(P, k, owner)` continues `R` only in `k`
-  new instances, never in its own world `W` (2026-11-14):
+- **S8 – consume (copy).** `consume(P, k, owner)`, in the API
+  `(sp/consume! p k {:owner w})`, continues `R` only in `k` new instances, never in its own world `W` (2026-11-14):
   - **Requires:** `E_sp` armed, `R` holds no resource other than its
     savepoint (the S6 portable restriction), and `R` is not fork-local
    . Otherwise refused, and `P` stays pending.
@@ -2633,7 +2635,7 @@ and re-entry. The current rules appear with the operation they govern.
 |---|---|
 | `spin` | computation |
 | `spawn!`, work `task` / `submit-work!` | task (structured; `detach` for fire-and-forget) |
-| `task` with options | `task-with {:fork-local true}` retires the task in every fork. `:limits` is reserved and must be omitted or nil for admission (§5.2). |
+| `task` with options | `task-with {:fork-local? true}` retires the task in every fork. `:limits` is reserved and must be omitted or nil for admission (§5.2). |
 | `run-spin!` (one-shot) | a host `wait`-style delivery |
 | `render-spin!`, subscriptions | `observe` |
 | `parallel` | reactive computation over `await(all)` |

@@ -517,7 +517,7 @@
                              [:completion #(core/on-complete w (fn []))]
                              [:instantiate #(core/instantiate p)]
                              [:activate #(core/activate! instance :value)]
-                             [:consume #(core/consume p 0)]]]
+                             [:consume #(core/consume! p 0)]]]
             (let [r (reply (body w f))]
               (flush! r some?)
               (is (= :finalizer (:spindel/invalid (ex-data (first @r)))) (name label))))
@@ -582,8 +582,8 @@
           (flush! registered true?)
           (flush! pub some?)
           (let [candidate (case kind
-                            :instance (core/instantiate @pub target)
-                            :consume (first (core/consume @pub 1 target))
+                            :instance (core/instantiate @pub {:owner target})
+                            :consume (first (core/consume! @pub 1 {:owner target}))
                             :fork (let [enqueue host/mpsc-add!]
                                     (with-redefs [host/mpsc-add! (fn [q f]
                                                                    (if (identical? q (rows/g target rows/W-INGRESS))
@@ -617,7 +617,7 @@
                       (when (= last-event :hook-return) (core/on-cancel! (fn [] nil)))
                       (when (= last-event :start-return) (@during-start)))]
           (with-redefs [host/execute-or! (fn [_ _ f] (swap! physical conj f))]
-            (let [native (core/with-world target (task (core/await-op start {:detach true})))
+            (let [native (core/with-world target (task (core/await-op start {:detach? true})))
                   detach! (fn []
                             (is (core/transfer! target root))
                             (core/cancel-task! native)
@@ -817,17 +817,17 @@
               _ (flush! p some?)
               pub @p
               anchor {::sp/session session ::sp/pub pub :savepoint/world owner ::sp/seed 0}
-              instance (when (= op :instance) (sp/fork anchor))
+              instance (when (= op :instance) (sp/fork! anchor))
               call (case op
                      :resume #(core/resume! pub :bad)
                      :settled #(core/abandon! pub)
                      :abandon #(core/abandon! pub)
                      :dispose #(core/dispose! pub)
                      :release #(core/release! target)
-                     :instance #(sp/resume instance :bad)
+                     :instance #(sp/resume! instance :bad)
                      :start #(sp/start! session (fn [] (task :bad)))
-                     :fork #(sp/fork anchor)
-                     :copy #(sp/copy anchor 1))
+                     :fork #(sp/fork! anchor)
+                     :copy #(sp/copy! anchor 1))
               _ (when (= op :settled) (core/resume! pub :retry))
               indexes @(:fork-indices session)
               result (reply (run-finally caller call))]
@@ -850,7 +850,7 @@
                 (is (= :pending @(:state pub)) (name op))
                 (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
                 (is (nil? @(:task session)))
-                (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon instance)))))
+                (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon! instance)))))
           (core/resume! pub :retry)
           (flush! answer some?)
           (if (and local? (#{:abandon :dispose} op))
@@ -930,8 +930,8 @@
               :other-owner (core/fork! root {:owner parent})
               :effect (core/with-world parent
                         (task (let [[side _] (core/fork)] (when (= side :parent) (core/await gate)))))
-              :instantiate (core/activate! (core/instantiate @pub parent) nil)
-              :consume (core/activate! (first (core/consume @pub 1 parent)) nil))
+              :instantiate (core/activate! (core/instantiate @pub {:owner parent}) nil)
+              :consume (core/activate! (first (core/consume! @pub 1 {:owner parent})) nil))
             (flush!)
             (is (= [0 1] [@reads @accepts]) (name path)))
           (core/dispose! @pub)
@@ -956,7 +956,7 @@
                                (reset! answer [:ok new-session (sp/session w)]))
                              (catch #?(:clj Throwable :cljs :default) e (failed e))))))
             closed (fn []
-                     ((sp/close! s) reopen failed)
+                     ((sp/close-op s) reopen failed)
                      (reset! remaining (sp/live-world-count s)))
             r (reply (run-finally caller closed))]
         (flush! r some?)

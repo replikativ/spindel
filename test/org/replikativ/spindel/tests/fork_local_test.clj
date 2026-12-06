@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.fork-local-test
-  "Z#77: a fork-local task (`task-with {:fork-local true}`) and every task
+  "Z#77: a fork-local task (`task-with {:fork-local? true}`) and every task
    its runs create under their scopes are retired in every fork of their
    world at the fork's first gate entry (T28): nothing of theirs runs there
    (no slice, finalizer, timer, resource), their tasks fail with ::forked
@@ -35,7 +35,7 @@
 (defmacro ltask
   "A fork-local task, or a plain one when `*mark*` is false."
   [& body]
-  `(task-with {:fork-local *mark*} ~@body))
+  `(task-with {:fork-local? *mark*} ~@body))
 
 (deftest a-local-loop-does-not-tick-in-a-fork
   (checked
@@ -183,7 +183,7 @@
    (let [w (vworld)
          res (promise)
          _ (core/with-world w
-             (task-with {:fork-local true}
+             (task-with {:fork-local? true}
                         (let [a (task 1)
                               b (core/with-scope (task 2))
                               comp-task (promise)
@@ -200,7 +200,7 @@
        (is (= :fork-local
               (:spindel/invalid
                (core/with-world w
-                 (core/value (core/spin (try (task-with {:fork-local true} 1) nil
+                 (core/value (core/spin (try (task-with {:fork-local? true} 1) nil
                                              (catch clojure.lang.ExceptionInfo e (ex-data e))))
                              1000 ::timeout))))))
      (testing "unknown options are refused"
@@ -213,19 +213,19 @@
      (testing "(fork) in a fork-local run"
        (is (= :fork-local
               (core/with-world w
-                (core/value (task-with {:fork-local true}
+                (core/value (task-with {:fork-local? true}
                                        (try (core/fork) nil
                                             (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e)))))
                             1000 ::timeout)))))
      (testing "detach of an unmarked task into a fork-local scope"
        (let [scope (promise) inner (promise) d (core/with-world w (core/deferred))]
          (core/with-world w
-           (task-with {:fork-local true}
+           (task-with {:fork-local? true}
                       (let [s (engine/open-scope!)] (deliver scope s) (await d) (engine/close-scope-fx! s))))
          (core/with-world w
            (task (deliver inner (task (await d))) (await d)))
          (let [k (deref inner 1000 ::timeout)]
-           (core/detach! k (deref scope 1000 ::timeout))
+           (engine/detach-to! k (deref scope 1000 ::timeout))
            (settle)
            (is (some #(and (= :detach (first (:item %))) (false? (:accepted %))) (verify/log w)) "refused")
            (is (false? (core/fork-local? k)) "it stays unmarked"))
@@ -233,11 +233,11 @@
      (testing "a local task detached to the root keeps its mark and is retired in a later fork"
        (let [log (atom []) inner (promise) d (core/with-world w (core/deferred))]
          (core/with-world w
-           (task-with {:fork-local true}
+           (task-with {:fork-local? true}
                       (deliver inner (task (try (await d) (finally (swap! log conj [:fin (wid)])))))
                       (await d)))
          (let [k (deref inner 1000 ::timeout)]
-           (core/detach! k (engine/root-scope w))
+           (engine/detach-to! k (engine/root-scope w))
            (is (true? (core/fork-local? k)))
            (let [c (core/fork! w)]
              (core/release-world! c)
@@ -251,13 +251,13 @@
    (let [w (vworld)
          pubs (atom [])
          _ (core/install-handlers! w {:sp (fn [pub] (swap! pubs conj pub))})
-         h (core/with-world w (task-with {:fork-local true} (inc (core/savepoint :sp 1))))]
+         h (core/with-world w (task-with {:fork-local? true} (inc (core/savepoint :sp 1))))]
      (settle)
      (let [pub (first @pubs)]
        (is (true? (:fork-local pub)))
        (is (= :fork-local (:spindel/invalid (try (core/instantiate pub) nil
                                                  (catch clojure.lang.ExceptionInfo e (ex-data e))))))
-       (is (= :fork-local (:spindel/invalid (try (core/consume pub 1) nil
+       (is (= :fork-local (:spindel/invalid (try (core/consume! pub 1) nil
                                                  (catch clojure.lang.ExceptionInfo e (ex-data e))))))
        (core/resume! pub 41)
        (is (= 42 (core/value h 1000 ::timeout)) "in-place resume still works"))
@@ -382,7 +382,7 @@
          m (core/with-world w (core/mailbox))
          sem (core/with-world w (core/semaphore 1))
          d (core/with-world w (core/deferred))
-         _ (core/with-world w (task (core/acquire! sem) (await d) (core/sem-release! sem)))   ; holds the permit
+         _ (core/with-world w (task (core/acquire! sem) (await d) (core/release-permit! sem)))   ; holds the permit
          _ (settle)
          _ (core/with-world w (ltask (core/take! m)))
          _ (core/with-world w (ltask (core/acquire! sem)))

@@ -64,9 +64,9 @@
              t1 (task (acquire! s) (swap! log conj :t1) :t1)
              t2 (task (acquire! s) (swap! log conj :t2) :t2)]
          (is (= [:t1] @log))
-         (core/sem-release! s)
+         (core/release-permit! s)
          (is (= [:t1 :t2] @log))
-         (core/sem-release! s)
+         (core/release-permit! s)
          (is (= 1 (aget ^objects (engine/row-of s) rw/X-VALUE))))))))
 
 (deftest finalizer-runs-on-cancel
@@ -80,7 +80,7 @@
              t (task (try (await d)
                           (swap! log conj :body)
                           (finally (swap! log conj :finally)
-                                   (core/sem-release! s))))]
+                                   (core/release-permit! s))))]
          (core/cancel-task! t)
          (is (= [:finally] @log) "the finally region ran in a cleanup slice")
          (is (= 1 (aget ^objects (engine/row-of s) rw/X-VALUE)) "and could release a shared semaphore")

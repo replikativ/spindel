@@ -57,7 +57,7 @@
                          [:update-in-world #(v/update-in-world! h [] f)]]]
         (is (= {:spindel/invalid op :expected :world :actual :handle} (error-data call))))
       (doseq [[op call] [[:swap-deltas #(v/swap-deltas! h f)]
-                         [:swap-changed? #(v/swap-changed? h f)]]]
+                         [:swap-changed! #(v/swap-changed! h f)]]]
         (is (= {:spindel/invalid op :expected #{:signal :cell} :actual :deferred} (error-data call))))
       (is (false? @ran))
       (finally (v/release-world! w)))))

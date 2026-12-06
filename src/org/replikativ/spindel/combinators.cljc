@@ -52,10 +52,13 @@
    calls `on-success`/`on-error` with its result (host callbacks; an
    exception in one is reported, never re-entered). Returns a fn that
    withdraws the demand. The demand is a host root until it settles or is
-   withdrawn (R7); a task's ownership stays with its owner."
+   withdrawn (R7); a task's ownership stays with its owner. Options are
+   `:on-success` and `:on-error`; an unknown key is refused before the
+   demand is held, a key given as nil is omitted."
   ([h] (demand! h {}))
-  ([h {:keys [on-success on-error]}]
-   (let [report (fn [which t]
+  ([h opts]
+   (let [{:keys [on-success on-error]} (engine/options :demand! #{:on-success :on-error} opts)
+         report (fn [which t]
                   #?(:clj (binding [*out* *err*] (println "demand!" which "callback failed:" t))
                      :cljs (js/console.error "demand!" which "callback failed:" t)))]
      (engine/value-async h (fn [v err?]
@@ -73,9 +76,11 @@
    a pool that rejects the work fails the computation. It is a computation,
    retained by demand: a task that awaits it does not own it, so the task's
    join (C1c) does not wait for the work. In a task body use the `offload`
-   effect (`(sp/offload f)`), which the task's run owns."
+   effect (`(sp/offload f)`), which the task's run owns. The one option is
+   `:pool` (JVM only; refused on CLJS with `:reason :pool`)."
   ([f] (blocking f nil))
   ([f opts]
+   (engine/options :blocking #{:pool} #{:pool} opts)
    #?(:clj (when-let [p (:pool opts)]
              (when (and (instance? java.util.concurrent.ThreadPoolExecutor p)
                         (instance? java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy
@@ -152,7 +157,7 @@
   (spin ((await h))))
 
 ;; ---------------------------------------------------------------------------
-;; Signal updates (old swap-signal-changed?, swap-await!)
+;; Signal updates (swap-await!)
 
 (defn ^:no-doc swap-await!
   "A task that sets `sig` to `(await (apply f current args))`, where `f`

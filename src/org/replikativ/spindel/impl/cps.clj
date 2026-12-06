@@ -49,8 +49,8 @@
       await-complete host-call! send-world! without-inline-turns
       world-state swap-world! reset-world! get-in-world assoc-in-world! update-in-world!
       ;; sources and handles
-      signal write! rerun! swap-deltas! swap-changed? mailbox post! semaphore
-      sem-release! permits deferred deliver! atom stream append! close! position
+      signal write! rerun! swap-deltas! swap-changed! mailbox post! semaphore
+      release-permit! permits deferred deliver! atom stream append! close! position
       ready? position-id handle? value value-async observe! pin! unpin!
       release! cancel-task! fork-local? owned-task? detach! on-joined await-joined
       ;; errors
@@ -61,7 +61,7 @@
       await-op await-finalization fork savepoint on-cancel! can-register-cancel-hook?
       register-effect!
       ;; savepoint publications
-      install-handlers! resume! abandon! instantiate consume dispose! activate!]]
+      install-handlers! resume! abandon! instantiate consume! dispose! activate!]]
     [org.replikativ.spindel.seq
      [from-coll map filter keep mapcat take drop take-while partition-all dedupe
       reductions concat merge latest take-latest reduce into sequence transduce comp cat]]

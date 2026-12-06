@@ -53,7 +53,7 @@ The facade also has the sequence functions under their Clojure names: `map`, `fi
 | --- | --- | --- |
 | Deferred | `(sp/deferred)`, then `(sp/deliver! d value)` once | `(sp/await d)` |
 | FIFO mailbox | `(sp/mailbox)`, then `(sp/post! m value)` | `(sp/take! m)` consumes one message |
-| Counting semaphore | `(sp/semaphore n)`, then `(sp/sem-release! sem)` to return a permit | `(sp/acquire! sem)` obtains one permit |
+| Counting semaphore | `(sp/semaphore n)`, then `(sp/release-permit! sem)` to return a permit | `(sp/acquire! sem)` obtains one permit |
 
 ## Host operations
 

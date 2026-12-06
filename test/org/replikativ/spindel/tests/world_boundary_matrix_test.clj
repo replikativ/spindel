@@ -76,7 +76,7 @@
    :deliver!      #(in-body target (core/deliver! (:d h) 1))
    :invoke        #(in-body target ((:d h) 1))
    :post!         #(in-body target (core/post! (:m h) 1))
-   :sem-release!  #(in-body target (core/sem-release! (:sem h)))
+   :release-permit!  #(in-body target (core/release-permit! (:sem h)))
    :permits       #(in-body target (core/permits (:sem h)))
    :append!       #(in-body target (core/append! (:st h) 1))
    :close!        #(in-body target (core/close! (:st h)))
@@ -88,7 +88,7 @@
    :rerun!        #(in-body target (core/rerun! (:c h)))
    :cancel-task!  #(in-body target (core/cancel-task! (:k h)))
    :fork-local?   #(in-body target (core/fork-local? (:k h)))
-   :detach!       #(in-body target (core/detach! (:k h) (engine/root-scope target)))
+   :detach!       #(in-body target (engine/detach-to! (:k h) (engine/root-scope target)))
    :add-watch     #(in-body target (add-watch (:s h) ::w (fn [& _])))
    :remove-watch  #(in-body target (remove-watch (:s h) ::w))
    :get-watches   #(in-body target (.getWatches ^clojure.lang.IRef (:s h)))
@@ -136,7 +136,7 @@
                  [:close-world! #(core/close-world! b (core/fork! a)) :close-world]
                  [:cleanup-operation #(engine/cleanup-operation b (core/fork! a) (fn [_ _])) :cleanup-operation]
                  ;; a refused item (logged), as every detach! refusal
-                 [:detach!-scope #(core/detach! (:k ha) (engine/root-scope b)) :accepted]
+                 [:detach!-scope #(engine/detach-to! (:k ha) (engine/root-scope b)) :accepted]
                  [:descendant? #(core/descendant? (core/fork! a) b) false]]]
           (check-isolated label #(outcome run) expected before-a before-b ha hb wrong))))))
 

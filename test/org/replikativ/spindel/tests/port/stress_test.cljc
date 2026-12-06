@@ -26,7 +26,7 @@
 (defn- in-world [opts f]
   ;; All handoffs used here are explicit. In particular, after each host
   ;; operation the Node world runs until it is idle or parked.
-  (let [w (core/world (assoc opts :slice-ms nil))]
+  (let [w (core/world (assoc opts :slice-ms 0))]
     (try
       (core/with-world w (f w (+ (now-ms) timeout-ms)))
       (finally (core/release-world! w)))))

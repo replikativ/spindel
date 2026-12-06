@@ -48,7 +48,7 @@
     org.replikativ.spindel.host #{executor execute! weak deref-weak schedule! unschedule!}
     org.replikativ.spindel.incremental #{swap-recording-deltas! imap ifilter ireduce islice for-keyed}
     org.replikativ.spindel.savepoint
-    #{open! start! savepoint fork copy resume abandon dispose close! result-site error-site
+    #{open! start! savepoint fork! copy! resume! abandon! dispose! close-op result-site error-site
       abandoned-site any-site address publish-op pending? anchor? install-handlers! handled? seed
       derive-seed fork-world! release-world! off-world}
     org.replikativ.spindel.trace
