@@ -786,7 +786,7 @@ They are never dependencies. All operations are atomic commits (D0).
 | deferred | `deliver(X, v)` once: fires all `wait` edges and finalizes the deferred; `await` in a computation is a dep edge that is consumed at once if the deferred is final |
 | mailbox | The default queue is unbounded. `post(X, v)` appends to the queue; `take(X)` is a wait edge; FIFO, each message is delivered to exactly one waiter atomically; cancelling a waiter removes it from the queue order; on a closed, empty mailbox `take` fails at once with `err ::closed` |
 | semaphore | `semaphore(n)` starts with `n` permits and has maximum `n`. A successful `acquire(X)` consumes a permit and delivers `:acquired`. `release(X)` at maximum is refused. Otherwise it serves the first armed waiter or increments the permit count; cancelling a waiter removes it; on a closed semaphore without permits `acquire` fails at once with `err ::closed` |
-| link | A once-cell of an async sequence (C0), owned by the root scope. Final once realized: with `[v next]` (`next` the next link's handle), `end` (nil) or a memoized error. Awaited like a deferred, never tracked. Created by `create-link` (a pull head: `[:create-link R L]` in a run, `[:create-link-top root L]` on the host; in a computation run a creation in its basis, adopted on re-entry with equal captures and initial state, the item then naming the adopted link). A pull link carries a realizer `[f s]`: demand on it while unrealized and without a realizer (T6, T22) creates and starts its realizer task in the root scope in one item `[:link-demand L K]`; at most one unfinished realizer per link. The realizer's completion (its T12 item) is followed by one item `[:link-realize L tag v N]`: `tag 1` creates the next pull link `N` with `[f s']` and realizes `L` with `[v N]`, `tag 0` realizes the end, `tag 2` memoizes the error `v` (`N = 0` for both); an error `::forked` (§8.1) realizes nothing and, if `L` is demanded, is followed by a new `link-demand`. A cancelled realizer (T21) realizes nothing (no item). A link that nothing reaches any more (no handle, no edge) is not realized. A push link has no realizer and is realized by its stream. |
+| link | A once-cell of an async sequence (C0), owned by the root scope. Final once realized: with `[v next]` (`next` the next link's handle), `end` (nil) or a memoized error. Awaited like a deferred, never tracked. Created by `create-link` (a pull head: `[:create-link R L]` in a run, `[:create-link-top root L]` on the host; in a computation run a creation in its basis, adopted on re-entry with equal captures and initial state, the item then naming the adopted link). A pull link carries a realizer `[f s]`: demand on it while unrealized and without a realizer (T6, T22) creates and starts its realizer task in the root scope in one item `[:link-demand L K]`; at most one unfinished realizer per link. The realizer's completion (its T12 item) is followed by one item `[:link-realize L tag v N]`: `tag 1` creates the next pull link `N` with `[f s']` and realizes `L` with `[v N]`, `tag 0` realizes the end, `tag 2` memoizes the error `v` (`N = 0` for both). **Bounded retry (B3, 0.2):** once per link and world, a realizer that ends with the very `::forked` instance its own world injected into its run at that world's first turn (§8.1 dormant activation, recorded on the world's image of the run) realizes nothing: the link stays unrealized, the retry is marked with the world's id on that world's copy of the link, and, if `L` is demanded, a new `link-demand` follows in the same item, else at the next demand. The decision is taken at the realizer's T12 from the completing run before it retires, on the error path only. Every other error, including a `::forked` that was wrapped, forged, fork-local, inherited from another world's injection, or that of a fresh attempt, and a second injected one in the same world, is memoized with `tag 2`. A cancelled realizer (T21) realizes nothing (no item). A link that nothing reaches any more (no handle, no edge) is not realized. A push link has no realizer and is realized by its stream. **The end of `nil` (Q7):** coercing `nil` creates a fresh link of the current world realized as the end in its creation operation: `[:create-link R L]` (or `[:create-link-top root L]`) followed by `[:link-realize L 0 nil 0]`; no realizer ever starts (no T12). |
 | stream | A producer whose state is its tail link, owned per §5.2; its creation item also creates the first tail (ID = the stream's + 1). `append(X, v)` is one item `[:append X v T]`: it creates the new tail `T` and realizes the old one with `[v T]`; on a closed stream, or once the root scope is closed (a released world's cleanup finalizers), it is refused; no root-owned link is created after release. `close(X)` / `close(X, err)` is one item `[:close X tag v]` (tag 0 end, 2 error: any non-nil `err`, `false` included) that realizes the tail and closes `X`; on a closed stream it is refused. T16 (the owner's scope closes, Z#18) and, for a stream in a computation's basis, the computation's demotion (§3.3) realize the tail as `end` and close `X` inside that item. Not awaitable: readers hold positions (links). |
 
 **Operation by kind.** Awaiting a signal or cell
@@ -905,9 +905,19 @@ empty, the committed take item delivers `err ::closed` and leaves no wait edge.
 world, so an element is realized at most once per world. A realizer that
 was running at the fork continues in both worlds, and in the fork it gets
 `::forked` where its run waited on a physical resource (then it restarts
-as above). Links are not part of a mergeable fork's basis (L12); a stream
+once, as above; the step re-executes from its start, so effects it issued
+before its park repeat: a step must be replay-safe up to its first
+resource park). Where the cut falls relative to the injection decides the
+outcome: a fork cut while the resource is still armed makes its own
+injection (eligible there); one cut after the parent world fired it but
+before the step completed inherits that world's queued delivery, whose
+record names the other world: terminal there. A derived reader awaiting a
+link whose `::forked` became terminal sees that error and memoizes it.
+Links are not part of a mergeable fork's basis (L12); a stream
 the fork appended to is, so such a merge is refused (stream merge: C2). A
-link carries `[stream-id index]` for portable positions (C3).
+link carries `[stream-id index]` for portable positions (C3): an explicit
+`:id` as given, else an opaque automatic id of a reserved type (the
+family's number and the head's row id; refused as an explicit `:id`).
 
 **Offload.** `offload(f)` arms a resource `Z` that runs the plain function
 `f` on a host executor, outside every world, and parks the run on a `wait`
@@ -1480,7 +1490,9 @@ They start no body.
 **Creation keys.** Each creation in a run (T1, T3, T4, a pull sequence)
 has a creation key. Outside `with-key` it is `(site, n)`: `n` counts the run's
 earlier creations at `site`, and is below 2^20. Body-created sources of every
-kind share one site. Inside `with-key k body` the key is `(site, K, n)`: `K` is
+kind share one site; the settled end of `nil` (C0) has a site of its own, so
+an input switching between `nil` and a collection leaves the keys of later
+creations unchanged. Inside `with-key k body` the key is `(site, K, n)`: `K` is
 the vector of the keys of the run's active `with-key` forms, outermost first;
 `n` counts the run's earlier creations with the same `site` and `K`. Keys are
 immutable values compared by value. `k` is evaluated once, before `body`.
@@ -1781,7 +1793,11 @@ not.
   - timers re-arm with their deadline;
   - external waits, offloads and native operations fire `err ::forked` into
     their edges and are joined at once. They never had a physical
-    counterpart in `W′`, so no acknowledgement is invented.
+    counterpart in `W′`, so no acknowledgement is invented. Each fire is a
+    fresh `::forked`, recorded as `[W′ instance]` on `W′`'s image of the
+    resource's owning run before it fires: the evidence of the link retry
+    (§4.3 link). Injections into inherited cleanup waits and the
+    `await-finalization` lineage refusal are not recorded.
 - **Inherited `savepoint` edges**, other than `W′.pending-activation`, also
   fire `err ::forked`: the child has no publication for them.
 - **Inherited cleanup waits.** fork captures descriptors

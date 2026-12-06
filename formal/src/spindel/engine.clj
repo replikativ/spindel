@@ -1752,7 +1752,13 @@
 ;; ---- link-realize (`[:link-realize L tag v N]`, after the realizer's T12 item): L (an unrealized
 ;; open pull link whose realizer is no longer live) is realized: tag 1 (res-ok) creates the next
 ;; pull link N = next-id and realizes L with [v N]; tag 0 the end (N = 0); tag 2 (res-err) the
-;; memoized error v (N = 0). ::forked realizes nothing (no item; the next demand restarts it).
+;; memoized error v (N = 0). A ::forked is memoized with tag 2 like any error, except the engine's
+;; bounded retry (B3): once per link and world, the ::forked that world injected into the
+;; realizer's own run omits the realization (no item), and the next demand restarts the link.
+;; This model accepts an omission after any T12 error and any number of them; the bound is
+;; test-witnessed, not modelled (the release checklist's proof boundary). The end of `nil` (Q7) is
+;; a create-link (or create-link-top) followed by `[:link-realize L 0 nil 0]`, with no realizer and
+;; no T12.
 (a/defn link-next-raw [w :- World, l :- Nat, v :- Nat] World
   (realize-link (bump (source-ins w (new-link (:next-id w) root-scope-id 0))) l v false (:next-id w)))
 (a/defn link-realize-raw [w :- World, l :- Nat, tag :- Nat, v :- Nat, n :- Nat] Outcome
