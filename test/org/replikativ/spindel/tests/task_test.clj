@@ -230,6 +230,19 @@
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
 
+(deftest detach-without-a-scope-moves-to-the-root
+  (checked
+   (let [w (vworld)]
+     (core/with-world w
+       (let [d (core/deferred)
+             child (atom nil)
+             t (task (let [c (task (await d))]
+                       (reset! child (core/detach! c))
+                       [(identical? c @child) (core/owned-task? c)]))]
+         (is (= [true false] (core/value t 1000 ::timeout)) "returns the task, which the creator no longer owns")
+         (core/deliver! d :late)
+         (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
+
 (deftest task-owned-sources-close-at-retirement
   ;; Z#18 (strict ownership): a source created by a task run is owned by its
   ;; run scope and closed when that run retires, even if it was handed out.

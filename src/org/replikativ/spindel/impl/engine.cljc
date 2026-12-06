@@ -8215,41 +8215,42 @@
                         (within? w owner scope))))))))))))
 
 (defn ^:no-doc detach!
-  "Q10: re-owns a running task to an outer scope `s` (an explicit scope, or
-   the world's root with `(root-scope w)`), so it outlives its creator. A
-   scope in the task's own run-scope subtree is refused: the scope tree
-   stays acyclic (Z#69)."
-  [h s]
-  (require-body!)
-  (admit-kind! h :detach)
-  (let [w (world-of h)]
-    (gated w
-           (let [k (require-row-kind :detach (row-of h))
-                 family? (identical? (g s rw/S-WORLD) (g w rw/W-FAMILY))
-                 s (if family? (rv w s) s)   ; e.g. (root-scope w): a raw row pointer
-                 old (rv w (g k rw/OWNER))
-                 rs (when-let [kr (rv w (g k rw/K-RUN))] (rv w (g kr rw/R-SROW)))]
-             (if (or (g k rw/K-DONE) (not (g s rw/S-OPEN))
-                     (not (and old (not (fn? old)) (== rw/T-SCOPE (gl old rw/TYPE))))
-                     (not (and family? (inherited? w s)))   ; C1c: a scope of this world
-                     (and rs (within? w s rs))
+  "Q10: re-owns the running task `h` to an outer scope, so it outlives its
+   creator. `(detach! h)` moves it to the root scope of the world the body
+   runs in; with `s`, to that engine scope. A scope in the task's own
+   run-scope subtree is refused: the scope tree stays acyclic (Z#69)."
+  ([h] (detach! h (g (world-of h) rw/W-ROOT)))
+  ([h s]
+   (require-body!)
+   (admit-kind! h :detach)
+   (let [w (world-of h)]
+     (gated w
+            (let [k (require-row-kind :detach (row-of h))
+                  family? (identical? (g s rw/S-WORLD) (g w rw/W-FAMILY))
+                  s (if family? (rv w s) s)   ; e.g. (root-scope w): a raw row pointer
+                  old (rv w (g k rw/OWNER))
+                  rs (when-let [kr (rv w (g k rw/K-RUN))] (rv w (g kr rw/R-SROW)))]
+              (if (or (g k rw/K-DONE) (not (g s rw/S-OPEN))
+                      (not (and old (not (fn? old)) (== rw/T-SCOPE (gl old rw/TYPE))))
+                      (not (and family? (inherited? w s)))   ; C1c: a scope of this world
+                      (and rs (within? w s rs))
                      ;; Z#77: no unmarked task inside a fork-local subtree (LOC1)
-                     (and (g s rw/S-LOCAL) (not (g k rw/K-LOCAL))))
-               (refuse! w [:detach (g k rw/ID) (g s rw/ID)])
-               (do
-                 (hs/oset-del! (gm old rw/S-TASKS) (id-of k))
-                 (hs/oset-add! (gm s rw/S-TASKS) (id-of k) k)
+                      (and (g s rw/S-LOCAL) (not (g k rw/K-LOCAL))))
+                (refuse! w [:detach (g k rw/ID) (g s rw/ID)])
+                (do
+                  (hs/oset-del! (gm old rw/S-TASKS) (id-of k))
+                  (hs/oset-add! (gm s rw/S-TASKS) (id-of k) k)
             ;; the run scope's parent follows the owner (Z#26)
-                 (when rs
-                   (remove-row! (gm old rw/S-CHILDREN) rs)
-                   (s! rs rw/S-PARENT s)
-                   (aadd! (gm s rw/S-CHILDREN) rs))
-                 (s! k rw/OWNER s)
+                  (when rs
+                    (remove-row! (gm old rw/S-CHILDREN) rs)
+                    (s! rs rw/S-PARENT s)
+                    (aadd! (gm s rw/S-CHILDREN) rs))
+                  (s! k rw/OWNER s)
                  ;; §10.10 T5: the old owner no longer holds the task's run
-                 (purple! w old)
-                 (remove-scope-if-empty! w old)
-                 (commit! w [:detach (g k rw/ID) (g s rw/ID)])))))
-    h))
+                  (purple! w old)
+                  (remove-scope-if-empty! w old)
+                  (commit! w [:detach (g k rw/ID) (g s rw/ID)])))))
+     h)))
 
 (defn ^:no-doc root-scope [w] (g (require-world :root-scope w) rw/W-ROOT))
 
