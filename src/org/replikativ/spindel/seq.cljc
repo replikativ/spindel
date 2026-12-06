@@ -85,6 +85,14 @@
      :cljs (let [c (some-> x .-constructor)]
              (and (some? c) (= "cljs.core.async.impl.channels/ManyToManyChannel" (.-cljs$lang$ctorStr c))))))
 
+(defn- pending-wrapper
+  "A position reading the alias `x` of a pending reference, refusing its
+   row at the first read unless it is a link."
+  [x]
+  (aseq [p x]
+        (let [k (engine/handle-kind p)]
+          (if (and k (not= :link k)) (refuse-kind k) (await p)))))
+
 (defn ^:no-doc seq-source
   "The position a sequence function reads for argument `x` (see the
    namespace doc): checked once, at construction, by a handle's kind and
@@ -100,11 +108,13 @@
       (case kind
         :link x
         ;; an alias of a pending reference: checked at its first read, by
-        ;; a wrapper created in the world the handle is addressed in
-        nil (binding [engine/*world* (or (engine/current-world) (engine/anchor-world x))]
-              (aseq [p x]
-                    (let [k (engine/handle-kind p)]
-                      (if (and k (not= :link k)) (refuse-kind k) (await p)))))
+        ;; a wrapper created in the slice's world inside a body, else in the
+        ;; world the handle is addressed in. A body captures its thread's
+        ;; binding frame, so it must not bind *world* (engine-memory.md).
+        nil (if (engine/in-run?)
+              (pending-wrapper x)
+              (binding [engine/*world* (or (engine/current-world) (engine/anchor-world x))]
+                (pending-wrapper x)))
         (refuse-kind kind)))
     (nil? x) (from-coll nil)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
@@ -433,7 +443,8 @@
    added: a full window overwrites its oldest slot, so it never holds more
    than `n` elements."
   [[buf i] n x]
-  (if (< (count buf) n) [(conj buf x) 0] [(assoc buf i x) (rem (inc i) n)]))
+  (let [c (count buf)]
+    (if (<= (inc c) n) [(conj buf x) 0] [(assoc buf i x) (rem (inc i) c)])))
 
 (defn- ring-vec
   "The window's elements, oldest first, in a vector of their own."

@@ -8,6 +8,8 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.tools.reader :as reader]
+            [clojure.tools.reader.reader-types :as reader-types]
             [clojure.walk :as walk]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.impl.cps :as ms]
@@ -150,13 +152,16 @@
   "The aliases of the facade in the libspecs of `text`'s ns form, read as
    ClojureScript (prefix lists, `:refer [...]` anywhere, any whitespace)."
   [text]
-  (let [ns-form (binding [*read-eval* false
-                          *default-data-reader-fn* (fn [_ v] v)]
-                  ;; read through to the ns form; a parse failure throws
-                  (let [r (java.io.PushbackReader. (java.io.StringReader. text))]
+  (let [ns-form (binding [reader/*read-eval* false
+                          reader/*default-data-reader-fn* (fn [_ v] v)]
+                  ;; read through to the ns form; a parse failure throws.
+                  ;; tools.reader selects only the given features (the JVM
+                  ;; reader always adds :clj)
+                  (let [r (reader-types/string-push-back-reader text)
+                        eof (Object.)]
                     (loop []
-                      (let [form (read {:read-cond :allow :features #{:cljs} :eof ::eof} r)]
-                        (cond (= ::eof form) nil
+                      (let [form (reader/read {:read-cond :allow :features #{:cljs} :eof eof} r)]
+                        (cond (identical? eof form) nil
                               (and (seq? form) (= 'ns (first form))) form
                               :else (recur))))))
         specs (when (and (seq? ns-form) (= 'ns (first ns-form)))
@@ -201,7 +206,9 @@
                         ["whitespace" "(ns a (:require [ \n org.replikativ.spindel.core\n :refer [spin]\n :as  sp]))\n(binding [sp/*world* w])"]
                         ["prefix list" "(ns a (:require (org.replikativ.spindel [core :as sp])))\n(binding [sp/*world* w])"]
                         ["qualified" "(ns a)\n(binding [org.replikativ.spindel.core/*world* w])"]
-                        ["after a leading form" "(comment x)\n(ns a (:require [org.replikativ.spindel.core :as sp]))\n(binding [sp/*world* w])"]]]
+                        ["after a leading form" "(comment x)\n(ns a (:require [org.replikativ.spindel.core :as sp]))\n(binding [sp/*world* w])"]
+                        ["after a keyword" ":org.replikativ.spindel.tests.facade-test/eof\n(ns a (:require [org.replikativ.spindel.core :as sp]))\n(binding [sp/*world* w])"]
+                        ["reader conditional" "(ns a (:require #?(:clj [org.replikativ.spindel.impl.engine :as sp] :cljs [org.replikativ.spindel.core :as sp])))\n(binding [sp/*world* w])"]]]
     (is (= 1 (count (world-var-lines text))) label))
   (is (empty? (world-var-lines "(ns a (:require [org.replikativ.spindel.impl.engine :as sp]))\n(binding [sp/*world* w])"))
       "the implementation's var is not the removed spelling")

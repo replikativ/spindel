@@ -116,6 +116,43 @@
             (is (= 1 (count window))))))
       (finally (sp/release-world! w)))))
 
+(deftest take-latest-takes-any-numeric-bound
+  (let [w (sp/world)]
+    (try
+      (sp/with-world w
+        (doseq [[n inputs expected] [[2.0 [1 2 3 4] [3 4]] [1.5 [1 2] [2]] [2 [1 2 3 4 5] [4 5]]]]
+          (let [s (sp/stream)
+                p (sp/position s)]
+            (doseq [x inputs] (sp/append! s x))
+            (is (= expected (first (sp/value (sp/take-latest n p) 2000 ::timeout))) (str "n = " n)))))
+      (finally (sp/release-world! w)))))
+
+(defn- wrapper-made-in-a-run
+  "A task in a non-inline world returns the wrapper `sequence` makes, in its
+   slice, of a pending alias the host resolved while that slice held the
+   world: the wrapper, unread, and a weak reference to the world, released
+   and completed. Nothing else of the run is kept."
+  []
+  (let [w (sp/world {:inline? false})
+        entered (java.util.concurrent.CountDownLatch. 1)
+        alias (promise)
+        t (sp/with-world w (sp/task (.countDown entered) (sp/sequence (deref alias 2000 nil))))]
+    (.await entered 2000 java.util.concurrent.TimeUnit/MILLISECONDS)
+    (let [p (sp/with-world w (sp/from-coll [1]))
+          a (sp/resolve-ref w (sp/world-ref p))]
+      (is (nil? (engine/handle-kind a)) "the alias is pending: its kind is unknown")
+      (deliver alias a))
+    (let [wrapper (sp/value t 2000 ::timeout)]
+      (is (sp/handle? wrapper))
+      (sp/release-world! w)
+      (is (wait-until #(nil? (engine/anchor-world wrapper))) "its world completed")
+      [wrapper (java.lang.ref.WeakReference. w)])))
+
+(deftest an-unread-wrapper-does-not-keep-its-world
+  (let [[wrapper weak-world] (wrapper-made-in-a-run)]
+    (is (collected? weak-world) "the wrapper made in a run holds no world binding")
+    (is (sp/handle? wrapper))))
+
 (deftest a-queued-position-is-its-own-sequence
   (let [hold? (atom true)
         q (java.util.concurrent.LinkedBlockingQueue.)
