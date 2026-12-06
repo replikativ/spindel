@@ -39,11 +39,16 @@
             [clojure.set :as set]
             [clojure.edn :as edn]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv :as inv]
+            [spindel.proof.inv]
             [spindel.oracle :as o]
             [spindel.layer2.sys :as sys]
-            [spindel.local :as lc]))
+            [spindel.proof.layer2.sys]
+            [spindel.local :as lc]
+            [spindel.proof.local]))
 
 (def dir "test/spindel/oracle/")
 (defn- log [n] (o/read-log (str dir "log-sample-" n ".edn")))

@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]]
             [spindel.inv.i15-test :as trace]
             [spindel.oracle :as oracle]
-            [spindel.top :as top]))
+            [spindel.top :as top]
+            [spindel.proof.top]))
 
 (deftest coherence-traces-satisfy-inv
   (doseq [program [trace/redemotion-program trace/await-any-program trace/skipped-read-program]

@@ -3,10 +3,15 @@
    premises. These finite observations do not prove unmodelled runtime behavior."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.inv.alive-runs :as ar]
+            [spindel.proof.inv.alive-runs]
             [spindel.inv.members.cascade :as hm6]
+            [spindel.proof.inv.members.cascade]
             [spindel.inv.members.base :as base]
+            [spindel.proof.inv.members.base]
             [spindel.inv.members.cascade-test :as certification]
             [spindel.engine-test :as fixtures]))
 
@@ -17,7 +22,7 @@
   (doseq [name theorems] (certification/checked-declaration name))
   (is (= {:parameters '[w :- World, it :- Item]
           :statement '(=> (= (chain-to-edge-kinds w) true) (= (chain-to-edge-kinds (:world (world-step w it))) true))}
-         (certification/source-statement "spindel/inv/members/base.clj" 'step-chain-to-edge-kinds)))
+         (certification/source-statement "spindel/proof/inv/members/base.clj" 'step-chain-to-edge-kinds)))
   (is (true? (base/chain-to-edge-kinds s/empty-world))))
 
 (defn- current-computation-runs? [w]

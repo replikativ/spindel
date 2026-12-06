@@ -4,7 +4,8 @@
   from the step tree (the part `RK`). ranks-ok itself stays a runtime tripwire in engine-test and the oracle."
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.inv.rank-step :as rs]))
+            [spindel.inv.rank-step :as rs]
+            [spindel.proof.inv.rank-step :as rsp]))
 
 (def theorems
   '[i12-ranks-well-formed i12-ranks-ranks i12-ranks-intro i12-ranks-parts rank-edge-ok-shrink ranks-shrink same-comps-within
@@ -21,8 +22,8 @@
 
 (deftest theorems-kernel-checked
   (doseq [t theorems] (is (present? t) (str t)))
-  (is (< 100 (count @(:copied rs/RK))))
-  (doseq [t @(:copied rs/RK)] (is (present? t) (str t))))
+  (is (< 100 (count @(:copied rsp/RK))))
+  (doseq [t @(:copied rsp/RK)] (is (present? t) (str t))))
 
 (deftest inv-rank-runs
   (is (true? (rs/i12-ranks spindel.state/empty-world))))

@@ -1,6 +1,7 @@
 (ns spindel.world-close-test
   (:require [clojure.test :refer [deftest is]]
-            [spindel.world-close :as close]))
+            [spindel.world-close :as close]
+            [spindel.proof.world-close]))
 
 (deftest acknowledgement-is-consumed-once-by-owner
   (let [open (close/->CloseLedger false [] 0)

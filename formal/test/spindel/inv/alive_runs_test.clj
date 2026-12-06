@@ -4,7 +4,8 @@
   (the literal `inv-i10-comp`). The random tripwire is hm3_test's `ar-random`."
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.inv.alive-runs]))
+            [spindel.inv.alive-runs]
+            [spindel.proof.inv.alive-runs]))
 
 (def theorems
   '[alive-run-latest-well-formed alive-run-latest-intro alive-run-latest-use alive-run-latest-comp-upd alive-run-latest-run-upd-m alive-run-latest-run-upd-a alive-run-latest-comp-ins-fresh alive-run-latest-k-clear alive-run-latest-none-of-dead

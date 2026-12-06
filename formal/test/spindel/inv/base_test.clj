@@ -5,9 +5,13 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.rule :as r]
+            [spindel.proof.rule]
             [spindel.inv.copier :as lit]
+            [spindel.proof.inv.copier]
             [spindel.inv.base :as p3]
+            [spindel.proof.inv.base]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 

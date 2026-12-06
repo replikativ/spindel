@@ -7,16 +7,21 @@
             [ansatz.surface.elaborate :as elab]
             [ansatz.kernel.env :as kernel-env]
             [ansatz.kernel.tc :as tc]
-            [spindel.inv.members.await-guard]
+            [spindel.proof.inv.members.await-guard]
             [spindel.inv.members.await-post-test :as finalizing]
             [spindel.inv.members.await-fill-test :as fill]
             [spindel.inv.members.await-wire-test :as wiring]
             [spindel.inv.members.await-prep-test :as fixture]
             [spindel.inv.members.base :as base]
+            [spindel.proof.inv.members.base]
             [spindel.inv.members.bundle :as hm3]
+            [spindel.proof.inv.members.bundle]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.step :as step]
+            [spindel.proof.step]
             [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.inv.members.cascade-test :as certification]
             [spindel.inv.members.react-test :as closed])
   (:import [ansatz.kernel ConstantInfo Env Name]
@@ -78,7 +83,7 @@
     (loop [forms []]
       (let [form (read {:eof ::end} reader)]
         (if (= ::end form) forms (recur (conj forms form)))))))
-(defn source-forms [] (forms-at "spindel/inv/members/await_guard.clj"))
+(defn source-forms [] (forms-at "spindel/proof/inv/members/await_guard.clj"))
 (def theorems (mapv second (filter #(and (seq? %) (= 'a/theorem (first %))) (source-forms))))
 (defn declaration [name] (.lookup ^Env @a/ansatz-env (Name/fromString (str name))))
 

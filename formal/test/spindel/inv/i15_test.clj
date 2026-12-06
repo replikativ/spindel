@@ -3,12 +3,17 @@
             [clojure.test :refer [deftest is]]
             [clojure.edn :as edn]
             [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.engine-test :as t]
             [spindel.inv.i15 :as i15]
+            [spindel.proof.inv.i15]
             [spindel.oracle.i15-model :as replay]
             [spindel.inv.i15-witness :as witness]
+            [spindel.proof.inv.i15-witness]
             [spindel.step :as st]
-            [spindel.state :as s]))
+            [spindel.proof.step]
+            [spindel.state :as s]
+            [spindel.proof.state]))
 
 (deftest kernel
   (doseq [n '[i15-empty i15-track-version i15-react-keeps-result i15-demote-keeps-result i15-stale-completion i15-refusal-keeps-evidence i15-dirty-cache-fails i15-dirty-epoch i15-empty-cache-validates i15-dirty-demotion-refutes i15-dirty-demotion-invalid i15-invalid-demotion-no-cache i15-unread-edge i15-stale-delivered-edge i15-live-dep-seen i15-stale-single-read]]

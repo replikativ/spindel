@@ -5,8 +5,11 @@
   probes oracle/log-probe-z61-*.edn (generator oracle/gen/probe-z61.clj)."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.step :as st]
+            [spindel.proof.step]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.oracle :as o]))
 
 (def dir "test/spindel/oracle/")

@@ -1,7 +1,8 @@
 (ns spindel.completion.savepoint-owner-test
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.completion.savepoint-owner]))
+            [spindel.completion.savepoint-owner]
+            [spindel.proof.completion.savepoint-owner]))
 
 ;; the part savepoint-owner-alive through every step, and T21's wind-down: no run alive, no armed savepoint
 (def theorems '[step-savepoint-owner-alive savepoint-owner-alive-empty savepoint-owner-alive-cancel-run-local savepoint-owner-alive-complete-raw

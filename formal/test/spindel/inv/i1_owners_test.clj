@@ -6,8 +6,11 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.rule :as ru]
+            [spindel.proof.rule]
             [spindel.inv.i1-owners :as i1o]
+            [spindel.proof.inv.i1-owners]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 

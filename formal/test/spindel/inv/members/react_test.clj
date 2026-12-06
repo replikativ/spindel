@@ -3,14 +3,22 @@
             [ansatz.core :as a]
             [ansatz.surface.elaborate :as elab]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.edits :as edits]
+            [spindel.proof.edits]
             [spindel.step :as step]
+            [spindel.proof.step]
             [spindel.rule :as rule]
+            [spindel.proof.rule]
             [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.inv.idle :as idle]
+            [spindel.proof.inv.idle]
             [spindel.inv.base :as p3]
+            [spindel.proof.inv.base]
             [spindel.inv.members.bundle :as hm3]
-            [spindel.inv.members.react]
+            [spindel.proof.inv.members.bundle]
+            [spindel.proof.inv.members.react]
             [spindel.inv.members.cascade-test :as certification])
   (:import [ansatz.kernel Expr ConstantInfo]))
 

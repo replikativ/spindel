@@ -17,17 +17,3 @@
 ;; function update at a Nat key
 (a/defn fupd [A :- Type :implicit, f :- (=> Nat A), k :- Nat, v :- A] (=> Nat A)
   (fn [x :- Nat] (if (Nat.beq x k) v (f x))))
-
-(a/theorem nbeq-ne [a :- Nat, b :- Nat] (=> (Not (= a b)) (= (Nat.beq a b) false))
-  (intro hne)
-  (cases hab (Nat.beq a b))
-  (rfl)
-  (exact (absurd (Nat.eq_of_beq_eq_true hab) hne)))
-
-(a/theorem fupd-same [A :- Type :implicit, f :- (=> Nat A), k :- Nat, v :- A]
-  (= (fupd f k v k) v)
-  (simp only [fupd Nat.beq_refl]))
-
-(a/theorem fupd-other [A :- Type :implicit, f :- (=> Nat A), k :- Nat, v :- A, x :- Nat]
-  (=> (Not (= x k)) (= (fupd f k v x) (f x)))
-  (intro h) (simp only [fupd (nbeq-ne x k h)]))

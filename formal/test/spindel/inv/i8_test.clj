@@ -6,9 +6,13 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv :as inv]
+            [spindel.proof.inv]
             [spindel.inv.i8 :as i8]
+            [spindel.proof.inv.i8]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))

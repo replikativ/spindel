@@ -4,8 +4,11 @@
   is a retention root."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.retain :as r]
+            [spindel.proof.retain]
             [spindel.oracle :as o]))
 
 (defn- it [tag & fields] (into [(o/ctor-idx tag)] fields))

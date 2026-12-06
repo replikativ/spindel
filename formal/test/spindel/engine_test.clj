@@ -8,11 +8,17 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.cleanup :as cl]
+            [spindel.proof.cleanup]
             [spindel.step :as st]
+            [spindel.proof.step]
             [spindel.rule :as r]
+            [spindel.proof.rule]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv :as inv]
+            [spindel.proof.inv]
             [spindel.ledger :as lg]
             [spindel.rule-test :as rlt]))
 

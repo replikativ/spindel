@@ -7,9 +7,13 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.progress.react :as rx]
+            [spindel.proof.progress.react]
             [spindel.progress.validation]
+            [spindel.proof.progress.validation]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 

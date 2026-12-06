@@ -3,8 +3,10 @@
   (:require [ansatz.core :as a]
             [clojure.test :refer [deftest is]]
             [spindel.engine :as engine]
+            [spindel.proof.engine]
             [spindel.inv.i15-test :as trace]
-            [spindel.state :as s]))
+            [spindel.state :as s]
+            [spindel.proof.state]))
 
 ;; The executable step proposes the intermediate rows. Each equality below
 ;; is independently reduced by the kernel against world-step on those rows.

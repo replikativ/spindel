@@ -4,7 +4,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.inv.i14]
+            [spindel.proof.inv.i14]
             [spindel.inv.validation-root]
+            [spindel.proof.inv.validation-root]
             [spindel.oracle :as oracle]))
 
 (deftest validation-theorems-kernel-checked

@@ -5,8 +5,11 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.top :as top]
+            [spindel.proof.top]
             [spindel.layer2.top]
+            [spindel.proof.layer2.top]
             [spindel.oracle :as o]))
 
 (def theorems '[inv-top-parts inv-chain inv-chain-to-marks-waiting inv-empty inv-step WorldReach reach-inv sysinv sysinv-mk SysReach sys-reach-inv])

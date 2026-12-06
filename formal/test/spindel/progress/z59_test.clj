@@ -13,9 +13,13 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.progress.z59 :as z]
+            [spindel.proof.progress.z59]
             [spindel.progress.z59-step]
+            [spindel.proof.progress.z59-step]
             [spindel.oracle :as o]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))

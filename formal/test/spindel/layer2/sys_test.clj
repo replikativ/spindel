@@ -5,16 +5,22 @@
   (:require [clojure.test :refer [deftest is testing]]
             [ansatz.core :as a]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.oracle :as o]
             [spindel.state :as s]
+            [spindel.proof.state]
             [spindel.ledger :as lg]
             [spindel.layer2.fork-signal]
+            [spindel.proof.layer2.fork-signal]
             [spindel.layer2.sys :as sys]
+            [spindel.proof.layer2.sys]
             [spindel.retain :as retain]
+            [spindel.proof.retain]
             [spindel.trust :as trust]
             [ansatz.surface.pp :as pp]
             [clojure.string :as str]
-            [spindel.layer2.top]))
+            [spindel.layer2.top]
+            [spindel.proof.layer2.top]))
 
 (def theorems
   '[sinv-put step-frame sinv-step fork-refused fork-effect-refused fork-frame fork-copy sinv-fork chain-to-marks-waiting-fork-effect-world

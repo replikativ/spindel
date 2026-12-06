@@ -4,10 +4,13 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv.acts :as acts]
+            [spindel.proof.inv.acts]
             [spindel.inv.copier :as lit]
-            [spindel.inv.i10-task]
-            [spindel.inv.i9-res]
+            [spindel.proof.inv.copier]
+            [spindel.proof.inv.i10-task]
+            [spindel.proof.inv.i9-res]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 

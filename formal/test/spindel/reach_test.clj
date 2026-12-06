@@ -3,7 +3,8 @@
   the compiled `reach-run` / `derive-run` on small graphs and compare them with
   a plain Clojure BFS and a plain least-fixpoint iteration."
   (:require [clojure.test :refer [deftest is testing]]
-            [spindel.reach :as r]))
+            [spindel.reach :as r]
+            [spindel.proof.reach]))
 
 ;; ---------------------------------------------------------------------------
 ;; Plain Clojure references

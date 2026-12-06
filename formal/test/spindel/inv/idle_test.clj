@@ -4,8 +4,11 @@
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
             [spindel.engine :as en]
+            [spindel.proof.engine]
             [spindel.inv :as inv]
+            [spindel.proof.inv]
             [spindel.inv.idle :as idle]
+            [spindel.proof.inv.idle]
             [spindel.engine-test :as et]
             [spindel.inv-test :as it]))
 
