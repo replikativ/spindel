@@ -20,7 +20,7 @@
      (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
 (defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
 (defn- rank [w h] (core/host-call! w #(aget ^objects (#'engine/row-of h) rw/C-RANK)))
-(defn- invalid [f] (try (f) :accepted (catch clojure.lang.ExceptionInfo e (or (:spindel/invalid (ex-data e)) (throw e)))))
+(defn- invalid [f] (try (f) :accepted (catch clojure.lang.ExceptionInfo e (or (:reason (ex-data e)) (throw e)))))
 
 (deftest revalidation-raises-the-rank
   ;; I12/I14: c reads d; c is demoted; d reruns with the same value and now awaits a deeper
@@ -94,10 +94,10 @@
        (let [s (core/signal 1) d (core/deferred) m (core/mailbox) t (task 1)]
          (is (= [:write :deliver :post :release]
                 [(invalid #(core/write! d 1)) (invalid #(core/deliver! s 1))
-                 (invalid #(core/post! s 1)) (invalid #(core/sem-release! m))]))
+                 (invalid #(core/post! s 1)) (invalid #(core/release-permit! m))]))
          (is (= :accepted (invalid #(do (core/pin! t) (core/unpin! t)))) "a task may be pinned")
          (is (= :take (try (core/value (task (core/take! s)) 1000 ::timeout) nil
-                           (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
+                           (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
          (is (= 1 (core/value s)) "nothing changed")
          (core/post! m :x)
          (is (= :x (core/value (task (core/take! m)) 1000 ::timeout)) "the right kind still works"))))))
@@ -106,8 +106,9 @@
   (checked
    (let [w (vworld)]
      (core/with-world w
-       (is (= :any (try (core/value (task (core/await-any [])) 1000 ::timeout) nil
-                        (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
+       (is (= [::core/invalid :await-any :non-empty]
+              (try (core/value (task (core/await-any [])) 1000 ::timeout) nil
+                   (catch clojure.lang.ExceptionInfo e ((juxt :type :reason :expected) (ex-data e))))))
        (is (= [] (core/value (task (core/await-all [])) 1000 ::timeout)))))))
 
 (deftest readoption-needs-the-same-kind

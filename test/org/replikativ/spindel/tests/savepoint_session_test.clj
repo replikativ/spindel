@@ -29,7 +29,7 @@
      (let [t (core/with-world src (task (inc (core/savepoint :s nil))))]
        (settle)
        (let [p (first @pubs)
-             i (doto (core/instantiate p root) (core/activate! 41))]
+             i (doto (core/instantiate p {:owner root}) (core/activate! 41))]
          (core/abandon! p)
          (core/release-world! src)
          (is (= [:ok 42] (outcome i t)) "the instance belongs to root, not to the released source")
@@ -48,7 +48,7 @@
                           (finally (swap! cleaned conj :finally)))))]
        (settle)
        (let [p (first @pubs)
-             [a b] (core/consume p 2 root)]
+             [a b] (core/consume! p 2 {:owner root})]
          (core/activate! a 1)
          (core/activate! b 2)
          (is (= [:ok 10] (outcome a t)))
@@ -59,7 +59,7 @@
          (core/release-world! src)
          (settle)
          (is (= [:finally :finally] @cleaned) "never in the source world, even when it is released")
-         (is (thrown? Exception (core/consume p 1 root)) "a consumed savepoint is not pending")
+         (is (thrown? Exception (core/consume! p 1 {:owner root})) "a consumed savepoint is not pending")
          (core/release-world! a) (core/release-world! b)))
      (core/release-world! root))))
 
@@ -80,11 +80,11 @@
                (core/release-world! i)))
            (core/dispose! p)
            (is (nil? (:basis p)))
-           (is (thrown? Exception (core/instantiate p w)))))
+           (is (thrown? Exception (core/instantiate p {:owner w})))))
        (let [t (task (core/savepoint :s 2))]
          (settle)
          (core/dispose! (second @pubs))
-         (is (:spindel/cancelled (second (outcome w t))) "a pending publication is abandoned first"))))))
+         (is (= ::core/cancelled (:type (second (outcome w t)))) "a pending publication is abandoned first"))))))
 
 (def seen (atom []))
 (core/register-effect! `probe (fn [_ ctx] (swap! seen conj [(:frame ctx) (:key ctx)]) [:value nil]))

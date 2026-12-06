@@ -8,7 +8,10 @@
 
   The mount's host needs (deferred effects as macrotasks, clearing the
   container, the :value/:checked properties) come from dom.render's
-  default PMountHost on JS."
+  default PMountHost on JS.
+
+  The public name is `make-dom-discharge`. The `DOMDischarge` record, its
+  factories and its fields are not API."
   (:require [clojure.string :as str]
             [org.replikativ.spindel.dom.discharge :as disch]))
 
@@ -34,7 +37,7 @@
 ;; DOM Discharge Implementation
 ;; =============================================================================
 
-(defrecord DOMDischarge [document elements]
+(defrecord ^:no-doc DOMDischarge [document elements]
   disch/PDischarge
 
   (create-element! [_ vnode]
@@ -253,7 +256,7 @@
   [document]
   (->DOMDischarge document (atom {})))
 
-(defn get-html
+(defn ^:no-doc get-html
   "The innerHTML of an element (tests)."
   [el]
   (.-innerHTML el))

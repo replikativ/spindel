@@ -1,5 +1,6 @@
 (ns samples-z66
   (:require [clojure.pprint :as pp]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -7,7 +8,7 @@
       root (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook (verify/checking-hook errors))})
       target (core/fork! root)
       ready (promise)
-      op (core/cleanup-operation root target (fn [ok _] (deliver ready ok) nil))]
+      op (impl/cleanup-operation root target (fn [ok _] (deliver ready ok) nil))]
   (try
     (core/with-world root
       (let [t (task (try :body (finally (core/await-finalization op))))
@@ -26,12 +27,12 @@
       w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook (verify/checking-hook errors))})
       target (core/fork! w)
       ready (promise)
-      op (core/cleanup-operation w target (fn [ok _] (deliver ready ok) nil))
+      op (impl/cleanup-operation w target (fn [ok _] (deliver ready ok) nil))
       t (core/with-world w
           (task (try :body
                      (finally (try (core/await-finalization op)
                                    (catch Throwable e
-                                     (when-not (:spindel/forked (ex-data e)) (throw e))))))))
+                                     (when-not (= ::core/forked (:type (ex-data e))) (throw e))))))))
       ack (deref ready 2000 nil)
       _ (assert ack)
       child (core/host-call! w (fn [] (ack :ready) (core/fork! w)))]
@@ -68,7 +69,7 @@
     (core/value t 2000 :timeout)
     (catch Exception e
       (assert (identical? cause (ex-cause e)))
-      (assert (= failures (:spindel/cleanup-failures (ex-data e))))))
+      (assert (= failures (:failures (ex-data e))))))
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 :timeout)))
   (spit "formal/test/spindel/oracle/log-sample-z66-chain.edn" (with-out-str (pp/pprint (verify/log w)))))
@@ -81,7 +82,7 @@
                  (task (core/await-op
                         (fn [ok _]
                           (deliver declared
-                                   [(core/cleanup-operation w (fn [done _] (deliver observing done) nil)) ok])))))
+                                   [(impl/cleanup-operation w (fn [done _] (deliver observing done) nil)) ok])))))
       [op finish] (deref declared 2000 nil)]
   (try
     (assert op)
@@ -101,7 +102,7 @@
 ;; Two distinct declarations on one terminal target; A is observed twice.
 (let [w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
       child (core/fork! w)
-      declare-op #(core/cleanup-operation w child (fn [ok _] (core/on-complete child (fn [] (ok %)))))
+      declare-op #(impl/cleanup-operation w child (fn [ok _] (core/on-complete child (fn [] (ok %)))))
       a (declare-op :first) b (declare-op :second)]
   (core/release-world! child)
   (assert (true? (core/await-complete child 2000 :timeout)))
@@ -117,7 +118,7 @@
 (let [root (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
       w (core/fork! root) target (core/fork! root)]
   (assert (core/transfer! target w))
-  (let [op (core/cleanup-operation w target (fn [ok _] (core/on-complete target #(ok :done))))]
+  (let [op (impl/cleanup-operation w target (fn [ok _] (core/on-complete target #(ok :done))))]
     (assert (core/transfer! target root))
     (core/release-world! target)
     (assert (true? (core/await-complete target 2000 :timeout)))
@@ -137,7 +138,7 @@
         p (deref pub 2000 nil)
         child (core/instantiate p)]
     (core/activate! child :born)
-    (let [op (core/cleanup-operation w child (fn [ok _] (ok :done) nil))
+    (let [op (impl/cleanup-operation w child (fn [ok _] (ok :done) nil))
           t (core/with-world w (task (try :body (finally (core/await-finalization op)))))]
       (assert (= :body (core/value t 2000 :timeout))))
     (core/dispose! p)

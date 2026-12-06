@@ -150,7 +150,7 @@
                  (task (let [r (binding [*x* :inner] [(core/savepoint :s nil) *x*])] [r *x*]))))]
        (parked)
        (let [p (first @pubs)
-             i (doto (core/instantiate p root) (core/activate! 7))]
+             i (doto (core/instantiate p {:owner root}) (core/activate! 7))]
          (is (= [[7 :inner] :creator] (v (core/in-world i t))))
          (core/abandon! p)
          (core/release-world! i)))

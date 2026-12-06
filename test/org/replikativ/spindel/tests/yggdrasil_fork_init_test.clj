@@ -67,8 +67,7 @@
             (is (= cid (::k (core/world-state c))))
             (is (nil? (::k (core/world-state w))) "the parent's state is unchanged")
             (ygg/discard! f {})))
-        (is (= :init-state (:spindel/invalid
-                            (ex-data (try (ygg/fork! w {:owner (core/fork! w) :init-state (fn [st _] st)}) nil
-                                          (catch clojure.lang.ExceptionInfo e e)))))
+        (is (= :init-state (:reason                             (ex-data (try (ygg/fork! w {:owner (core/fork! w) :init-state (fn [st _] st)}) nil
+                                                                              (catch clojure.lang.ExceptionInfo e e)))))
             "not with another owner")
         (done! w)))))

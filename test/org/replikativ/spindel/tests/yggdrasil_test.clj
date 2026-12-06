@@ -131,6 +131,28 @@
         (is (= ::ygg/settled (caught #(ygg/merge! f {})))))
       (done! w))))
 
+(deftest a-throwing-precheck-refuses-with-its-cause-and-reopens
+  ;; the reason is assigned where the refusal is made: a callback throw is
+  ;; :precheck, its exception the cause, whatever data it carries
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          f (ygg/fork! w {})
+          c (:world f)
+          bad (ex-info "bad" {:type 42})
+          refused (try (ygg/merge! f {:precheck (fn [_] (throw bad))}) nil
+                       (catch clojure.lang.ExceptionInfo e e))]
+      (is (= [::ygg/refused :precheck] ((juxt :type :reason) (ex-data refused))))
+      (is (identical? bad (ex-cause refused)))
+      (is (= :open (st f)) "unclaimed")
+      (is (not (core/sealed? c)) "unsealed")
+      (testing "the adapter's own refusals keep their reasons"
+        (is (= :precheck-refused
+               (:reason (try (ygg/merge! f {:precheck (constantly false)}) nil
+                             (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
+      (is (= :merged (:status (ygg/merge! f {}))))
+      (done! w))))
+
 (deftest a-precheck-refusal-unseals-and-restarts-the-live-fork
   (with-stores
     (let [kb (dh-system "kb")
@@ -348,7 +370,7 @@
             base (get-in (ygg/locators f) ["data" :base :snapshot])]
         (close-world! c)
         (Thread/sleep 100)
-        (is (= ::s/released (try (core/world-state c) (catch clojure.lang.ExceptionInfo e (when (:spindel/released (ex-data e)) ::s/released))))
+        (is (= ::s/released (try (core/world-state c) (catch clojure.lang.ExceptionInfo e (when (= ::core/released (:type (ex-data e))) ::s/released))))
             "the world's state is gone")
         (is (= :open (st f)) "NEGATIVE: the close settled the fork")
         (testing "review reads host-side data only (P3)"

@@ -32,7 +32,7 @@
 (defn- registered-counts [mode]
   (with-turns
     (fn [flush!]
-      (let [w (core/world {mode true :slice-ms nil})
+      (let [w (core/world {mode true :slice-ms 0})
             s (core/signal w 0)
             d (core/deferred w)
             t (core/with-world w (task (core/await d)))]
@@ -80,10 +80,10 @@
             child (core/fork! w)
             other (core/world {:verify? true})
             journaled-child (core/fork! other)]
-        (is (= :census (core/host-call! w
-                                        #(try (diag/census child)
-                                              (catch #?(:clj Exception :cljs :default) e
-                                                (:spindel/invalid (ex-data e)))))))
+        (is (= [:host-call :census] (core/host-call! w
+                                                     #(try (diag/census child)
+                                                           (catch #?(:clj Exception :cljs :default) e
+                                                             ((juxt :reason :op) (ex-data e)))))))
         (let [row-keys [:worlds :runs :pins :rows-by-kind :copies :merge-bases :complete?]]
           (is (= (select-keys (diag/census w) row-keys) (select-keys (diag/census child) row-keys))))
         (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census child))))
@@ -123,7 +123,7 @@
       (let [w (core/world {:verify-rows? true})
             target (core/fork! w)
             ack (atom nil)
-            op (core/cleanup-operation w target (fn [resolve _] (reset! ack resolve) nil))
+            op (engine/cleanup-operation w target (fn [resolve _] (reset! ack resolve) nil))
             d (core/deferred w)
             t (core/with-world w
                 (task (try (core/await d)
@@ -144,7 +144,7 @@
 (deftest savepoint-instance-inherits-row-verification
   (with-turns
     (fn [flush!]
-      (let [w (core/world {:verify-rows? true :slice-ms nil})
+      (let [w (core/world {:verify-rows? true :slice-ms 0})
             publication (atom nil)]
         (core/install-handlers! w {:site #(reset! publication %)})
         (let [t (core/with-world w (task (core/savepoint :site 0)))]

@@ -22,7 +22,7 @@
 (deftest first-demand-through-a-deep-chain
   (with-turns
     (fn [flush!]
-      (let [w (v/world {:slice-ms nil})]
+      (let [w (v/world {:slice-ms 0})]
         (try
           (v/with-world w
             (let [root (reduce (fn [prev i]
@@ -41,7 +41,7 @@
   (with-turns
     (fn [flush!]
       (doseq [blocked? [false true]]
-        (let [w (v/world {:slice-ms nil})]
+        (let [w (v/world {:slice-ms 0})]
           (try
             (v/with-world w
               (let [gate (v/deferred)
@@ -63,7 +63,7 @@
   (with-turns
     (fn [flush!]
       (doseq [[owner fork? depth] [[:task false 0] [:spin false 0] [:spin false 24] [:spin true 24]]]
-        (let [parent (v/world {:verify? true :slice-ms nil})]
+        (let [parent (v/world {:verify? true :slice-ms 0})]
           (try
             (v/with-world parent
               (let [source (v/signal 1)
@@ -84,7 +84,7 @@
                         expected (if fork? 2 1)]
                     (flush!)
                     (is (nil? @observed) "the outstanding gate still holds the activation")
-                    (is (:spindel/released (failure #(result alias))) "a new read is refused")
+                    (is (= ::v/released (:type (failure #(result alias)))) "a new read is refused")
                     (v/deliver! gate :open)
                     (flush!)
                     (is (= [[:left expected expected :final :open] false] @observed))))
@@ -125,7 +125,7 @@
             (v/deliver! alias :kept)
             (flush!)
             (is (= [:kept false] @(result alias)))
-            (is (true? (:spindel/released (failure #(v/value-async h (fn [_ _]))))))
+            (is (true? (= ::v/released (:type (failure #(v/value-async h (fn [_ _])))))))
             (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
 
 (deftest release-is-handle-local
@@ -164,7 +164,7 @@
      (doseq [[kind create] [[:source v/deferred]
                             [:comp (fn [w] (v/with-world w (v/spin :value)))]
                             [:task (fn [w] (v/with-world w (task :value)))]
-                            [:link (fn [w] (v/with-world w (v/new-aseq (fn [_] nil) nil)))]]]
+                            [:link (fn [w] (v/with-world w (engine/new-aseq (fn [_] nil) nil)))]]]
        (let [w (v/world {:verify? true :slice-ms 0})
              wrapper (promise)
              issue (fn []
@@ -207,15 +207,15 @@
                                :resume (fn [] (v/resume! p :wrong))
                                :abandon (fn [] (v/abandon! p))
                                :dispose (fn [] (v/dispose! p))
-                               :consume (fn [] (v/consume p 1))
+                               :consume (fn [] (v/consume! p 1))
                                :instantiate (fn [] (reset! instance (v/instantiate p)))))]
           (try
             (let [out (result (run caller call))]
               (flush! out some?)
               (is (= [(cond
-                        (not= relation :inherited) {:spindel/invalid :lineage}
+                        (not= relation :inherited) {:type ::v/invalid :reason :lineage}
                         (= op :instantiate) nil
-                        :else {:spindel/forked true}) false] (update @out 0 #(when % (select-keys % [:spindel/invalid :spindel/forked])))) [op relation]))
+                        :else {:type ::v/forked}) false] (update @out 0 #(when % (select-keys % [:type :reason])))) [op relation]))
             (when (and (= :instantiate op) (= :inherited relation))
               (is (identical? caller (some-> @instance (rw/g rw/W-PUB-WORLD)))))
             (is (identical? basis (:basis p)) [op relation])
@@ -224,7 +224,7 @@
             (flush! answer some?)
             (is (= [:host false] @answer) [op relation])
             (finally
-              (when @instance (v/discard! @instance))
+              (when @instance (v/release-world! @instance))
               (v/release-world! caller)
               (v/release-world! w)
               (flush! w))))))))
@@ -249,7 +249,7 @@
           (flush!)
           (let [target (v/fork! inst)
                 ack (atom nil)
-                op (v/cleanup-operation inst target (fn [ok _] (reset! ack ok) nil))
+                op (engine/cleanup-operation inst target (fn [ok _] (reset! ack ok) nil))
                 cleanup (v/with-world inst (task (try :body (finally (v/await-finalization op)))))
                 origin-closed (atom nil)
                 fork-closed (atom nil)]
@@ -297,7 +297,7 @@
              (is (identical? origin-ref
                              (some (fn [_] (System/gc) (.remove queue 50)) (range 100))))
              (is (nil? (:world p)))
-             (is (= :owner (:spindel/invalid (failure #(v/instantiate p)))))
+             (is (= :owner (:reason (failure #(v/instantiate p)))))
              (let [answer (v/with-world fork (result (task (v/instantiate p))))]
                (flush! answer some?)
                (let [[inst error?] @answer]
@@ -327,9 +327,9 @@
               init-of (if (= stage :factory) (fn [_] (reenter) identity)
                           (fn [_] (fn [initial] (reenter) initial)))]
           (try
-            (let [out (result (run w #(failure (fn [] (v/consume p 1 nil init-of)))))]
+            (let [out (result (run w #(failure (fn [] (v/consume! p 1 {:init-of init-of})))))]
               (flush! out some?)
-              (is (= :init-state (-> @out first :spindel/invalid)) [op stage]))
+              (is (= :init-state (-> @out first :reason)) [op stage]))
             (is (= :pending @(:state p)) [op stage])
             (is (identical? basis (:basis p)) [op stage])
             (v/resume! p :resumed)
@@ -351,10 +351,10 @@
             answer (result target)
             reenter (fn [_] (v/host-call! w (constantly :unreachable)))]
         (try
-          (is (= :init-state (:spindel/invalid (failure #(v/instantiate p nil reenter)))))
+          (is (= :init-state (:reason (failure #(v/instantiate p {:init-state reenter})))))
           (is (= :pending @(:state p)))
-          (let [inst (v/instantiate p nil identity)]
-            (v/discard! inst)
+          (let [inst (v/instantiate p {:init-state identity})]
+            (v/release-world! inst)
             (flush! inst))
           (v/resume! p :resumed)
           (flush! answer some?)
@@ -370,7 +370,7 @@
                     (let [owner (rw/g (#'engine/processing-run*) rw/R-OF)
                           stamp (rw/stamp owner)
                           bad (failure #(engine/start-task-at! nil (object-array 0) nil {:unknown true}))]
-                      (reset! out [(:spindel/invalid bad) (identical? stamp (rw/stamp owner))])))]
+                      (reset! out [(:op bad) (identical? stamp (rw/stamp owner))])))]
     (with-turns
       (fn [flush!]
         (v/with-world w
@@ -391,7 +391,7 @@
               capture #(reset! run (#'engine/processing-run*))
               target (v/with-world w
                        (v/install-handlers! w {:p #(reset! pub %)})
-                       (task-with {:fork-local local?} (capture) (v/savepoint :p nil)))]
+                       (task-with {:fork-local? local?} (capture) (v/savepoint :p nil)))]
           (flush! pub some?)
           (let [p @pub]
             (when-not local?
@@ -403,7 +403,7 @@
               (published w))
             (let [stamp (rw/stamp @run)]
               (is (= (if local? :fork-local :consume)
-                     (:spindel/invalid (failure #(v/consume p 1)))))
+                     (:reason (failure #(v/consume! p 1)))))
               (is (identical? stamp (rw/stamp @run)))
               (is (= :pending @(:state p))))
             (v/dispose! p))
@@ -462,8 +462,8 @@
                                               (flush! spawned some?)
                                               @spawned)
                                :other-owner (v/fork! w {:owner owner})
-                               :instantiate (v/activate! (v/instantiate @p owner) :instance)
-                               :consume (v/activate! (first (v/consume @p 1 owner)) :instance)
+                               :instantiate (v/activate! (v/instantiate @p {:owner owner}) :instance)
+                               :consume (v/activate! (first (v/consume! @p 1 {:owner owner})) :instance)
                                :transfer (let [c (v/fork! owner)]
                                            (is (v/transfer! c w))
                                            c))]
@@ -482,7 +482,7 @@
             owner (v/fork! root)
             [pub target] (published root)
             _ (flush! pub some?)
-            inst (v/instantiate @pub owner)
+            inst (v/instantiate @pub {:owner owner})
             done (atom nil)]
         (v/release-world! owner)
         (flush! owner)
@@ -490,7 +490,7 @@
         (flush! inst)
         (is (nil? (rw/g owner rw/W-KIDS)))
         (is (true? (rw/g inst rw/W-UNBORN)))
-        (is (= :close-world (:spindel/invalid (failure #(v/close-world! root inst)))))
+        (is (= :close-world (:reason (failure #(v/close-world! root inst)))))
         (v/observe-close! (v/close-world! owner inst) #(reset! done %))
         (flush! done some?)
         (is (= [] @done))

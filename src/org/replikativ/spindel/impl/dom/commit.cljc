@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.dom.commit
+(ns ^:no-doc org.replikativ.spindel.impl.dom.commit
   "Commit-time reconciliation (phase-d design §3.3): the diff
   runs where the DOM is written, against the committed caches of the
   mount's store, and the caches advance in the same step as the DOM write.
@@ -24,7 +24,7 @@
             [org.replikativ.spindel.impl.dom.cache :as cache]
             [replikativ.logging :as log]))
 
-(def ^:dynamic *leave*
+(def ^:no-doc ^:dynamic *leave*
   "Called with each element vnode the walk reconciled in place, when the
    walk leaves it (after its children), or nil."
   nil)
@@ -62,7 +62,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Seeding a created subtree
 
-(defn seed-subtree-caches!
+(defn ^:no-doc seed-subtree-caches!
   "Writes the caches of a subtree `render-initial!` just created: its DOM is
    exactly its tree. Without this, the next walk would diff it against
    nothing and re-emit its whole mount."
@@ -88,7 +88,7 @@
 ;; ---------------------------------------------------------------------------
 ;; The mounted model
 
-(defn tree-addrs
+(defn ^:no-doc tree-addrs
   "Every address a committed tree claims: element addresses, fragment call
    sites (they ride `:keyed` slots) and keyed items, recursively."
   [vnode]
@@ -106,7 +106,7 @@
 
     :else #{}))
 
-(defn retire-dead!
+(defn ^:no-doc retire-dead!
   "After a commit: every address `prev-vdom` claimed that `new-vdom` does
    not is dead; its caches and its registry entry go. Returns the dead
    addresses."
@@ -245,7 +245,7 @@
           (when *leave* (*leave* vnode)))))
     nil))
 
-(defn commit-reconcile!
+(defn ^:no-doc commit-reconcile!
   "Diffs `vnode` against the committed caches in `store`, applies the
    difference through `discharge` and advances the caches. Precondition:
    the element of `(:addr vnode)` exists (an initial mount goes through
@@ -253,7 +253,7 @@
   [discharge store vnode]
   (commit-reconcile* discharge store vnode))
 
-(defn commit-update!
+(defn ^:no-doc commit-update!
   "One update commit: reconcile the arrived tree `new-vdom` against the
    committed caches, then retire the addresses `prev-vdom` (the last
    committed tree) held that `new-vdom` does not. Returns the dead

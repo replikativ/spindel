@@ -415,7 +415,7 @@
 ;; The positional ordinal limit (§1.2: an ordinal at 2^20 would spill into the site)
 
 (defn- invalid-of [e]
-  (some #(:spindel/invalid (ex-data %)) (take-while some? (iterate ex-cause e))))
+  (some #(:reason (ex-data %)) (take-while some? (iterate ex-cause e))))
 
 ;; ---------------------------------------------------------------------------
 ;; Limits. Counts are seeded near 2^20 in the running run (test-only access
@@ -468,14 +468,14 @@
                     [site last-ok (invalid-of e) (creation-key-of (core/with-key :k (mk)))])))
         [site last-ok kind keyed] (now t)]
     (is (= (+ (* site M) (dec M)) last-ok) "ordinal 2^20 - 1 is a valid creation")
-    (is (= ::core/too-many-creations kind) "ordinal 2^20 is rejected")
+    (is (= :too-many-creations kind) "ordinal 2^20 is rejected")
     (is (= [site [:k] (+ M 5)] keyed) "a keyed count is not packed into a long, so it is not bound")))
 
 (deftest a-creation-at-the-limit-changes-nothing
   ;; the rejection precedes the effect index, the id allocation and the
   ;; registration, in every creation path; the run continues consistently
   ;; (the checked fixture compares Rule R after every commit)
-  (let [ok [::core/too-many-creations 0 0]
+  (let [ok [:too-many-creations 0 0]
         t (task (let [r [(at-the-limit (fn [] (spin nil)))
                          (at-the-limit (fn [] (task nil)))]]
                   (await (spin :after))

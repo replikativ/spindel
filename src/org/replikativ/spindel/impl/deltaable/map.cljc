@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.deltaable.map
+(ns ^:no-doc org.replikativ.spindel.impl.deltaable.map
   "DeltaableMap - map with top-level delta tracking.
 
    Tracks assoc, dissoc, and other top-level map operations as deltas.
@@ -6,7 +6,7 @@
   (:require [org.replikativ.spindel.incremental.deltaable.protocols :as proto]))
 
 #?(:clj
-   (deftype DeltaableMap [m deltas _meta recording]
+   (deftype ^:no-doc DeltaableMap [m deltas _meta recording]
      ;; NO path field - always top-level
      ;; NO nested wrapping - inner values are plain
 
@@ -137,7 +137,7 @@
                 (= deltas (.-deltas other))))))
 
    :cljs
-   (deftype DeltaableMap [m deltas _meta recording]
+   (deftype ^:no-doc DeltaableMap [m deltas _meta recording]
      ;; NO nested wrapping - inner values are plain
 
      proto/PDeltaable
@@ -233,8 +233,9 @@
      Object
      (toString [_]
        (str m))))
+#?(:clj (doseq [v [#'->DeltaableMap]] (alter-meta! v assoc :no-doc true)))
 
-(defn deltaable-map
+(defn ^:no-doc deltaable-map
   "Create a DeltaableMap that tracks all assoc/dissoc operations as deltas (NO deep wrapping).
 
    Values are stored as-is without wrapping nested collections.
@@ -246,7 +247,7 @@
   [coll]
   (DeltaableMap. (if (sorted? coll) coll (into {} coll)) [] nil nil))
 
-(defn deltaable-map-with-deltas
+(defn ^:no-doc deltaable-map-with-deltas
   "Create a DeltaableMap with pre-computed deltas.
 
    This is used when you've already computed the deltas (e.g., from attribute

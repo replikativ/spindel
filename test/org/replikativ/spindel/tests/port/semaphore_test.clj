@@ -21,7 +21,7 @@
   (let [s (core/semaphore 5)]
     (core/value (task (acquire! s)))
     (is (= 4 (core/permits s)))
-    (core/sem-release! s)
+    (core/release-permit! s)
     (is (= 5 (core/permits s)))))
 
 (deftest test-multiple-acquires
@@ -35,24 +35,24 @@
     (is (= 0 (core/permits s)))
     (let [waiter (task (acquire! s) (swap! seen conj :acquired))]
       (is (empty? @seen))
-      (core/sem-release! s)
+      (core/release-permit! s)
       (is (= [:ok [:acquired]] (outcome waiter)))
       (is (= [:acquired] @seen)))))
 
 (deftest test-fifo-queueing
   (let [s (core/semaphore 1) results (atom [])]
     (core/value (task (acquire! s)))
-    (let [waiters (mapv (fn [i] (task (acquire! s) (swap! results conj i) (core/sem-release! s) i))
+    (let [waiters (mapv (fn [i] (task (acquire! s) (swap! results conj i) (core/release-permit! s) i))
                         (range 3))]
       (is (empty? @results))
-      (core/sem-release! s)
+      (core/release-permit! s)
       (doseq [[i t] (map-indexed vector waiters)] (is (= i (core/value t))))
       (is (= 3 (count @results)))
       (is (= #{0 1 2} (set @results))))))
 
 (deftest test-holding-success
   (let [s (core/semaphore 2) gate (core/deferred)
-        t (task (acquire! s) (try (await gate) (finally (core/sem-release! s))))]
+        t (task (acquire! s) (try (await gate) (finally (core/release-permit! s))))]
     (is (= 1 (core/permits s)) "one held during execution")
     (gate :done)
     (is (= :done (core/value t)))
@@ -61,7 +61,7 @@
 (deftest test-holding-failure
   (let [s (core/semaphore 3)
         t (task (acquire! s)
-                (try (throw (ex-info "Test error" {})) (finally (core/sem-release! s))))]
+                (try (throw (ex-info "Test error" {})) (finally (core/release-permit! s))))]
     (is (= :err (first (outcome t))))
     (is (= 3 (core/permits s)))))
 
@@ -70,8 +70,8 @@
         t (task (acquire! s)
                 (try (await outer-gate)
                      (acquire! s)
-                     (try (await inner-gate) (finally (core/sem-release! s)))
-                     (finally (core/sem-release! s))))]
+                     (try (await inner-gate) (finally (core/release-permit! s)))
+                     (finally (core/release-permit! s))))]
     (is (= 4 (core/permits s)))
     (outer-gate :go)
     (is (= 3 (core/permits s)))
@@ -87,7 +87,7 @@
                                    (swap! max-active max n)
                                    (core/sleep 50)
                                    (swap! active dec))
-                                 (finally (core/sem-release! s))))) (range 10))]
+                                 (finally (core/release-permit! s))))) (range 10))]
     (doseq [t tasks] (is (= :ok (first (outcome t)))))
     (is (<= @max-active 2))
     (is (= 0 @active))
@@ -95,12 +95,12 @@
 
 (deftest test-over-release-error
   (let [s (core/semaphore 2)]
-    (is (= :over-release (:spindel/invalid (try (core/sem-release! s) nil (catch Exception e (ex-data e))))))))
+    (is (= :over-release (:reason (try (core/release-permit! s) nil (catch Exception e (ex-data e))))))))
 
 (deftest test-create-with-zero-permits
   ;; The runtime refuses with ex-info (the old :pre raised AssertionError)
-  (is (= :semaphore (:spindel/invalid (try (core/semaphore 0) nil (catch Exception e (ex-data e))))))
-  (is (= :semaphore (:spindel/invalid (try (core/semaphore -1) nil (catch Exception e (ex-data e)))))))
+  (is (= :semaphore (:reason (try (core/semaphore 0) nil (catch Exception e (ex-data e))))))
+  (is (= :semaphore (:reason (try (core/semaphore -1) nil (catch Exception e (ex-data e)))))))
 
 (deftest test-semaphore-uses-dynamic-runtime
   (let [s (core/semaphore 5)]

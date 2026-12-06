@@ -8,8 +8,8 @@
         child (core/fork! w)
         k (fn [value] value)
         ek (fn [value] value)
-        a (core/cleanup-operation w child k)
-        b (core/cleanup-operation w child k)
+        a (engine/cleanup-operation w child k)
+        b (engine/cleanup-operation w child k)
         intern #(engine/intern-opaque! w %)
         ids (mapv intern [k ek a b])
         v [k {:operation a}]]
@@ -20,12 +20,12 @@
       (is (= (intern v) (intern v)) "the same object")
       (is (not= (intern v) (intern [k {:operation a}])) "an equal but distinct object (§11.4)")
       (is (= (intern "s") (intern (str "s" ""))) "a primitive keys by its value")
-      (is (= 1 (intern (core/cancelled-ex :x))))
-      (is (= 2 (intern (core/closed-ex))))
+      (is (= 1 (intern (engine/cancelled-ex :x))))
+      (is (= 2 (intern (engine/closed-ex))))
       (is (< 2 (intern :org.replikativ.spindel.core/closed)) "no user value reaches the control channel")
-      (is (< 2 (intern (ex-info "user" {:spindel/cancelled true}))))
+      (is (< 2 (intern (ex-info "user" {:type ::core/cancelled :reason ::core/cancelled}))))
       (let [identity #(engine/intern-identity! w %)
-            c1 (core/closed-ex) c2 (core/closed-ex)]
+            c1 (engine/closed-ex) c2 (engine/closed-ex)]
         (is (not= (identity c1) (identity c2)) "fresh control objects keep their own identity IDs")
         (is (< 2 (identity c1)))
         ;; primitives key by SameValue (Object.is), the capture comparison's

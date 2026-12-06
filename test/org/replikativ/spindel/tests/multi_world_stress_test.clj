@@ -41,7 +41,7 @@
 (defn- refusal [e]
   (when (instance? clojure.lang.ExceptionInfo e)
     (let [d (ex-data e)]
-      (or (:spindel/invalid d) (when (:spindel/released d) :released) (when (:spindel/sealed d) :sealed)))))
+      (condp = (:type d) ::core/invalid (:reason d) ::core/released :released ::core/sealed :sealed nil))))
 
 (defn- init [i] [:init i])
 (defn- mirror-init [i] [:mirror i])

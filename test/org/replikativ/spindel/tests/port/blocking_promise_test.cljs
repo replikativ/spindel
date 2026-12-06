@@ -8,7 +8,7 @@
   (js/Promise. (fn [resolve _] (core/value-async h (fn [v err?] (resolve [v err?]))))))
 
 (defn- exercise! [check done]
-  (let [w (core/world {:slice-ms nil})
+  (let [w (core/world {:slice-ms 0})
         finish (fx/guard-done (fn [] (core/release-world! w) (done)))]
     (-> (core/with-world w (check))
         (.catch (fn [e] (is false (str e))))

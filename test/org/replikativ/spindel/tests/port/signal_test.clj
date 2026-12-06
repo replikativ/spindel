@@ -419,10 +419,10 @@
     (let [view (core/value c)] (is (= 11 (:new view))) (is (= 10 (:old view))))))
 
 (deftest test-signal-swap-changed
-  (when-let [swap-changed? (api 'swap-changed?)]
+  (when-let [swap-changed! (api 'swap-changed!)]
     (let [s (core/signal 0)]
-      (is (true? (swap-changed? s inc))) (is (= 1 @s))
-      (is (false? (swap-changed? s identity))) (is (= 1 @s)))))
+      (is (true? (swap-changed! s inc))) (is (= 1 @s))
+      (is (false? (swap-changed! s identity))) (is (= 1 @s)))))
 
 (deftest test-swap-await-async-f
   (when-let [swap-await! (api 'swap-await!)]

@@ -145,7 +145,7 @@
                (is (wait-until #(= 1 (count @pubs))))
                (is (some #{(core/world-id (:basis (first @pubs)))} @regs) "the basis")
                (core/abandon! (first @pubs))
-               (is (:spindel/cancelled (ex-data (try (core/value s 2000 ::timeout) (catch Exception e e)))))))))))))
+               (is (= ::core/cancelled (:type (ex-data (try (core/value s 2000 ::timeout) (catch Exception e e))))))))))))))
 
 (deftest a-throwing-initializer-leaves-only-an-id-gap
   (checked
@@ -203,7 +203,7 @@
        (hs/unlock! lk)
        (#'engine/process! w)
        (let [r (deref f 2000 ::timeout)]
-         (is (:spindel/released (ex-data r)) "the fork is refused when its item runs")
+         (is (= ::core/released (:type (ex-data r))) "the fork is refused when its item runs")
          (is (= n (next-id w)) "no child id")
          (is (not-any? #(= :fork-host (first (:item %))) (verify/log w))))))))
 
@@ -248,7 +248,7 @@
                                                 (apply register family x id more))]
                (try (core/fork! w) nil (catch clojure.lang.ExceptionInfo e e))))
          c (:child (ex-data e))]
-     (is (:spindel/unpublished (ex-data e)) "surfaced to the caller, with the child")
+     (is (:child (ex-data e)) "surfaced to the caller, with the child")
      (is (committed? w (core/world-id c)) "the fork stays accepted")
      (is (not (member? w (core/world-id c))) "no family membership")
      (is (true? (core/await-complete c 2000 ::timeout))
@@ -315,7 +315,7 @@
                                             (on-collect x action)))]
              (try (core/fork! w) nil (catch clojure.lang.ExceptionInfo e e)))
          c (:child (ex-data e))]
-     (is (:spindel/unpublished (ex-data e)) "a failure before the insertion: unpublished")
+     (is (:child (ex-data e)) "a failure before the insertion: unpublished")
      (is (not (member? w (core/world-id c))) "never in the registry")
      (is (true? (core/await-complete c 2000 ::timeout)) "the child is released and completes")
      (core/release-world! w)
@@ -386,8 +386,8 @@
 
 (deftest separate-owner-forks-refuse-init-state
   (let [w (core/world) o (core/fork! w)]
-    (is (= :init-state (:spindel/invalid (ex-data (try (core/fork! w {:owner o :init-state identity}) nil
-                                                       (catch clojure.lang.ExceptionInfo e e))))))
+    (is (= :init-state (:reason (ex-data (try (core/fork! w {:owner o :init-state identity}) nil
+                                              (catch clojure.lang.ExceptionInfo e e))))))
     (is (some? (core/world-id (core/fork! w {:owner o}))) "without it, unchanged")
     (is (= {:a 1} (core/world-state (core/fork! w {:owner w :init-state (fn [s _] (assoc s :a 1))})))
         "the source itself is the default owner")))
@@ -407,7 +407,7 @@
      (is (= 1 (count @pubs)))
      (stale-generation! w)
      (let [i (with-synchronous-maintenance
-               (core/instantiate (first @pubs) nil #(assoc % :k :init)))
+               (core/instantiate (first @pubs) {:init-state #(assoc % :k :init)}))
            iid (core/world-id i)
            mine #(filterv (fn [r] (= iid (first r))) @seen)]
        (quiesce!)
@@ -494,7 +494,7 @@
    (let [w (vworld {:executor namesake})
          pubs (atom [])
          seen (atom [])
-         refusal (fn [f] (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e)))))
+         refusal (fn [f] (:reason (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e)))))
          frozen? (fn [f] (= :frozen (refusal f)))
          ;; a handler (host code in the publishing world's gate) reaching the basis
          in-handler (atom nil)]
@@ -516,7 +516,7 @@
        (is (frozen? #(core/send-world! b (fn [] nil))) "a sent item is refused")
        (is (frozen? #(core/with-world b (task :spawned))) "a spawn is refused")
        (is (frozen? #(core/install-handlers! b {:s (fn [_] :replaced)})) "nor can the host")
-       (is (frozen? #(core/discard! b)) "discard! is refused")
+       (is (frozen? #(core/release-world! b)) "discard! is refused")
        (is (frozen? #(core/release-world! b)) "release-world! is refused")
        (is (frozen? #(core/close-world! w b)) "a close request is refused")
        (is (not (core/released? b)) "the basis stays an anchor until S9")
@@ -554,7 +554,7 @@
                            (do (deliver kid child)
                                (try (core/send-world! child #(reset! ran true)) :accepted
                                     (catch clojure.lang.ExceptionInfo e
-                                      (if (:spindel/released (ex-data e)) :refused (throw e)))))
+                                      (if (= ::core/released (:type (ex-data e))) :refused (throw e)))))
                            :child))))))
          child (deref kid 2000 nil)]
      (is @fired "the insertion failed")

@@ -60,7 +60,7 @@ Calling `stop!` removes the observation. Keep the `doubled` handle to ask for an
       (let [at-fork (sp/value child-doubled)]
         (sp/write! child-counter 7)
         [(sp/value doubled) at-fork (sp/value child-doubled)]))
-    (finally (sp/discard! child))))
+    (finally (sp/release-world! child))))
 ;; => [10 8 14]
 ```
 

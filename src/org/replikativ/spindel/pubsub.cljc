@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.pubsub
+(ns ^:no-doc org.replikativ.spindel.pubsub
   "Publish/subscribe over streams (C0, core.async's structure over
    values). A position is already a tap: every reader holding one sees every
    element, and reading consumes nothing. `pub` routes a source into one
@@ -16,15 +16,17 @@
         (when p
           (if-let [[v nx] (await p)] [[tag v] nx] [[tag end] nil]))))
 
-(defn pub
+(defn ^:no-doc pub
   "A router over the source position `src`: it reads each element once,
    evaluates `(topic-fn v)` once and appends `v` to that topic's stream
-   (with `{:multi true}`, `topic-fn` returns a collection of topics). Topic
+   (with `{:multi? true}`, `topic-fn` returns a collection of topics). Topic
    streams are created on the first `sub` and end when the source ends or
-   the router's owner closes. Returns the pub."
+   the router's owner closes. Returns the pub. An unknown option is refused
+   before the router starts; a key given as nil is omitted."
   ([src topic-fn] (pub src topic-fn {}))
-  ([src topic-fn {:keys [multi]}]
-   (let [ctl (engine/stream)
+  ([src topic-fn opts]
+   (let [{:keys [multi?]} (engine/options :pub #{:multi?} opts)
+         ctl (engine/stream)
          ;; the router starts where `pub` returns: a sub issued before its
          ;; first slice is not missed
          ctl-pos (engine/position ctl)
@@ -44,12 +46,12 @@
                          :src (if (identical? end x)
                                 (do (doseq [s (vals topics)] (engine/close! s))
                                     (recur nil cp topics))
-                                (do (doseq [t (if multi (topic-fn x) [(topic-fn x)])]
+                                (do (doseq [t (if multi? (topic-fn x) [(topic-fn x)])]
                                       (when-let [s (get topics t)] (engine/append! s x)))
                                     (recur nx cp topics))))))))]
      {:ctl ctl :router router})))
 
-(defn sub
+(defn ^:no-doc sub
   "A deferred of a position at the tail of `topic`'s stream in pub `p`:
    the subscriber sees the elements routed after the router handled the
    subscription. In a body: `(await (sub p topic))`."

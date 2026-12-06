@@ -33,7 +33,7 @@
 
 (defn- refusal [f]
   (try (f) :accepted
-       (catch clojure.lang.ExceptionInfo e (or (:spindel/invalid (ex-data e)) :refused))))
+       (catch clojure.lang.ExceptionInfo e (or (:reason (ex-data e)) :refused))))
 
 ;; ---------------------------------------------------------------------------
 ;; 1. World isolation
@@ -66,7 +66,7 @@
   `(core/with-world ~w
      (core/value (task (try ~form :accepted
                             (catch clojure.lang.ExceptionInfo e#
-                              (or (:spindel/invalid (ex-data e#)) :refused))))
+                              (or (:reason (ex-data e#)) :refused))))
                  3000 ::timeout)))
 
 (deftest a-watch-through-a-foreign-handle-is-refused
@@ -383,7 +383,7 @@
       (core/with-world b (task (deliver inner (task (core/await gate))) (core/await gate)))
       (let [k (deref inner 2000 ::timeout)
             kid (aget ^objects (row k) rw/ID)
-            root-id #(aget ^objects (core/root-scope %) rw/ID)
+            root-id #(aget ^objects (engine/root-scope %) rw/ID)
             settle #(core/host-call! % (fn [] nil))
             owner #(get-in (verify/projection b) [:tasks kid :owner])
             _ (do (settle a) (settle b))
@@ -394,7 +394,7 @@
         (is (core/handle? k) "the fixture: a running task")
         (is (= (root-id a) (root-id b)) "the fixture: the two root scopes share their ID")
         (is (not= (root-id b) parent-scope) "the fixture: K is owned by its parent's run scope")
-        (core/detach! k (core/root-scope a))
+        (core/detach! k (engine/root-scope a))
         (settle b)
         (is (= [{:item [:detach kid (root-id a)] :accepted false}]
                (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) n)))
@@ -402,7 +402,7 @@
         (is (= before-b (verify/projection b)) "B unchanged")
         (is (= before-a (verify/projection a)) "A unchanged")
         (let [m (count (verify/log b))]
-          (core/detach! k (core/root-scope b))
+          (core/detach! k (engine/root-scope b))
           (settle b)
           (is (= [{:item [:detach kid (root-id b)] :accepted true}]
                  (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) m)))
@@ -439,7 +439,7 @@
                                 (nil? @interloper))
                        (let [[_ r] (daemon #(try (core/unseal! child) (core/write! cs 99) :written
                                                  (catch clojure.lang.ExceptionInfo e
-                                                   (if (:spindel/released (ex-data e)) :refused (throw e)))))]
+                                                   (if (= ::core/released (:type (ex-data e))) :refused (throw e)))))]
                          (reset! interloper r)
                          ;; give it the time to commit, if it can
                          (deref r 300 nil)))
@@ -536,7 +536,7 @@
       (let [v (release-after-admission a #(deref (future (try (core/transfer! b a)
                                                               (catch clojure.lang.ExceptionInfo e (ex-data e))))
                                                  5000 ::timeout))]
-        (is (or (boolean? v) (:spindel/released v)) (str v)))))
+        (is (or (boolean? v) (= ::core/released (:type v))) (str v)))))
   (doseq [[op subscribe] [[:observe! core/observe!] [:value-async core/value-async]]]
     (testing (str (name op) ": the callback receives the release")
       (let [r (core/world {:inline? false})
@@ -546,7 +546,7 @@
         (release-after-admission c #(subscribe (core/in-world c s) (fn [v err?] (deliver p [v err?]))))
         (let [[v err?] (deref p 5000 [::timeout])]
           (is (true? err?))
-          (is (:spindel/released (ex-data v)) (str v)))))))
+          (is (= ::core/released (:type (ex-data v))) (str v)))))))
 
 (defn- reservations [w]
   (bit-and (hs/submit-word (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-count))
@@ -596,9 +596,9 @@
                           (deref @s-call 5000 nil)
                           (let [closed (close a)]
                             (reset! r-call (future (reset! r-thread (Thread/currentThread))
-                                                   (try (core/host! c (fn [] :ran)) :accepted
+                                                   (try (engine/host! c (fn [] :ran)) :accepted
                                                         (catch clojure.lang.ExceptionInfo e
-                                                          (if (:spindel/released (ex-data e)) :released e)))))
+                                                          (if (= ::core/released (:type (ex-data e))) :released e)))))
                             ;; R refused, or (entering a closed word) about to take its count back
                             (within-5s #(or (realized? r-at-undo) (future-done? @r-call)))
                             closed))
@@ -634,7 +634,7 @@
     (within-5s #(do (run!) (realized? p)))
     (let [[v err?] (deref p 0 [::timeout])]
       (is (true? err?))
-      (is (:spindel/released (ex-data v)) (str v)))
+      (is (= ::core/released (:type (ex-data v))) (str v)))
     (is (= [[:write nil]] (mapv #(vec (take 2 (:item %))) (refused-entries w :write))))
     (is (= 1 (count (refused-entries w :create-source-top))))))
 
@@ -678,7 +678,7 @@
         ;; and queued again after x's gate, where the enqueue fails
         (core/observe! xs (fn [v _]
                             (when (= 1 v)
-                              (core/host! a (fn [] (reset! fail-next true) nil)))))
+                              (engine/host! a (fn [] (reset! fail-next true) nil)))))
         (with-redefs [hs/mpsc-add! (fn [q y]
                                      (if (and (identical? q (aget ^objects a (int rw/W-INGRESS)))
                                               (compare-and-set! fail-next true false))
@@ -742,9 +742,9 @@
                       (deliver admitted true)
                       (deref go 5000 nil)))]
       (let [call (future (reset! sub (Thread/currentThread))
-                         (try (core/host! c (fn []
-                                              (core/on-complete c (fn [] (deliver cb-running true) (deref block 10000 nil)))
-                                              (throw (ex-info "item" {::item true}))))
+                         (try (engine/host! c (fn []
+                                                (core/on-complete c (fn [] (deliver cb-running true) (deref block 10000 nil)))
+                                                (throw (ex-info "item" {::item true}))))
                               (catch clojure.lang.ExceptionInfo e (if (::item (ex-data e)) :threw e))))]
         (is (deref admitted 5000 false))
         @(future (core/release-world! c))
@@ -780,9 +780,9 @@
                       (throw (ex-info "enqueue fault" {::fault true})))
                     (add q x))]
       (let [call (future (reset! sub (Thread/currentThread))
-                         (try (core/host! c (fn [] :ran)) :accepted
+                         (try (engine/host! c (fn [] :ran)) :accepted
                               (catch clojure.lang.ExceptionInfo e
-                                (cond (:spindel/released (ex-data e)) :released (::fault (ex-data e)) :fault :else e))))]
+                                (cond (= ::core/released (:type (ex-data e))) :released (::fault (ex-data e)) :fault :else e))))]
         (is (deref entered 5000 false))
         @(future (core/release-world! c))
         (is (within-5s #(finish-deferred? c)) "the finish waits for the host!")
@@ -813,7 +813,7 @@
           (is (within-5s #(do (run!) (realized? p))))
           (let [[v err?] (deref p 0 [::timeout])]
             (is (true? err?))
-            (is (:spindel/released (ex-data v)) (str (ex-data v))))
+            (is (= ::core/released (:type (ex-data v))) (str (ex-data v))))
           (core/abandon! (first @pubs))
           (run!))))))
 
@@ -842,18 +842,18 @@
         armed (atom false) deferred (atom nil)
         parked (promise) unpark (promise)
         call (future
-               (core/host! a (fn []
-                               (core/observe-close! op (fn [_] (deliver parked true) (deref unpark 10000 nil)))
-                               (reset! armed true)
-                               (with-redefs [hs/mpsc-add!
-                                             (fn [q y]
-                                               (when (and (identical? q (aget ^objects b (int rw/W-INGRESS)))
-                                                          (compare-and-set! armed true false))
-                                                 @(future (core/release-world! b))
-                                                 (reset! deferred (within-5s #(finish-deferred? b))))
-                                               (add q y))]
-                                 (core/send-world! b (fn [] nil)))
-                               :sent)))]
+               (engine/host! a (fn []
+                                 (core/observe-close! op (fn [_] (deliver parked true) (deref unpark 10000 nil)))
+                                 (reset! armed true)
+                                 (with-redefs [hs/mpsc-add!
+                                               (fn [q y]
+                                                 (when (and (identical? q (aget ^objects b (int rw/W-INGRESS)))
+                                                            (compare-and-set! armed true false))
+                                                   @(future (core/release-world! b))
+                                                   (reset! deferred (within-5s #(finish-deferred? b))))
+                                                 (add q y))]
+                                   (core/send-world! b (fn [] nil)))
+                                 :sent)))]
     (is (deref parked 5000 false) "A's callback runs, and parks, after the gate")
     (is (not @armed) "the race was forced")
     (is (true? @deferred) "B's finish waited for the send")
@@ -879,11 +879,11 @@
                                   (catch Exception e e))))
         reply (promise) nested (promise)]
     (is (within-5s #(not (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))) "the merge's item waits")
-    (let [call (future (core/host! a (fn []
-                                       (core/observe-close! op (fn [_] (deliver reply (deref merge-call 3000 ::timeout))))
-                                       (core/host! c1 (fn [] nil))
-                                       (deliver nested (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))
-                                       :entered)))]
+    (let [call (future (engine/host! a (fn []
+                                         (core/observe-close! op (fn [_] (deliver reply (deref merge-call 3000 ::timeout))))
+                                         (engine/host! c1 (fn [] nil))
+                                         (deliver nested (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))
+                                         :entered)))]
       ;; c1's drainer is held until the nested entry took the merge's item
       (is (true? (deref nested 5000 false)) "the nested entry took the merge's item")
       (is (within-5s #(do (run!) (realized? reply))) "the callback received a reply")
@@ -901,12 +901,12 @@
         p (core/world)
         c (core/fork! p {:owner p})
         waited (promise)
-        call (future (core/host! c (fn []
-                                     (core/observe-close! op (fn [_]
-                                                               (core/release-world! p)
-                                                               (deliver waited (core/await-complete p 3000 ::timeout))))
-                                     (core/release-world! c)
-                                     :released)))]
+        call (future (engine/host! c (fn []
+                                       (core/observe-close! op (fn [_]
+                                                                 (core/release-world! p)
+                                                                 (deliver waited (core/await-complete p 3000 ::timeout))))
+                                       (core/release-world! c)
+                                       :released)))]
     (is (= :released (deref call 10000 ::timeout)))
     (is (true? (deref waited 10000 ::none)) "P completed while the callback waited")
     (is (within-5s #(core/complete? c)))))
@@ -918,7 +918,7 @@
   ;; while the callback parks.
   (let [w (core/world)
         parked (promise) unpark (promise)]
-    (core/host! w (fn [] (core/on-complete w (fn [] (deliver parked true) (deref unpark 10000 nil))) nil))
+    (engine/host! w (fn [] (core/on-complete w (fn [] (deliver parked true) (deref unpark 10000 nil))) nil))
     (let [waiter (future (core/await-complete w 3000 ::timeout))]
       (is (within-5s #(= 2 (count (aget ^objects w (int rw/W-COMPLETE-SUBS))))) "both are registered")
       (let [release (future (core/release-world! w))]
@@ -946,7 +946,7 @@
                    (.add w))
               _ (hs/mpsc-add! (aget ^objects w (int rw/W-INGRESS)) (fn [] (deliver drained true)))
               call (future (if forwarded?
-                             (core/host! a (fn [] (run-after! cs) :ok))
+                             (engine/host! a (fn [] (run-after! cs) :ok))
                              (do (run-after! cs) :ok)))]
           (is (deref parked 5000 false) "the action parks")
           (is (deref engine-ran 5000 false) "the EngineAfter entry ran")
@@ -973,11 +973,11 @@
                      (swap! seen conj
                             [old new (aget ^objects (engine/row-of second-signal) rw/X-VALUE)
                              (try
-                               (core/host! child #(do (core/unseal! child)
-                                                      (core/write! child-first :late)
-                                                      :written))
+                               (engine/host! child #(do (core/unseal! child)
+                                                        (core/write! child-first :late)
+                                                        :written))
                                (catch clojure.lang.ExceptionInfo e
-                                 (if (:spindel/released (ex-data e)) :released e)))])))
+                                 (if (= ::core/released (:type (ex-data e))) :released e)))])))
         (add-watch second-signal ::second (fn [_ _ old new] (swap! seen conj [old new])))
         (is (true? (core/merge! parent child)))
         (is (= [[:old-first :new-first :new-second :released] [:old-second :new-second]] @seen))
@@ -995,7 +995,7 @@
         fsigs (vec (for [[i fs] (map-indexed vector forks)] (mapv #(core/in-world % (sigs i)) fs)))
         failures (atom [])
         ok? (fn [e] (and (instance? clojure.lang.ExceptionInfo e)
-                         (some #(contains? (ex-data e) %) [:spindel/released :spindel/sealed :spindel/invalid])))
+                         (contains? #{::core/released ::core/sealed ::core/invalid} (:type (ex-data e)))))
         guarded (fn [f] (try (f) (catch Throwable e (when-not (ok? e) (swap! failures conj e)))))]
     ;; nested entries: a callback of each fork of the first family writes into
     ;; a fork of the second (one direction: no write ping-pong between them)

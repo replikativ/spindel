@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.dom.foreign
+(ns ^:no-doc org.replikativ.spindel.dom.foreign
   "Foreign nodes: a container element whose children an
   external library manages (TipTap, CodeMirror, a video player), not the
   vdom.
@@ -31,7 +31,7 @@
   (update vnode :attrs merge (dissoc opts :tag :key :on-mount :on-unmount)))
 
 #?(:clj
-   (defmacro foreign-node
+   (defmacro ^:no-doc foreign-node
      "A foreign-node container, addressed like any element at this form's
       location. `opts`: :tag (default :div), :on-mount (fn [el]),
       :on-unmount (fn [_]), :key, and the container's attrs. Children are

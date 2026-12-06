@@ -419,7 +419,7 @@
    (fn [env]
      (let [v (core/signal (vnode 0))
            {:keys [state] :as ctl} (fx/render! env v)]
-       (core/host! (:w env) #(do (reset! v (vnode 1)) (reset! v (vnode 2))))
+       (engine/host! (:w env) #(do (reset! v (vnode 1)) (reset! v (vnode 2))))
        (fx/settle! env)
        (is (= 2 (render/revision state)) "two deliveries, one commit")
        (is (= [[:div {:id "v2"} "2"]] (dom env)) "of the newest")
@@ -450,13 +450,13 @@
             node (fn [i] (el/div {:id (str "v" i) :on-commit (fn [_] (swap! commits conj i) nil)} (str i)))
             v (core/signal (node 0))
             {:keys [state] :as ctl} (fx/render! env v)]
-        (core/host! (:w env) #(dotimes [i 10] (reset! v (node (inc i)))))
+        (engine/host! (:w env) #(dotimes [i 10] (reset! v (node (inc i)))))
         (fx/settle! env)
         (is (= [0 10] @commits) "the mount receives the newest pending tree")
         (is (= [[:div {:id "v10"} "10"]] (dom env)) "the final committed tree is the newest delivery")
         (is (= 2 (render/revision state)))
         (fx/unmount! env ctl)
-        (core/host! (:w env) #(dotimes [i 10] (reset! v (node (+ 20 i)))))
+        (engine/host! (:w env) #(dotimes [i 10] (reset! v (node (+ 20 i)))))
         (fx/settle! env)
         (is (= [0 10] @commits) "no commit after :unmount!")
         (is (empty? (fx/leftovers env state)))))))
@@ -473,7 +473,7 @@
        (core/observe! s (fn [x _] (swap! seen conj x)))
        (core/observe! dc (fn [x _] (when x (swap! deltas conj x))))
        (fx/settle! env)
-       (core/host! (:w env) #(do (ic/swap-recording-deltas! s conj :a) (ic/swap-recording-deltas! s conj :b)))
+       (engine/host! (:w env) #(do (ic/swap-recording-deltas! s conj :a) (ic/swap-recording-deltas! s conj :b)))
        (fx/settle! env)
        (is (= [[] [:a :b]] @seen) "a plain observer sees the latest pending value")
        (is (= [[{:delta :add :path [0] :value :a} {:delta :add :path [1] :value :b}]] @deltas)
@@ -492,19 +492,19 @@
              deliver! (fn [x err?] (#'render/deliver! state x err?))
              boom (ex-info "boom" {})]
          (testing "error then success in one batch: a commit, no overlay"
-           (core/host! w #(do (deliver! boom true) (deliver! (vnode 1) false)))
+           (engine/host! w #(do (deliver! boom true) (deliver! (vnode 1) false)))
            (fx/settle! env)
            (is (= 2 (render/revision state)))
            (is (nil? (render/error state))))
          (testing "success then error: the overlay, the last frame kept"
-           (core/host! w #(do (deliver! (vnode 2) false) (deliver! boom true)))
+           (engine/host! w #(do (deliver! (vnode 2) false) (deliver! boom true)))
            (fx/settle! env)
            (is (= 2 (render/revision state)))
            (is (= boom (render/error state)))
            (is (= [[:div {:id "v1"} "1"]] (dom env)))
            (is (= :mounted (render/phase state))))
          (testing "::released with a flush posted: stopped, the flush does nothing"
-           (core/host! w #(do (deliver! (vnode 3) false) (deliver! (core/released-ex) true)))
+           (engine/host! w #(do (deliver! (vnode 3) false) (deliver! (engine/released-ex) true)))
            (fx/settle! env)
            (is (= :stopped (render/phase state)))
            (is (= 2 (render/revision state))))
@@ -545,12 +545,12 @@
                 ;; handle drop can. Both callbacks fit; the flush is the next item.
                 worker (future
                          (try
-                           (core/host! w
-                                       #(do (deliver ctl (render/render! :container root (:discharge mock)))
-                                            (core/value-async root
-                                                              (fn [x _]
-                                                                (deliver read-result x)
-                                                                (wait-for empty-poll)))))
+                           (engine/host! w
+                                         #(do (deliver ctl (render/render! :container root (:discharge mock)))
+                                              (core/value-async root
+                                                                (fn [x _]
+                                                                  (deliver read-result x)
+                                                                  (wait-for empty-poll)))))
                            true
                            (finally (deliver handed-off (.size q)))))]
             (try

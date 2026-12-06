@@ -168,7 +168,7 @@
   ;; Facade review round 5: with no world selected, `sequence` of a pending
   ;; alias reads the alias's home twice: `handle-kind`, then the world of the
   ;; wrapper. A completion in between cleared the anchor, and the wrapper's
-  ;; creation failed with {:spindel/invalid :aseq :actual :nil} instead of
+  ;; creation failed with an `::sp/invalid` `:aseq` refusal (`:actual :nil`) instead of
   ;; the release error callers handle (spec H2, release). Forced: the world
   ;; is released and completes right after `handle-kind` read its home.
   (let [held (java.util.concurrent.LinkedBlockingQueue.)
@@ -189,7 +189,7 @@
                                          k))]
       (let [e (try (sp/sequence a) nil (catch clojure.lang.ExceptionInfo e e))]
         (is (true? @forced) "the fixture: the home completed between the two reads")
-        (is (:spindel/released (ex-data e)) (str "the release error, not " (ex-data e)))))))
+        (is (= ::sp/released (:type (ex-data e))) (str "the release error, not " (ex-data e)))))))
 
 (deftest a-queued-position-is-its-own-sequence
   (let [hold? (atom true)
@@ -216,7 +216,7 @@
     (try
       (let [p (sp/with-world a (sp/from-coll [17]))]
         (doseq [f [#(sp/sequence p) #(sp/map identity p) #(sp/take 0 p)]]
-          (is (= :lineage (:spindel/invalid (try (sp/with-world b (f)) nil (catch Exception e (ex-data e)))))))
+          (is (= :lineage (:reason (try (sp/with-world b (f)) nil (catch Exception e (ex-data e)))))))
         (is (= [17] (sp/with-world a (sp/value (sp/into [] (sp/map identity p)) 2000 ::timeout)))))
       (finally (sp/release-world! a) (sp/release-world! b)))))
 
@@ -231,10 +231,10 @@
     (try
       (sp/release-world! w)
       (is (wait-until #(nil? (engine/anchor-world p))) "its world completed")
-      (is (:spindel/released (try (sp/sequence p) nil (catch Exception e (ex-data e))))
+      (is (= ::sp/released (:type (try (sp/sequence p) nil (catch Exception e (ex-data e)))))
           "no world selected: refused at construction")
-      (is (= :lineage (:spindel/invalid (try (sp/with-world before (sp/sequence p)) nil
-                                             (catch Exception e (ex-data e)))))
+      (is (= :lineage (:reason (try (sp/with-world before (sp/sequence p)) nil
+                                    (catch Exception e (ex-data e)))))
           "a fork made before the position does not inherit it")
       (is (= [2] (sp/with-world after (sp/value (sp/into [] (sp/drop 1 p)) 2000 ::timeout)))
           "a fork made after it inherits it, also once its own world completed")

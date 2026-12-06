@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.dom.discharge
+(ns ^:no-doc org.replikativ.spindel.dom.discharge
   "The discharge protocol: how a commit applies vdom changes to a target.
 
   Adapters implement `PDischarge` (the browser adapter `dom.browser` and
@@ -23,75 +23,75 @@
 ;; Discharge Protocol
 ;; =============================================================================
 
-(defprotocol PDischarge
+(defprotocol ^:no-doc PDischarge
   "Protocol for discharging vdom changes to an external target."
 
-  (create-element! [this vnode]
+  (^:no-doc create-element! [this vnode]
     "Create a new element from vnode. Returns target-specific element reference.")
 
-  (create-text! [this text-content]
+  (^:no-doc create-text! [this text-content]
     "Create a new text node. Returns target-specific reference.")
 
-  (set-attribute! [this el attr-name attr-value]
+  (^:no-doc set-attribute! [this el attr-name attr-value]
     "Set an attribute on element.")
 
-  (remove-attribute! [this el attr-name]
+  (^:no-doc remove-attribute! [this el attr-name]
     "Remove an attribute from element.")
 
-  (append-child! [this parent child]
+  (^:no-doc append-child! [this parent child]
     "Append child element to parent.")
 
-  (insert-child! [this parent child index]
+  (^:no-doc insert-child! [this parent child index]
     "Insert child element at index in parent.")
 
-  (remove-child! [this parent index]
+  (^:no-doc remove-child! [this parent index]
     "Remove child at index from parent.")
 
-  (replace-child! [this parent new-child index]
+  (^:no-doc replace-child! [this parent new-child index]
     "Replace child at index with new-child.")
 
-  (move-child! [this parent from-idx to-idx]
+  (^:no-doc move-child! [this parent from-idx to-idx]
     "Move child from one index to another within parent.
      Efficiently repositions DOM node without remove+add.")
 
-  (child-index-of [this parent child]
+  (^:no-doc child-index-of [this parent child]
     "Return the position of `child` in `parent`'s child list, or nil
      when `child` is not a direct child. Used by apply-seq-diff! to
      compute fragment offsets within a parent that also carries
      sibling elements.")
 
-  (set-text-content! [this el text]
+  (^:no-doc set-text-content! [this el text]
     "Set text content of a text node.")
 
-  (get-element [this addr]
+  (^:no-doc get-element [this addr]
     "Get the target element by address keyword (from element map).")
 
-  (set-element! [this addr el]
+  (^:no-doc set-element! [this addr el]
     "Store element reference by address keyword.")
 
-  (remove-element! [this addr]
+  (^:no-doc remove-element! [this addr]
     "Drop the element reference for an address keyword. Called when an
      address is unmounted, so the discharge's addr→element registry does
      not retain detached DOM nodes for the lifetime of the tree.")
 
-  (remove-children-range! [this parent start-idx count]
+  (^:no-doc remove-children-range! [this parent start-idx count]
     "Remove multiple children starting at index. Default: call remove-child! in loop.")
 
-  (insert-children! [this parent children start-idx]
+  (^:no-doc insert-children! [this parent children start-idx]
     "Insert multiple children starting at index. Default: call insert-child! in loop."))
 
 ;; =============================================================================
 ;; Default implementations for batch operations
 ;; =============================================================================
 
-(defn default-remove-children-range!
+(defn ^:no-doc default-remove-children-range!
   "Default implementation: remove children one by one from end to start."
   [discharge parent start-idx n]
   ;; Remove from end to preserve indices
   (doseq [i (reverse (range start-idx (+ start-idx n)))]
     (remove-child! discharge parent i)))
 
-(defn default-insert-children!
+(defn ^:no-doc default-insert-children!
   "Default implementation: insert children one by one."
   [discharge parent children start-idx]
   (doseq [[offset child] (map-indexed vector children)]
@@ -113,7 +113,7 @@
 ;; where siblings share source-loc + parent-addr + slot-index. The collision
 ;; silently corrupts the DOM (later child deltas resolve to whichever vnode
 ;; won set-element! last), so we error loudly when it happens.
-(def ^:dynamic *rendered-addrs* nil)
+(def ^:no-doc ^:dynamic *rendered-addrs* nil)
 
 (defn- vnode-fingerprint
   "Return a small, log-friendly summary of a vnode to help locate collisions."
@@ -142,22 +142,22 @@
 ;; a fixture enables COLLECTION and each test asserts it drained empty — so a
 ;; regression in either invariant fails the suite instead of scrolling by.
 
-(defonce integrity-violations
+(defonce ^:no-doc integrity-violations
   ;; nil = collection off (production); a vector = collecting (tests).
   (atom nil))
 
-(defn record-violation!
+(defn ^:no-doc record-violation!
   "Record an integrity violation when collection is enabled. Returns nil."
   [kind data]
   (swap! integrity-violations #(when % (conj % {:kind kind :data data})))
   nil)
 
-(defn collect-violations!
+(defn ^:no-doc collect-violations!
   "Enable collection (call from a test fixture's :before)."
   []
   (reset! integrity-violations []))
 
-(defn drain-violations!
+(defn ^:no-doc drain-violations!
   "Return everything collected and reset the collector (still enabled).
    Tests assert this is empty as their final check."
   []
@@ -182,7 +182,7 @@
       (swap! logged conj addr)
       true)))
 
-(defn register-addr!
+(defn ^:no-doc register-addr!
   "Register an address as claimed during this render pass.
   Logs an error the first time we see a given collision address (across the
   process lifetime); thereafter the same colliding address is silent so the
@@ -218,7 +218,7 @@
 ;; commit walk recurses into address-equal children itself.
 ;; =============================================================================
 
-(defn reconcilable?
+(defn ^:no-doc reconcilable?
   "True if old-vnode and new-vnode can be reconciled into the same DOM
    element — same shape, same address, same key, same tag.
 
@@ -296,7 +296,7 @@
 ;; structure if profiling demands it.
 ;; =============================================================================
 
-(declare reconcilable?)
+(declare ^:no-doc reconcilable?)
 
 (defn- doomed-prev?
   "Prev-position i is doomed iff π(i) ≥ size-after."
@@ -344,7 +344,7 @@
           (child-index-of discharge parent-el first-el)))
       0))
 
-(defn apply-seq-diff!
+(defn ^:no-doc apply-seq-diff!
   "Apply a SequenceAlgebra diff to the DOM children of `parent-el`.
 
    `prev-vnodes` is the ordered vector of vnodes that produced the
@@ -469,7 +469,7 @@
 ;; Child Delta Application
 ;; =============================================================================
 
-(defn apply-child-delta!
+(defn ^:no-doc apply-child-delta!
   "Apply a single child delta of the commit walk's slot reconciliation."
   [discharge el delta]
   (case (:delta delta)
@@ -627,7 +627,7 @@
 ;; Initial Render (create all elements)
 ;; =============================================================================
 
-(defn render-initial!
+(defn ^:no-doc render-initial!
   "Render entire vdom tree to target for initial mount.
 
   Creates all elements and stores references. Returns the subtree's root

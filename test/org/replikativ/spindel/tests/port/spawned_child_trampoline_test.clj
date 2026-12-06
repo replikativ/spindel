@@ -125,9 +125,9 @@
   ;; The equivalent is discarding a fork. A repeated discard should
   ;; settle harmlessly, as the old scope's discard did. Use offload for H4.
   (let [child (core/fork! (core/current-world))]
-    (core/discard! child)
+    (core/release-world! child)
     (is (= 3 (h/result (spin (loop [i 0]
                                (if (< i 3)
-                                 (do (core/offload (fn [] (core/discard! child)))
+                                 (do (core/offload (fn [] (core/release-world! child)))
                                      (recur (inc i)))
                                  i))))))))

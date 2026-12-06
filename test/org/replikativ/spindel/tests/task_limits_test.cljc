@@ -16,25 +16,27 @@
      (when r [(rw/g r rw/R-EIDX) (rw/g r rw/R-CURSOR)])]))
 
 (def ^:private rejected-options
-  [[{:limits {:work-units 0}} :limits-unavailable]
-   [{:fork-local true :limits {:retained-units 9007199254740991 :timeout-ms 0}} :limits-unavailable]
-   [{:limits {}} :invalid-limits]
-   [{:limits []} :invalid-limits]
-   [{:limits false} :invalid-limits]
-   [{:limits {:timeout-ms nil}} :invalid-limits]
-   [{:limits {:timeout-ms 0.5}} :invalid-limits]
-   [{:limits {:work-units -1}} :invalid-limits]
-   [{:limits {:retained-units 9007199254740992}} :invalid-limits]
-   [{:fork-local true :limits {:unknown 1}} :invalid-limits]
-   [{:unknown 1 :limits {:work-units 0}} nil]])
+  [[{:limits {:work-units 0}} {:limits :unavailable}]
+   [{:fork-local? true :limits {:retained-units 9007199254740991 :timeout-ms 0}} {:limits :unavailable}]
+   [{:limits {}} {:limits :invalid}]
+   [{:limits []} {:limits :invalid}]
+   [{:limits false} {:limits :invalid}]
+   [{:limits {:timeout-ms nil}} {:limits :invalid}]
+   [{:limits {:timeout-ms 0.5}} {:limits :invalid}]
+   [{:limits {:work-units -1}} {:limits :invalid}]
+   [{:limits {:retained-units 9007199254740992}} {:limits :invalid}]
+   [{:fork-local? true :limits {:unknown 1}} {:limits :invalid}]
+   [{:unknown 1 :limits {:work-units 0}} {:reason :unknown-option :op :task-with :key :unknown}]
+   ;; Q2: the old spelling is an unknown option, not a silent no-op
+   [{:fork-local true} {:reason :unknown-option :op :task-with :key :fork-local}]])
 
 (defn- check-refusals [w]
-  (doseq [[opts reason] rejected-options]
+  (doseq [[opts refusal] rejected-options]
     (let [before (admission-state w)
           started (atom false)
           actual (try (task-with opts (reset! started true))
                       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (ex-data e)))]
-      (is (= (cond-> {:spindel/invalid :task-with} reason (assoc :reason reason)) actual) (pr-str opts))
+      (is (= (merge {:type ::core/invalid :reason :task-with} refusal) actual) (pr-str opts))
       (is (= before (admission-state w)) (pr-str opts))
       (is (false? @started) (pr-str opts)))))
 
@@ -45,7 +47,7 @@
       (let [checks (task
                     (check-refusals w)
                     (let [base (task-with {} :omitted)
-                          child (task-with {:fork-local true :limits nil} :nil)]
+                          child (task-with {:fork-local? true :limits nil} :nil)]
                       [(core/fork-local? base) (core/fork-local? child)]))
             omitted (task-with {} :omitted)
             nil-limit (task-with {:limits nil} :nil)

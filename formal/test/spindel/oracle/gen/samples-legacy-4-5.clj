@@ -4,6 +4,7 @@
 (ns samples-legacy-4-5
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await spin track take!]]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
@@ -58,7 +59,7 @@
           t2 (task (core/with-scope
                      (task (await d))
                      (let [b (task (await d))]
-                       (core/detach! b (core/root-scope (core/current-world)))
+                       (impl/detach-to! b (impl/root-scope (core/current-world)))
                        (await (task :x))
                        b)))
           b (core/value t2 2000 :timeout)]

@@ -128,9 +128,9 @@
 (defn- result [v error?]
   (if error?
     [:error (cond (core/cancelled? v) :cancelled
-                  (:spindel/released (ex-data v)) :released
-                  (:spindel/forked (ex-data v)) :forked
-                  (:spindel/cycle (ex-data v)) :cycle
+                  (= ::core/released (:type (ex-data v))) :released
+                  (= ::core/forked (:type (ex-data v))) :forked
+                  (= [::core/invalid :cycle] ((juxt :type :reason) (ex-data v))) :cycle
                   :else {:message (ex-message v) :data (ex-data v)})]
     [:ok v]))
 
@@ -188,7 +188,7 @@
      :effects (max (+ width 2) (max-arg #{:chain-reader} #(+ 2 (* 2 (count (first %))))))}))
 
 (def ^:private cross-refusals
-  "The refusal (`:spindel/invalid`) each cross-family host operation must
+  "The refusal (`::core/invalid`, its `:reason`) each cross-family host operation must
    raise, changing neither world (§8.1 handle lineage, Z#74)."
   {:in-world :lineage :resolve-ref :lineage :merge :lineage :transfer :lineage :fork-owner :lineage
    :close-world :close-world :cleanup-operation :cleanup-operation})
@@ -196,7 +196,7 @@
 (defn- refusal-kind [f]
   (try (f) :accepted
        (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
-         (or (:spindel/invalid (ex-data e)) :refused))))
+         (let [d (ex-data e)] (if (= ::core/invalid (:type d)) (:reason d) :refused)))))
 
 (defn- merge-admission
   "L12/§9 for merging the sealed, conflict-free fork `child` into `parent`,
@@ -357,7 +357,7 @@
       (let [s (handle a)
             g (handle b)
             ack (volatile! nil)
-            op (core/cleanup-operation w (@worlds c) (fn [ok err] (vreset! ack [ok err]) nil))
+            op (impl/cleanup-operation w (@worlds c) (fn [ok err] (vreset! ack [ok err]) nil))
             self (volatile! nil)
             t2 (volatile! nil)
             h (spin (let [v (iv/get-new (track s))
@@ -384,7 +384,7 @@
                                          x (task (await g2))]
                                      (vreset! t2 x)
                                      (await g1)
-                                     (core/detach! x (core/root-scope w))
+                                     (impl/detach-to! x (impl/root-scope w))
                                      (await g3)
                                      v))]
                       (await t1)))]
@@ -449,7 +449,7 @@
       :savepoint-cycle-local
       (let [d (handle a)
             self (volatile! nil)
-            lt (task-with {:fork-local true} (await d))
+            lt (task-with {:fork-local? true} (await d))
             h (spin (let [k (task (let [_t (task (await @self))]
                                     [:k (core/savepoint :generated 0)]))]
                       [(await lt) (await k)]))]
@@ -474,14 +474,14 @@
       :task (let [d (handle a)] (out (task (await d))))
       :cleanup-task
       (let [ack (volatile! nil)
-            op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
+            op (impl/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
         (out (task (try b (finally (core/await-finalization op))))))
       ;; T21's wind-down keeps a run executing a finally clause (option C): its run scope and the explicit scope
       ;; around the clause stay open (the explicit scope makes the run scope own a row, so the projection shows it)
       :scoped-cleanup-task
       (let [ack (volatile! nil)
-            op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
+            op (impl/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
         (out (task (core/with-scope (try b (finally (core/await-finalization op)))))))
       ;; a task parked inside an explicit scope, with a finally clause: cancelled, it is done and in cleanup, not yet
@@ -574,7 +574,7 @@
             ev [(evidence w) (evidence other)]
             expected (when (= :detach a)
                        [:detach (aget ^objects (aget ^objects (.-cell ^#?(:clj org.replikativ.spindel.impl.engine.Handle :cljs impl/Handle) @(get-result b)) 0) row/ID)
-                        (aget ^objects (core/root-scope other) row/ID)])
+                        (aget ^objects (impl/root-scope other) row/ID)])
             outcome (refusal-kind
                      (case a
                        :in-world #(core/in-world w (raw b))
@@ -584,7 +584,7 @@
                        :fork-owner #(core/fork! w {:owner other :mergeable? true})
                        :close-world #(core/close-world! w other)
                        :cleanup-operation #(core/cleanup-operation w other (fn [_ _] nil))
-                       :detach #(core/detach! @(get-result b) (core/root-scope other))))
+                       :detach #(core/detach! @(get-result b) (impl/root-scope other))))
             after (counts)
             ^objects log (aget ^objects w row/W-LOG)]
         (put {:outcome outcome
@@ -607,9 +607,9 @@
                                   {:failure {:kind :tooling :event :detach-local :instruction id}})))
             ^objects log (aget ^objects w row/W-LOG)
             n (acount log)]
-        (core/detach! k (core/root-scope w))
+        (core/detach! k (impl/root-scope w))
         (put {:expected [:detach (aget ^objects (aget ^objects (.-cell ^#?(:clj org.replikativ.spindel.impl.engine.Handle :cljs impl/Handle) k) 0) row/ID)
-                         (aget ^objects (core/root-scope w) row/ID)]
+                         (aget ^objects (impl/root-scope w) row/ID)]
               :own (mapv #(select-keys (anth log %) [:item :accepted]) (range n (acount log)))}))
       ;; the fixture of a mergeable fork a with a retired task b its registry retains: b's row with its
       ;; result, and no run of b
@@ -630,7 +630,7 @@
                           :await (await h))
                         :accepted
                         (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
-                          (or (:spindel/invalid (ex-data e)) :refused))))))
+                          (let [d (ex-data e)] (if (= ::core/invalid (:type d)) (:reason d) :refused)))))))
       :release-world (core/release-world! w)
       ;; after a drain, once the new owner of world a was released: a is complete when the transfer `b`
       ;; moved it; when it was skipped (JS, a world that is not inline) its original owner keeps it, live
@@ -661,7 +661,8 @@
           :dispose (core/dispose! pub)))
       ;; S3 of a disposed publication is refused (the basis is gone)
       :instantiate-disposed (put (try (core/instantiate (get-result a)) :instantiated
-                                      (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e)))))
+                                      (catch #?(:clj Exception :cljs :default) e
+                                        (let [d (ex-data e)] (when (= ::core/invalid (:type d)) (:reason d))))))
       (:observer-value :join-count :fence) nil)))
 
 (defn- check! [failures {:keys [results]} {:keys [id op args world]}]
@@ -944,7 +945,7 @@
                               (when (#{:completed :detach-local :publication :observer-value :finish-cleanup :fail-cleanup :fork-after-cleanup :fork-effect-world :change :rerun} op) (drain! scheduler))
                               (let [w (@worlds world)
                                     reply (volatile! nil)]
-                                (core/host! w (fn []
+                                (impl/host! w (fn []
                                                 (core/with-world w
                                                   (vreset! reply
                                                            (try

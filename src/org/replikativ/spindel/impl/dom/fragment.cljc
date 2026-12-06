@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.dom.fragment
+(ns ^:no-doc org.replikativ.spindel.impl.dom.fragment
   "KeyedFragment, the representation of a keyed list in the vdom.
 
   `ifor-each` returns a KeyedFragment of the rendered item vnodes; the
@@ -10,7 +10,7 @@
 ;; KeyedFragment Record
 ;; =============================================================================
 
-(defrecord KeyedFragment
+(defrecord ^:no-doc KeyedFragment
            [items   ; Vector of vnodes
             deltas] ; Vector of deltas (internal to this fragment)
 
@@ -18,6 +18,7 @@
   #?(:clj clojure.lang.IDeref :cljs IDeref)
   (#?(:clj deref :cljs -deref) [_]
     items))
+#?(:clj (doseq [v [#'->KeyedFragment #'map->KeyedFragment]] (alter-meta! v assoc :no-doc true)))
 
 ;; =============================================================================
 ;; Constructors
@@ -34,7 +35,7 @@
   ([items deltas]
    (->KeyedFragment items deltas)))
 
-(defn keyed-fragment?
+(defn ^:no-doc keyed-fragment?
   "Check if x is a KeyedFragment."
   [x]
   (instance? KeyedFragment x))
@@ -43,7 +44,7 @@
 ;; Accessors
 ;; =============================================================================
 
-(defn fragment-items
+(defn ^:no-doc fragment-items
   "Get the items vector from a KeyedFragment."
   [fragment]
   (:items fragment))

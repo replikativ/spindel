@@ -29,7 +29,7 @@
                                        (finally
                                          (let [x (iv/get-new (track s))]
                                            (when (= 1 x) (await d))))))]))]
-  (core/observe! c (fn [v err?] (deliver seen [(if err? (:spindel/invalid (ex-data v)) v) err?])))
+  (core/observe! c (fn [v err?] (deliver seen [(if err? (:reason (ex-data v)) v) err?])))
   (assert (= [:finalizer true] (deref seen 2000 :timeout)))
   (core/write! s 1)
   (core/deliver! d :late)
@@ -42,7 +42,7 @@
                          inner (spin (iv/get-new (track s)))]
                      (core/observe! inner (fn [v err?] (when (and (not err?) (= v 1)) (deliver changed v))))
                      [s inner (spin (try (swap! runs inc) :v (finally (await inner))))]))]
-  (core/observe! c (fn [v err?] (deliver seen [(:spindel/invalid (ex-data v)) err?])))
+  (core/observe! c (fn [v err?] (deliver seen [(:reason (ex-data v)) err?])))
   (assert (= [:finalizer true] (deref seen 2000 :timeout)))
   (core/write! s 1)
   (assert (= 1 (deref changed 2000 :timeout)))
@@ -53,7 +53,7 @@
 ;; 65
 (let [acc (atom []) w (vworld acc)
       t (in w #(task (impl/leave-finalizer!) :unreached))
-      r (try (core/value t 2000 :timeout) (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))]
+      r (try (core/value t 2000 :timeout) (catch clojure.lang.ExceptionInfo e (:op (ex-data e))))]
   (assert (= :finally-leave r) "the task fails with the refusal")
   (finish! 65 w acc))
 

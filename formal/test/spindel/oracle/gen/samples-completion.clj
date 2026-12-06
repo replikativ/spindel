@@ -13,10 +13,10 @@
 ;;   creation-captures.edn        a computation re-creating a child computation and a task with a
 ;;                                fresh but equal String capture (:equal adoption, :equal
 ;;                                re-spawn), and with a different one (:changed adoption).
-;;   completion-closed.edn        a fresh (core/closed-ex) per run, with the I15 delivery witnesses:
+;;   completion-closed.edn        a fresh (impl/closed-ex) per run, with the I15 delivery witnesses:
 ;;                                distinct objects on the control channel (ctl 2, value 2), both
 ;;                                completions :changed (the model takes the recorded decision).
-;;   completion-cancelled.edn     the same with (core/cancelled-ex :test) (ctl 1, value 1).
+;;   completion-cancelled.edn     the same with (impl/cancelled-ex :test) (ctl 1, value 1).
 ;;   completion-throwing-lazy.edn   a fresh lazy seq whose realization throws: the rerun's cutoff
 ;;                                throws, a failed cutoff publishes as :changed.
 ;;   completion-throwing-equals.edn an object whose equals throws: the same.
@@ -82,8 +82,8 @@
       (core/write! s 2)   ; an equal, fresh capture: :equal, and the task re-spawned
       (spit-log "creation-captures.edn" w))))
 
-(record "completion-closed.edn" #(core/closed-ex) #(core/closed-ex) (verify/delivery-coherence-hook nil))
-(record "completion-cancelled.edn" #(core/cancelled-ex :test) #(core/cancelled-ex :test)
+(record "completion-closed.edn" #(impl/closed-ex) #(impl/closed-ex) (verify/delivery-coherence-hook nil))
+(record "completion-cancelled.edn" #(impl/cancelled-ex :test) #(impl/cancelled-ex :test)
         (verify/delivery-coherence-hook nil))
 (record "completion-throwing-lazy.edn" #(map (fn [_] (throw (ex-info "realize" {}))) [1])
         #(map (fn [_] (throw (ex-info "realize" {}))) [1]))
@@ -165,4 +165,4 @@
      (assert (not (realized? receipt)))
      (core/deliver! gate :done)
      (let [[v err?] (deref receipt 2000 [::timeout false])]
-       (assert (and err? (:spindel/closed (ex-data v))))))))
+       (assert (and err? (= ::core/closed (:type (ex-data v)))))))))

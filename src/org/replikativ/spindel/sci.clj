@@ -460,7 +460,7 @@
                                                           (k* cap k) (err* cap ek)))))
      :savepoint (fn [site payload k ek]
                   (let [cap (capture home false)]
-                    (thunk-or-nil (engine/savepoint-effect! site payload (k* cap k) (err* cap ek)))))
+                    (thunk-or-nil (engine/savepoint-effect! site payload nil (k* cap k) (err* cap ek)))))
      :custom (fn [sym]
                (fn [args site k ek]
                  (let [cap (capture home false)]
@@ -504,10 +504,6 @@
   {'track :track 'await :await 'await-all :await-all 'await-any :await-any
    'take! :consume 'acquire! :consume 'offload :offload 'external :external
    'await-finalization :await-finalization 'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
-
-(def ^:private effect-arity
-  {:track 1 :await 1 :await-all 1 :await-any 1 :consume 1 :offload 2 :external 1
-   :await-finalization 1 :await-op 2 :sleep 1 :savepoint 2})
 
 (def ^:private body-macros
   (into #{} (map #(symbol (str core-ns) %)) ["spin" "task" "task-with" "aseq"]))
@@ -598,8 +594,11 @@
       (fn [args]
         (realize
          (if-let [k (builtin-effects (when (= (str core-ns) (namespace sym)) (symbol (name sym))))]
-          ;; as the host emitters destructure their arguments
-           `(~(a k) ~@(take (effect-arity k) (concat args (repeat nil))) ~r ~e)
+          ;; the host emitters' arities: an extra argument is refused, a
+          ;; missing optional one is nil
+           (let [effect (symbol (name sym))]
+             (engine/check-effect-arity! effect args)
+             `(~(a k) ~@(take (second (engine/effect-arities effect)) (concat args (repeat nil))) ~r ~e))
            (if-let [f (get (:effects @cfg) sym)]
              `(~f [~@args] ~(site-of form) ~r ~e)
              (throw (ex-info "not an exposed effect" {:effect sym})))))))))
@@ -624,7 +623,7 @@
                                         (:enter-finally a) (:exit-finally a) (:leave-finalizer a)))}
    (fn [m] (fn [& args] (realize (apply m args))))))
 
-(defn- outside [n] (fn [& _] (throw (ex-info (str n " outside a body") {:type ::outside-body}))))
+(defn- outside [n] (fn [& _] (throw (engine/invalid-ex :outside-body (str n " outside a body")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Installation

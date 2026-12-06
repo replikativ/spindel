@@ -3,15 +3,14 @@
    namespace outside the library (design rev 3 §2, internal ABI): body forms,
    regions, keys, conveyance, custom effects, keyed comprehension, the
    control forms inside bodies (try/catch/finally, binding, fork, savepoint,
-   external, await-finalization, no-inline) and the DOM element, list,
-   component, foreign-node, router link and batch macros. The ABI test
+   the library savepoint effect, external, await-finalization) and the DOM
+   element, list, component, foreign-node, router link and batch macros. The ABI test
    macroexpands it (JVM), AOT-compiles and runs it; the CLJS build compiles
    it with advanced optimization and runs `run-all` on Node."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core
              :refer [spin task task-with aseq await track with-scope with-path with-key
                      convey defeffect]]
-            [org.replikativ.spindel.combinators :as comb]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.foreach :refer [ifor-each]]
             [org.replikativ.spindel.dom.foreign :refer [foreign-node]]
@@ -20,7 +19,8 @@
             [org.replikativ.spindel.dom.ssr :as ssr]
             [org.replikativ.spindel.incremental :as ic :refer [for-keyed]]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.testing.dom :as tdom]))
+            [org.replikativ.spindel.savepoint :as savepoint]
+            [abi-consumer.fixture-setup :as setup]))
 
 (def ^:dynamic *label* :root)
 (convey *label*)
@@ -44,7 +44,7 @@
           comp (spin (for-keyed [x (track items) :key :id] [(:id x) (:v x)]))
           custom (task (echo 5))
           conveyed (binding [*label* :conveyed] (task *label*))
-          timer (comb/timer 1 :timer)
+          timer (core/timer 1 :timer)
           m (core/mailbox w)
           _ (core/post! m :m)
           effects (task [(core/take! m) (core/await-any [(task :any)]) (do (core/sleep 1) :slept)
@@ -55,8 +55,9 @@
 
 (defn control-bodies
   "Handles built with control forms inside bodies in world `w`: try/catch/
-   finally, binding, a fork, a savepoint with no handler, an external
-   completion; their expected values."
+   finally, binding, a fork, a savepoint with no handler (the built-in
+   effect and the library's registered one, which evaluates to its
+   payload), an external completion; their expected values."
   [w]
   (core/with-world w
     (let [caught (task (try (throw (ex-info "boom" {}))
@@ -65,12 +66,13 @@
           bound (task (binding [*label* :inner] (await (task 1)) *label*))
           forked (task (let [[side _] (core/fork)] side))
           saved (task (inc (core/savepoint :site 41)))
+          library-saved (task (inc (savepoint/savepoint :site 41 {:id :x})))
           external (task (inc (core/external (fn [complete!] (complete! 41) nil))))
-          inline #?(:clj (core/no-inline (task 7)) :cljs (task 7))
+          inline #?(:clj (core/without-inline-turns (fn [] (task 7))) :cljs (task 7))
           ;; a binding with an effect inside a region (an effect inside a
           ;; finally clause is await-finalization only: finalization-body)
           scoped (task (with-scope (binding [*label* :scoped] (await (task 1)) *label*)))]
-      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [external 42] [inline 7]
+      [[caught :caught] [bound :inner] [forked :parent] [saved 42] [library-saved 42] [external 42] [inline 7]
        [scoped :scoped]])))
 
 (defn finalization-body
@@ -85,7 +87,7 @@
   [w]
   (core/with-world w
     (let [rows (core/signal w [{:id 1 :t "a"} {:id 2 :t "b"}])
-          r (router/router [["/" :home] ["/about" :about]] {:world w})
+          r (setup/router w)
           root (spin (el/div {:class "app"}
                              (el/element :h1 "title")
                              (el/ul (ifor-each :id (track rows) (fn [r] (el/li (:t r)))))
@@ -93,7 +95,7 @@
                              (el/in-context (el/p "in"))
                              (foreign-node {:tag :pre :on-mount (fn [_] nil) :on-unmount (fn [_] nil)})
                              (router/link r :about {} "About")))
-          mock (tdom/make-mock)
+          mock (setup/mock)
           ctl (render/render! :container root (:discharge mock) {:world w})]
       [mock rows ctl])))
 

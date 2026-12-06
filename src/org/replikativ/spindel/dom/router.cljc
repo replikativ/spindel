@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.dom.router
+(ns ^:no-doc org.replikativ.spindel.dom.router
   "Signal-based router, with browser History API integration.
 
    Three layers:
@@ -31,7 +31,7 @@
   ;; Accept form-encoded inbound queries as well as percent encoding.
   (url-decode (str/replace s "+" " ")))
 
-(defn parse-query-string
+(defn ^:no-doc parse-query-string
   "Parse query string into a map of keyword keys to string values.
    \"foo=bar&baz=qux\" -> {:foo \"bar\" :baz \"qux\"}
    Empty or nil input -> {}"
@@ -46,7 +46,7 @@
                       (if (second parts) (decode-query-part (second parts)) "")]))))
          (into {}))))
 
-(defn build-query-string
+(defn ^:no-doc build-query-string
   "Build query string from a map. {:foo \"bar\"} -> \"foo=bar\"
    Empty or nil map -> nil"
   [params]
@@ -70,7 +70,7 @@
     (str/starts-with? s ":") {:type :param :name (keyword (subs s 1))}
     :else                    {:type :literal :value s}))
 
-(defn compile-routes
+(defn ^:no-doc compile-routes
   "Compile route definitions into internal representation.
    Parses pattern strings, classifying segments as literal, param, or wildcard."
   [route-defs]
@@ -122,7 +122,7 @@
       (recur (rest segs) (rest pts)
              (assoc params (:name (first segs)) (first pts))))))
 
-(defn match-route
+(defn ^:no-doc match-route
   "Match a path string against compiled routes. First match wins.
    Returns route data map:
    {:name :user :path \"/users/123\" :path-params {:id \"123\"} :query-params {:tab \"posts\"}}"
@@ -147,7 +147,7 @@
 ;; Reverse Routing
 ;; =============================================================================
 
-(defn path-for
+(defn ^:no-doc path-for
   "Generate a path from route name and params (reverse routing).
    (path-for compiled :user {:id \"123\"}) -> \"/users/123\""
   [compiled-routes route-name params]
@@ -171,9 +171,10 @@
     (throw (ex-info (str "Route not found: " route-name)
                     {:route-name route-name}))))
 
-(defrecord Router [routes signal])
+(defrecord ^:no-doc Router [routes signal])
+#?(:clj (doseq [v [#'->Router #'map->Router]] (alter-meta! v assoc :no-doc true)))
 
-(defn router
+(defn ^:no-doc router
   "A Router: compiled `route-defs` and a signal of the route data, in the
    world `(:world opts)` or `(sp/current-world)`, starting at `(:path opts)`
    (default \"/\")."
@@ -187,7 +188,7 @@
 ;; Navigation
 ;; =============================================================================
 
-(defn href
+(defn ^:no-doc href
   "The path of route `route-name` with `params` and optional `query-params`.
    (href router :user {:id \"123\"}) -> \"/users/123\""
   ([router route-name params]
@@ -215,7 +216,7 @@
        :clj (do history-fn nil))
     (reset! (:signal router) route-data)))
 
-(defn navigate!
+(defn ^:no-doc navigate!
   "Navigates (pushState in the browser).
    By path:    (navigate! router \"/about\")
    By name:    (navigate! router :user {:id \"123\"})
@@ -225,7 +226,7 @@
                   #?(:clj nil
                      :cljs (fn [state title url] (.pushState js/window.history state title url)))))
 
-(defn replace!
+(defn ^:no-doc replace!
   "Navigates without a new history entry (replaceState). Same arguments as
    navigate!."
   [router & args]
@@ -238,7 +239,7 @@
 ;; =============================================================================
 
 #?(:cljs
-   (defn start!
+   (defn ^:no-doc start!
      "Sets the route from the current URL and follows back/forward
       navigation (popstate). Returns a fn that stops following."
      [router]
@@ -280,7 +281,7 @@
       (navigate! router path))))
 
 #?(:clj
-   (defmacro link
+   (defmacro ^:no-doc link
      "An <a> to route `route-name` whose click navigates on the client.
       A literal map as the first child is merged into the attrs.
 

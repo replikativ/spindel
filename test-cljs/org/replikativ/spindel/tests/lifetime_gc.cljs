@@ -3,6 +3,7 @@
   (:require [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.dom.elements :as el]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]))
 
@@ -122,9 +123,9 @@
              (let [alias (core/resolve-ref p ref)]
                (if pinned?
                  (expect-value alias :value finish)
-                 (do (assert (:spindel/released
-                              (ex-data (try (core/value-async alias (fn [_ _])) nil
-                                            (catch :default e e)))))
+                 (do (assert (= :org.replikativ.spindel.core/released
+                                (:type (ex-data (try (core/value-async alias (fn [_ _])) nil
+                                                     (catch :default e e))))))
                      (finish))))))))
 
 (defn- static-vnode []
@@ -145,7 +146,7 @@
 (defn- pending-withdrawal [next]
   (let [owner (core/world {:slice-ms 0}) child (core/fork! owner) native (core/fork! child)
         ack (atom nil)
-        operation (core/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
+        operation (engine/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
         held (core/with-world child (task (try nil (finally (core/await-finalization operation)))))
         op (core/close-world! owner child)
         [payload withdraw] (withdrawn-payload op)]

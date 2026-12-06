@@ -63,12 +63,12 @@
    ;; round 3: look-alikes of the engine-made errors, of the class the
    ;; engine's own are (a proxy of ExceptionInfo) and with their data; only
    ;; provenance makes an engine error (§11.4)
-   :foreign-cancelled #(proxy [clojure.lang.ExceptionInfo] ["cancelled" {:spindel/cancelled ::x}]
+   :foreign-cancelled #(proxy [clojure.lang.ExceptionInfo] ["cancelled" {:type ::core/cancelled :reason ::x}]
                          (fillInStackTrace [] this) (getData [] (loud "getData")))
-   :foreign-closed #(proxy [clojure.lang.ExceptionInfo] ["source closed" {:spindel/closed true}]
+   :foreign-closed #(proxy [clojure.lang.ExceptionInfo] ["source closed" {:type ::core/closed}]
                       (fillInStackTrace [] this) (getData [] (loud "getData")))
    :foreign-lexical #(proxy [clojure.lang.ExceptionInfo]
-                            ["lexical cleanup failed" {:spindel/cleanup-failures []} (ex-info "cause" {})]
+                            ["lexical cleanup failed" {:type ::core/cleanup-failed :failures []} (ex-info "cause" {})]
                        (getData [] (loud "getData")) (getCause [] (loud "getCause")))})
 
 (defn- outcome [f]
@@ -113,7 +113,7 @@
 (def ^:private throwables
   {:ex-info-with-loud-data #(ex-info "payload" (loud-map))
    :proxy-ex-info-loud-data #(proxy [clojure.lang.ExceptionInfo] ["payload" {}] (getData [] (loud "getData")))
-   :user-cancellation-data #(ex-info "user" {:spindel/cancelled true})
+   :user-cancellation-data #(ex-info "user" {:type ::core/cancelled :reason ::core/cancelled})
    :foreign-cancelled (:foreign-cancelled payloads)
    :foreign-closed (:foreign-closed payloads)
    :foreign-lexical (:foreign-lexical payloads)})
@@ -128,7 +128,7 @@
             r (try (core/value t 1000 ::timeout) (catch Throwable x x))]
         (if (identical? r e)
           :body-error
-          [(ex-message r) (identical? e (ex-cause r)) (count (:spindel/cleanup-failures (ex-data r)))])))))
+          [(ex-message r) (identical? e (ex-cause r)) (count (:failures (ex-data r)))])))))
 
 (deftest thrown-errors-behave-alike-in-every-mode
   (doseq [[label mk] throwables cleanup-fails? [false true]]
@@ -160,19 +160,19 @@
         n (ids w)
         identity-of (identity-ids w)]
     (testing "in a value position the engine's signals are the model's constants"
-      (is (= 1 (n (core/cancelled-ex :x)) (n (core/cancelled-ex ::other))))
-      (is (= 2 (n (core/closed-ex)) (n (core/closed-ex)))))
+      (is (= 1 (n (engine/cancelled-ex :x)) (n (engine/cancelled-ex ::other))))
+      (is (= 2 (n (engine/closed-ex)) (n (engine/closed-ex)))))
     (testing "fresh control objects keep their own identity IDs"
-      (let [a (core/closed-ex) b (core/closed-ex)]
+      (let [a (engine/closed-ex) b (engine/closed-ex)]
         (is (< 2 (identity-of a)))
         (is (not= (identity-of a) (identity-of b)))
         (is (= (identity-of a) (identity-of a)))))
     (testing "no user value reaches the control channel: provenance, not class or data"
       (is (< 2 (n ::core/cancelled)))
       (is (< 2 (n ::core/closed)))
-      (is (< 2 (n (ex-info "user" {:spindel/cancelled true}))))
-      (is (< 2 (n (proxy [clojure.lang.ExceptionInfo] ["user" {:spindel/closed true}]))))
-      (is (< 2 (n (reify clojure.lang.IExceptionInfo (getData [_] {:spindel/closed true})))))
+      (is (< 2 (n (ex-info "user" {:type ::core/cancelled :reason ::core/cancelled}))))
+      (is (< 2 (n (proxy [clojure.lang.ExceptionInfo] ["user" {:type ::core/closed}]))))
+      (is (< 2 (n (reify clojure.lang.IExceptionInfo (getData [_] {:type ::core/closed})))))
       (doseq [k [:foreign-cancelled :foreign-closed :foreign-lexical :proxy-ex-info-loud-data]]
         (is (< 2 (n ((payloads k)))) (name k))))))
 
@@ -237,7 +237,7 @@
   ;; a computation returning a fresh engine closed (cancelled) signal per
   ;; rerun: distinct objects, so the cutoff publishes each (:changed); the
   ;; item keeps each object's identity and carries the channel separately
-  (doseq [[mk ctl] [[core/closed-ex 2] [#(core/cancelled-ex :test) 1]]]
+  (doseq [[mk ctl] [[engine/closed-ex 2] [#(engine/cancelled-ex :test) 1]]]
     (let [w (core/world {:verify? true}) seen (atom [])]
       (core/with-world w
         (let [s (core/signal 0)

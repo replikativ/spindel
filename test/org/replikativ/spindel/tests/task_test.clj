@@ -73,7 +73,7 @@
                (task
                 (let [child (task :done)
                       detached (task (await waiting))]
-                  (core/detach! detached (core/root-scope w))
+                  (engine/detach-to! detached (engine/root-scope w))
                   (core/with-scope
                     (let [scoped (task :scoped)]
                       (await child)
@@ -197,7 +197,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (core/detach! (task (await d)) (core/root-scope w))) :parent-done)]
+             t (task (reset! child (engine/detach-to! (task (await d)) (engine/root-scope w))) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
@@ -225,8 +225,21 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (core/detach! (task (await d)) (core/root-scope w))) :parent-done)]
+             t (task (reset! child (engine/detach-to! (task (await d)) (engine/root-scope w))) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
+         (core/deliver! d :late)
+         (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
+
+(deftest detach-without-a-scope-moves-to-the-root
+  (checked
+   (let [w (vworld)]
+     (core/with-world w
+       (let [d (core/deferred)
+             child (atom nil)
+             t (task (let [c (task (await d))]
+                       (reset! child (core/detach! c))
+                       [(identical? c @child) (core/owned-task? c)]))]
+         (is (= [true false] (core/value t 1000 ::timeout)) "returns the task, which the creator no longer owns")
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
 
@@ -265,7 +278,7 @@
                 (await gk))]
     (deref started 1000 nil)
     (core/cancel-task! (deref inner 1000 nil))      ; inner run: cleanup, waits on the ack
-    (core/detach! k (deref sa 1000 nil))            ; k's run scope moves under the explicit scope
+    (engine/detach-to! k (deref sa 1000 nil))            ; k's run scope moves under the explicit scope
     (core/deliver! ga :close)                       ; closing it cancels k
     (core/value a 1000 ::timeout)
     {:a a :k k}))
@@ -283,7 +296,7 @@
                        (engine/close-scope-fx! s)
                        :j))
              s (deref sa 1000 nil)]
-         (core/detach! j s)                            ; refused: s is j's own scope
+         (engine/detach-to! j s)                            ; refused: s is j's own scope
          (core/deliver! gate :go)
          (is (= [:ok :j] (outcome (do (core/value j 1000 ::timeout) j))))
          (Thread/sleep 50)
@@ -297,7 +310,7 @@
      (core/with-world w
        (let [{:keys [a k]} (i1-detach-trace! w hold)]
          (is (= [:ok :a] (outcome a)))
-         (is (= :spindel/cancelled (first (keys (second (outcome k))))))
+         (is (= ::core/cancelled (:type (second (outcome k)))))
          (is (= 5 (:scopes (census w)))
              "the inner run scope and its current chain stay: k's run scope, the explicit scope, a's run scope, root")
          (deliver hold true)

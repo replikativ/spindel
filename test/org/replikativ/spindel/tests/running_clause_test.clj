@@ -42,7 +42,7 @@
          (doseq [h [(spin (try :body (finally (track s))))
                     (spin (try :body (finally (await d))))]]
            (is (= :finalizer (try (core/value h 2000 ::timeout)
-                                  (catch Exception e (:spindel/invalid (ex-data e)))))))))
+                                  (catch Exception e (:reason (ex-data e)))))))))
      (is (balanced-finally? (verify/log w)))
      (core/release-world! w)
      (is (true? (core/await-complete w 5000 ::timeout))))))
@@ -53,7 +53,7 @@
      (core/with-world w
        (let [t (task (engine/leave-finalizer!) :unreached)]
          (is (= :finally-leave (try (core/value t 2000 ::timeout)
-                                    (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
+                                    (catch clojure.lang.ExceptionInfo e (:op (ex-data e))))))
          (is (some #(and (= :finally-leave (first (:item %))) (false? (:accepted %))) (verify/log w))
              "a refused log entry")))
      (core/release-world! w))))

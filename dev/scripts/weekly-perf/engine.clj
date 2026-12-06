@@ -32,7 +32,7 @@
 (defn- cleanup! [{:keys [parent ^objects children]}]
   (try
     (doseq [child children :when child]
-      (sp/discard! child))
+      (sp/release-world! child))
     (finally
       (sp/release-world! parent)
       (await-released! parent)))

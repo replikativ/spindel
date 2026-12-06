@@ -1,6 +1,7 @@
 ;; Run from the engine root with src and test on the classpath.
 (ns sample-pending-ack
   (:require [clojure.pprint :as pp]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -15,7 +16,7 @@
                 (core/host-call! w #(do (core/cancel-task! t) (core/fork! w)))))
       grandchild (core/fork! child)]
   (try
-    (doseq [world [w child grandchild]] (core/host! world (fn [] nil)))
+    (doseq [world [w child grandchild]] (impl/host! world (fn [] nil)))
     (loop [] (when-let [r (.poll q)] (.run ^Runnable r) (recur)))
     (assert (empty? @divergences) @divergences)
     (doseq [[label world] [["root" w] ["child" child] ["grandchild" grandchild]]]

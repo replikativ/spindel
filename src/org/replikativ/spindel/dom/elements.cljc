@@ -114,7 +114,7 @@
                    :else [c])))
        (mapv normalize-child)))
 
-(defn make-slot
+(defn ^:no-doc make-slot
   "A slot entry {:type :nil|:single|:keyed :value child} for a child."
   [child]
   {:type (cond
@@ -132,7 +132,7 @@
              (:value slot))
     []))
 
-(defn flatten-slots
+(defn ^:no-doc flatten-slots
   "The children vector of a vector of slots."
   [slots]
   (into [] (mapcat flatten-slot) slots))

@@ -1309,7 +1309,7 @@
     none (refuse w)
     (some s) (if (open-kind sk-mailbox s) (accept (post-raw w x v)) (refuse w))))
 ;; Z#62: a release at the semaphore's maximum (`max`, its permit count at creation) is refused
-;; (engine `sem-release!`: logged `[:release x]` refused, and the host call throws)
+;; (engine `release-permit!`: logged `[:release x]` refused, and the host call throws)
 (a/defn releasable [s :- SourceRow] Bool
   (Bool.and (open-kind sk-semaphore s) (Nat.blt (:state s) (:max s))))
 (a/defn t-release [w :- World, x :- Nat] Outcome

@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.incremental.permutation
+(ns ^:no-doc org.replikativ.spindel.incremental.permutation
   "Permutations of finite positions, sparse-map representation.
 
    A permutation is a bijection on `[0, n)` for some `n`. We represent
@@ -46,12 +46,12 @@
 ;; Predicates and accessors
 ;; =============================================================================
 
-(defn identity-perm?
+(defn ^:no-doc identity-perm?
   "True iff `p` is the identity permutation."
   [p]
   (or (nil? p) (zero? (count p))))
 
-(defn canonicalize
+(defn ^:no-doc canonicalize
   "Return `p` in canonical sparse-map form: any `(i, i)` fixed points
    are removed. The constructors in this namespace already produce
    canonical permutations; this helper is for callers who build
@@ -64,13 +64,13 @@
               (transient {})
               p)))
 
-(defn apply-perm
+(defn ^:no-doc apply-perm
   "Apply permutation `p` at position `i`. Returns `p(i)` if `i` is a
    non-fixed point, else `i` itself (fixed-point default)."
   [p i]
   (get p i i))
 
-(defn fixed-points
+(defn ^:no-doc fixed-points
   "Return the set of positions `< size` that are fixed by `p`."
   [p size]
   (into #{} (remove #(contains? p %)) (range size)))
@@ -79,7 +79,7 @@
 ;; Group operations
 ;; =============================================================================
 
-(defn compose
+(defn ^:no-doc compose
   "Compose two permutations: `(compose p q)(i) = p(q(i))`. Apply q
    first, then p. The result is in canonical form (fixed points
    omitted).
@@ -103,7 +103,7 @@
   ([p q & more]
    (reduce compose (compose p q) more)))
 
-(defn inverse
+(defn ^:no-doc inverse
   "Return the inverse permutation: `(compose p (inverse p)) = {}`. For
    the sparse-map representation this is a key/value swap."
   [p]
@@ -113,7 +113,7 @@
 ;; Constructors for common permutations
 ;; =============================================================================
 
-(defn cycle
+(defn ^:no-doc cycle
   "Build a permutation from a cycle in one-line notation. `(cycle a b c)`
    produces a permutation that sends `a → b`, `b → c`, `c → a`. A
    one-element cycle is the identity. Positions must be distinct."
@@ -125,13 +125,13 @@
                      (map vector positions
                           (concat (rest positions) [(first positions)]))))))
 
-(defn transposition
+(defn ^:no-doc transposition
   "Build a transposition swapping positions `i` and `j`. Equivalent to
    `(cycle i j)` for `i ≠ j`; identity when `i = j`."
   [i j]
   (if (= i j) {} {i j j i}))
 
-(defn rotation
+(defn ^:no-doc rotation
   "Build a permutation that moves the element at position `from` to
    position `to`, shifting the elements between them by one to make
    room.
@@ -149,7 +149,7 @@
     :else       (assoc (into {} (for [k (range to from)] [k (inc k)]))
                        from to)))
 
-(defn split-swap
+(defn ^:no-doc split-swap
   "The permutation that swaps two adjacent contiguous ranges
    `[a, a+m)` and `[a+m, a+m+n)`. After application the second range
    precedes the first. Used by sequence-diff composition to interleave
@@ -168,7 +168,7 @@
 ;; Action on vectors
 ;; =============================================================================
 
-(defn arrange
+(defn ^:no-doc arrange
   "Apply `p` to vector `coll`: the new vector has `coll[i]` at position
    `(apply-perm p i)`. Equivalently, `new[j] = coll[(inverse p)[j]]`.
 
@@ -186,7 +186,7 @@
 ;; Decomposition (helper for the diff layer; not part of the group ops)
 ;; =============================================================================
 
-(defn decompose-cycles
+(defn ^:no-doc decompose-cycles
   "Decompose `p` into its disjoint cycles, each represented as a vector
    of positions. The identity decomposes to `[]`. Useful for diff
    composition and for emitting minimal DOM moves."

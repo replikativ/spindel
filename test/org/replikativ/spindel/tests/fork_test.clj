@@ -165,7 +165,7 @@
        (let [release (promise)
              sleeper (task (core/sleep 50) :woke)
              waiter (task (try (core/offload #(deref release 5000 :late))
-                               (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
+                               (catch Exception e (if (= ::core/forked (:type (ex-data e))) :forked (throw e)))))
              child (core/fork! w)]
          (is (= :woke (core/value (core/in-world child sleeper) 2000 ::timeout)) "the timer re-armed in the child")
          (is (= :forked (core/value (core/in-world child waiter) 2000 ::timeout)) "the offload has no counterpart in the child")
@@ -261,7 +261,7 @@
     (holding-the-gate w 300)
     (let [r (core/value (core/with-world other
                           (task (try (core/fork! w) :forked
-                                     (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
+                                     (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
                         2000 ::timeout)]
       (is (= :busy r)))
     (Thread/sleep 350)

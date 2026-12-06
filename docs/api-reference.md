@@ -16,7 +16,7 @@ It covers worlds, reactive computation and suspension, sequences, combinators an
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
-| `release-world!`, `discard!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. |
+| `release-world!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
@@ -30,11 +30,11 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `task`, `task-with`, `with-scope` | Start an eager one-shot task, optionally with options, or give child tasks a lexical lifetime. |
 | `cancel-task!`, `on-joined`, `await-joined` | Request task cancellation or wait for retirement. `await-joined` is JVM host-only. |
 | `signal`, `write!`, `swap-deltas!` | Create a source, replace its value, or update it with explicit deltas. |
-| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks on the JVM. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. |
+| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks and is JVM host-only. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. |
 | `pin!`, `unpin!`, `release!` | Add or remove explicit retention for a row, or release a handle. |
 | `deferred`, `deliver!` | Settle a one-shot result that a body can await. |
 | `mailbox`, `post!`, `take!` | Post and consume messages. `take!` is a body effect. |
-| `semaphore`, `sem-release!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
+| `semaphore`, `release-permit!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
 
 See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](effects.md) and [Atoms](atoms.md).
@@ -85,10 +85,53 @@ Transducer state must be a value. A fork, a re-run, or the retry after `::forked
 |---|---|
 | `parallel`, `race`, `timer`, `timeout`, `never` | Await all results, the first completion, a delay or a fallback. |
 | `demand!`, `blocking` | Hold host demand with callbacks, or run blocking work off the world as a computation. |
-| `debounce`, `throttle`, `sample`, `relieve`, `accumulate`, `attempt`, `absolve`, `swap-await!` | Rate control, errors as values and asynchronous signal updates. |
+| `accumulate`, `attempt`, `absolve`, `swap-await!` | Interval accumulation, errors as values and asynchronous signal updates. |
 | `pub`, `sub` | Route a source into one stream per topic and subscribe to a topic. |
 
 See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
+
+## Options
+
+An entry point that takes options takes one map, and each documents its keys. Two take keyword arguments instead and follow the same rules: `atom` (`:meta`), and the binding vector of `incremental/for-keyed`, whose `:key` is required and checked when the form is expanded. A key it does not know is refused before anything is submitted, with `{:type ::sp/invalid :reason :unknown-option :op op :key k}`; a value that is not a map is refused with `{:type ::sp/invalid :reason op :expected :map}`. A key given as `nil` means the key is omitted. `:executor` and `:pool` are JVM-only: on CLJS a non-nil one is refused with `:reason :executor` or `:reason :pool`.
+
+| Entry point | Keys |
+|---|---|
+| `world` | `:budget`, `:slice-ms` (`0`: no time slice), `:inline?`, `:executor` (JVM); diagnostics `:verify-rows?` |
+| `fork!` | `:mergeable?`, `:owner`, `:init-state` |
+| `merge!` | `:resolve` |
+| `stream` | `:id` |
+| `atom` | `:meta` (keyword arguments) |
+| `task-with` | `:fork-local?`; `:limits` is reserved and must be omitted or nil |
+| `offload`, `blocking` | `:pool` (JVM) |
+| `await-op` | `:detach?` |
+| `instantiate` | `:owner`, `:init-state` |
+| `consume!` | `:owner`, `:init-of` |
+| `demand!` | `:on-success`, `:on-error` |
+| `pub` | `:multi?` |
+| `savepoint/open!`, `savepoint/fork!` | `:handlers`, `:seed` |
+| `savepoint/savepoint` (effect) | `:id` |
+| `trace/run` | `:anchor?`, `:until`; `trace/replay` also `:seed` |
+| `dom.render/render!` | `:world` |
+
+## Errors
+
+Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the message text is not part of the contract. Spindel recognizes its own errors by where they were made, never by their data: a user exception carrying these keys passes through as a user error. User exceptions (body, effect, callback, reducer, `offload` and `host-call!` errors) pass through unchanged; on CLJS that includes a thrown `nil` or `false`.
+
+| `:type` | Meaning | Required keys |
+|---|---|---|
+| `::sp/cancelled` | A run, task or demand was cancelled. `cancelled?` is true for every reason. | `:reason`: `::sp/cancelled`, `::sp/abandoned` (savepoint `abandon!`/`dispose!`), or an application's own |
+| `::sp/closed` | The source is closed. | — |
+| `::sp/released` | The world, or the handle, is released. | — (`fork!`'s unpublished child adds `:child`) |
+| `::sp/sealed` | A host change or admission to a sealed world. | — |
+| `::sp/forked` | The resource or wait has no counterpart in this fork. | `:fork-local?`: `true` only for a wait on a task retired as fork-local |
+| `::sp/unborn` | A host operation on an instance before `activate!`. | — |
+| `::sp/invalid` | Misuse. | `:reason` (below); diagnostic keys among `:op :expected :actual :row :kind :input-type :value :child :site :limits :key` |
+| `::sp/unsafe-transducer` | A non-Stage where a Stage is required, or a non-seqable expansion. | — |
+| `::sp/cleanup-failed` | A lexical cleanup failed after the body; the body's failure is the `ex-cause`. | `:failures`, the cleanup errors |
+
+`savepoint` session refusals have `:type` `::savepoint/not-pending`, `::savepoint/session-closing`, `::savepoint/session-exists` or `::savepoint/already-started` and an `:operation`; `trace` has `::trace/duplicate-address` and `::trace/no-anchor` with an `:address`.
+
+The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :over-release :invariant`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
 
 ## Library namespaces
 
@@ -98,7 +141,7 @@ See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
 | [`incremental.interval`](../src/org/replikativ/spindel/incremental/interval.cljc) | `get-new`, `get-old`, `baseline?`, `get-deltas` |
 | [`dom.elements`](../src/org/replikativ/spindel/dom/elements.cljc), [`dom.foreach`](../src/org/replikativ/spindel/dom/foreach.cljc) | Element macros and `ifor-each` for keyed reactive lists |
 | [`dom.render`](../src/org/replikativ/spindel/dom/render.cljc), [`dom.ssr`](../src/org/replikativ/spindel/dom/ssr.cljc) | `render!` and server-side `render-to-string` |
-| [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork`, `resume`, `dispose`, `close!` for managed savepoint sessions |
+| [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork!`, `copy!`, `resume!`, `abandon!`, `dispose!`, `close-op` for managed savepoint sessions |
 | [`diagnostics`](../src/org/replikativ/spindel/diagnostics.cljc) | `census` for lifetime diagnostics |
 
 The sequence, combinator and pub/sub implementations live in [`seq`](../src/org/replikativ/spindel/seq.cljc), [`combinators`](../src/org/replikativ/spindel/combinators.cljc) and [`pubsub`](../src/org/replikativ/spindel/pubsub.cljc); use them through `sp`.

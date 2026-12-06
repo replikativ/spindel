@@ -127,7 +127,7 @@
        (let [x (core/signal 0)
              cell (atom nil)
              a (spin (if (pos? (iv/get-new (track x)))
-                       (try (await @cell) (catch Exception e (if (:spindel/cycle (ex-data e)) :cycle (throw e))))
+                       (try (await @cell) (catch Exception e (if (= :cycle (:reason (ex-data e))) :cycle (throw e))))
                        :base))
              b (spin [:b (await a)])
              _ (reset! cell b)

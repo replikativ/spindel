@@ -9,13 +9,17 @@
    continued: its own publication is armed, or `w` is an instance of it that
    has not been activated yet.
 
-     (resume sp v)   continue sp's world with v
-     (fork sp)       sp in a new world, an instance of the publication
-     (copy sp k)     sp only in k new worlds, never in its own (S8)
-     (abandon sp)    unwind the computation suspended at sp
+     (resume! sp v)  continue sp's world with v
+     (fork! sp)      sp in a new world, an instance of the publication
+     (copy! sp k)    sp only in k new worlds, never in its own (S8)
+     (abandon! sp)   unwind the computation suspended at sp
 
    A publication keeps its basis after it is resumed, so an anchor (the state
-   at a site, to replay from) is the savepoint itself; `dispose` drops it.
+   at a site, to replay from) is the savepoint itself; `dispose!` drops it.
+
+   Options: `open!` and `fork!` take `:handlers` and `:seed`, the
+   `savepoint` effect `:id`. An unknown key is refused before anything is
+   submitted; a key given as nil is omitted.
 
    A *session* owns the worlds it makes: their root is the session's root
    world, so they outlive the worlds they were forked from. Handlers run as
@@ -24,11 +28,17 @@
 
    Addresses: `(savepoint site payload)` in a task body publishes at
    `[frame key]` (§8.2 addresses), or at `(:id opts)` with
-   `(savepoint site payload opts)`."
+   `(savepoint site payload opts)`.
+
+   A session is opaque: the `Session` type, its factories and its fields
+   are not API."
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.hash :as h]))
+            [org.replikativ.spindel.impl.hash :as h])
+  ;; the compiler JVM loads this namespace too, so the `savepoint` effect is
+  ;; registered where CLJS bodies expand (a consumer's require implies it)
+  #?(:cljs (:require-macros [org.replikativ.spindel.savepoint])))
 
 (defn off-world
   "`f` as a callback that runs as host code: called inside a world (a slice
@@ -66,9 +76,10 @@
 (defn savepoint
   "`(savepoint site payload)` / `(savepoint site payload {:id address})` in a
    task body: publishes to the world's handler for `site` and evaluates to
-   what it is resumed with; to `payload` when no handler is installed."
+   what it is resumed with; to `payload` itself when no handler matches,
+   inside a session or not."
   [& _]
-  (throw (ex-info "savepoint outside a body" {})))
+  (throw (engine/invalid-ex :outside-body "savepoint outside a body")))
 
 (defn address
   "The address of an effect occurrence: an explicit `id`, else `[frame key]`
@@ -82,33 +93,40 @@
 
 (defn publish-op
   "The op a registered effect's handler returns to publish a savepoint at
-   `address` (`core/register-effect!`)."
+   `address` (`core/register-effect!`): `[:savepoint site payload {:address
+   address}]`. The address travels beside the payload: the publication
+   carries it as `(:address pub)`, and with no matching handler the effect
+   evaluates to `payload` itself."
   [site payload address]
-  [:savepoint site {::payload payload ::address address}])
+  [:savepoint site payload {:address address}])
 
 (engine/register-effect!
  `savepoint
  (fn [[site payload opts] ctx]
    (publish-op site payload (address (:id opts) ctx))))
 
-(defn- unwrap
-  "The payload a handler or a no-handler run sees."
-  [p]
-  (if (and (map? p) (contains? p ::payload)) (::payload p) p))
+;; checked before the occurrence key is allocated: a refused call does not
+;; shift the default addresses of the calls after it
+(engine/register-effect-check!
+ `savepoint
+ (fn [args]
+   (when-not (<= 2 (count args) 3)
+     (throw (engine/invalid-ex :effect "savepoint takes [site payload] or [site payload opts]"
+                               {:op `savepoint :expected [2 3] :actual (count args)})))
+   (engine/options :savepoint #{:id} (nth args 2 nil))))
 
 ;; ---------------------------------------------------------------------------
 ;; Savepoints over publications
 
 (defn- sp-of [session w pub seq]
-  (let [p (:payload pub)]
-    {:savepoint/world w
-     :savepoint/site (:site pub)
-     :savepoint/payload (unwrap p)
-     :savepoint/address (when (map? p) (::address p))
-     :savepoint/seq seq
-     ::seed (engine/get-in-world w [:savepoint/seed])
-     ::pub pub
-     ::session session}))
+  {:savepoint/world w
+   :savepoint/site (:site pub)
+   :savepoint/payload (:payload pub)
+   :savepoint/address (:address pub)
+   :savepoint/seq seq
+   ::seed (engine/get-in-world w [:savepoint/seed])
+   ::pub pub
+   ::session session})
 
 (defn- instance-sp? [sp] (some? (::instance sp)))
 
@@ -159,7 +177,8 @@
 ;; One atom orders admissions, child release claims and close waiters. In
 ;; :worlds, true means the session has requested (or is about to request)
 ;; release, and the entry stays until the world physically completes.
-(defrecord Session [root task lifecycle fork-indices waiting])
+(defrecord ^:no-doc Session [root task lifecycle fork-indices waiting])
+#?(:clj (doseq [v [#'->Session #'map->Session]] (alter-meta! v assoc :no-doc true)))
 
 (declare finish-close! notify-close!)
 
@@ -201,7 +220,7 @@
     (when-not (= :open (:phase before))
       (run! #(request-release! s %) ws))))
 
-(defn session
+(defn ^:no-doc session
   "The session owning world `w`, or nil."
   [w]
   (engine/get-in-world w [:savepoint/session]))
@@ -209,7 +228,7 @@
 (defn- released? [w]
   (try (engine/get-in-world w [::probe]) false
        (catch #?(:clj Throwable :cljs :default) e
-         (if (:spindel/released (ex-data e)) true (throw e)))))
+         (if (hs/condition? e :released) true (throw e)))))
 
 (defn- unless-released
   "`(f)`, an operation on world `w` alone; a refusal because `w` was released
@@ -220,11 +239,11 @@
   ([f]
    (try (f)
         (catch #?(:clj Throwable :cljs :default) e
-          (when-not (:spindel/released (ex-data e)) (throw e)))))
+          (when-not (hs/condition? e :released) (throw e)))))
   ([w f]
    (try (f)
         (catch #?(:clj Throwable :cljs :default) e
-          (when-not (and (:spindel/released (ex-data e)) (released? w)) (throw e))))))
+          (when-not (and (hs/condition? e :released) (released? w)) (throw e))))))
 
 (defn- handlers-now
   "`w`'s handler table, or `fallback` once `w` is released (its state is
@@ -232,11 +251,11 @@
   [w fallback]
   (try (engine/get-in-world w [:savepoint/handlers])
        (catch #?(:clj Throwable :cljs :default) e
-         (if (:spindel/released (ex-data e)) fallback (throw e)))))
+         (if (hs/condition? e :released) fallback (throw e)))))
 
 (defn- given-back?
-  "Whether the session gave `w` back itself (`release-world!`, `abandon`,
-   `close!`): its end is nobody's business any more."
+  "Whether the session gave `w` back itself (`release-world!`, `abandon!`,
+   `close-op`): its end is nobody's business any more."
   [s w]
   (let [{:keys [phase worlds]} @(:lifecycle s)]
     (or (not= :open phase)
@@ -244,9 +263,14 @@
 
 (defn- released-refusal
   "The ::released refusal `e` carries, itself or as one of its causes (a
-   handler may wrap what it caught), or nil."
+   handler may wrap what it caught), or nil. The walk stops at the first
+   object it already visited: a handler's causes may form a cycle."
   [e]
-  (some #(when (:spindel/released (ex-data %)) %) (take-while some? (iterate ex-cause e))))
+  (loop [x e seen []]
+    (cond
+      (or (nil? x) (some #(identical? x %) seen)) nil
+      (hs/condition? x :released) x
+      :else (recur (ex-cause x) (conj seen x)))))
 
 (defn- dispatch-terminal!
   "Delivers the end of `w`'s computation to its handler for `site`. A world
@@ -264,7 +288,7 @@
    handler threw; while `w` is released, a refusal from another released
    world the handler read is taken for `w`'s. A handler refused because
    `w` was released after the session gave it back (`release-world!`,
-   `abandon`, `close!`) is dropped silently, as an end that finds `w` given
+   `abandon!`, `close-op`) is dropped silently, as an end that finds `w` given
    back and released before its handler runs: that end is nobody's
    business any more. Any other throw of a handler is reported, not
    raised: it would reach the host thread delivering."
@@ -288,7 +312,7 @@
 
 (defn- complete-now
   "Runs `(f)`, a completion delivered synchronously at a site that returns
-   nothing to its caller (`start!`, `resume`, or a close observer): its
+   nothing to its caller (`start!`, `resume!`, or a close observer): its
    continuation runs in a trampoline of its own. A CPS operation that
    completes on the calling thread must return what its continuation
    returned or run it to its end."
@@ -309,12 +333,12 @@
                        (when (compare-and-set! done false true)
                          (dispatch-terminal! s w hs0
                                              (cond (not err?) result-site
-                                                   (or (engine/cancelled? v) (:spindel/released (ex-data v))) abandoned-site
+                                                   (or (hs/condition? v :cancelled) (hs/condition? v :released)) abandoned-site
                                                    :else error-site)
                                              v))))]
     (try (engine/observe! t (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (if (:spindel/released (ex-data e)) (complete-now #(f [e true])) (throw e))))))
+           (if (hs/condition? e :released) (complete-now #(f [e true])) (throw e))))))
 
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint
@@ -331,7 +355,7 @@
       (if h
         ((off-world (fn [sp] (unless-released w #(h sp)))) (sp-of s w pub seq))
         ;; Law 1: no handler, no savepoint: continue with the payload
-        (engine/resume! pub (unwrap (:payload pub)))))))
+        (engine/resume! pub (:payload pub))))))
 
 (defn- merge-handlers [cur table]
   (reduce-kv (fn [m site f] (if f (assoc m site f) (dissoc m site))) (or cur {}) table))
@@ -355,23 +379,24 @@
 (defn open!
   "Opens a session rooted at `w`. Options: `:handlers` {site handler}
    (see `install-handlers!` for what a terminal handler may assume),
-   `:seed` (default: a random uuid). The caller must `close!` it."
+   `:seed` (default: a random uuid). The caller must close it (`close-op`)."
   ([w] (open! w nil))
-  ([w {:keys [handlers seed]}]
-   (engine/host-call!
-    w
-    (fn []
-      (when (session w)
-        (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists})))
-      (let [s (->Session w (atom nil)
-                         (atom {:phase :open :admitted 0 :worlds {} :waiters []})
-                         (atom {}) (atom []))]
-        (engine/assoc-in-world! w [:savepoint/session] s)
-        (engine/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
-        (install-handlers! w (or handlers {}))
+  ([w opts]
+   (let [{:keys [handlers seed]} (engine/options :open! #{:handlers :seed} opts)]
+     (engine/host-call!
+      w
+      (fn []
+        (when (session w)
+          (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists :operation :open!})))
+        (let [s (->Session w (atom nil)
+                           (atom {:phase :open :admitted 0 :worlds {} :waiters []})
+                           (atom {}) (atom []))]
+          (engine/assoc-in-world! w [:savepoint/session] s)
+          (engine/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
+          (install-handlers! w (or handlers {}))
         ;; every site reaches the session's dispatcher; Law 1 inside it
-        (engine/install-handlers! w {:default (publication-handler s)})
-        s)))))
+          (engine/install-handlers! w {:default (publication-handler s)})
+          s))))))
 
 (defn start!
   "Runs `(f)` (which creates a task) in the session's root world. Its
@@ -382,7 +407,7 @@
     s :start
     (fn []
       (when-not (engine/claim-body-state! (:task s) nil ::starting)
-        (throw (ex-info "A savepoint session runs one computation" {:type ::already-started})))
+        (throw (ex-info "A savepoint session runs one computation" {:type ::already-started :operation :start!})))
       (let [root (:root s)
             hs (handlers-now root nil)
             t (engine/with-world root (f))]
@@ -413,9 +438,9 @@
   "The initial state of an instance: its `seed` and `handlers` merged over
    the inherited ones. The handler table it makes is kept in `made` (a
    volatile), for the end of an instance released before it is resumed.
-   That write is its one side effect: `instantiate` and `consume` document
+   That write is its one side effect: `instantiate` and `consume!` document
    an `init-state` as pure because it runs while the instance is private
-   (under the committing gate for `consume`) and must not reach the
+   (under the committing gate for `consume!`) and must not reach the
    engine; a write to a volatile of the caller's reaches nothing else."
   [seed handlers made]
   (fn [state]
@@ -472,21 +497,22 @@
         (register-worlds! s [child])
         child))))
 
-(defn live-world-count
+(defn ^:no-doc live-world-count
   "The number of worlds the session has made and has yet to give back.
    The root and children being released are excluded."
   [s]
   (count (remove val (:worlds @(:lifecycle s)))))
 
-(defn fork
+(defn fork!
   "`sp` in a new world that starts as `sp`'s world was at the site: an
    instance of its publication, owned by the session's root. Options:
    `:handlers` merged over the inherited ones, `:seed` the child's seed.
    `sp` need not be pending: a resumed savepoint is an anchor until it is
    disposed (S9). Returns the child savepoint, pending."
-  ([sp] (fork sp nil))
-  ([sp {:keys [handlers] child-seed :seed}]
-   (let [s (::session sp)]
+  ([sp] (fork! sp nil))
+  ([sp opts]
+   (let [{:keys [handlers] child-seed :seed} (engine/options :fork! #{:handlers :seed} opts)
+         s (::session sp)]
      (with-admission
        s :fork
        (fn []
@@ -496,11 +522,11 @@
                                      {:type ::not-pending :operation :fork :savepoint/address (:savepoint/address sp)})))
                seed (or child-seed (next-seed! s sp))
                made (volatile! nil)
-               w (engine/instantiate pub (:root s) (instance-state seed handlers made))]
+               w (engine/instantiate pub {:owner (:root s) :init-state (instance-state seed handlers made)})]
            (register-worlds! s [w])
            (instance-sp sp w seed made)))))))
 
-(defn copy
+(defn copy!
   "`k` copies of the pending `sp`, consuming it (S8): its computation
    continues only in the copies. Returns their savepoints, in order. A
    publication its run's cancellation ended is copied too: the copies are
@@ -516,13 +542,13 @@
                   (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
               seeds (vec (repeatedly k #(next-seed! s sp)))
               made (vec (repeatedly k #(volatile! nil)))
-              ws (engine/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil (nth made i))))]
+              ws (engine/consume! pub k {:owner (:root s) :init-of (fn [i] (instance-state (nth seeds i) nil (nth made i)))})]
           (register-worlds! s ws)
           (mapv #(instance-sp sp %1 %2 %3) ws seeds made))))))
 
 (declare resume-pending)
 
-(defn resume
+(defn resume!
   "Continues the computation suspended at `sp`, in `sp`'s world, with `v`.
    Consumes `sp`. Does nothing for a publication its run's cancellation
    ended (a release, a cancelled parent or scope): a handler racing the
@@ -547,13 +573,13 @@
           (try (engine/activate! w v)
                (engine/host! w (fn [] (watch-world-end! s w hs)))
                (catch #?(:clj Throwable :cljs :default) e
-                 (if (:spindel/released (ex-data e)) (watch-world-end! s w hs) (throw e))))))
+                 (if (hs/condition? e :released) (watch-world-end! s w hs) (throw e))))))
       (engine/resume! pub v))
     nil))
 
 (declare release-world!)
 
-(defn abandon
+(defn abandon!
   "Unwinds the computation suspended at `sp` (S7); an unactivated fork is
    discarded without running anything: the session gives its world back.
    Consumes `sp`. Does nothing for a publication its run's cancellation
@@ -567,17 +593,17 @@
         (engine/abandon! pub))))
   nil)
 
-(defn dispose
+(defn dispose!
   "Drops the anchor `sp` (S9): its publication's basis is freed once no
    other reference holds it; a pending one is abandoned first. An
    unactivated fork used as an anchor is discarded (S7); the publication it
    instantiates stays, other anchors may share it."
   [sp]
   (if (instance-sp? sp)
-    (when (pending? sp) (abandon sp))
+    (when (pending? sp) (abandon! sp))
     (engine/dispose! (::pub sp))))
 
-(defn spend-key
+(defn ^:no-doc spend-key
   "An identity for what is spent continuing from `sp`: per world and
    publication occurrence."
   [sp]
@@ -642,15 +668,16 @@
             (try
               (engine/host! root detach)
               (catch #?(:clj Throwable :cljs :default) e
-                (finish (if (:spindel/released (ex-data e)) [:ok nil] [:error e]))))))
+                (finish (if (hs/condition? e :released) [:ok nil] [:error e]))))))
          nil)))))
 
-(defn close!
+(defn close-op
   "Returns a CPS operation `(fn [resolve reject])` that closes the session.
    Once invoked, it refuses new work. All callers resolve after every
    child world the session made has physically completed, including
    children already being released. A failed child release submission
-   rejects the waiting callers and can be retried by calling close again.
+   rejects the waiting callers and can be retried by invoking a new
+   `close-op`. Constructing the operation has no effect.
    The root belongs to the caller."
   [s]
   (fn [resolve reject]

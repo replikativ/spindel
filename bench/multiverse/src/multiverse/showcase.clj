@@ -21,7 +21,7 @@
                        (range n))
         discard! (fn [child]
                    (swap! totals update :requested inc)
-                   (s/discard! (:world child)))
+                   (s/release-world! (:world child)))
         best (reduce-kv
               (fn [best i child]
                 (check! (= basis (maze/read-phases (:signals child)))

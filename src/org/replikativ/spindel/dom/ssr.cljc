@@ -17,7 +17,7 @@
 ;; HTML Escaping
 ;; =============================================================================
 
-(defn escape-html
+(defn ^:no-doc escape-html
   "Escape HTML special characters in text content and attribute values."
   [s]
   (-> (str s)

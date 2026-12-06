@@ -23,7 +23,7 @@
   #?(:clj (System/nanoTime) :cljs (* 1000000 (.now js/performance))))
 
 (defn- exercise [kind warmup updates]
-  (let [w (core/world {:slice-ms nil})
+  (let [w (core/world {:slice-ms 0})
         items (vec (range 128))
         source (core/signal w items)
         deliveries (volatile! 0)

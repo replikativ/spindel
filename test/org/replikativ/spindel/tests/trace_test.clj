@@ -29,7 +29,7 @@
     (is (= [:a :b :c] (:trace/order t)))
     (is (= 2 (get-in t [:trace/entries :b :value])))
     (is (every? sp/anchor? (keep :savepoint (vals (:trace/entries t)))))
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))
 
 (deftest replay-from-an-address-reuses-upstream-and-asks-downstream
   (let [w (core/world) s (sp/open! w)
@@ -47,7 +47,7 @@
     (trace/release! t t2)
     (is (not (sp/anchor? (get-in t [:trace/entries :c :savepoint]))) "the loser's own anchors are disposed")
     (is (sp/anchor? (get-in t2 [:trace/entries :a :savepoint])) "a shared upstream anchor survives")
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))
 
 (deftest until-parks-a-decided-site
   (let [w (core/world) s (sp/open! w)
@@ -58,15 +58,15 @@
     (trace/release! t)
     ;; Abandonment is a host item when the publisher still owns the gate.
     (let [pending (promise)]
-      (core/host! w #(deliver pending (sp/pending? (:trace/pending t))))
+      (engine/host! w #(deliver pending (sp/pending? (:trace/pending t))))
       (is (false? (deref pending 3000 ::timeout))))
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))
 
 (deftest constrained-policy-fixes-addresses
   (let [w (core/world) s (sp/open! w)
         [_ t] (run-op (trace/run s program (trace/constrained-policy {:c 30} trace/payload-policy)))]
     (is (= [1 2 30] (:trace/result t)))
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))
 
 (deftest completions-run-as-host-code
   (let [w (core/world) s (sp/open! w)
@@ -77,7 +77,7 @@
     (let [[cw seed] (deref p 5000 [:timeout])]
       (is (nil? cw) "not inside any world")
       (is (some? seed) "so it may read a world's state"))
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))
 
 (defn- released-between-end-and-delivery
   "`(f)` with every session end delivered only after its world's owner
@@ -101,7 +101,7 @@
         [k e] (released-between-end-and-delivery
                #(run-op (trace/run s program trace/payload-policy)))]
     (is (= :err k))
-    (is (:spindel/released (ex-data e)))))
+    (is (= ::core/released (:type (ex-data e))))))
 
 (deftest a-replay-whose-fork-is-released-before-its-end-is-delivered-rejects
   (let [w (core/world) s (sp/open! w)
@@ -109,8 +109,8 @@
         [k e] (released-between-end-and-delivery
                #(run-op (trace/replay t :b (trace/keep-policy trace/payload-policy))))]
     (is (= :err k))
-    (is (:spindel/released (ex-data e)))
-    ((sp/close! s) identity identity)))
+    (is (= ::core/released (:type (ex-data e))))
+    ((sp/close-op s) identity identity)))
 
 (defmacro ^:private driving
   "A partial-cps driver that awaits `op`, then goes on into an operation
@@ -151,7 +151,7 @@
         [k e] (deref result 5000 [::timeout])]
     (is (false? @armed) "the release was injected")
     (is (= :error k))
-    (is (:spindel/released (ex-data e)))))
+    (is (= ::core/released (:type (ex-data e))))))
 
 (deftest a-replay-failing-as-it-starts-settles-its-driver
   ;; the replay's policy throws at the replayed site, decided synchronously
@@ -163,7 +163,7 @@
         [k e] (deref result 5000 [::timeout])]
     (is (= :error k))
     (is (= "policy failed" (ex-message e)))
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))
 
 (deftest a-run-cancelled-before-its-decision-ends-with-its-own-end
   ;; the policy cancels the parked site's task before it decides: the
@@ -178,4 +178,4 @@
     (is (= :err k))
     (is (core/cancelled? e) (pr-str e))
     (is (not= ::sp/not-pending (:type (ex-data e))))
-    ((sp/close! s) identity identity)))
+    ((sp/close-op s) identity identity)))

@@ -20,7 +20,7 @@
         (let [other (core/world)
               b (core/with-world other (core/atom :other))]
           (core/with-world other
-            (assert (contains? (try (reset! a :wrong) {} (catch :default e (ex-data e))) :spindel/missing-state))
+            (assert (= :missing-state (:reason (try (reset! a :wrong) {} (catch :default e (ex-data e))))))
             (assert (= :other @b)))))
       (let [p (comb/parallel (spin 10) (spin 20))]
         (core/value-async p (fn [v err?] (assert (not err?)) (assert (= [10 20] v)))))

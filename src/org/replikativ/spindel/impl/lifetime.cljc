@@ -1,30 +1,33 @@
-(ns org.replikativ.spindel.impl.lifetime
+(ns ^:no-doc org.replikativ.spindel.impl.lifetime
   "Detached weak lifetime metadata. No operation enters a world or calls user code."
   (:require [org.replikativ.spindel.impl.host :as hs]))
 
 ;; Weak registries and watch capsule memberships share this lock. Ownership
 ;; paths and cleanup joins use the family lock. Neither takes a world gate.
 (defonce ^:private monitor #?(:clj (Object.) :cljs (js-obj)))
-(defn locked [f] #?(:clj (locking monitor (f)) :cljs (f)))
+(defn ^:no-doc locked [f] #?(:clj (locking monitor (f)) :cljs (f)))
 (defonce ^:private next-id (atom 0))
 (defn- fresh-id [] (swap! next-id inc))
 
-(defrecord Family [worlds generation joins ownership-lock rank])
+(defrecord ^:no-doc Family [worlds generation joins ownership-lock rank])
+#?(:clj (doseq [v [#'->Family #'map->Family]] (alter-meta! v assoc :no-doc true)))
 ;; Families in creation order: with a world's ID, the total order in which a
 ;; thread acquires the gates of a two-world operation (spec H2).
 (defonce ^:private family-seq (atom 0))
-(defrecord Capsule [callbacks owners])
-(defrecord Owner [id capsules weak-capsules])
+(defrecord ^:no-doc Capsule [callbacks owners])
+#?(:clj (doseq [v [#'->Capsule #'map->Capsule]] (alter-meta! v assoc :no-doc true)))
+(defrecord ^:no-doc Owner [id capsules weak-capsules])
+#?(:clj (doseq [v [#'->Owner #'map->Owner]] (alter-meta! v assoc :no-doc true)))
 
-(defn family []
+(defn ^:no-doc family []
   (->Family (hs/vmap) (atom 0) (atom {}) #?(:clj (Object.) :cljs nil) (swap! family-seq inc)))
 
-(defn with-ownership
+(defn ^:no-doc with-ownership
   "Order changes to ownership paths and cleanup joins within a family."
   [family f]
   #?(:clj (locking (:ownership-lock family) (f)) :cljs (f)))
-(defn index [] (hs/vmap))
-(defn generation [family] @(:generation family))
+(defn ^:no-doc index [] (hs/vmap))
+(defn ^:no-doc generation [family] @(:generation family))
 
 (defn- remove-exact! [m k entry]
   (when (identical? entry (hs/mget m k)) (hs/mdel! m k)))
@@ -34,7 +37,7 @@
                  (when-let [c (hs/deref-weak wc)] (hs/mdel! (:owners c) id)))
                (hs/mclear! weak-capsules))))
 
-(defn owner []
+(defn ^:no-doc owner []
   (let [id (fresh-id) weak-capsules (hs/vmap)
         o (->Owner id (hs/vmap) weak-capsules)]
     ;; The cleaning action sees only WEAK capsule memberships, never the
@@ -48,7 +51,7 @@
     (hs/on-collect! c #(locked (fn [] (remove-exact! idx id wc))))
     [c wc]))
 
-(defn source-token!
+(defn ^:no-doc source-token!
   "Share the canonical source capsule (watch callbacks only: it carries no
    allowance). Attach it to the Handle cell BEFORE publishing its weak
    entry. No row resolution or world gate is needed."
@@ -60,7 +63,7 @@
                (hs/mput! idx id wc)
                c))))
 
-(defn owned-token!
+(defn ^:no-doc owned-token!
   "An atom, or a Handle accessing a foreign slice, strongly owns this
    world's canonical capsule. Membership in the capsule is weak."
   [idx world-id id o]
@@ -72,13 +75,13 @@
              (hs/mput! idx id wc)
              c)))
 
-(defn callbacks [idx id]
+(defn ^:no-doc callbacks [idx id]
   ;; Keep capsule live while snapshotting. No callbacks execute under monitor.
   (locked #(if-let [c (some-> (hs/mget idx id) hs/deref-weak)] @(:callbacks c) {})))
-(defn add-watch! [c k f] (swap! (:callbacks c) assoc k f) nil)
-(defn remove-watch! [c k] (swap! (:callbacks c) dissoc k) nil)
+(defn ^:no-doc add-watch! [c k f] (swap! (:callbacks c) assoc k f) nil)
+(defn ^:no-doc remove-watch! [c k] (swap! (:callbacks c) dissoc k) nil)
 
-(defn clear-index!
+(defn ^:no-doc clear-index!
   "World death/terminal release: detach its capsules from EVERY surviving
    object owner by identity and clear their callbacks, including home tokens."
   [idx world-id]
@@ -94,10 +97,10 @@
                  (hs/mclear! (:owners c))))
              (hs/mclear! idx))))
 
-(defn unregister-world! [family id]
+(defn ^:no-doc unregister-world! [family id]
   (locked #(hs/mdel! (:worlds family) id)))
 
-(defn add-join!
+(defn ^:no-doc add-join!
   "Under the lifetime lock, index one local waiter by target. The reverse
    lookup lets T25 and collection remove it without searching other worlds."
   [joins world rid target weak-world]
@@ -109,7 +112,7 @@
     (assoc index group remaining)
     (dissoc index group)))
 
-(defn remove-join! [joins world rid]
+(defn ^:no-doc remove-join! [joins world rid]
   (when-let [target (get-in @joins [:targets world rid])]
     (swap! joins #(-> % (update :waiters remove-member target [world rid])
                       (update :targets remove-member world rid)))))
@@ -128,7 +131,7 @@
            (remove-join! joins id rid))))
     (when collected! (collected!))))
 
-(defn register-world!
+(defn ^:no-doc register-world!
   "O(1) insertion, after independent world metadata fields are initialized.
    The collection action is installed first, then the insertion publishes
    `w` (family maintenance can find it from then on), then the copied sweep
@@ -158,7 +161,7 @@
               (throw t))))
      nil)))
 
-(defn atom-collected!
+(defn ^:no-doc atom-collected!
   "Increment before snapshot, release the metadata lock before dereferencing
    worlds or scheduling maintenance. No append-only dead-id history."
   [family request!]
@@ -166,11 +169,11 @@
                             (hs/mvals (:worlds family))))]
     (doseq [ww worlds] (when-let [w (hs/deref-weak ww)] (request! w)))))
 
-(defn clean-atom-on-collection! [a family request!]
+(defn ^:no-doc clean-atom-on-collection! [a family request!]
   (let [wf (hs/weak family)]
     (hs/on-collect! a #(when-let [f (hs/deref-weak wf)] (atom-collected! f request!)))))
 
-(defn census [family idx o]
+(defn ^:no-doc census [family idx o]
   (locked #(cond-> {:worlds (hs/msize (:worlds family)) :watch-index (hs/msize idx)}
              o (assoc :owner-capsules (hs/msize (:capsules o))
                       :owner-memberships (hs/msize (:weak-capsules o))))))

@@ -28,15 +28,9 @@ A race withdraws its demand from losing computations. A computation with another
 
 Use `demand!` to hold host demand until settlement or until the returned withdrawal function is invoked. Its options map accepts `:on-success` and `:on-error` callbacks.
 
-## Rate control
+## Accumulation
 
-These helpers return computations. Build the helper from a tracked value within an enclosing computation to re-arm it when that source changes.
-
-- `(debounce source ms)` waits before yielding a plain value or awaiting a handle.
-- `(sample source ms)` has the same delay-and-read behavior for one run.
-- `(throttle source max-hz merge-fn)` waits `1000/max-hz` milliseconds and returns `(merge-fn nil value)` for that run.
-- `(relieve source)` yields the latest value. A replaced run's late result is discarded.
-- `(accumulate signal merge-fn)` folds tracked intervals into an accumulator for the computation's lifetime. With `iv/merge-intervals`, the initial read has no baseline, so the accumulated result carries the current endpoint and unknown deltas.
+`(accumulate signal merge-fn)` returns a computation that folds tracked intervals into an accumulator for the computation's lifetime. With `iv/merge-intervals`, the initial read has no baseline, so the accumulated result carries the current endpoint and unknown deltas.
 
 ## Errors and blocking work
 
@@ -44,6 +38,6 @@ These helpers return computations. Build the helper from a tracked value within 
 
 `(blocking f opts)` wraps a host function in a lazy computation. On the JVM, `:pool` can select an executor. In JavaScript, the function may return a promise. For offloaded work that should belong to a task and participate in its join, use `(sp/offload f)` in that task body.
 
-For concurrency limits, create a semaphore with `sp/semaphore`, acquire with `sp/acquire!` in a body, and return permits with `sp/sem-release!`.
+For concurrency limits, create a semaphore with `sp/semaphore`, acquire with `sp/acquire!` in a body, and return permits with `sp/release-permit!`.
 
 See [Effects](effects.md) for dependency, stream, and synchronization primitives.

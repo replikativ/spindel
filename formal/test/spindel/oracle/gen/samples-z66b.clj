@@ -1,5 +1,6 @@
 (ns samples-z66b
   (:require [clojure.pprint :as pp]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as v :refer [task]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -7,7 +8,7 @@
       target (v/fork! w)
       native (v/fork! target)
       ready (promise)
-      op (v/cleanup-operation target native (fn [ok _] (deliver ready ok) nil))
+      op (impl/cleanup-operation target native (fn [ok _] (deliver ready ok) nil))
       held (v/with-world target (task (try nil (finally (v/await-finalization op)))))
       joined (promise)
       parent (v/with-world w
@@ -15,9 +16,8 @@
       child (v/fork! w)]
   (v/on-joined parent #(deliver joined true))
   (v/cancel-task! parent)
-  (assert (:spindel/forked
-           (try (v/value (v/in-world child parent) 3000 ::timeout) nil
-                (catch Exception e (ex-data e)))))
+  (assert (= ::v/forked (:type (try (v/value (v/in-world child parent) 3000 ::timeout) nil
+                                     (catch Exception e (ex-data e))))))
   (let [finish (deref ready 3000 nil)]
     (assert finish)
     (finish nil))
