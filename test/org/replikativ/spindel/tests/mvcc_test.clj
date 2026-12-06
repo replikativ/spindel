@@ -116,7 +116,7 @@
         ;; the cleanup entry is queued, then the world forks before it runs:
         ;; its run is a basis row the parent must resolve before writing it
         (let [c (core/host-call! w #(do (core/cancel-task! t) (core/fork! w)))]
-          (is (:spindel/cancelled (ex-data (try (core/value t 1000 ::timeout) (catch Exception e e)))))
+          (is (= ::core/cancelled (:type (ex-data (try (core/value t 1000 ::timeout) (catch Exception e e))))))
           (is (some #{:fin} @cleaned))
           (core/release-world! c))))
     (core/release-world! w)))

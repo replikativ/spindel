@@ -201,7 +201,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Running user code
 
-(defn- released? [x] (boolean (:spindel/released (ex-data x))))
+(defn- released? [x] (hs/condition? x :released))
 
 (defn- run-user!
   "Calls `(f)`, user code of the mount, under `core/with-world` of the

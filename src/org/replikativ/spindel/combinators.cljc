@@ -85,8 +85,7 @@
              (when (and (instance? java.util.concurrent.ThreadPoolExecutor p)
                         (instance? java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy
                                    (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor p)))
-               (throw (ex-info "blocking: a CallerRunsPolicy pool would run on the world"
-                               {:spindel/invalid :pool})))))
+               (throw (engine/invalid-ex :pool "blocking: a CallerRunsPolicy pool would run on the world")))))
    (let [g #?(:clj (bound-fn* f) :cljs f)]
      (spin (engine/offload g opts)))))
 

@@ -18,7 +18,7 @@
 
 (defn- refusal [e]
   (if (instance? clojure.lang.ExceptionInfo e)
-    (or (:spindel/invalid (ex-data e)) :refused)
+    (or (:reason (ex-data e)) :refused)
     [:threw (class e)]))
 
 (defn- outcome [f]

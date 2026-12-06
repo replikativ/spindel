@@ -284,7 +284,7 @@
                     (swap! queued pop) (.run f) (recur)))
         w (core/world {:executor executor})
         sibling (core/fork! w)
-        lineage? (fn [f] (= :lineage (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))
+        lineage? (fn [f] (= :lineage (:reason (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))
         h (engine/no-inline (core/with-world w (core/signal :value)))
         r (core/world-ref h)
         alias (core/resolve-ref w r)
@@ -362,6 +362,6 @@
        (let [alias (core/resolve-ref w ref)]
          (is (zero? (aget ^objects row rw/HANDLES)))
          (is (true? (aget ^objects row rw/REMOVED)))
-         (is (:spindel/released (ex-data (try (core/value alias) nil (catch Exception e e)))))
+         (is (= ::core/released (:type (ex-data (try (core/value alias) nil (catch Exception e e))))))
          (add-watch alias :k (fn [& _]))
          (is (= #{:k} (set (keys (.getWatches ^clojure.lang.IRef alias))))))))))

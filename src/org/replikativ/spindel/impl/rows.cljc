@@ -3,7 +3,8 @@
 
    Rows are object arrays with named field indices. Every row starts with
    TYPE and ID. Debtor rows (computations, sources, tasks) share the fields
-   WORLD..AT so edge code is kind-independent.")
+   WORLD..AT so edge code is kind-independent."
+  (:require [org.replikativ.spindel.impl.host :as hs]))
 
 #?(:clj
    (do
@@ -172,8 +173,10 @@
     (when-let [e (@processed-epoch)]
       (let [own (aget r (dec (alength r)))]
         (when (and (some? own) (not (identical? e own)))
-          (throw (ex-info "write to a row the processed world does not own"
-                          {:spindel/unowned-write true :type (aget r 0) :id (aget r 1) :field i})))))))
+          (throw (hs/engine-made! (ex-info "write to a row the processed world does not own"
+                                           {:type :org.replikativ.spindel.core/invalid :reason :invariant
+                                            :row-type (aget r 0) :row (aget r 1) :field i})
+                                  :invalid)))))))
 
 ;; Row types
 (def ^:no-doc ^:const T-WORLD 0)

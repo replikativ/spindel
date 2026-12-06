@@ -1142,7 +1142,7 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       actions behind its own turns, and a turn there may wait for one of
       them. JVM: a drainer started on the submitting thread inside
       `execute` is detected; it runs on a fresh platform thread instead, and
-      the submission throws `{:spindel/invalid :executor}`. A pool with a
+      the submission throws `::invalid :executor`. A pool with a
       `CallerRunsPolicy` is refused at world creation. That is the whole
       runtime check: it covers the drainer submission only. A default
       offload or an op start submitted to an executor that runs it inside
@@ -1253,7 +1253,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T21 | `release-world` | At target ingress revoke admissions and begin [world release](#world-release-t21). Terminal close waits for run retirement and owned-child acknowledgements. |
 | T22 | `host-await(d)` / `host-unawait(E)` | **Await:** requires a public awaitable handle. A private resource keeps its T17 activation waiter and cannot acquire a host wait. Adds a `wait` edge with creditor host on `d` (demanding it, T5/T11), and validates `d` if it is idle. A root while it exists. **Fire:** when `d` settles or becomes final, the edge is consumed and the host promise receives the result. **Unawait:** a host that stops waiting removes the edge. |
 | T27 | `rerun(C)` (host) | A write to `C`'s rerun source (§4.1). **`C` idle:** its validity becomes invalid, so the next demand replaces it: T11 if `C` has started, otherwise T5 (a computation never demanded has no run to replace). **Otherwise:** the epoch step of §4.5 step 3, `restart := true` (the next run starts from the body, not at a fired edge), `C`'s creditors are marked, and `C` is scheduled if demanded. |
-| T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:spindel/fork-local true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion and W1 are re-checked. `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
+| T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:fork-local? true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion and W1 are re-checked. `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
 | T29 | `reject(R, X)` | **Requires:** a valid token of a computation run of `C` (§2), `C` not idle, `X` in `C.basis`. A creation of `R` rejected `X` (captures, path, kind or initial state differ, §5.2): `X` leaves the prefix candidates without a revisit and moves from `basis` to the adoption basis, before the creation's own item. Nothing else changes; T12 releases it, the next T11 drops it. |
 
 **Returning from a cleanup slice.** A run can have its result while its
@@ -1380,12 +1380,12 @@ admission. These keys reserve engine resources. External spend, credits
 and capacity remain Dvergr policy.
 
 An unknown top-level key, the old `:fork-local` among them, is refused
-with ex-data `{:spindel/invalid :task-with :reason :unknown-option :key k}`;
+with ex-data `{:type ::invalid :reason :unknown-option :op :task-with :key k}`;
 a key given as nil is omitted, as for every options map. A malformed
 non-nil `:limits` is refused with ex-data
-`{:spindel/invalid :task-with :reason :invalid-limits}`. A valid non-nil
+`{:type ::invalid :reason :task-with :limits :invalid}`. A valid non-nil
 `:limits` is refused with ex-data
-`{:spindel/invalid :task-with :reason :limits-unavailable}`. Both refusals
+`{:type ::invalid :reason :task-with :limits :unavailable}`. Both refusals
 occur before a task handle, row, effect cursor or T4 item is allocated.
 They start no body.
 
@@ -1597,7 +1597,7 @@ The child `W′` gets:
   world inherited it: the row was created by the world, or by an ancestor
   below the cut of the fork that leads to it (each row records its creator;
   each world its `[ancestor, cut]` chain). Otherwise the operation fails
-  with `:spindel/invalid :lineage`. World and row IDs are unique within a family. Operations check family identity
+  with `::invalid :lineage`. World and row IDs are unique within a family. Operations check family identity
   before comparing IDs. A handle names the creator's row,
   whichever world's image it was made from (F1), so it rebinds into every
   world that inherited the row. A row Rule R removed is refused to every
@@ -1877,7 +1877,7 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
       its family, so neither the family's atom maintenance nor any handoff
       runs the work it copied;
     - it is frozen: every host admission to it is refused
-      (`::spindel/invalid :frozen`), `activate`, world-state and handler
+      (`::invalid :frozen`), `activate`, world-state and handler
       changes, sent items and spawns included, and so are release and close
       requests (S9 ends it, not T21). Its family membership, atom sweeps and
       collection action are those of any world.
@@ -1987,7 +1987,7 @@ effect's handler is `(fn [args ctx] op)`, called inside the slice.
   `[:savepoint site payload]` and `[:savepoint site payload {:address a}]`
   (the fourth element is nil or exactly `{:address a}`). The
   three-element savepoint op publishes with address nil, as the built-in
-  `savepoint` effect does. Any other op settles `:spindel/invalid :effect`
+  `savepoint` effect does. Any other op settles `::invalid :effect`
   through the body's error path.
 - *The address travels beside the payload.* S1's publication carries the
   occurrence's address as `(:address P)` next to `(:payload P)`; its
@@ -2062,7 +2062,7 @@ add the push link to the marker and to F1.
 - `seal(W)` refuses new host admissions (T4/T5 from the host, T8) and
   host source changes (write, swap, deliver, post, semaphore release,
   append, close and rerun). Bodies and propagation continue. A waiting
-  caller gets `{:spindel/sealed true}`. A host change or start admitted
+  caller gets `::sealed`. A host change or start admitted
   before the seal but processed afterward records its refusal. An observation
   in that position delivers the refusal to the callback. Forks and instances start unsealed.
   `unseal(W)` is refused after release or a close request.
@@ -2109,7 +2109,7 @@ add the push link to the marker and to F1.
   the change and conflict checks compare version numbers, and the write goes
   through the identity resolved in the parent (MVCC).
   Only the recorded parent is an eligible target. A different family
-  throws `:spindel/invalid :lineage`; another world of the same family
+  throws `::invalid :lineage`; another world of the same family
   yields a refused merge. Every changed source must still resolve to an open
   signal in the parent. For an eligible signal changed on both sides, the
   caller's pure resolver takes the source identity, basis value, parent
@@ -2324,7 +2324,7 @@ cases.
     reads them. A long-running task therefore does not retain what it
     captured, e.g. the head of a sequence it walks (C0).
 15. **Control signals without traces:** `::cancelled`, `::closed`,
-    `::released`, `::forked` and the unborn error are signals, made once per
+    `::released`, `::sealed`, `::forked` and `::unborn` are signals, made once per
     affected row; on the JVM they carry no stack trace (a trace per retained
     row cost foerster's benchmark ~1 GB of a 1 GB heap).
 

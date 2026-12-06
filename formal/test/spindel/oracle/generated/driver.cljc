@@ -117,9 +117,9 @@
 (defn- result [v error?]
   (if error?
     [:error (cond (core/cancelled? v) :cancelled
-                  (:spindel/released (ex-data v)) :released
-                  (:spindel/forked (ex-data v)) :forked
-                  (:spindel/cycle (ex-data v)) :cycle
+                  (= ::core/released (:type (ex-data v))) :released
+                  (= ::core/forked (:type (ex-data v))) :forked
+                  (= [::core/invalid :cycle] ((juxt :type :reason) (ex-data v))) :cycle
                   :else {:message (ex-message v) :data (ex-data v)})]
     [:ok v]))
 
@@ -530,7 +530,8 @@
           :dispose (core/dispose! pub)))
       ;; S3 of a disposed publication is refused (the basis is gone)
       :instantiate-disposed (put (try (core/instantiate (get-result a)) :instantiated
-                                      (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e)))))
+                                      (catch #?(:clj Exception :cljs :default) e
+                                        (let [d (ex-data e)] (when (= ::core/invalid (:type d)) (:reason d))))))
       (:observer-value :join-count :fence) nil)))
 
 (defn- check! [failures {:keys [results]} {:keys [id op args]}]

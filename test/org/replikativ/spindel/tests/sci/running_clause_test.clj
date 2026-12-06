@@ -19,7 +19,7 @@
      (doseq [body ["(spin (try :body (finally (track sig))))"
                    "(spin (try :body (finally (await d))))"]]
        (is (= :finalizer (try (core/value (ev w p body) 2000 ::timeout)
-                              (catch Exception e (:spindel/invalid (ex-data e)))))))
+                              (catch Exception e (:reason (ex-data e)))))))
      (is (balanced-finally? (verify/log w)))
      (core/release-world! w)
      (is (true? (core/await-complete w 5000 ::timeout))))))
@@ -99,7 +99,7 @@
                     "(task (aseq [s (try 0 (finally (await-finalization op)))] nil) :outer)"]]
         (is (= :outer (s/outcome (ev w ctx body)))))
       (is (= 1 @starts))
-      (is (= [:failed {:spindel/invalid :finalizer}] (s/outcome (ev w ctx "(task (try :value (finally (read-cold))))"))))
+      (is (= [:failed {:type ::core/invalid :reason :finalizer}] (s/outcome (ev w ctx "(task (try :value (finally (read-cold))))"))))
       (is (empty? @events))
       (finally (core/release-world! w)))))
 
@@ -248,6 +248,6 @@
            (core/observe-close! op #(deliver report %))
            (is (= [:early] (mapv (comp :site ex-data :error) @seen)))
            (is (= [:late] (mapv (comp :site ex-data :error) (deref report 3000 []))))
-           (is (:spindel/forked (second (s/outcome (ev copy fork "(task (try nil (finally (await-finalization op))))")))))
+           (is (= ::core/forked (:type (second (s/outcome (ev copy fork "(task (try nil (finally (await-finalization op))))"))))))
            (java.lang.ref.Reference/reachabilityFence late)))
        (finally (core/release-world! owner))))))

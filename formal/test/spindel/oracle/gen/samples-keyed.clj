@@ -17,7 +17,7 @@
 ;;     child only.
 ;; 81  w: creations rejected at the ordinal limit change nothing (sol's review of #359). The count of a creation
 ;;     site is seeded at 2^20 in the running run (test-only access to R-ORD); the next creation there throws
-;;     ::too-many-creations, the body catches it and continues: in a task with a task-owned computation, and in a
+;;     :too-many-creations, the body catches it and continues: in a task with a task-owned computation, and in a
 ;;     computation with a body source (site -1). No item, effect index, id or row comes from the rejection.
 ;; 82  w: a restart from the body readopts keyed prefix creations (T11). A list creates a positional child, a keyed
 ;;     task and one keyed child per key; each child tracks `sel`; the list awaits them all. A write to `sel` changes
@@ -138,7 +138,7 @@
   [make key-of]
   (let [site (Math/floorDiv (long (key-of (make))) 1048576)]
     (hs/mput! (aget ^objects (#'impl/processing-run*) rw/R-ORD) site 1048576)
-    (try (make) :created (catch Exception e (:spindel/invalid (ex-data e))))))
+    (try (make) :created (catch Exception e (:reason (ex-data e))))))
 (defn- frame-key [h] (peek (aget ^objects (impl/row-of h) rw/C-FRAME)))
 (defn- row-key [h] (aget ^objects (impl/row-of h) rw/KEY))
 (let [acc (atom []) w (vworld acc)
@@ -147,8 +147,8 @@
                            (spin (let [r (reject-at-limit (fn [] (core/signal 0)) row-key)]
                                    [r (await (spin :after))]))))]
   (core/observe! c (fn [_ _]))
-  (assert (= [::core/too-many-creations :after] (core/value t 2000 :timeout)))
-  (assert (= [::core/too-many-creations :after] (core/value c 2000 :timeout)))
+  (assert (= [:too-many-creations :after] (core/value t 2000 :timeout)))
+  (assert (= [:too-many-creations :after] (core/value c 2000 :timeout)))
   (finish! 81 w acc))
 
 ;; 82

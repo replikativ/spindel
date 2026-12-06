@@ -25,7 +25,7 @@
             (s/write! toggle true)
             (let [[err error?] (deref a-rerun 5000 [nil false])]
               (assert error?)
-              (assert (= [4 5] (:spindel/cycle (ex-data err)))))
+              (assert (= [4 5] (:rows (ex-data err)))))
             (s/host-call! w (constantly nil))
             (let [entries (v/log w)]
               (spit dest (str "[" (apply str (map #(str (pr-str %) "\n") entries)) "]\n")))

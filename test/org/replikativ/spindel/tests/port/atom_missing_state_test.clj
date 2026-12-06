@@ -38,5 +38,5 @@
       (finally (core/release-world! left) (core/release-world! right)))))
 
 ;; dropped: the old default :warn missing-state mode. the runtime always throws
-;; {:spindel/missing-state id} (design R6); both consumers' tests already ran
+;; ::invalid :missing-state (design R6); both consumers' tests already ran
 ;; with -Dspindel.missing-state=throw.

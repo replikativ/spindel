@@ -8,7 +8,7 @@
 
 (use-fixtures :each checked-fixture)
 
-(defn- lineage? [t] (= :lineage (:spindel/invalid (ex-data t))))
+(defn- lineage? [t] (= :lineage (:reason (ex-data t))))
 
 (defmacro refused? [form]
   `(try ~form false (catch clojure.lang.ExceptionInfo t# (lineage? t#))))

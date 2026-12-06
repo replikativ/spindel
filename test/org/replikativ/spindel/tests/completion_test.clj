@@ -210,14 +210,14 @@
              _ (core/deliver! done :ready)
              t1 (task (try :body
                            (finally (try (await done)
-                                         (catch Exception e (swap! seen conj [:settled (:spindel/invalid (ex-data e))])))
+                                         (catch Exception e (swap! seen conj [:settled (:reason (ex-data e))])))
                                     (try (await d)
-                                         (catch Exception e (swap! seen conj [:normal (:spindel/invalid (ex-data e))]))))))
+                                         (catch Exception e (swap! seen conj [:normal (:reason (ex-data e))]))))))
              _ (is (= :body (core/value t1 2000 ::timeout)))
              started (promise)
              t2 (task (try (deliver started true) (await d)
                            (finally (try (core/sleep 10)
-                                         (catch Exception e (swap! seen conj [:cancel (:spindel/invalid (ex-data e))]))))))]
+                                         (catch Exception e (swap! seen conj [:cancel (:reason (ex-data e))]))))))]
          (deref started 2000 nil)
          (core/cancel-task! t2)
          (is (wait-until #(= 3 (count @seen))))
@@ -250,7 +250,7 @@
             t (task (try (deliver started true) (await (core/deferred))
                          (finally (swap! seen conj :entered)
                                   (try (await ready)
-                                       (catch Exception e (swap! seen conj (:spindel/invalid (ex-data e)))))
+                                       (catch Exception e (swap! seen conj (:reason (ex-data e)))))
                                   (swap! seen conj :rest))))]
         (deref started 2000 nil)
         (core/cancel-task! t)
@@ -292,12 +292,12 @@
        (let [s (core/signal 0)
              c2 (spin (swap! runs inc) (* 10 (iv/get-new (track s))))
              attempt (fn [label f] (try (f) [label :accepted]
-                                        (catch Exception e [label (if (:spindel/released (ex-data e)) :released e)])))
+                                        (catch Exception e [label (if (= ::core/released (:type (ex-data e))) :released e)])))
              c (spin (try (await (core/deferred))
                           (finally
                             (swap! seen conj (attempt :observe #(core/observe! c2 (fn [_ _]))))
                             (swap! seen conj (attempt :pin #(core/pin! c2)))
-                            (core/value-async c2 (fn [v err?] (swap! seen conj [:value-async (if err? (:spindel/released (ex-data v)) v)])))
+                            (core/value-async c2 (fn [v err?] (swap! seen conj [:value-async (if err? (= ::core/released (:type (ex-data v))) v)])))
                             (swap! seen conj (attempt :write #(core/write! s 5))))))
              _ (core/observe! c (fn [_ _]))]
          (core/value (core/signal 0) 200 nil)
@@ -320,7 +320,7 @@
            got (promise)]
        (hs/lock! lk)
        (let [queued (future (case op
-                              :observe (core/observe! s (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))
+                              :observe (core/observe! s (fn [v err?] (deliver got [(= ::core/released (:type (ex-data v))) err?])))
                               :pin (core/pin! s)))]
          (is (wait-until #(not (hs/mpsc-empty? (aget ^objects w rw/W-INGRESS)))) "admitted and queued behind the gate")
          (core/release-world! w)                  ; T21 first, under the held gate
@@ -359,11 +359,11 @@
                           (is (wait-until #(core/released? w)))
                           (hs/mpsc-add! (aget ^objects w rw/W-INGRESS) (fn [] nil))))}
                      #(try (case op
-                             :observe (core/observe! s (fn [v err?] (deliver got [(:spindel/released (ex-data v)) err?])))
+                             :observe (core/observe! s (fn [v err?] (deliver got [(= ::core/released (:type (ex-data v))) err?])))
                              :pin (core/pin! s))
                            :returned
                            (catch clojure.lang.ExceptionInfo e
-                             (if (:spindel/released (ex-data e)) :released (throw e)))))]
+                             (if (= ::core/released (:type (ex-data e))) :released (throw e)))))]
        (is (false? @armed) "the interleaving was injected")
        (is (= :released outcome) (str op ": the caller receives the refusal"))
        (when (= op :observe)

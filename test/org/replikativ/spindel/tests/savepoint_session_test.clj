@@ -84,7 +84,7 @@
        (let [t (task (core/savepoint :s 2))]
          (settle)
          (core/dispose! (second @pubs))
-         (is (:spindel/cancelled (second (outcome w t))) "a pending publication is abandoned first"))))))
+         (is (= ::core/cancelled (:type (second (outcome w t)))) "a pending publication is abandoned first"))))))
 
 (def seen (atom []))
 (core/register-effect! `probe (fn [_ ctx] (swap! seen conj [(:frame ctx) (:key ctx)]) [:value nil]))

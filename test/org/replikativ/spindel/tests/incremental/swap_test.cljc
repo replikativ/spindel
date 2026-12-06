@@ -95,7 +95,7 @@
                                        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
                                          (reset! refused (ex-data e))))
                                   (ic/swap-recording-deltas! s conj 2)))
-          (is (= {:spindel/invalid :swap-deltas :expected '[new ops-or-nil]} @refused))
+          (is (= {:type ::core/invalid :reason :delta :op :swap-deltas :expected '[new ops-or-nil]} @refused))
           (is (= [1 2] (:new (peek @seen))))
           (is (= [{:delta :add :path [0] :value 1} {:delta :add :path [1] :value 2}]
                  (:deltas (peek @seen)))

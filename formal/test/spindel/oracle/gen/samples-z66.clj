@@ -32,7 +32,7 @@
           (task (try :body
                      (finally (try (core/await-finalization op)
                                    (catch Throwable e
-                                     (when-not (:spindel/forked (ex-data e)) (throw e))))))))
+                                     (when-not (= ::core/forked (:type (ex-data e))) (throw e))))))))
       ack (deref ready 2000 nil)
       _ (assert ack)
       child (core/host-call! w (fn [] (ack :ready) (core/fork! w)))]
@@ -69,7 +69,7 @@
     (core/value t 2000 :timeout)
     (catch Exception e
       (assert (identical? cause (ex-cause e)))
-      (assert (= failures (:spindel/cleanup-failures (ex-data e))))))
+      (assert (= failures (:failures (ex-data e))))))
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 :timeout)))
   (spit "formal/test/spindel/oracle/log-sample-z66-chain.edn" (with-out-str (pp/pprint (verify/log w)))))

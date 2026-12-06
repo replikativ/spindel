@@ -299,7 +299,7 @@
          (core/write! s 2)
          (is (h/wait-until #(= [:fin] @log)) "cancelled at the second cut")
          (is (= ::core/cancelled (try (core/value @held 1000 ::timeout)
-                                      (catch Throwable e (:spindel/cancelled (ex-data e) e))))
+                                      (catch Throwable e (:reason (ex-data e) e))))
              "the handle reads the cancellation")
          (u))))))
 

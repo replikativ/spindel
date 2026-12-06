@@ -70,6 +70,19 @@
                                (core/value (aseq [_ 0] :not-a-step) 2000 ::timeout)))))
      (core/release-world! w))))
 
+(deftest a-lookalike-forked-error-is-memoized
+  ;; only the engine's own ::forked injection restarts a realizer: a user
+  ;; exception carrying the same data is an ordinary error (provenance)
+  (checked
+   (let [w (vworld) calls (atom 0)]
+     (core/with-world w
+       (let [xs (aseq [n 0] (swap! calls inc)
+                      (if (= n 1) (throw (ex-info "lookalike" {:type ::core/forked :fork-local? false})) [n (inc n)]))]
+         (is (= [0 [:error "lookalike"]] (core/value (drain xs) 2000 ::timeout)))
+         (is (= [0 [:error "lookalike"]] (core/value (drain xs) 2000 ::timeout)))
+         (is (= 2 @calls) "the failing step ran once: not retried")))
+     (core/release-world! w))))
+
 (deftest a-propagated-cancellation-is-memoized
   (checked
    (let [w (vworld) calls (atom 0)]

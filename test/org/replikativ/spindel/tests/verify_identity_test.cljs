@@ -23,7 +23,7 @@
       (is (= 1 (intern (engine/cancelled-ex :x))))
       (is (= 2 (intern (engine/closed-ex))))
       (is (< 2 (intern :org.replikativ.spindel.core/closed)) "no user value reaches the control channel")
-      (is (< 2 (intern (ex-info "user" {:spindel/cancelled true}))))
+      (is (< 2 (intern (ex-info "user" {:type ::core/cancelled :reason ::core/cancelled}))))
       (let [identity #(engine/intern-identity! w %)
             c1 (engine/closed-ex) c2 (engine/closed-ex)]
         (is (not= (identity c1) (identity c2)) "fresh control objects keep their own identity IDs")

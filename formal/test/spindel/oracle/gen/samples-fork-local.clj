@@ -3,7 +3,7 @@
 ;; fork-local `[:spawn ..]` / `[:spawn-top ..]`).
 ;;
 ;; 51  root, fork-host: a local task is parked on a deferred and an unmarked task awaits it; the child is entered by a
-;;     write. `[:retire-local]` is the child's first item; the waiter fills with err ::forked (:spindel/fork-local).
+;;     write. `[:retire-local]` is the child's first item; the waiter fills with err ::forked (`:fork-local? true`).
 ;; 52  root, fork-host: a local clock parked on a timer; after the first entry no timer of it is dormant, runs drop.
 ;; 53  root, fork-host: a local run mid-offload and an unmarked one mid-offload: `[:retire-local]`, then the unmarked
 ;;     dormant offload fires ::forked; the local one does not.

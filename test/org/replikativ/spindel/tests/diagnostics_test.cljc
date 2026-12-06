@@ -80,10 +80,10 @@
             child (core/fork! w)
             other (core/world {:verify? true})
             journaled-child (core/fork! other)]
-        (is (= :census (core/host-call! w
-                                        #(try (diag/census child)
-                                              (catch #?(:clj Exception :cljs :default) e
-                                                (:spindel/invalid (ex-data e)))))))
+        (is (= [:host-call :census] (core/host-call! w
+                                                     #(try (diag/census child)
+                                                           (catch #?(:clj Exception :cljs :default) e
+                                                             ((juxt :reason :op) (ex-data e)))))))
         (let [row-keys [:worlds :runs :pins :rows-by-kind :copies :merge-bases :complete?]]
           (is (= (select-keys (diag/census w) row-keys) (select-keys (diag/census child) row-keys))))
         (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census child))))

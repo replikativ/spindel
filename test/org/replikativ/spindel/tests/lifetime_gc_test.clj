@@ -153,7 +153,7 @@
     (try
       (is (eventually #(nil? (hs/deref-weak wrapper))))
       (let [alias (core/resolve-ref p ref)]
-        (is (:spindel/released (ex-data (try (core/value alias) nil (catch Exception e e))))))
+        (is (= ::core/released (:type (ex-data (try (core/value alias) nil (catch Exception e e)))))))
       (finally (core/release-world! p)))))
 
 (defn- pinned-ref-to-self-watched-source [p]

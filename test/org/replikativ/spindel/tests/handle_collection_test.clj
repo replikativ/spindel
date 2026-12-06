@@ -143,7 +143,7 @@
     (try
       (core/release! other)
       ;; A3: the released object fails; the inherited row stays (fork = snapshot)
-      (is (:spindel/released (ex-data (try (core/value other) nil (catch Exception e e)))))
+      (is (= ::core/released (:type (ex-data (try (core/value other) nil (catch Exception e e))))))
       (is (some? (raw-row c id)))
       (is (nil? action) "no action for an inherited row's alias")
       (is (= :kept (core/value (core/in-world c h))))
@@ -159,7 +159,7 @@
     (core/release-world! w)
     (let [registered (set (hs/mkeys (aget ^objects w rw/W-REG)))]
       (is (true? (try (action) false
-                      (catch clojure.lang.ExceptionInfo e (:spindel/released (ex-data e))))))
+                      (catch clojure.lang.ExceptionInfo e (= ::core/released (:type (ex-data e)))))))
       (is (= registered (set (hs/mkeys (aget ^objects w rw/W-REG))))))
     (is (nil? (action)) "the original dropped flag makes a repeated notification inert")
     (hs/fence! target)))
@@ -246,8 +246,8 @@
             (core/observe! c (fn [v err?] (swap! seen conj [v err?])))
             (is (= 1 (count @seen)) "the run settles")
             (is (true? (second (first @seen))) "the read through a released handle fails")
-            (is (:spindel/released (ex-data (ffirst @seen))))
-            (is (:spindel/released (ex-data (try (core/write! s 8) nil (catch Exception e e))))
+            (is (= ::core/released (:type (ex-data (ffirst @seen)))))
+            (is (= ::core/released (:type (ex-data (try (core/write! s 8) nil (catch Exception e e)))))
                 "so does a host write")
             ;; A3: a released handle object fails even while its row lives
             ;; on (another reason retains it); another alias still works
@@ -257,7 +257,7 @@
                   seen2 (atom [])]
               (core/observe! c2 (fn [v _] (swap! seen2 conj v)))
               (core/release! s2)
-              (is (:spindel/released (ex-data (try (core/write! s2 2) nil (catch Exception e e))))
+              (is (= ::core/released (:type (ex-data (try (core/write! s2 2) nil (catch Exception e e)))))
                   "the released object refuses the write")
               (core/write! (core/resolve-ref w r2) 3)
               (is (= [1 3] @seen2) "the tracked signal lives on"))

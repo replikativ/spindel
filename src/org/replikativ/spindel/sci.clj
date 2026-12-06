@@ -623,7 +623,7 @@
                                         (:enter-finally a) (:exit-finally a) (:leave-finalizer a)))}
    (fn [m] (fn [& args] (realize (apply m args))))))
 
-(defn- outside [n] (fn [& _] (throw (ex-info (str n " outside a body") {:type ::outside-body}))))
+(defn- outside [n] (fn [& _] (throw (engine/invalid-ex :outside-body (str n " outside a body")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Installation
