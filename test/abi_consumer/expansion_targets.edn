@@ -51,7 +51,8 @@
         org.replikativ.spindel.impl.dom.addressing/current
         org.replikativ.spindel.impl.dom.addressing/element-address
         org.replikativ.spindel.impl.dom.addressing/keyed-child-address
-        org.replikativ.spindel.impl.dom.fragment/keyed-fragment}
+        org.replikativ.spindel.impl.dom.fragment/keyed-fragment
+        org.replikativ.spindel.incremental.interval/as-interval}
  :cljs #{org.replikativ.spindel.impl.engine/pop-bindings!
          org.replikativ.spindel.impl.engine/push-bindings!
          org.replikativ.spindel.impl.engine/register-conveyed!}

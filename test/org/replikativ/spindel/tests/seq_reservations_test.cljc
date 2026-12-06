@@ -24,7 +24,8 @@
 
 (defn- in-world
   "Runs `(f w done)` with a fresh world; the test ends at `(done)`. JVM: a
-   checked world (Rule R compared after every commit)."
+   checked world (`verify/checking-hook`: Rule R and the creation keys are
+   checked after every commit; this is not a model replay)."
   [f]
   #?(:clj (let [acc (atom [])
                 w (sp/world {:verify? true :hook (verify/checking-hook acc)})
@@ -263,8 +264,8 @@
 #?(:clj
    (deftest a-computation-readopts-its-settled-end
      ;; re-entry of a computation re-adopts its end: the creation item names
-     ;; the same link and nothing realizes it again (replayed by the checked
-     ;; world after every commit)
+     ;; the same link and nothing realizes it again (the checked world checks
+     ;; Rule R and the creation keys after every commit; no model replay)
      (in-world
       (fn [w done]
         (let [s (sp/signal 0)

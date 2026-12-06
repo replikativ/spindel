@@ -14,16 +14,38 @@
    the interval's own endpoints. Before taking a shortcut, a consumer must
    check that `:old` is the value it last saw (and `:old-version` when
    present), that the algebra is the same and that the deltas are valid;
-   otherwise it recomputes from `:new`."
+   otherwise it recomputes from `:new`.
+
+   Deltas are advisory claims. The engine checks only the shape of the ops
+   an application hands to `swap-deltas!`, and a manual interval's deltas
+   are whatever its producer wrote, so a claim can be false even on an
+   interval `track` delivered. A producer promises more than equality:
+   `(reduce apply-delta old deltas)` yields `new` itself, up to the
+   collection types later deltas address (`[]` -> `[1]` claimed as a
+   replace by `(list 1)` is `=` but breaks an indexed `:add` after it). A
+   consumer that must not fail recomputes from `:new`; checking
+   `(= new (reduce apply-delta old deltas))` catches wrong values, not wrong
+   shapes. Typed deltas are checked by application and equality.
+
+   Composition (`merge-intervals`, and the shortcut of
+   `as-interval-with-old`) carries known deltas across a junction only when
+   both legs have the same provenance (none for manual and transformed
+   intervals; a private token naming the source and the world for those
+   `track` delivers to a computation) and either the first leg's new endpoint is `identical?`
+   to the second leg's old one, or both legs were delivered from one source
+   in one world and the versions meet. Equal endpoints are not enough.
+   Otherwise the composed deltas are unknown. The token is not part of
+   equality, printing or lookup. The types, factories and fields are not API, and
+   `PInterval` is not an extension point (its readers are)."
   (:require [org.replikativ.spindel.incremental.algebra :as a]
             [org.replikativ.spindel.incremental.deltaable :as d]))
 
-(defprotocol PInterval
+(defprotocol ^:no-doc PInterval
   (get-old [this] "Return the old endpoint, or nil when absent.")
   (get-new [this] "Return the new endpoint.")
   (get-deltas [this] "Return the recorded operations or algebra delta, or nil if unknown.")
-  (has-deltas? [this] "Whether the interval carries effective operations.")
-  (commit [this] "Advance an interval's baseline to its new endpoint."))
+  (^:no-doc has-deltas? [this] "Whether the interval carries effective operations.")
+  (^:no-doc commit [this] "Advance an interval's baseline to its new endpoint (keeping its source token)."))
 
 (def ^:private missing #?(:clj (Object.) :cljs (js-obj)))
 
@@ -33,15 +55,17 @@
 (declare baseline?)
 
 ;; Equality compares baseline presence, endpoints and deltas. Source versions
-;; are provenance, like metadata: a computation returning an interval keeps
-;; the engine's equality cutoff it had before versions were exposed.
-(deftype Interval [old-value new-value deltas old-version version]
+;; and the source token `src` are provenance, like metadata: a computation
+;; returning an interval keeps the engine's equality cutoff. `src` is
+;; [family source world] of the world that delivered it (`track`), as
+;; numbers, so it retains no rows; nil for every other interval (D-V3).
+(deftype Interval [old-value new-value deltas old-version version src]
   PInterval
   (get-old [_] (old-endpoint old-value))
   (get-new [_] new-value)
   (get-deltas [_] deltas)
   (has-deltas? [_] (and (vector? deltas) (boolean (seq deltas))))
-  (commit [_] (Interval. new-value new-value [] version version))
+  (commit [_] (Interval. new-value new-value [] version version src))
 
   #?(:clj clojure.lang.IDeref :cljs IDeref)
   (#?(:clj deref :cljs -deref) [_] new-value)
@@ -162,14 +186,37 @@
        (-write writer (print-tag i))
        (pr-writer (print-fields i) writer opts))))
 
+;; The provenance token: the delivering world's family rank, the source's row
+;; id and the world's id, as the engine's own (already boxed) numbers. A
+;; three-field type, not a vector: one is allocated per delivery.
+(deftype Src [family source world]
+  #?@(:clj [Object
+            (equals [_ o]
+                    (and (instance? Src o)
+                         (= family (.-family ^Src o)) (= source (.-source ^Src o)) (= world (.-world ^Src o))))
+            (hashCode [_] (hash [family source world]))]
+      :cljs [IEquiv
+             (-equiv [_ o]
+                     (and (instance? Src o)
+                          (= family (.-family o)) (= source (.-source o)) (= world (.-world o))))
+             IHash
+             (-hash [_] (hash [family source world]))]))
+
+#?(:clj (doseq [v [#'->Interval #'->TypedInterval #'->Src]] (alter-meta! v assoc :no-doc true)))
+
 (defn interval
   "Create a shallow interval. The one-argument form has no old endpoint."
-  ([new-value] (Interval. missing new-value nil nil nil))
+  ([new-value] (Interval. missing new-value nil nil nil nil))
   ([old-value new-value] (interval old-value new-value nil))
-  ([old-value new-value deltas] (Interval. old-value new-value deltas nil nil)))
+  ([old-value new-value deltas] (Interval. old-value new-value deltas nil nil nil)))
 
-(defn ^:no-doc source-interval [old new deltas old-version version]
-  (Interval. (if (some? old-version) old missing) new deltas old-version version))
+(defn ^:no-doc source-interval
+  "The interval `track` delivers, with the provenance token of the
+   delivering world's `family` rank, the `source` row id and the `world`
+   id (D-V3)."
+  [old new deltas old-version version family source world]
+  (Interval. (if (some? old-version) old missing) new deltas old-version version
+             (Src. family source world)))
 
 (defn typed-interval
   "Create an interval under algebra. The two-argument form has no old endpoint."
@@ -191,13 +238,13 @@
     (typed-interval? x) (not (identical? missing (.-old-value ^TypedInterval x)))
     :else false))
 
-(defn as-interval
+(defn ^:no-doc as-interval
   "Coerce to an interval. Raw values have no old endpoint. Deltaable
    collections expose their shallow operation log and current value."
   [x]
   (cond
     (interval? x) x
-    (d/deltaable? x) (Interval. missing @x (d/get-deltas x) nil nil)
+    (d/deltaable? x) (Interval. missing @x (d/get-deltas x) nil nil nil)
     :else (interval x)))
 
 (extend-protocol PInterval
@@ -239,7 +286,7 @@
   [i]
   (and (baseline? i) (not= (get-old i) (get-new i))))
 
-(defn static?
+(defn ^:no-doc static?
   "Whether the value has neither a baseline nor effective operations."
   [i]
   (and (not (baseline? i)) (not (has-deltas? i))))
@@ -253,22 +300,58 @@
        (let [v (:old-version i)]
          (or (nil? v) (= version v)))))
 
-(defn as-interval-with-old
-  "Describe current relative to prev's new endpoint. A nil prev supplies no baseline."
+(defn- src-of [x] (when (instance? Interval x) (.-src ^Interval x)))
+
+(defn- junction?
+  "D-V3: whether known deltas may cross from `acc`'s new endpoint to
+   `next`'s old one. The tokens agree (both absent, or equal) and the
+   junction is the identical value, or both legs carry the same token and
+   the versions meet (one source, one world, one version: one row state).
+   Equal values are not enough: equality ignores the collection type later
+   deltas address."
+  [acc next]
+  (let [a (src-of acc)]
+    (and (= a (src-of next))
+         (or (identical? (get-new acc) (get-old next))
+             (and (some? a)
+                  (let [v (:version acc)]
+                    (and (some? v) (= v (:old-version next)))))))))
+
+(defn- shape-diff
+  "A typed fallback delta from `old` to `new` that replays to `new` itself,
+   or nil (unknown). A state diff under `=` elides equal values of another
+   shape (`(list 1)` and `[1]`): the scalar algebra diffs under `identical?`
+   instead; an algebra without that relation gives unknown deltas unless
+   the endpoints are identical."
+  [algebra old new]
+  (cond
+    (identical? old new) (a/state-diff algebra old new)
+    (= algebra a/scalar-algebra) (a/state-diff algebra old new {:eq-fn identical?})
+    :else nil))
+
+(defn ^:no-doc as-interval-with-old
+  "Describe current relative to prev's new endpoint. A nil prev supplies no
+   baseline. `current` is kept only when it starts at prev's new endpoint
+   (`matches-baseline?`) across a D-V3 junction. Otherwise the result has
+   no token and deltas that replay to the new endpoint itself: none when
+   the endpoints are identical, else a shallow or scalar replace, and
+   unknown deltas under another algebra."
   [prev current]
   (let [i (as-interval current)]
     (if (nil? prev)
       i
       (let [old (get-new prev) new (get-new i)]
         (cond
-          (matches-baseline? i old (when (typed-interval? prev) (:algebra prev))
-                             (when (instance? Interval prev) (:version prev))) i
+          (and (matches-baseline? i old (when (typed-interval? prev) (:algebra prev))
+                                  (when (instance? Interval prev) (:version prev)))
+               (junction? prev i)) i
           (typed-interval? i) (let [algebra (:algebra i)]
-                                (typed-interval algebra old new (a/state-diff algebra old new)))
-          (= old new) (unchanged new)
+                                (typed-interval algebra old new (shape-diff algebra old new)))
+          ;; equal is not enough: the consumer's value may differ in shape
+          (identical? old new) (unchanged new)
           :else (interval old new [{:delta :replace :old-value old :value new}]))))))
 
-(defn derive-interval
+(defn ^:no-doc derive-interval
   "Create a shallow output interval based on the previous output, when present."
   [prev-output new-value deltas]
   (if (some? prev-output)
@@ -284,8 +367,12 @@
                 (or (some? (seq ds)) (= (get-old i) (get-new i))))))))
 
 (defn merge-intervals
-  "Compose contiguous intervals, retaining the first baseline and latest value.
-   Deltas are unknown if either leg is unknown or the legs do not match."
+  "Compose contiguous intervals, retaining the first baseline and the latest
+   value and version. Deltas are unknown if either leg is unknown or
+   invalid, if the second leg does not start at the first's new endpoint
+   (value, algebra, version), or if the junction does not carry deltas: it
+   must be the identical value, or both legs come from one source in one
+   world with meeting versions (D-V3). Unknown is absorbing."
   [acc next]
   (if (nil? acc)
     next
@@ -296,6 +383,7 @@
           acc-algebra (when (typed-interval? acc) (:algebra acc))
           ds (when (and (baseline? acc)
                         (matches-baseline? next mid acc-algebra (:version acc))
+                        (junction? acc next)
                         (valid-deltas? acc) (valid-deltas? next))
                (if algebra
                  (a/compose-deltas algebra (get-deltas acc) (get-deltas next))
@@ -304,5 +392,6 @@
         (if (baseline? acc)
           (typed-interval algebra old new ds)
           (typed-interval algebra new))
+        ;; the second leg's token: the common one when the deltas crossed
         (Interval. (if (baseline? acc) old missing) new ds
-                   (:old-version acc) (:version next))))))
+                   (:old-version acc) (:version next) (src-of next))))))
