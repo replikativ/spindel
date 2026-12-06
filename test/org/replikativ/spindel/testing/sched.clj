@@ -106,7 +106,9 @@
    point (or as it ends); nil when none can run."
   [run me]
   (let [en (filterv enabled? @(:threads run))]
-    (if (and (empty? en) (= :setup @(:phase run)) (every? idle? @(:threads run)))
+    ;; the setup ended and nothing of it can run on (work it left waiting,
+    ;; such as an offload or a timer, races the main threads)
+    (if (and (empty? en) (= :setup @(:phase run)) (= :done (:status (st (first @(:threads run))))))
       (do (start-main! run) (recur run me))
       (when (seq en)
         (vswap! (:steps run) inc)
@@ -314,13 +316,13 @@
   ['try-lock! 'flag-cas! 'flag-set! 'flag? 'kids-add! 'kids-count
    'submit-enter! 'submit-hold! 'submit-leave! 'submit-retry-due? 'submit-consume!
    'submit-release! 'submit-close! 'submit-reopen!
-   'kid-accept! 'kid-move! 'kid-token 'kid-finish!
+   'kid-accept! 'kid-move! 'kid-token 'kid-finish! 'unschedule!
    'execute-surely! 'execute-or! 'execute!])
 
 (def yield-labels
   "Every label a yield point can carry."
   (into #{:unlock! :mpsc-add! :mpsc-poll! :mpsc-empty? :lock! :deref :worker-take :start
-          :fresh-thread! :announced? :announce-completion! :swap-vals! :reset-vals!}
+          :fresh-thread! :announced? :announce-completion! :swap-vals! :reset-vals! :timer-fire}
         (map keyword yielding-hs)))
 
 (defn- promise? [x]
@@ -336,6 +338,7 @@
         lock0 hs/lock
         mpsc0 hs/mpsc
         fresh0 hs/fresh-thread!
+        schedule0 hs/schedule!
         executor0 hs/executor
         metadata0 hs/metadata-later!
         collect0 hs/on-collect!
@@ -363,6 +366,19 @@
                              (do (yield! :fresh-thread!)
                                  (spawn! (run-of m) (fresh-name (run-of m) "f") f false) nil)
                              (fresh0 f)))
+      ;; a timer fires on a managed thread of its own once the main phase
+      ;; started (no clock: it may fire at any point after that)
+      #'hs/schedule! (fn [ms f]
+                       (if-let [m (current)]
+                         (let [run (run-of m)
+                               claimed (java.util.concurrent.atomic.AtomicBoolean. false)]
+                           (spawn! run (fresh-name run "tm")
+                                   (fn []
+                                     (yield! :timer-fire #(= :main @(:phase run)) false)
+                                     (when (.compareAndSet claimed false true) (f)))
+                                   false)
+                           (hs/->Timer claimed (java.util.concurrent.CompletableFuture.)))
+                         (schedule0 ms f)))
       #'hs/executor (fn [] (if-let [m (current)] (default-executor (run-of m)) (executor0)))
       #'hs/metadata-later! (fn ([f] (when-not (current) (metadata0 f)))
                              ([f ms] (when-not (current) (metadata0 f ms))))
@@ -492,11 +508,24 @@
   (-> r (select-keys [:outcome :violations :schedule :names :steps :reports :stacks])
       (assoc :trace-tail (vec (take-last 60 (:trace r))))))
 
+(defn- cost
+  "What choosing `a` at choice point `f` costs: a preemption (`:preemption`,
+   CHESS: the current thread could have continued), or any deviation from
+   the default schedule (`:delay`: the current thread, else the lowest)."
+  [mode {:keys [en cur]} a]
+  (case mode
+    :preemption (if (and cur (not= a cur)) 1 0)
+    :delay (if (= a (or cur (first en))) 0 1)))
+
 (defn dfs
   "Exhaustive search of `scenario`'s schedules with at most `bound`
-   preemptions; every schedule replays from scratch. Stops at the first
-   failing schedule. Returns {:runs n :exhausted? bool :failure summary}."
-  [scenario {:keys [bound max-runs deadline-ms] :or {bound 2 max-runs 100000} :as opts}]
+   preemptions (`:mode :preemption`, the default; CHESS) or deviations
+   from the default schedule (`:mode :delay`, delay bounding: switches when
+   a thread blocks or ends count too, which keeps scenarios with many
+   short-lived executor threads tractable). Every schedule replays from
+   scratch. Stops at the first failing schedule. Returns {:runs n
+   :exhausted? bool :failure summary}."
+  [scenario {:keys [bound max-runs deadline-ms mode] :or {bound 2 max-runs 100000 mode :preemption} :as opts}]
   (loop [prefix [] frames [] runs 0 counts {}]
     (let [r (run-once scenario (replay-chooser prefix) opts)
           counts (merge-with + counts (:counts r))
@@ -505,15 +534,20 @@
                                       (range (min (count prefix) (count frames)))))]
               (update r :violations conj [:nondeterministic-replay i])
               r)
-          frames (into (subvec frames 0 (min (count prefix) (count frames)))
-                       (map #(assoc % :tried #{(:c %)}) (drop (count prefix) log)))]
+          kept (subvec frames 0 (min (count prefix) (count frames)))
+          frames (loop [fs kept
+                        pre (reduce + 0 (map #(cost mode % (:c %)) kept))
+                        log (drop (count prefix) log)]
+                   (if-let [f (first log)]
+                     (recur (conj fs (assoc f :tried #{(:c f)} :pre pre)) (+ pre (long (cost mode f (:c f)))) (rest log))
+                     fs))]
       (if (failed? r)
         {:runs (inc runs) :failure (summary r) :counts counts}
         (let [alt (fn [i]
-                    (let [{:keys [en cur pre tried]} (nth frames i)]
+                    (let [{:keys [en pre tried] :as f} (nth frames i)]
                       (first (for [a en
                                    :when (not (tried a))
-                                   :when (<= (+ (long pre) (if (and cur (not= a cur)) 1 0)) (long bound))]
+                                   :when (<= (+ (long pre) (long (cost mode f a))) (long bound))]
                                a))))
               i (loop [i (dec (count frames))]
                   (cond (neg? i) nil (alt i) i :else (recur (dec i))))]

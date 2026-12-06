@@ -28,6 +28,15 @@
 
 (defn- released-ex? [t] (hs/condition? t :released))
 
+(defn- settled-or
+  "`(f)`, or ::refused / ::cancelled for the engine's typed refusal or
+   cancellation."
+  [f]
+  (try (f) (catch Throwable t
+             (cond (released-ex? t) ::refused
+                   (hs/condition? t :cancelled) ::cancelled
+                   :else (throw t)))))
+
 (defn- refused-or [f]
   (try (f) (catch Throwable t (if (released-ex? t) ::refused (throw t)))))
 
@@ -50,14 +59,15 @@
        "\n  trace tail " (pr-str (take-last 30 (:trace-tail f)))))
 
 (defn explore
-  "DFS up to `bound` preemptions, then `pct-runs` PCT runs, with a hard
-   deadline. {:dfs r :pct r :failure f}."
+  "DFS up to `bound` preemptions (or deviations, for a scenario with
+   `:mode :delay`), then `pct-runs` PCT runs, with a hard deadline.
+   {:dfs r :pct r :failure f}."
   [sc {:keys [bound pct-runs seed minutes] :or {minutes 10}}]
   (let [deadline (+ (System/currentTimeMillis) (* minutes 60000))
         work (future
                (sched/with-instrumentation
                  (fn []
-                   (let [d (sched/dfs sc {:bound bound :deadline-ms deadline})]
+                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline})]
                      (if (:failure d)
                        {:dfs d :failure (:failure d)}
                        (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline})]
@@ -67,7 +77,10 @@
 (defn- clean!
   "Explores scenario `k` and asserts it clean and fully explored."
   [k sc]
-  (let [{:keys [dfs pct failure]} (explore sc {:bound bound :pct-runs pct-runs :seed seed})]
+  (let [t0 (System/currentTimeMillis)
+        {:keys [dfs pct failure]} (explore sc {:bound bound :pct-runs pct-runs :seed seed})]
+    (println "sched" (name k) (name (:mode sc :preemption)) "bound" bound "dfs-runs" (:runs dfs) "exhausted" (boolean (:exhausted? dfs))
+             "pct-runs" (:runs pct) "ms" (- (System/currentTimeMillis) t0) (if failure "FAILED" "clean"))
     (is (= nil (when failure k)) (when failure (report-str k failure)))
     (when-not failure
       (is (:exhausted? dfs) (str (name k) ": DFS cut short after " (:runs dfs) " runs"))
@@ -194,8 +207,83 @@
                                  (engine/on-joined h (fn [] (deref p) (swap! done inc))))))]
    :check (fn [{:keys [done]} _] (when-not (= 1 @done) [[:callback-runs @done]]))})
 
+(defn resource-scenario
+  "A resource of a task of A, left waiting by the setup, completes as an
+   internal item while A is released: an offload or await-op start
+   (`execute-or!` on A's executor) whose function waits for t1's go, or a
+   timer (managed: it fires on a thread of its own at any point). t2
+   releases A and awaits its completion; t3 reads the task's value. No
+   deadlock; A completes; the value is the result, or the release's
+   refusal or cancellation; the function ran at most once."
+  [workers kind]
+  {:mode :delay
+   :setup (fn [] (let [a (world workers) go (promise) ran (atom 0)
+                       body (fn [] (deref go) (swap! ran inc) 42)
+                       t (core/with-world a
+                           (case kind
+                             :offload (core/task (core/offload body))
+                             :await-op (core/task (core/await-op (fn [resolve _reject] (resolve (body)))))
+                             :timer (core/task (core/sleep 5) (swap! ran inc) 42)))]
+                   {:a a :t t :go go :ran ran}))
+   :threads [(fn [{:keys [go]}] (deliver go true) nil)
+             (fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))
+             (fn [{:keys [t]}] (settled-or #(engine/value t)))]
+   :check (fn [{:keys [ran]} res]
+            (cond-> []
+              (not= [:ok true] (res 1)) (conj [:await-complete (res 1)])
+              (not (#{[:ok 42] [:ok ::refused] [:ok ::cancelled]} (res 2))) (conj [:value (res 2)])
+              (< 1 @ran) (conj [:function-runs @ran])
+              (and (= [:ok 42] (res 2)) (not= 1 @ran)) (conj [:value-without-run @ran])))})
+
+(defn transfer-scenario
+  "transfer! (the counterpart of merge): R owns forks C and N; t1 moves C
+   to N (a two-world item, lo R, hi C); t2 runs a host item of C that issues
+   a host operation of R through the held path; t3 releases R (F2 releases
+   C and N) and awaits its completion. No deadlock; R completes; C's item
+   runs at most once, and its nested operation is either run once or
+   refused (R released) for each run."
+  [workers]
+  {:mode :delay
+   :setup (fn [] (let [r (world workers) c (engine/fork! r) n (engine/fork! r)]
+                   {:r r :c c :n n :outer (atom 0) :ran (atom 0)}))
+   :threads [(fn [{:keys [c n]}] (settled-or #(engine/transfer! c n)))
+             (fn [{:keys [r c outer ran]}]
+               (settled-or #(engine/host! c (fn [] (swap! outer inc)
+                                              (when (= ::refused (refused-or (fn [] (engine/host! r (fn [] (swap! ran inc))))))
+                                                (swap! ran inc))
+                                              :outer))))
+             (fn [{:keys [r]}] (engine/release-world! r) (engine/await-complete r))]
+   :check (fn [{:keys [outer ran]} res]
+            (cond-> []
+              (not (#{[:ok true] [:ok false] [:ok ::refused]} (res 0))) (conj [:transfer (res 0)])
+              (not (#{[[:ok :outer] 1] [[:ok nil] 1] [[:ok nil] 0] [[:ok ::refused] 0]} [(res 1) @outer]))
+              (conj [:host (res 1) :runs @outer])
+              (not= @outer @ran) (conj [:nested-runs @ran :outer @outer])
+              (not= [:ok true] (res 2)) (conj [:await-complete (res 2)])))})
+
+(defn collected-scenario
+  "The collection-triggered acknowledgement (kid-done! :collected), driven
+   directly from a managed 'cleaner' thread (no GC): t1 acknowledges child
+   C of owner A as collected; t2 releases A (F2 releases C); t3 awaits A's
+   completion. The kid token arbitrates: C's obligation ends exactly once
+   (A's child count ends at 0), A completes, no deadlock."
+  [workers]
+  {:mode :delay
+   :setup (fn [] (let [a (world workers) c (engine/fork! a)] {:a a :c c :kc (aget ^objects c rw/W-KID-TOKEN)}))
+   :threads [(fn [{:keys [kc]}] (@#'engine/kid-collected! kc) nil)
+             (fn [{:keys [a]}] (engine/release-world! a) nil)
+             (fn [{:keys [a]}] (engine/await-complete a))]
+   :check (fn [{:keys [a]} res]
+            (let [debt (hs/kids-count (aget ^objects a rw/W-KIDS))]
+              (cond-> []
+                (not= [:ok true] (res 2)) (conj [:await-complete (res 2)])
+                (not= 0 debt) (conj [:owner-debt debt]))))})
+
 (def scenarios
-  "name -> scenario. Bounded (one worker) variants where the capacity
+  "name -> scenario. Scenarios with many short-lived executor threads
+   (resources, transfer, collection) are searched with delay bounding: a
+   preemption bound leaves the switches at every thread's end free, which
+   does not finish for them even at bound 1. Bounded (one worker) variants where the capacity
    contract allows them: no scenario's after-gate work waits for a world
    while it holds the worker. (b) has no bounded variant: its callback
    waits for the caller, which waits for A's progress."
@@ -212,7 +300,17 @@
    :two (two-world-scenario nil)
    :two-1w (two-world-scenario 1)
    :lanes (lanes-scenario nil)
-   :lanes-1w (lanes-scenario 1)})
+   :lanes-1w (lanes-scenario 1)
+   :offload (resource-scenario nil :offload)
+   :offload-1w (resource-scenario 1 :offload)
+   :await-op (resource-scenario nil :await-op)
+   :await-op-1w (resource-scenario 1 :await-op)
+   :timer (resource-scenario nil :timer)
+   :timer-1w (resource-scenario 1 :timer)
+   :transfer (transfer-scenario nil)
+   :transfer-1w (transfer-scenario 1)
+   :collected (collected-scenario nil)
+   :collected-1w (collected-scenario 1)})
 
 ;; ---------------------------------------------------------------------------
 ;; Tests
@@ -235,24 +333,38 @@
 (defclean :two-1w)
 (defclean :lanes)
 (defclean :lanes-1w)
+(defclean :offload)
+(defclean :offload-1w)
+(defclean :await-op)
+(defclean :await-op-1w)
+(defclean :timer)
+(defclean :timer-1w)
+(defclean :transfer)
+(defclean :transfer-1w)
+(defclean :collected)
+(defclean :collected-1w)
 
 (def ^:private expected-labels
-  "Yield points the scenarios are built to reach (`execute-or!`, offload and
-   op starts, and `execute!` are not exercised)."
+  "Yield points the scenarios are built to reach (`hs/execute!` has no
+   engine call site)."
   #{:try-lock! :unlock! :lock! :mpsc-add! :mpsc-poll! :mpsc-empty? :flag-cas! :flag-set! :flag?
     :kids-add! :kids-count :submit-enter! :submit-hold! :submit-leave! :submit-retry-due?
     :submit-consume! :submit-release! :submit-close! :kid-accept! :kid-move! :kid-token
-    :kid-finish! :execute-surely! :fresh-thread! :deref :worker-take :announced?
-    :announce-completion! :swap-vals! :reset-vals!})
+    :kid-finish! :execute-surely! :execute-or! :fresh-thread! :deref :worker-take :announced?
+    :announce-completion! :swap-vals! :reset-vals! :timer-fire :unschedule!})
 
 (deftest yield-points-are-reached
-  ;; every scenario without preemptions (bound 0 still branches where a
-  ;; thread blocks or ends); the requeue of a two-world item reached in a
-  ;; nested entry (`submit-hold!`) takes one
+  ;; every scenario without deviations, the requeue of a two-world item
+  ;; reached in a nested entry (`submit-hold!`) at one preemption, and 30
+  ;; PCT runs each (a timer cancelled before it fires: `unschedule!`)
   (let [seen (sched/with-instrumentation
                (fn []
                  (reduce (fn [acc [k sc]]
-                           (merge-with + acc (:counts (sched/dfs sc {:bound (if (= :two k) 1 0) :max-runs 500}))))
+                           (merge-with + acc
+                                       (:counts (if (= :two k)
+                                                  (sched/dfs sc {:bound 1 :max-runs 500})
+                                                  (sched/dfs sc {:bound 0 :mode :delay})))
+                                       (:counts (sched/pct sc {:n 30 :d 3 :seed 7}))))
                          {} scenarios)))
         missing (remove #(pos? (get seen % 0)) expected-labels)]
     (is (empty? missing) (str "yield points never reached: " (vec missing)))))
