@@ -7077,8 +7077,14 @@
 
 (defn ^:no-doc swap-deltas!
   "Update a signal or cell in one host item. f receives its plain value
-   and returns [new-value ops]. ops is a vector of operations that compose
-   by concatenation, or nil for unknown deltas. Returns the new value."
+   and returns [new-value ops]. ops is a vector of shallow operations
+   (`incremental.deltaable/apply-delta`) that compose by concatenation, or
+   nil for unknown deltas. Returns the new value.
+
+   Supplying ops promises that `(reduce apply-delta old ops)` yields
+   new-value itself, up to the collection types later deltas address, not
+   merely a value `=` to it. The engine checks only that ops is nil or a
+   vector; trackers receive the claim as given."
   [h f]
   (handle-swap! :swap-deltas h f (fn [_ n] n) true))
 
