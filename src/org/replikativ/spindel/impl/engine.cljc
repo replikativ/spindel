@@ -511,10 +511,10 @@
 (defn ^:no-doc options
   "Q2: the options map `opts` of the entry point `op`, checked before any
    submission, in one pass that also drops its nil-valued keys (nil means
-   omitted); `opts` itself when none is nil. Throws for a non-map
-   (`:reason :options`), a key outside `known` (`:reason :unknown-option`)
-   and, on CLJS, a non-nil key of `jvm-only` (`:reason` the key). `known`
-   includes `jvm-only`."
+   omitted); `opts` itself when none is nil. Throws `::invalid` for a
+   non-map (`:reason op`, `:expected :map`), a key outside `known`
+   (`:reason :unknown-option`, `:op`, `:key`) and, on CLJS, a non-nil key
+   of `jvm-only` (`:reason` the key). `known` includes `jvm-only`."
   ([op known opts] (options op known #{} opts))
   ([op known jvm-only opts]
    (cond
@@ -7771,7 +7771,8 @@
    verify journal then places the terminal after that item's commit."
   ([w] (maybe-complete! w nil))
   ([w retired]
-   (assert (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE)) "released world without a close request")
+   (when-not (or (not (g w rw/W-RELEASED)) (g w rw/W-CLOSE))
+     (throw (invalid-ex :invariant "released world without a close request")))
    (when (and (g w rw/W-RELEASED)
               (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS)))
               (zero? (hs/kids-count (g w rw/W-KIDS)))

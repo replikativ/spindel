@@ -130,8 +130,8 @@
   "Whether `x` is an engine condition of kind `kind`: registered so by
    `engine-made!`. Reads no data of `x`."
   [x kind]
-  ;; `=`: CLJS keywords are not interned objects
-  (= kind (engine-kind x)))
+  ;; `=`: CLJS keywords are not interned objects; no kind is no condition
+  (and (some? kind) (= kind (engine-kind x))))
 
 ;; ---------------------------------------------------------------------------
 ;; Lists (ArrayList / array): the operations rows.cljc's macros do not cover
@@ -245,7 +245,11 @@
    a holder of `lk` could wait for (B7)."
   [lk]
   #?(:clj (.lock ^java.util.concurrent.locks.ReentrantLock lk)
-     :cljs (if (aget lk 0) (throw (js/Error. "lock! on a held gate")) (aset lk 0 true)))
+     :cljs (if (aget lk 0)
+             (throw (engine-made! (ex-info "lock! on a held gate"
+                                           {:type :org.replikativ.spindel.core/invalid :reason :invariant})
+                                  :invalid))
+             (aset lk 0 true)))
   nil)
 (defn ^:no-doc unlock!
   #?(:clj {:inline (fn [lk] (let [t (with-meta (gensym "lk") {:tag 'java.util.concurrent.locks.ReentrantLock})]

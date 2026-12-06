@@ -144,6 +144,10 @@
             ((juxt :type :reason :op) (ex-data (first (settled (task (core/await-finalization nil)))))))
          "a cleanup wait outside a running finally clause"))))
 
+(deftest no-kind-is-no-condition
+  (is (not (hs/condition? (ex-info "user" {}) nil)))
+  (is (not (hs/condition? (engine/released-ex) nil))))
+
 #?(:clj
    (deftest the-savepoint-cause-walk-stops-at-a-cycle
      (let [a (Exception. "a")
