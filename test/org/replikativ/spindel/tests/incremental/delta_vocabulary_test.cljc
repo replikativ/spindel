@@ -400,3 +400,21 @@
        (loop [n 0] (when (and (< n 50) (.get ^java.lang.ref.WeakReference ref)) (System/gc) (Thread/sleep 10) (recur (inc n))))
        (is (nil? (.get ^java.lang.ref.WeakReference ref)) "the removed element is not retained")
        (is (= [:keep] r)))))
+
+(deftest clearing-a-wrapper-keeps-its-log
+  (doseq [[w v] [[(conj (d/deltaable-vector [1]) 2) [1]]
+                 [(assoc (d/deltaable-map {:a 1}) :b 2) {:a 1}]
+                 [(conj (d/deltaable-set #{1}) 2) #{1}]
+                 [(d/deltaable-vector [1]) [1]]]]
+    (let [r (d/apply-delta w {:delta :remove :path []})]
+      (is (d/deltaable? r))
+      (is (empty? (d/unwrap-deltaable r)))
+      (is (= (conj (d/get-deltas w) {:delta :remove :path []}) (d/get-deltas r)))
+      (is (= (d/unwrap-deltaable r) (apply-all v (d/get-deltas r))) (pr-str v))))
+  (testing "a recording wrapper (a source update) replays too"
+    (deliveries [1 2]
+                (fn [s out]
+                  (ic/swap-recording-deltas! s #(d/apply-delta (conj % 3) {:delta :remove :path []}))
+                  (let [i (peek @out)]
+                    (is (= [] (iv/get-new i)))
+                    (is (= [] (apply-all (iv/get-old i) (iv/get-deltas i)))))))))

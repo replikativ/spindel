@@ -504,6 +504,27 @@
     (let [x (nth v i) without (fresh-vec (subvec v 0 i) (subvec v (inc i)))]
       (fresh-vec (subvec without 0 j) [x] (subvec without j)))))
 
+(def ^:private clear-op {:delta :remove :path []})
+
+(defn- clear
+  "The empty value of `coll`. A wrapper keeps its log and records the clear
+   itself, so its log still replays to its value (`empty` on a wrapper that
+   is not recording starts a fresh log)."
+  [coll]
+  (cond
+    (dvector? coll)
+    (let [^DeltaableVector w coll]
+      (#?(:clj DeltaableVector. :cljs dvec/DeltaableVector.) [] (conj (.-deltas w) clear-op) (meta w) (.-recording w)))
+    (instance? #?(:clj DeltaableMap :cljs dmap/DeltaableMap) coll)
+    (let [^DeltaableMap w coll m (.-m w)]
+      (#?(:clj DeltaableMap. :cljs dmap/DeltaableMap.) (if (sorted? m) (empty m) {}) (conj (.-deltas w) clear-op)
+                                                       (meta w) (.-recording w)))
+    (instance? #?(:clj DeltaableSet :cljs dset/DeltaableSet) coll)
+    (let [^DeltaableSet w coll st (.-s w)]
+      (#?(:clj DeltaableSet. :cljs dset/DeltaableSet.) (if (sorted? st) (empty st) #{}) (conj (.-deltas w) clear-op)
+                                                       (meta w) (.-recording w)))
+    :else (empty coll)))
+
 (defn- apply-at
   "The single-level rule of `op` at `parent`, key `k` (D-V1)."
   [op parent k delta]
@@ -590,7 +611,7 @@
                       (conj coll (:value delta))
                       (throw (delta-ex op "a top-level :add needs a vector or set")))
                :remove (if (coll? coll)
-                         (empty coll)
+                         (clear coll)
                          (throw (delta-ex op "a top-level :remove needs a collection")))
                :update (:value delta))
            1 (apply-at op coll (nth path 0) delta)
