@@ -1123,21 +1123,28 @@
          (advance-terminal! rec false)
          (status {:record rec})))
 
-     (defn- check-precheck! [rec opts]
-       (let [r @rec
-             ce @(entry (:child r))
-             cs (when-not (:force? opts) (vec (mapcat #(system-conflicts r %) (branched r ce))))]
-         (when (seq cs)
-           (throw (refusal ::conflicts "merge: the fork conflicts with its parent" {:conflicts cs})))
-         (when-let [f (:precheck opts)]
-           (when (false? (f {:fork/id (:fork/id r) :meta (:meta r) :conflicts cs
-                             :snapshot-ids (into {} (map (fn [sid]
-                                                           [sid (if-let [h (get-in ce [:handles sid])]
-                                                                  (some-> (yp/snapshot-id h) str)
-                                                                  (get-in ce [:systems sid :base]))]))
-                                                 (scope r ce))
-                             :plan (merge-plan r ce)}))
-             (throw (refusal ::precheck-refused "merge: the precheck refused" {}))))))
+     (defn- check-precheck!
+       "The precheck's refusal as `[reason cause data]`, or nil: `:conflicts`,
+        `:precheck-refused` (the callback returned false) or `:precheck` (a
+        throw, its cause kept). Never throws: the caller must reopen."
+       [rec opts]
+       (try
+         (let [r @rec
+               ce @(entry (:child r))
+               cs (when-not (:force? opts) (vec (mapcat #(system-conflicts r %) (branched r ce))))]
+           (cond
+             (seq cs)
+             [:conflicts (refusal ::conflicts "merge: the fork conflicts with its parent" {:conflicts cs}) {:conflicts cs}]
+             (when-let [f (:precheck opts)]
+               (false? (f {:fork/id (:fork/id r) :meta (:meta r) :conflicts cs
+                           :snapshot-ids (into {} (map (fn [sid]
+                                                         [sid (if-let [h (get-in ce [:handles sid])]
+                                                                (some-> (yp/snapshot-id h) str)
+                                                                (get-in ce [:systems sid :base]))]))
+                                               (scope r ce))
+                           :plan (merge-plan r ce)})))
+             [:precheck-refused (refusal ::precheck-refused "merge: the precheck refused" {}) {}]))
+         (catch Throwable t [:precheck t {}])))
 
      (defn- run-merge! [fork opts]
        (let [rec (:record fork)
@@ -1158,10 +1165,8 @@
                    (throw ex)))))
            ;; 3. precheck on the stopped fork
            (swap! rec assoc :phase :precheck)
-           (try (check-precheck! rec opts)
-                (catch Throwable t
-                  (throw (reopen! rec child opts live? (or (some-> (ex-data t) :type name keyword) :precheck)
-                                  t (select-keys (ex-data t) [:conflicts])))))
+           (when-let [[reason cause data] (check-precheck! rec opts)]
+             (throw (reopen! rec child opts live? reason cause data)))
            ;; 4. the plan
            (try (swap! rec assoc :phase :mutating :plan (merge-plan @rec @(entry (:child @rec))))
                 (journal! rec :plan)

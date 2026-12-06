@@ -131,6 +131,28 @@
         (is (= ::ygg/settled (caught #(ygg/merge! f {})))))
       (done! w))))
 
+(deftest a-throwing-precheck-refuses-with-its-cause-and-reopens
+  ;; the reason is assigned where the refusal is made: a callback throw is
+  ;; :precheck, its exception the cause, whatever data it carries
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          f (ygg/fork! w {})
+          c (:world f)
+          bad (ex-info "bad" {:type 42})
+          refused (try (ygg/merge! f {:precheck (fn [_] (throw bad))}) nil
+                       (catch clojure.lang.ExceptionInfo e e))]
+      (is (= [::ygg/refused :precheck] ((juxt :type :reason) (ex-data refused))))
+      (is (identical? bad (ex-cause refused)))
+      (is (= :open (st f)) "unclaimed")
+      (is (not (core/sealed? c)) "unsealed")
+      (testing "the adapter's own refusals keep their reasons"
+        (is (= :precheck-refused
+               (:reason (try (ygg/merge! f {:precheck (constantly false)}) nil
+                             (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
+      (is (= :merged (:status (ygg/merge! f {}))))
+      (done! w))))
+
 (deftest a-precheck-refusal-unseals-and-restarts-the-live-fork
   (with-stores
     (let [kb (dh-system "kb")
