@@ -64,9 +64,11 @@
        (run! #(deref % 1000 ::timeout) [op1 op2])
        (is (true? (core/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
-       ;; A3: the write was through the handle object `release!` invalidated
-       ;; meanwhile, so its item fails ::released before T21's refusal
-       (is (= [[:release-world true] [:spawn-top false] [:handle-drop false]]
+       ;; T21 first: the write's item decides world shut before it looks at
+       ;; the handle object `release!` invalidated meanwhile (A3), so it is
+       ;; an ordinary refusal with its journal entry (the API cut's command
+       ;; order: world shut, then the handle)
+       (is (= [[:release-world true] [:write false] [:spawn-top false] [:handle-drop false]]
               (mapv (juxt (comp first :item) :accepted)
                     (drop-while #(not= :release-world (first (:item %))) (verify/log w)))))))))
 

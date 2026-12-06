@@ -6527,9 +6527,10 @@
     (admit-world! w)
     (host-call! w
                 #(let [w (processing-world*)
-                       c (if (host-shut? w) ::shut (row-of h))]
-                   (if (or (identical? ::shut c) (nil? c) (not (kind-ok? c :rerun)))
-                     (refuse! w [:rerun (if (identical? ::shut c) (shut-operand-id h) (some-> c (g rw/ID)))])
+                       shut? (host-shut? w)
+                       c (when-not shut? (row-of h))]
+                   (if (or shut? (nil? c) (not (kind-ok? c :rerun)))
+                     (refuse! w [:rerun (if shut? (shut-operand-id h) (some-> c (g rw/ID)))])
                      (do (if (g c rw/C-IDLE)
                            (s! c rw/C-VALIDITY :invalid)
                            (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
