@@ -9780,13 +9780,14 @@
 
 (defn- effect-op
   "R3: `op`, a registered effect handler's result, as `[tag x y address]`
-   when it is one of the frozen vocabulary (`register-effect!`), else nil.
-   A savepoint op's fourth element is nil or exactly `{:address a}`."
+   when it is one of the frozen vocabulary (`register-effect!`), else nil:
+   a two-element op is returned as it is. A savepoint op's fourth element
+   is nil or exactly `{:address a}`."
   [op]
   (when (vector? op)
     (let [n (count op)]
       (case (when (pos? n) (nth op 0))
-        (:value :error :external :await) (when (== n 2) [(nth op 0) (nth op 1)])
+        (:value :error :external :await) (when (== n 2) op)
         :savepoint (case n
                      3 [:savepoint (nth op 1) (nth op 2) nil]
                      4 (let [opts (nth op 3)]
