@@ -18,17 +18,17 @@
   (try (f) ::accepted
        (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (ex-data e))))
 
-(defn- unknown [op k] {:spindel/invalid op :reason :unknown-option :key k})
+(defn- unknown [op k] {:type ::core/invalid :reason :unknown-option :op op :key k})
 
 (deftest world-options
   (is (= (unknown :world :budgett) (refusal #(core/world {:budgett 1}))))
-  (is (= {:spindel/invalid :world :reason :options} (refusal #(core/world :inline))))
+  (is (= {:type ::core/invalid :reason :world :expected :map} (refusal #(core/world :inline))))
   (testing "a key given as nil is omitted"
     (is (core/world? (core/world {:budget nil :slice-ms nil :inline? nil :executor nil}))))
   (testing "the executor is JVM-only"
     #?(:clj (is (core/world? (core/world {:executor (reify java.util.concurrent.Executor
                                                       (execute [_ r] (.run ^Runnable r)))})))
-       :cljs (is (= {:spindel/invalid :world :reason :executor :key :executor}
+       :cljs (is (= {:type ::core/invalid :reason :executor :op :world :key :executor}
                     (refusal #(core/world {:executor (fn [f] (f))})))))))
 
 (deftest source-and-fork-options
@@ -51,7 +51,7 @@
           (is (= (unknown :pub :multi) (refusal #(core/pub (core/position s) :to {:multi true})))))
         (is (= (unknown :demand! :on-succes) (refusal #(core/demand! d {:on-succes identity}))))
         #?(:clj (is (= (unknown :blocking :pol) (refusal #(core/blocking (fn [] 1) {:pol nil}))))
-           :cljs (is (= {:spindel/invalid :blocking :reason :pool :key :pool}
+           :cljs (is (= {:type ::core/invalid :reason :pool :op :blocking :key :pool}
                         (refusal #(core/blocking (fn [] 1) {:pool :p})))))))
     (core/release-world! w)))
 
@@ -91,8 +91,8 @@
      (let [root (core/world)
            [src t p] (publication root)]
        (testing "the positional owner is not an options map"
-         (is (= {:spindel/invalid :instantiate :reason :options} (refusal #(core/instantiate p root))))
-         (is (= {:spindel/invalid :consume :reason :options} (refusal #(core/consume! p 1 root)))))
+         (is (= {:type ::core/invalid :reason :instantiate :expected :map} (refusal #(core/instantiate p root))))
+         (is (= {:type ::core/invalid :reason :consume :expected :map} (refusal #(core/consume! p 1 root)))))
        (is (= (unknown :instantiate :init) (refusal #(core/instantiate p {:owner root :init identity}))))
        (is (= (unknown :consume :init-state) (refusal #(core/consume! p 1 {:init-state identity}))))
        (testing "a refused consume! leaves the publication pending"
@@ -186,7 +186,7 @@
      [form]
      (try (eval form) ::expanded
           (catch Exception e
-            (some #(when (= :arity (:reason (ex-data %))) (ex-data %))
+            (some #(when (= :effect (:reason (ex-data %))) (ex-data %))
                   (take-while some? (iterate ex-cause e)))))))
 
 #?(:clj
@@ -197,5 +197,5 @@
                               [`(core/task (core/await 1 2)) 'await 2]
                               [`(core/task (core/acquire! 1 2)) 'acquire! 2]
                               [`(core/task (core/fork 1)) 'fork 1]]]
-       (is (= {:spindel/invalid :effect :effect effect :reason :arity :arguments n} (expansion-refusal form))
+       (is (= {:type ::core/invalid :reason :effect :op effect :actual n} (select-keys (expansion-refusal form) [:type :reason :op :actual]))
            (pr-str form)))))

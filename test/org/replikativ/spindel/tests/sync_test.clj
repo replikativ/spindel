@@ -157,8 +157,8 @@
    (doseq [[mk op] [[core/mailbox :take] [#(core/semaphore 1) :acquire] [core/deferred :await]]]
      (testing (name op)
        (let [{:keys [task comp]} (waiter-on-closed mk op)]
-         (is (= [:err {:spindel/closed true}] task))
-         (is (= [[:caught {:spindel/closed true}]] comp)))))))
+         (is (= [:err {:type ::core/closed}] task))
+         (is (= [[:caught {:type ::core/closed}]] comp)))))))
 
 (deftest awaiting-an-already-closed-deferred-fails-at-once
   ;; Z#53/D1: a closed deferred without a value is final. A waiter registered
@@ -175,9 +175,9 @@
                seen (atom [])
                c (spin (try (await x) (catch Exception e [:caught (ex-data e)])))]
            (core/observe! c (fn [v _] (swap! seen conj v)))
-           (is (= [:err {:spindel/closed true}] (let [[tag v] (outcome t)] [tag (if (= :err tag) (ex-data v) v)])))
-           (is (= [[:caught {:spindel/closed true}]] @seen))
-           (is (= [:err {:spindel/closed true}] (let [[tag v] (outcome x)] [tag (if (= :err tag) (ex-data v) v)])))
+           (is (= [:err {:type ::core/closed}] (let [[tag v] (outcome t)] [tag (if (= :err tag) (ex-data v) v)])))
+           (is (= [[:caught {:type ::core/closed}]] @seen))
+           (is (= [:err {:type ::core/closed}] (let [[tag v] (outcome x)] [tag (if (= :err tag) (ex-data v) v)])))
            (is (= 0 (:acts (census w))) "no activation parks on the closed deferred")))))))
 
 (deftest task-observers-receive-completion-and-cancellation
@@ -219,10 +219,10 @@
        (is (= [[:delivered :value false]] @seen))
        (core/deliver! gate :done)
        (is (= :done (core/value k 1000 ::pending)))
-       (is (= [[:delivered :value false] [:pending {:spindel/closed true} true]] @seen))))))
+       (is (= [[:delivered :value false] [:pending {:type ::core/closed} true]] @seen))))))
 
 (defn- invalid [t]
-  (let [[tag v] (outcome t)] (when (= :err tag) (:spindel/invalid (ex-data v)))))
+  (let [[tag v] (outcome t)] (when (= :err tag) (:reason (ex-data v)))))
 
 (deftest operations-by-source-kind
   ;; Z#54: await on a mailbox takes; track is for signals and cells; other
@@ -262,7 +262,7 @@
                        (deliver src [m s])
                        (await gk)))
              [m s] (deref src 1000 nil)
-             closed (fn [t] (let [[tag v] (outcome t)] (when (= :err tag) (:spindel/closed (ex-data v)))))]
+             closed (fn [t] (let [[tag v] (outcome t)] (when (= :err tag) (= ::core/closed (:type (ex-data v))))))]
          (core/cancel-task! k)                   ; closes the scope's sources (T16)
          (core/value (core/signal 0) 100 nil)
          (is (= [:ok :left] (outcome (task (take! m)))) "a closed mailbox still hands out its backlog")

@@ -83,7 +83,7 @@
             t (task (try (await d) (finally nil)))
             left (core/release-world! w)]
         (is (= 1 (count @released)) "the observer was told")
-        (is (:spindel/released (ex-data (first @released))))
+        (is (= ::core/released (:type (ex-data (first @released)))))
         (is (thrown? Exception (core/write! x 1)) "host operations fail after release")
         (System/gc)
         (is (<= (left) 4) (str "rows left: " (left) " (root scope and handle-held rows)"))))))

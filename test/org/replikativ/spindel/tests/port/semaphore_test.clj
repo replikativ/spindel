@@ -95,12 +95,12 @@
 
 (deftest test-over-release-error
   (let [s (core/semaphore 2)]
-    (is (= :over-release (:spindel/invalid (try (core/release-permit! s) nil (catch Exception e (ex-data e))))))))
+    (is (= :over-release (:reason (try (core/release-permit! s) nil (catch Exception e (ex-data e))))))))
 
 (deftest test-create-with-zero-permits
   ;; The runtime refuses with ex-info (the old :pre raised AssertionError)
-  (is (= :semaphore (:spindel/invalid (try (core/semaphore 0) nil (catch Exception e (ex-data e))))))
-  (is (= :semaphore (:spindel/invalid (try (core/semaphore -1) nil (catch Exception e (ex-data e)))))))
+  (is (= :semaphore (:reason (try (core/semaphore 0) nil (catch Exception e (ex-data e))))))
+  (is (= :semaphore (:reason (try (core/semaphore -1) nil (catch Exception e (ex-data e)))))))
 
 (deftest test-semaphore-uses-dynamic-runtime
   (let [s (core/semaphore 5)]

@@ -33,7 +33,7 @@
        (is (= [:ok :inside] (outcome (task (core/host-call! (core/current-world) (fn [] :inside)))))
            "inside its own world it runs at once")
        (is (= :host-call
-              (:spindel/invalid (second (outcome (task (core/host-call! other (fn [] 1)))))))
+              (:reason (second (outcome (task (core/host-call! other (fn [] 1)))))))
            "waiting on another world from a body is refused (B7)")
        (let [x (core/signal other 0)]
          (is (= [:ok nil] (outcome (task (core/send-world! other #(core/write! x 7))))))
@@ -67,8 +67,8 @@
    (let [w (vworld)]
      (core/with-world w
        (let [x (core/signal 1)]
-         (is (= :world-state (:spindel/invalid (try (core/assoc-in-world! w [:x] x) nil
-                                                    (catch Exception e (ex-data e))))))
+         (is (= :world-state (:reason (try (core/assoc-in-world! w [:x] x) nil
+                                           (catch Exception e (ex-data e))))))
          (core/assoc-in-world! w [:x] (core/world-ref x))
          (let [c (core/fork! w)
                cx (core/resolve-ref c (core/get-in-world c [:x]))]
@@ -111,8 +111,7 @@
          (is (= :parent @a) "the parent keeps its value")
          (let [b (core/atom 1)]
            (core/with-world c
-             (is (= 1 (:spindel/missing-state-id
-                       (try @b nil (catch Exception e {:spindel/missing-state-id (if (:spindel/missing-state (ex-data e)) 1 0)}))))
+             (is (= :missing-state (try @b nil (catch Exception e (:reason (ex-data e)))))
                  "an atom made after the fork has no state in the child"))))))))
 
 (deftest atoms-in-a-forked-body
@@ -149,7 +148,7 @@
          (is (false? (compare-and-set! x 8 10)))
          (is (= 9 @x))
          (is (= [10 50 60 80 90] @seen) "every write is a T2 with its delivery")
-         (is (= :swap (:spindel/invalid (try (swap! (core/deferred) inc) nil (catch Exception e (ex-data e)))))
+         (is (= :swap (:reason (try (swap! (core/deferred) inc) nil (catch Exception e (ex-data e)))))
              "swap! is for signals and cells"))))))
 
 (deftest invokable-deferreds-and-mailboxes
@@ -171,7 +170,7 @@
        (let [s (core/semaphore 1)]
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
          (core/release-permit! s)
-         (is (= :over-release (:spindel/invalid (try (core/release-permit! s) nil (catch Exception e (ex-data e)))))
+         (is (= :over-release (:reason (try (core/release-permit! s) nil (catch Exception e (ex-data e)))))
              "a release at the maximum is refused and throws")
          (is (= 1 (core/permits s)))
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
@@ -221,7 +220,7 @@
            (is (= [:a] @cancels))
            (is (wait-until #(= [0 0] (runs-and-res w))) "joined without a completion")
            ((first @cbs) :late)                              ; a completion after joining does nothing
-           (is (:spindel/cancelled (second (outcome t))))))
+           (is (= ::core/cancelled (:type (second (outcome t)))))))
        (testing "otherwise the physical completion joins"
          (let [t (task (core/external (fn [c] (swap! cbs conj c) (fn [] (swap! cancels conj :b) :in-flight))))]
            (is (wait-until #(= 2 (count @cbs))))
@@ -238,7 +237,7 @@
    (let [w (vworld) cb (promise)]
      (core/with-world w
        (let [t (task (try (core/external (fn [c] (deliver cb c) nil))
-                          (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
+                          (catch Exception e (if (= ::core/forked (:type (ex-data e))) :forked (throw e)))))
              complete! (deref cb 1000 nil)
              c (core/fork! w)]
          (is (= [:ok :forked] (outcome (core/in-world c t))))
@@ -309,8 +308,7 @@
   (checked
    (let [w (vworld) other (vworld) x (core/signal w :root)
          r (core/world-ref x)]
-     (is (= :lineage (:spindel/invalid
-                      (try (core/resolve-ref other r) nil (catch Exception e (ex-data e))))))
+     (is (= :lineage (:reason                       (try (core/resolve-ref other r) nil (catch Exception e (ex-data e))))))
      (let [child (core/fork! w) cx (core/resolve-ref child r)]
        (core/write! cx :child)
        (is (= :child (core/value cx)))
@@ -323,14 +321,14 @@
          a (core/fork! w)
          b (core/fork! w)
          in-a (core/world-ref (core/signal a :a))
-         lineage-err #(try (core/resolve-ref % in-a) nil (catch Exception e (:spindel/invalid (ex-data e))))]
+         lineage-err #(try (core/resolve-ref % in-a) nil (catch Exception e (:reason (ex-data e))))]
      (is (= :lineage (lineage-err w)) "a child's row does not resolve in its parent")
      (is (= :lineage (lineage-err b)) "nor in a sibling")
      (is (= :a (core/value (core/resolve-ref a in-a))) "it resolves where it was created")
      (let [aa (core/fork! a)]
        (is (= :a (core/value (core/resolve-ref aa in-a))) "and in that world's forks"))
      (let [late (core/world-ref (core/signal w :late))]
-       (is (= :lineage (try (core/resolve-ref a late) nil (catch Exception e (:spindel/invalid (ex-data e)))))
+       (is (= :lineage (try (core/resolve-ref a late) nil (catch Exception e (:reason (ex-data e)))))
            "a parent row created after the fork does not resolve in the child")))))
 
 (deftest atoms-reject-colliding-ids-in-unrelated-families
@@ -343,7 +341,7 @@
                    #(compare-and-set! a :other :wrong)
                    #(add-watch a :k (fn [& _])) #(remove-watch a :k)
                    #(.getWatches ^clojure.lang.IRef a)]]
-         (is (contains? (try (op) {} (catch Exception e (ex-data e))) :spindel/missing-state)))
+         (is (= :missing-state (:reason (try (op) {} (catch Exception e (ex-data e)))))))
        (is (= :other @b)))
      (core/with-world w (is (= :root @a))))))
 
@@ -389,5 +387,5 @@
          (core/observe! s (fn [v err?] (swap! seen conj [:s (if err? (ex-data v) v)])))
          (core/observe! quiet (fn [v err?] (swap! seen conj [:quiet (if err? (ex-data v) v)])))
          (engine/host! w (fn [] (core/write! s 1) (core/release-world! w)))
-         (is (= [[:s 0] [:quiet 0] [:s {:spindel/released true}] [:quiet {:spindel/released true}]]
+         (is (= [[:s 0] [:quiet 0] [:s {:type ::core/released}] [:quiet {:type ::core/released}]]
                 @seen)))))))

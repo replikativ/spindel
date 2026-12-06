@@ -16,19 +16,19 @@
      (when r [(rw/g r rw/R-EIDX) (rw/g r rw/R-CURSOR)])]))
 
 (def ^:private rejected-options
-  [[{:limits {:work-units 0}} {:reason :limits-unavailable}]
-   [{:fork-local? true :limits {:retained-units 9007199254740991 :timeout-ms 0}} {:reason :limits-unavailable}]
-   [{:limits {}} {:reason :invalid-limits}]
-   [{:limits []} {:reason :invalid-limits}]
-   [{:limits false} {:reason :invalid-limits}]
-   [{:limits {:timeout-ms nil}} {:reason :invalid-limits}]
-   [{:limits {:timeout-ms 0.5}} {:reason :invalid-limits}]
-   [{:limits {:work-units -1}} {:reason :invalid-limits}]
-   [{:limits {:retained-units 9007199254740992}} {:reason :invalid-limits}]
-   [{:fork-local? true :limits {:unknown 1}} {:reason :invalid-limits}]
-   [{:unknown 1 :limits {:work-units 0}} {:reason :unknown-option :key :unknown}]
+  [[{:limits {:work-units 0}} {:limits :unavailable}]
+   [{:fork-local? true :limits {:retained-units 9007199254740991 :timeout-ms 0}} {:limits :unavailable}]
+   [{:limits {}} {:limits :invalid}]
+   [{:limits []} {:limits :invalid}]
+   [{:limits false} {:limits :invalid}]
+   [{:limits {:timeout-ms nil}} {:limits :invalid}]
+   [{:limits {:timeout-ms 0.5}} {:limits :invalid}]
+   [{:limits {:work-units -1}} {:limits :invalid}]
+   [{:limits {:retained-units 9007199254740992}} {:limits :invalid}]
+   [{:fork-local? true :limits {:unknown 1}} {:limits :invalid}]
+   [{:unknown 1 :limits {:work-units 0}} {:reason :unknown-option :op :task-with :key :unknown}]
    ;; Q2: the old spelling is an unknown option, not a silent no-op
-   [{:fork-local true} {:reason :unknown-option :key :fork-local}]])
+   [{:fork-local true} {:reason :unknown-option :op :task-with :key :fork-local}]])
 
 (defn- check-refusals [w]
   (doseq [[opts refusal] rejected-options]
@@ -36,7 +36,7 @@
           started (atom false)
           actual (try (task-with opts (reset! started true))
                       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (ex-data e)))]
-      (is (= (merge {:spindel/invalid :task-with} refusal) actual) (pr-str opts))
+      (is (= (merge {:type ::core/invalid :reason :task-with} refusal) actual) (pr-str opts))
       (is (= before (admission-state w)) (pr-str opts))
       (is (false? @started) (pr-str opts)))))
 

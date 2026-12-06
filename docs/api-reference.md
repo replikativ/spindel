@@ -92,7 +92,7 @@ See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
 
 ## Options
 
-An entry point that takes options takes one map, and each documents its keys. Two take keyword arguments instead and follow the same rules: `atom` (`:meta`), and the binding vector of `incremental/for-keyed`, whose `:key` is required and checked when the form is expanded. A key it does not know is refused before anything is submitted, with `{:spindel/invalid op :reason :unknown-option :key k}`; a value that is not a map is refused with `:reason :options`. A key given as `nil` means the key is omitted. `:executor` and `:pool` are JVM-only: on CLJS a non-nil one is refused with `:reason :executor` or `:reason :pool`.
+An entry point that takes options takes one map, and each documents its keys. Two take keyword arguments instead and follow the same rules: `atom` (`:meta`), and the binding vector of `incremental/for-keyed`, whose `:key` is required and checked when the form is expanded. A key it does not know is refused before anything is submitted, with `{:type ::sp/invalid :reason :unknown-option :op op :key k}`; a value that is not a map is refused with `{:type ::sp/invalid :reason op :expected :map}`. A key given as `nil` means the key is omitted. `:executor` and `:pool` are JVM-only: on CLJS a non-nil one is refused with `:reason :executor` or `:reason :pool`.
 
 | Entry point | Keys |
 |---|---|
@@ -112,6 +112,26 @@ An entry point that takes options takes one map, and each documents its keys. Tw
 | `savepoint/savepoint` (effect) | `:id` |
 | `trace/run` | `:anchor?`, `:until`; `trace/replay` also `:seed` |
 | `dom.render/render!` | `:world` |
+
+## Errors
+
+Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the message text is not part of the contract. Spindel recognizes its own errors by where they were made, never by their data: a user exception carrying these keys passes through as a user error. User exceptions (body, effect, callback, reducer, `offload` and `host-call!` errors) pass through unchanged; on CLJS that includes a thrown `nil` or `false`.
+
+| `:type` | Meaning | Required keys |
+|---|---|---|
+| `::sp/cancelled` | A run, task or demand was cancelled. `cancelled?` is true for every reason. | `:reason`: `::sp/cancelled`, `::sp/abandoned` (savepoint `abandon!`/`dispose!`), or an application's own |
+| `::sp/closed` | The source is closed. | — |
+| `::sp/released` | The world, or the handle, is released. | — (`fork!`'s unpublished child adds `:child`) |
+| `::sp/sealed` | A host change or admission to a sealed world. | — |
+| `::sp/forked` | The resource or wait has no counterpart in this fork. | `:fork-local?`: `true` only for a wait on a task retired as fork-local |
+| `::sp/unborn` | A host operation on an instance before `activate!`. | — |
+| `::sp/invalid` | Misuse. | `:reason` (below); diagnostic keys among `:op :expected :actual :row :kind :input-type :value :child :site :limits :key` |
+| `::sp/unsafe-transducer` | A non-Stage where a Stage is required, or a non-seqable expansion. | — |
+| `::sp/cleanup-failed` | A lexical cleanup failed after the body; the body's failure is the `ex-cause`. | `:failures`, the cleanup errors |
+
+`savepoint` session refusals have `:type` `::savepoint/not-pending`, `::savepoint/session-closing`, `::savepoint/session-exists` or `::savepoint/already-started` and an `:operation`; `trace` has `::trace/duplicate-address` and `::trace/no-anchor` with an `:address`.
+
+The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :over-release :invariant`, or the operation's keyword when an argument has the wrong kind (`:expected`, `:actual`). `:invariant` is an engine-internal check that failed.
 
 ## Library namespaces
 

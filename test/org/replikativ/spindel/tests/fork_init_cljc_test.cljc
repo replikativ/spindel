@@ -38,7 +38,7 @@
                            (doseq [opts [nil {:owner other}]]
                              (try (swap! children conj (core/fork! w opts))
                                   (catch #?(:clj Exception :cljs :default) e
-                                    (swap! refusals conj (:spindel/invalid (ex-data e))))))
+                                    (swap! refusals conj (:reason (ex-data e))))))
                            (swap! children conj (core/fork! other)))
                          :between-slices (swap! children conj (core/fork! w)))))
           (let [writer (core/with-world w (task (core/write! signal :in-slice) :done))
@@ -96,7 +96,7 @@
                        (fn [& _]
                          (try (swap! children conj (core/fork! a))
                               (catch #?(:clj Exception :cljs :default) e
-                                (swap! events conj (:spindel/invalid (ex-data e)))))
+                                (swap! events conj (:reason (ex-data e)))))
                          (core/value-async target #(reset! observed [%1 %2]))
                          (swap! events conj :leave-b-watch)))
             (core/with-world b

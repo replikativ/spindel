@@ -348,7 +348,7 @@
             base (get-in (ygg/locators f) ["data" :base :snapshot])]
         (close-world! c)
         (Thread/sleep 100)
-        (is (= ::s/released (try (core/world-state c) (catch clojure.lang.ExceptionInfo e (when (:spindel/released (ex-data e)) ::s/released))))
+        (is (= ::s/released (try (core/world-state c) (catch clojure.lang.ExceptionInfo e (when (= ::core/released (:type (ex-data e))) ::s/released))))
             "the world's state is gone")
         (is (= :open (st f)) "NEGATIVE: the close settled the fork")
         (testing "review reads host-side data only (P3)"

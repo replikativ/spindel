@@ -26,6 +26,7 @@
         org.replikativ.spindel.impl.engine/guard-catch!
         org.replikativ.spindel.impl.engine/handle?
         org.replikativ.spindel.impl.engine/host!
+        org.replikativ.spindel.impl.engine/invalid-ex
         org.replikativ.spindel.impl.engine/leave-finalizer!
         org.replikativ.spindel.impl.engine/new-aseq-at
         org.replikativ.spindel.impl.engine/offload-effect!

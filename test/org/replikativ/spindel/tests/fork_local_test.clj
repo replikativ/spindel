@@ -3,7 +3,7 @@
    its runs create under their scopes are retired in every fork of their
    world at the fork's first gate entry (T28): nothing of theirs runs there
    (no slice, finalizer, timer, resource), their tasks fail with ::forked
-   (:spindel/fork-local) for the inherited waiters, and the sources their
+   (`:fork-local? true`) for the inherited waiters, and the sources their
    scopes own close. Everything else is inherited live.
 
    `*mark*` false runs the same scenarios with plain tasks: the assertions
@@ -74,7 +74,7 @@
        (core/swap-world! c assoc :x 1)
        (let [r (try (core/value (core/in-world c h) 1000 ::timeout)
                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-         (is (= {:spindel/forked true :spindel/fork-local true} r) "NEGATIVE: the child's copy is retired"))
+         (is (= {:type ::core/forked :fork-local? true} r) "NEGATIVE: the child's copy is retired"))
        (finally (deliver reply :reply)))
      (is (true? (core/await-joined h 5000 ::timeout)))
      (done! c w)
@@ -153,7 +153,7 @@
      (core/cancel-task! (core/in-world c lh))
      (settle)
      (is (not-any? #(= [:loop-finally (core/world-id c)] %) @log) "NEGATIVE: no finalizer in the child")
-     (is (some #(= [:waiter (core/world-id c) {:spindel/forked true :spindel/fork-local true}] %) @log)
+     (is (some #(= [:waiter (core/world-id c) {:type ::core/forked :fork-local? true}] %) @log)
          "NEGATIVE: the unmarked waiter gets ::forked (fork-local), not ::cancelled")
      (core/deliver! d 1)
      (done! c w))))
@@ -198,11 +198,10 @@
      (is (false? (core/fork-local? (core/with-world w (task 1)))))
      (testing "the option in a computation body is refused"
        (is (= :fork-local
-              (:spindel/invalid
-               (core/with-world w
-                 (core/value (core/spin (try (task-with {:fork-local? true} 1) nil
-                                             (catch clojure.lang.ExceptionInfo e (ex-data e))))
-                             1000 ::timeout))))))
+              (:reason                (core/with-world w
+                                        (core/value (core/spin (try (task-with {:fork-local? true} 1) nil
+                                                                    (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                                                    1000 ::timeout))))))
      (testing "unknown options are refused"
        (is (thrown? clojure.lang.ExceptionInfo (core/with-world w (task-with {:nope 1} 1)))))
      (done! w))))
@@ -215,7 +214,7 @@
               (core/with-world w
                 (core/value (task-with {:fork-local? true}
                                        (try (core/fork) nil
-                                            (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e)))))
+                                            (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
                             1000 ::timeout)))))
      (testing "detach of an unmarked task into a fork-local scope"
        (let [scope (promise) inner (promise) d (core/with-world w (core/deferred))]
@@ -255,10 +254,10 @@
      (settle)
      (let [pub (first @pubs)]
        (is (true? (:fork-local pub)))
-       (is (= :fork-local (:spindel/invalid (try (core/instantiate pub) nil
-                                                 (catch clojure.lang.ExceptionInfo e (ex-data e))))))
-       (is (= :fork-local (:spindel/invalid (try (core/consume! pub 1) nil
-                                                 (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+       (is (= :fork-local (:reason (try (core/instantiate pub) nil
+                                        (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+       (is (= :fork-local (:reason (try (core/consume! pub 1) nil
+                                        (catch clojure.lang.ExceptionInfo e (ex-data e))))))
        (core/resume! pub 41)
        (is (= 42 (core/value h 1000 ::timeout)) "in-place resume still works"))
      (done! w))))
@@ -317,7 +316,7 @@
          _ (settle)
          c (core/fork! w)]
      (core/swap-world! c assoc :x 1)
-     (is (= {:spindel/closed true} (core/value (core/in-world c taker) 1000 ::timeout))
+     (is (= {:type ::core/closed} (core/value (core/in-world c taker) 1000 ::timeout))
          "NEGATIVE: the subtree's mailbox closes in the child, its taker wakes")
      (is (= ::timeout (core/value taker 50 ::timeout)) "the parent's taker still waits")
      (core/post! m :x)

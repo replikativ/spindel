@@ -51,7 +51,7 @@
 (defn- type-name [x] #?(:clj (if (nil? x) "nil" (.getName (class x))) :cljs (pr-str (type x))))
 
 (defn- refuse [msg data]
-  (throw (ex-info msg (assoc data :spindel/invalid :sequence))))
+  (throw (engine/invalid-ex :sequence msg data)))
 
 (def ^:private kind-hints
   {:signal "a signal is a current value, not a sequence: read it with track in a body"
@@ -118,13 +118,13 @@
         (refuse-kind kind)))
     (nil? x) (from-coll nil)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
-                                   {:type (type x)})
+                                   {:input-type (type x)})
     (or (coll? x) (seq? x) (string? x)) (from-coll x)
     :else (refuse (str "not a sequence: a " (type-name x)
                        (if (channel? x)
                          "; take from a channel in a task and append! to a stream"
                          "; a sequence is a position or a Clojure collection"))
-                  {:type (type x)})))
+                  {:input-type (type x)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Transducers: Stage values
@@ -145,16 +145,16 @@
 ;; them in volatiles, as any clojure.core transducer does.
 
 (defn- unsafe-xf [x]
-  (throw (ex-info (str "not a spindel transducer: a " (type-name x) "; build transducers from sp/map, sp/filter, "
-                       "sp/take, … composed with sp/comp: clojure.core transducers keep host-mutable state "
-                       "that forks and retries would share")
-                  {:type :org.replikativ.spindel.core/unsafe-transducer :value x})))
+  (throw (engine/unsafe-transducer-ex (str "not a spindel transducer: a " (type-name x) "; build transducers from sp/map, sp/filter, "
+                                           "sp/take, … composed with sp/comp: clojure.core transducers keep host-mutable state "
+                                           "that forks and retries would share")
+                                      {:value x})))
 
 (defn- expansion [out]
   (if (or (nil? out) (seqable? out))
     out
-    (throw (ex-info (str "a transducer expansion must be a seqable collection, not a " (type-name out))
-                    {:type :org.replikativ.spindel.core/unsafe-transducer :value out}))))
+    (throw (engine/unsafe-transducer-ex (str "a transducer expansion must be a seqable collection, not a " (type-name out))
+                                        {:value out}))))
 
 (def ^:private op-arity
   "The ops: each name with its argument count."
@@ -229,11 +229,11 @@
         ;; edited tag may be any value (a lazy seq is not realized)
         (when-not (and (vector? op) (keyword? (nth op 0 nil))
                        (some-> (op-arity (nth op 0)) inc (== (count op))))
-          (throw (ex-info (str "not a known Stage op: "
-                               (let [tag (when (vector? op) (nth op 0 nil))]
-                                 (if (keyword? tag) (str tag) (str "a " (type-name (if (vector? op) tag op)))))
-                               "; the ops are " (pr-str (sort (keys op-arity))) ", made by sp/map, sp/take, …")
-                          {:type :org.replikativ.spindel.core/unsafe-transducer :op op}))))
+          (throw (engine/unsafe-transducer-ex (str "not a known Stage op: "
+                                                   (let [tag (when (vector? op) (nth op 0 nil))]
+                                                     (if (keyword? tag) (str tag) (str "a " (type-name (if (vector? op) tag op)))))
+                                                   "; the ops are " (pr-str (sort (keys op-arity))) ", made by sp/map, sp/take, …")
+                                              {:op op}))))
       ops)))
 
 (defn ^:no-doc comp

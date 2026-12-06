@@ -101,7 +101,7 @@
         [k e] (released-between-end-and-delivery
                #(run-op (trace/run s program trace/payload-policy)))]
     (is (= :err k))
-    (is (:spindel/released (ex-data e)))))
+    (is (= ::core/released (:type (ex-data e))))))
 
 (deftest a-replay-whose-fork-is-released-before-its-end-is-delivered-rejects
   (let [w (core/world) s (sp/open! w)
@@ -109,7 +109,7 @@
         [k e] (released-between-end-and-delivery
                #(run-op (trace/replay t :b (trace/keep-policy trace/payload-policy))))]
     (is (= :err k))
-    (is (:spindel/released (ex-data e)))
+    (is (= ::core/released (:type (ex-data e))))
     ((sp/close-op s) identity identity)))
 
 (defmacro ^:private driving
@@ -151,7 +151,7 @@
         [k e] (deref result 5000 [::timeout])]
     (is (false? @armed) "the release was injected")
     (is (= :error k))
-    (is (:spindel/released (ex-data e)))))
+    (is (= ::core/released (:type (ex-data e))))))
 
 (deftest a-replay-failing-as-it-starts-settles-its-driver
   ;; the replay's policy throws at the replayed site, decided synchronously

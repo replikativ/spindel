@@ -123,9 +123,9 @@
              (let [alias (core/resolve-ref p ref)]
                (if pinned?
                  (expect-value alias :value finish)
-                 (do (assert (:spindel/released
-                              (ex-data (try (core/value-async alias (fn [_ _])) nil
-                                            (catch :default e e)))))
+                 (do (assert (= :org.replikativ.spindel.core/released
+                                (:type (ex-data (try (core/value-async alias (fn [_ _])) nil
+                                                     (catch :default e e))))))
                      (finish))))))))
 
 (defn- static-vnode []

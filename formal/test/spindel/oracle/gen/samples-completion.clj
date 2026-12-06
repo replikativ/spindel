@@ -165,4 +165,4 @@
      (assert (not (realized? receipt)))
      (core/deliver! gate :done)
      (let [[v err?] (deref receipt 2000 [::timeout false])]
-       (assert (and err? (:spindel/closed (ex-data v))))))))
+       (assert (and err? (= ::core/closed (:type (ex-data v)))))))))

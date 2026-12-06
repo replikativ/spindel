@@ -16,9 +16,8 @@
       child (v/fork! w)]
   (v/on-joined parent #(deliver joined true))
   (v/cancel-task! parent)
-  (assert (:spindel/forked
-           (try (v/value (v/in-world child parent) 3000 ::timeout) nil
-                (catch Exception e (ex-data e)))))
+  (assert (= ::v/forked (:type (try (v/value (v/in-world child parent) 3000 ::timeout) nil
+                                     (catch Exception e (ex-data e))))))
   (let [finish (deref ready 3000 nil)]
     (assert finish)
     (finish nil))

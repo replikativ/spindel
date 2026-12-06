@@ -113,17 +113,17 @@
   (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
         w (core/world {:executor inline :inline? false})
         ran (promise)]
-    (is (= :executor (:spindel/invalid (ex-data (try (core/send-world! w #(deliver ran (.getName (Thread/currentThread))))
-                                                     nil
-                                                     (catch clojure.lang.ExceptionInfo e e))))))
+    (is (= :executor (:reason (ex-data (try (core/send-world! w #(deliver ran (.getName (Thread/currentThread))))
+                                            nil
+                                            (catch clojure.lang.ExceptionInfo e e))))))
     (is (= "spindel-handoff" (deref ran 2000 ::timeout)) "the item still ran, on a fresh thread")
     (is (not (scheduled? w))))
   (let [pool (java.util.concurrent.ThreadPoolExecutor.
               1 1 0 java.util.concurrent.TimeUnit/MILLISECONDS (java.util.concurrent.LinkedBlockingQueue.)
               (java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy.))]
     (try
-      (is (= :executor (:spindel/invalid (ex-data (try (core/world {:executor pool}) nil
-                                                       (catch clojure.lang.ExceptionInfo e e))))))
+      (is (= :executor (:reason (ex-data (try (core/world {:executor pool}) nil
+                                              (catch clojure.lang.ExceptionInfo e e))))))
       (finally (.shutdown pool)))))
 
 (defn- capacity-outcome

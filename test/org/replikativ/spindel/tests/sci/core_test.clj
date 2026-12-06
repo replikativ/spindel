@@ -29,9 +29,9 @@
                   (try (ev w ctx src) :expanded
                        (catch Exception e
                          (some #(:reason (ex-data %)) (take-while some? (iterate ex-cause e))))))]
-    (is (= :arity (refused "(task (await-op (fn [r _] (r 1)) nil {:detach? true}))")))
-    (is (= :arity (refused "(task (savepoint :s 1 {:id :x}))")))
-    (is (= :arity (refused "(task (offload (fn [] 1) nil :x))")))
+    (is (= :effect (refused "(task (await-op (fn [r _] (r 1)) nil {:detach? true}))")))
+    (is (= :effect (refused "(task (savepoint :s 1 {:id :x}))")))
+    (is (= :effect (refused "(task (offload (fn [] 1) nil :x))")))
     (is (= 1 (v (ev w ctx "(task (offload (fn [] 1)))"))) "the optional map may be omitted")
     (core/release-world! w)))
 
@@ -71,7 +71,7 @@
   (checked
    (let [w (s/vworld) ctx (s/interpreter)
          t (ev w ctx "(task (try 1 (finally (sleep 1))))")]
-     (is (= :finalizer (:spindel/invalid (second (outcome t)))))
+     (is (= :finalizer (:reason (second (outcome t)))))
      (core/release-world! w))))
 
 (deftest a-binding-spans-effects-on-any-thread

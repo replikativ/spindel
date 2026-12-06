@@ -28,7 +28,7 @@
   (let [[value error?] (deref reply 30000 [::timeout true])]
     (check! (if (even? id)
               (and (not error?) (= id value))
-              (and error? (= ::s/cancelled (:spindel/cancelled (ex-data value)))))
+              (and error? (= ::s/cancelled (:reason (ex-data value)))))
             "Unexpected task settlement" {:id id :value value :error? error?}))
   (s/release-world! world)
   (check! (true? (s/await-complete world 30000 ::timeout)) "Child did not complete" {:id id})

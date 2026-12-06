@@ -191,7 +191,7 @@
        (is (= 1 (deref (off-thread #(core/write! s 1)) 5000 ::timeout))
            "the write is admitted until release commits")
        (run-all)
-       (is (= ::released (try (core/write! s 1) (catch clojure.lang.ExceptionInfo e (when (:spindel/released (ex-data e)) ::released))))
+       (is (= ::released (try (core/write! s 1) (catch clojure.lang.ExceptionInfo e (when (= ::core/released (:type (ex-data e))) ::released))))
            "after the release committed, admission refuses")
        (pass!)
        (is (= ::timeout (core/await-complete w 100 ::timeout)) "the offload is outstanding")

@@ -24,6 +24,7 @@
    Resolution and settlement do I/O on the caller's thread and are JVM host
    operations: refused in a body or while the thread processes a world (B7)."
   (:require [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
             [yggdrasil.convergent.overlay :as ovl]
             [yggdrasil.protocols :as yp]))
 
@@ -78,7 +79,7 @@
 (defn- entry-world [e] (some-> e deref :world deref-weak))
 (defn- own-holder [w] #?(:clj (.get ^java.util.Map world-holders w) :cljs (.get world-holders w)))
 
-(defn- released-ex? [e] (boolean (:spindel/released (ex-data e))))
+(defn- released-ex? [e] (hs/condition? e :released))
 
 (defn- released? [w]
   (try (engine/world-state w) false
@@ -809,7 +810,7 @@
                      ;; The engine can hand inherited work off before fork!
                      ;; returns. Hold the parent's stores until that work exits.
                      (if-let [child (or @child-world
-                                        (when (:spindel/unpublished (ex-data t)) (:child (ex-data t))))]
+                                        (when (hs/condition? t :released) (:child (ex-data t))))]
                        (do (swap! rec assoc ::rollback-world child)
                            (future
                              (try (engine/on-complete child rollback!) (catch Throwable _ nil))

@@ -333,7 +333,7 @@
           _ (core/release-permit! sem)                         ; served to t2
           _ (prn :48-t2 (try-val t2))
           _ (core/release-permit! sem)                         ; back to the maximum
-          over (try (core/release-permit! sem) :no-throw (catch Throwable e (:spindel/invalid (ex-data e))))]
+          over (try (core/release-permit! sem) :no-throw (catch Throwable e (:reason (ex-data e))))]
       (prn :48-over over :permits (core/permits sem))
       (checkpoint! sc ws :over-released)
       (core/release-world! w)

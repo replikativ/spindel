@@ -69,7 +69,7 @@
         ;; admitted before the seal runs, processed after it
         (let [ops [(future (core/write! cs 3))
                    (future (core/post! cm :x))
-                   (future (core/observe! cs (fn [v err?] (deliver seen [(:spindel/sealed (ex-data v)) err?]))))]]
+                   (future (core/observe! cs (fn [v err?] (deliver seen [(= ::core/sealed (:type (ex-data v))) err?]))))]]
           (wait-until #(= 4 (queued child)))
           (hs/unlock! lk)
           (#'impl/handoff! child)

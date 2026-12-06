@@ -53,7 +53,7 @@
                worlds (mapv (fn [v] (doto (core/instantiate p) (core/activate! v))) [1 2 3])]
            (is (= [[:ok 101] [:ok 102] [:ok 103]] (mapv #(outcome % t) worlds)) "independent particles")
            (core/abandon! p)
-           (is (:spindel/cancelled (second (outcome w t))) "the source run is abandoned")))))))
+           (is (= ::core/cancelled (:type (second (outcome w t)))) "the source run is abandoned")))))))
 
 (deftest other-pending-savepoints-fail-in-an-instance
   (checked
@@ -61,7 +61,7 @@
          pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
      (core/with-world w
-       (let [a (task (try (core/savepoint :s :a) (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
+       (let [a (task (try (core/savepoint :s :a) (catch Exception e (if (= ::core/forked (:type (ex-data e))) :forked (throw e)))))
              b (task (core/savepoint :s :b))]
          (core/value (core/signal 0) 100 nil)
           ;; b's basis was taken while a was pending
@@ -83,7 +83,7 @@
          (core/value (core/signal 0) 100 nil)
          (is (= :abandoned @(:state (first @pubs))) "the cancelled run ended its publication; the resume does nothing")
          (is (false? @ran) "a cancelled run does not continue from its savepoint")
-         (is (:spindel/cancelled (second (outcome w t)))))))))
+         (is (= ::core/cancelled (:type (second (outcome w t))))))))))
 
 (deftest cancelling-the-run-ends-its-publication
   ;; T14 cancels the parked run and its savepoint joins: the publication is
@@ -96,7 +96,7 @@
       (let [t (task (core/savepoint :s nil))
             pub (deref published 1000 ::timeout)]
         (core/cancel-task! t)
-        (is (:spindel/cancelled (second (outcome w t))))
+        (is (= ::core/cancelled (:type (second (outcome w t)))))
         (is (nil? (core/abandon! pub)))
         (is (= :abandoned @(:state pub)))
         (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication pub) 0)))
@@ -151,7 +151,7 @@
                                            nil
                                            (catch Exception e e))]
                                (case refusal
-                                 :foreign-owner (is (= :lineage (:spindel/invalid (ex-data error))))
+                                 :foreign-owner (is (= :lineage (:reason (ex-data error))))
                                  :second-initializer (is (identical? failure error)))
                                (is (= before (snapshot)) (name refusal)))))
           (core/resume! pub :retry)
@@ -354,8 +354,8 @@
       (is (wait-until-true #(core/released? inst)))
       (is (= :released (try (core/observe! (core/in-world inst t) (fn [_ _])) :observed
                             (catch clojure.lang.ExceptionInfo e
-                              (cond (:spindel/released (ex-data e)) :released
-                                    (:spindel/unborn (ex-data e)) :unborn
+                              (cond (= ::core/released (:type (ex-data e))) :released
+                                    (= ::core/unborn (:type (ex-data e))) :unborn
                                     :else e)))))
       (core/release-world! w))))
 
@@ -504,7 +504,7 @@
                                    (reset! held nil)
                                    ;; S7 on collection: the run unwinds
                                    (is (collected? @basis))
-                                   (is (:spindel/cancelled (second (outcome w t)))))
+                                   (is (= ::core/cancelled (:type (second (outcome w t))))))
               :cancelled (let [state (:state @held)]
                            (core/cancel-task! t)
                            (is (wait-until-true #(= :abandoned @state)))
@@ -598,7 +598,7 @@
                     [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
                     [:post! #(core/post! mb 1)] [:observe! #(core/observe! t (fn [_ _]))]
                     [:cancel-task! #(core/cancel-task! t)]]]
-      (is (:spindel/released (try (f) nil (catch Exception e (ex-data e)))) (name op)))))
+      (is (= ::core/released (:type (try (f) nil (catch Exception e (ex-data e))))) (name op)))))
 
 (defn- answer
   "How a callback operation `f` (taking the callback) answers on the host:
@@ -610,12 +610,12 @@
              (deliver p [(if (identical? caller (Thread/currentThread)) :same-thread :other-thread)
                          (let [[v err?] args]
                            (cond (nil? args) :called
-                                 (and err? (:spindel/released (ex-data v))) :released-err
+                                 (and err? (= ::core/released (:type (ex-data v)))) :released-err
                                  :else [:value v]))]))]
     (try (f cb)
          [:returned (deref p 1500 :no-callback)]
          (catch clojure.lang.ExceptionInfo e
-           [:threw (if (:spindel/released (ex-data e)) :released (ex-data e))]))))
+           [:threw (if (= ::core/released (:type (ex-data e))) :released (ex-data e))]))))
 
 (defn- callback-ops [t]
   {:observe! (answer #(core/observe! t %))

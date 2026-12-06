@@ -76,7 +76,7 @@
           (task (try nil
                      (finally (try (v/await-finalization op)
                                    (catch #?(:clj Throwable :cljs :default) e
-                                     (reset! result (:spindel/forked (ex-data e)))))))))
+                                     (reset! result (= ::v/forked (:type (ex-data e))))))))))
         (flush! result some?)
         (is @result)
         (v/release-world! w)
@@ -149,7 +149,7 @@
                      (finally
                        (try (v/await-finalization (deref holder))
                             (catch #?(:clj Throwable :cljs :default) e
-                              (reset! result (:spindel/forked (ex-data e)))))))))
+                              (reset! result (= ::v/forked (:type (ex-data e))))))))))
         (v/host-call! origin #(reset! holder (v/close-world! origin target)))
         (flush! result some?)
         (is @result)
@@ -165,7 +165,7 @@
           (task (try :protected
                      (finally (try (v/close-world! owner target)
                                    (catch #?(:clj Throwable :cljs :default) e
-                                     (reset! reply (:spindel/invalid (ex-data e)))))))))
+                                     (reset! reply (:reason (ex-data e)))))))))
         (flush! reply some?)
         (is (= :close-world @reply))
         (is (false? (v/complete? target)))
@@ -415,7 +415,7 @@
                                 (fn [] (v/release-world! source)
                                   (try (v/fork! source (when foreign? {:owner owner})) false
                                        (catch #?(:clj Exception :cljs :default) e
-                                         (:spindel/released (ex-data e))))))))
+                                         (= ::v/released (:type (ex-data e)))))))))
       (v/release-world! w)
       (host/fence! t))))
 
@@ -464,7 +464,7 @@
       (let [w (v/world {:slice-ms 0}) pub (atom nil)
             _ (v/install-handlers! w {:p #(reset! pub %)})
             publisher (v/with-world w (task (v/savepoint :p nil)))
-            refusal #(try (%) nil (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e))))]
+            refusal #(try (%) nil (catch #?(:clj Exception :cljs :default) e (:reason (ex-data e))))]
         (flush! pub some?)
         (let [b (:basis @pub)]
           (is (= :frozen (refusal #(v/release-world! b))))
@@ -513,7 +513,7 @@
                                        (insert m id value)))]
             (case path
               :host (is (try (v/fork! w) false
-                             (catch #?(:clj Exception :cljs :default) e (:spindel/unpublished (ex-data e)))))
+                             (catch #?(:clj Exception :cljs :default) e (:child (ex-data e)))))
               :effect (v/with-world w (task (v/fork))))
             (flush! child some?))
           (flush! @child)
@@ -533,7 +533,7 @@
         (let [child (v/fork! source {:owner owner})]
           (flush! child)
           (is (try (v/close-world! owner child) false
-                   (catch #?(:clj Exception :cljs :default) e (= :close-world (:spindel/invalid (ex-data e)))))))
+                   (catch #?(:clj Exception :cljs :default) e (= :close-world (:reason (ex-data e)))))))
         (v/release-world! w)
         (flush! w)))))
 
@@ -555,7 +555,7 @@
         h (v/with-world w (v/signal 0))
         f (v/fork! w)
         invalid? #(try (v/released? %) false
-                       (catch #?(:clj Exception :cljs :default) e (= :released? (:spindel/invalid (ex-data e)))))]
+                       (catch #?(:clj Exception :cljs :default) e (= :released? (:reason (ex-data e)))))]
     (is (not (v/released? w)))
     (v/release-world! f)
     (is (released-once-committed? f))
