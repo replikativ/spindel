@@ -1976,8 +1976,13 @@ point count from there.
 **Registered effects and the savepoint op (0.2, B6).** A registered
 effect's handler is `(fn [args ctx] op)`, called inside the slice.
 - *Context.* The contract keys of `ctx` are `:effect`, `:site`, `:frame`,
-  `:key` and `:path` (an address needs the last three). `:run` and
-  `:effect-index` are diagnostic, not contract.
+  `:key` and `:path` (an address needs the last three), and `:run`, an
+  opaque equality token: non-nil, equal throughout one run, and distinct
+  across successive runs of the same frame in a world. Its representation
+  is unspecified. A computation rerun re-entered at a `dep` edge (T11)
+  does not execute the occurrences before that edge again, so the values
+  they returned, tokens included, are the earlier run's. `:effect-index`
+  is diagnostic, not contract.
 - *Ops.* `[:value v]`, `[:error e]`, `[:external f]`, `[:await h]`,
   `[:savepoint site payload]` and `[:savepoint site payload {:address a}]`
   (the fourth element is nil or a map of `:address` alone). The

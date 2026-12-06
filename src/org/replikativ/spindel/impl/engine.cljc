@@ -9764,11 +9764,13 @@
   "R3: makes `sym` (qualified) an effect of spin/task bodies. `handler` is
    `(fn [args ctx] op)`, called inside the slice. The contract keys of
    `ctx` are `:effect`, `:site` (stable per call site), `:frame`, `:key`
-   and `:path` (§8.2 addresses); `:run` and `:effect-index` are
-   diagnostic. `op` is one of [:value v], [:error e], [:external f] (R2),
-   [:await h], [:savepoint site payload] or [:savepoint site payload
-   {:address a}] (S1, multi-shot; the three-element op publishes with
-   address nil). Any other op settles `:spindel/invalid :effect` through the
+   and `:path` (§8.2 addresses), and `:run`: an opaque equality token,
+   non-nil, equal throughout one run and distinct across successive runs
+   of the same frame in a world (its representation is unspecified).
+   `:effect-index` is diagnostic. `op` is one of [:value v], [:error e],
+   [:external f] (R2), [:await h], [:savepoint site payload] or
+   [:savepoint site payload {:address a}] (S1, multi-shot; the
+   three-element op publishes with address nil). Any other op settles `:spindel/invalid :effect` through the
    body's error path. Bodies compiled before the registration do not see
    the effect."
   [sym handler]

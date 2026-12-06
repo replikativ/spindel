@@ -10,7 +10,8 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
-            [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.core :as core :refer [task spin track await]]
+            [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.savepoint :as savepoint]
             #?(:clj [org.replikativ.spindel.testing.verify :as verify])))
 
@@ -153,3 +154,37 @@
                    (fn [[ks]]
                      (is (every? ks [:effect :site :frame :key :path]))
                      (done)))))))
+
+(core/defeffect run-token [_ ctx] [:value (:run ctx)])
+
+(deftest the-run-token-is-one-per-run
+  ;; the tokens are taken after the read the rerun re-enters at (T11): an
+  ;; occurrence before it is not executed again, its value is kept
+  (in-world
+   (fn [w done]
+     (core/with-world w
+       (let [s (core/signal w 1)
+             seen (atom [])
+             c (spin (let [v (iv/get-new (track s))
+                           a (run-token)
+                           v (await (spin (inc v)))
+                           b (run-token)]
+                       (swap! seen conj [a b])
+                       v))]
+         (core/observe! c (fn [_ _]))
+         (eventually
+          #(= 1 (count @seen))
+          (fn [ok?]
+            (is ok? "the first run")
+            (core/write! s 2)
+            (eventually
+             #(= 2 (count @seen))
+             (fn [ok?]
+               (is ok? "the rerun")
+               (let [[[a b] [c d]] @seen]
+                 (is (some? a) "non-nil")
+                 (is (some? c))
+                 (is (= a b) "equal throughout one run, across a suspension")
+                 (is (= c d))
+                 (is (not= a c) "distinct for the rerun of the same frame"))
+               (done))))))))))
