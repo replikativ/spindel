@@ -131,7 +131,7 @@ Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the mes
 
 `savepoint` session refusals have `:type` `::savepoint/not-pending`, `::savepoint/session-closing`, `::savepoint/session-exists` or `::savepoint/already-started` and an `:operation`; `trace` has `::trace/duplicate-address` and `::trace/no-anchor` with an `:address`.
 
-The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :over-release :invariant`, or the operation's keyword when an argument has the wrong kind (`:expected`, `:actual`). `:invariant` is an engine-internal check that failed.
+The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :over-release :invariant`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
 
 ## Library namespaces
 

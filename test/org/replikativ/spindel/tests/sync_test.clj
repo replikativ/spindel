@@ -240,8 +240,8 @@
            (is (= :await (invalid (task (await s)))))
            (is (= [:ok :acquired] (outcome (task (acquire! s))))))
          (testing "group awaits with a consuming member are refused"
-           (is (= :all (invalid (task (core/await-all [d m])))))
-           (is (= :any (invalid (task (core/await-any [s d]))))))
+           (is (= :await-all (invalid (task (core/await-all [d m])))))
+           (is (= :await-any (invalid (task (core/await-any [s d]))))))
          (testing "track on a non-signal is refused"
            (is (= :track (invalid (task (track m)))))
            (is (= :track (invalid (task (track d)))))

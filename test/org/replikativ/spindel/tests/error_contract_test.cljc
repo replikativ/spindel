@@ -135,6 +135,15 @@
        (is (identical? user (thrown #(collected! (fn [] (throw user))))))
        (is (= :x (thrown #(collected! (fn [] (throw :x)))))))))
 
+(deftest operation-reasons-of-group-and-cleanup-waits
+  (in-world
+   (fn []
+     (is (= [::core/invalid :await-any :non-empty]
+            ((juxt :type :reason :expected) (ex-data (first (settled (task (core/await-any []))))))))
+     (is (= [::core/invalid :finalizer :await-finalization]
+            ((juxt :type :reason :op) (ex-data (first (settled (task (core/await-finalization nil)))))))
+         "a cleanup wait outside a running finally clause"))))
+
 #?(:clj
    (deftest the-savepoint-cause-walk-stops-at-a-cycle
      (let [a (Exception. "a")

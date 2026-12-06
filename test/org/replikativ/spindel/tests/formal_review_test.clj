@@ -104,8 +104,9 @@
   (checked
    (let [w (vworld)]
      (core/with-world w
-       (is (= :any (try (core/value (task (core/await-any [])) 1000 ::timeout) nil
-                        (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
+       (is (= [::core/invalid :await-any :non-empty]
+              (try (core/value (task (core/await-any [])) 1000 ::timeout) nil
+                   (catch clojure.lang.ExceptionInfo e ((juxt :type :reason :expected) (ex-data e))))))
        (is (= [] (core/value (task (core/await-all [])) 1000 ::timeout)))))))
 
 (deftest readoption-needs-the-same-kind

@@ -3414,15 +3414,16 @@
 
 (defn- group-effect! [ds mode k ek]
   (let [ds (vec ds)
-        w (processing-world*)]
-    (doseq [h ds] (require-handle mode h))
+        w (processing-world*)
+        op (if (= mode :any) :await-any :await-all)]
+    (doseq [h ds] (require-handle op h))
     (if-let [refusal (or (when (and (= mode :any) (empty? ds))
-                           (invalid-ex :any "await-any needs at least one input"))
+                           (invalid-ex :await-any "await-any needs at least one input" {:expected :non-empty}))
                          (finalizer-refusal))]
       (ek refusal)
       (cond
         (some #(consuming? (row-view-of w %)) ds)
-        (ek (invalid-ex mode "a group await cannot take from a mailbox or semaphore"))
+        (ek (invalid-ex op "a group await cannot take from a mailbox or semaphore"))
         (some #(stream? (row-view-of w %)) ds) (ek (stream-ex))
         :else (await-group! ds mode k ek false)))))
 
@@ -9133,7 +9134,7 @@
         r (processing-run*)]
     (cond
       (not (and r (g r rw/R-SLICE) (:pending (g r rw/R-FINS))))
-      (ek (invalid-ex :await-finalization "cleanup wait outside an active lexical finalizer"))
+      (ek (invalid-ex :finalizer "cleanup wait outside an active lexical finalizer" {:op :await-finalization}))
       (not (instance? CleanupOperation op))
       (ek (invalid-ex :await-finalization "expected a declared cleanup operation"))
       (not (identical? (.-origin ^CleanupOperation op) (g w rw/W-LOCK)))
@@ -9146,7 +9147,7 @@
                           [:opaque k] [:opaque ek]])))
           (ek (forked-ex)))
       (:wait (g r rw/R-FINS))
-      (ek (invalid-ex :await-finalization "the active finalizer already has a waiter"))
+      (ek (invalid-ex :finalizer "the active finalizer already has a waiter" {:op :await-finalization}))
       :else
       (let [state (.-state ^CleanupOperation op)
             origin (g w rw/ID)
