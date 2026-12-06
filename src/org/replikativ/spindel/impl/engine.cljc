@@ -6973,34 +6973,66 @@
 
 (defn ^:no-doc handle? [x] (instance? Handle x))
 
-(deftype ^:no-doc Ref [^objects cell family creator])
+;; Equality is fixed by the first row read (§3): a ref that found its row
+;; is bound and compares by family and origin row (fork aliases share the
+;; origin), with a hash of the family rank and origin row id taken at
+;; construction; a ref made before the row existed is pending and
+;; identity-only for life, even once its cell is filled, so its hash never
+;; changes. Retention does not depend on the mode: both hold their cell.
+(deftype ^:no-doc Ref [^objects cell family creator bound? hc]
+  #?@(:clj [Object
+            (equals [this o]
+                    (or (identical? this o)
+                        (and bound? (instance? Ref o) (.-bound? ^Ref o)
+                             (identical? family (.-family ^Ref o))
+                             (identical? (aget cell 0) (aget ^objects (.-cell ^Ref o) 0)))))
+            (hashCode [this] (if bound? (int hc) (System/identityHashCode this)))]
+      :cljs [IEquiv
+             (-equiv [this o]
+                     (or (identical? this o)
+                         (and bound? (instance? Ref o) (.-bound? o)
+                              (identical? family (.-family o))
+                              (identical? (aget cell 0) (aget (.-cell o) 0)))))
+             IHash
+             (-hash [this] (if bound? hc (goog/getUid this)))]))
 #?(:clj (doseq [v [#'->Ref]] (alter-meta! v assoc :no-doc true)))
+
+(defn- bound-ref
+  "A bound ref of `row`'s origin in `family`."
+  [family row]
+  (let [o (rw/origin row)]
+    (Ref. (object-array [o]) family (rw/creator o) true (hash [(:rank family) (g o rw/ID)]))))
 
 (defn ^:no-doc world-ref
   "A world-neutral row reference. It is not an allowance (A4): it holds the
-   creator's row, never a generation's carrier."
+   creator's row, never a generation's carrier. Its equality is fixed by
+   this call's one read of the handle's row: found, the ref is bound and
+   equals every bound ref of the same row (fork aliases included); not yet
+   bound (its creation is queued), it is pending and equals only itself,
+   also after its row is bound."
   [h]
   (require-handle :world-ref h)
   (check-unreleased! h)
   (try
     (let [cell (.-cell ^Handle h)
-          row (aget ^objects cell 0)
-          ;; a pending ref has a second slot: the aliases resolved from it
-          ;; before the row is bound (weakly; `bind-handle!` binds them).
-          ;; A bound one names the creator's row (S1), not a fork's copy
-          ref-cell (if row (object-array [(rw/origin row)]) (object-array 2))]
-      (when-not row
-        ;; The creating item may still be queued. Publish the pending ref
-        ;; before rechecking row publication, closing bind-vs-ref races without
-        ;; a global lock on ordinary handle construction/binding.
-        (lt/locked #(do
-                      (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells (fnil conj []) ref-cell))
-                      (when-let [row (aget ^objects cell 0)]
-                        (aset ^objects ref-cell 0 row)
-                        (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
-                                                      (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs)))))))))
-      ;; the creating world's ID: a pending ref resolves only there (S5)
-      (Ref. ref-cell (handle-family h) (if row (rw/creator row) (some-> (anchor-world h) id-of))))
+          row (aget ^objects cell 0)]
+      (if row
+        ;; it names the creator's row (S1), not a fork's copy
+        (bound-ref (handle-family h) row)
+        ;; a pending ref has a second slot: the aliases resolved from it
+        ;; before the row is bound (weakly; `bind-handle!` binds them)
+        (let [ref-cell (object-array 2)]
+          ;; The creating item may still be queued. Publish the pending ref
+          ;; before rechecking row publication, closing bind-vs-ref races
+          ;; without a global lock on ordinary handle construction/binding.
+          (lt/locked #(do
+                        (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells (fnil conj []) ref-cell))
+                        (when-let [row (aget ^objects cell 0)]
+                          (aset ^objects ref-cell 0 row)
+                          (aset ^objects cell 2 (update (aget ^objects cell 2) :ref-cells
+                                                        (fn [refs] (vec (remove (fn [r] (identical? r ref-cell)) refs))))))))
+          ;; the creating world's ID: a pending ref resolves only there (S5)
+          (Ref. ref-cell (handle-family h) (some-> (anchor-world h) id-of) false 0))))
     (finally (hs/fence! h))))
 
 (defn ^:no-doc ref? [x] (instance? Ref x))
@@ -8851,7 +8883,7 @@
        (let [o (g w rw/W-OUTSTANDING)] (or (nil? o) (zero? (hs/oset-count o))))
        (not (work-pending? w))))
 
-(defn- refuse-merge [_ident _base _parent-value _child-value] :org.replikativ.spindel.core/refuse)
+(defn- refuse-merge [_ref _base _parent-value _child-value] :org.replikativ.spindel.core/refuse)
 
 ;; --- Two-world items (H2, B7) ------------------------------------------------
 ;; merge! and transfer! decide under the gates of two worlds of one family.
@@ -8927,8 +8959,8 @@
    sealed, quiescent (§9), born, live mergeable fork of `parent`; or a
    changed source is not an open signal the parent still holds; or the
    parent changed it since the fork and `resolve` refuses (C2): it gets
-   the parent-resolved identity, the base value, the parent's and the
-   child's value and returns the merged value or :org.replikativ.spindel.core/refuse. It runs under
+   a bound ref of the source's origin row (for `=` and lookup, not
+   `resolve-ref`), the base value, the parent's and the child's value and returns the merged value or :org.replikativ.spindel.core/refuse. It runs under
    both gates: pure, no world operation (B7); a throw is a refusal."
   [parent child resolve]
   (when (and (g child rw/W-MBASE)
@@ -8952,7 +8984,7 @@
                  (reduced nil)
                  (if (== base (gl px rw/VERSION))
                    (conj acc [ident (g cx rw/X-VALUE)])
-                   (let [v (try (resolve ident base-v (g px rw/X-VALUE) (g cx rw/X-VALUE))
+                   (let [v (try (resolve (bound-ref (g parent rw/W-FAMILY) ident) base-v (g px rw/X-VALUE) (g cx rw/X-VALUE))
                                 (catch #?(:clj Throwable :cljs :default) _ :org.replikativ.spindel.core/refuse))]
                      (if (= :org.replikativ.spindel.core/refuse v) (reduced nil) (conj acc [ident v])))))))))
        ;; in id order: the writes are items, and their order is part of the log
@@ -8965,8 +8997,11 @@
    must be sealed (`seal!`) and quiescent (§9: no unretired run, cleanup
    entry or outstanding resource). A source the parent also changed since
    the fork is a conflict: `(:resolve opts)`, called as
-   `(f ident base parent-value child-value)`, returns the merged value or
-   :org.replikativ.spindel.core/refuse (the default refuses every conflict). Refused, changing neither
+   `(f ref base parent-value child-value)`, returns the merged value or
+   :org.replikativ.spindel.core/refuse (the default refuses every conflict);
+   `ref` is a bound `world-ref` of the source (for `=` and map lookup;
+   `resolve-ref` and other world operations are unsupported in `f`), and a
+   throw refuses. Refused, changing neither
    world, on any refusal, or when `parent` is itself sealed. Sources created
    in the child are not merged. True when merged. The caller waits for the
    item (as `host-call!`, B7: not from a thread processing another world),

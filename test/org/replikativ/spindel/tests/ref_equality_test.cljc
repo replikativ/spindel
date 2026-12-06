@@ -1,0 +1,109 @@
+(ns org.replikativ.spindel.tests.ref-equality-test
+  "World refs (design note §3): equality fixed by the first row read. A
+   bound ref compares by family and origin row with a hash fixed at
+   construction; a pending ref is identity-only for life."
+  (:require #?(:clj [clojure.test :refer [deftest is testing]]
+               :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.core :as core]
+            #?@(:clj [[org.replikativ.spindel.impl.engine :as engine]
+                      [org.replikativ.spindel.impl.lifetime :as lt]
+                      [org.replikativ.spindel.impl.rows :as rw]])))
+
+(defn- in-fresh-world [f]
+  (let [w (core/world {:slice-ms 0})]
+    (try (f w) (finally (core/release-world! w)))))
+
+(deftest bound-refs-compare-by-family-and-origin-row
+  (in-fresh-world
+   (fn [w]
+     (let [s (core/signal w 1)
+           t (core/signal w 1)
+           a (core/world-ref s)
+           b (core/world-ref s)]
+       (testing "two bound refs of one row"
+         (is (= a b))
+         (is (= (hash a) (hash b)))
+         (is (= :found (get {a :found} b))))
+       (testing "another row of the family"
+         (is (not= a (core/world-ref t))))
+       (testing "a fork alias shares the origin row"
+         (let [child (core/fork! w)]
+           (try
+             (let [alias (core/in-world child s)]
+               (core/write! alias 2)
+               (is (= a (core/world-ref alias)))
+               (is (= (hash a) (hash (core/world-ref alias)))))
+             (finally (core/release-world! child)))))
+       (testing "the hash is fixed: a write does not change it"
+         (let [h0 (hash a)]
+           (core/write! s 3)
+           (is (= h0 (hash (core/world-ref s))))))))))
+
+(deftest refs-of-another-family-differ
+  ;; fresh families allocate the same row ids: the family tells them apart
+  (in-fresh-world
+   (fn [w1]
+     (in-fresh-world
+      (fn [w2]
+        (let [s1 (core/signal w1 :x)
+              s2 (core/signal w2 :x)]
+          #?(:clj (is (= (core/host-call! w1 #(rw/g (engine/row-of s1) rw/ID))
+                         (core/host-call! w2 #(rw/g (engine/row-of s2) rw/ID)))
+                      "same-id rows"))
+          (is (not= (core/world-ref s1) (core/world-ref s2)))))))))
+
+#?(:clj
+   (defn- queued-world
+     "A world whose items run only when `drain!` is called."
+     []
+     (let [queued (atom clojure.lang.PersistentQueue/EMPTY)
+           executor (reify java.util.concurrent.Executor
+                      (execute [_ f] (swap! queued conj f)))]
+       [(core/world {:executor executor})
+        #(loop []
+           (when-let [^Runnable f (peek @queued)]
+             (swap! queued pop) (.run f) (recur)))])))
+
+#?(:clj
+   (deftest a-pending-ref-is-identity-only-for-life
+     (let [[w drain!] (queued-world)]
+       (try
+         (let [h (engine/no-inline (core/with-world w (core/signal :value)))
+               pending (core/world-ref h)
+               hc (hash pending)
+               m {pending :found}]
+           (is (nil? (engine/row-of h)) "the creation is queued")
+           (is (= pending pending))
+           (is (not= pending (core/world-ref h)) "another pending ref of the row")
+           (drain!)
+           (is (some? (engine/row-of h)))
+           (is (= :found (get m pending)) "still found as a key after the row binds")
+           (is (= hc (hash pending)))
+           (let [bound (core/world-ref h)]
+             (is (not= pending bound))
+             (is (not= bound pending))
+             (is (nil? (get m bound)))
+             (is (= bound (core/world-ref h))))
+           (is (identical? (engine/row-of h) (engine/row-of (core/resolve-ref w pending)))
+               "it still resolves"))
+         (finally (drain!) (core/release-world! w) (drain!))))))
+
+#?(:clj
+   (deftest a-ref-filled-by-the-race-recheck-stays-pending
+     ;; the row is bound between the ref's first read and its recheck under
+     ;; the monitor: the recheck fills the cell, the ref stays identity-only
+     (let [[w drain!] (queued-world)]
+       (try
+         (let [h (engine/no-inline (core/with-world w (core/signal :value)))
+               locked lt/locked
+               raced (atom false)
+               r (with-redefs [lt/locked (fn [f]
+                                           (when (compare-and-set! raced false true) (drain!))
+                                           (locked f))]
+                   (core/world-ref h))]
+           (is @raced)
+           (is (some? (engine/row-of h)))
+           (is (identical? (engine/row-of h) (engine/row-of (core/resolve-ref w r))) "the recheck filled it")
+           (is (not= r (core/world-ref h)))
+           (is (= r r)))
+         (finally (drain!) (core/release-world! w) (drain!))))))

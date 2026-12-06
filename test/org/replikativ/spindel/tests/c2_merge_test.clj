@@ -115,8 +115,12 @@
                     (core/write! (core/in-world child t) 13)
                     (core/write! t 11)
                     (core/seal! child)
-                    (let [r (core/merge! w child {:resolve (fn [ident base pv cv]
-                                                             (reset! seen [(some? ident) base pv cv])
+                    ;; §3: the resolver identifies the source by a bound ref
+                    (let [tr (core/world-ref t)
+                          r (core/merge! w child {:resolve (fn [ref base pv cv]
+                                                             (reset! seen [(and (core/ref? ref) (= tr ref) (= (hash tr) (hash ref))
+                                                                                (= :t (get {tr :t} ref)))
+                                                                           base pv cv])
                                                              (resolve base pv cv))})]
                       {:merged r :s (core/value s) :t (core/value t) :seen @seen
                        :released (boolean (wait-until #(aget ^objects child rw/W-RELEASED)))})))))]
