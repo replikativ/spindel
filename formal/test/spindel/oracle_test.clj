@@ -384,7 +384,8 @@
         cl (vec (filter :proj (log c)))
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
-    {:pl pl :cl cl :pr pr :at at :cr (o/replay cl :family? true :init (o/inherit (nth (:worlds pr) at) 0) :worlds? true)}))
+    ;; derive-world: the child starts from the cut (inherited rows' handles 0, fork = snapshot)
+    {:pl pl :cl cl :pr pr :at at :cr (o/replay cl :family? true :init (o/derive-world (nth (:worlds pr) at) 0) :worlds? true)}))
 (defn- src [w x] (s/source-find w x))
 
 ;; sample 18: a pull sequence of two elements read by a task: each `await` on an unrealized link is
@@ -394,25 +395,26 @@
 (deftest sample-18-pull-sequence
   (let [l (log 18) res (o/replay l :worlds? true) ws (:worlds res)]
     (is (= [30 0 0] ((juxt :checked :n-divergences :resyncs) res)))
-    (is (= [[:link-demand 3 9] [:link-realize 3 1 6 12] [:link-realize 18 0 0 0]] (map (comp :item (partial nth l)) [4 7 19])))
+    (is (= [[:link-demand 3 9] [:link-realize 3 1 7 12] [:link-realize 18 0 0 0]] (map (comp :item (partial nth l)) [4 7 19])))
     (let [w (nth ws 4)]
       (is (= 9 (:rtask (src w 3))) "the demand sets the realizer")
       (is (= [s/root-scope-id 0] ((juxt :owner :handles) (s/task-find w 9))) "a root task without handles"))
     (let [w (nth ws 7)]
-      (is (= [1 6 12 0] ((juxt :version :state :next :rtask) (src w 3))) "realized with [6 12]")
+      (is (= [1 7 12 0] ((juxt :version :state :next :rtask) (src w 3))) "realized with [7 12]")
       (is (= [s/sk-link 0 0] ((juxt :kind :version :tail) (src w 12))) "the next pull link"))
     (is (= [1 0 0 false] ((juxt :version :state :next :fail) (src (nth ws 19) 18))) "the end")))
 
 ;; sample 19: a host fork while the realizer is parked on an offload. The parent's offload completes
-;; and realizes the link; in the child the inherited offload fails with ::forked, the realizer
-;; completes with that error (no link-realize) and the child's next demand restarts it.
+;; and realizes the link; in the child the inherited offload fails with the ::forked the child
+;; injected at its first turn, the realizer completes with that error (no link-realize: the
+;; link's one retry in this world, B3) and, the link being demanded, a new realizer starts.
 (deftest sample-19-realizer-across-fork
   (let [{:keys [cl pr cr at]} (c0-family "19-parent" "19-child")]
     (is (= [:fork-host 16] (:item (nth (log "19-parent") at))))
     (is (= [18 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent, across the fork")
-    (is (= [[:complete 10 2 8] [:link-demand 3 18]] (map :item (subvec cl 4 6))) "::forked, then a restart")
-    (is (= [17 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child, from the parent's world at the fork")
-    (is (= 26 (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")))
+    (is (= [[:complete 10 2 8 0 :none] [:link-demand 3 18]] (map :item (subvec cl 4 6))) "::forked, then a restart")
+    (is (= [16 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child, from the parent's world at the fork")
+    (is (= 25 (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")))
 
 ;; sample 20: a push stream (its first tail = the stream's id + 1, no item of its own), appended to
 ;; before and after a host fork, then closed in both worlds (the tail realizes the end).
@@ -423,8 +425,8 @@
     (is (= [s/sk-stream 4] ((juxt :kind :tail) (src w0 3))) "the stream and its first tail")
     (is (= [s/sk-link 3 0] ((juxt :kind :tail :version) (src w0 4))) "a push link of stream 3")
     (is (= [14 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
-    (is (= [:append 3 13 16] (:item (first cl))))
-    (is (= [9 0 0] ((juxt :checked :n-divergences :resyncs) cr)))
+    (is (= [:append 3 12 16] (:item (first cl))))
+    (is (= [7 0 0] ((juxt :checked :n-divergences :resyncs) cr)))
     (let [w (nth (:worlds cr) 3)]
       (is (= [false 1 0] [(:open (src w 3)) (:version (src w 16)) (:next (src w 16))]) "closed: the tail is the end"))))
 

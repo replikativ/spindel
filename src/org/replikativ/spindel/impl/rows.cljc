@@ -370,6 +370,7 @@
 ;; end) or a failure box once VERSION is 1. Reuses the mailbox/semaphore slots.
 (def ^:no-doc ^:const X-RTASK 15)     ; link: the running realizer task, or nil
 (def ^:no-doc ^:const X-REALIZE 16)   ; link: [f s frame stream-id index]; f nil for a push link
+(def ^:no-doc ^:const X-RETRIED 17)   ; link: the id of the world that spent its ::forked retry (B3), or nil
 
 ;; Resource (§1, T15-T18)
 (def ^:no-doc ^:const Z-KIND 12)      ; :offload :timer :external
@@ -406,7 +407,8 @@
 (def ^:no-doc ^:const R-INFIN 19)     ; depth of executing finally clauses
 (def ^:no-doc ^:const R-KEY 20)       ; the keys of the active `with-key` forms, outermost first, or nil (Z#82)
 (def ^:no-doc ^:const R-KORD 21)      ; keyed creation counts: persistent map [site K] -> next n, or nil (Z#82)
-(def ^:no-doc ^:const R-SIZE 22)
+(def ^:no-doc ^:const R-FORKED 22)    ; B3: [world-id ex], the ::forked a fork injected at its first turn, recorded on that world's image
+(def ^:no-doc ^:const R-SIZE 23)
 
 (def ^:no-doc ^:const ACT-ACTIVE 0)
 (def ^:no-doc ^:const ACT-PARKED 1)

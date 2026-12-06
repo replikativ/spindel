@@ -113,7 +113,12 @@
            wid (f w rw/ID)
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
-           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
+           ;; a finished world has relinquished its lineage (SF2: inherited rows and the copy
+           ;; maps it read them through are gone), so only the rows it still holds are viewed
+           finished? (f w rw/W-FINISHED)
+           rows (into {} (keep (fn [[id row]] (when (or (not finished?) (contains? live id))
+                                                [id (#'impl/peek-row w row)])))
+                      (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))
            _ (when-let [o (#'impl/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
        {:complete? (core/complete? w)

@@ -7,9 +7,10 @@
    stay independent.
 
    **Sources.** Each source argument is coerced once, when the sequence is
-   constructed (`seq-source`): a position is itself; a plain Clojure value (a
-   collection, a lazy seq, a string, nil) is read as by `from-coll`, its
-   elements replayable values; a signal, cell, task, computation, deferred,
+   constructed (`seq-source`): a position is itself; `nil` is a fresh
+   position already at the end (ready, starting nothing); any other plain
+   Clojure value (a collection, a lazy seq, a string) is read as by
+   `from-coll`, its elements replayable values; a signal, cell, task, computation, deferred,
    stream, mailbox or semaphore is refused with a hint, and so is any other
    value, a foreign asynchronous sequence included. Transformers return a
    position, folds (`reduce`, `into`) a computation, also for a collection.
@@ -22,10 +23,10 @@
    ::forked retry may continue the same unread tail, so clojure.core
    transducers, whose state is hidden and mutable, are refused. With one
    argument fewer (`(map f)`, `(filter pred)`, `(take n)`, …, `(dedupe)`, and
-   `cat`) these return a Stage, plain data that satisfies the rule, composed
-   with `comp` and run by `sequence`, `transduce` and `into`, which accept
-   Stages only (a check against mistakes, not a security boundary). A Stage is also an
-   ordinary transducer for clojure.core consumers. `(map f)` asserts that `f`
+   `cat`) these return a Stage, an opaque value that satisfies the rule,
+   composed with `comp` and run by `sequence`, `transduce` and `into`,
+   which accept Stages only (a check against mistakes, not a security
+   boundary). `(xf rf)` of a Stage is an ordinary clojure.core transducer. `(map f)` asserts that `f`
    is pure and returns replayable values, as does every function given to a
    Stage."
   (:refer-clojure :exclude [await map filter keep mapcat take drop take-while concat merge reduce into
@@ -44,9 +45,12 @@
   "The elements of `coll` as a sequence, read lazily: `(seq coll)` runs at
    the first read, and each read realizes one element. The elements must be
    replayable values: a lazy seq realizes in host memory that every world
-   shares."
+   shares. `nil` is the end, already settled (Q7): a fresh position of the
+   current world, ready at once, that starts nothing."
   [coll]
-  (aseq [s coll] (when-let [s (seq s)] [(first s) (rest s)])))
+  (if (nil? coll)
+    (engine/ended-link)
+    (aseq [s coll] (when-let [s (seq s)] [(first s) (rest s)]))))
 
 (defn- type-name [x] #?(:clj (if (nil? x) "nil" (.getName (class x))) :cljs (pr-str (type x))))
 
@@ -119,7 +123,7 @@
                                            (throw (engine/released-ex)))]
                 (pending-wrapper x)))
         (refuse-kind kind)))
-    (nil? x) (from-coll nil)
+    (nil? x) (engine/ended-link)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
                                    {:input-type (type x)})
     (or (coll? x) (seq? x) (string? x)) (from-coll x)
@@ -135,7 +139,8 @@
 ;; Transducer state must be a value: a fork, a re-run or a ::forked retry
 ;; may continue the same unread tail, and each must start from the state
 ;; that tail was reached with. clojure.core transducers keep hidden mutable
-;; state, so they are refused. A Stage is plain data, a vector of ops
+;; state, so they are refused. A Stage is an opaque value (§6.1 S4: its
+;; representation is not API). Inside, it holds a vector of ops
 ;; `[name & args]` (`[:take 3]`, `[:map f]`, `[:partition-all n]`); the
 ;; implementations (initial state, step, completion) are this namespace's
 ;; private table, `op-init`, `op-step` and `op-complete`. Admission checks
@@ -345,11 +350,21 @@
          (when-let [[v nx] (await p)]
            (when (pred v) [v nx])))))
 
+(defn- positive-size!
+  "`n` when it is a positive integer, else throws ::invalid with `reason`."
+  [op reason n]
+  (if (and (integer? n) (pos? n))
+    n
+    ;; a constant message: printing `n` could force user input (an
+    ;; infinite or throwing lazy seq passed by mistake)
+    (throw (engine/invalid-ex reason (str (name op) " needs a positive integer size") {:op op :value n}))))
+
 (defn ^:no-doc partition-all
-  "Vectors of `n` consecutive elements; the last may be shorter.
-   `(partition-all n)`: the Stage."
-  ([n] (stage :partition-all n))
+  "Vectors of `n` consecutive elements (a positive integer); the last may be
+   shorter. `(partition-all n)`: the Stage."
+  ([n] (stage :partition-all (positive-size! :partition-all :partition-size n)))
   ([n src]
+   (positive-size! :partition-all :partition-size n)
    (aseq [p (seq-source src)]
          (when p
            (loop [p p acc []]
@@ -457,10 +472,11 @@
 
 (defn ^:no-doc take-latest
   "Each read yields a vector of the newest available elements, at most `n`
-   (at least 1): it waits for one, then takes what is already realized (a
-   sliding window of `n`). A failed position is left for the next read."
+   (a positive integer): it waits for one, then takes what is already
+   realized (a sliding window of `n`). A failed position is left for the
+   next read."
   [n src]
-  (let [n (max 1 n)]
+  (let [n (positive-size! :take-latest :window n)]
     (aseq [p (seq-source src)]
           (when p
             (when-let [[v nx] (await p)]
