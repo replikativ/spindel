@@ -325,7 +325,7 @@
                    (finally (.decrementAndGet instance-initializers))))
      :cljs (binding [*initializing-instance* true] (f x))))
 
-(declare require-body! admit-host-domain! intern-identity! verify-stamp! handle-event!)
+(declare require-body! admit-host-domain! intern-identity! intern-handle! verify-stamp! handle-event!)
 
 (defn ^:no-doc push-bindings!
   "CLJS body `binding` (B10): binds `entries` [[k getter setter value] ...]
@@ -588,6 +588,11 @@
                         verify? (assoc :owner-events (clojure.core/atom []) :close-events (clojure.core/atom [])
                                        ;; §4.4 evidence: handle events, stamped from one counter
                                        :handle-events (clojure.core/atom [])
+                                       ;; their identities (`intern-handle!`), apart from the
+                                       ;; journal's interner: a handle made or probed on a host
+                                       ;; thread must not shift the journal's identity numbers
+                                       :handle-ids [(hs/weak-id-map)
+                                                    #?(:clj (java.util.concurrent.atomic.AtomicLong. 0) :cljs (volatile! 0))]
                                        :stamps #?(:clj (java.util.concurrent.atomic.AtomicLong. 0) :cljs (volatile! 0)))))
     (s! w rw/W-ANCHOR (object-array [w (g w rw/W-FAMILY)]))
     (s! w rw/W-WATCHES (lt/index))
@@ -608,7 +613,7 @@
       (s! w rw/W-HOOK hook))
     ;; §4.4 evidence: the family's identity, which a :lineage refusal names
     (when verify?
-      (swap! (:handle-events (g w rw/W-FAMILY)) conj [:h-family (intern-identity! w (g w rw/W-FAMILY))]))
+      (swap! (:handle-events (g w rw/W-FAMILY)) conj [:h-family (intern-handle! w (g w rw/W-FAMILY))]))
     (let [id (alloc-ids! w 2)]
       (s! w rw/ID id)
       (s! w rw/W-EPOCH (rw/epoch id 0 (g w rw/W-FAMILY)))
@@ -1117,6 +1122,19 @@
                    (let [k (if (and (identical? t "number") (js/Object.is x -0)) neg-zero x)
                          v (.get strong k)]
                      (if (some? v) v (let [v (make)] (.set strong k v) v)))))))))
+
+(defn- intern-handle!
+  "Verify mode: the identity Nat of a handle (or a family) in the §4.4
+   handle evidence, from the family's own evidence interner: interned by
+   identity, held weakly. Kept apart from the journal's `intern-identity!`,
+   since evidence is recorded on host threads too (a creation's handle, a
+   release), whose interleaving with the turns must not shift the
+   journal's numbers."
+  [w x]
+  (let [[weak n] (:handle-ids (g w rw/W-FAMILY))]
+    #?(:clj (or (hs/wid-get weak x)
+                (hs/wid-intern! weak x #(.incrementAndGet ^java.util.concurrent.atomic.AtomicLong n)))
+       :cljs (hs/wid-intern! weak x #(vswap! n inc)))))
 
 (defn ^:no-doc intern-opaque!
   "Verify mode: the Nat of a value in a value position (§11.4, the model's
@@ -3861,7 +3879,7 @@
     ;; verify mode: a handle bound at creation records its binding (§4.4)
     (when row
       (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
-        (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-identity! w h) st (rw/creator row) (id-of row)])))
+        (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! w h) st (rw/creator row) (id-of row)])))
     h))
 
 (defn- start-gen!
@@ -3964,7 +3982,7 @@
      (when kind (aset cell 2 {:kind kind}))
      ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
      (when-let [es (:handle-events (g w rw/W-FAMILY))]
-       (swap! es conj [:h-create (intern-identity! w h)]))
+       (swap! es conj [:h-create (intern-handle! w h)]))
      h)))
 
 (defn- verify-stamp!
@@ -3990,7 +4008,7 @@
    handle's cell, whose carrier ends the generation."
   [w h]
   (let [^objects cell (.-cell ^Handle h)
-        hid (intern-identity! w h)]
+        hid (intern-handle! w h)]
     (lt/locked #(or (:creation (aget cell 2))
                     (let [c (Creation. hid (object-array 1))]
                       (aset cell 2 (assoc (aget cell 2) :creation c))
@@ -4022,7 +4040,7 @@
         st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (handle-family h)))]
     (when st
       (when-let [w (anchor-world h)]
-        (handle-event! (handle-family h) [:h-bind (intern-identity! w h) st (rw/creator row) (id-of row)])))
+        (handle-event! (handle-family h) [:h-bind (intern-handle! w h) st (rw/creator row) (id-of row)])))
     ;; its world may be released meanwhile: a released world's handles reach
     ;; no world (anchor) and take no source token
     (when-let [w (anchor-world h)] (attach-watch-token! w cell row))
@@ -4045,7 +4063,7 @@
         ;; probes by the cell monitor
         st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (g w rw/W-FAMILY)))]
     (when st
-      (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-identity! w h) st (rw/creator row) (id-of row)]))
+      (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! w h) st (rw/creator row) (id-of row)]))
     (when (:ref-cells (aget cell 2))
       (lt/locked #(let [m (aget cell 2)]
                     (doseq [^objects ref-cell (:ref-cells m)]
@@ -4298,7 +4316,7 @@
   "Why row `x` of family `fam` is outside `w`'s lineage: the families'
    identities, the row's creator and ID, and `w`'s fork cuts."
   [w fam x]
-  [(intern-identity! w fam) (intern-identity! w (g w rw/W-FAMILY))
+  [(intern-handle! w fam) (intern-handle! w (g w rw/W-FAMILY))
    (rw/creator x) (id-of x)
    (mapv (fn [l] [(nth l 0) (nth l 1)]) (g w rw/W-LINEAGE))])
 
@@ -4319,7 +4337,7 @@
                           (when ev (aset ^objects ev 1 (verify-stamp! fam)))
                           (if (identical? released-slot (aget cell 3)) released-slot (aget cell 0)))]
     (when ev
-      (aset ^objects ev 0 (intern-identity! w h))
+      (aset ^objects ev 0 (intern-handle! w h))
       (when (and x (not (identical? released-slot x))) (aset ^objects ev 3 (g x rw/ID)))
       ;; every probe is answered by one journal entry (commit or refusal)
       (handle-event! fam [:h-probe (aget ^objects ev 0) (aget ^objects ev 1)]))
@@ -7273,7 +7291,7 @@
                                  slot)))]
     (when-let [stamp (some-> st (aget 0))]
       (when-let [w (or (anchor-world h) (processing-world*))]
-        (handle-event! fam [:h-release (intern-identity! w h) stamp])))
+        (handle-event! fam [:h-release (intern-handle! w h) stamp])))
     ;; a carrier (an inherited alias has none, an unbound one joined none)
     (when (and prev (not (identical? prev unbound-slot)))
       (let [gen (carrier-gen prev)]
@@ -7528,7 +7546,7 @@
         _ (when-let [^Creation c (aget ref-cell 2)]
             (aset ^objects (.-cell ^Handle h) 2 {:creation c})
             ;; verify mode: the alias names its creation (§4.4)
-            (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-identity! w h) (.-hid c)]))
+            (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-handle! w h) (.-hid c)]))
         ;; recheck under the monitor `bind-handle!` publishes the row under
         row (lt/locked #(or (aget ref-cell 0)
                             (do (aset ref-cell 1 (conj (or (aget ref-cell 1) []) (hs/weak h))) nil)))]
