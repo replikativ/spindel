@@ -1902,10 +1902,12 @@
         s)))
 
 (deftype ^:no-doc EngineAfter [f]
-  ;; An after-gate entry of the engine lane (`run-after!`): work another
-  ;; world, an owner or an engine host wait depends on. Callable as `(f)`.
-  #?@(:clj [clojure.lang.IFn (invoke [_] (f))]
-      :cljs [IFn (-invoke [_] (f))]))
+  ;; An after-gate entry of the engine lane (`run-after!`), or a subscriber
+  ;; the engine registered (an engine host wait, a built-in adapter's close
+  ;; join): work another world, an owner or a blocking host wait depends
+  ;; on. Callable as `f`.
+  #?@(:clj [clojure.lang.IFn (invoke [_] (f)) (invoke [_ x] (f x))]
+      :cljs [IFn (-invoke [_] (f)) (-invoke [_ x] (f x))]))
 #?(:clj (doseq [v [#'->EngineAfter]] (alter-meta! v assoc :no-doc true)))
 
 (defn- sub-after
@@ -7892,16 +7894,23 @@
       (s! w rw/W-JOIN-SUBS nil)
       (doseq [subs (vals m)] (deliver-subs! w subs)))))
 
+(declare notify-close-observers!)
+
 (defn- publish-close-outcome!
   "Engine lane: publishes the terminal report (later subscribers are told at
-   once) and acknowledges the owner, whose turn is scheduled, never run on
-   this thread. Returns the subscribers to notify (`notify-close-observers!`,
-   in the action lane: after the acknowledgement, as a child subscriber may
-   wait for that owner)."
+   once), acknowledges the owner, whose turn is scheduled, never run on this
+   thread, and delivers the engine's own subscribers (`EngineAfter`: a
+   finalizer's close join through the built-in adapter, which enqueues and
+   hands off). Returns the public observers to notify
+   (`notify-close-observers!`, in the action lane: after the
+   acknowledgement, as a child subscriber may wait for that owner)."
   [state report owner-token]
-  (let [[pending _] (reset-vals! state {:outcome report})]
+  (let [[pending _] (reset-vals! state {:outcome report})
+        subs (:subscribers pending)
+        engine? (fn [[_ cb]] (instance? EngineAfter cb))]
     (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
-    (:subscribers pending)))
+    (notify-close-observers! (filter engine? subs) report)
+    (into [] (remove engine?) subs)))
 
 (defn- notify-close-observers! [subscribers report]
   (doseq [[live notify] subscribers]
@@ -8128,8 +8137,10 @@
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-complete inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-complete while processing a world (B7)")))
       (let [p (promise)
-            ;; an engine host wait: delivered in the engine lane
-            withdraw (on-complete w (EngineAfter. #(deliver p true)))]
+            ;; an engine host wait: delivered in the engine lane, and
+            ;; registered without inline turns, so this thread never runs
+            ;; other work (or its after-gate actions) while it waits
+            withdraw (without-inline-turns #(on-complete w (EngineAfter. (fn [] (deliver p true)))))]
         (if timeout-ms
           (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
             (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
@@ -8188,8 +8199,10 @@
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-joined inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-joined while processing a world (B7)")))
       (let [p (promise)
-            ;; an engine host wait: delivered in the engine lane
-            withdraw (on-joined h (EngineAfter. #(deliver p true)))]
+            ;; an engine host wait: delivered in the engine lane, and
+            ;; registered without inline turns, so this thread never runs
+            ;; other work (or its after-gate actions) while it waits
+            withdraw (without-inline-turns #(on-joined h (EngineAfter. (fn [] (deliver p true)))))]
         (if timeout-ms
           (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
             (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
@@ -9155,7 +9168,9 @@
   (let [live (hs/flag true)
         [prior _] (swap-vals! state #(if (:outcome %) % (assoc-in % [:subscribers live] cb)))]
     (when-let [report (:outcome prior)]
-      (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))]
+      (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
+            ;; the engine's own subscriber (a close join) is engine work
+            notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
         (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) notify) (notify))))
     (close-withdrawal state live)))
 
@@ -9210,7 +9225,8 @@
    (let [{:keys [result path cut]} (request-close! target origin)]
      (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) (id-of target)
                         (hs/weak target) (g target rw/W-KID-TOKEN)
-                        (clojure.core/atom {:register (fn [ok _] (subscribe-close! result ok))})
+                        ;; the built-in adapter: its close join is engine work
+                        (clojure.core/atom {:register (fn [ok _] (subscribe-close! result (EngineAfter. ok)))})
                         path cut result))))
 
 (defn- cleanup-admission! [w rid ^CleanupOperation op]
@@ -9363,14 +9379,17 @@
                       entry (assoc (anth log i) :adapter-starts receipt)]
                   #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))))
             (aadd! (g w rw/W-AFTER)
-                   #(let [enqueue
-                          (fn [result]
-                            (hs/mpsc-add! (ingress w)
-                                          (fn []
-                                            (when-let [basis (get (g w rw/W-WAITING-FINALIZERS) rid)]
-                                              (consume-cleanup! w (rv w basis) origin region sequence result false (when (logging? w) (intern-opaque! w op))))))
-                            (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w) (handoff! w)))]
-                      (observe-cleanup! state enqueue receipt)))
+                   ;; the physical start: an action (it calls the user's
+                   ;; :register), engine work for the built-in close adapter
+                   ((if (.-close-result ^CleanupOperation op) ->EngineAfter identity)
+                    #(let [enqueue
+                           (fn [result]
+                             (hs/mpsc-add! (ingress w)
+                                           (fn []
+                                             (when-let [basis (get (g w rw/W-WAITING-FINALIZERS) rid)]
+                                               (consume-cleanup! w (rv w basis) origin region sequence result false (when (logging? w) (intern-opaque! w op))))))
+                             (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w) (handoff! w)))]
+                       (observe-cleanup! state enqueue receipt))))
             nil))))))
 
 (defn- transfer-call!

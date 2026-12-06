@@ -927,6 +927,50 @@
         (deliver unpark true)
         (deref release 5000 nil)))))
 
+(deftest a-finalizer-s-close-join-is-delivered-before-the-observers-after-the-gate
+  ;; P owns C. A public observer of `close-world! P C` waits for P's
+  ;; completion; a finalizer of P joins the same close (the built-in
+  ;; adapter). C's close is held by a cleanup wait of its own until both
+  ;; are registered and P is released. When C finishes, the join is engine
+  ;; work: P's finalizer exits and P completes while the observer waits.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        res (core/fork! c {:owner c})
+        ack (atom nil)
+        hold (engine/cleanup-operation c res (fn [ok _] (reset! ack ok) nil))
+        _ (core/with-world c (task (try :waiting (finally (core/await-finalization hold)))))
+        _ (is (within-5s #(some? @ack)) "C's close is held")
+        op (core/close-world! p c)
+        d (core/with-world p (core/deferred))
+        subscribers #(count (:subscribers @(.-close-result ^org.replikativ.spindel.impl.engine.CleanupOperation op)))
+        waited (promise)]
+    (core/observe-close! op (fn [_] (deliver waited (core/await-complete p 3000 ::timeout))))
+    (core/with-world p (task (try (core/await d) (finally (core/await-finalization op)))))
+    (core/release-world! p)
+    (is (within-5s #(= 2 (subscribers))) "the observer, then the finalizer's join")
+    (@ack nil)
+    (is (true? (deref waited 10000 ::none)) "P completed while the observer waited")))
+
+(deftest await-complete-never-runs-other-work-s-actions
+  ;; W is inline, its drainer held. A completion action of W waits for a
+  ;; latch the waiter opens once await-complete returned; W's release is
+  ;; queued (no inline turns). The waiter registers without inline turns:
+  ;; it never wins W's gate to run the release and that action (which
+  ;; would park it), the drainer does.
+  (let [{:keys [ex run!]} (held-executor)
+        w (core/world {:executor ex})
+        latch (promise) action (promise)
+        waiting (atom nil)]
+    (engine/host! w (fn [] (core/on-complete w (fn [] (deliver action (deref latch 3000 ::timeout)))) nil))
+    (core/without-inline-turns #(core/release-world! w))
+    (let [waiter (future (reset! waiting (Thread/currentThread))
+                         (let [r (core/await-complete w 5000 ::timeout)] (deliver latch true) r))]
+      ;; blocked: on its reply, or (inline) inside the action
+      (is (within-5s #(some-> ^Thread @waiting .getState #{Thread$State/WAITING Thread$State/TIMED_WAITING})))
+      (is (within-5s #(do (run!) (realized? action))))
+      (is (true? (deref action 0 ::none)) "the action ran after the waiter returned")
+      (is (true? (deref waiter 5000 ::none))))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs

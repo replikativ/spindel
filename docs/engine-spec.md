@@ -1135,6 +1135,28 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     - A turn hands off before it starts its after-gate actions (completion
       callbacks, offload and op-start submissions), so a drain is scheduled
       for the ingress they enqueue.
+    - **After-gate lanes.** The work a gate leaves for after its unlock runs
+      in two lanes, each in its order. The engine lane comes first:
+      handoffs of worlds, two-world items queued again after a nested
+      entry, a closed world's terminal publication and owner
+      acknowledgement, the close joins of the built-in close adapter
+      (enqueued on the finalizer's world, then handed off), and the
+      deliveries to `await-complete` and `await-joined`. This work never
+      blocks and never runs a turn or user code on the unlocking thread:
+      another world's turn is always scheduled through a handoff. The
+      action lane comes second: user callbacks and observers, and starts
+      that run user code (offload and `await-op` starts, `on-cancel!` hooks,
+      a cleanup operation's `:register`). Under an enclosing gate, both
+      lanes are passed on to that gate in order.
+    - **Invariant.** A user callback runs on the unlocking thread after all
+      engine-lane work of that unlock. A parking user callback can delay
+      only later user actions of the same unlock. It never delays engine
+      work, another world's progress, or the return of a blocking
+      completion or join wait. `await-complete` and `await-joined` register
+      without inline turns, so their thread never runs other work's user
+      actions. Blocking `value`, `host-call!` and the two-world calls still
+      combine inline (H1): their caller may run queued work and its
+      after-gate actions before it returns.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A
@@ -1456,7 +1478,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 | # | Temporal law |
 |---|---|
 | L1 | **Prompt reclamation:** if transition `t` removes the last reason of a row `r`, then after `t` the row is removed, demoted, admitted by §3.4, in storage (§3.2), or in a cleanup entry. This is a corollary of I3 and Rule R. |
-| L2 | **Join, conditional progress.** Each finalizer starts finitely many cleanup joins; declared ownership/join dependencies are acyclic; each physical operation eventually completes and each resource/owned child eventually acknowledges; each slice is finite and runnable slices/ingress receive fair dispatch. Under these assumptions, each wait resumes, each finalizer exits once, and each run retires when its remaining resources acknowledge. World terminal close additionally waits for its owned-child acknowledgements (slice 2). B9 alone does not prove async finalizer termination: arbitrary loops or nonacknowledging adapters can stay pending forever. Such obligations remain observable, with no successful timeout-based join. The extended measure/progress proof is pending (§11). |
+| L2 | **Join, conditional progress.** Each finalizer starts finitely many cleanup joins; declared ownership/join dependencies are acyclic; each physical operation eventually completes and each resource/owned child eventually acknowledges; each slice is finite and runnable slices/ingress receive fair dispatch. Under these assumptions, each wait resumes, each finalizer exits once, and each run retires when its remaining resources acknowledge. World terminal close additionally waits for its owned-child acknowledgements (slice 2). Acknowledgements, close joins of the built-in adapter and terminal publication run in the engine lane after a gate (H2, after-gate lanes), so no user callback can hold them back. B9 alone does not prove async finalizer termination: arbitrary loops or nonacknowledging adapters can stay pending forever. Such obligations remain observable, with no successful timeout-based join. The extended measure/progress proof is pending (§11). |
 | L3 | **Serial execution (D0):** at most one slice of a world executes at any time, and host ingress never waits for the gate (H1, H2). |
 | L4 | **No resurrection:** an operation with an invalid token (§2) changes nothing. |
 | L5 | **Admission.** *Safety half (proved):* if no slice is runnable and some demanded computation is dirty, then at least one of these holds:
