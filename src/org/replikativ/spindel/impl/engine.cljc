@@ -7480,41 +7480,45 @@
     (when-not (g w rw/W-RELEASED) (require-body!))
     (try
       (gated w
-           ;; read-only until it links an edge (SF4: no fork copy for a read)
-             (let [x (handle-row w h)
-                   d (row-view-of w h)]
-               (cond
-                 (g w rw/W-UNBORN)
-                 (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
-               ;; T21: no new host wait after release, also from a cleanup
-               ;; slice: the calling thread's own item refuses its caller,
-               ;; another thread's delivers to the callback
-                 (g w rw/W-RELEASED)
-                 (if (in-calling-frame? m)
-                   (vreset! m (released-ex))
-                   (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]]))
-                 (consuming? d)
-                 (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-ex :value "a host read of a mailbox or semaphore (Z#54)") true]])
-                 (stream? d)
-                 (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-                 (and (source? d) (not (deferred? d)))
-                 (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-                 :else
+             (cond
+               ;; T21 first, before the operand is resolved (a released
+               ;; unborn instance, a handle released meanwhile): no new host
+               ;; wait after release, also from a cleanup slice. The calling
+               ;; thread's own item refuses its caller, another thread's
+               ;; delivers to the callback
+               (g w rw/W-RELEASED)
+               (if (in-calling-frame? m)
+                 (vreset! m (released-ex))
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]]))
+               (g w rw/W-UNBORN)
+               (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
+               :else
+               ;; read-only until it links an edge (SF4: no fork copy for a read)
+               (let [x (handle-row w h)
+                     d (row-view-of w h)]
+                 (cond
+                   (consuming? d)
+                   (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-ex :value "a host read of a mailbox or semaphore (Z#54)") true]])
+                   (stream? d)
+                   (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                   (and (source? d) (not (deferred? d)))
+                   (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                   :else
           ;; T22 allocates the host-wait edge first (the model's order); a
           ;; debtor that is settled consumes it at once, so no edge row is made.
-                 (let [idle? (and (comp? d) (g d rw/C-IDLE))]
-                   (if (and (not idle?) (settled? d))
-                     (let [eid (alloc-id! w)]
-                       (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-                       (commit! w [:host-await (g d rw/ID) eid]))
-                     (let [d (rv w x)
-                           e (link-host-demand! w rw/EK-WAIT cb d)]
-                       (vreset! ev e)
-                       (if (settled? d)
-                         (do (fire-wait! w e)
-                             (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
-                         (do (commit! w [:host-await (g d rw/ID) (g e rw/ID)])
-                             (demand! w d)))))))))
+                   (let [idle? (and (comp? d) (g d rw/C-IDLE))]
+                     (if (and (not idle?) (settled? d))
+                       (let [eid (alloc-id! w)]
+                         (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                         (commit! w [:host-await (g d rw/ID) eid]))
+                       (let [d (rv w x)
+                             e (link-host-demand! w rw/EK-WAIT cb d)]
+                         (vreset! ev e)
+                         (if (settled? d)
+                           (do (fire-wait! w e)
+                               (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
+                           (do (commit! w [:host-await (g d rw/ID) (g e rw/ID)])
+                               (demand! w d))))))))))
       (finally (leave-calling-frame! m)))
     (refused! m)
     (fn []
