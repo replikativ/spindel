@@ -199,7 +199,9 @@
 ;; release check and their enqueue (or the gate), one atomic word. The count
 ;; is in the low bits; `sub-released` publishes T21 (later submissions are
 ;; refused without touching the count), `sub-want` marks a finish deferred
-;; for the submissions in flight, and `sub-closed` a finish that went ahead.
+;; for the submissions in flight (with no count left it is a retry due,
+;; which the scheduler sees as work until a turn consumes it), and
+;; `sub-closed` a finish that went ahead.
 ;; Every transition is one read-modify-write of the word, so a submission
 ;; and the finisher are ordered (no release flag read outside the gate). A
 ;; refused entry only reads the word. JS runs a submission to its enqueue
@@ -243,17 +245,30 @@
      [a]
      (submit-add! a sub-closed)))
 #?(:clj
+   (defn- retry-due? [^long v]
+     (and (zero? (bit-and v sub-count)) (not (zero? (bit-and v sub-want))))))
+#?(:clj
    (defn submit-leave!
      "Ends a reservation: true when it was the last one a deferred finish
-      waited for (the want is consumed); the caller then schedules a turn of
-      the world."
+      waited for. The retry stays due in the word (`submit-retry-due?`) until
+      a turn consumes it; the caller hands the world off to run that turn."
      [^java.util.concurrent.atomic.AtomicLongArray a]
-     (loop [v (.decrementAndGet a sub-slot)]
-       (if (and (zero? (bit-and v sub-count)) (not (zero? (bit-and v sub-want))))
-         (if (.compareAndSet a sub-slot v (bit-and-not v sub-want))
-           true
-           (recur (.get a sub-slot)))
-         false))))
+     (retry-due? (.decrementAndGet a sub-slot))))
+(defn submit-retry-due?
+  "Whether a deferred finish waits for a turn (no reservation left): work
+   for the scheduler (`handoff!`), never lost to a failed queue operation."
+  [a]
+  #?(:clj (retry-due? (.get ^java.util.concurrent.atomic.AtomicLongArray a sub-slot)) :cljs false))
+(defn submit-consume!
+  "A turn's end, under the gate: a due retry is consumed (the finish is
+   tried again, or not due). A want with reservations left stays."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
+            (loop []
+              (let [v (.get a sub-slot)]
+                (when (and (retry-due? v) (not (.compareAndSet a sub-slot v (bit-and-not v sub-want))))
+                  (recur)))))
+     :cljs nil))
 (defn submit-release!
   "Publishes T21 in the word: later submissions are refused at entry."
   [a]

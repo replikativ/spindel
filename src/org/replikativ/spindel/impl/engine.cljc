@@ -5569,7 +5569,9 @@
    and this submission throws `{:spindel/invalid :executor}`."
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
-    (when (and (work-pending? w) (hs/flag-cas! sched false true))
+    ;; T21: a deferred finish whose reservations all left is work too
+    (when (and (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING)))
+               (hs/flag-cas! sched false true))
       (let [claim (hs/flag true)
             ;; JVM: the submitting thread while it is inside `execute`, then
             ;; nil, or :org.replikativ.spindel.core/inline once the drainer started on its stack
@@ -5734,12 +5736,11 @@
 #?(:clj
    (defn- poke!
      "A turn of `w` is due although nothing may be queued (a deferred finish
-      whose last reservation left): an empty item, handed off as an
-      admitted item is (`dispatch-after!`'s route): after the gate this
-      thread holds, if any; never while it holds `w`'s own gate (its holder
-      hands off after it)."
+      whose last reservation left; the retry stays due in the word, which
+      `handoff!` counts as work): handed off as an admitted item is
+      (`dispatch-after!`'s route), after the gate this thread holds, if any;
+      never while it holds `w`'s own gate (its holder hands off after it)."
      [w]
-     (hs/mpsc-add! (ingress w) (fn [] nil))
      (cond (hs/held? (g w rw/W-LOCK)) nil
            (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w)
            :else (handoff! w))))
@@ -5801,12 +5802,11 @@
                 (and ~inline (hs/try-lock! ~lk))
                 ~(if cljs?
                    `(ingress-held ~w' ~f' ~lk)
-                   ;; the reservation ends once the gate is held; the last one
-                   ;; of a deferred finish schedules its turn after this
-                   ;; thread left the gate
-                   `(if (and ~r (hs/submit-leave! (g ~w' rw/W-SUBMITTING)))
-                      (try (ingress-held ~w' ~f' ~lk) (finally (poke! ~w')))
-                      (ingress-held ~w' ~f' ~lk)))
+                   ;; the reservation ends once the gate is held; a retry it
+                   ;; leaves due is handed off at the gate's exit, before its
+                   ;; after-gate work, unless the turn's end consumes it
+                   `(do (when ~r (hs/submit-leave! (g ~w' rw/W-SUBMITTING)))
+                        (ingress-held ~w' ~f' ~lk)))
                 ~inline
                 (let [st# (volatile! :open)]
                   ;; balanced also when the enqueue throws
@@ -8242,13 +8242,15 @@
    relinquishes its lineage (SF2)."
   [w]
   (when (and (not (g w rw/W-FINISHED))
+             ;; a turn's end consumes a due retry: the finish is tried now
+             (do (hs/submit-consume! (g w rw/W-SUBMITTING)) true)
              (g w rw/W-RELEASED) (g w rw/W-META-CLOSED)
              (nil? (g w rw/W-WAITING-FINALIZERS))
              (not (work-pending? w))
              (let [a (g w rw/W-ARMED)] (or (nil? a) (zero? (hs/oset-count a)))))
     ;; T21: not while a host submission is between its release check and
-    ;; its enqueue (`reserve!`); the last one to leave schedules a turn,
-    ;; whose end comes back here. Queued work is checked again once
+    ;; its enqueue (`reserve!`); the last one to leave leaves the retry due
+    ;; and hands the world off; the turn's end comes back here. Queued work is checked again once
     ;; closed: an item enqueued before the close runs first.
     (let [a (g w rw/W-SUBMITTING)]
       (when (hs/submit-close! a)

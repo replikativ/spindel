@@ -723,6 +723,75 @@
     (run!)
     (is (within-5s #(finished? b)))))
 
+(deftest a-retry-left-by-a-throwing-inline-item-is-handed-off-before-its-after-gate-work
+  ;; A bare host! passes admission and pauses; its world is released on
+  ;; another thread, the finish deferred for it, and the world completes.
+  ;; The host! then takes the gate (ending its reservation, the last), its
+  ;; item registers a completion callback and throws, so no turn ends after
+  ;; it. The gate's exit hands the retry off before it runs the callback,
+  ;; which blocks: the world finishes meanwhile.
+  (let [r (core/world)
+        c (core/fork! r {:owner r})
+        admit @#'engine/admit-world!
+        sub (atom nil) admitted (promise) go (promise)
+        cb-running (promise) block (promise)]
+    (with-redefs [engine/admit-world!
+                  (fn [w]
+                    (admit w)
+                    (when (and (identical? w c) (identical? @sub (Thread/currentThread)))
+                      (deliver admitted true)
+                      (deref go 5000 nil)))]
+      (let [call (future (reset! sub (Thread/currentThread))
+                         (try (core/host! c (fn []
+                                              (core/on-complete c (fn [] (deliver cb-running true) (deref block 10000 nil)))
+                                              (throw (ex-info "item" {::item true}))))
+                              (catch clojure.lang.ExceptionInfo e (if (::item (ex-data e)) :threw e))))]
+        (is (deref admitted 5000 false))
+        @(future (core/release-world! c))
+        (is (within-5s #(finish-deferred? c)) "the finish waits for the host!")
+        (is (within-5s #(core/complete? c)))
+        (deliver go true)
+        (is (deref cb-running 5000 false) "the completion callback runs, and blocks, after the gate")
+        (is (within-5s #(finished? c)) "the world finishes while the callback blocks")
+        (deliver block true)
+        (is (= :threw (deref call 5000 ::timeout)))))))
+
+(deftest a-due-retry-survives-a-failed-queue-operation
+  ;; A host! reserves and pauses before its release check; its world is
+  ;; released and the finish deferred for it. Resumed, the release check
+  ;; refuses it and it leaves last. The retry stays due in the word, which
+  ;; the scheduler sees as work: one failing queue operation (injected) does
+  ;; not lose it.
+  (let [r (core/world)
+        c (core/fork! r {:owner r})
+        admit @#'engine/admit-world!
+        add hs/mpsc-add!
+        sub (atom nil) entered (promise) go (promise)
+        fault-armed (atom false)]
+    (with-redefs [engine/admit-world!
+                  (fn [w]
+                    (when (and (identical? w c) (identical? @sub (Thread/currentThread)))
+                      (deliver entered true)
+                      (deref go 5000 nil))
+                    (admit w))
+                  hs/mpsc-add!
+                  (fn [q x]
+                    (when (and (identical? q (aget ^objects c (int rw/W-INGRESS))) (compare-and-set! fault-armed true false))
+                      (throw (ex-info "enqueue fault" {::fault true})))
+                    (add q x))]
+      (let [call (future (reset! sub (Thread/currentThread))
+                         (try (core/host! c (fn [] :ran)) :accepted
+                              (catch clojure.lang.ExceptionInfo e
+                                (cond (:spindel/released (ex-data e)) :released (::fault (ex-data e)) :fault :else e))))]
+        (is (deref entered 5000 false))
+        @(future (core/release-world! c))
+        (is (within-5s #(finish-deferred? c)) "the finish waits for the host!")
+        (reset! fault-armed true)
+        (deliver go true)
+        (is (= :released (deref call 5000 ::timeout)))
+        (reset! fault-armed false)
+        (is (within-5s #(finished? c)) "the world finishes")))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent
