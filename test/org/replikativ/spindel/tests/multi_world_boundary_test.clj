@@ -971,6 +971,28 @@
       (is (true? (deref action 0 ::none)) "the action ran after the waiter returned")
       (is (true? (deref waiter 5000 ::none))))))
 
+(deftest a-published-completion-is-awaited-without-a-drain
+  ;; A and B share a single-worker executor and B has completed. A
+  ;; completion callback of A, running on that worker, awaits B: B's
+  ;; completion is published, so the wait returns without an item or a
+  ;; drain (which would need the worker the callback holds). A task of B
+  ;; is joined the same way.
+  (let [ex (java.util.concurrent.Executors/newSingleThreadExecutor)]
+    (try
+      (let [a (core/world {:executor ex :inline? false})
+            b (core/world {:executor ex :inline? false})
+            k (core/with-world b (task :done))
+            out (promise)]
+        (is (true? (core/await-joined k 5000 ::timeout)))
+        (core/release-world! b)
+        (is (true? (core/await-complete b 5000 ::timeout)) "B completed")
+        (engine/host! a (fn [] (core/on-complete a (fn [] (deliver out [(core/await-complete b 2000 ::timeout)
+                                                                        (core/await-joined k 2000 ::timeout)])))
+                          nil))
+        (core/release-world! a)
+        (is (= [true true] (deref out 10000 ::none)) "both returned on the occupied worker"))
+      (finally (.shutdownNow ex)))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs

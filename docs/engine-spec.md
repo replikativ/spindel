@@ -1148,15 +1148,21 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       that run user code (offload and `await-op` starts, `on-cancel!` hooks,
       a cleanup operation's `:register`). Under an enclosing gate, both
       lanes are passed on to that gate in order.
-    - **Invariant.** A user callback runs on the unlocking thread after all
-      engine-lane work of that unlock. A parking user callback can delay
-      only later user actions of the same unlock. It never delays engine
-      work, another world's progress, or the return of a blocking
-      completion or join wait. `await-complete` and `await-joined` register
-      without inline turns, so their thread never runs other work's user
-      actions. Blocking `value`, `host-call!` and the two-world calls still
-      combine inline (H1): their caller may run queued work and its
-      after-gate actions before it returns.
+    - **Invariant (dispatch order at an unlock).** A user callback runs on
+      the unlocking thread after all engine-lane work of that unlock has
+      been dispatched. A parking user callback can delay only later user
+      actions of the same unlock: it never holds back the dispatch of
+      engine work, and that work never needs the parked callback.
+      Executor capacity is a separate matter. A callback that blocks on
+      work needing the executor it occupies can still starve that
+      executor (the capacity contract below), as with any thread pool.
+      `await-complete` and `await-joined` register without inline turns,
+      so their thread never runs other work's user actions, and they
+      register nothing when the outcome is already published: a completed
+      world (`await-complete`), or a task of a completed world
+      (`await-joined`). Blocking `value`, `host-call!` and the two-world
+      calls still combine inline (H1): their caller may run queued work and
+      its after-gate actions before it returns.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A
@@ -1170,17 +1176,20 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       offload or an op start submitted to an executor that runs it inside
       `execute`, and an executor that runs a submission on another thread
       and waits for it, are not detected.
-    - **Capacity contract (work that waits for its world).** After-gate
+    - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
       there. An offload's function runs on a worker of the executor it is
       submitted to: the world's (default), or its `:pool`; a `:pool` that
       runs its submission inside `execute` (a direct executor) runs it on
       the after-gate thread itself. Such work must not wait for the progress
-      of its own world (an item it enqueued, a delivery from the world)
-      while it occupies a worker of that world's executor, unless the
-      executor has capacity for one drain beyond all such waiting work: the
-      scheduled drain may need the very worker the waiting work holds. A
+      of any world whose drains need the executor it occupies (its own
+      world, or another world sharing that executor: an item it enqueued, a
+      delivery or a completion from that world, a blocking wait that
+      registers there) while it occupies one of that executor's workers,
+      unless the executor has capacity for one drain beyond all such
+      waiting work: the scheduled drain may need the very worker the
+      waiting work holds. A
       single-worker executor (a one-thread fixed pool, a `ForkJoinPool` of
       parallelism 1) satisfies the executor contract above; with it, work
       that waits for its world strands the drain until the wait ends (a

@@ -8136,15 +8136,20 @@
      ([w timeout-ms timeout-val]
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-complete inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-complete while processing a world (B7)")))
-      (let [p (promise)
-            ;; an engine host wait: delivered in the engine lane, and
-            ;; registered without inline turns, so this thread never runs
-            ;; other work (or its after-gate actions) while it waits
-            withdraw (without-inline-turns #(on-complete w (EngineAfter. (fn [] (deliver p true)))))]
-        (if timeout-ms
-          (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
-            (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
-          @p)))))
+      (if (complete? w)
+        ;; completion is published, terminal and monotonic: no registration,
+        ;; no item, no drain needed (an executor this thread occupies may
+        ;; be the one the drain would need)
+        true
+        (let [p (promise)
+              ;; an engine host wait: delivered in the engine lane, and
+              ;; registered without inline turns, so this thread never runs
+              ;; other work (or its after-gate actions) while it waits
+              withdraw (without-inline-turns #(on-complete w (EngineAfter. (fn [] (deliver p true)))))]
+          (if timeout-ms
+            (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
+              (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
+            @p))))))
 
 (declare on-joined*)
 
@@ -8195,6 +8200,9 @@
       timeout, returns `timeout-val` if it is not in time (and withdraws).
       Returns true."
      ([h] (await-joined h nil nil))
+     ;; a task of a completed world: `on-joined` calls back at once,
+     ;; with no item (its handle is let go); a task completed in a live
+     ;; world is decided under the gate, by an item
      ([h timeout-ms timeout-val]
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-joined inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-joined while processing a world (B7)")))
