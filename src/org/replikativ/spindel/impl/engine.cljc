@@ -572,6 +572,8 @@
     (s! w rw/W-SCHEDULED (hs/flag false))
     (s! w rw/W-SEALED (hs/flag false))
     (s! w rw/W-ADMITTING (hs/kids))
+    (s! w rw/W-SUBMITTING (hs/submissions))
+    (s! w rw/W-COMPLETE-SUBS (clojure.core/atom []))
     (s! w rw/W-EXEC (or executor (hs/executor)))
     (s! w rw/W-INLINE (boolean inline?))
     (s! w rw/W-BUDGET (long budget))
@@ -1900,11 +1902,51 @@
           (when (g x rw/K-LOCAL) (s! s rw/S-LOCAL true)))   ; Z#77
         s)))
 
+(deftype ^:no-doc EngineAfter [f]
+  ;; An after-gate entry of the engine lane (`run-after!`), or a subscriber
+  ;; the engine registered (an engine host wait, a built-in adapter's close
+  ;; join): work another world, an owner or a blocking host wait depends
+  ;; on. Callable as `f`.
+  #?@(:clj [clojure.lang.IFn (invoke [_] (f)) (invoke [_ x] (f x))]
+      :cljs [IFn (-invoke [_] (f)) (-invoke [_ x] (f x))]))
+#?(:clj (doseq [v [#'->EngineAfter]] (alter-meta! v assoc :no-doc true)))
+
+(defn- sub-after
+  "The after-gate entry delivering subscription [live cb] once: engine work
+   when the engine registered it for its own host wait (an `EngineAfter`
+   delivery of `await-complete`/`await-joined`, which never blocks), else
+   an after-gate action (a user callback)."
+  [live cb]
+  (if (instance? EngineAfter cb)
+    (EngineAfter. #(when (hs/flag-cas! live true false) (cb)))
+    #(when (hs/flag-cas! live true false) (cb))))
+
+(def ^:private completion-announced
+  ;; W-COMPLETE-SUBS's value once completion is announced (H2): the one
+  ;; transition from the pending list to this marker announces completion
+  ;; and takes the list; later subscriptions are delivered at once
+  #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- announced?
+  "Whether world `w`'s completion is announced (H2): its completion
+   subscriptions (an atom made with the world) hold `completion-announced`.
+   Any thread."
+  [w]
+  (identical? @(g w rw/W-COMPLETE-SUBS) completion-announced))
+
+(defn- announce-completion!
+  "The announcement (H2), one atomic transition: W-COMPLETE-SUBS goes from
+   the pending [live cb] list to `completion-announced`. Returns the list
+   taken ([] if already announced)."
+  [w]
+  (let [[taken _] (reset-vals! (g w rw/W-COMPLETE-SUBS) completion-announced)]
+    (if (identical? taken completion-announced) [] taken)))
+
 (defn- deliver-subs!
   "Runs each live subscription [live cb] of `subs` once, after the gate."
   [w subs]
   (doseq [[live cb] subs]
-    (when (hs/flag? live) (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb))))))
+    (when (hs/flag? live) (aadd! (g w rw/W-AFTER) (sub-after live cb)))))
 
 (defn- task-complete!
   "C1c L1: task `k` is complete once done, its run retired, and its run
@@ -5599,23 +5641,36 @@
 (declare holding-gate?)
 
 (defn- run-after!
-  "After the gate is released: schedule the released children's drains, and
-   run the after-gate actions (C1: completion callbacks, child acks), each
-   isolated."
+  "After the gate is released, two lanes. First the engine's work, in order:
+   the handoffs of worlds (released children, cross-world sends, deferred
+   finish retries) and the `EngineAfter` entries (two-world items queued
+   again after a nested entry, a closed world's terminal publication and
+   owner acknowledgement, deliveries to engine host waits). Then the
+   after-gate actions, in order: user callbacks (completion and join
+   callbacks, close observers) and operation starts that run user code
+   (offload and await-op starts, cancel hooks, cleanup registration). An
+   action may block this thread (park, or wait for something engine work
+   delivers), so no engine work waits behind one; engine work never runs
+   a turn or user code on this thread. Each entry is isolated."
   [cs]
   (when cs
-    (dotimes [i (acount cs)]
-      (let [x (anth cs i)]
-        (cond
-          ;; still under an enclosing world's gate (a nested entry): the
-          ;; action, and the handoff of a world (which can run its turn on
-          ;; this thread), waits for that gate to be left too
-          (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) x)
-          (fn? x)
-          (try (x)
-               (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t)))
-          ;; a failed handoff skips none of the others
-          :else (isolated! "handoff" #(handoff! x)))))))
+    (if (holding-gate?)
+      ;; still under an enclosing world's gate (a nested entry): everything,
+      ;; also the handoff of a world (which can run its turn on this
+      ;; thread), waits for that gate to be left too, lanes in order
+      (let [l (g (processing-world*) rw/W-AFTER)]
+        (dotimes [i (acount cs)] (aadd! l (anth cs i))))
+      (do (dotimes [i (acount cs)]
+            (let [x (anth cs i)]
+              (cond (fn? x) nil
+                    (instance? EngineAfter x) (isolated! "after-gate requeue" (.-f ^EngineAfter x))
+                    ;; a failed handoff skips none of the others
+                    :else (isolated! "handoff" #(handoff! x)))))
+          (dotimes [i (acount cs)]
+            (let [x (anth cs i)]
+              (when (fn? x)
+                (try (x)
+                     (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t))))))))))
 
 (defn- own-item
   "H2 (Z#78): the caller's queued item `f`. Run on the calling thread while
@@ -5625,7 +5680,8 @@
   [f st]
   (let [#?@(:clj [caller (Thread/currentThread)])]
     (fn []
-      (if (and (identical? :open @st) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
+      ;; on JS two equal keywords need not be one object: keyword-identical?
+      (if (and (#?(:clj identical? :cljs keyword-identical?) :open @st) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
         (try (let [v (f)] (vreset! st [:ok v]) v)
              (catch #?(:clj Throwable :cljs :default) t (vreset! st [:err t]) nil))
         (f)))))
@@ -5637,7 +5693,7 @@
   (let [o @st]
     (vreset! st nil)
     (when (vector? o)
-      (if (identical? :err (nth o 0)) (throw (nth o 1)) (nth o 1)))))
+      (if (#?(:clj identical? :cljs keyword-identical?) :err (nth o 0)) (throw (nth o 1)) (nth o 1)))))
 
 (defn- process-held!
   "H2 for the holder of `w`'s gate `lk`: a bounded turn, then the gate is
@@ -5686,7 +5742,9 @@
    and this submission throws `:org.replikativ.spindel.core/invalid :executor`."
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
-    (when (and (work-pending? w) (hs/flag-cas! sched false true))
+    ;; T21: a deferred finish whose reservations all left is work too
+    (when (and (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING)))
+               (hs/flag-cas! sched false true))
       (let [claim (hs/flag true)
             ;; JVM: the submitting thread while it is inside `execute`, then
             ;; nil, or :org.replikativ.spindel.core/inline once the drainer started on its stack
@@ -5841,61 +5899,126 @@
       (throw (if (g w rw/W-RELEASED) (released-ex) (shut-ex w))))))
 
 #?(:clj
+   (defn- poke!
+     "A turn of `w` is due although nothing may be queued (a deferred finish
+      whose last reservation left; the retry stays due in the word, which
+      `handoff!` counts as work): handed off as an admitted item is
+      (`dispatch-after!`'s route), after the gate this thread holds, if any;
+      never while it holds `w`'s own gate (its holder hands off after it)."
+     [w]
+     (cond (hs/held? (g w rw/W-LOCK)) nil
+           (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w)
+           :else (handoff! w))))
+
+#?(:clj
+   (defn- unreserve!
+     "Ends a submission's finish reservation (`reserve!`), scheduling the
+      deferred finish's turn when it was the last."
+     [w]
+     (when (hs/submit-leave! (g w rw/W-SUBMITTING)) (poke! w))))
+
+#?(:clj
+   (defn- reserve!
+     "T21 (H2): a host submission of `w` from a thread that does not hold its
+      gate is visible to the finisher from before its release check until it
+      is queued or holds the gate (`unreserve!`), so an admitted item always
+      runs before the world finishes and decides under the ordinary T21 rules
+      (refused with its journal entry, its reply delivered). Admission
+      refused: nothing stays reserved. A world that finished meanwhile
+      refuses as released."
+     [w]
+     ;; refused without touching the count once T21 was published
+     (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex)))
+     (try (admit-world! w)
+          (catch Throwable t (unreserve! w) (throw t)))))
+
+#?(:clj
    (defmacro ^:no-doc ingress-body
      "The body of host!/internal!: `admit?` is a literal, so the release
       check folds away for internal items. On the JVM a thread inside
       `without-inline-turns` that holds no gate takes the non-inline branch
-      (D, H2)."
+      (D, H2), and an admitted submission from a thread that does not hold
+      the gate holds a finish reservation until it is queued or holds the
+      gate (`reserve!`)."
      [w f admit?]
      (let [w' (gensym "w") f' (gensym "f") lk (gensym "lk") prev (gensym "prev")
-           v (gensym "v") l (gensym "l") cs (gensym "cs")
-           inline (if (rw/cljs? &env)
+           v (gensym "v") l (gensym "l") cs (gensym "cs") r (gensym "r")
+           cljs? (rw/cljs? &env)
+           inline (if cljs?
                     `(g ~w' rw/W-INLINE)
-                    `(and (g ~w' rw/W-INLINE) (inline-turns?)))]
+                    `(and (g ~w' rw/W-INLINE) (inline-turns?)))
+           ;; JS: a submission runs to its enqueue uninterrupted
+           leave (if cljs? nil `(when ~r (unreserve! ~w')))]
        `(let [~w' ~w ~f' ~f ~lk (g ~w' rw/W-LOCK)]
-          (when ~admit? (admit-world! ~w'))
-          (cond
-            (hs/held? ~lk) (if (identical? ~w' (processing-world*))
-                             (~f')
-                             (let [~prev (enter-world! ~w')]
-                               (try (first-entry! ~w') (~f') (finally (leave-world! ~prev)))))
-            ;; Fast path: the gate is free and, checked under it, nothing is
-            ;; queued, so running the item now keeps FIFO order without an
-            ;; ingress node. Queued items precede it (H1): it is enqueued
-            ;; behind them and this thread runs the ordinary turn.
-            (and ~inline (hs/try-lock! ~lk))
-            (if (hs/mpsc-empty? (ingress ~w'))
-              (let [~prev (enter-world! ~w')
-                    ~v (try (s! ~w' rw/W-DRAINING true)
-                            (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                              (turn-after-item! ~w')
-                              ~v)
-                            (finally
-                              (let [~l (g ~w' rw/W-AFTER)]
-                                (if (zero? (acount ~l))
-                                  (do (hs/unlock! ~lk) (leave-world! ~prev))
-                                  (let [~cs (take-after! ~w')]
-                                    (hs/unlock! ~lk) (leave-world! ~prev)
-                                    ;; the next drain first: after-gate work may
-                                    ;; block this thread (process-held!)
-                                    (try (handoff! ~w') (finally (run-after! ~cs))))))
-                              ;; also when the item throws: a drainer that lost
-                              ;; the gate meanwhile relies on this handoff (H2)
-                              (handoff! ~w')))]
-                ~v)
-              (let [st# (volatile! :open)]
-                (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
-                (process-held! ~w' ~lk)
-                (own-result! st#)))
-            ~inline
+          (if (hs/held? ~lk)
+            (do (when ~admit? (admit-world! ~w'))
+                (if (identical? ~w' (processing-world*))
+                  (~f')
+                  (let [~prev (enter-world! ~w')]
+                    (try (first-entry! ~w') (~f') (finally (leave-world! ~prev))))))
+            (let [~r ~(if cljs?
+                        `(when ~admit? (admit-world! ~w') false)
+                        `(when ~admit? (reserve! ~w') true))]
+              (cond
+                ;; Fast path: the gate is free and, checked under it, nothing is
+                ;; queued, so running the item now keeps FIFO order without an
+                ;; ingress node. Queued items precede it (H1): it is enqueued
+                ;; behind them and this thread runs the ordinary turn.
+                (and ~inline (hs/try-lock! ~lk))
+                ~(if cljs?
+                   `(ingress-held ~w' ~f' ~lk)
+                   ;; the reservation ends once the gate is held; a retry it
+                   ;; leaves due is handed off at the gate's exit, before its
+                   ;; after-gate work, unless the turn's end consumes it
+                   `(do (when ~r (hs/submit-leave! (g ~w' rw/W-SUBMITTING)))
+                        (ingress-held ~w' ~f' ~lk)))
+                ~inline
+                (let [st# (volatile! :open)]
+                  ;; balanced also when the enqueue throws
+                  (try (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                       (finally ~leave))
+                  (process! ~w')
+                  (own-result! st#))
+                :else
+                (do (try (hs/mpsc-add! (ingress ~w') ~f')
+                         (finally ~leave))
+                    (handoff! ~w')
+                    nil))))))))
+
+#?(:clj
+   (defmacro ^:no-doc ingress-held
+     "ingress-body's fast path under the gate `lk` it acquired: the item runs
+      now when nothing is queued, else it is queued behind and this thread
+      runs the turn. The gate is released (and handed off) on every path,
+      also when the enqueue throws."
+     [w f lk]
+     (let [w' (gensym "w") f' (gensym "f") lk' (gensym "lk") prev (gensym "prev")
+           v (gensym "v") l (gensym "l") cs (gensym "cs")]
+       `(let [~w' ~w ~f' ~f ~lk' ~lk]
+          (if (hs/mpsc-empty? (ingress ~w'))
+            (let [~prev (enter-world! ~w')
+                  ~v (try (s! ~w' rw/W-DRAINING true)
+                          (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                            (turn-after-item! ~w')
+                            ~v)
+                          (finally
+                            (let [~l (g ~w' rw/W-AFTER)]
+                              (if (zero? (acount ~l))
+                                (do (hs/unlock! ~lk') (leave-world! ~prev))
+                                (let [~cs (take-after! ~w')]
+                                  (hs/unlock! ~lk') (leave-world! ~prev)
+                                  ;; the next drain first: after-gate work may
+                                  ;; block this thread (process-held!)
+                                  (try (handoff! ~w') (finally (run-after! ~cs))))))
+                            ;; also when the item throws: a drainer that lost
+                            ;; the gate meanwhile relies on this handoff (H2)
+                            (handoff! ~w')))]
+              ~v)
             (let [st# (volatile! :open)]
-              (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
-              (process! ~w')
-              (own-result! st#))
-            :else
-            (do (hs/mpsc-add! (ingress ~w') ~f')
-                (handoff! ~w')
-                nil))))))
+              ;; the gate is released by the turn, also when the enqueue throws
+              (try (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                   (finally (process-held! ~w' ~lk')))
+              (own-result! st#)))))))
 
 (defn- ingress* [w f admit?]
   (ingress-body w f admit?))
@@ -6123,19 +6246,33 @@
   ([w] (create-source-top! w rw/SRC-MAILBOX (hs/deque)
                            #(s! % rw/X-WAITERS (hs/deque)))))
 
+(defn- shut-operand-id
+  "T21/C2, H2: a command refused because its world is shut decides before it
+   resolves its handle (world shut first, as the API cut's probe orders it),
+   so a handle whose creation T21 refused, or one released meanwhile, gets
+   the same refused journal entry. The operand's row ID without resolving
+   it; nil for a handle that never bound."
+  [h]
+  (if (instance? Handle h)
+    (when-let [^objects x (aget ^objects (.-cell ^Handle h) 0)] (g x rw/ID))
+    (g h rw/ID)))
+
 (defn ^:no-doc post!
   "Appends `v`, or hands it to the first waiter, atomically (§4.3)."
   [h v]
   (admit-kind! h :post)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
-           (if (or (closed? x) (not (kind-ok? x :post)) (host-shut? w))
-             (refuse! w [:post (g x rw/ID) [:opaque v]])
-             (do (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                 (when-not (serve-waiter! w x v)
-                   (hs/dq-push! (deque x rw/X-VALUE) v))
-                 (when-not (gone? w x) (commit! w [:post (g x rw/ID) [:opaque v]]))))))
+         (let [w (processing-world*)]
+           (if (host-shut? w)
+             (refuse! w [:post (shut-operand-id h) [:opaque v]])
+             (let [x (row-of h)]
+               (if (or (closed? x) (not (kind-ok? x :post)))
+                 (refuse! w [:post (g x rw/ID) [:opaque v]])
+                 (do (s! x rw/VERSION (inc (gl x rw/VERSION)))
+                     (when-not (serve-waiter! w x v)
+                       (hs/dq-push! (deque x rw/X-VALUE) v))
+                     (when-not (gone? w x) (commit! w [:post (g x rw/ID) [:opaque v]]))))))))
   nil)
 
 (defn ^:no-doc semaphore
@@ -6157,10 +6294,11 @@
   (admit-kind! h :release)
   (admit-change! (world-of h))
   (let [over? (host-call! (world-of h)
-                          #(let [x (row-of h) w (processing-world*)]
+                          #(let [w (processing-world*)
+                                 x (when-not (host-shut? w) (row-of h))]
                              (cond
+                               (host-shut? w) (do (refuse! w [:release (shut-operand-id h)]) false)
                                (or (closed? x) (not (kind-ok? x :release))) (do (refuse! w [:release (g x rw/ID)]) false)
-                               (host-shut? w) (do (refuse! w [:release (g x rw/ID)]) false)
                                (and (some? (g x rw/X-MAX)) (>= (gl x rw/X-VALUE) (gl x rw/X-MAX)))
                                (do (refuse! w [:release (g x rw/ID)]) true)
                                :else
@@ -6192,13 +6330,16 @@
   (admit-kind! h :deliver)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
-           (if (or (final? x) (not (kind-ok? x :deliver)) (host-shut? w))
-             (refuse! w [:deliver (g x rw/ID) [:opaque v]])
-             (do (s! x rw/X-VALUE v)
-                 (s! x rw/VERSION 1)
-                 (settle! w x)
-                 (when-not (gone? w x) (commit! w [:deliver (g x rw/ID) [:opaque v]]))))))
+         (let [w (processing-world*)]
+           (if (host-shut? w)
+             (refuse! w [:deliver (shut-operand-id h) [:opaque v]])
+             (let [x (row-of h)]
+               (if (or (final? x) (not (kind-ok? x :deliver)))
+                 (refuse! w [:deliver (g x rw/ID) [:opaque v]])
+                 (do (s! x rw/X-VALUE v)
+                     (s! x rw/VERSION 1)
+                     (settle! w x)
+                     (when-not (gone? w x) (commit! w [:deliver (g x rw/ID) [:opaque v]]))))))))
   v)
 
 ;; ---------------------------------------------------------------------------
@@ -6488,10 +6629,11 @@
   (admit-kind! h :append)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
+         (let [w (processing-world*)
+               x (when-not (host-shut? w) (row-of h))]
            (cond
+             (host-shut? w) (refuse! w [:append (shut-operand-id h) [:opaque v] 0])
              (not (stream? x)) (throw (invalid-ex :append "append! is for streams"))
-             (host-shut? w) (refuse! w [:append (g x rw/ID) [:opaque v] 0])
              ;; a released world's root scope is closed: no new root-owned
              ;; link (an append from a cleanup finalizer is refused like one
              ;; to a closed stream)
@@ -6515,14 +6657,15 @@
    (admit-kind! h :close)
    (admit-change! (world-of h))
    (gated (world-of h)
-          (let [x (row-of h) w (processing-world*)]
-            (when-not (stream? x) (throw (invalid-ex :close "close! is for streams")))
+          (let [w (processing-world*)]
             (if (host-shut? w)
-              (refuse! w [:close (g x rw/ID) (if err 2 0) [:opaque err]])
-              (when (g x rw/X-OPEN)
-                (end-stream! w x err)
-                (close-source! w x)
-                (when-not (gone? w x) (commit! w [:close (g x rw/ID) (if err 2 0) [:opaque err]]))))))
+              (refuse! w [:close (shut-operand-id h) (if err 2 0) [:opaque err]])
+              (let [x (row-of h)]
+                (when-not (stream? x) (throw (invalid-ex :close "close! is for streams")))
+                (when (g x rw/X-OPEN)
+                  (end-stream! w x err)
+                  (close-source! w x)
+                  (when-not (gone? w x) (commit! w [:close (g x rw/ID) (if err 2 0) [:opaque err]])))))))
    nil))
 
 (defn ^:no-doc position
@@ -6621,10 +6764,13 @@
   (admit-kind! h :write)
   (admit-change! (world-of h))
   (gated (world-of h)
-         (let [x (row-of h) w (processing-world*)]
-           (if (or (closed? x) (not (kind-ok? x :write)) (host-shut? w))
-             (refuse! w [:write (g x rw/ID) [:opaque v]])
-             (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))
+         (let [w (processing-world*)]
+           (if (host-shut? w)
+             (refuse! w [:write (shut-operand-id h) [:opaque v]])
+             (let [x (row-of h)]
+               (if (or (closed? x) (not (kind-ok? x :write)))
+                 (refuse! w [:write (g x rw/ID) [:opaque v]])
+                 (notify-watches! w (g x rw/ID) h (write-row! w x v ds) v))))))
   v)
 
 (defn ^:no-doc write!
@@ -6651,9 +6797,11 @@
     (admit-change! w)
     (admit-world! w)
     (host-call! w
-                #(let [c (row-of h) w (processing-world*)]
-                   (if (or (nil? c) (not (kind-ok? c :rerun)) (host-shut? w))
-                     (refuse! w [:rerun (some-> c (g rw/ID))])
+                #(let [w (processing-world*)
+                       shut? (host-shut? w)
+                       c (when-not shut? (row-of h))]
+                   (if (or shut? (nil? c) (not (kind-ok? c :rerun)))
+                     (refuse! w [:rerun (if shut? (shut-operand-id h) (some-> c (g rw/ID)))])
                      (do (if (g c rw/C-IDLE)
                            (s! c rw/C-VALIDITY :invalid)
                            (do (s! c rw/C-EPOCH (inc (gl c rw/C-EPOCH)))
@@ -6903,7 +7051,7 @@
      :merge-bases (count (g w rw/W-MBASE))
      :saved-versions (:versions versions)
      :lineage-depth (count (g w rw/W-LINEAGE))
-     :complete? (boolean (g w rw/W-COMPLETE))}))
+     :complete? (announced? w)}))
 
 (defn ^:no-doc census*
   "Gate access for diagnostics/census, including during and after release."
@@ -6959,9 +7107,17 @@
   [w f]
   (require-world :send-world w)
   (admit-host-domain! w true)
-  (when (g w rw/W-RELEASED) (throw (released-ex)))
-  (when (g w rw/W-SHUT) (throw (shut-ex w)))
-  (hs/mpsc-add! (g w rw/W-INGRESS) f)
+  ;; JVM: a finish reservation from the release check to the enqueue
+  ;; (`reserve!`), unless this thread holds the gate
+  #?(:clj (let [r (not (hs/held? (g w rw/W-LOCK)))]
+            (when r (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex))))
+            (try (when (g w rw/W-RELEASED) (throw (released-ex)))
+                 (when (g w rw/W-SHUT) (throw (shut-ex w)))
+                 (hs/mpsc-add! (g w rw/W-INGRESS) f)
+                 (finally (when r (unreserve! w)))))
+     :cljs (do (when (g w rw/W-RELEASED) (throw (released-ex)))
+               (when (g w rw/W-SHUT) (throw (shut-ex w)))
+               (hs/mpsc-add! (g w rw/W-INGRESS) f)))
   (if (holding-gate?)
     (when-not (identical? w (processing-world*)) (aadd! (g (processing-world*) rw/W-AFTER) w))
     (handoff! w))
@@ -7276,37 +7432,42 @@
     ;; T21 already refuses this root with :org.replikativ.spindel.core/released through its callback.
     (when-not (g w rw/W-RELEASED) (require-body!))
     (gated w
-           ;; read-only until it links an edge (SF4: no fork copy for a read)
-           (let [x (handle-row w h)
-                 d (row-view-of w h)]
-             (cond
-               (g w rw/W-UNBORN)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
-               ;; T21: no new host wait after release, also from a cleanup slice
-               (g w rw/W-RELEASED)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
-               (consuming? d)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-ex :value "a host read of a mailbox or semaphore (Z#54)") true]])
-               (stream? d)
-               (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
-               (and (source? d) (not (deferred? d)))
-               (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-               :else
+           (cond
+             ;; T21: no new host wait after release, also from a cleanup slice;
+             ;; decided first (H2): before the handle resolves (a handle whose
+             ;; creation T21 refused never binds) and before E4 (a discarded
+             ;; instance stays unborn)
+             (g w rw/W-RELEASED)
+             (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+             (g w rw/W-UNBORN)
+             (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
+             :else
+             ;; read-only until it links an edge (SF4: no fork copy for a read)
+             (let [x (handle-row w h)
+                   d (row-view-of w h)]
+               (cond
+                 (consuming? d)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-ex :value "a host read of a mailbox or semaphore (Z#54)") true]])
+                 (stream? d)
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                 (and (source? d) (not (deferred? d)))
+                 (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                 :else
           ;; T22 allocates the host-wait edge first (the model's order); a
           ;; debtor that is settled consumes it at once, so no edge row is made.
-               (let [idle? (and (comp? d) (g d rw/C-IDLE))]
-                 (if (and (not idle?) (settled? d))
-                   (let [eid (alloc-id! w)]
-                     (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
-                     (commit! w [:host-await (g d rw/ID) eid]))
-                   (let [d (rv w x)
-                         e (link-host-demand! w rw/EK-WAIT cb d)]
-                     (vreset! ev e)
-                     (if (settled? d)
-                       (do (fire-wait! w e)
-                           (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
-                       (do (commit! w [:host-await (g d rw/ID) (g e rw/ID)])
-                           (demand! w d)))))))))
+                 (let [idle? (and (comp? d) (g d rw/C-IDLE))]
+                   (if (and (not idle?) (settled? d))
+                     (let [eid (alloc-id! w)]
+                       (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                       (commit! w [:host-await (g d rw/ID) eid]))
+                     (let [d (rv w x)
+                           e (link-host-demand! w rw/EK-WAIT cb d)]
+                       (vreset! ev e)
+                       (if (settled? d)
+                         (do (fire-wait! w e)
+                             (commit! w [:host-await (g d rw/ID) (g e rw/ID)]))
+                         (do (commit! w [:host-await (g d rw/ID) (g e rw/ID)])
+                             (demand! w d))))))))))
     (fn []
       (withdraw!
        (fn []
@@ -7850,56 +8011,105 @@
    owner's obligation ends. Completion calls this after the child's gate and
    collection calls it on the Cleaner. Transfer uses the same acknowledgement
    for the old token or a rolled-back reservation. A counted child also
-   needs [:owned-done s child] in owner ingress before its scope can close."
-  [^objects t reason]
-  (when (hs/flag-cas! (aget t 1) false true)
-    (when-let [o (hs/deref-weak (aget t 0))]
+   needs [:owned-done s child] in owner ingress before its scope can close.
+   `async?`: from the engine lane after a gate, the owner's item is queued
+   and its turn scheduled, never run on this thread (the turn could run the
+   owner's callbacks, which may block)."
+  ([t reason] (kid-done! t reason false))
+  ([^objects t reason async?]
+   (when (hs/flag-cas! (aget t 1) false true)
+     (when-let [o (hs/deref-weak (aget t 0))]
       ;; Request and direct acknowledgement linearize under the same lock.
       ;; Only a counted scope or pending close needs an owner turn.
-      (let [pending? (with-close-lock o #(if (g o rw/W-CLOSE)
-                                           true
-                                           (do (acknowledge-child! o t reason) false)))
-            sid (aget t 2)]
-        (when (or pending? sid)
-          (let [item (fn []
-                       (when pending?
-                         (when-let [pending (g o rw/W-CLOSING-KIDS)]
-                           (s! o rw/W-CLOSING-KIDS (not-empty (dissoc pending t))))
-                         (with-close-lock o #(acknowledge-child! o t reason)))
-                       (when sid (owned-done! o sid (aget t 3)))
-                       (maybe-complete! o))]
-            ;; An inline owner must never run its turn on the Cleaner.
-            (if (= reason :collected)
-              (do (hs/mpsc-add! (ingress o) item)
-                  (hs/execute-surely! (hs/executor) #(handoff! o)))
-              (dispatch-after! o item))))))))
+       (let [pending? (with-close-lock o #(if (g o rw/W-CLOSE)
+                                            true
+                                            (do (acknowledge-child! o t reason) false)))
+             sid (aget t 2)]
+         (when (or pending? sid)
+           (let [item (fn []
+                        (when pending?
+                          (when-let [pending (g o rw/W-CLOSING-KIDS)]
+                            (s! o rw/W-CLOSING-KIDS (not-empty (dissoc pending t))))
+                          (with-close-lock o #(acknowledge-child! o t reason)))
+                        (when sid (owned-done! o sid (aget t 3)))
+                        (maybe-complete! o))]
+             (cond
+               ;; An inline owner must never run its turn on the Cleaner.
+               (= reason :collected)
+               (do (hs/mpsc-add! (ingress o) item)
+                   (hs/execute-surely! (hs/executor) #(handoff! o)))
+               async? (do (hs/mpsc-add! (ingress o) item) (handoff! o))
+               :else (dispatch-after! o item)))))))))
 
-(defn- complete-host-joins! [w]
+(defn- announce-completion-at-discard!
+  "E4 (§5.1), the exception to H2's announcement contract, under the gate:
+   a discarded unborn instance satisfies `complete?`, `on-complete` and
+   `await-complete` at once, before its physical close publishes (that
+   waits for its accepted child acks). The same announcement transition
+   (`announce-completion!`); the subscriptions it takes are delivered after
+   the gate, later ones at once."
+  [w]
+  (doseq [[live cb] (announce-completion! w)]
+    (aadd! (g w rw/W-AFTER) (sub-after live cb))))
+
+(defn- complete-host-joins!
+  "W-COMPLETE and the host joins. Completion itself is announced (on-complete,
+   await-complete) only by the terminal publication (`publish-close-outcome!`,
+   H2), never on W-COMPLETE alone, except at an unborn instance's discard
+   (E4, `announce-completion-at-discard!`). Its early abandonment of its
+   host joins is delivered here."
+  [w]
   (when-not (g w rw/W-COMPLETE)
     (s! w rw/W-COMPLETE true)
     ;; released and complete: its handles no longer reach it, so a snapshot
     ;; that keeps one (a basis, a body's capture, a cached handle) keeps no
     ;; released world. Not at T21 itself: joins are accepted until completion
     (let [^objects anchor (g w rw/W-ANCHOR)] (aset anchor 0 nil))
-    (when-let [subs (g w rw/W-COMPLETE-SUBS)]
-      (s! w rw/W-COMPLETE-SUBS nil)
-      (dotimes [i (acount subs)]
-        (let [[live cb] (anth subs i)]
-          (when (hs/flag? live) (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb)))))))
     ;; C1c: host joins still pending name tasks that never run again (an
     ;; unborn instance's copies): abandoned, delivered with the world
     (when-let [m (g w rw/W-JOIN-SUBS)]
       (s! w rw/W-JOIN-SUBS nil)
       (doseq [subs (vals m)] (deliver-subs! w subs)))))
 
-(defn- publish-close-outcome! [state report owner-token]
-  (let [[pending _] (reset-vals! state {:outcome report})]
-    ;; An owner subscriber can now observe this outcome. A child subscriber
-    ;; may in turn wait for that owner, so acknowledge before invoking it.
-    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done)))
-    (doseq [[live notify] (:subscribers pending)]
-      (when (hs/flag-cas! live true false)
-        (isolated! "close observer" #(notify report))))))
+(declare notify-close-observers!)
+
+(defn- publish-close-outcome!
+  "Engine lane: publishes the terminal report (later subscribers are told at
+   once), acknowledges the owner, whose turn is scheduled, never run on this
+   thread, and delivers the engine's own subscribers (`EngineAfter`: a
+   finalizer's close join through the built-in adapter, which enqueues and
+   hands off). Returns the public observers to notify
+   (`notify-close-observers!`, in the action lane: after the
+   acknowledgement, as a child subscriber may wait for that owner). Last,
+   after the report is out and the owner acknowledged, completion is
+   announced (H2, `announce-completion!`: read by the public `complete?`,
+   await-complete's fast path and registrations), taking the completion
+   subscriptions in the same step; later ones are delivered at once by
+   their own gate. Engine waits taken are delivered here; the public
+   callbacks are returned too: [observers callbacks]."
+  [state report owner-token w]
+  (let [[pending _] (reset-vals! state {:outcome report})
+        subs (:subscribers pending)
+        engine? (fn [[_ cb]] (instance? EngineAfter cb))]
+    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
+    (notify-close-observers! (filter engine? subs) report)
+    (let [taken (announce-completion! w)]
+      (doseq [[live cb] taken]
+        (when (and (engine? [live cb]) (hs/flag-cas! live true false))
+          (isolated! "completion wait" cb)))
+      [(into [] (remove engine?) subs) (into [] (remove engine?) taken)])))
+
+(defn- notify-completion!
+  "Action lane: the public completion callbacks the publication took."
+  [subs]
+  (doseq [[live cb] subs]
+    (when (hs/flag-cas! live true false)
+      (isolated! "completion callback" cb))))
+
+(defn- notify-close-observers! [subscribers report]
+  (doseq [[live notify] subscribers]
+    (when (hs/flag-cas! live true false)
+      (isolated! "close observer" #(notify report)))))
 
 (defn- owner-path
   "The ids of `w` and its close owners (§9 request path): `w`, its owner,
@@ -7942,8 +8152,15 @@
       ;; Record terminal authority before removing the owner edge. Publish
       ;; to host observers only after this gate (and any enclosing gate).
        (s! w rw/W-CLOSE-FAILURES nil)
-       (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))]
-         (aadd! (g w rw/W-AFTER) #(publish-close-outcome! state report owner-token))))
+       (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))
+             public (volatile! nil)]
+         ;; the owner waits for this acknowledgement: engine lane; the
+         ;; observers and completion callbacks are user callbacks, in their
+         ;; place among the actions
+         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! public (publish-close-outcome! state report owner-token w))))
+         (aadd! (g w rw/W-AFTER) #(let [[observers callbacks] @public]
+                                    (notify-close-observers! observers report)
+                                    (notify-completion! callbacks)))))
      (complete-host-joins! w))))
 
 (defn- owned-done!
@@ -8041,24 +8258,30 @@
 
 (defn ^:no-doc on-complete
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
-   (released, all its runs retired, its owned worlds complete); at once if
-   it is. Accepted after release. Returns a fn that withdraws it."
+   (released, all its runs retired, its owned worlds complete) and its
+   terminal close is published (H2: completion is announced only by the
+   publication; a discarded unborn instance at its discard, E4); at once if
+   it is. Accepted after release. Returns a fn
+   that withdraws it."
   [w cb]
   (require-body!)
   (require-world :on-complete w)
   (let [live (hs/flag true)]
     (dispatch-after! w (fn []
-                         (if (g w rw/W-COMPLETE)
-                           (aadd! (g w rw/W-AFTER) #(when (hs/flag-cas! live true false) (cb)))
-                           (let [subs (or (g w rw/W-COMPLETE-SUBS) (let [l (alist)] (s! w rw/W-COMPLETE-SUBS l) l))]
-                             ;; withdrawn entries are pruned as the list grows
-                             (when (and (>= (acount subs) 16) (zero? (mod (acount subs) 16)))
-                               (s! w rw/W-COMPLETE-SUBS
-                                   (let [l (alist)]
-                                     (dotimes [i (acount subs)]
-                                       (when (hs/flag? (first (anth subs i))) (aadd! l (anth subs i))))
-                                     l)))
-                             (aadd! (g w rw/W-COMPLETE-SUBS) [live cb])))))
+                         ;; before the announcement (also once W-COMPLETE is
+                         ;; set) the subscription waits for it; after, it is
+                         ;; delivered at once, after this gate
+                         (let [[old _] (swap-vals! (g w rw/W-COMPLETE-SUBS)
+                                                   (fn [v]
+                                                     (if (identical? v completion-announced)
+                                                       v
+                                                       ;; withdrawn entries are pruned as the list grows
+                                                       (conj (if (and (>= (count v) 16) (zero? (mod (count v) 16)))
+                                                               (filterv (comp hs/flag? first) v)
+                                                               v)
+                                                             [live cb]))))]
+                           (when (identical? old completion-announced)
+                             (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
     (fn [] (hs/flag-set! live false) nil)))
 
 (defn ^:no-doc idle?
@@ -8085,9 +8308,16 @@
               entries))))
 
 (defn ^:no-doc complete?
-  "Whether world `w` is complete (W1): a snapshot."
+  "Whether world `w`'s completion (W1) is announced (H2): its terminal close
+   is published, or it is an unborn instance discarded (E4). A snapshot."
   [w]
   (require-world :complete? w)
+  (announced? w))
+
+(defn ^:no-doc complete-mark?
+  "Engine layers: whether world `w` is complete (W1), set under its gate
+   before the completion is announced (`complete?`). A snapshot."
+  [w]
   (boolean (g w rw/W-COMPLETE)))
 
 (defn ^:no-doc released?
@@ -8116,12 +8346,25 @@
      ([w timeout-ms timeout-val]
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-complete inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-complete while processing a world (B7)")))
-      (let [p (promise)
-            withdraw (on-complete w #(deliver p true))]
-        (if timeout-ms
-          (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
-            (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
-          @p)))))
+      (require-world :await-complete w)
+      (if (announced? w)
+        ;; completion is announced (in the engine lane by the terminal
+        ;; publication, after the report, the verify commit and the owner
+        ;; acknowledgement, or at an unborn instance's discard, E4; a
+        ;; volatile read): no registration, no item, no drain needed (an
+        ;; executor this thread occupies may be the one the drain would
+        ;; need). W-COMPLETE is not enough: it is set under the gate before
+        ;; the publication.
+        true
+        (let [p (promise)
+              ;; an engine host wait: delivered in the engine lane, and
+              ;; registered without inline turns, so this thread never runs
+              ;; other work (or its after-gate actions) while it waits
+              withdraw (without-inline-turns #(on-complete w (EngineAfter. (fn [] (deliver p true)))))]
+          (if timeout-ms
+            (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
+              (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
+            @p))))))
 
 (declare on-joined*)
 
@@ -8172,11 +8415,17 @@
       timeout, returns `timeout-val` if it is not in time (and withdraws).
       Returns true."
      ([h] (await-joined h nil nil))
+     ;; a task of a completed world: `on-joined` calls back at once,
+     ;; with no item (its handle is let go); a task completed in a live
+     ;; world is decided under the gate, by an item
      ([h timeout-ms timeout-val]
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-joined inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-joined while processing a world (B7)")))
       (let [p (promise)
-            withdraw (on-joined h #(deliver p true))]
+            ;; an engine host wait: delivered in the engine lane, and
+            ;; registered without inline turns, so this thread never runs
+            ;; other work (or its after-gate actions) while it waits
+            withdraw (without-inline-turns #(on-joined h (EngineAfter. (fn [] (deliver p true)))))]
         (if timeout-ms
           (let [r (deref p timeout-ms :org.replikativ.spindel.core/timeout)]
             (if (= :org.replikativ.spindel.core/timeout r) (do (withdraw) timeout-val) true))
@@ -8198,7 +8447,10 @@
 
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (invalid-ex :invariant "T21 requires a close request")))
-  (s! w rw/W-RELEASED true))
+  (s! w rw/W-RELEASED true)
+  ;; later host submissions are refused at their reservation, without
+  ;; touching its count (`reserve!`)
+  (hs/submit-release! (g w rw/W-SUBMITTING)))
 
 (defn- scope-run
   "The run whose scope `s` is or lies under: the run of the nearest run
@@ -8266,6 +8518,7 @@
         ;; E4 abandons host joins immediately. Existing child reservations
         ;; still acknowledge through ingress before publishing physical close.
         (complete-host-joins! w)
+        (announce-completion-at-discard! w)
         (release-owned! w (id-of (g w rw/W-ROOT)))
         (maybe-complete! w))
       ;; one :org.replikativ.spindel.core/released error per release, made only when a root callback
@@ -8354,12 +8607,22 @@
    relinquishes its lineage (SF2)."
   [w]
   (when (and (not (g w rw/W-FINISHED))
+             ;; a turn's end consumes a due retry: the finish is tried now
+             (do (hs/submit-consume! (g w rw/W-SUBMITTING)) true)
              (g w rw/W-RELEASED) (g w rw/W-META-CLOSED)
              (nil? (g w rw/W-WAITING-FINALIZERS))
              (not (work-pending? w))
              (let [a (g w rw/W-ARMED)] (or (nil? a) (zero? (hs/oset-count a)))))
-    (finish-token! w)
-    (relinquish-lineage! w)))
+    ;; T21: not while a host submission is between its release check and
+    ;; its enqueue (`reserve!`); the last one to leave leaves the retry due
+    ;; and hands the world off; the turn's end comes back here. Queued work is checked again once
+    ;; closed: an item enqueued before the close runs first.
+    (let [a (g w rw/W-SUBMITTING)]
+      (when (hs/submit-close! a)
+        (if (work-pending? w)
+          (hs/submit-reopen! a)
+          (do (finish-token! w)
+              (relinquish-lineage! w)))))))
 
 (defn- finish-metadata! [w]
   (when (and (g w rw/W-RELEASED) (not (g w rw/W-META-CLOSED))
@@ -8614,12 +8877,13 @@
      (s! c rw/W-KID-TOKEN (hs/kid-cell))
      (s! c rw/W-COMPLETE false)
      (s! c rw/W-CLOSE-FAILURES nil)
-     (s! c rw/W-COMPLETE-SUBS nil)
+     (s! c rw/W-COMPLETE-SUBS (clojure.core/atom []))
      (s! c rw/W-JOIN-SUBS nil)
      (s! c rw/W-PENDING-ACT nil)
      (s! c rw/W-MBASE nil)
      (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
      (s! c rw/W-ADMITTING (hs/kids))
+     (s! c rw/W-SUBMITTING (hs/submissions))
      (s! c rw/W-MPARENT nil)
      (when-let [reg (g w rw/W-REG)]
       ;; verify mode: the child's registry holds the rows as they are at the
@@ -8696,12 +8960,13 @@
     (install-owner-edge! c owner nil nil)
     (s! c rw/W-COMPLETE false)
     (s! c rw/W-CLOSE-FAILURES nil)
-    (s! c rw/W-COMPLETE-SUBS nil)
+    (s! c rw/W-COMPLETE-SUBS (clojure.core/atom []))
     (s! c rw/W-JOIN-SUBS nil)
     (s! c rw/W-PENDING-ACT act)
     (s! c rw/W-MBASE nil)
     (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
     (s! c rw/W-ADMITTING (hs/kids))
+    (s! c rw/W-SUBMITTING (hs/submissions))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
       (s! c rw/W-REG (hs/mcopy reg))
@@ -8904,8 +9169,21 @@
        (let [p (promise)
              item (fn item []
                     (if (nested-entry?)
-                      (aadd! (g (aget (ctx) 4) rw/W-AFTER)
-                             (fn [] (hs/mpsc-add! (ingress lo) item) (handoff! lo)))
+                      ;; queued again after the outer gate: reserved meanwhile,
+                      ;; so `lo` does not finish before the item runs (T21);
+                      ;; `lo` is in its turn here, so it has not finished; held
+                      ;; also after T21, as the item was admitted before it. A
+                      ;; failed enqueue settles the reply with its throw
+                      (do (hs/submit-hold! (g lo rw/W-SUBMITTING))
+                          ;; engine work: never behind an after-gate action
+                          ;; (which may wait for this reply)
+                          (aadd! (g (aget (ctx) 4) rw/W-AFTER)
+                                 (EngineAfter.
+                                  (fn [] (try (hs/mpsc-add! (ingress lo) item)
+                                              (catch Throwable t
+                                                (deliver p [:org.replikativ.spindel.core/threw t]))
+                                              (finally (unreserve! lo)))
+                                    (handoff! lo)))))
                       (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))))]
          (require-world op lo)
          (admit-host-domain! lo false)
@@ -9114,7 +9392,9 @@
   (let [live (hs/flag true)
         [prior _] (swap-vals! state #(if (:outcome %) % (assoc-in % [:subscribers live] cb)))]
     (when-let [report (:outcome prior)]
-      (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))]
+      (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
+            ;; the engine's own subscriber (a close join) is engine work
+            notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
         (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) notify) (notify))))
     (close-withdrawal state live)))
 
@@ -9169,7 +9449,8 @@
    (let [{:keys [result path cut]} (request-close! target origin)]
      (CleanupOperation. (g origin rw/W-LOCK) (id-of origin) (id-of target)
                         (hs/weak target) (g target rw/W-KID-TOKEN)
-                        (clojure.core/atom {:register (fn [ok _] (subscribe-close! result ok))})
+                        ;; the built-in adapter: its close join is engine work
+                        (clojure.core/atom {:register (fn [ok _] (subscribe-close! result (EngineAfter. ok)))})
                         path cut result))))
 
 (defn- cleanup-admission! [w rid ^CleanupOperation op]
@@ -9322,14 +9603,17 @@
                       entry (assoc (anth log i) :adapter-starts receipt)]
                   #?(:clj (.set ^java.util.ArrayList log i entry) :cljs (aset log i entry)))))
             (aadd! (g w rw/W-AFTER)
-                   #(let [enqueue
-                          (fn [result]
-                            (hs/mpsc-add! (ingress w)
-                                          (fn []
-                                            (when-let [basis (get (g w rw/W-WAITING-FINALIZERS) rid)]
-                                              (consume-cleanup! w (rv w basis) origin region sequence result false (when (logging? w) (intern-opaque! w op))))))
-                            (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w) (handoff! w)))]
-                      (observe-cleanup! state enqueue receipt)))
+                   ;; the physical start: an action (it calls the user's
+                   ;; :register), engine work for the built-in close adapter
+                   ((if (.-close-result ^CleanupOperation op) ->EngineAfter identity)
+                    #(let [enqueue
+                           (fn [result]
+                             (hs/mpsc-add! (ingress w)
+                                           (fn []
+                                             (when-let [basis (get (g w rw/W-WAITING-FINALIZERS) rid)]
+                                               (consume-cleanup! w (rv w basis) origin region sequence result false (when (logging? w) (intern-opaque! w op))))))
+                             (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) w) (handoff! w)))]
+                       (observe-cleanup! state enqueue receipt))))
             nil))))))
 
 (defn- transfer-call!

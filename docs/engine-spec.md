@@ -1181,6 +1181,59 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     - A turn hands off before it starts its after-gate actions (completion
       callbacks, offload and op-start submissions), so a drain is scheduled
       for the ingress they enqueue.
+    - **After-gate lanes.** The work a gate leaves for after its unlock runs
+      in two lanes, each in its order. The engine lane comes first:
+      handoffs of worlds, two-world items queued again after a nested
+      entry, a closed world's terminal publication and owner
+      acknowledgement, the close joins of the built-in close adapter
+      (enqueued on the finalizer's world, then handed off), and the
+      deliveries to `await-complete` and `await-joined`. This work never
+      blocks and never runs a turn or user code on the unlocking thread:
+      another world's turn is always scheduled through a handoff. The
+      action lane comes second: user callbacks and observers, and starts
+      that run user code (offload and `await-op` starts, `on-cancel!` hooks,
+      a cleanup operation's `:register`). Under an enclosing gate, both
+      lanes are passed on to that gate in order.
+    - **Invariant (dispatch order at an unlock).** A user callback runs on
+      the unlocking thread after all engine-lane work of that unlock has
+      been dispatched. A parking user callback can delay only later user
+      actions of the same unlock: it never holds back the dispatch of
+      engine work, and that work never needs the parked callback.
+      Executor capacity is a separate matter. A callback that blocks on
+      work needing the executor it occupies can still starve that
+      executor (the capacity contract below), as with any thread pool.
+      `await-complete` and `await-joined` register without inline turns,
+      so their thread never runs other work's user actions, and they
+      register nothing when the outcome is already announced: a world
+      whose completion is announced (`await-complete`, which reads the
+      announcement below), or a task of a completed world
+      (`await-joined`). Blocking `value`, `host-call!` and the two-world
+      calls still combine inline (H1): their caller may run queued work and
+      its after-gate actions before it returns.
+    - **Contract (completion is announced only after the terminal
+      publication).** A world's complete mark is set under its gate once
+      its runs, cleanup and owned worlds have retired, and on its own it
+      announces nothing. Every completion notification is delivered from
+      the publication step of the world's terminal close. The announcement
+      is one atomic transition of the world's completion registrations,
+      from the pending list to "announced". It happens in the engine lane
+      after the report, the verify commit and the owner acknowledgement,
+      and it takes the pending list in the same step. `await-complete` and
+      the engine's other completion waits taken are delivered right there,
+      in the engine lane. The public `on-complete` callbacks taken run in
+      the action lane, after the close observers. A registration that
+      finds "announced" is delivered after its own gate, never by the
+      publisher. One that finds the world complete but not yet announced
+      joins the pending list, whichever drainer handles it. So by the time
+      a completion is announced, `observe-close!` finds the report. The
+      public `complete?` and `await-complete`'s fast path read the same
+      transition: true only once completion has been announced, never on
+      the complete mark alone (engine layers read the mark itself). The one exception
+      is a discarded unborn instance (E4, §5.1). Its discard makes the same
+      transition under its gate, so it satisfies `complete?`,
+      `on-complete` and `await-complete` at once, and it abandons its host joins (`on-joined`, `await-joined` of its
+      copied tasks). Its physical close, and so `observe-close!`'s report,
+      still waits for its accepted child acknowledgements.
     - **Executor contract.** The world's executor runs each submission (a
       drainer, a default offload, an op start) asynchronously: `execute`
       neither runs it on the calling thread's stack nor waits for it. A
@@ -1194,17 +1247,20 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       offload or an op start submitted to an executor that runs it inside
       `execute`, and an executor that runs a submission on another thread
       and waits for it, are not detected.
-    - **Capacity contract (work that waits for its world).** After-gate
+    - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
       there. An offload's function runs on a worker of the executor it is
       submitted to: the world's (default), or its `:pool`; a `:pool` that
       runs its submission inside `execute` (a direct executor) runs it on
       the after-gate thread itself. Such work must not wait for the progress
-      of its own world (an item it enqueued, a delivery from the world)
-      while it occupies a worker of that world's executor, unless the
-      executor has capacity for one drain beyond all such waiting work: the
-      scheduled drain may need the very worker the waiting work holds. A
+      of any world whose drains need the executor it occupies (its own
+      world, or another world sharing that executor: an item it enqueued, a
+      delivery or a completion from that world, a blocking wait that
+      registers there) while it occupies one of that executor's workers,
+      unless the executor has capacity for one drain beyond all such
+      waiting work: the scheduled drain may need the very worker the
+      waiting work holds. A
       single-worker executor (a one-thread fixed pool, a `ForkJoinPool` of
       parallelism 1) satisfies the executor contract above; with it, work
       that waits for its world strands the drain until the wait ends (a
@@ -1375,7 +1431,8 @@ inherited). After the wind-down only cleanup remains, so a released world comple
 finalizers, resources and owned children are done.
 
 Completion runs the host terminal subscriptions (`on-complete`, admitted after release and
-never revoked) after the gate and acknowledges the owner's token. A pending close or counted
+never revoked) after the gate, from the terminal publication (H2's announcement contract),
+and acknowledges the owner's token. A pending close or counted
 scope processes its acknowledgement through owner ingress. An open owner's uncounted token is
 acknowledged directly at a cut ordered with the first close request. A pending holder
 publication retains its accepted token until acknowledgement. The terminal operation delivers
@@ -1385,7 +1442,8 @@ A fork copies its parent's `runs` (it inherits every unretired run) and acknowle
 first turn the inherited resources that were cancelling or fired but unacknowledged (they
 have no counterpart in it); discard of an unborn instance immediately satisfies `complete?`
 and `on-complete` (E4). Its physical close operation still waits for all accepted child
-acknowledgements. A released marker or emptied owner list is not completion.
+acknowledgements. E4 is the one exception to H2's announcement contract (completion is
+announced only after the terminal publication, H2, after-gate lanes). A released marker or emptied owner list is not completion.
 
 ### 5.2 Ownership of created rows (R#9)
 
@@ -1504,7 +1562,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 | # | Temporal law |
 |---|---|
 | L1 | **Prompt reclamation:** if transition `t` removes the last reason of a row `r`, then after `t` the row is removed, demoted, admitted by §3.4, in storage (§3.2), or in a cleanup entry. This is a corollary of I3 and Rule R. |
-| L2 | **Join, conditional progress.** Each finalizer starts finitely many cleanup joins; declared ownership/join dependencies are acyclic; each physical operation eventually completes and each resource/owned child eventually acknowledges; each slice is finite and runnable slices/ingress receive fair dispatch. Under these assumptions, each wait resumes, each finalizer exits once, and each run retires when its remaining resources acknowledge. World terminal close additionally waits for its owned-child acknowledgements (slice 2). B9 alone does not prove async finalizer termination: arbitrary loops or nonacknowledging adapters can stay pending forever. Such obligations remain observable, with no successful timeout-based join. The extended measure/progress proof is pending (§11). |
+| L2 | **Join, conditional progress.** Each finalizer starts finitely many cleanup joins; declared ownership/join dependencies are acyclic; each physical operation eventually completes and each resource/owned child eventually acknowledges; each slice is finite and runnable slices/ingress receive fair dispatch. Under these assumptions, each wait resumes, each finalizer exits once, and each run retires when its remaining resources acknowledge. World terminal close additionally waits for its owned-child acknowledgements (slice 2). Acknowledgements, close joins of the built-in adapter and terminal publication run in the engine lane after a gate (H2, after-gate lanes), so no user callback can hold them back. B9 alone does not prove async finalizer termination: arbitrary loops or nonacknowledging adapters can stay pending forever. Such obligations remain observable, with no successful timeout-based join. The extended measure/progress proof is pending (§11). |
 | L3 | **Serial execution (D0):** at most one slice of a world executes at any time, and host ingress never waits for the gate (H1, H2). |
 | L4 | **No resurrection:** an operation with an invalid token (§2) changes nothing. |
 | L5 | **Admission.** *Safety half (proved):* if no slice is runnable and some demanded computation is dirty, then at least one of these holds:

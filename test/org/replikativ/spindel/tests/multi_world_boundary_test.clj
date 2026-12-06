@@ -23,7 +23,8 @@
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.rows :as rw])
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.verify :as verify])
   (:import [java.util.concurrent CyclicBarrier TimeUnit TimeoutException]
            [java.util.concurrent.locks ReentrantLock]
            [java.lang.management ManagementFactory]))
@@ -339,6 +340,79 @@
         (is (eventually #(= 0 (:cells (:token-index (diag/census w))))) "every cell went")
         (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))))))))
 
+(deftest token-registration-is-idempotent
+  ;; §8.1 token end, F5 (B4): a cell lists a row at most once however often it
+  ;; is made responsible for it, and a cell that ends twice (its fork's
+  ;; finish, then the collection action of its token) is pruned once
+  (let [w (core/world)]
+    (core/with-world w
+      (let [x (core/signal 0)
+            r (row x)
+            f (core/fork! w)
+            _ (core/write! x 1)
+            [c] (core/host-call! w #(vec (aget ^objects w rw/W-TOKENS)))
+            index (:token-index (diag/census w))]
+        (is (= [1] (occurrences (cells w) r)) "the write saved one version, listed on f's cell")
+        (is (= (:listed index) (:versions index)) "one entry per saved version")
+        (core/host-call! w #(do (#'engine/list-row! c r) (#'engine/list-row! c r)))
+        (is (= [1] (occurrences (cells w) r)) "listed again, still once")
+        (is (= index (:token-index (diag/census w))) "the index unchanged")
+        (core/release-world! f)
+        (core/await-complete f 2000 ::timeout)
+        (is (eventually #(empty? (cells w))) "the finish pruned the cell")
+        ;; the collection action of the token, after the finish: what register-token! installs
+        (aset ^objects c 1 :dead)
+        (#'engine/cell-ended! c)
+        (is (eventually #(= :pruned (aget ^objects c 1))) "the second end pruned again")
+        (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))) "and changed nothing")
+        (is (empty? (rw/versions r)))
+        (is (= 1 (core/value x 1000 ::timeout)))))))
+
+(deftest a-foreign-detach-is-refused-for-its-lineage-only
+  ;; Q10, §8.1: detach names a scope of the task's own world. B's task K is
+  ;; running and owned by its parent's run scope, so a detach to B's root
+  ;; scope is accepted (the control below); a detach to A's root scope, whose
+  ;; ID is B's root scope's, is refused for its lineage alone: one refused
+  ;; item of B, neither world changes. The journal names the scope by its ID
+  ;; only, so this host test is the evidence that the target was foreign
+  (let [a (core/world {:verify? true})
+        b (core/world {:verify? true})
+        gate (core/with-world b (core/deferred))
+        inner (promise)]
+    (try
+      (core/with-world b (task (deliver inner (task (core/await gate))) (core/await gate)))
+      (let [k (deref inner 2000 ::timeout)
+            kid (aget ^objects (row k) rw/ID)
+            root-id #(aget ^objects (engine/root-scope %) rw/ID)
+            settle #(core/host-call! % (fn [] nil))
+            owner #(get-in (verify/projection b) [:tasks kid :owner])
+            _ (do (settle a) (settle b))
+            before-a (verify/projection a)
+            before-b (verify/projection b)
+            n (count (verify/log b))
+            parent-scope (owner)]
+        (is (core/handle? k) "the fixture: a running task")
+        (is (= (root-id a) (root-id b)) "the fixture: the two root scopes share their ID")
+        (is (not= (root-id b) parent-scope) "the fixture: K is owned by its parent's run scope")
+        (engine/detach-to! k (engine/root-scope a))
+        (settle b)
+        (is (= [{:item [:detach kid (root-id a)] :accepted false}]
+               (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) n)))
+            "one refused item of B")
+        (is (= before-b (verify/projection b)) "B unchanged")
+        (is (= before-a (verify/projection a)) "A unchanged")
+        (let [m (count (verify/log b))]
+          (engine/detach-to! k (engine/root-scope b))
+          (settle b)
+          (is (= [{:item [:detach kid (root-id b)] :accepted true}]
+                 (mapv #(select-keys % [:item :accepted]) (subvec (verify/log b) m)))
+              "the control: the same detach to B's own root scope is accepted")
+          (is (= (root-id b) (owner)) "K is now owned by B's root scope")))
+      (finally
+        (core/deliver! gate 1)
+        (core/release-world! a)
+        (core/release-world! b)))))
+
 ;; ---------------------------------------------------------------------------
 ;; B3: merge admission
 
@@ -390,6 +464,667 @@
         (is (false? (core/host-call! p #(do (core/release-world! p) (core/merge! p c)))))
         (is (not (core/released? c)) "the child was not closed")
         (is (= 10 (core/value (core/in-world c s) 1000 ::timeout)) "the child keeps its change")))))
+
+;; ---------------------------------------------------------------------------
+;; T21 finish reservation: an item admitted before a release always runs
+;; before the world finishes, and decides under the ordinary T21 rules
+
+(defn- finished? [w] (boolean (aget ^objects w (int rw/W-FINISHED))))
+(defn- finish-deferred? [w]
+  (not (zero? (bit-and (hs/submit-word (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-want))))
+(defn- within-5s [p] (let [t (+ (System/nanoTime) 5000000000)]
+                       (loop [] (cond (p) true (< (System/nanoTime) t) (do (Thread/sleep 1) (recur)) :else false))))
+(defn- row-id [h] (aget ^objects (row h) (int rw/ID)))
+
+(defn- release-after-admission
+  "Runs `(f)` with world `c` released on another thread right after `c`'s
+   next host admission passed (admission and enqueue are separate steps):
+   the release's turn tried to finish `c` and deferred it for the
+   submission. Then `c` finishes once the item ran."
+  [c f]
+  (let [admit @#'engine/admit-world!
+        armed (atom true)
+        v (with-redefs [engine/admit-world!
+                        (fn [w]
+                          (admit w)
+                          (when (and (identical? w c) (compare-and-set! armed true false))
+                            @(future (core/release-world! c))
+                            (is (within-5s #(finish-deferred? c)) "the finish waits for the admitted item")
+                            (is (not (finished? c)))))]
+            (f))]
+    (is (not @armed) "the race was forced")
+    (is (within-5s #(finished? c)) "the world finishes after the item")
+    v))
+
+(defn- refused-entries [w op]
+  (filterv #(and (= op (first (:item %))) (false? (:accepted %))) (verify/log w)))
+
+(deftest a-write-admitted-before-a-release-is-refused-in-its-item
+  ;; T21/H2: the write passed admission before the release; it runs before
+  ;; the world finishes and is refused in its item (a refused journal
+  ;; entry, no state change), never resolved through relinquished lineage
+  (doseq [inline? [true false]]
+    (testing (if inline? "inline: the caller runs the item" "queued: the drainer runs the item")
+      (let [r (core/world {:verify? true :inline? inline?})
+            s (core/with-world r (core/signal 0))
+            c (core/fork! r {:owner r})
+            hc (core/in-world c s)]
+        (is (= 1 (release-after-admission c #(core/write! hc 1))))
+        (is (= [[:write (row-id s)]] (mapv #(vec (take 2 (:item %))) (refused-entries c :write))))
+        (is (= 0 (core/value s 1000 ::timeout)))))))
+
+(deftest a-handle-drop-admitted-before-a-release-is-refused-in-its-item
+  ;; T19 by hand: the last alias of an own row spends its generation, and
+  ;; its :handle-drop passed admission before the release; T21 revoked the
+  ;; count meanwhile, so the item is a refused :handle-drop entry
+  (let [r (core/world {:verify? true})
+        c (core/fork! r {:owner r})
+        h (core/with-world c (core/signal 0))]
+    (release-after-admission c #(core/release! h))
+    (is (= [[:handle-drop (row-id h)]] (mapv :item (refused-entries c :handle-drop))))))
+
+(deftest replies-and-release-callbacks-of-items-admitted-before-a-release
+  (testing "swap-world!: the update runs and the caller gets its reply"
+    (let [r (core/world {:inline? false})
+          c (core/fork! r {:owner r})]
+      (is (= {:k 1} (release-after-admission c #(deref (future (core/swap-world! c assoc :k 1)) 5000 ::timeout))))))
+  (testing "two-world item: the caller gets its reply"
+    (let [r (core/world {:inline? false})
+          a (core/fork! r {:owner r})
+          b (core/fork! r {:owner r})]
+      ;; a decided reply: moved, refused, or the release refusal
+      (let [v (release-after-admission a #(deref (future (try (core/transfer! b a)
+                                                              (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                                                 5000 ::timeout))]
+        (is (or (boolean? v) (= ::core/released (:type v))) (str v)))))
+  (doseq [[op subscribe] [[:observe! core/observe!] [:value-async core/value-async]]]
+    (testing (str (name op) ": the callback receives the release")
+      (let [r (core/world {:inline? false})
+            s (core/with-world r (core/signal 0))
+            c (core/fork! r {:owner r})
+            p (promise)]
+        (release-after-admission c #(subscribe (core/in-world c s) (fn [v err?] (deliver p [v err?]))))
+        (let [[v err?] (deref p 5000 [::timeout])]
+          (is (true? err?))
+          (is (= ::core/released (:type (ex-data v))) (str v)))))))
+
+(defn- reservations [w]
+  (bit-and (hs/submit-word (aget ^objects w (int rw/W-SUBMITTING))) hs/sub-count))
+
+(defn- held-executor []
+  (let [q (java.util.concurrent.LinkedBlockingQueue.)]
+    {:q q
+     :ex (reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
+     :run! #(loop [] (when-let [t (.poll q)] (.run ^Runnable t) (recur)))}))
+
+(deftest a-finish-reopened-for-queued-work-keeps-its-retry
+  ;; The finisher F (the release's turn) checks the queue (empty), then a
+  ;; reserved submitter S queues its item and leaves, then F closes the
+  ;; word. A submitter R arriving now is refused; F finds S's item and
+  ;; reopens. R (a bare host item: T21 released the world's handles)
+  ;; must leave no count behind: a count it adds and takes back
+  ;; later would consume the retry the next turn's deferred finish waits
+  ;; for, and the world would never finish (SF2).
+  (let [r (core/world)
+        s (core/with-world r (core/signal 0))
+        c (core/fork! r {:owner r})
+        hc (core/in-world c s)
+        admit @#'engine/admit-world!
+        close hs/submit-close!
+        leave hs/submit-leave!
+        s-thread (atom nil) s-admitted (promise) go-s (promise)
+        r-thread (atom nil) r-at-undo (promise) go-r (promise)
+        r-call (atom nil) s-call (atom nil)
+        close-armed (atom true)]
+    (with-redefs [engine/admit-world!
+                  (fn [w]
+                    (admit w)
+                    (when (and (identical? w c) (identical? @s-thread (Thread/currentThread)))
+                      (deliver s-admitted true)
+                      (deref go-s 5000 nil)))
+                  hs/submit-leave!
+                  (fn [a]
+                    (when (identical? @r-thread (Thread/currentThread))
+                      (deliver r-at-undo true)
+                      (deref go-r 5000 nil))
+                    (leave a))
+                  hs/submit-close!
+                  (fn [a]
+                    (if (and (identical? a (aget ^objects c (int rw/W-SUBMITTING)))
+                             (compare-and-set! close-armed true false))
+                      (do (deliver go-s true)        ; S queues its item and leaves
+                          (deref @s-call 5000 nil)
+                          (let [closed (close a)]
+                            (reset! r-call (future (reset! r-thread (Thread/currentThread))
+                                                   (try (engine/host! c (fn [] :ran)) :accepted
+                                                        (catch clojure.lang.ExceptionInfo e
+                                                          (if (= ::core/released (:type (ex-data e))) :released e)))))
+                            ;; R refused, or (entering a closed word) about to take its count back
+                            (within-5s #(or (realized? r-at-undo) (future-done? @r-call)))
+                            closed))
+                      (close a)))]
+      (reset! s-call (future (reset! s-thread (Thread/currentThread)) (core/write! hc 1)))
+      (is (deref s-admitted 5000 false) "S passed admission")
+      (core/release-world! c)
+      (is (= 1 (deref @s-call 5000 ::timeout)))
+      (do
+        (is (not @close-armed) "the close was forced")
+        ;; the next turn drains S's item and tries again
+        (when (realized? r-at-undo)
+          (within-5s #(or (finished? c) (finish-deferred? c)))
+          (deliver go-r true))
+        (is (= :released (deref @r-call 5000 ::timeout)))
+        (is (within-5s #(finished? c)) "the world finishes")
+        (is (zero? (reservations c)))))))
+
+(deftest an-unbound-handle-of-a-released-world-gets-the-release-outcome
+  ;; H2: release-world!, a signal and a value-async and a write on its
+  ;; (unbound) handle are all submitted before T21 runs. T21 refuses the
+  ;; creation (the handle never binds) and completes the world; the
+  ;; value-async item then receives :released and the write is refused in
+  ;; its item (a refused journal entry with no row), never a :lineage throw
+  ;; isolated in the drainer.
+  (let [{:keys [ex run!]} (held-executor)
+        w (core/world {:inline? false :executor ex :verify? true})
+        _ (core/release-world! w)
+        h (core/with-world w (core/signal 0))
+        p (promise)]
+    (core/value-async h (fn [v err?] (deliver p [v err?])))
+    (core/write! h 5)
+    (within-5s #(do (run!) (realized? p)))
+    (let [[v err?] (deref p 0 [::timeout])]
+      (is (true? err?))
+      (is (= ::core/released (:type (ex-data v))) (str v)))
+    (is (= [[:write nil]] (mapv #(vec (take 2 (:item %))) (refused-entries w :write))))
+    (is (= 1 (count (refused-entries w :create-source-top))))))
+
+(deftest a-failed-enqueue-leaves-no-reservation-or-gate-behind
+  (let [add hs/mpsc-add!
+        fail-next (atom false)
+        fault (ex-info "enqueue fault" {::fault true})
+        faulty (fn [q x] (if (compare-and-set! fail-next true false) (throw fault) (add q x)))
+        fault? (fn [f] (try (f) :ok (catch clojure.lang.ExceptionInfo e (if (::fault (ex-data e)) :fault e))))]
+    (testing "queued (no inline turns): the reservation is ended"
+      (let [r (core/world)
+            s (core/with-world r (core/signal 0))]
+        (with-redefs [hs/mpsc-add! faulty]
+          (reset! fail-next true)
+          (is (= :fault (fault? #(core/without-inline-turns (fn [] (core/write! s 1)))))))
+        (is (zero? (reservations r)))))
+    (testing "fast path with queued work: the gate is released"
+      (let [r (core/world)
+            s (core/with-world r (core/signal 0))
+            lk (aget ^objects r (int rw/W-LOCK))]
+        ;; a queued item makes the gate holder queue behind it
+        (add (aget ^objects r (int rw/W-INGRESS)) (fn [] nil))
+        (with-redefs [hs/mpsc-add! faulty]
+          (reset! fail-next true)
+          (is (= :fault (fault? #(core/write! s 1)))))
+        (is (not (.isLocked ^java.util.concurrent.locks.ReentrantLock lk)) "the gate is not stranded")
+        (is (zero? (reservations r)))
+        (is (= 2 (deref (future (core/write! s 2) (core/value s 1000 ::timeout)) 5000 ::timeout)))))
+    (testing "a two-world item queued again after the outer gate: the reply settles"
+      (let [{:keys [ex run!]} (held-executor)
+            root (core/world {:executor ex})
+            a (core/fork! root {:owner root})
+            b (core/fork! root {:owner root})
+            x (core/world)
+            xs (core/with-world x (core/signal 0))
+            ;; the merge's item waits in a's ingress (its drainer held)
+            call (future (core/without-inline-turns
+                          #(fault? (fn [] (core/merge! a b)))))]
+        (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS)))))
+        ;; a callback of x enters a: the merge's item is reached nested
+        ;; and queued again after x's gate, where the enqueue fails
+        (core/observe! xs (fn [v _]
+                            (when (= 1 v)
+                              (engine/host! a (fn [] (reset! fail-next true) nil)))))
+        (with-redefs [hs/mpsc-add! (fn [q y]
+                                     (if (and (identical? q (aget ^objects a (int rw/W-INGRESS)))
+                                              (compare-and-set! fail-next true false))
+                                       (throw fault)
+                                       (add q y)))]
+          (core/write! xs 1))
+        (is (= :fault (deref call 5000 ::timeout)) "the caller gets the enqueue's throw")
+        (is (zero? (reservations a)))
+        (run!)))))
+
+(deftest a-deferred-finish-of-a-send-target-is-handed-off-after-the-gate
+  ;; send-world! from a callback of A to B: B is released meanwhile and its
+  ;; finish deferred for the send. The send's last reservation schedules
+  ;; B's turn through A's after-gate work, as the send itself is, never
+  ;; while A's gate is held.
+  (let [{:keys [q ex run!]} (held-executor)
+        b (core/world {:inline? false :executor ex})
+        a (core/world)
+        as (core/with-world a (core/signal 0))
+        add hs/mpsc-add!
+        armed (atom false)
+        deferred (atom nil)
+        in-gate (promise)]
+    (core/observe! as (fn [v _]
+                        (when (= 1 v)
+                          ;; paused after its release check, before its enqueue
+                          (reset! armed true)
+                          (with-redefs [hs/mpsc-add!
+                                        (fn [q y]
+                                          (when (and (identical? q (aget ^objects b (int rw/W-INGRESS)))
+                                                     (compare-and-set! armed true false))
+                                            @(future (core/release-world! b) (run!))
+                                            (reset! deferred (within-5s #(finish-deferred? b))))
+                                          (add q y))]
+                            (core/send-world! b (fn [] nil)))
+                          (deliver in-gate (.size ^java.util.concurrent.LinkedBlockingQueue q)))))
+    (core/write! as 1)
+    (is (not @armed) "the race was forced")
+    (is (true? @deferred) "B's finish waited for the send")
+    (is (= 0 (deref in-gate 5000 ::timeout)) "nothing handed off while A's gate is held")
+    (is (pos? (.size ^java.util.concurrent.LinkedBlockingQueue q)) "handed off after it")
+    (run!)
+    (is (within-5s #(finished? b)))))
+
+(deftest a-retry-left-by-a-throwing-inline-item-is-handed-off-before-its-after-gate-work
+  ;; A bare host! passes admission and pauses; its world is released on
+  ;; another thread, the finish deferred for it, and the world completes.
+  ;; The host! then takes the gate (ending its reservation, the last), its
+  ;; item registers a completion callback and throws, so no turn ends after
+  ;; it. The gate's exit hands the retry off before it runs the callback,
+  ;; which blocks: the world finishes meanwhile.
+  (let [r (core/world)
+        c (core/fork! r {:owner r})
+        admit @#'engine/admit-world!
+        sub (atom nil) admitted (promise) go (promise)
+        cb-running (promise) block (promise)]
+    (with-redefs [engine/admit-world!
+                  (fn [w]
+                    (admit w)
+                    (when (and (identical? w c) (identical? @sub (Thread/currentThread)))
+                      (deliver admitted true)
+                      (deref go 5000 nil)))]
+      (let [call (future (reset! sub (Thread/currentThread))
+                         (try (engine/host! c (fn []
+                                                (core/on-complete c (fn [] (deliver cb-running true) (deref block 10000 nil)))
+                                                (throw (ex-info "item" {::item true}))))
+                              (catch clojure.lang.ExceptionInfo e (if (::item (ex-data e)) :threw e))))]
+        (is (deref admitted 5000 false))
+        @(future (core/release-world! c))
+        (is (within-5s #(finish-deferred? c)) "the finish waits for the host!")
+        (is (within-5s #(core/complete? c)))
+        (deliver go true)
+        (is (deref cb-running 5000 false) "the completion callback runs, and blocks, after the gate")
+        (is (within-5s #(finished? c)) "the world finishes while the callback blocks")
+        (deliver block true)
+        (is (= :threw (deref call 5000 ::timeout)))))))
+
+(deftest a-due-retry-survives-a-failed-queue-operation
+  ;; A host! reserves and pauses before its release check; its world is
+  ;; released and the finish deferred for it. Resumed, the release check
+  ;; refuses it and it leaves last. The retry stays due in the word, which
+  ;; the scheduler sees as work: one failing queue operation (injected) does
+  ;; not lose it.
+  (let [r (core/world)
+        c (core/fork! r {:owner r})
+        admit @#'engine/admit-world!
+        add hs/mpsc-add!
+        sub (atom nil) entered (promise) go (promise)
+        fault-armed (atom false)]
+    (with-redefs [engine/admit-world!
+                  (fn [w]
+                    (when (and (identical? w c) (identical? @sub (Thread/currentThread)))
+                      (deliver entered true)
+                      (deref go 5000 nil))
+                    (admit w))
+                  hs/mpsc-add!
+                  (fn [q x]
+                    (when (and (identical? q (aget ^objects c (int rw/W-INGRESS))) (compare-and-set! fault-armed true false))
+                      (throw (ex-info "enqueue fault" {::fault true})))
+                    (add q x))]
+      (let [call (future (reset! sub (Thread/currentThread))
+                         (try (engine/host! c (fn [] :ran)) :accepted
+                              (catch clojure.lang.ExceptionInfo e
+                                (cond (= ::core/released (:type (ex-data e))) :released (::fault (ex-data e)) :fault :else e))))]
+        (is (deref entered 5000 false))
+        @(future (core/release-world! c))
+        (is (within-5s #(finish-deferred? c)) "the finish waits for the host!")
+        (reset! fault-armed true)
+        (deliver go true)
+        (is (= :released (deref call 5000 ::timeout)))
+        (reset! fault-armed false)
+        (is (within-5s #(finished? c)) "the world finishes")))))
+
+(deftest value-async-on-a-discarded-unborn-instance-gets-the-release
+  ;; H2: an unactivated instance is released (discarded) while a
+  ;; value-async on an inherited handle is queued behind the release: the
+  ;; instance stays unborn, but the read receives :released
+  (let [{:keys [ex run!]} (held-executor)
+        w (core/world {:inline? false :executor ex})
+        pubs (atom [])]
+    (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+    (core/with-world w
+      (let [x (core/signal 1)
+            _ (core/task (core/savepoint :s nil))]
+        (is (within-5s #(do (run!) (seq @pubs))))
+        (let [i (core/instantiate (first @pubs))
+              hx (core/in-world i x)
+              p (promise)]
+          (run!)
+          (core/release-world! i)
+          (core/value-async hx (fn [v err?] (deliver p [v err?])))
+          (is (within-5s #(do (run!) (realized? p))))
+          (let [[v err?] (deref p 0 [::timeout])]
+            (is (true? err?))
+            (is (= ::core/released (:type (ex-data v))) (str (ex-data v))))
+          (core/abandon! (first @pubs))
+          (run!))))))
+
+(defn- closed-operation
+  "A world close operation whose report is out: observing it from inside a
+   gate queues the user callback after that gate at once."
+  []
+  (let [w (core/world)
+        op (core/close-world! w (core/fork! w))
+        closed (promise)]
+    (core/observe-close! op (fn [_] (deliver closed true)))
+    (is (deref closed 5000 false) "the close completed")
+    op))
+
+(deftest a-retry-handoff-runs-before-the-callbacks-after-the-gate
+  ;; An inline item of A queues a user callback that parks after A's gate,
+  ;; then sends to an unrelated B: the send pauses before its enqueue while
+  ;; B is released on another thread and its finish deferred for the send.
+  ;; Resumed, the send leaves the last reservation: B's retry handoff is
+  ;; engine work after A's gate, before A's callback, so B finishes while
+  ;; that callback parks.
+  (let [op (closed-operation)
+        a (core/world)
+        b (core/world {:inline? false})
+        add hs/mpsc-add!
+        armed (atom false) deferred (atom nil)
+        parked (promise) unpark (promise)
+        call (future
+               (engine/host! a (fn []
+                                 (core/observe-close! op (fn [_] (deliver parked true) (deref unpark 10000 nil)))
+                                 (reset! armed true)
+                                 (with-redefs [hs/mpsc-add!
+                                               (fn [q y]
+                                                 (when (and (identical? q (aget ^objects b (int rw/W-INGRESS)))
+                                                            (compare-and-set! armed true false))
+                                                   @(future (core/release-world! b))
+                                                   (reset! deferred (within-5s #(finish-deferred? b))))
+                                                 (add q y))]
+                                   (core/send-world! b (fn [] nil)))
+                                 :sent)))]
+    (is (deref parked 5000 false) "A's callback runs, and parks, after the gate")
+    (is (not @armed) "the race was forced")
+    (is (true? @deferred) "B's finish waited for the send")
+    (is (within-5s #(finished? b)) "B finishes while A's callback parks")
+    (deliver unpark true)
+    (is (= :sent (deref call 5000 ::timeout)))))
+
+(deftest a-requeue-runs-before-the-callback-that-waits-for-its-reply
+  ;; A merge! of forks of P waits in the first fork's ingress (P's drainer
+  ;; held). An inline item of A queues a user callback that waits for the
+  ;; merge's reply after A's gate, then enters the fork (a nested host!),
+  ;; which takes the merge's item and queues it again after A's gate. That
+  ;; requeue is engine work: it runs before the callback, so the fork's
+  ;; drainer replies while the callback waits.
+  (let [op (closed-operation)
+        {:keys [ex run!]} (held-executor)
+        p (core/world {:executor ex})
+        c1 (core/fork! p {:owner p})
+        c2 (core/fork! p {:owner p})
+        a (core/world)
+        merge-call (future (core/without-inline-turns
+                            #(try (core/merge! c1 c2) :merged
+                                  (catch Exception e e))))
+        reply (promise) nested (promise)]
+    (is (within-5s #(not (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))) "the merge's item waits")
+    (let [call (future (engine/host! a (fn []
+                                         (core/observe-close! op (fn [_] (deliver reply (deref merge-call 3000 ::timeout))))
+                                         (engine/host! c1 (fn [] nil))
+                                         (deliver nested (hs/mpsc-empty? (aget ^objects c1 (int rw/W-INGRESS))))
+                                         :entered)))]
+      ;; c1's drainer is held until the nested entry took the merge's item
+      (is (true? (deref nested 5000 false)) "the nested entry took the merge's item")
+      (is (within-5s #(do (run!) (realized? reply))) "the callback received a reply")
+      (is (= :merged (deref reply 0 ::none)) "the merge replied while the callback waited")
+      (is (= :entered (deref call 5000 ::timeout)))
+      (run!))))
+
+(deftest a-closed-child-acknowledges-its-owner-before-the-callbacks-after-the-gate
+  ;; C is a fork owned by P. An inline item of C queues a user callback
+  ;; after C's gate that releases P and waits for P's completion, then
+  ;; releases C. C's terminal publication and its acknowledgement of P are
+  ;; engine work after C's gate, before that callback: P, waiting for C's
+  ;; token, completes while the callback waits.
+  (let [op (closed-operation)
+        p (core/world)
+        c (core/fork! p {:owner p})
+        waited (promise)
+        call (future (engine/host! c (fn []
+                                       (core/observe-close! op (fn [_]
+                                                                 (core/release-world! p)
+                                                                 (deliver waited (core/await-complete p 3000 ::timeout))))
+                                       (core/release-world! c)
+                                       :released)))]
+    (is (= :released (deref call 10000 ::timeout)))
+    (is (true? (deref waited 10000 ::none)) "P completed while the callback waited")
+    (is (within-5s #(core/complete? c)))))
+
+(deftest an-engine-host-wait-is-delivered-before-the-callbacks-after-the-gate
+  ;; A user completion callback of W that parks is registered before a
+  ;; blocking await-complete of W. When W completes both are after its
+  ;; gate: the wait's delivery is engine work, so await-complete returns
+  ;; while the callback parks.
+  (let [w (core/world)
+        parked (promise) unpark (promise)]
+    (engine/host! w (fn [] (core/on-complete w (fn [] (deliver parked true) (deref unpark 10000 nil))) nil))
+    (let [waiter (future (core/await-complete w 3000 ::timeout))]
+      (is (within-5s #(= 2 (count (some-> (aget ^objects w (int rw/W-COMPLETE-SUBS)) deref)))) "both are registered")
+      (let [release (future (core/release-world! w))]
+        (is (deref parked 5000 false) "the callback parks")
+        (is (true? (deref waiter 5000 ::none)) "await-complete returned while it parks")
+        (deliver unpark true)
+        (deref release 5000 nil)))))
+
+(deftest a-finalizer-s-close-join-is-delivered-before-the-observers-after-the-gate
+  ;; P owns C. A public observer of `close-world! P C` waits for P's
+  ;; completion; a finalizer of P joins the same close (the built-in
+  ;; adapter). C's close is held by a cleanup wait of its own until both
+  ;; are registered and P is released. When C finishes, the join is engine
+  ;; work: P's finalizer exits and P completes while the observer waits.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        res (core/fork! c {:owner c})
+        ack (atom nil)
+        hold (engine/cleanup-operation c res (fn [ok _] (reset! ack ok) nil))
+        _ (core/with-world c (task (try :waiting (finally (core/await-finalization hold)))))
+        _ (is (within-5s #(some? @ack)) "C's close is held")
+        op (core/close-world! p c)
+        d (core/with-world p (core/deferred))
+        subscribers #(count (:subscribers @(.-close-result ^org.replikativ.spindel.impl.engine.CleanupOperation op)))
+        waited (promise)]
+    (core/observe-close! op (fn [_] (deliver waited (core/await-complete p 3000 ::timeout))))
+    (core/with-world p (task (try (core/await d) (finally (core/await-finalization op)))))
+    (core/release-world! p)
+    (is (within-5s #(= 2 (subscribers))) "the observer, then the finalizer's join")
+    (@ack nil)
+    (is (true? (deref waited 10000 ::none)) "P completed while the observer waited")))
+
+(deftest await-complete-never-runs-other-work-s-actions
+  ;; W is inline, its drainer held. A completion action of W waits for a
+  ;; latch the waiter opens once await-complete returned; W's release is
+  ;; queued (no inline turns). The waiter registers without inline turns:
+  ;; it never wins W's gate to run the release and that action (which
+  ;; would park it), the drainer does.
+  (let [{:keys [ex run!]} (held-executor)
+        w (core/world {:executor ex})
+        latch (promise) action (promise)
+        waiting (atom nil)]
+    (engine/host! w (fn [] (core/on-complete w (fn [] (deliver action (deref latch 3000 ::timeout)))) nil))
+    (core/without-inline-turns #(core/release-world! w))
+    (let [waiter (future (reset! waiting (Thread/currentThread))
+                         (let [r (core/await-complete w 5000 ::timeout)] (deliver latch true) r))]
+      ;; blocked: on its reply, or (inline) inside the action
+      (is (within-5s #(some-> ^Thread @waiting .getState #{Thread$State/WAITING Thread$State/TIMED_WAITING})))
+      (is (within-5s #(do (run!) (realized? action))))
+      (is (true? (deref action 0 ::none)) "the action ran after the waiter returned")
+      (is (true? (deref waiter 5000 ::none))))))
+
+(deftest a-published-completion-is-awaited-without-a-drain
+  ;; A and B share a single-worker executor and B has completed. A
+  ;; completion callback of A, running on that worker, awaits B: B's
+  ;; completion is published, so the wait returns without an item or a
+  ;; drain (which would need the worker the callback holds). A task of B
+  ;; is joined the same way.
+  (let [ex (java.util.concurrent.Executors/newSingleThreadExecutor)]
+    (try
+      (let [a (core/world {:executor ex :inline? false})
+            b (core/world {:executor ex :inline? false})
+            k (core/with-world b (task :done))
+            out (promise)]
+        (is (true? (core/await-joined k 5000 ::timeout)))
+        (core/release-world! b)
+        (is (true? (core/await-complete b 5000 ::timeout)) "B completed")
+        (engine/host! a (fn [] (core/on-complete a (fn [] (deliver out [(core/await-complete b 2000 ::timeout)
+                                                                        (core/await-joined k 2000 ::timeout)])))
+                          nil))
+        (core/release-world! a)
+        (is (= [true true] (deref out 10000 ::none)) "both returned on the occupied worker"))
+      (finally (.shutdownNow ex)))))
+
+(deftest await-complete-returns-only-once-the-close-is-published
+  ;; C's drainer pauses after it set C complete, still under C's gate, before
+  ;; the terminal publication: await-complete does not return early. Once it
+  ;; returns, observe-close! finds the published report.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        orig @#'engine/complete-host-joins!
+        paused (promise) go (promise)]
+    (with-redefs [engine/complete-host-joins! (fn [w]
+                                                (orig w)
+                                                (when (identical? w c)
+                                                  (deliver paused true)
+                                                  (deref go 5000 nil)))]
+      (let [op-f (future (core/close-world! p c))]
+        (is (deref paused 5000 false) "the drainer paused after completion, before the publication")
+        (is (not (core/complete? c)) "complete under the gate, not announced")
+        (is (= ::early (deref (future (core/await-complete c 300 ::early)) 5000 ::hung))
+            "not published: no early return")
+        (deliver go true)
+        (let [op (deref op-f 5000 nil)
+              seen (promise)]
+          (is (true? (core/await-complete c 5000 ::timeout)))
+          (core/observe-close! op (fn [r] (deliver seen r)))
+          (is (realized? seen) "the report is published once await-complete returned"))))))
+
+(deftest completion-is-announced-only-after-the-publication
+  ;; C's drainer completes C, unlocks, and pauses before its engine lane
+  ;; publishes the close. Then a blocking await-complete registers (a
+  ;; second drainer takes the item), and so does a public on-complete:
+  ;; neither is announced before the publication; when they are, observing
+  ;; the close (observe-close!'s subscription) finds the report at once.
+  ;; complete? reads the same announcement.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        orig @#'engine/publish-close-outcome!
+        subscribe-close! @#'engine/subscribe-close!
+        close-state #(:result (aget ^objects c (int rw/W-CLOSE)))
+        reported? (fn [] (let [seen (promise)]
+                           (subscribe-close! (close-state) (fn [r] (deliver seen r)))
+                           (realized? seen)))
+        paused (promise) go (promise)
+        cb-saw (promise)]
+    (with-redefs [engine/publish-close-outcome! (fn [state & more]
+                                                  (when (identical? state (close-state))
+                                                    (deliver paused true)
+                                                    (deref go 5000 nil))
+                                                  (apply orig state more))]
+      (let [closing (future (core/close-world! p c))]
+        (is (deref paused 5000 false) "the drainer unlocked C and paused before its engine lane")
+        (is (not (core/complete? c)) "complete? is false until the publication")
+        (engine/host! p (fn []
+                          (core/on-complete c (fn [] (deliver cb-saw (reported?))))
+                          nil))
+        (let [waiter (future (let [r (core/await-complete c 5000 ::timeout)]
+                               [r (reported?) (core/complete? c)]))]
+          (is (= ::pending (deref waiter 500 ::pending))
+              "a registered wait is not announced before the publication")
+          (is (not (realized? cb-saw)) "nor a public completion callback")
+          (is (not (core/complete? c)) "nor complete?")
+          (deliver go true)
+          (is (= [true true true] (deref waiter 5000 ::hung)) "announced with the report out")
+          (is (true? (deref cb-saw 5000 ::none)) "the callback ran with the report out")
+          (is (some? (deref closing 5000 nil))))))))
+
+(deftest a-registration-after-the-announcement-takes-its-own-path
+  ;; C's publisher has a public close observer pending. On the publisher's
+  ;; thread, as soon as complete? turns true, another thread registers an
+  ;; on-complete for C (through the free gate) before the publisher goes
+  ;; on. The observer waits for that late callback: the registration saw
+  ;; the announcement, so it is delivered after its own gate, never taken
+  ;; by the publisher and queued behind the observer.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        orig @#'engine/publish-close-outcome!
+        subscribe-close! @#'engine/subscribe-close!
+        orig-flag-set! hs/flag-set!
+        close-state #(:result (aget ^objects c (int rw/W-CLOSE)))
+        publisher (atom nil) hooked (atom false)
+        late (promise) observer-saw (promise)
+        register-late! (fn []
+                         (when (and (identical? (Thread/currentThread) @publisher)
+                                    (core/complete? c)
+                                    (compare-and-set! hooked false true))
+                           (let [f (future (engine/host! p (fn [] (core/on-complete c #(deliver late true)) nil)))]
+                             ;; until the registration ran: delivered, or
+                             ;; left in the pending list
+                             (within-5s #(or (realized? late)
+                                             (let [v @(aget ^objects c (int rw/W-COMPLETE-SUBS))]
+                                               (and (vector? v) (seq v)))))
+                             (deref f 5000 nil))))]
+    (when-let [subs (aget ^objects c (int rw/W-COMPLETE-SUBS))]
+      (add-watch subs ::late (fn [_ _ _ _] (register-late!))))
+    (with-redefs [engine/publish-close-outcome! (fn [state & more]
+                                                  (when (identical? state (close-state))
+                                                    (reset! publisher (Thread/currentThread))
+                                                    (subscribe-close! state (fn [_] (deliver observer-saw (deref late 2000 false)))))
+                                                  (apply orig state more))
+                  hs/flag-set! (fn [f v] (orig-flag-set! f v) (when v (register-late!)) nil)]
+      (let [closing (future (core/close-world! p c))]
+        (is (some? (deref closing 10000 nil)))
+        (is (true? @hooked) "the late registration ran right after the announcement")
+        (is (true? (deref observer-saw 10000 ::none)) "the observer saw the late callback delivered")
+        (is (true? (deref late 5000 false)))))))
+
+(deftest a-parking-action-never-holds-back-the-engine-lane
+  ;; One unlock's after-gate batch, an action that parks first: every
+  ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs
+  ;; while it parks; the actions keep their order. Also when the batch is
+  ;; passed on to an enclosing gate (run under another world's gate).
+  (let [run-after! @#'engine/run-after!]
+    (doseq [forwarded? [false true]]
+      (testing (if forwarded? "passed on to an enclosing gate" "after the gate")
+        (let [a (core/world)
+              w (core/world {:inline? false})
+              order (atom [])
+              parked (promise) unpark (promise) engine-ran (promise) drained (promise)
+              cs (doto (java.util.ArrayList.)
+                   (.add (fn [] (swap! order conj :a1) (deliver parked true) (deref unpark 10000 nil)))
+                   (.add (org.replikativ.spindel.impl.engine.EngineAfter. #(deliver engine-ran true)))
+                   (.add (fn [] (swap! order conj :a2)))
+                   (.add w))
+              _ (hs/mpsc-add! (aget ^objects w (int rw/W-INGRESS)) (fn [] (deliver drained true)))
+              call (future (if forwarded?
+                             (engine/host! a (fn [] (run-after! cs) :ok))
+                             (do (run-after! cs) :ok)))]
+          (is (deref parked 5000 false) "the action parks")
+          (is (deref engine-ran 5000 false) "the EngineAfter entry ran")
+          (is (deref drained 5000 false) "the world was handed off and drained")
+          (is (= [:a1] @order))
+          (deliver unpark true)
+          (is (= :ok (deref call 5000 ::timeout)))
+          (is (= [:a1 :a2] @order) "the actions in order"))))))
 
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
