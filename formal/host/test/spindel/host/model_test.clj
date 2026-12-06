@@ -32,13 +32,25 @@
              :subs {:sa {:kind :engine :script []}}
              :budget 4})
 
-;; a blocking value call and another thread's callback that waits for
-;; something the caller does after value returns
+;; callback contract: a blocking value call and another thread's callback
+;; that waits for something the caller does after value returns (a contract
+;; violation: it may run on the caller)
 (def sc-value {:worlds {:A {:exec :V}} :execs {:V :inf}
                :threads {:t1 [[:value :A :v1] [:set-flag :f]]
                          :t2 [[:host :A :c1]]}
                :items {:v1 {:kind :reply} :c1 {:kind :cb :script [[:wait [:flag :f]]]}}
                :budget 4})
+
+;; allowed: the callback waits for engine progress (a reply from B) while
+;; t1 is inside a blocking value on A
+(def sc-value-ok {:worlds {:A {:exec :V} :B {:exec :V}} :execs {:V :inf}
+                  :threads {:t1 [[:value :A :v1]]
+                            :t2 [[:host :A :c1]]}
+                  :items {:v1 {:kind :reply}
+                          :c1 {:kind :seq :parts [{:kind :cb :script [[:wait [:reply :j]]]}
+                                                  {:kind :send :to :B :item :j}]}
+                          :j {:kind :reply}}
+                  :budget 4})
 
 ;; two-world items: t1 merges (lo A, hi B) while B's turn issues a host op
 ;; on A through the held path (a nested entry of A inside B)
@@ -51,7 +63,8 @@
 (defn- kinds [sc] (set (map :kind (:violations (x/explore sc)))))
 
 (deftest current-design-is-clean
-  (doseq [[k sc] {:lane sc-lane :own sc-own :value sc-value :two sc-two
+  (doseq [[k sc] {:lane sc-lane :own sc-own :value-ok sc-value-ok :two sc-two
+                  :value-no-inline (assoc sc-value :blocking-inline false)
                   :lane-1w (assoc sc-lane :execs {:V 1})}]
     (testing k (is (= #{} (kinds sc))))))
 
@@ -60,8 +73,8 @@
     (is (= #{[:deadlock]} (kinds (assoc sc-lane :bugs #{:single-lane})))))
   (testing "#444 as merged: owner acknowledged before the announcement"
     (is (contains? (kinds (assoc sc-own :bugs #{:ack-first})) [[:owner-announced-before-child :A]])))
-  (testing "H1 exception: blocking calls combine inline"
-    (is (= #{[:deadlock]} (kinds (assoc sc-value :blocking-inline true)))))
+  (testing "callback contract: a callback waiting for its runner's progress"
+    (is (= #{[:deadlock]} (kinds sc-value))))
   (testing "two-world item run in a nested entry"
     (is (= #{[:deadlock]} (kinds (assoc sc-two :bugs #{:no-requeue}))))))
 

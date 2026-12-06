@@ -455,15 +455,17 @@
   ;; two-world-call! from a host thread: an admitted item of lo, then the
   ;; reply wait (inline turns as :value)
   [s t [_ w iid]]
-  (push-k s t [[:submit w iid true (boolean (:blocking-inline *defs*))] [:wait [:reply iid]] [:end-op]]))
+  (push-k s t [[:submit w iid true (not (false? (:blocking-inline *defs*)))] [:wait [:reply iid]] [:end-op]]))
 
 (defmethod exec :value
   ;; a blocking host call (value, host-call!): submit, wait for the reply.
-  ;; :blocking-inline (the H1 exception of 2026-12): the caller combines
-  ;; inline and may run queued work and its after-gate actions; otherwise
-  ;; it registers without inline turns, like await-complete
+  ;; It combines inline like host! (default; the callback contract makes a
+  ;; callback that waits for its runner's progress a user error);
+  ;; :blocking-inline false registers without inline turns, like
+  ;; await-complete (rejected 2026-12-06: ~50x per call, executor-driving
+  ;; callers hang, and host! has the same hazard)
   [s t [_ w iid]]
-  (push-k s t [[:submit w iid true (boolean (:blocking-inline *defs*))] [:wait [:reply iid]] [:end-op]]))
+  (push-k s t [[:submit w iid true (not (false? (:blocking-inline *defs*)))] [:wait [:reply iid]] [:end-op]]))
 
 (defmethod exec :release-world
   [s t [_ w iid]]
