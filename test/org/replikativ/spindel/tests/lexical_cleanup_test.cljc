@@ -9,7 +9,8 @@
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task spin track]]
-            [org.replikativ.spindel.impl.host :as host]))
+            [org.replikativ.spindel.impl.host :as host]
+            [org.replikativ.spindel.testing.verify :as verify]))
 
 #?(:clj (use-fixtures :each modes/both-modes))
 
@@ -129,7 +130,7 @@
               (is (= 1 @detached))
               (is @retired)))
           (core/release-world! target)
-          (let [census (core/release-world! w)]
+          (let [_ (core/release-world! w) census #(verify/rows-left w)]
             (flush! w)
             (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w))))))))))
 
@@ -225,7 +226,7 @@
             (is @joined)
             (is (= [:closing :closed] @events))))
         (core/release-world! target)
-        (let [census (core/release-world! w)]
+        (let [_ (core/release-world! w) census #(verify/rows-left w)]
           (flush! w)
           (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
@@ -249,7 +250,7 @@
             (is (= {0 1, 1 1} (frequencies @releases)))
             (stop)))
         (core/release-world! target)
-        (let [census (core/release-world! w)]
+        (let [_ (core/release-world! w) census #(verify/rows-left w)]
           (flush! w)
           (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
@@ -263,7 +264,7 @@
           (let [d (core/deferred)]
             (task (try (try (core/await d) (finally (throw inner)))
                        (finally (throw outer))))))
-        (let [census (core/release-world! w)]
+        (let [_ (core/release-world! w) census #(verify/rows-left w)]
           (flush! w)
           (is (= [inner outer]
                  (mapv :error (core/world-close-failures w))))
@@ -294,7 +295,7 @@
           (is (= 1 @starts))
           (is (= (repeat 2 (if settles-first? :ready failure)) @seen))
           (core/release-world! child)
-          (let [census (core/release-world! w)]
+          (let [_ (core/release-world! w) census #(verify/rows-left w)]
             (flush! w)
             (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w))))))))))
 

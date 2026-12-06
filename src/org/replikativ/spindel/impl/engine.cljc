@@ -8217,16 +8217,16 @@
 (defn ^:no-doc release-world!
   "T21: revokes the roots (observe callbacks and host waits receive
    :org.replikativ.spindel.core/released, pins are dropped), closes the root scope, and lets Rule R
-   reclaim the rest. Later host operations fail with :org.replikativ.spindel.core/released. Returns a
-   fn reporting the rows left (cleanup entries until they retire, L2)."
+   reclaim the rest. Later host operations fail with :org.replikativ.spindel.core/released. Returns
+   nil: completion is `on-complete`/`complete?`, rows left are
+   `diagnostics/census` (cleanup entries until they retire, L2)."
   [w]
   (require-world :release-world w)
   (refuse-frozen! w)
   ;; idempotent: releasing a released world does nothing (old discard). Not
   ;; an admission: a release racing another one finds it done under the gate
   (request-close! w nil)
-  ;; the root scope is the administrative allowance (I11a): not a row left
-  (fn [] (when-let [reg (g w rw/W-REG)] (dec (hs/msize reg)))))
+  nil)
 
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (invalid-ex :invariant "T21 requires a close request")))

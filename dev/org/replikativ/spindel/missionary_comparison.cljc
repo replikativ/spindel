@@ -201,7 +201,8 @@
 (defn- spindel-release!
   "Release `w`; in the verification pass report rows left after release."
   [w]
-  (let [left (core/release-world! w)]
+  (let [_ (core/release-world! w)
+        left #(when-let [m (:rows-by-kind (diag/census w))] (dec (reduce + 0 (vals m))))]
     (when (verify-rows?)
       #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20)))
          ;; JS: release work continues in later macrotasks (H2 budget and

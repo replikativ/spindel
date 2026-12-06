@@ -1101,8 +1101,7 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
         waiting for the registration; a withdrawal queues after it (FIFO);
       - a creation (`task`, `task-with`, a source) returns a handle that stays
         unbound until its item commits;
-      - `release-world!` returns its rows-left fn without waiting for the
-        release;
+      - `release-world!` returns nil without waiting for the release;
       - a `host-call!` client (`swap!`, `get-in-world`, `fork!`, `consume!`,
         ...) waits for the reply as before, but an interrupt now ends the
         wait also for an uncontended item; that item still runs later and
@@ -2118,8 +2117,9 @@ add the push link to the marker and to F1.
   before the seal but processed afterward records its refusal. An observation
   in that position delivers the refusal to the callback. Forks and instances start unsealed.
   `unseal(W)` is refused after release or a close request.
-- `release(W)`: T21's request/report interface. Existing request-level
-  `release-world!` diagnostic-function returns are not changed by Z#66.
+- `release(W)`: T21's request interface. `release-world!` returns nil;
+  completion is reported by `on-complete`/`complete?` and rows left by
+  `diagnostics/census`.
 - **Requesting close.** `close-world!` requests closure and
   returns an opaque world cleanup operation, consumable by `await-finalization`;
   host observers may subscribe/withdraw. No generic close-ticket protocol and

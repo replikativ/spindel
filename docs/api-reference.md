@@ -16,7 +16,7 @@ It covers worlds, reactive computation and suspension, sequences, combinators an
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
-| `release-world!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. |
+| `release-world!`, `on-complete` | Request release of a world or fork (returns nil), or observe completion after its cleanup and dependent world shutdown. Rows left are reported by `diagnostics/census`. |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
