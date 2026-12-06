@@ -2498,12 +2498,12 @@
       (when (>= since from)
         (reduce into [] (subvec l (- since from)))))))
 
-(defn- source-token
-  "D-V3: the provenance token of an interval `w` delivers from source `x`:
-   [family source world] as numbers (no rows retained). Equal tokens with
-   meeting versions denote one row state; a fork has its own world id."
-  [w x]
-  [(:rank (g w rw/W-FAMILY)) (g x rw/ID) (g w rw/ID)])
+(defn- source-interval
+  "D-V3: the interval `w` delivers from source `x`, with the provenance
+   token [family source world] as numbers (no rows retained). Equal tokens
+   with meeting versions denote one row state; a fork has its own world id."
+  [w x old v ds seen version]
+  (iv/source-interval old v ds seen version (:rank (g w rw/W-FAMILY)) (g x rw/ID) (g w rw/ID)))
 
 (defn- resume-k
   "Resumes a parked body at `k` with `v`. A throw from the resumed code
@@ -2641,7 +2641,7 @@
                          (s! e rw/E-BASE v)
                          (when (logging? w)
                            (coherence-evidence! w :resume r k at d [v false] (final? d)))
-                         #(resume-k k ek (iv/source-interval old v ds seen version (source-token w d))))
+                         #(resume-k k ek (source-interval w d old v ds seen version)))
                        (let [[v err? :as res] (debtor-result d)
                              ek (g e rw/E-ERRK)]
                          (when (logging? w)
@@ -2992,7 +2992,7 @@
           ;; Z#48: a closed (final) source delivers once; its edge is consumed
               (when (final? x) (remove-dep! w e))
               (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] (if reused? 0 (g e rw/ID))])
-              (k (iv/source-interval old v ds seen version (source-token w x))))))
+              (k (source-interval w x old v ds seen version)))))
         (unwind! ek)))))
 
 (defn- new-activation! [w aid r mode k ek ^objects members ^objects slots remaining]

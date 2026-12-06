@@ -252,23 +252,23 @@
     (is (= (refused :add) (refusal #(apply-all [] (iv/get-deltas m)))))))
 
 (deftest the-token-is-provenance
-  (let [i (iv/source-interval 1 2 [] 3 4 [1 2 3])
-        j (iv/source-interval 1 2 [] 5 6 [9 9 9])
+  (let [i (iv/source-interval 1 2 [] 3 4 1 2 3)
+        j (iv/source-interval 1 2 [] 5 6 9 9 9)
         k (iv/interval 1 2 [])]
     (is (= i j k))
     (is (= (hash i) (hash j) (hash k)))
-    (is (= (pr-str i) (pr-str (iv/source-interval 1 2 [] 3 4 nil))))
+    (is (= (pr-str i) (pr-str (iv/source-interval 1 2 [] 3 4 7 7 7))))
     (is (= ::none (get i :src ::none)))
     (is (= (iv/commit i) (iv/commit j)))
     (testing "commit keeps the token: it composes with the next delivery"
-      (let [c (iv/commit (iv/source-interval [] [1] [{:delta :add :path [0] :value 1}] 3 4 [1 2 3]))
-            nx (iv/source-interval [1] [1 2] [{:delta :add :path [1] :value 2}] 4 5 [1 2 3])]
+      (let [c (iv/commit (iv/source-interval [] [1] [{:delta :add :path [0] :value 1}] 3 4 1 2 3))
+            nx (iv/source-interval [1] [1 2] [{:delta :add :path [1] :value 2}] 4 5 1 2 3)]
         (is (= [{:delta :add :path [1] :value 2}] (iv/get-deltas (iv/merge-intervals c nx))))))
     (testing "an equal token with meeting versions carries deltas across equal values"
-      (let [a (iv/source-interval [] [1] [{:delta :add :path [0] :value 1}] 3 4 [1 2 3])
-            b (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] 4 5 [1 2 3])
-            other-world (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] 4 5 [1 2 4])
-            gap (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] nil 5 [1 2 3])]
+      (let [a (iv/source-interval [] [1] [{:delta :add :path [0] :value 1}] 3 4 1 2 3)
+            b (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] 4 5 1 2 3)
+            other-world (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] 4 5 1 2 4)
+            gap (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] nil 5 1 2 3)]
         (is (= 2 (count (iv/get-deltas (iv/merge-intervals a b)))))
         (is (nil? (iv/get-deltas (iv/merge-intervals a other-world))))
         (is (nil? (iv/get-deltas (iv/merge-intervals a gap))))
@@ -276,10 +276,10 @@
         (is (= 3 (:old-version (iv/merge-intervals a b))))))
     (testing "manual and engine legs do not compose, even on an identical junction"
       (let [mid [1]
-            e (iv/source-interval [] mid [{:delta :add :path [0] :value 1}] 3 4 [1 2 3])
+            e (iv/source-interval [] mid [{:delta :add :path [0] :value 1}] 3 4 1 2 3)
             manual (iv/interval mid [1 2] [{:delta :add :path [1] :value 2}])]
         (is (nil? (iv/get-deltas (iv/merge-intervals e manual))))
-        (is (nil? (iv/get-deltas (iv/merge-intervals manual (iv/source-interval mid [1 2] [] 4 5 [1 2 3])))))
+        (is (nil? (iv/get-deltas (iv/merge-intervals manual (iv/source-interval mid [1 2] [] 4 5 1 2 3)))))
         (is (not (identical? manual (iv/as-interval-with-old e manual))))))))
 
 (deftest known-empty-and-unknown

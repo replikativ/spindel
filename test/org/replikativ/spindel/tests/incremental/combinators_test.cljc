@@ -286,9 +286,9 @@
   (is (= "#spindel/interval {:old nil, :new 2, :deltas nil}" (pr-str (iv/interval nil 2)))
       "a present nil baseline prints")
   (is (= "#spindel/interval {:old 1, :new 2, :deltas nil, :old-version 3, :version 4}"
-         (pr-str (iv/source-interval 1 2 nil 3 4 [1 2 3]))))
+         (pr-str (iv/source-interval 1 2 nil 3 4 1 2 3))))
   (is (= "#spindel/interval {:new 2, :deltas nil, :version 4}"
-         (pr-str (iv/source-interval nil 2 nil nil 4 [1 2 3]))))
+         (pr-str (iv/source-interval nil 2 nil nil 4 1 2 3))))
   (is (= (str "#spindel/typed-interval {:algebra " (pr-str a/scalar-algebra) ", :old 1, :new 2, :deltas 2}")
          (pr-str (iv/typed-interval a/scalar-algebra 1 2 2))))
   (is (= (str "#spindel/typed-interval {:algebra " (pr-str sa/sequence-algebra) ", :new [1], :deltas nil}")

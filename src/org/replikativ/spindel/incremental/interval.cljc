@@ -186,7 +186,23 @@
        (-write writer (print-tag i))
        (pr-writer (print-fields i) writer opts))))
 
-#?(:clj (doseq [v [#'->Interval #'->TypedInterval]] (alter-meta! v assoc :no-doc true)))
+;; The provenance token: the delivering world's family rank, the source's row
+;; id and the world's id, as the engine's own (already boxed) numbers. A
+;; three-field type, not a vector: one is allocated per delivery.
+(deftype Src [family source world]
+  #?@(:clj [Object
+            (equals [_ o]
+                    (and (instance? Src o)
+                         (= family (.-family ^Src o)) (= source (.-source ^Src o)) (= world (.-world ^Src o))))
+            (hashCode [_] (hash [family source world]))]
+      :cljs [IEquiv
+             (-equiv [_ o]
+                     (and (instance? Src o)
+                          (= family (.-family o)) (= source (.-source o)) (= world (.-world o))))
+             IHash
+             (-hash [_] (hash [family source world]))]))
+
+#?(:clj (doseq [v [#'->Interval #'->TypedInterval #'->Src]] (alter-meta! v assoc :no-doc true)))
 
 (defn interval
   "Create a shallow interval. The one-argument form has no old endpoint."
@@ -195,10 +211,12 @@
   ([old-value new-value deltas] (Interval. old-value new-value deltas nil nil nil)))
 
 (defn ^:no-doc source-interval
-  "The interval `track` delivers: `src` is the delivering world's
-   [family source world] token (D-V3)."
-  [old new deltas old-version version src]
-  (Interval. (if (some? old-version) old missing) new deltas old-version version src))
+  "The interval `track` delivers, with the provenance token of the
+   delivering world's `family` rank, the `source` row id and the `world`
+   id (D-V3)."
+  [old new deltas old-version version family source world]
+  (Interval. (if (some? old-version) old missing) new deltas old-version version
+             (Src. family source world)))
 
 (defn typed-interval
   "Create an interval under algebra. The two-argument form has no old endpoint."
