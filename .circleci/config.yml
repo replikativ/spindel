@@ -177,7 +177,7 @@ jobs:
             '{:determinism? true :count 32 :seconds 300}'
             '{:pool :cycle :count 16 :seconds 300}'
             '{:pool :cycle :determinism? true :count 16 :seconds 300}'
-            '{:families? true :count 32 :seconds 300}'
+            '{:families? true :count 32 :seconds 600}'
             '{:families? true :determinism? true :count 16 :seconds 300}'
 
 workflows:
