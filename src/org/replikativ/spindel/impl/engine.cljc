@@ -2520,6 +2520,13 @@
       (when (>= since from)
         (reduce into [] (subvec l (- since from)))))))
 
+(defn- source-interval
+  "D-V3: the interval `w` delivers from source `x`, with the provenance
+   token [family source world] as numbers (no rows retained). Equal tokens
+   with meeting versions denote one row state; a fork has its own world id."
+  [w x old v ds seen version]
+  (iv/source-interval old v ds seen version (:rank (g w rw/W-FAMILY)) (g x rw/ID) (g w rw/ID)))
+
 (defn- resume-k
   "Resumes a parked body at `k` with `v`. A throw from the resumed code
    before its next suspension belongs to the handler that was in scope at
@@ -2656,7 +2663,7 @@
                          (s! e rw/E-BASE v)
                          (when (logging? w)
                            (coherence-evidence! w :resume r k at d [v false] (final? d)))
-                         #(resume-k k ek (iv/source-interval old v ds seen version)))
+                         #(resume-k k ek (source-interval w d old v ds seen version)))
                        (let [[v err? :as res] (debtor-result d)
                              ek (g e rw/E-ERRK)]
                          (when (logging? w)
@@ -3007,7 +3014,7 @@
           ;; Z#48: a closed (final) source delivers once; its edge is consumed
               (when (final? x) (remove-dep! w e))
               (commit! w [:track (g r rw/ID) (g x rw/ID) [:opaque k] (if reused? 0 (g e rw/ID))])
-              (k (iv/source-interval old v ds seen version)))))
+              (k (source-interval w x old v ds seen version)))))
         (unwind! ek)))))
 
 (defn- new-activation! [w aid r mode k ek ^objects members ^objects slots remaining]
@@ -7462,8 +7469,14 @@
 
 (defn ^:no-doc swap-deltas!
   "Update a signal or cell in one host item. f receives its plain value
-   and returns [new-value ops]. ops is a vector of operations that compose
-   by concatenation, or nil for unknown deltas. Returns the new value."
+   and returns [new-value ops]. ops is a vector of shallow operations
+   (`incremental.deltaable/apply-delta`) that compose by concatenation, or
+   nil for unknown deltas. Returns the new value.
+
+   Supplying ops promises that `(reduce apply-delta old ops)` yields
+   new-value itself, up to the collection types later deltas address, not
+   merely a value `=` to it. The engine checks only that ops is nil or a
+   vector; trackers receive the claim as given."
   [h f]
   (handle-swap! :swap-deltas h f (fn [_ n] n) true))
 

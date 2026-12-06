@@ -39,6 +39,31 @@ Use `swap-recording-deltas!` to run a mutation against a clean, shallow delta-tr
 
 A shallow map edit such as adding `:b` with value `2` is recorded as `{:delta :add :path [:b] :value 2}`. The `org.replikativ.spindel.incremental.deltaable` namespace also provides explicit map, vector, and set wrappers, plus vector operations such as `insert-at`, `remove-at`, and `move-to`.
 
+## The shallow delta vocabulary
+
+`apply-delta` from `org.replikativ.spindel.incremental.deltaable` applies one shallow delta and is a reducing function: `(reduce apply-delta old deltas)`. Paths are vectors. The parent of a path is `(get-in coll (pop path))`, or `coll` itself for a one-element path.
+
+| Op | Valid input | Applied as |
+| --- | --- | --- |
+| `{:delta :add :path [] :value x}` | a vector or set | `conj` |
+| `{:delta :add :path [k] :value x}` | a vector parent with an integer `k >= 0`, a map parent, a set parent | insert at `k` (`k >= count` appends), `assoc`, `conj x` |
+| `{:delta :remove :path []}` | a collection with an empty value (not a record or map entry) | `empty`; a wrapper keeps its log and records the clear |
+| `{:delta :remove :path [k]}` | a vector parent with `0 <= k < count`, a map or set parent | remove the index, `dissoc`, `disj` |
+| `{:delta :update :path [] :value x}` | any value | `x` |
+| `{:delta :update :path [k] :value x}` | a vector parent with `0 <= k < count`, a map parent | `assoc` |
+| `{:delta :move :from-path [i] :to-path [j]}` | a top-level vector, `0 <= i, j < count` | remove `i`, then insert so that the element ends at `j` |
+| `{:delta :replace :value x}` | any value | `x` |
+
+`:add`, `:update` and `:replace` require `:value`; an explicit nil is a value. `:old-value`, and the `:value` of a `:move`, are informative. For a path longer than one, every intermediate key must be present: a map containing it, or a vector index in range. The op then applies the single-level rule at the parent. On `{:xs [1 2]}`, `{:delta :add :path [:xs 1] :value v}` inserts, giving `{:xs [1 v 2]}`; use `:update` to replace at an index. On `{}`, `{:delta :add :path [:a :b] :value 1}` throws, because `:a` is missing. Anything outside these rules, including an unknown op, throws `{:type ::sp/invalid :reason :delta :op op}` before any change. On a deltaable wrapper `apply-delta` applies through the wrapper's own operations, so the result records the delta again.
+
+## Advisory deltas
+
+Deltas are claims made by their producer. `track` delivers the operations recorded for the source. For `swap-deltas!` these are the operations the updater returned, and the engine checks only that they are nil or a vector. A manual interval carries whatever deltas its producer wrote. A consumer that must not act on a false claim recomputes from the new endpoint.
+
+A producer promises that `(reduce apply-delta old deltas)` yields the new endpoint itself, up to the collection types later deltas address, not merely a value `=` to it. A step from `[]` to `[1]` described as `{:delta :replace :value (list 1)}` passes `(= new (reduce apply-delta old deltas))`, since `(= (list 1) [1])`, but an indexed `:add` that follows it is applied to a list and throws. So an equality check catches wrong values, not wrong shapes. Typed deltas are checked the same way: application under the algebra, then equality.
+
+`merge-intervals` composes two intervals into one with the first baseline and the latest endpoint. It keeps known deltas only when the second leg starts at the first leg's new endpoint and that junction can carry them. Two intervals `track` delivered from one source in one world meet at a version. Otherwise the first leg's new endpoint must be the identical value the second leg starts from. Two equal but distinct values do not qualify. Neither do two intervals delivered in different worlds, for example in a world and its fork, or a delivered interval and a manual one. In those cases the composed deltas are unknown, and unknown deltas stay unknown through further merges.
+
 ## Typed delta algebra
 
 A typed interval carries an `:algebra`. The algebra defines its identity delta, state diff, application, and composition. Use `scalar-algebra` from `org.replikativ.spindel.incremental.algebra` for scalar replacement and `sequence-algebra` from `org.replikativ.spindel.incremental.sequence-algebra` for ordered collection changes.

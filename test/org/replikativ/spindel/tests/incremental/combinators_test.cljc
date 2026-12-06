@@ -213,9 +213,16 @@
     (is (iv/no-change? r))
     (is (false? (iv/has-deltas? r)))))
 
+(defn- seq-leg
+  "A manual sequence interval from `a` to `b` with its state diff."
+  [a b]
+  (iv/typed-interval sa/sequence-algebra a b (a/state-diff sa/sequence-algebra a b)))
+
 (deftest typed-sequence-identities-and-composition
-  (let [i (ic/imap identity (iv/interval [0 1] [1 2]))
-        j (ic/imap identity (iv/interval [1 2] [2 3 4]))
+  (let [mid [1 2]
+        i (seq-leg [0 1] mid)
+        ;; D-V3: deltas cross only the identical junction value
+        j (seq-leg mid [2 3 4])
         unrelated (ic/imap identity (iv/interval [:other :endpoint] [2 3 4]))
         ok (iv/merge-intervals i j)
         bad (iv/merge-intervals i unrelated)
@@ -261,8 +268,8 @@
   (prop/for-all [a (gen/vector gen/small-integer 0 6)
                  b (gen/vector gen/small-integer 0 6)
                  c (gen/vector gen/small-integer 0 6)]
-                (let [i (ic/imap identity (iv/interval a b))
-                      j (ic/imap identity (iv/interval b c))
+                (let [i (seq-leg a b)
+                      j (seq-leg b c)
                       m (iv/merge-intervals i j)
                       d1 (iv/get-deltas i)
                       d2 (iv/get-deltas j)]
@@ -279,9 +286,9 @@
   (is (= "#spindel/interval {:old nil, :new 2, :deltas nil}" (pr-str (iv/interval nil 2)))
       "a present nil baseline prints")
   (is (= "#spindel/interval {:old 1, :new 2, :deltas nil, :old-version 3, :version 4}"
-         (pr-str (iv/source-interval 1 2 nil 3 4))))
+         (pr-str (iv/source-interval 1 2 nil 3 4 1 2 3))))
   (is (= "#spindel/interval {:new 2, :deltas nil, :version 4}"
-         (pr-str (iv/source-interval nil 2 nil nil 4))))
+         (pr-str (iv/source-interval nil 2 nil nil 4 1 2 3))))
   (is (= (str "#spindel/typed-interval {:algebra " (pr-str a/scalar-algebra) ", :old 1, :new 2, :deltas 2}")
          (pr-str (iv/typed-interval a/scalar-algebra 1 2 2))))
   (is (= (str "#spindel/typed-interval {:algebra " (pr-str sa/sequence-algebra) ", :new [1], :deltas nil}")

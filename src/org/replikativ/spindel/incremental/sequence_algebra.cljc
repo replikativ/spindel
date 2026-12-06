@@ -87,7 +87,7 @@
        (empty? (:change d))
        (empty? (:freeze d))))
 
-(defn diff
+(defn ^:no-doc diff
   "Build a sequence diff. Only `:degree` is required. Other fields
    default to their identity values.
 
@@ -100,18 +100,18 @@
    {:degree degree :grow grow :shrink shrink
     :permutation permutation :change change :freeze freeze}))
 
-(defn empty-diff
+(defn ^:no-doc empty-diff
   "The identity diff at the given size: degree=size, all other fields
    empty. Composes neutrally on either side."
   [size]
   (diff {:degree size}))
 
-(defn size-before
+(defn ^:no-doc size-before
   "Size of the vector this diff expects as input. Equals `degree - grow`."
   [d]
   (- (:degree d) (:grow d 0)))
 
-(defn size-after
+(defn ^:no-doc size-after
   "Size of the vector this diff produces as output. Equals
    `degree - shrink`."
   [d]
@@ -309,7 +309,7 @@
 ;; `compose-deltas` / discharge unchanged.
 ;; =============================================================================
 
-(defn keyed-seq-diff
+(defn ^:no-doc keyed-seq-diff
   "Compute a SequenceAlgebra diff between two *keyed* sequences.
 
   Where `linear-state-diff` matches elements by value, `keyed-seq-diff`
@@ -440,6 +440,8 @@
   a/StateDiffable
   (-state-diff [_ a b _relations]
     (linear-state-diff a b)))
+
+#?(:clj (doseq [v [#'->SequenceAlgebra #'map->SequenceAlgebra]] (alter-meta! v assoc :no-doc true)))
 
 (def sequence-algebra
   "Singleton instance of `SequenceAlgebra`. Use as the algebra for any

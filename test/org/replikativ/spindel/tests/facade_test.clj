@@ -47,6 +47,15 @@
   '{org.replikativ.spindel.diagnostics #{census}
     org.replikativ.spindel.host #{executor execute! weak deref-weak schedule! unschedule!}
     org.replikativ.spindel.incremental #{swap-recording-deltas! imap ifilter ireduce islice for-keyed}
+    org.replikativ.spindel.incremental.interval
+    #{get-new get-old get-deltas baseline? interval typed-interval unchanged interval? typed-interval?
+      no-change? changed? merge-intervals}
+    org.replikativ.spindel.incremental.algebra
+    #{scalar-algebra apply-deltas compose-deltas empty-deltas empty-deltas? state-diff}
+    org.replikativ.spindel.incremental.sequence-algebra #{sequence-algebra}
+    org.replikativ.spindel.incremental.deltaable
+    #{deltaable-map deltaable-vector deltaable-set insert-at remove-at move-to get-deltas deltaable?
+      wrap-deltaable unwrap-deltaable apply-delta}
     org.replikativ.spindel.savepoint
     #{open! start! savepoint fork! copy! resume! abandon! dispose! close-op result-site error-site
       abandoned-site any-site address publish-op pending? anchor? install-handlers! handled? seed
@@ -65,11 +74,8 @@
 
 (def ^:private unpinned-namespaces
   "Not pinned here: the facade (tests.facade-surface-test), the provisional
-   adapters, the delta namespaces whose surface is not cut yet, and the
-   ClojureScript-only browser discharge."
+   adapters and the ClojureScript-only browser discharge."
   '#{org.replikativ.spindel.core org.replikativ.spindel.yggdrasil org.replikativ.spindel.sci
-     org.replikativ.spindel.incremental.interval org.replikativ.spindel.incremental.algebra
-     org.replikativ.spindel.incremental.sequence-algebra org.replikativ.spindel.incremental.deltaable
      org.replikativ.spindel.dom.browser})
 
 (deftest the-name-table-covers-every-export

@@ -140,7 +140,9 @@ The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :poo
 | Namespace | Entry points |
 |---|---|
 | [`incremental`](../src/org/replikativ/spindel/incremental.cljc) | `swap-recording-deltas!`, `imap`, `ifilter`, `ireduce`, `islice` |
-| [`incremental.interval`](../src/org/replikativ/spindel/incremental/interval.cljc) | `get-new`, `get-old`, `baseline?`, `get-deltas` |
+| [`incremental.interval`](../src/org/replikativ/spindel/incremental/interval.cljc) | `get-new`, `get-old`, `get-deltas`, `baseline?`, `interval`, `typed-interval`, `unchanged`, `interval?`, `typed-interval?`, `no-change?`, `changed?`, `merge-intervals` |
+| [`incremental.algebra`](../src/org/replikativ/spindel/incremental/algebra.cljc), [`incremental.sequence-algebra`](../src/org/replikativ/spindel/incremental/sequence_algebra.cljc) | `scalar-algebra`, `sequence-algebra`, `apply-deltas`, `compose-deltas` (two or more deltas), `empty-deltas`, `empty-deltas?`, `state-diff` |
+| [`incremental.deltaable`](../src/org/replikativ/spindel/incremental/deltaable.cljc) | `deltaable-map`, `deltaable-vector`, `deltaable-set`, `insert-at`, `remove-at`, `move-to`, `get-deltas`, `deltaable?`, `wrap-deltaable`, `unwrap-deltaable`, `apply-delta` (the shallow vocabulary, [incremental.md](incremental.md)) |
 | [`dom.elements`](../src/org/replikativ/spindel/dom/elements.cljc), [`dom.foreach`](../src/org/replikativ/spindel/dom/foreach.cljc) | Element macros and `ifor-each` for keyed reactive lists |
 | [`dom.render`](../src/org/replikativ/spindel/dom/render.cljc), [`dom.ssr`](../src/org/replikativ/spindel/dom/ssr.cljc) | `render!` and server-side `render-to-string` |
 | [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork!`, `copy!`, `resume!`, `abandon!`, `dispose!`, `close-op` for managed savepoint sessions |
