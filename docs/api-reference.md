@@ -92,7 +92,7 @@ See [Combinators](combinators.md) and [Pub/sub](pubsub.md).
 
 ## Options
 
-An entry point that takes options takes one map, and each documents its keys. A key it does not know is refused before anything is submitted, with `{:spindel/invalid op :reason :unknown-option :key k}`; a value that is not a map is refused with `:reason :options`. A key given as `nil` means the key is omitted. `:executor` and `:pool` are JVM-only: on CLJS a non-nil one is refused with `:reason :executor` or `:reason :pool`.
+An entry point that takes options takes one map, and each documents its keys. Two take keyword arguments instead and follow the same rules: `atom` (`:meta`), and the binding vector of `incremental/for-keyed`, whose `:key` is required and checked when the form is expanded. A key it does not know is refused before anything is submitted, with `{:spindel/invalid op :reason :unknown-option :key k}`; a value that is not a map is refused with `:reason :options`. A key given as `nil` means the key is omitted. `:executor` and `:pool` are JVM-only: on CLJS a non-nil one is refused with `:reason :executor` or `:reason :pool`.
 
 | Entry point | Keys |
 |---|---|

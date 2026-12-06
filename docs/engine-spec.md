@@ -1891,8 +1891,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - its marker is created at activation (S4), owned by the root scope of
     its *owner*. In a slice this defaults to the slice's own world,
     which must contain the publication in its lineage. On the host this
-    defaults to the publication's world. `instantiate(P, owner)` can name
-    an owner of the same family, e.g. a session's root, so that instances
+    defaults to the publication's world. `instantiate(P, owner)`, in the
+    API `(sp/instantiate p {:owner w})`, can name an owner of the same family, e.g. a session's root, so that instances
     outlive the world that published them (S8). S3 reads the frozen anchor
     and leaves the original savepoint edge alone. The handler runs as host
     code;
@@ -1932,8 +1932,8 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
   - The handler returning without resuming is **not** abandonment. `P`
     stays valid while it has handles.
 
-- **S8 – consume (copy).** `consume(P, k, owner)` continues `R` only in `k`
-  new instances, never in its own world `W` (2026-11-14):
+- **S8 – consume (copy).** `consume(P, k, owner)`, in the API
+  `(sp/consume! p k {:owner w})`, continues `R` only in `k` new instances, never in its own world `W` (2026-11-14):
   - **Requires:** `E_sp` armed, `R` holds no resource other than its
     savepoint (the S6 portable restriction), and `R` is not fork-local
    . Otherwise refused, and `P` stays pending.

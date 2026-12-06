@@ -494,12 +494,15 @@
     (lt/register-world! (g w rw/W-FAMILY) w (g w rw/ID) (g w rw/W-WATCHES) 0 request-atom-sweep!)
     w))
 
+;; Internal verification options of `world`, not part of its contract:
+;; `:verify? true` keeps an id->row registry and a commit log (tests and the
+;; formal oracle); `:hook` runs after every commit in verify mode. Forks and
+;; savepoint instances inherit them.
+
 (defn ^:no-doc world
-  "A new world. `:verify? true` keeps an id->row registry and a commit log
-   (test only); `:hook` runs after every commit in verify mode.
-   `:verify-rows? true` alone keeps the registry for diagnostics (row counts
-   in `diagnostics/census`) without a log, journals or a hook. Forks and
-   savepoint instances inherit these modes. A turn ends after `:budget`
+  "A new world. `:verify-rows? true` keeps an id->row registry for
+   diagnostics (row counts in `diagnostics/census`); forks and savepoint
+   instances inherit it. A turn ends after `:budget`
    units (ingress items, slices and host callbacks, one unit each) or,
    checked between units, once `:slice-ms` milliseconds have passed (H2;
    0: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
@@ -514,10 +517,10 @@
    (after-gate callbacks, an offload function, also on a direct `:pool`)
    must not occupy a worker the next drain needs; a single-worker executor
    leaves no worker for it, the default (a virtual thread per submission)
-   always does. Options are `:budget`, `:slice-ms`, `:inline?` and
-   `:executor` (JVM only; refused on CLJS with `:reason :executor`); an
-   unknown key is refused before the world is made, a key given as nil is
-   omitted."
+   always does. Options are `:budget`, `:slice-ms`, `:inline?`,
+   `:executor` (JVM only; refused on CLJS with `:reason :executor`) and
+   `:verify-rows?`; an unknown key is refused before the world is made, a
+   key given as nil is omitted."
   ([] (world {}))
   ([opts]
    (world* (options :world #{:budget :slice-ms :inline? :executor :verify-rows? :verify? :hook}

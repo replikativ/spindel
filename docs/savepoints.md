@@ -58,7 +58,7 @@ Handlers can subscribe to `savepoint/result-site`, `savepoint/error-site`, and `
 
 Foerster uses savepoint sites to implement sequential Monte Carlo. A model specifies the prior with `sample` and scores the measured value with `observe`. At an observation barrier the SMC driver can copy more promising particle worlds from their saved continuations, then continue each copy independently. The model defines these sites and their addresses while the driver manages the session and its worlds. [Pinned Foerster source](https://github.com/replikativ/foerster/tree/0fd30b7ee2bed0afa803ed47d8300e7ee3798eff)
 
-This JVM recipe estimates an unknown location with a normal prior and one noisy reading of 2. Run `clojure` from `dev/scripts/weekly-perf/foerster` in the Spindel checkout. Its dependency file pins Foerster and uses the local Spindel checkout. [Benchmark dependencies](../dev/scripts/weekly-perf/foerster/deps.edn)
+This JVM recipe estimates an unknown location with a normal prior and one noisy reading of 2. It needs a compatible pair of revisions. The pinned Foerster `0fd30b7` predates the 0.2 API cut: it uses the session names this revision renamed and the `select` namespace it removed. Until a Foerster migrated to the 0.2 API is pinned, run the recipe with Foerster `0fd30b7` against Spindel `5619bee3`, the last `engine-v2` revision before the cut. Run `clojure` from `dev/scripts/weekly-perf/foerster` in a Spindel checkout of that revision. Its dependency file pins Foerster and uses that local checkout. [Benchmark dependencies](../dev/scripts/weekly-perf/foerster/deps.edn)
 
 ```clojure
 (require '[org.replikativ.foerster.dist :as dist]
