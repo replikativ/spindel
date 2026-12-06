@@ -103,21 +103,36 @@
             (when-not (= [true] @seen) [[:owner-announced-before-child @seen]]))})
 
 (defn value-scenario
-  "(b) H1: t1's blocking call on A, then a latch; t2 registers on A a user
-   callback (an after-gate action: `on-joined` of a completed task) that
-   waits for the latch. The blocking caller must not run t2's callback."
-  [call]
-  {:setup (fn [] (let [a (world nil) h (core/with-world a (core/task 1))]
+  "(b) H1: t1 is inside a blocking call on A (`value` or `host-call!`,
+   which combine inline: t1 may run queued items of A and their after-gate
+   actions before it returns); t2 registers on A a user callback (an
+   after-gate action: `on-joined` of a completed task) that waits:
+   - :latch, for t1 to return from its call: a contract violation (a
+     callback must not wait for a host thread to progress past a
+     submission to the callback's world). The explorer must find the
+     deadlock (t1 runs the callback inside its call);
+   - :reply-b, for a `host-call!` reply of another world B;
+   - :complete-b, for B's completion after releasing it.
+   The last two wait for engine progress only and must be clean. B has an
+   executor of its own, so with one worker each the callback holding A's
+   worker does not hold the worker B's drain needs (capacity contract)."
+  [call wait workers]
+  {:setup (fn [] (let [a (world workers) b (world workers) h (core/with-world a (core/task 1))]
                    (engine/await-joined h)
-                   {:a a :h h :latch (promise) :ran (atom 0)}))
+                   {:a a :b b :h h :latch (promise) :ran (atom 0)}))
    :threads [(fn [{:keys [a h latch]}]
                (let [v (case call
                          :value (engine/value h)
                          :host-call (engine/host-call! a (fn [] 1)))]
                  (deliver latch true)
                  v))
-             (fn [{:keys [h latch ran]}]
-               (engine/on-joined h (fn [] (deref latch) (swap! ran inc)))
+             (fn [{:keys [b h latch ran]}]
+               (engine/on-joined h (fn []
+                                     (case wait
+                                       :latch (deref latch)
+                                       :reply-b (engine/host-call! b (fn [] 2))
+                                       :complete-b (do (engine/release-world! b) (engine/await-complete b)))
+                                     (swap! ran inc)))
                nil)]
    :check (fn [{:keys [ran]} res]
             (cond-> []
@@ -283,14 +298,21 @@
   "name -> scenario. Scenarios with many short-lived executor threads
    (resources, transfer, collection) are searched with delay bounding: a
    preemption bound leaves the switches at every thread's end free, which
-   does not finish for them even at bound 1. Bounded (one worker) variants where the capacity
-   contract allows them: no scenario's after-gate work waits for a world
-   while it holds the worker. (b) has no bounded variant: its callback
-   waits for the caller, which waits for A's progress."
+   does not finish for them even at bound 1. Bounded (one worker)
+   variants where the capacity contract allows them: no scenario's
+   after-gate work waits for a world whose drain needs the worker it
+   holds. (b)'s latch variant, a contract violation, is not here
+   (`a-callback-waiting-for-a-blocking-caller-is-found`)."
   {:own (own-scenario nil)
    :own-1w (own-scenario 1)
-   :value (value-scenario :value)
-   :host-call (value-scenario :host-call)
+   :value-reply-b (value-scenario :value :reply-b nil)
+   :value-reply-b-1w (value-scenario :value :reply-b 1)
+   :value-complete-b (value-scenario :value :complete-b nil)
+   :value-complete-b-1w (value-scenario :value :complete-b 1)
+   :host-call-reply-b (value-scenario :host-call :reply-b nil)
+   :host-call-reply-b-1w (value-scenario :host-call :reply-b 1)
+   :host-call-complete-b (value-scenario :host-call :complete-b nil)
+   :host-call-complete-b-1w (value-scenario :host-call :complete-b 1)
    :complete (complete-scenario nil)
    :complete-1w (complete-scenario 1)
    :release (release-scenario nil [:host :send])
@@ -321,8 +343,25 @@
 
 (defclean :own)
 (defclean :own-1w)
-(defclean :value)
-(defclean :host-call)
+(defclean :value-reply-b)
+(defclean :value-reply-b-1w)
+(defclean :value-complete-b)
+(defclean :value-complete-b-1w)
+(defclean :host-call-reply-b)
+(defclean :host-call-reply-b-1w)
+(defclean :host-call-complete-b)
+(defclean :host-call-complete-b-1w)
+
+(deftest a-callback-waiting-for-a-blocking-caller-is-found
+  ;; the contract violation of (b): found as a deadlock, the callback run
+  ;; by the blocking caller inside its call
+  (doseq [call [:value :host-call]]
+    (testing call
+      (let [f (:failure (explore (value-scenario call :latch nil) {:bound 1 :pct-runs 0 :seed 1 :minutes 3}))
+            {:keys [outcome blocked]} (first (:violations f))]
+        (is (= :deadlock outcome) (pr-str (show (:violations f))))
+        (is (some #(re-find #"run_after" %) (nth (first blocked) 2))
+            "the blocked thread waits inside its own after-gate actions")))))
 (defclean :complete)
 (defclean :complete-1w)
 (defclean :release)
