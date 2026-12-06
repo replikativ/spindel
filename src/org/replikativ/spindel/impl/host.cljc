@@ -270,13 +270,14 @@
                   (recur)))))
      :cljs nil))
 (defn submit-release!
-  "Publishes T21 in the word: later submissions are refused at entry."
+  "Publishes T21 in the word, once, by the gate holder: one atomic add of a
+   bit no one else sets (a fetch-or), so it never retries against producers."
   [a]
   #?(:clj (let [^java.util.concurrent.atomic.AtomicLongArray a a]
-            (loop []
-              (let [v (.get a sub-slot)]
-                (when-not (.compareAndSet a sub-slot v (bit-or v sub-released)) (recur)))))
-     :cljs nil))
+            (when (zero? (bit-and (.get a sub-slot) sub-released))
+              (.getAndAdd a sub-slot sub-released)))
+     :cljs nil)
+  nil)
 (defn submit-close!
   "The finisher, under the gate: true when no submission is in flight, and
    the word is closed; else the finish is marked deferred (the last
