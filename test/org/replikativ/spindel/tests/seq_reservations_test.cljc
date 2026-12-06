@@ -13,10 +13,14 @@
             #?(:clj [org.replikativ.spindel.testing.verify :as verify])))
 
 (defn- then
-  "Calls `(k v)` with `h`'s settled value (`[:err e]` for an error)."
+  "Calls `(k v)` with `h`'s settled value (`[:err e]` for an error). CLJS:
+   on a later JS task, outside every world's turn, with the caller's world
+   current again."
   [h k]
   #?(:clj (k (try (sp/value h 3000 ::timeout) (catch Exception e [:err e])))
-     :cljs (sp/value-async h (fn [v err?] (k (if err? [:err v] v))))))
+     :cljs (let [w (sp/current-world)]
+             (sp/value-async h (fn [v err?]
+                                 (js/setTimeout #(sp/with-world w (k (if err? [:err v] v))) 0))))))
 
 (defn- in-world
   "Runs `(f w done)` with a fresh world; the test ends at `(done)`. JVM: a
