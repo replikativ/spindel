@@ -6384,7 +6384,12 @@
 ;; its creation item: [:create-link r L] (or [:create-link-top root L]),
 ;; then [:link-realize L 0 nil 0]. No realizer ever starts (no T12), so
 ;; `ready?` is true once the creation committed and `await` returns nil at
-;; once. Not shared: each world and each call has its own link.
+;; once. Not shared: each world and each call has its own link. In a
+;; computation run it is keyed at a site of its own (END-SITE, never a macro
+;; site, which is non-negative, nor the sources' -1), so an input switching
+;; between nil and a collection leaves the keys of later creations alone.
+
+(def ^:private ^:const END-SITE -2)
 
 (defn- ended-link? [x]
   (and (link? x) (== 1 (gl x rw/VERSION)) (nil? (g x rw/X-VALUE)) (nil? (nth (g x rw/X-REALIZE) 0))))
@@ -6407,7 +6412,7 @@
       (let [w (processing-world*)
             x (rv w (g r rw/R-OF))]
         (if (comp? x)
-          (let [key (creation-key! r -1)   ; §5.2: first, a rejected creation changes nothing
+          (let [key (creation-key! r END-SITE)   ; §5.2: first, a rejected creation changes nothing
                 old (adopt! w r x key ended-link?)
                 at (next-at! r)]
             (if old

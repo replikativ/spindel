@@ -1402,7 +1402,9 @@ They start no body.
 **Creation keys.** Each creation in a run (T1, T3, T4, a pull sequence)
 has a creation key. Outside `with-key` it is `(site, n)`: `n` counts the run's
 earlier creations at `site`, and is below 2^20. Body-created sources of every
-kind share one site. Inside `with-key k body` the key is `(site, K, n)`: `K` is
+kind share one site; the settled end of `nil` (C0) has a site of its own, so
+an input switching between `nil` and a collection leaves the keys of later
+creations unchanged. Inside `with-key k body` the key is `(site, K, n)`: `K` is
 the vector of the keys of the run's active `with-key` forms, outermost first;
 `n` counts the run's earlier creations with the same `site` and `K`. Keys are
 immutable values compared by value. `k` is evaluated once, before `body`.

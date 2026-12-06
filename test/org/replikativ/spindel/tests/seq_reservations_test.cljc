@@ -215,8 +215,8 @@
               at (fn [pred] (first (keep-indexed (fn [i x] (when (pred x) i)) its)))
               top (at #(and (= :create-link-top (first %)) (= l (nth % 2))))
               body (at #(and (= :create-link (first %)) (= m (nth % 2))))]
-          (is (= [:link-realize l 0] (subvec (nth its (inc top)) 0 3)) "the host creation, then its end")
-          (is (= [:link-realize m 0] (subvec (nth its (inc body)) 0 3)) "the body creation, then its end")
+          (is (= [:link-realize l 0 0 0] (nth its (inc top))) "the host creation, then its end (nil interned as 0)")
+          (is (= [:link-realize m 0 0 0] (nth its (inc body))) "the body creation, then its end")
           (is (not-any? #(and (= :link-demand (first %)) (#{l m} (second %))) its) "nothing demanded")
           (done))))))
 
@@ -234,3 +234,55 @@
              (is (sp/ready? p))
              (is (nil? (sp/value (sp/task (await p)) 3000 ::timeout)))))
          (finally (sp/release-world! w))))))
+
+#?(:clj
+   (deftest a-computation-readopts-its-settled-end
+     ;; re-entry of a computation re-adopts its end: the creation item names
+     ;; the same link and nothing realizes it again (replayed by the checked
+     ;; world after every commit)
+     (in-world
+      (fn [w done]
+        (let [s (sp/signal 0)
+              c (spin (let [v (iv/get-new (sp/track s))
+                            p (sp/sequence nil)]
+                        [v p]))
+              u (sp/observe! c (fn [_ _]))   ; held: its basis survives between runs
+              [_ p0] (sp/value c 3000 ::timeout)
+              l (link-id p0)
+              _ (sp/write! s 1)
+              [v1 p1] (sp/value c 3000 ::timeout)
+              its (items w)
+              creations (filterv #(and (= :create-link (first %)) (= l (nth % 2))) its)]
+          (is (= 1 v1))
+          (is (= l (link-id p1)) "the same link")
+          (is (= 2 (count creations)) "created, then readopted")
+          (is (= [[:link-realize l 0 0 0]] (filterv #(and (= :link-realize (first %)) (= l (second %))) its))
+              "realized once")
+          (u)
+          (done))))))
+
+#?(:clj
+   (deftest nil-and-a-collection-leave-later-keys-alone
+     ;; the end has a creation site of its own: an input flipping [] -> nil
+     ;; -> [] does not shift the positional keys of the sources created
+     ;; after it, so each is readopted as itself, with its value
+     (in-world
+      (fn [w done]
+        (let [in (sp/signal [])
+              c (spin (let [xs (iv/get-new (sp/track in))
+                            _ (sp/sequence xs)
+                            a (sp/signal :a0)
+                            b (sp/signal :b0)]
+                        [a b]))
+              u (sp/observe! c (fn [_ _]))   ; held: its basis survives between runs
+              [a b] (sp/value c 3000 ::timeout)
+              ida (link-id a) idb (link-id b)]
+          (sp/write! a :a1)
+          (sp/write! b :b1)
+          (doseq [x [nil []]]
+            (sp/write! in x)
+            (let [[a' b'] (sp/value c 3000 ::timeout)]
+              (is (= [ida idb] [(link-id a') (link-id b')]) (str "identities after " (pr-str x)))
+              (is (= [:a1 :b1] [(sp/value a' 1000 ::t) (sp/value b' 1000 ::t)]) (str "values after " (pr-str x)))))
+          (u)
+          (done))))))
