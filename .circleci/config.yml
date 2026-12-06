@@ -164,17 +164,17 @@ jobs:
           name: Formal model, proofs and engine-log oracle (formal/)
           command: cd formal && timeout 40m clojure -M:test
       - run:
-          name: Bounded fork/write schedules and generated engine oracle smoke
-          command: cd formal && timeout 15m clojure -M:oracle '{:fork-write? true}' '{:count 32 :seconds 300}'
-      - run:
-          name: Generated engine replay determinism smoke
-          command: cd formal && timeout 15m clojure -M:oracle '{:determinism? true :count 32 :seconds 300}'
-      - run:
-          name: Generated engine oracle smoke, retention-cycle pool
-          command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :count 16 :seconds 300}'
-      - run:
-          name: Generated engine determinism smoke, retention-cycle pool
-          command: cd formal && timeout 15m clojure -M:oracle '{:pool :cycle :determinism? true :count 16 :seconds 300}'
+          # One JVM for all oracle checks: loading the model kernel-checks its
+          # theorems, so a JVM per check re-proved everything each time. The
+          # checks run in order and the first divergence exits non-zero.
+          name: Fork/write schedules and generated engine oracle smokes (default and retention-cycle pools, with determinism)
+          command: >-
+            cd formal && timeout 40m clojure -M:oracle
+            '{:fork-write? true}'
+            '{:count 32 :seconds 300}'
+            '{:determinism? true :count 32 :seconds 300}'
+            '{:pool :cycle :count 16 :seconds 300}'
+            '{:pool :cycle :determinism? true :count 16 :seconds 300}'
 
 workflows:
   weekly-engine-checks:
