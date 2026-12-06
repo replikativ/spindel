@@ -1097,6 +1097,36 @@
         (is (true? (deref observer-saw 10000 ::none)) "the observer saw the late callback delivered")
         (is (true? (deref late 5000 false)))))))
 
+(deftest an-owner-s-completion-is-announced-after-its-owned-worlds
+  ;; A owns a born child C. A is released on one thread; C's publisher
+  ;; pauses right after it acknowledged A, while another drainer completes
+  ;; A. A waiter of A that returns sees C complete: an owner's completion
+  ;; is announced only after its owned worlds' (structured completion).
+  (let [a (core/world)
+        c (core/fork! a {:owner a})
+        orig-publish @#'engine/publish-close-outcome!
+        orig-kid-done @#'engine/kid-done!
+        c-publisher (atom nil)
+        paused (promise) go (promise)]
+    (with-redefs [engine/publish-close-outcome! (fn [state report owner-token w]
+                                                  (when (identical? w c) (reset! c-publisher (Thread/currentThread)))
+                                                  (orig-publish state report owner-token w))
+                  engine/kid-done! (fn [t reason async?]
+                                     (let [r (orig-kid-done t reason async?)]
+                                       (when (identical? (Thread/currentThread) @c-publisher)
+                                         (reset! c-publisher nil)
+                                         (deliver paused true)
+                                         (deref go 5000 nil))
+                                       r))]
+      (let [releasing (future (core/release-world! a))
+            waiter (future (let [r (core/await-complete a 5000 ::timeout)]
+                             [r (core/complete? c)]))]
+        (is (deref paused 5000 false) "C's publisher paused right after acknowledging A")
+        (is (= [true true] (deref waiter 5000 ::hung)) "A announced: C is complete")
+        (deliver go true)
+        (deref releasing 5000 nil)
+        (is (core/complete? c))))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs

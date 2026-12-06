@@ -8074,29 +8074,30 @@
 (declare notify-close-observers!)
 
 (defn- publish-close-outcome!
-  "Engine lane: publishes the terminal report (later subscribers are told at
-   once), acknowledges the owner, whose turn is scheduled, never run on this
-   thread, and delivers the engine's own subscribers (`EngineAfter`: a
-   finalizer's close join through the built-in adapter, which enqueues and
-   hands off). Returns the public observers to notify
-   (`notify-close-observers!`, in the action lane: after the
-   acknowledgement, as a child subscriber may wait for that owner). Last,
-   after the report is out and the owner acknowledged, completion is
-   announced (H2, `announce-completion!`: read by the public `complete?`,
+  "Engine lane, in this order: publishes the terminal report (later
+   subscribers are told at once); delivers the engine's own close
+   subscribers (`EngineAfter`: a finalizer's close join through the
+   built-in adapter, which enqueues and hands off); announces completion
+   (H2, `announce-completion!`: read by the public `complete?`,
    await-complete's fast path and registrations), taking the completion
-   subscriptions in the same step; later ones are delivered at once by
-   their own gate. Engine waits taken are delivered here; the public
-   callbacks are returned too: [observers callbacks]."
+   subscriptions in the same step (later ones are delivered at once by
+   their own gate) and delivering the engine waits taken; then
+   acknowledges the owner, whose turn is scheduled, never run on this
+   thread. Announced before the acknowledgement: an owner's completion is
+   announced only after its owned worlds' (structured completion). Returns
+   the public observers and completion callbacks for the action lane:
+   [observers callbacks] (after the acknowledgement, as a child subscriber
+   may wait for that owner)."
   [state report owner-token w]
   (let [[pending _] (reset-vals! state {:outcome report})
         subs (:subscribers pending)
         engine? (fn [[_ cb]] (instance? EngineAfter cb))]
-    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
     (notify-close-observers! (filter engine? subs) report)
     (let [taken (announce-completion! w)]
       (doseq [[live cb] taken]
         (when (and (engine? [live cb]) (hs/flag-cas! live true false))
           (isolated! "completion wait" cb)))
+      (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
       [(into [] (remove engine?) subs) (into [] (remove engine?) taken)])))
 
 (defn- notify-completion!

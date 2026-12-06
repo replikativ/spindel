@@ -1217,8 +1217,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       the publication step of the world's terminal close. The announcement
       is one atomic transition of the world's completion registrations,
       from the pending list to "announced". It happens in the engine lane
-      after the report, the verify commit and the owner acknowledgement,
-      and it takes the pending list in the same step. `await-complete` and
+      after the report and the verify commit, and before the owner
+      acknowledgement: an owner's completion is announced only after its
+      owned worlds' completions (structured completion). It takes the
+      pending list in the same step. `await-complete` and
       the engine's other completion waits taken are delivered right there,
       in the engine lane. The public `on-complete` callbacks taken run in
       the action lane, after the close observers. A registration that
