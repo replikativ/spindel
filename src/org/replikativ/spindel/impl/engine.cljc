@@ -3930,19 +3930,20 @@
   [fam event]
   (swap! (:handle-events fam) conj event))
 
-(deftype ^:no-doc Creation [^long hid refused])
+(deftype ^:no-doc Creation [^long hid ^objects refused])
 #?(:clj (doseq [v [#'->Creation]] (alter-meta! v assoc :no-doc true)))
 
 (defn- creation!
   "Verify mode: the identity and disposition (refused or not) of top handle
-   `h`'s creation, the command probe's :unbound evidence (§4.4). It is kept
-   apart from the handle: a pending ref or alias that links it must not
-   retain the handle's cell, whose carrier ends the generation."
+   `h`'s creation, the command probe's :unbound evidence (§4.4): `refused`
+   holds the refusal's stamp once it was refused. It is kept apart from the
+   handle: a pending ref or alias that links it must not retain the
+   handle's cell, whose carrier ends the generation."
   [w h]
   (let [^objects cell (.-cell ^Handle h)
         hid (intern-identity! w h)]
     (lt/locked #(or (:creation (aget cell 2))
-                    (let [c (Creation. hid (hs/flag false))]
+                    (let [c (Creation. hid (object-array 1))]
                       (aset cell 2 (assoc (aget cell 2) :creation c))
                       c)))))
 
@@ -3953,9 +3954,13 @@
   [w h]
   (when (logging? w)
     (let [^Creation c (creation! w h)
-          st (rw/locking-row (.-cell ^Handle h)
-                             (hs/flag-set! (.-refused c) true)
-                             (verify-stamp! (g w rw/W-FAMILY)))]
+          ;; the stamp and the mark together, under the record's monitor,
+          ;; which the probe's read takes too (`unbound-evidence`)
+          ^objects m (.-refused c)
+          st (rw/locking-row m
+                             (let [st (verify-stamp! (g w rw/W-FAMILY))]
+                               (aset m 0 (or st :refused))
+                               st))]
       (when st (handle-event! (g w rw/W-FAMILY) [:h-refused (.-hid c) st])))))
 
 (defn- bind-alias!
@@ -4229,11 +4234,16 @@
   (when (logging? w) (object-array 4)))
 
 (defn- unbound-evidence
-  "The creation that binds `h`: its handle's identity, and whether it was
-   refused (:refused) or has not committed (:pending)."
-  [w ^Handle h]
-  (let [^Creation c (or (:creation (aget ^objects (.-cell h) 2)) (creation! w h))]
-    [(.-hid c) (if (hs/flag? (.-refused c)) :refused :pending)]))
+  "The creation that binds `h`: its handle's identity, and whether at the
+   probe's stamp `s` it was refused (:refused) or had not committed
+   (:pending). A refusal stamped after `s` is :pending: read under the
+   record's monitor, the refusal either precedes this read (its stamp is
+   compared) or takes its stamp after `s`."
+  [w ^Handle h s]
+  (let [^Creation c (or (:creation (aget ^objects (.-cell h) 2)) (creation! w h))
+        ^objects m (.-refused c)
+        r (rw/locking-row m (aget m 0))]
+    [(.-hid c) (if (and r (or (not (number? r)) (nil? s) (< (long r) (long s)))) :refused :pending)]))
 
 (defn- lineage-evidence
   "Why row `x` of family `fam` is outside `w`'s lineage: the families'
@@ -4266,7 +4276,7 @@
       (handle-event! fam [:h-probe (aget ^objects ev 0) (aget ^objects ev 1)]))
     (cond
       (identical? released-slot x) :released-handle
-      (nil? x) (do (when ev (aset ^objects ev 2 (unbound-evidence w h))) :unbound)
+      (nil? x) (do (when ev (aset ^objects ev 2 (unbound-evidence w h (aget ^objects ev 1)))) :unbound)
       :else
       (let [home? (identical? w (anchor-world h))]
         (if-not (or home? (and (identical? fam (g w rw/W-FAMILY)) (inherited? w x)))
@@ -9065,6 +9075,10 @@
         id (or reserved-id (alloc-id! b))]
     (share-token! b)
     (s! c rw/ID id)
+    ;; verify mode: the instance reads through the basis's lineage, so its
+    ;; fork cuts are the basis's, which its :lineage refusals name (§4.4)
+    (when-let [es (:handle-events (g c rw/W-FAMILY))]
+      (swap! es conj [:h-fork id (mapv (fn [l] [(nth l 0) (nth l 1)]) (g c rw/W-LINEAGE))]))
     (s! c rw/W-EPOCH (rw/epoch id 0 (g c rw/W-FAMILY)))
     (s! c rw/W-FWD {})
     (s! c rw/W-TOKENS nil)

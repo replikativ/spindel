@@ -11,7 +11,14 @@
 ;;   write! whose handle is released just after the probe's snapshot (forced inside the item): committed, its
 ;;     probe stamp below the flip's
 ;;   deliver! on a handle whose creation is still queued, run by the gate holder: refused-local :unbound :pending
+;;   swap! whose updater throws after the probe accepted: no commit, no refusal, `[:h-abort hid s]`
+;;   a task parks at a savepoint; a signal `late` is created after; the instance resumes the task, which
+;;     writes `late` (created after the instance's cut)
 ;; In :right: a body writes `sl` (left's row, never inherited): refused-local :lineage.
+;; In :inst (the savepoint's instance): the resumed write of `late`: refused-local :lineage, the instance's cuts
+;;   being the basis's.
+;; In :third = (fork! root): T21 queued before a signal creation (refused, its handle unbound for good); a
+;;   sleeping task's finalizer (cancelled by T21) then writes that handle: refused-local :unbound :refused.
 ;;
 ;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id}} :handle-events [...]}.
 ;; From the worktree root (one -Xmx1g JVM):
@@ -19,7 +26,7 @@
 (ns samples-commands
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]
-            [org.replikativ.spindel.core :as core :refer [task spin]]
+            [org.replikativ.spindel.core :as core :refer [task spin await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -50,6 +57,7 @@
     (let [d (core/deferred) st (core/stream) sem (core/semaphore 1) s (core/signal 0)
           d2 (core/deferred) keep2 (core/in-world r d2)
           keep-s (core/in-world r s)
+          keep2-s (core/signal 0)
           left (core/fork! r)
           sl (core/signal left 0)
           right (core/fork! r)]
@@ -78,14 +86,45 @@
              (finally (hs/unlock! lk)))
         (#'impl/process! r))
       (swap! out assoc :lineage (core/value (core/with-world right (task (core/write! sl 1))) 2000 ::timeout))
+      (swap! out assoc :abort (try (swap! keep2-s (fn [_] (throw (ex-info "updater" {})))) (catch Exception e (ex-message e))))
+      (let [pubs (atom [])
+            late (atom nil)
+            _ (core/install-handlers! r {:sp (fn [p] (swap! pubs conj p))})
+            t (task (do (core/savepoint :sp nil) (core/write! @late 1)))]
+        (assert (wait-until #(seq @pubs)))
+        (reset! late (core/signal r 0))
+        (core/value (core/signal r 0) 200 nil)
+        (let [i (core/instantiate (first @pubs))]
+          (core/activate! i :go)
+          (swap! out assoc :inst [i (try (core/value (core/in-world i t) 2000 ::timeout) (catch Exception e (:type (ex-data e))))])))
+      (let [third (core/fork! r)
+            hbox (atom nil)
+            started (promise)
+            _ (core/with-world third (task (try (deliver started true) (core/sleep 60000)
+                                                (finally (swap! out assoc :unbound-refused (core/write! @hbox 1))))))
+            _ (deref started 2000 nil)
+            lk (rw/g third rw/W-LOCK)]
+        (hs/lock! lk)
+        (try (let [rel (future (core/release-world! third))]
+               (assert (wait-until #(= 1 (queued third))))
+               (reset! hbox (deref (future (core/signal third 0))))
+               (assert (= 2 (queued third)))
+               (swap! out assoc :third third :rel rel))
+             (finally (hs/unlock! lk)))
+        (#'impl/process! third)
+        (assert (wait-until #(contains? @out :unbound-refused))))
       (core/value (core/signal 0) 200 nil)
       (Thread/sleep 100)
       (let [rl (verify/log r)
             spec {:root {:log rl :kind :root :engine-id (core/world-id r)}
                   :left {:log (verify/log left) :kind :fork-host :from :root :at (fork-at rl 0) :engine-id (core/world-id left)}
-                  :right {:log (verify/log right) :kind :fork-host :from :root :at (fork-at rl 1) :engine-id (core/world-id right)}}]
+                  :right {:log (verify/log right) :kind :fork-host :from :root :at (fork-at rl 1) :engine-id (core/world-id right)}
+                  :inst {:log (verify/log (first (:inst @out))) :kind :instance :from :root
+                         :at (first (keep-indexed (fn [i e] (when (= [:arm :savepoint] [(first (:item e)) (nth (:item e) 2 nil)]) i)) rl))
+                         :engine-id (core/world-id (first (:inst @out)))}
+                  :third {:log (verify/log (:third @out)) :kind :fork-host :from :root :at (fork-at rl 2) :engine-id (core/world-id (:third @out))}}]
         (spit path (with-out-str (clojure.pprint/pprint {:spec spec :handle-events (verify/handle-events r)})))
-        (prn :outcomes @out)
+        (prn :outcomes (dissoc @out :third :rel))
         (prn :divergences @acc)
         (prn :refused (for [[k {:keys [log]}] spec, e log :when (false? (:accepted e))] [k (:item e) (:reason e)]))
         (core/release-world! left) (core/release-world! right)))))

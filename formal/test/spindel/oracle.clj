@@ -1629,15 +1629,19 @@
 ;;   [:h-refused hid s]               hid's creation was refused: it never binds
 ;;   [:h-probe hid s]                 a command's probe of hid
 ;;   [:h-unlogged hid s]              the probe's command committed on a row Rule R removed: no item (Z#40)
+;;   [:h-abort hid s]                 the probe accepted, then the swap's updater threw: no commit, no refusal
 ;; and the evidence sits in the journals:
 ;;   :probe [hid s binding]          an accepted command (binding [creator row]), or a row or own-state refusal
 ;;                                   after its probe (binding nil for :kind and :removed)
 ;;   [:refused-local item reason hid s evidence]     a handle-local refusal (replay skips it without re-syncing):
 ;;     :released-handle  -                           a flip of hid came first
-;;     :unbound          [creation state]            :pending: not bound yet, :refused: refused for good
+;;     :unbound          [creation state]            at the probe's stamp: :pending, neither bound nor refused;
+;;                                                   :refused, its creation's refusal stamped before it
 ;;     :lineage          [row-family world-family creator row cuts]   the row is outside the deciding world
-;; Every probe is answered by exactly one entry, and every entry names a probe. This pass never re-syncs a
-;; replayed model; nil when the evidence agrees.
+;; Every probe is answered by exactly one entry, and every entry names a probe. Each claim is compared with the
+;; records at the probe's stamp: the row a refusal names with the handle's binding, an :unbound state with the
+;; creation's binding and refusal stamps, and every outcome but :released-handle with the absence of an earlier
+;; flip. This pass never re-syncs a replayed model; nil when the evidence agrees.
 
 (defn- inherited-by?
   "Whether a world with id `world` and fork `cuts` ([ancestor cut] ..., nearest first) inherits row `row` created
@@ -1656,7 +1660,7 @@
   (let [of (fn [t] (filter #(= t (first %)) events))
         flips (into {} (map (fn [[_ hid s]] [hid s])) (reverse (of :h-release)))
         binds (group-by second (of :h-bind))
-        refused (into #{} (map second) (of :h-refused))
+        refused (into {} (map (fn [[_ hid s]] [hid s])) (of :h-refused))
         creates (into #{} (map second) (of :h-create))
         aliases (into {} (map (fn [[_ hid c]] [hid c])) (of :h-alias))
         families (into #{} (map second) (of :h-family))
@@ -1664,7 +1668,8 @@
         probes (frequencies (map (fn [[_ hid s]] [hid s]) (of :h-probe)))
         bound-at (fn [hid s] (last (filter (fn [[_ _ bs]] (< bs s)) (binds hid))))
         ;; a commit that is no item of the log (Z#40, a removed row) answers its probe by an event
-        answered (volatile! (frequencies (map (fn [[_ hid s]] [hid s]) (of :h-unlogged))))
+        ;; so does a swap whose updater threw after the probe accepted
+        answered (volatile! (frequencies (map (fn [[_ hid s]] [hid s]) (concat (of :h-unlogged) (of :h-abort)))))
         answer! (fn [fail hid s]
                   (vswap! answered update [hid s] (fnil inc 0))
                   (when-not (probes [hid s]) (fail {:event :probe-unknown :hid hid :stamp s})))
@@ -1686,8 +1691,11 @@
                           (and accepted (not= brow (second item))) (fail {:event :binding-row :binding binding}))))))
 
               (= :refused-local (first item))
-              (let [[_ _ reason hid s evidence] item]
+              (let [[_ it reason hid s evidence] item
+                    f (flips hid)]
                 (or (answer! fail hid s)
+                    (when (and (not= reason :released-handle) f (< f s))
+                      (fail {:event :refused-after-release :reason reason :flip f :stamp s}))
                     (case reason
                       :released-handle
                       (let [f (flips hid)]
@@ -1698,14 +1706,22 @@
                           (not (creates creation)) (fail {:event :unbound-creation :creation creation})
                           (not (or (= hid creation) (= creation (aliases hid))))
                           (fail {:event :unbound-handle :hid hid :creation creation})
-                          (= state :pending) (when (or (bound-at creation s) (bound-at hid s))
-                                               (fail {:event :unbound-pending :binds (binds creation) :stamp s}))
-                          (= state :refused) (when-not (refused creation) (fail {:event :unbound-refused :creation creation}))
+                          (= state :pending) (when (or (bound-at creation s) (bound-at hid s)
+                                                       (some-> (refused creation) (< s)))
+                                               (fail {:event :unbound-pending :binds (binds creation)
+                                                      :refused (refused creation) :stamp s}))
+                          (= state :refused) (when-not (some-> (refused creation) (< s))
+                                               (fail {:event :unbound-refused :creation creation
+                                                      :refused (refused creation) :stamp s}))
                           :else (fail {:event :unbound-evidence :evidence evidence})))
                       :lineage
                       (let [[row-family world-family creator row cuts] evidence
-                            parent (some-> from family :engine-id)]
+                            parent (some-> from family :engine-id)
+                            [_ _ _ bc brow :as b] (bound-at hid s)]
                         (cond
+                          ;; the row is the handle's, as bound before the probe, and the one the item names
+                          (not= [creator row] [bc brow]) (fail {:event :lineage-row :evidence evidence :recorded b})
+                          (not= row (second it)) (fail {:event :lineage-item :evidence evidence})
                           (not (and (= row-family world-family) (families world-family)))
                           (fail {:event :lineage-family :evidence evidence})
                           (not= (vec cuts) (vec (get forks engine-id [])))
