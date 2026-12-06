@@ -465,6 +465,90 @@
         (is (not (core/released? c)) "the child was not closed")
         (is (= 10 (core/value (core/in-world c s) 1000 ::timeout)) "the child keeps its change")))))
 
+;; ---------------------------------------------------------------------------
+;; T21 finish reservation: an item admitted before a release always runs
+;; before the world finishes, and decides under the ordinary T21 rules
+
+(defn- finished? [w] (boolean (aget ^objects w (int rw/W-FINISHED))))
+(defn- finish-deferred? [w]
+  (not (zero? (bit-and (.get ^java.util.concurrent.atomic.AtomicLong (aget ^objects w (int rw/W-SUBMITTING)))
+                       hs/sub-want))))
+(defn- within-5s [p] (let [t (+ (System/nanoTime) 5000000000)]
+                       (loop [] (cond (p) true (< (System/nanoTime) t) (do (Thread/sleep 1) (recur)) :else false))))
+(defn- row-id [h] (aget ^objects (row h) (int rw/ID)))
+
+(defn- release-after-admission
+  "Runs `(f)` with world `c` released on another thread right after `c`'s
+   next host admission passed (admission and enqueue are separate steps):
+   the release's turn tried to finish `c` and deferred it for the
+   submission. Then `c` finishes once the item ran."
+  [c f]
+  (let [admit @#'engine/admit-world!
+        armed (atom true)
+        v (with-redefs [engine/admit-world!
+                        (fn [w]
+                          (admit w)
+                          (when (and (identical? w c) (compare-and-set! armed true false))
+                            @(future (core/release-world! c))
+                            (is (within-5s #(finish-deferred? c)) "the finish waits for the admitted item")
+                            (is (not (finished? c)))))]
+            (f))]
+    (is (not @armed) "the race was forced")
+    (is (within-5s #(finished? c)) "the world finishes after the item")
+    v))
+
+(defn- refused-entries [w op]
+  (filterv #(and (= op (first (:item %))) (false? (:accepted %))) (verify/log w)))
+
+(deftest a-write-admitted-before-a-release-is-refused-in-its-item
+  ;; T21/H2: the write passed admission before the release; it runs before
+  ;; the world finishes and is refused in its item (a refused journal
+  ;; entry, no state change), never resolved through relinquished lineage
+  (doseq [inline? [true false]]
+    (testing (if inline? "inline: the caller runs the item" "queued: the drainer runs the item")
+      (let [r (core/world {:verify? true :inline? inline?})
+            s (core/with-world r (core/signal 0))
+            c (core/fork! r {:owner r})
+            hc (core/in-world c s)]
+        (is (= 1 (release-after-admission c #(core/write! hc 1))))
+        (is (= [[:write (row-id s)]] (mapv #(vec (take 2 (:item %))) (refused-entries c :write))))
+        (is (= 0 (core/value s 1000 ::timeout)))))))
+
+(deftest a-handle-drop-admitted-before-a-release-is-refused-in-its-item
+  ;; T19 by hand: the last alias of an own row spends its generation, and
+  ;; its :handle-drop passed admission before the release; T21 revoked the
+  ;; count meanwhile, so the item is a refused :handle-drop entry
+  (let [r (core/world {:verify? true})
+        c (core/fork! r {:owner r})
+        h (core/with-world c (core/signal 0))]
+    (release-after-admission c #(core/release! h))
+    (is (= [[:handle-drop (row-id h)]] (mapv :item (refused-entries c :handle-drop))))))
+
+(deftest replies-and-release-callbacks-of-items-admitted-before-a-release
+  (testing "swap-world!: the update runs and the caller gets its reply"
+    (let [r (core/world {:inline? false})
+          c (core/fork! r {:owner r})]
+      (is (= {:k 1} (release-after-admission c #(deref (future (core/swap-world! c assoc :k 1)) 5000 ::timeout))))))
+  (testing "two-world item: the caller gets its reply"
+    (let [r (core/world {:inline? false})
+          a (core/fork! r {:owner r})
+          b (core/fork! r {:owner r})]
+      ;; a decided reply: moved, refused, or the release refusal
+      (let [v (release-after-admission a #(deref (future (try (core/transfer! b a)
+                                                              (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                                                 5000 ::timeout))]
+        (is (or (boolean? v) (:spindel/released v)) (str v)))))
+  (doseq [[op subscribe] [[:observe! core/observe!] [:value-async core/value-async]]]
+    (testing (str (name op) ": the callback receives the release")
+      (let [r (core/world {:inline? false})
+            s (core/with-world r (core/signal 0))
+            c (core/fork! r {:owner r})
+            p (promise)]
+        (release-after-admission c #(subscribe (core/in-world c s) (fn [v err?] (deliver p [v err?]))))
+        (let [[v err?] (deref p 5000 [::timeout])]
+          (is (true? err?))
+          (is (:spindel/released (ex-data v)) (str v)))))))
+
 (deftest merge-watches-run-after-the-batch-and-child-close-request
   (let [parent (core/world)]
     (core/with-world parent

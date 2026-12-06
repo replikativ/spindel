@@ -443,6 +443,7 @@
      (s! w rw/W-SCHEDULED (hs/flag false))
      (s! w rw/W-SEALED (hs/flag false))
      (s! w rw/W-ADMITTING (hs/kids))
+     (s! w rw/W-SUBMITTING (hs/submissions))
      (s! w rw/W-EXEC (or executor (hs/executor)))
      (s! w rw/W-INLINE (boolean inline?))
      (s! w rw/W-BUDGET (long budget))
@@ -5731,61 +5732,102 @@
       (throw (if (g w rw/W-RELEASED) (released-ex) (shut-ex w))))))
 
 #?(:clj
+   (defn- poke!
+     "A turn of `w` is due although nothing may be queued (a deferred finish
+      whose last reservation left): an empty item, handed off unless this
+      thread holds the gate (the holder hands off after it)."
+     [w]
+     (hs/mpsc-add! (ingress w) (fn [] nil))
+     (when-not (hs/held? (g w rw/W-LOCK)) (handoff! w))))
+
+#?(:clj
+   (defn- unreserve!
+     "Ends a submission's finish reservation (`reserve!`)."
+     [w]
+     (when (hs/submit-leave! (g w rw/W-SUBMITTING)) (poke! w))))
+
+#?(:clj
+   (defn- reserve!
+     "T21 (H2): a host submission of `w` from a thread that does not hold its
+      gate is visible to the finisher from before its release check until it
+      is queued or holds the gate (`unreserve!`), so an admitted item always
+      runs before the world finishes and decides under the ordinary T21 rules
+      (refused with its journal entry, its reply delivered). Admission
+      refused: nothing stays reserved. A world that finished meanwhile
+      refuses as released."
+     [w]
+     (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex)))
+     (try (admit-world! w)
+          (catch Throwable t (unreserve! w) (throw t)))))
+
+#?(:clj
    (defmacro ^:no-doc ingress-body
      "The body of host!/internal!: `admit?` is a literal, so the release
       check folds away for internal items. On the JVM a thread inside
       `without-inline-turns` that holds no gate takes the non-inline branch
-      (D, H2)."
+      (D, H2), and an admitted submission from a thread that does not hold
+      the gate holds a finish reservation until it is queued or holds the
+      gate (`reserve!`)."
      [w f admit?]
      (let [w' (gensym "w") f' (gensym "f") lk (gensym "lk") prev (gensym "prev")
-           v (gensym "v") l (gensym "l") cs (gensym "cs")
-           inline (if (rw/cljs? &env)
+           v (gensym "v") l (gensym "l") cs (gensym "cs") r (gensym "r")
+           cljs? (rw/cljs? &env)
+           inline (if cljs?
                     `(g ~w' rw/W-INLINE)
-                    `(and (g ~w' rw/W-INLINE) (inline-turns?)))]
+                    `(and (g ~w' rw/W-INLINE) (inline-turns?)))
+           ;; JS: a submission runs to its enqueue uninterrupted
+           leave (if cljs? nil `(when ~r (unreserve! ~w')))]
        `(let [~w' ~w ~f' ~f ~lk (g ~w' rw/W-LOCK)]
-          (when ~admit? (admit-world! ~w'))
-          (cond
-            (hs/held? ~lk) (if (identical? ~w' (processing-world*))
-                             (~f')
-                             (let [~prev (enter-world! ~w')]
-                               (try (first-entry! ~w') (~f') (finally (leave-world! ~prev)))))
-            ;; Fast path: the gate is free and, checked under it, nothing is
-            ;; queued, so running the item now keeps FIFO order without an
-            ;; ingress node. Queued items precede it (H1): it is enqueued
-            ;; behind them and this thread runs the ordinary turn.
-            (and ~inline (hs/try-lock! ~lk))
-            (if (hs/mpsc-empty? (ingress ~w'))
-              (let [~prev (enter-world! ~w')
-                    ~v (try (s! ~w' rw/W-DRAINING true)
-                            (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
-                              (turn-after-item! ~w')
-                              ~v)
-                            (finally
-                              (let [~l (g ~w' rw/W-AFTER)]
-                                (if (zero? (acount ~l))
-                                  (do (hs/unlock! ~lk) (leave-world! ~prev))
-                                  (let [~cs (take-after! ~w')]
-                                    (hs/unlock! ~lk) (leave-world! ~prev)
-                                    ;; the next drain first: after-gate work may
-                                    ;; block this thread (process-held!)
-                                    (try (handoff! ~w') (finally (run-after! ~cs))))))
-                              ;; also when the item throws: a drainer that lost
-                              ;; the gate meanwhile relies on this handoff (H2)
-                              (handoff! ~w')))]
-                ~v)
-              (let [st# (volatile! :open)]
-                (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
-                (process-held! ~w' ~lk)
-                (own-result! st#)))
-            ~inline
-            (let [st# (volatile! :open)]
-              (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
-              (process! ~w')
-              (own-result! st#))
-            :else
-            (do (hs/mpsc-add! (ingress ~w') ~f')
-                (handoff! ~w')
-                nil))))))
+          (if (hs/held? ~lk)
+            (do (when ~admit? (admit-world! ~w'))
+                (if (identical? ~w' (processing-world*))
+                  (~f')
+                  (let [~prev (enter-world! ~w')]
+                    (try (first-entry! ~w') (~f') (finally (leave-world! ~prev))))))
+            (let [~r ~(if cljs?
+                        `(when ~admit? (admit-world! ~w') false)
+                        `(when ~admit? (reserve! ~w') true))]
+              (cond
+                ;; Fast path: the gate is free and, checked under it, nothing is
+                ;; queued, so running the item now keeps FIFO order without an
+                ;; ingress node. Queued items precede it (H1): it is enqueued
+                ;; behind them and this thread runs the ordinary turn.
+                (and ~inline (hs/try-lock! ~lk))
+                (do ~leave
+                    (if (hs/mpsc-empty? (ingress ~w'))
+                      (let [~prev (enter-world! ~w')
+                            ~v (try (s! ~w' rw/W-DRAINING true)
+                                    (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                                      (turn-after-item! ~w')
+                                      ~v)
+                                    (finally
+                                      (let [~l (g ~w' rw/W-AFTER)]
+                                        (if (zero? (acount ~l))
+                                          (do (hs/unlock! ~lk) (leave-world! ~prev))
+                                          (let [~cs (take-after! ~w')]
+                                            (hs/unlock! ~lk) (leave-world! ~prev)
+                                            ;; the next drain first: after-gate work may
+                                            ;; block this thread (process-held!)
+                                            (try (handoff! ~w') (finally (run-after! ~cs))))))
+                                      ;; also when the item throws: a drainer that lost
+                                      ;; the gate meanwhile relies on this handoff (H2)
+                                      (handoff! ~w')))]
+                        ~v)
+                      (let [st# (volatile! :open)]
+                        (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                        (process-held! ~w' ~lk)
+                        (own-result! st#))))
+                ~inline
+                (let [st# (volatile! :open)]
+                  (hs/mpsc-add! (ingress ~w') (own-item ~f' st#))
+                  ~leave
+                  (process! ~w')
+                  (own-result! st#))
+                :else
+                (do (hs/mpsc-add! (ingress ~w') ~f')
+                    ~leave
+                    (handoff! ~w')
+                    nil))))))))
 
 (defn- ingress* [w f admit?]
   (ingress-body w f admit?))
@@ -6747,9 +6789,17 @@
   [w f]
   (require-world :send-world w)
   (admit-host-domain! w true)
-  (when (g w rw/W-RELEASED) (throw (released-ex)))
-  (when (g w rw/W-SHUT) (throw (shut-ex w)))
-  (hs/mpsc-add! (g w rw/W-INGRESS) f)
+  ;; JVM: a finish reservation from the release check to the enqueue
+  ;; (`reserve!`), unless this thread holds the gate
+  #?(:clj (let [r (not (hs/held? (g w rw/W-LOCK)))]
+            (when r (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex))))
+            (try (when (g w rw/W-RELEASED) (throw (released-ex)))
+                 (when (g w rw/W-SHUT) (throw (shut-ex w)))
+                 (hs/mpsc-add! (g w rw/W-INGRESS) f)
+                 (finally (when r (unreserve! w)))))
+     :cljs (do (when (g w rw/W-RELEASED) (throw (released-ex)))
+               (when (g w rw/W-SHUT) (throw (shut-ex w)))
+               (hs/mpsc-add! (g w rw/W-INGRESS) f)))
   (if (holding-gate?)
     (when-not (identical? w (processing-world*)) (aadd! (g (processing-world*) rw/W-AFTER) w))
     (handoff! w))
@@ -8138,8 +8188,16 @@
              (nil? (g w rw/W-WAITING-FINALIZERS))
              (not (work-pending? w))
              (let [a (g w rw/W-ARMED)] (or (nil? a) (zero? (hs/oset-count a)))))
-    (finish-token! w)
-    (relinquish-lineage! w)))
+    ;; T21: not while a host submission is between its release check and
+    ;; its enqueue (`reserve!`); the last one to leave schedules a turn,
+    ;; whose end comes back here. Queued work is checked again once
+    ;; closed: an item enqueued before the close runs first.
+    (let [a (g w rw/W-SUBMITTING)]
+      (when (hs/submit-close! a)
+        (if (work-pending? w)
+          (hs/submit-reopen! a)
+          (do (finish-token! w)
+              (relinquish-lineage! w)))))))
 
 (defn- finish-metadata! [w]
   (when (and (g w rw/W-RELEASED) (not (g w rw/W-META-CLOSED))
@@ -8396,6 +8454,7 @@
      (s! c rw/W-MBASE nil)
      (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
      (s! c rw/W-ADMITTING (hs/kids))
+     (s! c rw/W-SUBMITTING (hs/submissions))
      (s! c rw/W-MPARENT nil)
      (when-let [reg (g w rw/W-REG)]
       ;; verify mode: the child's registry holds the rows as they are at the
@@ -8478,6 +8537,7 @@
     (s! c rw/W-MBASE nil)
     (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
     (s! c rw/W-ADMITTING (hs/kids))
+    (s! c rw/W-SUBMITTING (hs/submissions))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
       (s! c rw/W-REG (hs/mcopy reg))
@@ -8682,8 +8742,12 @@
        (let [p (promise)
              item (fn item []
                     (if (nested-entry?)
-                      (aadd! (g (aget (ctx) 4) rw/W-AFTER)
-                             (fn [] (hs/mpsc-add! (ingress lo) item) (handoff! lo)))
+                      ;; queued again after the outer gate: reserved meanwhile,
+                      ;; so `lo` does not finish before the item runs (T21);
+                      ;; `lo` is in its turn here, so it has not finished
+                      (do (hs/submit-enter! (g lo rw/W-SUBMITTING))
+                          (aadd! (g (aget (ctx) 4) rw/W-AFTER)
+                                 (fn [] (hs/mpsc-add! (ingress lo) item) (unreserve! lo) (handoff! lo))))
                       (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))))]
          (require-world op lo)
          (admit-host-domain! lo false)

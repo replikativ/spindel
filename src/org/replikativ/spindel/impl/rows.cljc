@@ -269,7 +269,8 @@
 (def ^:const W-PURPLE-SPARE 76) ; the empty list W-PURPLE is swapped with at a cycle pass (never inherited)
 (def ^:const W-RR-SCRATCH 77) ; Rule R's reusable search memo and stack, local to the world (never inherited)
 (def ^:const W-RQ-SPARE 78) ; the empty list W-RQ is swapped with at a Rule R round (never inherited)
-(def ^:const W-SIZE 79)
+(def ^:const W-SUBMITTING 79) ; T21 finish reservation: host submissions between their release check and their enqueue (hs/submissions)
+(def ^:const W-SIZE 80)
 
 ;; Scope
 (def ^:const S-PARENT 2)

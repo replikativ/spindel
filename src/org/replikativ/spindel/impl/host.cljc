@@ -195,6 +195,51 @@
      :cljs (aset k 0 (+ (aget k 0) d))))
 (defn kids-count [k]
   (if k #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong k) :cljs (aget k 0)) 0))
+;; T21 finish reservation: the host submissions of a world between their
+;; release check and their enqueue (or the gate), one atomic word. The count
+;; is in the low bits; `sub-want` marks a finish deferred for them, and
+;; `sub-closed` a finish that went ahead (later submissions are refused).
+;; Every transition is one read-modify-write of the word, so a submission
+;; and the finisher are ordered (no release flag read outside the gate).
+;; JS runs a submission to its enqueue without interruption: no word.
+(def ^:const sub-want 0x2000000000000000)
+(def ^:const sub-closed 0x4000000000000000)
+(def ^:const sub-count 0x1fffffffffffffff)
+(defn submissions [] #?(:clj (java.util.concurrent.atomic.AtomicLong.) :cljs nil))
+#?(:clj
+   (defn submit-leave!
+     "Ends a reservation: true when it was the last one a deferred finish
+      waited for; the caller then schedules a turn of the world."
+     [^java.util.concurrent.atomic.AtomicLong a]
+     (let [v (.decrementAndGet a)]
+       (and (== v sub-want) (.compareAndSet a sub-want 0)))))
+#?(:clj
+   (defn submit-enter!
+     "Reserves a submission; false (nothing reserved) once the world finished."
+     [^java.util.concurrent.atomic.AtomicLong a]
+     (if (zero? (bit-and (.incrementAndGet a) sub-closed))
+       true
+       (do (submit-leave! a) false))))
+(defn submit-close!
+  "The finisher, under the gate: true when no submission is in flight, and
+   the word is closed; else the finish is marked deferred (the last
+   submission to leave schedules a turn) and false."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong a a]
+            (loop []
+              (let [v (.get a)]
+                (if (zero? (bit-and v sub-count))
+                  (if (.compareAndSet a v sub-closed) true (recur))
+                  (if (.compareAndSet a v (bit-or v sub-want)) false (recur))))))
+     :cljs true))
+(defn submit-reopen!
+  "Undoes `submit-close!` when the finish does not go ahead after all."
+  [a]
+  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong a a]
+            (loop []
+              (let [v (.get a)]
+                (when-not (.compareAndSet a v (bit-and-not v sub-closed)) (recur)))))
+     :cljs nil))
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.
