@@ -14,14 +14,14 @@ stops that read from picking up the parent's new value?
 
 **Start with meaning.** In the semantic model, a world contains tables of rows.
 A fork gives the child the signal value at the cut. Updating the parent then
-leaves the child's value alone. The [semantic theorem](src/spindel/layer2/fork_signal.clj)
+leaves the child's value alone. The [semantic theorem](proof/spindel/proof/layer2/fork_signal.clj)
 works out both orders for one root-owned signal created in an otherwise empty
 world. It quantifies over the old and new model payloads, so 10 and 20 are
 just one instance.
 
 **Now account for storage.** The engine can share storage across worlds. The
 child may first look up the row after the parent changes it. The
-[MVCC theorem](src/spindel/layer2/fork_write.clj) asks what that lookup returns
+[MVCC theorem](proof/spindel/proof/layer2/fork_write.clj) asks what that lookup returns
 in the physical model. It starts in a reachable state with an active source,
 an existing writable row and an admissible fork. Writing before the cut gives
 the child the new value. Writing after the cut gives it the value the source
@@ -123,12 +123,12 @@ The [validator in the model](src/spindel/engine.clj) makes the suspended part
 of each check explicit. A visit finds the computation, a scan selects its next
 recorded read, and a check resumes after the debtor has been visited. Each job
 either advances this work or changes the world by waking or restoring a row.
-The [progress proof](src/spindel/progress/validation.clj) pays for these jobs
+The [progress proof](proof/spindel/proof/progress/validation.clj) pays for these jobs
 from the initial table. The budget starts at two jobs, adds one per computation
 and three per recorded read, and suffices even when many reads share a debtor. The [I14 preservation
-proof](src/spindel/inv/i14.clj) explains why restoring an edge into
+proof](proof/spindel/proof/inv/i14.clj) explains why restoring an edge into
 an already awake debtor preserves the ordering that rules out cycles among
-idle computations. The [root proof](src/spindel/inv/validation_root.clj) follows
+idle computations. The [root proof](proof/spindel/proof/inv/validation_root.clj) follows
 the original request through the work queue and shows that, in a well-formed
 world, its computation is awake when the queue drains. The model records
 which computations it has expanded, so its fuel theorem holds even on a cyclic
@@ -311,11 +311,35 @@ Kernel names are global; find a name with `grep -rn "(a/theorem NAME \["` (or `a
 14. `notes/generic-preservation.md` and its prototype: proving the glue once over an abstract part
     instead of once per bundle.
 
+## Layout: the model and its proofs
+
+The sources have two roots:
+
+- `src/` is the executable model: definitions only (`a/defn`, `a/structure`, `a/inductive`). A
+  namespace `spindel.<name>` is in `src/spindel/<name>.clj` (a `.` in the name is a directory, a `-` is
+  `_` in the file name). It requires only other model namespaces and states no theorem.
+- `proof/` holds the theorems. The theorems about `spindel.<name>` are in `spindel.proof.<name>`
+  (`proof/spindel/proof/<name>.clj`), which requires `spindel.<name>` and the proof namespaces of what
+  it builds on. The proof-layout machinery (`pres.*`) and the namespaces that are proofs throughout
+  (`inv.i10-task`, `inv.i9-res`, `inv.members.react`, `-await-prep`, `-await-guard`, `-await-raw`,
+  `-raw-lifts`) exist only here. A definition that takes a proof as an argument goes with the
+  proofs too (`kcq` and `ncq` in `spindel.proof.inv.i10`).
+
+Kernel names are global: a theorem is `step-chain`, not `spindel.inv.members.step/step-chain`. The
+theorems therefore state facts about exactly the constants that the model namespaces define and that
+the oracle runs. No definition is duplicated, and moving a namespace changes no statement.
+
+`clojure -M:test` puts both roots on the classpath and kernel-checks every theorem:
+`spindel.proof.all` requires every proof namespace. `spindel.proof-layout-test` checks that the
+aggregator lists every file under `proof/` and that every `(a/theorem …)` written there is a kernel
+constant. It also checks that nothing under `src/`, and nothing the oracle loads, states a
+theorem or requires a proof namespace. `clojure -M:oracle` has only `src/` (and the tests) on its
+classpath. It loads the model in about 20 seconds instead of re-checking every proof first.
+
 ## Map of the namespaces
 
-Namespaces are `spindel.<name>` in `src/spindel/<name>.clj` (a `.` in the name is a directory,
-a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chain`, not
-`spindel.inv.members.step/step-chain`, so moving a namespace changes no statement.
+The table names namespaces without the `spindel.` prefix. A model namespace has its theorems in the
+`spindel.proof.` namespace of the same name.
 
 | Part | Namespaces | What |
 |------|------------|------|
@@ -331,7 +355,7 @@ a `-` is `_` in the file name). Kernel names are global: a theorem is `step-chai
 | Layer 2 | `layer2.sys`, `layer2.top` | cells, publications and their operations; an id taken by a sibling world (`sys-skip`); `sysinv`, `SysReach`, `sys-reach-inv` |
 | Physical | `layer2.mvcc` | the MVCC row representation (tokens, versions, copy maps), `mv-refinement` |
 | Utilities | `util` | function update at a Nat key (`fupd`) |
-| Proof layout | `pres.part`, `pres.frames`, `pres.exempt`, `pres.tree` | part definitions: the base proof as data, the bundle record, the primitive cells, `defpart` (part); footprints of the primitive edits and views of the parts (frames); the exemption forms and their uniform names; the generic step tree (`pres-<x>`, `part!`, `restate!`) that gives every part its composite lemmas |
+| Proof layout | `proof.pres.part`, `proof.pres.frames`, `proof.pres.exempt`, `proof.pres.tree` (proof/ only) | part definitions: the base proof as data, the bundle record, the primitive cells, `defpart` (part); footprints of the primitive edits and views of the parts (frames); the exemption forms and their uniform names; the generic step tree (`pres-<x>`, `part!`, `restate!`) that gives every part its composite lemmas |
 | Oracle (tests) | `test/spindel/oracle.clj`, `oracle_test.clj`, `oracle/` | replays commit logs recorded from the engine through the model, compares every committed state |
 
 `inv.*`, in load order (each requires the ones before it that it uses):
@@ -613,10 +637,10 @@ acknowledgement to the distinct events specified in the
 For one source write and a host fork, the physical model now proves
 that the child reads the new row value when the write precedes the cut,
 and the pre-write value when the cut precedes the write
-([`mv-fork-write-orders`](src/spindel/layer2/fork_write.clj)). The semantic
+([`mv-fork-write-orders`](proof/spindel/proof/layer2/fork_write.clj)). The semantic
 model proves both orders for a root-owned signal created in an otherwise
 empty world, for arbitrary old and new payloads
-([`host-fork-single-signal-write-orders`](src/spindel/layer2/fork_signal.clj)).
+([`host-fork-single-signal-write-orders`](proof/spindel/proof/layer2/fork_signal.clj)).
 The [JVM conformance test](test/spindel/oracle/fork_write.clj) compares the
 child's first read with executable MVCC for all three orders that put fork
 before read. It tests each with ordinary and deliberately queued ingress.
@@ -727,7 +751,8 @@ clojure -M:test -n spindel.layer2.sys-test      # layer 2; loads layer 1 and lay
 clojure -M:test                                    # everything, tens of minutes
 ```
 
-Loading every namespace (the whole model, kernel-checked) takes about 8 minutes.
+Loading the model alone takes about 20 seconds. Loading every proof namespace, and so
+kernel-checking the whole model, takes about 4 minutes more on a desktop machine.
 
 New log samples are generated from the engine by `test/spindel/oracle/gen/` (each generator's header
 says how to run it).

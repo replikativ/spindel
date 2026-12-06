@@ -228,21 +228,23 @@ itself, not the cells of `layer2.sys`, so the diagram draws no arrow from it to 
 
 The generated [formal status table](../formal/STATUS.md) gives the current theorem, premises, and open clauses for each invariant, temporal law, and progress obligation. The formal suite checks it against the kernel environment.
 
-The table below lists the headline theorems. Files are under
+The table below lists the headline theorems. Their files are under
+[`formal/proof/spindel/proof/`](../formal/proof/spindel/proof/); the definitions they are about,
+which the oracle executes, are in the file of the same name under
 [`formal/src/spindel/`](../formal/src/spindel/). The statements are paraphrases; the source is the
 theorem.
 
 | Property | Plain statement | Status | Spec | Theorem | File |
 |---|---|---|---|---|---|
-| Base invariant | `well-formed w`: pending counts exact, every edge's ends exist and have the right kind, ids unique and below the allocator. It holds in the empty world and after every step from a world that satisfies `chain-start`. | proved | [§2](engine-spec.md#2-state-layer-1) (pending is exact), [§6](engine-spec.md#6-invariants-and-temporal-laws) I2 | `well-formed`, `well-formed-empty`, `step-well-formed-total` | [`edits.clj`](../formal/src/spindel/edits.clj), [`inv/base.clj`](../formal/src/spindel/inv/base.clj) |
-| The empty world is fine | `inv empty-world`. | proved | [§11](engine-spec.md#11-verification-plan-non-normative) item 2 | `inv-empty` | [`top.clj`](../formal/src/spindel/top.clj) |
-| Every step keeps the invariant | If `inv w`, then `inv` holds in the world after `world-step w it`, for every item, accepted or refused. The only premise is `inv w`. | proved | [§5.1](engine-spec.md#51-transitions), §6, §11 item 2 | `inv-step`; its core `step-chain` (`chain w` gives `chain` after the step) | [`top.clj`](../formal/src/spindel/top.clj), [`inv/members/step.clj`](../formal/src/spindel/inv/members/step.clj) |
-| Every reachable world is fine | Every world reachable from the empty world by steps and allocator skips (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/src/spindel/top.clj) |
-| Rule R leaves no orphan (P9) | If `well-formed w` and `rule-r-safe w`, then `no-orphans (rule-r w)`. | proved | [§3.3](engine-spec.md#33-rule-r-a3-x10) | `rule-r-no-orphans`; the other loops: [progress obligations](../formal/README.md#progress-obligations) | [`inv/i1_owners.clj`](../formal/src/spindel/inv/i1_owners.clj) |
-| Layer 2: every reachable system is fine | `SysReach cells pubs` gives `sysinv cells pubs`: every live world and every live publication's basis satisfies `inv`; a live complete cell is ready; every live world is quiet-compatible; the host joins are well formed. The guards of the operations are premises of `SysReach`. | proved, under those guards | [§8](engine-spec.md#8-layer-2-forks-and-savepoints) (F5), §11 item 2 | `sys-reach-inv` | [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj) |
-| Fork-local retirement comes first | In every reachable system, a cell whose fork-local retirement is pending has processed no item. | proved | §6 I16 (Z#77) | `sys-reach-rinv` | [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj) |
-| Refinement of the row heap | In every state reachable from `mv-init` (`MReach`), for every active world `u` and every id `i` of its domain, the MVCC read of `i` in `u` returns the value the value-copy table has for `u` and `i`. | proved, against the ghost tables of `layer2.mvcc` | [§8.1](engine-spec.md#81-forks) (Representation, MVCC), §11 item 2 | `mv-refinement`, from `mv-reach-good` | [`layer2/mvcc.clj`](../formal/src/spindel/layer2/mvcc.clj) |
-| Re-entry rule for T6 and T7 (PR #342) | A `dep` edge's `cont` is a continuation, not `restart`, only if the run that writes it holds no finalizer entry and no resource, and at an `await` only in mode `one`. This holds for the definitions `track-cont` and `await-cont`, for the edge an accepted T7 leaves in the world before Rule R, and for the two rows T6's wiring writes. | proved as a postcondition, not as an invariant | §2 (Re-entrant sites), [§7](engine-spec.md#7-body-interface-the-cps-contract) B3 | `reentrant-cont-needs-no-finalizer`, `t7-track-reentrant-needs-no-finalizer`, `t6-await-reentrant-needs-no-finalizer` | [`engine.clj`](../formal/src/spindel/engine.clj), [`step.clj`](../formal/src/spindel/step.clj) |
+| Base invariant | `well-formed w`: pending counts exact, every edge's ends exist and have the right kind, ids unique and below the allocator. It holds in the empty world and after every step from a world that satisfies `chain-start`. | proved | [§2](engine-spec.md#2-state-layer-1) (pending is exact), [§6](engine-spec.md#6-invariants-and-temporal-laws) I2 | `well-formed`, `well-formed-empty`, `step-well-formed-total` | [`edits.clj`](../formal/proof/spindel/proof/edits.clj), [`inv/base.clj`](../formal/proof/spindel/proof/inv/base.clj) |
+| The empty world is fine | `inv empty-world`. | proved | [§11](engine-spec.md#11-verification-plan-non-normative) item 2 | `inv-empty` | [`top.clj`](../formal/proof/spindel/proof/top.clj) |
+| Every step keeps the invariant | If `inv w`, then `inv` holds in the world after `world-step w it`, for every item, accepted or refused. The only premise is `inv w`. | proved | [§5.1](engine-spec.md#51-transitions), §6, §11 item 2 | `inv-step`; its core `step-chain` (`chain w` gives `chain` after the step) | [`top.clj`](../formal/proof/spindel/proof/top.clj), [`inv/members/step.clj`](../formal/proof/spindel/proof/inv/members/step.clj) |
+| Every reachable world is fine | Every world reachable from the empty world by steps and allocator skips (`WorldReach`) satisfies `inv`. | proved | §11 item 2 | `reach-inv` | [`top.clj`](../formal/proof/spindel/proof/top.clj) |
+| Rule R leaves no orphan (P9) | If `well-formed w` and `rule-r-safe w`, then `no-orphans (rule-r w)`. | proved | [§3.3](engine-spec.md#33-rule-r-a3-x10) | `rule-r-no-orphans`; the other loops: [progress obligations](../formal/README.md#progress-obligations) | [`inv/i1_owners.clj`](../formal/proof/spindel/proof/inv/i1_owners.clj) |
+| Layer 2: every reachable system is fine | `SysReach cells pubs` gives `sysinv cells pubs`: every live world and every live publication's basis satisfies `inv`; a live complete cell is ready; every live world is quiet-compatible; the host joins are well formed. The guards of the operations are premises of `SysReach`. | proved, under those guards | [§8](engine-spec.md#8-layer-2-forks-and-savepoints) (F5), §11 item 2 | `sys-reach-inv` | [`layer2/top.clj`](../formal/proof/spindel/proof/layer2/top.clj) |
+| Fork-local retirement comes first | In every reachable system, a cell whose fork-local retirement is pending has processed no item. | proved | §6 I16 (Z#77) | `sys-reach-rinv` | [`layer2/top.clj`](../formal/proof/spindel/proof/layer2/top.clj) |
+| Refinement of the row heap | In every state reachable from `mv-init` (`MReach`), for every active world `u` and every id `i` of its domain, the MVCC read of `i` in `u` returns the value the value-copy table has for `u` and `i`. | proved, against the ghost tables of `layer2.mvcc` | [§8.1](engine-spec.md#81-forks) (Representation, MVCC), §11 item 2 | `mv-refinement`, from `mv-reach-good` | [`layer2/mvcc.clj`](../formal/proof/spindel/proof/layer2/mvcc.clj) |
+| Re-entry rule for T6 and T7 (PR #342) | A `dep` edge's `cont` is a continuation, not `restart`, only if the run that writes it holds no finalizer entry and no resource, and at an `await` only in mode `one`. This holds for the definitions `track-cont` and `await-cont`, for the edge an accepted T7 leaves in the world before Rule R, and for the two rows T6's wiring writes. | proved as a postcondition, not as an invariant | §2 (Re-entrant sites), [§7](engine-spec.md#7-body-interface-the-cps-contract) B3 | `reentrant-cont-needs-no-finalizer`, `t7-track-reentrant-needs-no-finalizer`, `t6-await-reentrant-needs-no-finalizer` | [`engine.clj`](../formal/proof/spindel/proof/engine.clj), [`step.clj`](../formal/proof/spindel/proof/step.clj) |
 
 ## Algebraic laws
 
@@ -344,14 +346,14 @@ Three gaps concern the re-entry rule in particular:
 2. [engine-spec.md §5.1 and §6](engine-spec.md#51-transitions): the transitions and the
    invariants.
 3. [formal/README.md](../formal/README.md), "What is proved, in plain words".
-4. [`top.clj`](../formal/src/spindel/top.clj): `inv`, `inv-step`, `WorldReach`, `reach-inv` on
-   one screen.
+4. [`top.clj`](../formal/src/spindel/top.clj): `inv` and `WorldReach`; its proofs
+   [`proof/top.clj`](../formal/proof/spindel/proof/top.clj): `inv-step` and `reach-inv`.
 5. [formal/README.md, the reading list](../formal/README.md#reading-list-the-whole-proof-in-14-stops):
    the step proof in 14 stops.
 6. [formal/STATUS.md](../formal/STATUS.md): status per invariant and per progress obligation,
    with theorems and gaps.
 7. [formal/notes/LAYER2.md](../formal/notes/LAYER2.md), then
-   [`layer2/top.clj`](../formal/src/spindel/layer2/top.clj): forks, savepoints and the MVCC
+   [`layer2/top.clj`](../formal/proof/spindel/proof/layer2/top.clj): forks, savepoints and the MVCC
    refinement.
 8. [engine-formalism.md Part 1](engine-formalism.md#part-1--algebraic-properties): the algebra that
    the engine inherits.
