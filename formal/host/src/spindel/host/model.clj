@@ -29,7 +29,8 @@
 (defn- budget [] (:budget *defs* 2))
 (defn- bug?
   "Reintroduced historical bugs, for validating the explorer:
-   :single-lane (r6), :fast-on-mark (r10), :split-announce (r12)."
+   :single-lane (r6), :fast-on-mark (r10), :split-announce (r12),
+   :ack-first (#444 as merged: owner acknowledged before the announcement)."
   [k] (contains? (:bugs *defs*) k))
 
 ;; ---------------------------------------------------------------------------
@@ -89,9 +90,17 @@
   (case kind
     :announced (announced? s a)
     :delivered (pos? (get-in s [:delivered a] 0))
-    :reply (= :ran (:st (item s a)))
+    :reply (pos? (get-in s [:items a :n] 0))
     :decided (#{:ran :refused} (:st (item s a)))
-    :finished (:finished (world s a))))
+    :finished (:finished (world s a))
+    :flag (contains? (:flags s) a)))
+
+(defmethod exec :set-flag [s _ [_ f]] (update s :flags (fnil conj #{}) f))
+
+(defmethod exec :assert-announced
+  ;; a user check after learning of some completion
+  [s _ [_ w]]
+  (if (announced? s w) s (violation s [:not-announced w])))
 
 (defmethod exec :wait [s _ _] s)   ; enabled only when its condition holds
 
@@ -228,11 +237,19 @@
         (push-k t [[:handoff w] (when (seq cs) [:run-after cs]) [:handoff w]]))))
 
 (defmethod exec :handoff
+  ;; handoff!: a read of the pending work, then (another access) the claim
   [s t [_ w]]
   (let [x (world s w)]
-    (if (and (or (work-pending? s w) (retry-due? (:word x))) (not (:sched x)))
-      (-> s (aw w :sched true) (push-k t [[:execute (:exec x) [[:drain w]]]]))
+    (if (or (work-pending? s w) (retry-due? (:word x)))
+      (push-k s t [[:claim w]])
       s)))
+
+(defmethod exec :claim
+  [s t [_ w]]
+  (let [x (world s w)]
+    (if (:sched x)
+      s
+      (-> s (aw w :sched true) (push-k t [[:execute (:exec x) [[:drain w]]]])))))
 
 (defmethod exec :drain
   [s t [_ w]]
@@ -282,6 +299,17 @@
 
 (defmethod exec :run-item
   [s t [_ w iid]]
+  (if (and (= :two (:kind (idef iid))) (> (count (gates s t)) 1) (not (bug? :no-requeue)))
+    ;; two-world-call!: reached in a nested entry (a turn of lo inside
+    ;; another gate) it does not run: reserved (submit-hold!), it is queued
+    ;; on lo again after the outermost gate (engine lane)
+    (-> s (uword w update :count inc)
+        (uw (first (gates s t)) update :after conj
+            [:engine [[:enqueue-internal w iid] [:unreserve w] [:handoff w]]]))
+    (exec s t [:run-item* w iid])))
+
+(defmethod exec :run-item*
+  [s t [_ w iid]]
   (let [s (mark-ran s iid)
         s (if (and (:finished (world s w)) (:adm (item s iid))) (violation s [:ran-after-finish w iid]) s)]
     (exec s t [:effect w (idef iid)])))
@@ -290,6 +318,13 @@
   ;; an item's effect under w's gate
   [s t [_ w {:keys [kind] :as d}]]
   (case kind
+      ;; a two-world item at top level: takes the second gate (blocking, in
+      ;; the total gate order), runs its part there, leaves it; the second
+      ;; gate's after-gate work passes to this gate
+      :two (push-k s t [[:lock (:hi d)] [:effect (:hi d) (:part d)] [:unlock-nested (:hi d)]])
+      ;; a host operation issued under this gate (a slice or callback):
+      ;; ingress-body's held path on another world
+      :host-op (push-k s t [[:submit (:w d) (:item d) true true] [:end-op]])
       ;; several effects in one item, in order (each its own step)
       :seq (push-k s t (for [p (:parts d)] [:effect w p]))
       :nop s
@@ -314,6 +349,20 @@
               (-> s (uw w2 update :ingress conj i2) (set-item i2 :st :queued)
                   (uw w update :after conj [:engine [[:handoff w2]]])))))
 
+(defmethod exec :lock
+  ;; enabled only when the gate is free (see enabled?)
+  [s t [_ w]]
+  (-> s (aw w :gate t) (update-in [:threads t :gates] conj w)))
+
+(defmethod exec :unlock-nested
+  [s t [_ w]]
+  (let [cs (:after (world s w))
+        outer (peek (pop (gates s t)))]
+    (-> s (aw w :after []) (aw w :gate nil)
+        (update-in [:threads t :gates] pop)
+        (uw outer update :after into cs)
+        (push-k t [[:handoff w]]))))
+
 (defmethod exec :t21-flag [s _ [_ w]] (aw s w :released true))
 
 (defmethod exec :t21-word
@@ -336,7 +385,10 @@
   (let [x (world s w)]
     (if (and (:released x) (zero? (:runs x)) (zero? (:kids x)) (not (:complete x)))
       (-> s (aw w :complete true)
-          (uw w update :after conj [:engine [[:pub-outcome w] [:owner-ack w] [:announce w]]])
+          (uw w update :after conj [:engine (if (bug? :ack-first)
+                                              ;; #444 as merged: the owner acknowledged before the announcement
+                                              [[:pub-outcome w] [:owner-ack w] [:announce w]]
+                                              [[:pub-outcome w] [:announce w] [:owner-ack w]])])
           (uw w update :after conj [:action [[:notify w]]]))
       s)))
 
@@ -367,8 +419,10 @@
   ;; one atomic transition: pending list -> :announced, taking the list;
   ;; engine waits taken are delivered here
   [s t [_ w]]
-  (let [s (if (and (:outcome (world s w)) (:acked (world s w))) s
-              (violation s [:announced-before-published w]))]
+  (let [s (if (:outcome (world s w)) s (violation s [:announced-before-published w]))
+        ;; structured completion: an owner announces after its owned worlds
+        s (if (every? #(announced? s %) (:owned (world s w))) s
+              (violation s [:owner-announced-before-child w]))]
     (if (bug? :split-announce)
       (-> s (announce-take t w false) (push-k t [[:announce-set w]]))
       (announce-take s t w true))))
@@ -397,10 +451,19 @@
   [s t [_ w iid]]
   (push-k s t [[:submit w iid true true] [:end-op]]))
 
-(defmethod exec :value
-  ;; a blocking host call: submit with inline turns, wait for the reply
+(defmethod exec :two-call
+  ;; two-world-call! from a host thread: an admitted item of lo, then the
+  ;; reply wait (inline turns as :value)
   [s t [_ w iid]]
-  (push-k s t [[:submit w iid true true] [:wait [:reply iid]] [:end-op]]))
+  (push-k s t [[:submit w iid true (boolean (:blocking-inline *defs*))] [:wait [:reply iid]] [:end-op]]))
+
+(defmethod exec :value
+  ;; a blocking host call (value, host-call!): submit, wait for the reply.
+  ;; :blocking-inline (the H1 exception of 2026-12): the caller combines
+  ;; inline and may run queued work and its after-gate actions; otherwise
+  ;; it registers without inline turns, like await-complete
+  [s t [_ w iid]]
+  (push-k s t [[:submit w iid true (boolean (:blocking-inline *defs*))] [:wait [:reply iid]] [:end-op]]))
 
 (defmethod exec :release-world
   [s t [_ w iid]]
@@ -422,7 +485,7 @@
 (defmethod exec :assert-published
   ;; whoever learns of the completion finds the report out and the owner acked
   [s _ [_ w]]
-  (if (and (:outcome (world s w)) (:acked (world s w))) s
+  (if (:outcome (world s w)) s
       (violation s [:completion-seen-before-published w])))
 
 (defmethod exec :observe-close
@@ -439,7 +502,10 @@
 (defn enabled? [s t]
   (let [k (get-in s [:threads t :k])]
     (when-let [ins (first k)]
-      (if (= :wait (first ins)) (holds-cond? s (second ins)) true))))
+      (case (first ins)
+        :wait (holds-cond? s (second ins))
+        :lock (nil? (:gate (world s (second ins))))
+        true))))
 
 (def local-ops
   "Instructions that access nothing another thread reads or writes without

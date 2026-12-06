@@ -45,7 +45,7 @@
 (defn- fp ^long [s]
   (bit-or (bit-shift-left (long (hash s)) 32) (bit-and (long (.hashCode ^Object s)) 0xffffffff)))
 
-(defn- defs [scenario] (select-keys scenario [:items :subs :budget :bugs]))
+(defn- defs [scenario] (select-keys scenario [:items :subs :budget :bugs :blocking-inline]))
 
 (defn replay
   "The states along `labels` from the scenario's initial state."
