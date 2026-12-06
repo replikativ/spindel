@@ -1057,6 +1057,46 @@
           (is (true? (deref cb-saw 5000 ::none)) "the callback ran with the report out")
           (is (some? (deref closing 5000 nil))))))))
 
+(deftest a-registration-after-the-announcement-takes-its-own-path
+  ;; C's publisher has a public close observer pending. On the publisher's
+  ;; thread, as soon as complete? turns true, another thread registers an
+  ;; on-complete for C (through the free gate) before the publisher goes
+  ;; on. The observer waits for that late callback: the registration saw
+  ;; the announcement, so it is delivered after its own gate, never taken
+  ;; by the publisher and queued behind the observer.
+  (let [p (core/world)
+        c (core/fork! p {:owner p})
+        orig @#'engine/publish-close-outcome!
+        subscribe-close! @#'engine/subscribe-close!
+        orig-flag-set! hs/flag-set!
+        close-state #(:result (aget ^objects c (int rw/W-CLOSE)))
+        publisher (atom nil) hooked (atom false)
+        late (promise) observer-saw (promise)
+        register-late! (fn []
+                         (when (and (identical? (Thread/currentThread) @publisher)
+                                    (core/complete? c)
+                                    (compare-and-set! hooked false true))
+                           (let [f (future (engine/host! p (fn [] (core/on-complete c #(deliver late true)) nil)))]
+                             ;; until the registration ran: delivered, or
+                             ;; left in the pending list
+                             (within-5s #(or (realized? late)
+                                             (let [v @(aget ^objects c (int rw/W-COMPLETE-SUBS))]
+                                               (and (vector? v) (seq v)))))
+                             (deref f 5000 nil))))]
+    (when-let [subs (aget ^objects c (int rw/W-COMPLETE-SUBS))]
+      (add-watch subs ::late (fn [_ _ _ _] (register-late!))))
+    (with-redefs [engine/publish-close-outcome! (fn [state & more]
+                                                  (when (identical? state (close-state))
+                                                    (reset! publisher (Thread/currentThread))
+                                                    (subscribe-close! state (fn [_] (deliver observer-saw (deref late 2000 false)))))
+                                                  (apply orig state more))
+                  hs/flag-set! (fn [f v] (orig-flag-set! f v) (when v (register-late!)) nil)]
+      (let [closing (future (core/close-world! p c))]
+        (is (some? (deref closing 10000 nil)))
+        (is (true? @hooked) "the late registration ran right after the announcement")
+        (is (true? (deref observer-saw 10000 ::none)) "the observer saw the late callback delivered")
+        (is (true? (deref late 5000 false)))))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs

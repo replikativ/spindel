@@ -573,7 +573,7 @@
     (s! w rw/W-SEALED (hs/flag false))
     (s! w rw/W-ADMITTING (hs/kids))
     (s! w rw/W-SUBMITTING (hs/submissions))
-    (s! w rw/W-ANNOUNCED (hs/flag false))
+    (s! w rw/W-COMPLETE-SUBS (clojure.core/atom []))
     (s! w rw/W-EXEC (or executor (hs/executor)))
     (s! w rw/W-INLINE (boolean inline?))
     (s! w rw/W-BUDGET (long budget))
@@ -1920,6 +1920,27 @@
   (if (instance? EngineAfter cb)
     (EngineAfter. #(when (hs/flag-cas! live true false) (cb)))
     #(when (hs/flag-cas! live true false) (cb))))
+
+(def ^:private completion-announced
+  ;; W-COMPLETE-SUBS's value once completion is announced (H2): the one
+  ;; transition from the pending list to this marker announces completion
+  ;; and takes the list; later subscriptions are delivered at once
+  #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- announced?
+  "Whether world `w`'s completion is announced (H2): its completion
+   subscriptions (an atom made with the world) hold `completion-announced`.
+   Any thread."
+  [w]
+  (identical? @(g w rw/W-COMPLETE-SUBS) completion-announced))
+
+(defn- announce-completion!
+  "The announcement (H2), one atomic transition: W-COMPLETE-SUBS goes from
+   the pending [live cb] list to `completion-announced`. Returns the list
+   taken ([] if already announced)."
+  [w]
+  (let [[taken _] (reset-vals! (g w rw/W-COMPLETE-SUBS) completion-announced)]
+    (if (identical? taken completion-announced) [] taken)))
 
 (defn- deliver-subs!
   "Runs each live subscription [live cb] of `subs` once, after the gate."
@@ -7023,7 +7044,7 @@
      :merge-bases (count (g w rw/W-MBASE))
      :saved-versions (:versions versions)
      :lineage-depth (count (g w rw/W-LINEAGE))
-     :complete? (hs/flag? (g w rw/W-ANNOUNCED))}))
+     :complete? (announced? w)}))
 
 (defn ^:no-doc census*
   "Gate access for diagnostics/census, including during and after release."
@@ -8007,31 +8028,16 @@
                async? (do (hs/mpsc-add! (ingress o) item) (handoff! o))
                :else (dispatch-after! o item)))))))))
 
-(def ^:private subs-published
-  ;; W-COMPLETE-SUBS once the terminal close is published: completion is
-  ;; announced, later subscriptions are delivered at once
-  #?(:clj (Object.) :cljs (js-obj)))
-
-(defn- complete-subs!
-  "Under the gate: the world's completion subscriptions, an atom of
-   [live cb] pairs until the publication takes them (`subs-published`)."
-  [w]
-  (or (g w rw/W-COMPLETE-SUBS)
-      (let [a (clojure.core/atom [])] (s! w rw/W-COMPLETE-SUBS a) a)))
-
 (defn- announce-completion-at-discard!
   "E4 (§5.1), the exception to H2's announcement contract, under the gate:
    a discarded unborn instance satisfies `complete?`, `on-complete` and
    `await-complete` at once, before its physical close publishes (that
-   waits for its accepted child acks). Announced (W-ANNOUNCED); its
-   completion subscriptions are taken, delivered after the gate; later
-   ones are delivered at once."
+   waits for its accepted child acks). The same announcement transition
+   (`announce-completion!`); the subscriptions it takes are delivered after
+   the gate, later ones at once."
   [w]
-  (hs/flag-set! (g w rw/W-ANNOUNCED) true)
-  (let [[taken _] (reset-vals! (complete-subs! w) subs-published)]
-    (when-not (identical? taken subs-published)
-      (doseq [[live cb] taken]
-        (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
+  (doseq [[live cb] (announce-completion! w)]
+    (aadd! (g w rw/W-AFTER) (sub-after live cb))))
 
 (defn- complete-host-joins!
   "W-COMPLETE and the host joins. Completion itself is announced (on-complete,
@@ -8062,20 +8068,19 @@
    hands off). Returns the public observers to notify
    (`notify-close-observers!`, in the action lane: after the
    acknowledgement, as a child subscriber may wait for that owner). Last,
-   the world's `announced` flag (W-ANNOUNCED, read by the public `complete?`
-   and await-complete's fast path): set after the report is out and the
-   owner acknowledged. Then completion is announced (H2): the completion subscriptions so far are taken (later
-   ones are delivered at once); engine waits are delivered here, and the
-   public callbacks are returned too: [observers callbacks]."
-  [state report owner-token announced completion-subs]
+   after the report is out and the owner acknowledged, completion is
+   announced (H2, `announce-completion!`: read by the public `complete?`,
+   await-complete's fast path and registrations), taking the completion
+   subscriptions in the same step; later ones are delivered at once by
+   their own gate. Engine waits taken are delivered here; the public
+   callbacks are returned too: [observers callbacks]."
+  [state report owner-token w]
   (let [[pending _] (reset-vals! state {:outcome report})
         subs (:subscribers pending)
         engine? (fn [[_ cb]] (instance? EngineAfter cb))]
     (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
     (notify-close-observers! (filter engine? subs) report)
-    (hs/flag-set! announced true)
-    (let [[taken _] (reset-vals! completion-subs subs-published)
-          taken (if (identical? taken subs-published) [] taken)]
+    (let [taken (announce-completion! w)]
       (doseq [[live cb] taken]
         (when (and (engine? [live cb]) (hs/flag-cas! live true false))
           (isolated! "completion wait" cb)))
@@ -8135,13 +8140,11 @@
       ;; to host observers only after this gate (and any enclosing gate).
        (s! w rw/W-CLOSE-FAILURES nil)
        (let [owner-token (some-> (g w rw/W-KID-TOKEN) (hs/kid-finish! :done))
-             announced (g w rw/W-ANNOUNCED)
-             completion-subs (complete-subs! w)
              public (volatile! nil)]
          ;; the owner waits for this acknowledgement: engine lane; the
          ;; observers and completion callbacks are user callbacks, in their
          ;; place among the actions
-         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! public (publish-close-outcome! state report owner-token announced completion-subs))))
+         (aadd! (g w rw/W-AFTER) (EngineAfter. #(vreset! public (publish-close-outcome! state report owner-token w))))
          (aadd! (g w rw/W-AFTER) #(let [[observers callbacks] @public]
                                     (notify-close-observers! observers report)
                                     (notify-completion! callbacks)))))
@@ -8252,19 +8255,19 @@
   (require-world :on-complete w)
   (let [live (hs/flag true)]
     (dispatch-after! w (fn []
-                         ;; before the publication (also once W-COMPLETE is
+                         ;; before the announcement (also once W-COMPLETE is
                          ;; set) the subscription waits for it; after, it is
-                         ;; delivered at once
-                         (let [[old _] (swap-vals! (complete-subs! w)
+                         ;; delivered at once, after this gate
+                         (let [[old _] (swap-vals! (g w rw/W-COMPLETE-SUBS)
                                                    (fn [v]
-                                                     (if (identical? v subs-published)
+                                                     (if (identical? v completion-announced)
                                                        v
                                                        ;; withdrawn entries are pruned as the list grows
                                                        (conj (if (and (>= (count v) 16) (zero? (mod (count v) 16)))
                                                                (filterv (comp hs/flag? first) v)
                                                                v)
                                                              [live cb]))))]
-                           (when (identical? old subs-published)
+                           (when (identical? old completion-announced)
                              (aadd! (g w rw/W-AFTER) (sub-after live cb))))))
     (fn [] (hs/flag-set! live false) nil)))
 
@@ -8296,7 +8299,7 @@
    is published, or it is an unborn instance discarded (E4). A snapshot."
   [w]
   (require-world :complete? w)
-  (hs/flag? (g w rw/W-ANNOUNCED)))
+  (announced? w))
 
 (defn ^:no-doc complete-mark?
   "Engine layers: whether world `w` is complete (W1), set under its gate
@@ -8331,8 +8334,8 @@
       (when (processing-run*) (throw (invalid-ex :host-call "blocking await-complete inside a body (B7)")))
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking await-complete while processing a world (B7)")))
       (require-world :await-complete w)
-      (if (hs/flag? (g w rw/W-ANNOUNCED))
-        ;; completion is announced (set in the engine lane by the terminal
+      (if (announced? w)
+        ;; completion is announced (in the engine lane by the terminal
         ;; publication, after the report, the verify commit and the owner
         ;; acknowledgement, or at an unborn instance's discard, E4; a
         ;; volatile read): no registration, no item, no drain needed (an
@@ -8861,14 +8864,13 @@
      (s! c rw/W-KID-TOKEN (hs/kid-cell))
      (s! c rw/W-COMPLETE false)
      (s! c rw/W-CLOSE-FAILURES nil)
-     (s! c rw/W-COMPLETE-SUBS nil)
+     (s! c rw/W-COMPLETE-SUBS (clojure.core/atom []))
      (s! c rw/W-JOIN-SUBS nil)
      (s! c rw/W-PENDING-ACT nil)
      (s! c rw/W-MBASE nil)
      (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
      (s! c rw/W-ADMITTING (hs/kids))
      (s! c rw/W-SUBMITTING (hs/submissions))
-     (s! c rw/W-ANNOUNCED (hs/flag false))
      (s! c rw/W-MPARENT nil)
      (when-let [reg (g w rw/W-REG)]
       ;; verify mode: the child's registry holds the rows as they are at the
@@ -8945,14 +8947,13 @@
     (install-owner-edge! c owner nil nil)
     (s! c rw/W-COMPLETE false)
     (s! c rw/W-CLOSE-FAILURES nil)
-    (s! c rw/W-COMPLETE-SUBS nil)
+    (s! c rw/W-COMPLETE-SUBS (clojure.core/atom []))
     (s! c rw/W-JOIN-SUBS nil)
     (s! c rw/W-PENDING-ACT act)
     (s! c rw/W-MBASE nil)
     (s! c rw/W-SEALED (hs/flag false))   ; C2: a fork starts unsealed
     (s! c rw/W-ADMITTING (hs/kids))
     (s! c rw/W-SUBMITTING (hs/submissions))
-    (s! c rw/W-ANNOUNCED (hs/flag false))
     (s! c rw/W-MPARENT nil)
     (when-let [reg (g b rw/W-REG)]
       (s! c rw/W-REG (hs/mcopy reg))

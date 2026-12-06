@@ -1169,30 +1169,33 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       `await-complete` and `await-joined` register without inline turns,
       so their thread never runs other work's user actions, and they
       register nothing when the outcome is already announced: a world
-      whose completion is announced (`await-complete`, read from a
-      per-world flag set in the engine lane after the report, the verify
-      commit and the owner acknowledgement, or at an E4 discard), or a task
-      of a completed world (`await-joined`). Blocking `value`, `host-call!` and the two-world
+      whose completion is announced (`await-complete`, which reads the
+      announcement below), or a task of a completed world
+      (`await-joined`). Blocking `value`, `host-call!` and the two-world
       calls still combine inline (H1): their caller may run queued work and
       its after-gate actions before it returns.
     - **Contract (completion is announced only after the terminal
       publication).** A world's complete mark is set under its gate once
       its runs, cleanup and owned worlds have retired, and on its own it
       announces nothing. Every completion notification is delivered from
-      the publication step of the world's terminal close. `await-complete`
-      and the engine's other completion waits run in the engine lane,
-      right after the published flag is set. The public `on-complete`
-      callbacks run in the action lane, after the close observers. If a
-      registration finds the close already published, it is delivered at
-      once (after its gate). If it finds the world complete but not yet
-      published, it waits for the publication, whichever drainer handles
-      it. So by the time a completion is announced, `observe-close!` finds
-      the report. The public `complete?` reads the same announcement: it is
-      true only once completion has been announced, never on the complete
-      mark alone (engine layers read the mark itself). The one exception
-      is a discarded unborn instance (E4, §5.1). Its
-      discard satisfies `complete?`, `on-complete` and `await-complete` at
-      once and abandons its host joins (`on-joined`, `await-joined` of its
+      the publication step of the world's terminal close. The announcement
+      is one atomic transition of the world's completion registrations,
+      from the pending list to "announced". It happens in the engine lane
+      after the report, the verify commit and the owner acknowledgement,
+      and it takes the pending list in the same step. `await-complete` and
+      the engine's other completion waits taken are delivered right there,
+      in the engine lane. The public `on-complete` callbacks taken run in
+      the action lane, after the close observers. A registration that
+      finds "announced" is delivered after its own gate, never by the
+      publisher. One that finds the world complete but not yet announced
+      joins the pending list, whichever drainer handles it. So by the time
+      a completion is announced, `observe-close!` finds the report. The
+      public `complete?` and `await-complete`'s fast path read the same
+      transition: true only once completion has been announced, never on
+      the complete mark alone (engine layers read the mark itself). The one exception
+      is a discarded unborn instance (E4, §5.1). Its discard makes the same
+      transition under its gate, so it satisfies `complete?`,
+      `on-complete` and `await-complete` at once, and it abandons its host joins (`on-joined`, `await-joined` of its
       copied tasks). Its physical close, and so `observe-close!`'s report,
       still waits for its accepted child acknowledgements.
     - **Executor contract.** The world's executor runs each submission (a

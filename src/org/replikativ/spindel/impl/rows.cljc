@@ -244,7 +244,7 @@
 (def ^:no-doc ^:const W-KIDS 47)       ; child-world obligations: host/kids counter, never inherited
 (def ^:no-doc ^:const W-KID-TOKEN 48)  ; host/kid-cell: the owner's token [owner-weak done-flag] and a completed flag
 (def ^:no-doc ^:const W-COMPLETE 49)   ; released, no run left, every owned child complete or collected
-(def ^:no-doc ^:const W-COMPLETE-SUBS 50) ; host terminal subscriptions [live-flag cb], never inherited
+(def ^:no-doc ^:const W-COMPLETE-SUBS 50) ; completion subscriptions and announcement: an atom made with the world, the pending [live-flag cb] list until one transition to the announced marker (H2) announces completion and takes it; never inherited
 (def ^:no-doc ^:const W-OUTSTANDING 51)   ; every resource until its acknowledgement (all phases), by ID
 (def ^:no-doc ^:const W-DISCHARGE 52)  ; a fork's inherited non-armed outstanding resources, acknowledged at its first turn
 (def ^:no-doc ^:const W-JOIN-SUBS 53)  ; C1c: host join subscriptions {task id -> list of [live-flag cb]}, never inherited
@@ -275,8 +275,7 @@
 (def ^:no-doc ^:const W-RR-SCRATCH 77) ; Rule R's reusable search memo and stack, local to the world (never inherited)
 (def ^:no-doc ^:const W-RQ-SPARE 78) ; the empty list W-RQ is swapped with at a Rule R round (never inherited)
 (def ^:no-doc ^:const W-SUBMITTING 79) ; T21 finish reservation: host submissions between their release check and their enqueue (hs/submissions)
-(def ^:no-doc ^:const W-ANNOUNCED 80) ; completion announced (a flag, release/acquire): set in the engine lane by the terminal publication, after the report, the verify commit and the owner acknowledgement, or under the gate at an unborn instance's discard (E4); the public complete? and await-complete's fast path read only this
-(def ^:no-doc ^:const W-SIZE 81)
+(def ^:no-doc ^:const W-SIZE 80)
 
 ;; Scope
 (def ^:no-doc ^:const S-PARENT 2)
