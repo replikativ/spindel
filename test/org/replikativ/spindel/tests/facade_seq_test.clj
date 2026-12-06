@@ -116,15 +116,20 @@
             (is (= 1 (count window))))))
       (finally (sp/release-world! w)))))
 
-(deftest take-latest-takes-any-numeric-bound
+(deftest take-latest-takes-a-positive-integer-bound
+  ;; 0.2 API cut §2.8: no clamp; any other bound throws at construction
   (let [w (sp/world)]
     (try
       (sp/with-world w
-        (doseq [[n inputs expected] [[2.0 [1 2 3 4] [3 4]] [1.5 [1 2] [2]] [2 [1 2 3 4 5] [4 5]]]]
-          (let [s (sp/stream)
-                p (sp/position s)]
-            (doseq [x inputs] (sp/append! s x))
-            (is (= expected (first (sp/value (sp/take-latest n p) 2000 ::timeout))) (str "n = " n)))))
+        (let [s (sp/stream)
+              p (sp/position s)]
+          (doseq [x [1 2 3 4 5]] (sp/append! s x))
+          (is (= [4 5] (first (sp/value (sp/take-latest 2 p) 2000 ::timeout))))
+          (doseq [n [0 -1 2.0 1.5 nil]]
+            (is (= [:take-latest :window]
+                   (try (sp/take-latest n p) nil
+                        (catch clojure.lang.ExceptionInfo e ((juxt :spindel/invalid :reason) (ex-data e)))))
+                (str "n = " (pr-str n))))))
       (finally (sp/release-world! w)))))
 
 (defn- wrapper-made-in-a-run

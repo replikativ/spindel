@@ -6098,8 +6098,8 @@
   "T1 at top level: a counting semaphore with `n` permits (§4.3)."
   ([n] (semaphore (source-world) n))
   ([w n]
-   (when-not (pos? n)
-     (throw (ex-info "a semaphore needs a positive permit count" {:spindel/invalid :semaphore :permits n})))
+   (when-not (and (integer? n) (pos? n))
+     (throw (ex-info "a semaphore needs a positive integer permit count" {:spindel/invalid :semaphore :permits n})))
    (create-source-top! w rw/SRC-SEMAPHORE (long n)
                        #(do (s! % rw/X-WAITERS (hs/deque)) (s! % rw/X-MAX (long n))))))
 
@@ -6161,16 +6161,48 @@
 ;; root scope (never closed by a run's retirement); a pull link is realized
 ;; by a root task started when it is first demanded, at most once per world.
 
+(deftype ^:no-doc StreamId [^long family ^long id]
+  ;; §6.1 S3: the automatic id of a stream (or a pull sequence's chain): an
+  ;; opaque value of a reserved type, equal by its family's number and the
+  ;; head's row id, holding no world or row. An explicit `:id` of this type
+  ;; is refused, so automatic and explicit ids never meet.
+  #?@(:clj [Object
+            (equals [_ o] (and (instance? StreamId o)
+                               (== family (.-family ^StreamId o)) (== id (.-id ^StreamId o))))
+            (hashCode [_] (unchecked-add-int (unchecked-multiply-int 31 (Long/hashCode family)) (Long/hashCode id)))
+            (toString [_] (str "#stream-id[" family " " id "]"))]
+      :cljs [IEquiv
+             (-equiv [_ o] (and (instance? StreamId o) (== family (.-family o)) (== id (.-id o))))
+             IHash
+             (-hash [_] (hash-combine (hash family) (hash id)))
+             IPrintWithWriter
+             (-pr-writer [_ wr _] (-write wr (str "#stream-id[" family " " id "]")))]))
+#?(:clj (doseq [v [#'->StreamId]] (alter-meta! v assoc :no-doc true)))
+
+(defn- stream-id
+  "The automatic stream id of head row `id` in `w`'s family."
+  [w id]
+  (StreamId. (long (:rank (g w rw/W-FAMILY))) (long id)))
+
+(defn- explicit-stream-id
+  "An explicit stream id `id`, refused when it is of the automatic type."
+  [op id]
+  (when (instance? StreamId id)
+    (throw (ex-info (str (name op) ": an automatic stream id cannot be given as :id")
+                    {:spindel/invalid op :reason :stream-id})))
+  id)
+
 (defn- new-link!
   "A link in `w`'s root scope, returned as its handle (a position): the top
    handle `top` when given, else a new one. `spec` is [f s frame stream-id
-   index] (f nil for a push link; stream-id nil: the link's own ID). It is
+   index] (f nil for a push link; stream-id nil: an automatic id from the
+   link's own ID). It is
    retained by its positions and the chain that reaches it. It makes no
    item: the operation that creates it commits it (C0, one item each)."
   ([w spec top] (new-link! w spec top (alloc-id! w)))
   ([w spec top id]
    (let [x (new-source! w rw/SRC-LINK nil (rv w (g w rw/W-ROOT)) 0 0 id)
-         spec (if (nil? (nth spec 3)) (assoc spec 3 id) spec)]
+         spec (if (nil? (nth spec 3)) (assoc spec 3 (stream-id w id)) spec)]
      (s! x rw/X-REALIZE spec)
      (if top (do (bind-handle! top x) top) (do (s! x rw/HANDLES 0) (handle! w x))))))
 
@@ -6254,6 +6286,7 @@
   ([f init] (new-aseq f init nil))
   ([f init id]
    (require-body!)
+   (explicit-stream-id :aseq id)
    (if-let [r (processing-run*)]
      (when (valid-run)
        (body-released!)
@@ -6310,6 +6343,65 @@
               (commit! w [:create-link (g r rw/ID) (g nx rw/ID)])
               h)))))))
 
+;; Q7 (§6.1 S2): the position of `nil` is the end, already settled. Each
+;; coercion makes a fresh link of the current world, realized as the end in
+;; its creation item: [:create-link r L] (or [:create-link-top root L]),
+;; then [:link-realize L 0 nil 0]. No realizer ever starts (no T12), so
+;; `ready?` is true once the creation committed and `await` returns nil at
+;; once. Not shared: each world and each call has its own link.
+
+(defn- ended-link? [x]
+  (and (link? x) (== 1 (gl x rw/VERSION)) (nil? (g x rw/X-VALUE)) (nil? (nth (g x rw/X-REALIZE) 0))))
+
+(defn- end-link!
+  "Realizes the fresh push link `x` (no realizer) as the end, its own item."
+  [w x]
+  (realize! w x nil)
+  (commit! w [:link-realize (g x rw/ID) 0 [:opaque nil] 0]))
+
+(defn ^:no-doc ended-link
+  "A fresh position at the end, settled in its creation item (Q7: the
+   coercion of nil). In a computation run it is a creation of its basis,
+   readopted by the next run at the same place."
+  []
+  (require-body!)
+  (if-let [r (processing-run*)]
+    (when (valid-run)
+      (body-released!)
+      (let [w (processing-world*)
+            x (rv w (g r rw/R-OF))]
+        (if (comp? x)
+          (let [key (creation-key! r -1)   ; §5.2: first, a rejected creation changes nothing
+                old (adopt! w r x key ended-link?)
+                at (next-at! r)]
+            (if old
+              (do (s! old rw/AT at)
+                  (commit! w [:create-link (g r rw/ID) (g old rw/ID)])
+                  (handle! w old))
+              (let [h (new-link! w [nil nil nil nil 0] nil)
+                    nx (row-of h)]
+                (s! nx rw/KEY key)
+                (s! nx rw/AT at)
+                (aadd! (gm x rw/C-BASIS) nx)
+                (ref-inc! nx)
+                (commit! w [:create-link (g r rw/ID) (g nx rw/ID)])
+                (end-link! w nx)
+                h)))
+          (do (next-at! r)
+              (let [h (new-link! w [nil nil nil nil 0] nil)]
+                (commit! w [:create-link (g r rw/ID) (handle-id h)])
+                (end-link! w (row-of h))
+                h)))))
+    (let [w (require-creation-world :aseq *world*)
+          h (top-handle w :link)]
+      (gated w
+             (if (host-released? w)
+               (refuse! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0])
+               (let [x (row-of (new-link! w [nil nil nil nil 0] h))]
+                 (commit! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) (handle-id h)])
+                 (end-link! w x))))
+      h)))
+
 (defn ^:no-doc stream
   "A push stream (C0): `append!` adds elements, `close!` ends it, and it ends
    when the scope that created it closes (Z#18: a task's stream at the task's
@@ -6320,11 +6412,13 @@
   ([] (stream (source-world) nil))
   ([w-or-opts] (if (and (map? w-or-opts) (not (record? w-or-opts))) (stream (source-world) w-or-opts) (stream w-or-opts nil)))
   ([w opts]
-   (let [{:keys [id]} (options :stream #{:id} opts)]
+   (let [{:keys [id]} (options :stream #{:id} opts)
+         id (explicit-stream-id :stream id)]
      (create-source-top! w rw/SRC-STREAM nil
                          (fn [x]
-                           (let [sid (id-of x)]
-                             (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id sid) 0]
+                           (let [sid (id-of x)
+                                 pw (processing-world*)]
+                             (s! x rw/X-VALUE (new-link! pw [nil nil nil (or id (stream-id pw sid)) 0]
                                                          nil (inc sid)))))))))
 
 (defn- end-stream!
