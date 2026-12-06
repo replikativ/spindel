@@ -509,8 +509,8 @@
                      (put pub))
       :instantiate (let [pub (get-result a)
                          child (core/instantiate pub)
-                         idx (last-index w #(and (= :arm (first %)) (= (:act pub) (last %))))]
-                     (verify/inherit-coherence! w (:act pub) child)
+                         idx (last-index w #(and (= :arm (first %)) (= (impl/publication-act pub) (last %))))]
+                     (verify/inherit-coherence! w (impl/publication-act pub) child)
                      (vswap! trace conj {:instance-id (core/world-id child)})
                      (vswap! boundaries assoc id {:kind :instance :from world :at idx})
                      (vswap! worlds assoc id child))
@@ -522,8 +522,8 @@
       (let [pub (get-result a)
             ;; the publication's world (the instruction may run on another world's host)
             k (some (fn [[k p]] (when (identical? p pub) k)) @publications)]
-        (vswap! pub-ops conj {:world k :log-length (count (verify/log (@worlds k))) :act (:act pub) :op op
-                              :pending? (= :pending @(:state pub))})
+        (vswap! pub-ops conj {:world k :log-length (count (verify/log (@worlds k))) :act (impl/publication-act pub) :op op
+                              :pending? (= :pending (impl/publication-phase pub))})
         (case op
           :resume (core/resume! pub b)
           :abandon (core/abandon! pub)

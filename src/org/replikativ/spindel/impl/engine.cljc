@@ -9591,6 +9591,11 @@
   [pub]
   (pub-basis (require-publication :publication-basis pub)))
 
+(defn ^:no-doc publication-act
+  "Test and oracle reader: the act id of the publication's savepoint."
+  [pub]
+  (pub-act (require-publication :publication-act pub)))
+
 (defn ^:no-doc publication-identity
   "[family-rank origin-world-id act-id]: numbers fixed at publication,
    naming it within its family (`trace/anchor-id`)."
