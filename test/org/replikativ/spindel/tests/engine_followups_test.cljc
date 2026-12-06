@@ -498,3 +498,21 @@
         (v/release-world! root)
         (flush! root)
         (hs/fence! target)))))
+
+(deftest a-queued-inline-item-belongs-to-its-caller-on-every-host
+  ;; H2/Z#78 on both hosts: behind a queued item (send-world! schedules its
+  ;; drain for later) the caller's item is enqueued and the caller runs the
+  ;; turn; its own item's value and throw still belong to that caller. The
+  ;; call's record is compared by keyword: on JS a keyword need not be one
+  ;; object, so the comparison must not rely on identity
+  (let [w (engine/world)
+        events (atom [])]
+    (engine/send-world! w #(swap! events conj :first))
+    (is (= :value (engine/host! w (fn [] (swap! events conj :second) :value))) "its value")
+    (engine/send-world! w #(swap! events conj :third))
+    (is (= "same caller"
+           (try (engine/host! w (fn [] (swap! events conj :fourth) (throw (ex-info "same caller" {}))))
+                :returned
+                (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e (ex-message e))))
+        "its throw")
+    (is (= [:first :second :third :fourth] @events))))

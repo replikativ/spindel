@@ -5506,7 +5506,8 @@
   [f st]
   (let [#?@(:clj [caller (Thread/currentThread)])]
     (fn []
-      (if (and (identical? :open @st) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
+      ;; on JS two equal keywords need not be one object: keyword-identical?
+      (if (and (#?(:clj identical? :cljs keyword-identical?) :open @st) #?(:clj (identical? caller (Thread/currentThread)) :cljs true))
         (try (let [v (f)] (vreset! st [:ok v]) v)
              (catch #?(:clj Throwable :cljs :default) t (vreset! st [:err t]) nil))
         (f)))))
@@ -5518,7 +5519,7 @@
   (let [o @st]
     (vreset! st nil)
     (when (vector? o)
-      (if (identical? :err (nth o 0)) (throw (nth o 1)) (nth o 1)))))
+      (if (#?(:clj identical? :cljs keyword-identical?) :err (nth o 0)) (throw (nth o 1)) (nth o 1)))))
 
 (defn- process-held!
   "H2 for the holder of `w`'s gate `lk`: a bounded turn, then the gate is
