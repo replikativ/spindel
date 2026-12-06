@@ -816,9 +816,12 @@ still queued, its kind is checked when the item runs.
 `release-permit!`, `activate!` and `detach!` are commands: one host item
 each. Admission (wrong kind on a bound handle, a released handle or world, a
 sealed world, the B7 domain, a handle of another family: `:lineage`) is
-checked at the call and throws; nothing was submitted. Family identity is
-fixed data, checked without the gate; the fork-cut relation within one
-family is decided in the item. The decision is made under the gate, and the call returns what
+checked at the call and throws; nothing was submitted. The checks run in
+this order: the operand is a handle; its family, fixed data checked
+without the gate; then the handle's mutable cell (released, the kind of a
+bound row). A released or wrong-kind handle of another family therefore
+fails `:lineage`. The fork-cut relation within one family is decided in
+the item. The decision is made under the gate, and the call returns what
 it observed of it:
 - `true`: the item committed during this call;
 - `false`: it was refused during this call, with no state change and a

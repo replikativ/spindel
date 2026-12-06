@@ -6125,16 +6125,23 @@
     (if (instance? Handle h) (handle-world h) (processing-world*))))
 
 (defn- command-world
-  "`world-of` for a command or IAtom operation on handle `h`, after the
-   family check (§4.4): a handle of another family is a programming error,
-   refused at the call with :org.replikativ.spindel.core/invalid :lineage, nothing submitted. Family
-   identity is fixed data, read without the gate; the fork-cut relation
-   within one family is decided in the item (the :lineage refusal)."
+  "The world a command or IAtom operation `op` on handle `h` acts on, after
+   its admission checks in order (§4.4): the operand is a handle; then the
+   family, fixed data read without the gate: a handle of another family is
+   a programming error, refused at the call with
+   :org.replikativ.spindel.core/invalid :lineage, nothing submitted; then
+   the handle's mutable cell (released, the kind of a bound row:
+   `admit-kind!`). So a released or wrong-kind handle of another family
+   fails :lineage. The fork-cut relation within one family is decided in
+   the item (the :lineage refusal)."
   [op h]
-  (let [w (world-of h)]
+  (when-not (instance? Handle h) (throw (wrong-kind op (expected-kind op) (input-kind h))))
+  ;; outside a run the operation acts on the handle's own world (`world-of`)
+  (when-let [w (when (processing-run*) (processing-world*))]
     (when-not (identical? (handle-family h) (g w rw/W-FAMILY))
-      (throw (invalid-ex :lineage (str (name op) ": the handle belongs to an unrelated family") {:op op})))
-    w))
+      (throw (invalid-ex :lineage (str (name op) ": the handle belongs to an unrelated family") {:op op}))))
+  (admit-kind! h op)
+  (world-of h))
 
 ;; ---------------------------------------------------------------------------
 ;; Host API
@@ -6354,7 +6361,6 @@
    (§4.3). A command (§4.4): true committed, false refused (closed, or the
    world shut), nil queued and not decided during this call."
   [h v]
-  (admit-kind! h :post)
   (admit-change! (command-world :post h))
   (gated (world-of h) (post-item! (processing-world*) h v)))
 
@@ -6376,7 +6382,6 @@
    or a release at the maximum: :over-release, Z#62, Q9), nil queued and
    not decided during this call."
   [h]
-  (admit-kind! h :release)
   (admit-change! (command-world :release h))
   (gated (world-of h)
          (let [w (processing-world*)
@@ -6431,7 +6436,6 @@
    losing side of a race, or the world shut), nil queued and not decided
    during this call."
   [h v]
-  (admit-kind! h :deliver)
   (admit-change! (command-world :deliver h))
   (gated (world-of h) (deliver-item! (processing-world*) h v)))
 
@@ -6722,7 +6726,6 @@
    world shut, from a cleanup finalizer too: its root scope is closed), nil
    queued and not decided during this call."
   [h v]
-  (admit-kind! h :append)
   (admit-change! (command-world :append h))
   (gated (world-of h)
          (let [w (processing-world*)
@@ -6751,7 +6754,6 @@
    or the world shut), nil queued and not decided during this call."
   ([h] (close! h nil))
   ([h err]
-   (admit-kind! h :close)
    (admit-change! (command-world :close h))
    (gated (world-of h)
           (let [w (processing-world*)
@@ -6898,7 +6900,6 @@
   "T2 with the write's deltas (nil when unknown): true committed, a Refusal
    decided during this call, nil queued."
   [h v ds]
-  (admit-kind! h :write)
   (admit-change! (command-world :write h))
   (gated (world-of h)
          (let [w (processing-world*)
@@ -6942,7 +6943,6 @@
    cleanup exception: it could schedule work after completion), or when an
    unbound handle turns out not to be a computation."
   [h]
-  (admit-kind! h :rerun)
   (let [w (command-world :rerun h)]
     (admit-change! w)
     (admit-world! w)
@@ -7402,7 +7402,6 @@
   ([h f ret deltas?] (handle-swap! :swap h f ret deltas? false))
   ([op h f ret deltas?] (handle-swap! op h f ret deltas? false))
   ([op h f ret deltas? cas?]
-   (admit-kind! h op)
    (host-call! (doto (command-world op h) admit-change!)
                #(let [w (processing-world*)
                       ev (command-evidence w)
@@ -8814,7 +8813,6 @@
    (§4.4) without the cleanup exception: true committed, false refused, nil
    queued and not decided during this call."
   [h s]
-  (admit-kind! h :detach)
   (let [w (command-world :detach h)]
     ;; the lexical finalizer guard, except after T21: a finalizer's detach!
     ;; is then the refused command (:released, no cleanup exception)

@@ -172,3 +172,29 @@
         (is (some? r))
         (core/release-world! w)
         (drain!)))))
+
+;; ---------------------------------------------------------------------------
+;; Review round 2 (c058cf88)
+
+(defn- outcome
+  "[condition-type reason] of what `(f)` threw, or [:returned value]."
+  [f]
+  (try [:returned (f)]
+       (catch clojure.lang.ExceptionInfo e [(:type (ex-data e)) (:reason (ex-data e))])))
+
+(deftest admission-compares-families-before-the-cell
+  ;; the operand's type, then its family (fixed), then its mutable cell
+  (let [a (core/world) b (core/world)
+        s (core/signal a 0)
+        released (doto (core/in-world a s) core/release!)
+        d (core/deferred a)]
+    (is (= [[::core/invalid :lineage] [::core/invalid :lineage] [::core/invalid :lineage] [::core/invalid :lineage]]
+           (core/value (core/with-world b
+                         (task [(outcome #(reset! released 1))
+                                (outcome #(core/write! released 1))
+                                (outcome #(reset! d 1))
+                                (outcome #(core/deliver! (doto (core/in-world a d) core/release!) 1))]))
+                       2000 ::timeout))
+        "a released or wrong-kind handle of another family fails :lineage")
+    (is (= [::core/released nil] (outcome #(reset! released 1))) "in its own family the released cell decides")
+    (core/release-world! a) (core/release-world! b)))
