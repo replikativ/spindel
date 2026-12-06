@@ -262,9 +262,14 @@
 
 (defn- released-refusal
   "The ::released refusal `e` carries, itself or as one of its causes (a
-   handler may wrap what it caught), or nil."
+   handler may wrap what it caught), or nil. The walk stops at the first
+   object it already visited: a handler's causes may form a cycle."
   [e]
-  (some #(when (hs/condition? % :released) %) (take-while some? (iterate ex-cause e))))
+  (loop [x e seen []]
+    (cond
+      (or (nil? x) (some #(identical? x %) seen)) nil
+      (hs/condition? x :released) x
+      :else (recur (ex-cause x) (conj seen x)))))
 
 (defn- dispatch-terminal!
   "Delivers the end of `w`'s computation to its handler for `site`. A world

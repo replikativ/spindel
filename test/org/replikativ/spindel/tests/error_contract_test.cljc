@@ -135,6 +135,16 @@
        (is (identical? user (thrown #(collected! (fn [] (throw user))))))
        (is (= :x (thrown #(collected! (fn [] (throw :x)))))))))
 
+#?(:clj
+   (deftest the-savepoint-cause-walk-stops-at-a-cycle
+     (let [a (Exception. "a")
+           b (Exception. "b" a)
+           engine-made (engine/released-ex)]
+       (.initCause a b)
+       (is (nil? (#'savepoint/released-refusal a)) "a 2-cycle of causes ends the walk")
+       (is (identical? engine-made (#'savepoint/released-refusal (Exception. "x" (Exception. "y" engine-made))))
+           "a wrapped release refusal is still found"))))
+
 #?(:cljs
    (deftest an-external-registration-throwing-nil-or-false-settles
      (doseq [x [nil false]]
