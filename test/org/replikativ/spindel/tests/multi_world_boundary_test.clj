@@ -339,6 +339,34 @@
         (is (eventually #(= 0 (:cells (:token-index (diag/census w))))) "every cell went")
         (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))))))))
 
+(deftest token-registration-is-idempotent
+  ;; §8.1 token end, F5 (B4): a cell lists a row at most once however often it
+  ;; is made responsible for it, and a cell that ends twice (its fork's
+  ;; finish, then the collection action of its token) is pruned once
+  (let [w (core/world)]
+    (core/with-world w
+      (let [x (core/signal 0)
+            r (row x)
+            f (core/fork! w)
+            _ (core/write! x 1)
+            [c] (core/host-call! w #(vec (aget ^objects w rw/W-TOKENS)))
+            index (:token-index (diag/census w))]
+        (is (= [1] (occurrences (cells w) r)) "the write saved one version, listed on f's cell")
+        (is (= (:listed index) (:versions index)) "one entry per saved version")
+        (core/host-call! w #(do (#'engine/list-row! c r) (#'engine/list-row! c r)))
+        (is (= [1] (occurrences (cells w) r)) "listed again, still once")
+        (is (= index (:token-index (diag/census w))) "the index unchanged")
+        (core/release-world! f)
+        (core/await-complete f 2000 ::timeout)
+        (is (eventually #(empty? (cells w))) "the finish pruned the cell")
+        ;; the collection action of the token, after the finish: what register-token! installs
+        (aset ^objects c 1 :dead)
+        (#'engine/cell-ended! c)
+        (is (eventually #(= :pruned (aget ^objects c 1))) "the second end pruned again")
+        (is (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))) "and changed nothing")
+        (is (empty? (rw/versions r)))
+        (is (= 1 (core/value x 1000 ::timeout)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; B3: merge admission
 
