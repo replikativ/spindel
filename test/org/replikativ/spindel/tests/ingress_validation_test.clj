@@ -1,5 +1,6 @@
 (ns org.replikativ.spindel.tests.ingress-validation-test
   (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as v]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -34,7 +35,7 @@
   (let [w (v/world) h (v/signal w 1) ran (atom false)
         f #(reset! ran true)]
     (try
-      (doseq [[operation call] [[:host #(v/host! h f)]
+      (doseq [[operation call] [[:host #(engine/host! h f)]
                                 [:host-call #(v/host-call! h f)]
                                 [:send-world #(v/send-world! h f)]
                                 [:fork #(v/fork! h {:init-state f})]

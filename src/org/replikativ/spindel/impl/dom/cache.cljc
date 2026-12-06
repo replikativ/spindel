@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.dom.cache
+(ns ^:no-doc org.replikativ.spindel.impl.dom.cache
   "The commit caches of one mount (phase-d design §3.3).
 
   A store is a volatile of `{:slots {} :attrs {} :keyed {}}`, one per
@@ -22,26 +22,26 @@
 
 (def ^:private empty-store {:slots {} :attrs {} :keyed {}})
 
-(defn new-store "A new, empty store." [] (volatile! empty-store))
+(defn ^:no-doc new-store "A new, empty store." [] (volatile! empty-store))
 
-(defn reset-store! "Empties `store`." [store] (vreset! store empty-store) nil)
+(defn ^:no-doc reset-store! "Empties `store`." [store] (vreset! store empty-store) nil)
 
-(defn store-empty? [store] (= empty-store @store))
+(defn ^:no-doc store-empty? [store] (= empty-store @store))
 
-(defn get-slot-cache [store addr] (get-in @store [:slots addr]))
-(defn set-slot-cache! [store addr slots] (vswap! store assoc-in [:slots addr] slots) nil)
+(defn ^:no-doc get-slot-cache [store addr] (get-in @store [:slots addr]))
+(defn ^:no-doc set-slot-cache! [store addr slots] (vswap! store assoc-in [:slots addr] slots) nil)
 
-(defn get-attr-cache [store addr] (get-in @store [:attrs addr]))
-(defn set-attr-cache! [store addr attrs] (vswap! store assoc-in [:attrs addr] attrs) nil)
+(defn ^:no-doc get-attr-cache [store addr] (get-in @store [:attrs addr]))
+(defn ^:no-doc set-attr-cache! [store addr attrs] (vswap! store assoc-in [:attrs addr] attrs) nil)
 
-(defn get-keyed-cache
+(defn ^:no-doc get-keyed-cache
   "The committed keyed entry `{:order :by-key}` of fragment address `addr`."
   [store addr]
   (get-in @store [:keyed addr]))
 
-(defn set-keyed-cache! [store addr entry] (vswap! store assoc-in [:keyed addr] entry) nil)
+(defn ^:no-doc set-keyed-cache! [store addr entry] (vswap! store assoc-in [:keyed addr] entry) nil)
 
-(defn evict!
+(defn ^:no-doc evict!
   "Drops every cache of `addr`."
   [store addr]
   (vswap! store (fn [s] (-> s
@@ -53,7 +53,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Slots
 
-(defn make-slot
+(defn ^:no-doc make-slot
   "A slot entry {:type :nil|:single|:keyed :value child} for a child."
   [child]
   {:type (cond
@@ -62,7 +62,7 @@
            :else :single)
    :value child})
 
-(defn flatten-slot
+(defn ^:no-doc flatten-slot
   "The child vnodes of a slot."
   [slot]
   (case (:type slot)
@@ -71,7 +71,7 @@
     :keyed (frag/fragment-items (:value slot))
     []))
 
-(defn flatten-slots
+(defn ^:no-doc flatten-slots
   "The children vector of a vector of slots."
   [slots]
   (into [] (mapcat flatten-slot) slots))
@@ -79,7 +79,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Reconciliation
 
-(defn vnode-value-equal?
+(defn ^:no-doc vnode-value-equal?
   "Whether two vnodes of plain values render the same, as the same DOM
    nodes: text by content, elements by tag, key, address (their DOM
    identity), attrs and children, recursively. Lifecycle fns (`:ref`,
@@ -100,7 +100,7 @@
                 (every? true? (map vnode-value-equal? ca cb)))))
     :else false))
 
-(defn reconcile-attrs
+(defn ^:no-doc reconcile-attrs
   "Attr deltas from `prev-attrs` to `new-attrs`, or nil for none."
   [prev-attrs new-attrs]
   (let [prev-attrs (or prev-attrs {})
@@ -160,7 +160,7 @@
               [:keyed :keyed] (when (not= (:addr prev) (:addr new))
                                 {:delta :replace-fragment :path [i] :old-value prev :value new}))}))
 
-(defn reconcile-children
+(defn ^:no-doc reconcile-children
   "{:slots new-slots :deltas slot-deltas} from the committed `prev-slots`
    to the children `new-children` (one per slot)."
   [prev-slots new-children]

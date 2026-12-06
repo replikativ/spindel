@@ -116,7 +116,7 @@
         (let [pinned (post-gc-heap)
               pinned-index (:token-index (diag/census parent))
               [_ release-ns] (elapsed #(doseq [child @children]
-                                         (s/discard! child)
+                                         (s/release-world! child)
                                          (complete! child)))
               [_ remaining-prune-ns] (elapsed #(await-pruned! parent))]
           (vreset! children [])

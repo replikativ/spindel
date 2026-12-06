@@ -47,5 +47,4 @@
   ;; implementation in the test suite or a compile-time unresolved var.
   (or (ns-resolve 'org.replikativ.spindel.core sym)
       (ns-resolve 'org.replikativ.spindel.combinators sym)
-      (do (require 'org.replikativ.spindel.result) (ns-resolve 'org.replikativ.spindel.result sym))
       (throw (ex-info (str "Missing public API: " sym) {:missing-api sym}))))

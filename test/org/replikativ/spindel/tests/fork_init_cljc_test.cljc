@@ -9,6 +9,7 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -103,7 +104,7 @@
             (flush!)
             (let [wake-b (fn []
                            (swap! events conj :enter-b)
-                           (core/host! b #(core/deliver! gate :go))
+                           (engine/host! b #(core/deliver! gate :go))
                          ;; B's slice has returned; A's is still suspended.
                            (swap! children conj (core/fork! b))
                            (swap! events conj :leave-b))]
@@ -118,7 +119,7 @@
             (is (= (mapv core/world-id @children) (fork-ids b)))
             (is (= 1 (count @children)))
           ;; These host items also nest A -> B, between slices in both.
-            (core/host! a #(core/host! b (fn [] (swap! children conj (core/fork! a)))))
+            (engine/host! a #(engine/host! b (fn [] (swap! children conj (core/fork! a)))))
             (is (= [(core/world-id (peek @children))] (fork-ids a)))
             (finally
               (core/release-world! a)

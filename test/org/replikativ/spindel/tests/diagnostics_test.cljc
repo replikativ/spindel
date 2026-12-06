@@ -123,7 +123,7 @@
       (let [w (core/world {:verify-rows? true})
             target (core/fork! w)
             ack (atom nil)
-            op (core/cleanup-operation w target (fn [resolve _] (reset! ack resolve) nil))
+            op (engine/cleanup-operation w target (fn [resolve _] (reset! ack resolve) nil))
             d (core/deferred w)
             t (core/with-world w
                 (task (try (core/await d)

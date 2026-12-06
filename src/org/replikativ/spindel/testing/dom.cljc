@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.testing.dom
+(ns ^:no-doc org.replikativ.spindel.testing.dom
   "A headless discharge for DOM tests (phase-d design §5.4, addendum
   §3.8.2, §3.8.12): an operation log and element registry, a child-list
   model of the tree (so tests can read the DOM and ask whether an element
@@ -49,7 +49,7 @@
   (swap! kids assoc p v)
   (swap! parent (fn [m] (reduce #(assoc %1 %2 p) m v))))
 
-(defrecord MockDischarge [log elements kids parent nodes attrs props deferred fail]
+(defrecord ^:no-doc MockDischarge [log elements kids parent nodes attrs props deferred fail]
   disch/PDischarge
   (create-element! [this vnode]
     (let [id (gensym "el-")]
@@ -120,15 +120,16 @@
     (op! this {:op :set-prop :el el :prop k :value v})
     (swap! props assoc-in [el k] v)
     nil))
+#?(:clj (doseq [v [#'->MockDischarge #'map->MockDischarge]] (alter-meta! v assoc :no-doc true)))
 
-(defn make-mock
+(defn ^:no-doc make-mock
   "A mock discharge. Returns {:discharge d :log atom :elements atom}."
   []
   (let [d (->MockDischarge (atom []) (atom {}) (atom {}) (atom {}) (atom {}) (atom {}) (atom {})
                            (atom []) (atom nil))]
     {:discharge d :log (:log d) :elements (:elements d)}))
 
-(defn run-deferred!
+(defn ^:no-doc run-deferred!
   "Runs the deferred work queued so far, oldest first (work it queues runs
    too). Returns how many ran; throws after 100000 (work that never ends)."
   [d]
@@ -140,18 +141,18 @@
           (throw (ex-info "run-deferred!: deferred work does not end" {:runs n})))
         n))))
 
-(defn deferred-count [d] (count @(:deferred d)))
+(defn ^:no-doc deferred-count [d] (count @(:deferred d)))
 
-(defn fail-when!
+(defn ^:no-doc fail-when!
   "Makes every later operation matching `pred` (a fn of the operation map:
    :op, :tag, :child-addr, ...) throw; nil turns it off."
   [d pred]
   (reset! (:fail d) pred)
   nil)
 
-(defn children [d parent] (get @(:kids d) parent []))
+(defn ^:no-doc children [d parent] (get @(:kids d) parent []))
 
-(defn attached?
+(defn ^:no-doc attached?
   "Whether `el` is in the tree under `container`."
   [d container el]
   (loop [x el]
@@ -159,17 +160,17 @@
           (nil? x) false
           :else (recur (get @(:parent d) x)))))
 
-(defn attrs-of [d el] (get @(:attrs d) el))
+(defn ^:no-doc attrs-of [d el] (get @(:attrs d) el))
 
-(defn prop [d el k] (get-in @(:props d) [el k]))
+(defn ^:no-doc prop [d el k] (get-in @(:props d) [el k]))
 
-(defn set-prop!
+(defn ^:no-doc set-prop!
   "Sets a property as the user would (typing): not a discharge write."
   [d el k v]
   (swap! (:props d) assoc-in [el k] v)
   nil)
 
-(defn dom
+(defn ^:no-doc dom
   "The children of `parent` as data: an element is [tag attrs & children]
    (attrs without fns), a text node its string."
   [d parent]
@@ -180,7 +181,7 @@
               text)))
         (children d parent)))
 
-(defn live-state
+(defn ^:no-doc live-state
   "How much the mock's live tree model holds: node, attr, property, child
    list and parent entries (the container's own child list not counted).
    The operation log is history and not counted."

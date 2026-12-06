@@ -237,7 +237,7 @@
                       (deliver inner (task (try (await d) (finally (swap! log conj [:fin (wid)])))))
                       (await d)))
          (let [k (deref inner 1000 ::timeout)]
-           (core/detach! k (core/root-scope w))
+           (core/detach! k (engine/root-scope w))
            (is (true? (core/fork-local? k)))
            (let [c (core/fork! w)]
              (core/release-world! c)

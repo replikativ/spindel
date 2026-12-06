@@ -516,7 +516,7 @@
        (is (frozen? #(core/send-world! b (fn [] nil))) "a sent item is refused")
        (is (frozen? #(core/with-world b (task :spawned))) "a spawn is refused")
        (is (frozen? #(core/install-handlers! b {:s (fn [_] :replaced)})) "nor can the host")
-       (is (frozen? #(core/discard! b)) "discard! is refused")
+       (is (frozen? #(core/release-world! b)) "discard! is refused")
        (is (frozen? #(core/release-world! b)) "release-world! is refused")
        (is (frozen? #(core/close-world! w b)) "a close request is refused")
        (is (not (core/released? b)) "the basis stays an anchor until S9")

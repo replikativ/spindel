@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.pubsub
+(ns ^:no-doc org.replikativ.spindel.pubsub
   "Publish/subscribe over streams (C0, core.async's structure over
    values). A position is already a tap: every reader holding one sees every
    element, and reading consumes nothing. `pub` routes a source into one
@@ -16,7 +16,7 @@
         (when p
           (if-let [[v nx] (await p)] [[tag v] nx] [[tag end] nil]))))
 
-(defn pub
+(defn ^:no-doc pub
   "A router over the source position `src`: it reads each element once,
    evaluates `(topic-fn v)` once and appends `v` to that topic's stream
    (with `{:multi true}`, `topic-fn` returns a collection of topics). Topic
@@ -49,7 +49,7 @@
                                     (recur nx cp topics))))))))]
      {:ctl ctl :router router})))
 
-(defn sub
+(defn ^:no-doc sub
   "A deferred of a position at the tail of `topic`'s stream in pub `p`:
    the subscriber sees the elements routed after the router handled the
    subscription. In a body: `(await (sub p topic))`."

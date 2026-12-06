@@ -7,6 +7,7 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.impl.host :as hs])
   #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [task]])))
@@ -154,14 +155,14 @@
   (let [w (core/world (merge {:inline? false} opts))
         log (atom [])
         handles (atom [])]
-    (core/host! w (fn []
-                    (core/with-world w
-                      (dotimes [i k-tasks]
-                        (swap! handles conj
-                               (task #?(:cljs (when (zero? i) (js/setTimeout #(swap! log conj :probe) 0)))
-                                     (busy! slice-cost-ms)
-                                     (swap! log conj (if (and subs (= i (dec k-tasks))) [i @subs] i))
-                                     i))))))
+    (engine/host! w (fn []
+                      (core/with-world w
+                        (dotimes [i k-tasks]
+                          (swap! handles conj
+                                 (task #?(:cljs (when (zero? i) (js/setTimeout #(swap! log conj :probe) 0)))
+                                       (busy! slice-cost-ms)
+                                       (swap! log conj (if (and subs (= i (dec k-tasks))) [i @subs] i))
+                                       i))))))
     (let [t0 (now-ms)
           done? #(= k-tasks (count (remove #{:probe} @log)))
           finish #(do (core/release-world! w) (cb @log))]

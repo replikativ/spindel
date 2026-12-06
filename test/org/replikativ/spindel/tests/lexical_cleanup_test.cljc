@@ -94,10 +94,10 @@
               ack (atom nil)
               detached (atom 0)
               events (atom [])
-              op (core/cleanup-operation w target
-                                         (fn [ok _]
-                                           (reset! ack ok)
-                                           #(swap! detached inc)))]
+              op (engine/cleanup-operation w target
+                                           (fn [ok _]
+                                             (reset! ack ok)
+                                             #(swap! detached inc)))]
           (core/with-world w
             (let [t (task (try (try :value
                                     (finally
@@ -114,10 +114,10 @@
               (is (nil? @result))
           ;; Both calls are in the same host item. A queued success cannot
           ;; take its slice before cancellation publishes the task result.
-              (core/host! w (fn []
-                              (when queued? (@ack :ready))
-                              (core/cancel-task! t)
-                              (is (false? @retired))))
+              (engine/host! w (fn []
+                                (when queued? (@ack :ready))
+                                (core/cancel-task! t)
+                                (is (false? @retired))))
               (is (core/cancelled? (first @result)))
               (when-not queued?
                 (is (= [:enter] @events))
@@ -141,11 +141,11 @@
               target (core/fork! w)
               ack (atom nil)
               calls (atom 0)
-              op (core/cleanup-operation w target
-                                         (fn [ok _]
-                                           (swap! calls inc)
-                                           (reset! ack ok)
-                                           nil))
+              op (engine/cleanup-operation w target
+                                           (fn [ok _]
+                                             (swap! calls inc)
+                                             (reset! ack ok)
+                                             nil))
               events (atom [])]
           (core/with-world w
             (let [t (task (try :body
@@ -177,10 +177,10 @@
             starts (atom 0)
             detaches (atom 0)
             events (atom [])
-            op (core/cleanup-operation w child (fn [ok _]
-                                                 (swap! starts inc)
-                                                 (ok :ready)
-                                                 #(swap! detaches inc)))]
+            op (engine/cleanup-operation w child (fn [ok _]
+                                                   (swap! starts inc)
+                                                   (ok :ready)
+                                                   #(swap! detaches inc)))]
         (doseq [world [child w w]]
           (core/with-world world
             (task (try :value
@@ -204,7 +204,7 @@
             ready (atom nil)
             events (atom [])
             joined (atom false)
-            op (core/cleanup-operation w target (fn [ok _] (reset! ready ok) nil))]
+            op (engine/cleanup-operation w target (fn [ok _] (reset! ready ok) nil))]
         (core/with-world w
           (let [d (core/deferred)
                 t (task (try (core/await d)
@@ -237,13 +237,13 @@
             ready (atom nil)
             releases (atom [])
             published (atom [])
-            op (core/cleanup-operation w target (fn [ok _] (reset! ready ok) nil))]
+            op (engine/cleanup-operation w target (fn [ok _] (reset! ready ok) nil))]
         (core/with-world w
           (let [source (core/signal 0)
                 c (spin (let [epoch (iv/get-new (track source))]
                           (try epoch (finally (core/await-finalization op) (swap! releases conj epoch)))))
                 stop (core/observe! c (fn [v err?] (when-not err? (swap! published conj v))))]
-            (core/host! w (fn [] (@ready :done) (core/write! source 1)))
+            (engine/host! w (fn [] (@ready :done) (core/write! source 1)))
             (flush! published seq)
             (is (= [1] @published))
             (is (= {0 1, 1 1} (frequencies @releases)))
@@ -278,11 +278,11 @@
               failure (ex-info "registration failed" {})
               starts (atom 0)
               seen (atom [])
-              op (core/cleanup-operation w child
-                                         (fn [ok _]
-                                           (swap! starts inc)
-                                           (when settles-first? (ok :ready))
-                                           (throw failure)))]
+              op (engine/cleanup-operation w child
+                                           (fn [ok _]
+                                             (swap! starts inc)
+                                             (when settles-first? (ok :ready))
+                                             (throw failure)))]
           (core/with-world w
             (dotimes [_ 2]
               (task (try :body
@@ -308,7 +308,7 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) target (core/fork! w)
             ok (atom nil) events (atom [])
-            op (core/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
+            op (engine/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
         (core/with-world w
           (let [t (task (recovering (closing op)) (swap! events conj :suffix))
                 result (reply t)]
@@ -360,7 +360,7 @@
     (fn [flush!]
       (let [p (core/world {:slice-ms 0}) w (core/fork! p) target (core/fork! p {:owner w})
             token (nth (first (rows/g w rows/W-LINEAGE)) 3)
-            ok (atom nil) op (core/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
+            ok (atom nil) op (engine/cleanup-operation w target (fn [f _] (reset! ok f) nil))]
         (core/with-world w
           (core/observe! (spin (try :body (finally (core/await-finalization op)))) (fn [_ _])))
         (flush!)
@@ -379,7 +379,7 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) child (core/fork! w)
             seen (atom []) starts (atom 0)
-            op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :closed))))
+            op (engine/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :closed))))
             observe (fn [] (task (try :body (finally (swap! seen conj (core/await-finalization op))))))]
         (core/with-world w
           (let [a (reply (observe)) b (reply (observe))]
@@ -398,14 +398,14 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0 :budget 1}) target (core/fork! w)
             ok (atom nil) visits (atom 0)
-            op (core/cleanup-operation w target (fn [f _] (reset! ok f) nil))
+            op (engine/cleanup-operation w target (fn [f _] (reset! ok f) nil))
             tasks (core/with-world w
                     (mapv (fn [_] (task (try :body (finally (try (core/await-finalization op)
                                                                  (catch #?(:clj Throwable :cljs :default) _
                                                                    (swap! visits inc))))))) (range 5)))]
         (flush!)
         (let [child (core/fork! w)]
-          (core/host! child (fn []))
+          (engine/host! child (fn []))
           (is (<= @visits 1))
           (flush! visits #(= (count tasks) %))
           (is (= (count tasks) @visits))
@@ -418,13 +418,13 @@
     (fn [flush!]
       (let [parent (core/world {:slice-ms 0}) child (core/fork! parent)
             capability (atom nil) finish-resource (atom nil) ready (atom nil)
-            refused? (fn [w] (try (core/cleanup-operation w (fn [_ _])) false
+            refused? (fn [w] (try (engine/cleanup-operation w (fn [_ _])) false
                                   (catch #?(:clj Exception :cljs :default) e
                                     (= :cleanup-operation (:spindel/invalid (ex-data e))))))
             start (fn [ok _]
                     (is (refused? child))
                     (reset! finish-resource ok)
-                    (reset! capability (core/cleanup-operation
+                    (reset! capability (engine/cleanup-operation
                                         parent (fn [done _] (reset! ready done) nil))))]
         (is (refused? parent))
         (with-redefs [host/execute-or! (fn [_ _ f] (f))]
@@ -448,7 +448,7 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) child (core/fork! w) starts (atom 0)
-            op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (ok :ready) nil))]
+            op (engine/cleanup-operation w child (fn [ok _] (swap! starts inc) (ok :ready) nil))]
         (core/with-world w
           (let [opts (reply (task (core/task-with (try {} (finally (core/await-finalization op))) :child) :outer))
                 init (reply (task (core/aseq [s (try 0 (finally (core/await-finalization op)))] nil) :outer))]
@@ -472,7 +472,7 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) child (core/fork! w) starts (atom 0)
-            op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :closed))))]
+            op (engine/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :closed))))]
         (core/release-world! child)
         (flush! child)
         (let [r (core/with-world w (reply (task (try :body (finally (core/await-finalization op))))))]
@@ -487,10 +487,10 @@
     (fn [flush!]
       (let [root (core/world {:slice-ms 0}) w (core/fork! root) child (core/fork! w)
             registered (atom false)
-            op (core/cleanup-operation w child (fn [ok _]
-                                                 (let [withdraw (core/on-complete child #(ok :closed))]
-                                                   (reset! registered true)
-                                                   withdraw)))
+            op (engine/cleanup-operation w child (fn [ok _]
+                                                   (let [withdraw (core/on-complete child #(ok :closed))]
+                                                     (reset! registered true)
+                                                     withdraw)))
             r (core/with-world w (reply (task (try :body (finally (core/await-finalization op))))))]
         (flush! registered true?)
         (is (core/transfer! child root))
@@ -534,7 +534,7 @@
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) child (core/fork! w)
             callback (atom nil) starts (atom 0)
-            op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (reset! callback ok) nil))
+            op (engine/cleanup-operation w child (fn [ok _] (swap! starts inc) (reset! callback ok) nil))
             observe (fn [] (reply (task (try :body (finally (core/await-finalization op))))))]
         (core/with-world w
           (let [first-wait (observe)]
@@ -556,7 +556,7 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) other (core/fork! w)]
-        (doseq [[submit target] [[core/send-world! w] [core/send-world! other] [core/host! other] [core/host-call! other] [core/host-call! other]]]
+        (doseq [[submit target] [[core/send-world! w] [core/send-world! other] [engine/host! other] [core/host-call! other] [core/host-call! other]]]
           (let [ran (atom false)
                 result (reply (clause w #(submit target (fn [] (reset! ran true)))))]
             (flush! result some?)
@@ -571,12 +571,12 @@
       (let [root (core/world {:slice-ms 0}) w (core/fork! root) target (core/fork! w)
             pub (atom nil) accept (atom nil)
             registered (atom false)
-            op (core/cleanup-operation w target (fn [ok _]
-                                                  (let [withdraw (core/on-complete target #(ok :done))]
-                                                    (reset! registered true)
-                                                    withdraw)))
+            op (engine/cleanup-operation w target (fn [ok _]
+                                                    (let [withdraw (core/on-complete target #(ok :done))]
+                                                      (reset! registered true)
+                                                      withdraw)))
             waiting (reply (wait-task w op))
-            host! core/host!]
+            host! engine/host!]
         (core/install-handlers! root {:p #(reset! pub %)})
         (let [source (core/with-world root (task (core/savepoint :p 0)))]
           (flush! registered true?)
@@ -613,7 +613,7 @@
               observe (fn [] (let [result (reply (wait-task w @cap))] (flush! result some?) @result))
               start (fn [ok err]
                       (reset! settle (if (= last-event :reject) err ok))
-                      (reset! cap (core/cleanup-operation w (fn [notify _] (swap! starts inc) (notify :closed) nil)))
+                      (reset! cap (engine/cleanup-operation w (fn [notify _] (swap! starts inc) (notify :closed) nil)))
                       (when (= last-event :hook-return) (core/on-cancel! (fn [] nil)))
                       (when (= last-event :start-return) (@during-start)))]
           (with-redefs [host/execute-or! (fn [_ _ f] (swap! physical conj f))]
@@ -643,7 +643,7 @@
       (let [w (core/world {:slice-ms 0 :verify? true
                            :hook (fn [w [tag]] (when (#{:await-finalization :finalizer-exit} tag)
                                                  (core/assoc-in-world! w [:hook] tag)))})
-            t (core/fork! w) op (core/cleanup-operation w t (fn [ok _] (ok :done) nil))
+            t (core/fork! w) op (engine/cleanup-operation w t (fn [ok _] (ok :done) nil))
             r (reply (wait-task w op))]
         (flush! r some?)
         (is (= [:body false] @r))
@@ -669,7 +669,7 @@
   (with-turns
     (fn [flush!]
       (let [w (core/world {:slice-ms 0}) t (core/fork! w) seen (atom []) starts (atom 0)
-            op (core/cleanup-operation w t (fn [_ _] (swap! starts inc)))
+            op (engine/cleanup-operation w t (fn [_ _] (swap! starts inc)))
             r (core/with-world w
                 (reply (task (try :body
                                   (finally
@@ -693,7 +693,7 @@
              (rows/s! (if (= slow :old) old new) rows/W-INLINE false)
              (is (thrown? js/Error (core/transfer! child new)))
              (flush!)
-             (is (some? (try (core/cleanup-operation old child (fn [_ _] nil))
+             (is (some? (try (engine/cleanup-operation old child (fn [_ _] nil))
                              (catch :default _ nil))) (name slow))
              (is (zero? (if-let [k (rows/g new rows/W-KIDS)] (host/kids-count k) 0)))
              (core/release-world! root)
@@ -708,7 +708,7 @@
              entered (promise) go (promise) finished (promise)
              reads (atom 0) finish host/kid-finish! worker (Thread/currentThread)
              register (fn [ok _] (ok :ready) nil)
-             cap (when (= at :admission) (core/cleanup-operation w child register))
+             cap (when (= at :admission) (engine/cleanup-operation w child register))
              await! (fn [p] (when (= ::timeout (deref p 4000 ::timeout)) (throw (ex-info "worker deadline" {}))))]
          (with-redefs [host/kid-finish! (fn [c why]
                                           (when (identical? cell c) (deliver entered true) (await! go))
@@ -722,7 +722,7 @@
            (let [closing (future (core/release-world! child))]
              (await! entered)
              (try
-               (let [op (or cap (core/cleanup-operation w child register))
+               (let [op (or cap (engine/cleanup-operation w child register))
                      result (let [h (wait-task w op)] (deliver go true) (core/value h 3000 ::timeout))
                      witness (some #(when (= :await-finalization (first (:item %))) (last (:item %))) (rows/g w rows/W-LOG))
                      path [(core/world-id child) (core/world-id w)]]
@@ -751,7 +751,7 @@
                  (when thread (.interrupt ^Thread thread))
                  (is (= :interrupted (deref answer 3000 ::timeout)))))
              (flush!)
-             (is (some? (try (core/cleanup-operation old child (fn [_ _] nil))
+             (is (some? (try (engine/cleanup-operation old child (fn [_ _] nil))
                              (catch Exception _ nil))) (name phase))
              (is (zero? (if-let [k (rows/g new rows/W-KIDS)] (host/kids-count k) 0)))
              (core/release-world! root)
@@ -788,7 +788,7 @@
    (deftest expanded-binding-installation-is-guarded
      (with-turns
        (fn [flush!]
-         (let [w (core/world) target (core/fork! w) op (core/cleanup-operation w target (fn [_ _] nil))
+         (let [w (core/world) target (core/fork! w) op (engine/cleanup-operation w target (fn [_ _] nil))
                seen (atom nil)
                h (core/with-world w
                    (task (try :body
@@ -842,7 +842,7 @@
             (= op :release)
             (let [handles (atom nil)]
               (is (= :lineage (some-> @result first ex-data :spindel/invalid)))
-              (core/host! owner #(reset! handles (rows/gl (engine/row-of target) rows/HANDLES)))
+              (engine/host! owner #(reset! handles (rows/gl (engine/row-of target) rows/HANDLES)))
               (flush! handles some?)
               (is (= 1 @handles)))
             :else
@@ -949,7 +949,7 @@
             failed #(reset! answer [:err (ex-data %)])
             reopen (fn [_]
                      ;; Let the manual executor advance the root's turn.
-                     (core/host!
+                     (engine/host!
                       w
                       (fn []
                         (try (let [new-session (sp/open! w)]
@@ -993,8 +993,8 @@
               id (rows/g (engine/row-of s) rows/ID)
               handles (fn [world]
                         (let [answer (atom ::pending)]
-                          (core/host! world #(reset! answer (some-> (host/mget (rows/g world rows/W-REG) id)
-                                                                    (rows/gl rows/HANDLES))))
+                          (engine/host! world #(reset! answer (some-> (host/mget (rows/g world rows/W-REG) id)
+                                                                      (rows/gl rows/HANDLES))))
                           (flush! answer #(not= ::pending %))
                           @answer))
               seen (atom nil)

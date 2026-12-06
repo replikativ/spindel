@@ -73,7 +73,7 @@
                (task
                 (let [child (task :done)
                       detached (task (await waiting))]
-                  (core/detach! detached (core/root-scope w))
+                  (core/detach! detached (engine/root-scope w))
                   (core/with-scope
                     (let [scoped (task :scoped)]
                       (await child)
@@ -197,7 +197,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (core/detach! (task (await d)) (core/root-scope w))) :parent-done)]
+             t (task (reset! child (core/detach! (task (await d)) (engine/root-scope w))) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
@@ -225,8 +225,21 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (core/detach! (task (await d)) (core/root-scope w))) :parent-done)]
+             t (task (reset! child (core/detach! (task (await d)) (engine/root-scope w))) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
+         (core/deliver! d :late)
+         (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
+
+(deftest detach-without-a-scope-moves-to-the-root
+  (checked
+   (let [w (vworld)]
+     (core/with-world w
+       (let [d (core/deferred)
+             child (atom nil)
+             t (task (let [c (task (await d))]
+                       (reset! child (core/detach! c))
+                       [(identical? c @child) (core/owned-task? c)]))]
+         (is (= [true false] (core/value t 1000 ::timeout)) "returns the task, which the creator no longer owns")
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
 

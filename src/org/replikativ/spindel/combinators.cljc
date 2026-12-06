@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.combinators
+(ns ^:no-doc org.replikativ.spindel.combinators
   "Combinators (.internal/m6-phase-a-design.md R4, R7, R8).
 
    Most combinators build lazy, cached, reactive computations (spins).
@@ -11,14 +11,14 @@
             [org.replikativ.spindel.incremental.interval :as iv])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [spin task]])))
 
-(defn parallel
+(defn ^:no-doc parallel
   "A computation of the vector of the values of `hs`; fail-fast on the first
    error (Z#61); re-runs when any of them changes."
   [& hs]
   (let [hs (vec hs)]
     (spin (await-all hs))))
 
-(defn race
+(defn ^:no-doc race
   "An eager, one-shot task of the first completion of `hs`, including errors.
    Already-ready ties use input order. Shared tasks are observed, never
    cancelled as losers; computations lose this race's demand. Owned task
@@ -28,26 +28,26 @@
   (let [hs (vec hs)]
     (task (await-any hs))))
 
-(defn timer
+(defn ^:no-doc timer
   "A computation that settles with `value` after `ms` (lazy: the timer arms
    when it is demanded). Inside a body, `core/sleep` suspends the body
    itself."
   ([ms] (timer ms nil))
   ([ms value] (spin (engine/sleep ms) value)))
 
-(defn timeout
+(defn ^:no-doc timeout
   "A one-shot task of `h`'s value, or `fallback` after `ms`.
    A timeout withdraws demand from a computation; it does not cancel a
    shared task passed as `h`."
   [h ms fallback]
   (race h (timer ms fallback)))
 
-(defn never
+(defn ^:no-doc never
   "A deferred that is never delivered."
   []
   (engine/deferred))
 
-(defn demand!
+(defn ^:no-doc demand!
   "Holds host demand on `h` until it settles or the demand is withdrawn, and
    calls `on-success`/`on-error` with its result (host callbacks; an
    exception in one is reported, never re-entered). Returns a fn that
@@ -65,7 +65,7 @@
                                   (catch #?(:clj Throwable :cljs :default) t
                                     (report (if err? :on-error :on-success) t))))))))
 
-(defn blocking
+(defn ^:no-doc blocking
   "A computation of `(f)` run off the world, on `:pool` (an Executor) or the
    world's executor. The calling thread's dynamic bindings are conveyed (JVM);
    on JS a returned promise is awaited. Cancellation interrupts the worker. A
@@ -91,14 +91,14 @@
 ;; (returned as is). Inside a computation that tracks a signal, the enclosing
 ;; computation re-runs on a change, which re-arms the timer: debounce.
 
-(defn debounce
+(defn ^:no-doc debounce
   "A computation that waits `ms`, then delivers `source`'s value."
   [source ms]
   (if (engine/handle? source)
     (spin (engine/sleep ms) (await source))
     (spin (engine/sleep ms) source)))
 
-(defn throttle
+(defn ^:no-doc throttle
   "A computation that waits 1000/`max-hz` ms, then delivers
    `(merge-fn nil value)`."
   [source max-hz merge-fn]
@@ -107,12 +107,12 @@
       (spin (engine/sleep ms) (merge-fn nil (await source)))
       (spin (engine/sleep ms) (merge-fn nil source)))))
 
-(defn sample
+(defn ^:no-doc sample
   "A computation that waits `ms`, then delivers `source`'s current value."
   [source ms]
   (debounce source ms))
 
-(defn relieve
+(defn ^:no-doc relieve
   "A computation of `source`'s latest value: a run whose value was overtaken
    while it waited delivers the newest one."
   [source]
@@ -122,7 +122,7 @@
     (spin (await source))
     (spin source)))
 
-(defn accumulate
+(defn ^:no-doc accumulate
   "A computation tracking `signal` that folds every interval it reads into
    one accumulator with the associative `merge-fn` (e.g.
    iv/merge-intervals) and returns the accumulator. The accumulator starts
@@ -139,14 +139,14 @@
 ;; ---------------------------------------------------------------------------
 ;; Errors as values (old attempt/absolve)
 
-(defn attempt
+(defn ^:no-doc attempt
   "A computation that always succeeds with a zero-argument fn: it returns
    `h`'s value, or throws its error."
   [h]
   (spin (try (let [v (await h)] (fn [] v))
              (catch #?(:clj Throwable :cljs :default) t (fn [] (throw t))))))
 
-(defn absolve
+(defn ^:no-doc absolve
   "Inverse of attempt: a computation of calling the fn `h` delivers."
   [h]
   (spin ((await h))))
@@ -154,7 +154,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Signal updates (old swap-signal-changed?, swap-await!)
 
-(defn swap-await!
+(defn ^:no-doc swap-await!
   "A task that sets `sig` to `(await (apply f current args))`, where `f`
    returns an awaitable; a write landing meanwhile re-runs `f` against the
    new value (compare-and-set retry)."

@@ -1,11 +1,10 @@
 (ns org.replikativ.spindel.tests.facade-test
   "The public facade `org.replikativ.spindel.core` over the implementation
    namespaces: its name table, the layering rule, forwarding macros that
-   compile like the implementation's, the public keywords and the removed
-   `*world*` spelling."
+   compile like the implementation's, the public keywords, the removed
+   `*world*` spelling and the documented surface of every source namespace."
   (:refer-clojure :exclude [await])
   (:require [clojure.java.io :as io]
-            [clojure.set :as set]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.tools.reader :as reader]
@@ -17,17 +16,61 @@
 
 (def ^:private facade 'org.replikativ.spindel.core)
 
-(defn- documented-publics
-  "The public vars of `ns` that are API: not ^:no-doc, not a deftype or
-   record constructor."
+(defn- publics
+  "The public vars of `ns`, without a proxy class the reader interns under
+   its dotted name."
   [ns]
-  (into (sorted-set)
-        (comp (remove (fn [[_ v]] (:no-doc (meta v))))
-              (map key)
-              (remove #(str/starts-with? (name %) "->"))
-              ;; a proxy class the reader interns under its dotted name
-              (remove #(str/includes? (name %) ".")))
-        (ns-publics ns)))
+  (into {} (remove #(str/includes? (name (key %)) ".")) (ns-publics ns)))
+
+(defn- documented-publics
+  "The names of the public vars of `ns` that are API: not ^:no-doc."
+  [ns]
+  (into (sorted-set) (keep (fn [[n v]] (when-not (:no-doc (meta v)) n))) (publics ns)))
+
+(def ^:private implementation-namespaces
+  "Reached only through `sp`, or internal: ^:no-doc on the namespace and on
+   each var (design note §1.1)."
+  '[org.replikativ.spindel.seq org.replikativ.spindel.combinators org.replikativ.spindel.pubsub
+    org.replikativ.spindel.impl.cps org.replikativ.spindel.impl.engine org.replikativ.spindel.impl.host
+    org.replikativ.spindel.impl.rows org.replikativ.spindel.impl.lifetime org.replikativ.spindel.impl.hash
+    org.replikativ.spindel.impl.deltaable.map org.replikativ.spindel.impl.deltaable.set
+    org.replikativ.spindel.impl.deltaable.vector org.replikativ.spindel.impl.dom.addressing
+    org.replikativ.spindel.impl.dom.cache org.replikativ.spindel.impl.dom.commit
+    org.replikativ.spindel.impl.dom.fragment org.replikativ.spindel.impl.dom.vnode
+    org.replikativ.spindel.incremental.deltaable.protocols org.replikativ.spindel.incremental.permutation
+    org.replikativ.spindel.dom.discharge org.replikativ.spindel.dom.router org.replikativ.spindel.dom.foreign
+    org.replikativ.spindel.testing.dom])
+
+(def ^:private library-surfaces
+  "The documented names of each public library namespace (design note §1.5),
+   in the spellings of this revision."
+  '{org.replikativ.spindel.diagnostics #{census}
+    org.replikativ.spindel.host #{executor execute! weak deref-weak schedule! unschedule!}
+    org.replikativ.spindel.incremental #{swap-recording-deltas! imap ifilter ireduce islice for-keyed}
+    org.replikativ.spindel.savepoint
+    #{open! start! savepoint fork copy resume abandon dispose close! result-site error-site
+      abandoned-site any-site address publish-op pending? anchor? install-handlers! handled? seed
+      derive-seed fork-world! release-world! off-world}
+    org.replikativ.spindel.trace
+    #{run replay release! payload-policy keep-policy constrained-policy earliest record! anchor-id}
+    org.replikativ.spindel.dom.elements
+    #{element fragment text in-context component
+      a article aside audio b blockquote body br button canvas code dd details div dl dt em fieldset
+      footer form h1 h2 h3 h4 h5 h6 head header hr html i img input label legend li link main
+      meta-tag nav ol option p pre script section select small source span strong style sub summary
+      sup svg table tbody td textarea tfoot th thead title tr u ul video}
+    org.replikativ.spindel.dom.foreach #{ifor-each}
+    org.replikativ.spindel.dom.render #{render! batch phase error revision on-revision}
+    org.replikativ.spindel.dom.ssr #{render-to-string render-to-string-fragment}})
+
+(def ^:private unpinned-namespaces
+  "Not pinned here: the facade (tests.facade-surface-test), the provisional
+   adapters, the delta namespaces whose surface is not cut yet, and the
+   ClojureScript-only browser discharge."
+  '#{org.replikativ.spindel.core org.replikativ.spindel.yggdrasil org.replikativ.spindel.sci
+     org.replikativ.spindel.incremental.interval org.replikativ.spindel.incremental.algebra
+     org.replikativ.spindel.incremental.sequence-algebra org.replikativ.spindel.incremental.deltaable
+     org.replikativ.spindel.dom.browser})
 
 (deftest the-name-table-covers-every-export
   (testing "every entry resolves to the implementation's own value or a forwarding macro"
@@ -44,15 +87,31 @@
   (testing "the facade defines exactly the table"
     (is (= (into (sorted-set) (map (comp symbol name)) (keys ms/public-names))
            (into (sorted-set) (keys (ns-publics facade))))))
-  (testing "every documented var of an implementation namespace is exported, once"
-    (let [exported (group-by (comp symbol namespace) (vals ms/public-names))
-          ;; the world var cannot be re-exported (with-world, current-world)
-          not-exported {'org.replikativ.spindel.impl.engine '#{*world*}}]
-      (doseq [[ns _] ms/exports]
-        (is (= (set/difference (documented-publics ns) (not-exported ns #{}))
-               (into (sorted-set) (map (comp symbol name)) (exported ns)))
-            (str ns))))
+  (testing "every export comes from an implementation namespace, once"
+    (is (every? (set implementation-namespaces) (map first ms/exports)))
     (is (= (count ms/public-names) (count (set (map name (keys ms/public-names))))))))
+
+(defn- source-namespaces []
+  (for [f (file-seq (io/file "src/org/replikativ/spindel"))
+        :let [[_ path] (re-find #"^src/(.*)\.clj[cs]?$" (.getPath f))]
+        :when path]
+    (symbol (-> path (str/replace "/" ".") (str/replace "_" "-")))))
+
+(deftest every-namespace-has-a-declared-surface
+  (testing "each source namespace is classified once"
+    (let [classes [(set implementation-namespaces) (set (keys library-surfaces)) unpinned-namespaces]]
+      (doseq [ns (distinct (source-namespaces))]
+        (is (= 1 (count (filter #(contains? % ns) classes))) (str ns)))))
+  (testing "an implementation namespace and each of its vars are ^:no-doc"
+    (doseq [ns implementation-namespaces]
+      (require ns)
+      (is (:no-doc (meta (the-ns ns))) (str ns))
+      (is (empty? (documented-publics ns)) (str ns))))
+  (testing "a library namespace documents exactly its table"
+    (doseq [[ns names] library-surfaces]
+      (require ns)
+      (is (not (:no-doc (meta (the-ns ns)))) (str ns))
+      (is (= names (set (documented-publics ns))) (str ns)))))
 
 (defn- ns-form [f features]
   (with-open [r (java.io.PushbackReader. (io/reader f))]

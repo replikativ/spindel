@@ -313,7 +313,7 @@
       (let [s (handle a)
             g (handle b)
             ack (volatile! nil)
-            op (core/cleanup-operation w (@worlds c) (fn [ok err] (vreset! ack [ok err]) nil))
+            op (impl/cleanup-operation w (@worlds c) (fn [ok err] (vreset! ack [ok err]) nil))
             self (volatile! nil)
             t2 (volatile! nil)
             h (spin (let [v (iv/get-new (track s))
@@ -340,7 +340,7 @@
                                          x (task (await g2))]
                                      (vreset! t2 x)
                                      (await g1)
-                                     (core/detach! x (core/root-scope w))
+                                     (core/detach! x (impl/root-scope w))
                                      (await g3)
                                      v))]
                       (await t1)))]
@@ -430,14 +430,14 @@
       :task (let [d (handle a)] (out (task (await d))))
       :cleanup-task
       (let [ack (volatile! nil)
-            op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
+            op (impl/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
         (out (task (try b (finally (core/await-finalization op))))))
       ;; T21's wind-down keeps a run executing a finally clause (option C): its run scope and the explicit scope
       ;; around the clause stay open (the explicit scope makes the run scope own a row, so the projection shows it)
       :scoped-cleanup-task
       (let [ack (volatile! nil)
-            op (core/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
+            op (impl/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]
         (put ack)
         (out (task (core/with-scope (try b (finally (core/await-finalization op)))))))
       ;; a task parked inside an explicit scope, with a finally clause: cancelled, it is done and in cleanup, not yet
@@ -632,7 +632,7 @@
                           (when (#{:publication :observer-value :finish-cleanup :fail-cleanup :fork-after-cleanup :fork-effect-world :change :rerun} op) (drain! scheduler))
                           (let [w (@worlds world)
                                 reply (volatile! nil)]
-                            (core/host! w (fn []
+                            (impl/host! w (fn []
                                           (core/with-world w
                                             (vreset! reply
                                                      (try

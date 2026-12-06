@@ -30,7 +30,7 @@
               (and (not error?) (= id value))
               (and error? (= ::s/cancelled (:spindel/cancelled (ex-data value)))))
             "Unexpected task settlement" {:id id :value value :error? error?}))
-  (s/discard! world)
+  (s/release-world! world)
   (check! (true? (s/await-complete world 30000 ::timeout)) "Child did not complete" {:id id})
   (check! (= 1 @exits) "Task finalizer count mismatch" {:id id :exits @exits}))
 

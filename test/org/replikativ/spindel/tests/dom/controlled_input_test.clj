@@ -9,6 +9,7 @@
    makes every late path (a queued callback, a pending entry in a later
    flush) do nothing. The jsdom versions are in controlled_input_cljs_test."
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.dom.elements :as el]
@@ -135,7 +136,7 @@
     (fn [env]
       (let [{:keys [el ctl]} (mount env (fn [_]))]
         ;; two items ahead of the handler's wait: its callback is queued, not run
-        (core/no-inline (dotimes [_ 2] (core/host! (:w env) (fn []))))
+        (engine/no-inline (dotimes [_ 2] (engine/host! (:w env) (fn []))))
         (type! env el "12a")
         (is (= "12a" (mock/prop (d env) el :value)) "no restore before the wrapper returned")
         (mock/set-prop! (d env) el :value "999")  ; a later keystroke, not yet processed
@@ -156,7 +157,7 @@
         (fn [env]
           (let [{:keys [el u state ctl]} (mount env (fn [_]))
                 deferred? (atom false)]
-            (core/no-inline (core/write! u 1))
+            (engine/no-inline (core/write! u 1))
             (add-watch state ::pending (fn [_ _ _ n] (when (seq (:restore-pending n)) (reset! deferred? true))))
             (type! env el "12a")
             (remove-watch state ::pending)

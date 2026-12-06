@@ -164,7 +164,7 @@
      (doseq [[kind create] [[:source v/deferred]
                             [:comp (fn [w] (v/with-world w (v/spin :value)))]
                             [:task (fn [w] (v/with-world w (task :value)))]
-                            [:link (fn [w] (v/with-world w (v/new-aseq (fn [_] nil) nil)))]]]
+                            [:link (fn [w] (v/with-world w (engine/new-aseq (fn [_] nil) nil)))]]]
        (let [w (v/world {:verify? true :slice-ms 0})
              wrapper (promise)
              issue (fn []
@@ -224,7 +224,7 @@
             (flush! answer some?)
             (is (= [:host false] @answer) [op relation])
             (finally
-              (when @instance (v/discard! @instance))
+              (when @instance (v/release-world! @instance))
               (v/release-world! caller)
               (v/release-world! w)
               (flush! w))))))))
@@ -249,7 +249,7 @@
           (flush!)
           (let [target (v/fork! inst)
                 ack (atom nil)
-                op (v/cleanup-operation inst target (fn [ok _] (reset! ack ok) nil))
+                op (engine/cleanup-operation inst target (fn [ok _] (reset! ack ok) nil))
                 cleanup (v/with-world inst (task (try :body (finally (v/await-finalization op)))))
                 origin-closed (atom nil)
                 fork-closed (atom nil)]
@@ -354,7 +354,7 @@
           (is (= :init-state (:spindel/invalid (failure #(v/instantiate p nil reenter)))))
           (is (= :pending @(:state p)))
           (let [inst (v/instantiate p nil identity)]
-            (v/discard! inst)
+            (v/release-world! inst)
             (flush! inst))
           (v/resume! p :resumed)
           (flush! answer some?)

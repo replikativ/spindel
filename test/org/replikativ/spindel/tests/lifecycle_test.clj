@@ -251,7 +251,7 @@
      (core/with-world w
        (let [t (task (sleep 100) :woke)]
          (Thread/sleep 10)
-         (core/discard! (core/fork! w))
+         (core/release-world! (core/fork! w))
          (is (= [:ok :woke] (outcome t)) "the source's timer still fires"))))))
 
 (deftest activation-after-the-owner-is-released
@@ -328,7 +328,7 @@
        (task (try (core/savepoint :s nil) (finally (swap! fin inc))))
        (is (wait-until #(seq @pubs)))
        (let [i (core/instantiate (first @pubs))]
-         (core/discard! i)
+         (core/release-world! i)
          (Thread/sleep 20)
          (is (aget ^objects i rw/W-RELEASED))
          (is (zero? @fin) "the copied finalizer did not run"))

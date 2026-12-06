@@ -285,7 +285,7 @@
         w (core/world {:executor executor})
         sibling (core/fork! w)
         lineage? (fn [f] (= :lineage (:spindel/invalid (ex-data (try (f) nil (catch clojure.lang.ExceptionInfo e e))))))
-        h (core/no-inline (core/with-world w (core/signal :value)))
+        h (engine/no-inline (core/with-world w (core/signal :value)))
         r (core/world-ref h)
         alias (core/resolve-ref w r)
         alias' (core/in-world w h)]

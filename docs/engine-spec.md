@@ -1029,8 +1029,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     the world's drainer on the world's executor and releases the gate.
   - **Inline is optional,** per world and per JVM host thread. A
     world created with `:inline? false` runs no user slice on host threads;
-    it suits UI threads. A JVM thread inside `without-inline-turns` (macro
-    `no-inline`) that holds no gate does the same for its own operations.
+    it suits UI threads. A JVM thread inside `without-inline-turns` that
+    holds no gate does the same for its own operations.
     Such an operation is enqueued, handed to the world's drainer and returns
     without waiting for its item: it has queued-result semantics, the ones
     of a non-inline world.
@@ -2041,7 +2041,7 @@ add the push link to the marker and to F1.
   in that position delivers the refusal to the callback. Forks and instances start unsealed.
   `unseal(W)` is refused after release or a close request.
 - `release(W)`: T21's request/report interface. Existing request-level
-  `release-world!`/`discard!` diagnostic-function returns are not changed by Z#66.
+  `release-world!` diagnostic-function returns are not changed by Z#66.
 - **Requesting close.** `close-world!` requests closure and
   returns an opaque world cleanup operation, consumable by `await-finalization`;
   host observers may subscribe/withdraw. No generic close-ticket protocol and

@@ -408,9 +408,9 @@
                      (swap! seen conj
                             [old new (aget ^objects (engine/row-of second-signal) rw/X-VALUE)
                              (try
-                               (core/host! child #(do (core/unseal! child)
-                                                      (core/write! child-first :late)
-                                                      :written))
+                               (engine/host! child #(do (core/unseal! child)
+                                                        (core/write! child-first :late)
+                                                        :written))
                                (catch clojure.lang.ExceptionInfo e
                                  (if (:spindel/released (ex-data e)) :released e)))])))
         (add-watch second-signal ::second (fn [_ _ old new] (swap! seen conj [old new])))

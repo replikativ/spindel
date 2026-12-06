@@ -8,6 +8,7 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             #?(:cljs [org.replikativ.spindel.impl.host :as hs])
             [org.replikativ.spindel.dom.elements :as el]
@@ -61,8 +62,8 @@
           ;; Put the test callback and the first handoff on the same FIFO.
           ;; The callback is posted inside the item; H2 posts the handoff on exit.
           (with-redefs [hs/macrotask! (fn [run] (js/setTimeout run 0))]
-            (core/host! w (fn []
-                            (dotimes [_ 3] (core/send-world! w #(swap! ran inc)))
-                            (fx/after-turns env (fn []
-                                                  (is (= 3 @ran))
-                                                  (done)))))))))))
+            (engine/host! w (fn []
+                              (dotimes [_ 3] (core/send-world! w #(swap! ran inc)))
+                              (fx/after-turns env (fn []
+                                                    (is (= 3 @ran))
+                                                    (done)))))))))))

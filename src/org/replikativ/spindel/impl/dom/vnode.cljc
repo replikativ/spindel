@@ -1,4 +1,4 @@
-(ns org.replikativ.spindel.impl.dom.vnode
+(ns ^:no-doc org.replikativ.spindel.impl.dom.vnode
   "Virtual DOM node representation: predicates and constructors.
 
   A vnode is a map with a `:tag`: an element (`:attrs`, `:children`, the
@@ -10,22 +10,22 @@
 ;; VNode Predicates
 ;; =============================================================================
 
-(defn vnode?
+(defn ^:no-doc vnode?
   "Check if x is a virtual DOM node (map with :tag)."
   [x]
   (and (map? x) (contains? x :tag)))
 
-(defn text-node?
+(defn ^:no-doc text-node?
   "Check if x is a text node (has :tag :text)."
   [x]
   (and (map? x) (= (:tag x) :text)))
 
-(defn fragment?
+(defn ^:no-doc fragment?
   "Check if x is a fragment (has :tag :fragment)."
   [x]
   (and (map? x) (= (:tag x) :fragment)))
 
-(defn element-node?
+(defn ^:no-doc element-node?
   "Check if x is a regular element node (not text or fragment)."
   [x]
   (and (vnode? x)
@@ -36,7 +36,7 @@
 ;; VNode Creation
 ;; =============================================================================
 
-(defn make-text-vnode
+(defn ^:no-doc make-text-vnode
   "A text vnode: `{:tag :text :content (str content)}`."
   [content]
   {:tag :text

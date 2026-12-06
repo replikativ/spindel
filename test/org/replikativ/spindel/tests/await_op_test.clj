@@ -4,6 +4,7 @@
    to return and its result (or a cancellation before it started)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await await-op offload]]))
 
 (defn- wait-until [f]
@@ -170,10 +171,10 @@
             start (run-next!)]
         (deref resolved 2000 nil)
         (is (= :v (core/value t 2000 ::timeout)))
-        (core/host! w (fn []
-                        (deliver go true)
-                        (deref start 2000 nil)      ; the ack is claimed and queued
-                        (core/release-world! w)))
+        (engine/host! w (fn []
+                          (deliver go true)
+                          (deref start 2000 nil)      ; the ack is claimed and queued
+                          (core/release-world! w)))
         (drain!)
         (deliver hook-block true)
         (drain!)
@@ -216,13 +217,13 @@
         a (core/world) b (core/world)
         under-a (promise)]
     (core/host-call! a (fn []
-                         (core/host! b (fn [] (core/with-world b
-                                                (task (offload (fn []
-                                                                 (deliver under-a (.isHeldByCurrentThread
-                                                                                   ^java.util.concurrent.locks.ReentrantLock
-                                                                                   (aget ^objects a 2)))
-                                                                 :ok)
-                                                               {:pool inline})))))
+                         (engine/host! b (fn [] (core/with-world b
+                                                  (task (offload (fn []
+                                                                   (deliver under-a (.isHeldByCurrentThread
+                                                                                     ^java.util.concurrent.locks.ReentrantLock
+                                                                                     (aget ^objects a 2)))
+                                                                   :ok)
+                                                                 {:pool inline})))))
                          nil))
     (is (false? (deref under-a 2000 ::timeout)))))
 

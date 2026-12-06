@@ -4,6 +4,7 @@
    with `:inline? false`."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await take! offload]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -107,7 +108,7 @@
                     (let [posts (mapv #(core/post! mb %) (range 50))
                           writes (mapv #(core/write! s %) (range 1 6))
                           reset (reset! s 6)
-                          host (core/host! w (fn [] :ran))
+                          host (engine/host! w (fn [] :ran))
                           created (task (await d))]
                       [posts writes reset host (core/deliver! d :delivered) created])))
              [posts writes reset host delivered created] rs]
@@ -162,10 +163,10 @@
          s (core/with-world w (core/signal 0))]
      (is (= [:inner :other]
             (core/host-call! w (fn [] (core/without-inline-turns
-                                       (fn [] [(core/host! w (fn [] :inner)) (core/host! other (fn [] :other))])))))
+                                       (fn [] [(engine/host! w (fn [] :inner)) (engine/host! other (fn [] :other))])))))
          "an item runs a nested host item at once, and another world's inline")
      (core/with-world w
-       (is (= 5 (core/value (task (core/no-inline (core/write! s 5)) (iv/get-new (track s))) 2000 ::timeout))
+       (is (= 5 (core/value (task (engine/no-inline (core/write! s 5)) (iv/get-new (track s))) 2000 ::timeout))
            "a slice's write is an effect of its run (Z#44), applied at once"))
      (core/release-world! w)
      (core/release-world! other))))
@@ -201,7 +202,7 @@
 (deftest nesting-restores-the-setting
   ;; a fresh world each time: its gate is free and its queue empty, so an
   ;; inline caller runs the item before returning
-  (let [inline-here? #(let [w (core/world)] (= :x (core/host! w (fn [] :x))))]
+  (let [inline-here? #(let [w (core/world)] (= :x (engine/host! w (fn [] :x))))]
     (is (inline-here?) "inline by default")
     (is (false? (core/without-inline-turns
                  (fn []
@@ -209,7 +210,7 @@
                    (inline-here?))))
         "still opted out after a nested opt-out returns")
     (is (inline-here?) "restored after the outer one")
-    (is (true? (try (core/no-inline (throw (ex-info "out" {})))
+    (is (true? (try (engine/no-inline (throw (ex-info "out" {})))
                     (catch clojure.lang.ExceptionInfo _ (inline-here?))))
         "restored when the body throws")))
 
@@ -233,9 +234,9 @@
          in-item (promise)
          go (promise)
          ran (promise)
-         inline (future (core/host! w (fn [] (deliver in-item true) @go (throw (ex-info "boom" {})))))]
+         inline (future (engine/host! w (fn [] (deliver in-item true) @go (throw (ex-info "boom" {})))))]
      (is (true? (deref in-item 2000 false)))
-     @(off-thread #(core/host! w (fn [] (deliver ran true))))
+     @(off-thread #(engine/host! w (fn [] (deliver ran true))))
      (is (= 1 (run-captured)) "the drainer ran and lost the gate")
      (deliver go true)
      (is (thrown-with-msg? Exception #"boom" (try @inline (catch java.util.concurrent.ExecutionException e (throw (.getCause e))))))

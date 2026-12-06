@@ -1,5 +1,6 @@
 (ns samples-z66b
   (:require [clojure.pprint :as pp]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as v :refer [task]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -7,7 +8,7 @@
       target (v/fork! w)
       native (v/fork! target)
       ready (promise)
-      op (v/cleanup-operation target native (fn [ok _] (deliver ready ok) nil))
+      op (impl/cleanup-operation target native (fn [ok _] (deliver ready ok) nil))
       held (v/with-world target (task (try nil (finally (v/await-finalization op)))))
       joined (promise)
       parent (v/with-world w
