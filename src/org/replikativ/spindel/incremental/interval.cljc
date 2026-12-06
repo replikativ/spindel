@@ -317,11 +317,25 @@
                   (let [v (:version acc)]
                     (and (some? v) (= v (:old-version next)))))))))
 
+(defn- shape-diff
+  "A typed fallback delta from `old` to `new` that replays to `new` itself,
+   or nil (unknown). A state diff under `=` elides equal values of another
+   shape (`(list 1)` and `[1]`): the scalar algebra diffs under `identical?`
+   instead; an algebra without that relation gives unknown deltas unless
+   the endpoints are identical."
+  [algebra old new]
+  (cond
+    (identical? old new) (a/state-diff algebra old new)
+    (= algebra a/scalar-algebra) (a/state-diff algebra old new {:eq-fn identical?})
+    :else nil))
+
 (defn ^:no-doc as-interval-with-old
   "Describe current relative to prev's new endpoint. A nil prev supplies no
    baseline. `current` is kept only when it starts at prev's new endpoint
-   (`matches-baseline?`) across a D-V3 junction; otherwise it is diffed (a
-   typed interval) or replaced, without a token."
+   (`matches-baseline?`) across a D-V3 junction. Otherwise the result has
+   no token and deltas that replay to the new endpoint itself: none when
+   the endpoints are identical, else a shallow or scalar replace, and
+   unknown deltas under another algebra."
   [prev current]
   (let [i (as-interval current)]
     (if (nil? prev)
@@ -332,7 +346,7 @@
                                   (when (instance? Interval prev) (:version prev)))
                (junction? prev i)) i
           (typed-interval? i) (let [algebra (:algebra i)]
-                                (typed-interval algebra old new (a/state-diff algebra old new)))
+                                (typed-interval algebra old new (shape-diff algebra old new)))
           ;; equal is not enough: the consumer's value may differ in shape
           (identical? old new) (unchanged new)
           :else (interval old new [{:delta :replace :old-value old :value new}]))))))

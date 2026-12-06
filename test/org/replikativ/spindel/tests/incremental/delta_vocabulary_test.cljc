@@ -237,7 +237,8 @@
       (is (identical? leg2 (iv/as-interval-with-old leg1 leg2)))
       (let [i (iv/as-interval-with-old leg1 equal)]
         (is (not (identical? equal i)))
-        (is (= [1 2 3] (a/apply-deltas alg mid (iv/get-deltas i))))))))
+        (is (nil? (iv/get-deltas i)) "a sequence fallback cannot establish the shapes")
+        (is (= [1 2 3] (iv/get-new i)))))))
 
 (deftest the-shape-premise
   ;; a leg [] -> [1] that claims a replace by (list 1): the = verifier
@@ -418,3 +419,21 @@
                   (let [i (peek @out)]
                     (is (= [] (iv/get-new i)))
                     (is (= [] (apply-all (iv/get-old i) (iv/get-deltas i)))))))))
+
+(deftest typed-fallbacks-keep-shapes
+  ;; an equal endpoint of another shape is not a no-op for the consumer
+  (let [prev (iv/typed-interval a/scalar-algebra 0 (list 1) (a/state-diff a/scalar-algebra 0 (list 1)))]
+    (doseq [cur [(iv/typed-interval a/scalar-algebra 0 [1] (a/state-diff a/scalar-algebra 0 [1]))
+                 (iv/typed-interval a/scalar-algebra [1])]]
+      (let [i (iv/as-interval-with-old prev cur)]
+        (is (false? (iv/no-change? i)))
+        (is (vector? (a/apply-deltas a/scalar-algebra (iv/get-new prev) (iv/get-deltas i)))))))
+  (let [alg sa/sequence-algebra
+        prev (iv/typed-interval alg [] [(list 1)] (a/state-diff alg [] [(list 1)]))
+        i (iv/as-interval-with-old prev (iv/typed-interval alg [[1]]))]
+    (is (false? (iv/no-change? i)))
+    (is (nil? (iv/get-deltas i)) "unknown: the sequence diff cannot establish the shape"))
+  (testing "an identical endpoint still certifies no change"
+    (let [x [1]
+          prev (iv/typed-interval a/scalar-algebra 0 x (a/state-diff a/scalar-algebra 0 x))]
+      (is (iv/no-change? (iv/as-interval-with-old prev (iv/typed-interval a/scalar-algebra x)))))))
