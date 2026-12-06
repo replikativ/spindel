@@ -56,8 +56,10 @@
                                 (iv/interval :b :c [{:delta :add :path [1] :value 2}]))]
       (is (= [:a :c 2] [(:old r) (:new r) (count (:deltas r))]))))
   (testing "preserves shallow operation order"
-    (let [r (iv/merge-intervals (iv/interval nil [1] [{:delta :add :path [0] :value 1}])
-                                (iv/interval [1] [] [{:delta :remove :path [0] :old-value 1}]))]
+    ;; one junction value: equal but distinct ones do not carry deltas (D-V3)
+    (let [mid [1]
+          r (iv/merge-intervals (iv/interval nil mid [{:delta :add :path [0] :value 1}])
+                                (iv/interval mid [] [{:delta :remove :path [0] :old-value 1}]))]
       (is (= [nil [] [:add :remove]] [(:old r) (:new r) (mapv :delta (:deltas r))]))))
   (testing "associative"
     (let [a (iv/interval nil :a [{:delta :add :path [0] :value 1}])
