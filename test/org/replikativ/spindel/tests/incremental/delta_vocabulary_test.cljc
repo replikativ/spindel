@@ -437,3 +437,10 @@
     (let [x [1]
           prev (iv/typed-interval a/scalar-algebra 0 x (a/state-diff a/scalar-algebra 0 x))]
       (is (iv/no-change? (iv/as-interval-with-old prev (iv/typed-interval a/scalar-algebra x)))))))
+
+(defrecord Rec [a])
+
+(deftest clearing-needs-an-empty-value
+  (is (= (refused :remove) (refusal #(d/apply-delta (->Rec 1) {:delta :remove :path []}))))
+  (is (= (refused :remove) (refusal #(d/apply-delta (first {:a 1}) {:delta :remove :path []}))))
+  (is (= {:xs {}} (d/apply-delta {:xs {:a 1}} {:delta :update :path [:xs] :value {}}))))

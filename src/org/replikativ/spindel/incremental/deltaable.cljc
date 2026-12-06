@@ -523,7 +523,9 @@
     (let [^DeltaableSet w coll st (.-s w)]
       (#?(:clj DeltaableSet. :cljs dset/DeltaableSet.) (if (sorted? st) (empty st) #{}) (conj (.-deltas w) clear-op)
                                                        (meta w) (.-recording w)))
-    :else (empty coll)))
+    ;; a record or a map entry has no empty value
+    :else (or (when-not (record? coll) (empty coll))
+              (throw (delta-ex :remove "a top-level :remove needs a collection with an empty value")))))
 
 (defn- apply-at
   "The single-level rule of `op` at `parent`, key `k` (D-V1)."
@@ -567,7 +569,7 @@
    |---|---|---|
    | `{:delta :add :path [] :value x}` | a vector or set | `conj` |
    | `{:delta :add :path [k] :value x}` | a vector (integer `k >= 0`), map, set | insert at `k` (at or past the end appends), `assoc`, `conj x` |
-   | `{:delta :remove :path []}` | any collection | `empty` |
+   | `{:delta :remove :path []}` | a collection with an empty value (not a record or map entry) | `empty` |
    | `{:delta :remove :path [k]}` | a vector (`0 <= k < count`), map, set | remove the index, `dissoc`, `disj` |
    | `{:delta :update :path [] :value x}` | any value | `x` |
    | `{:delta :update :path [k] :value x}` | a vector (`0 <= k < count`), map | `assoc` |
