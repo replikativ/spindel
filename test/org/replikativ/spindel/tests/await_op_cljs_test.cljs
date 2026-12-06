@@ -20,7 +20,7 @@
 (deftest await-op-can-start-and-settle
   (async done
          (let [world (core/world)
-               handle (binding [core/*world* world]
+               handle (core/with-world world
                         (core/spin (core/await-op (fn [succeed _] (succeed :ran)))))]
            (checked-outcome! world handle done
                              #(core/value-async handle (fn [value err?] (% [value err?])))
@@ -30,7 +30,7 @@
   (async done
          (let [world (core/world {:slice-ms nil})
                started? (atom false)
-               handle (binding [core/*world* world]
+               handle (core/with-world world
                         (core/task
                          (core/await-op (fn [succeed _]
                                           (reset! started? true)

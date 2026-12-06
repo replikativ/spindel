@@ -30,7 +30,7 @@
 
 (deftest cancelling-an-inherited-sleep-in-a-fork-leaves-the-parent-running
   (let [s (task (core/sleep 200) :woke)
-        child (core/fork! core/*world*) cs (core/in-world child s)]
+        child (core/fork! (core/current-world)) cs (core/in-world child s)]
     (core/cancel-task! cs)
     (is (core/cancelled? (h/result cs)))
     (is (= :woke (h/result s)))))

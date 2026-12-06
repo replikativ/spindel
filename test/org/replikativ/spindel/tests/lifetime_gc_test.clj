@@ -12,7 +12,7 @@
           :else (do (System/gc) (Thread/sleep 25) (recur (inc n))))))
 
 (defn- self-watches [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [a (core/atom :value) s (core/signal :value)]
       (add-watch a :self (fn [_ _ _ _] (hs/fence! a)))
       (add-watch s :self (fn [_ _ _ _] (hs/fence! s)))
@@ -28,7 +28,7 @@
         (finally (core/release-world! w))))))
 
 (defn- atoms-in-idle-forks [p]
-  (binding [core/*world* p]
+  (core/with-world p
     (let [a (core/atom :a) b (core/atom :b)
           worlds [(core/fork! p) (core/fork! p)]]
       {:atoms [(hs/weak a) (hs/weak b)] :worlds worlds})))
@@ -42,13 +42,13 @@
 
 (defn- atom-watch-in-dropped-world [p a]
   (let [c (core/fork! p)]
-    (binding [core/*world* c] (add-watch a :child (fn [& _])))
+    (core/with-world c (add-watch a :child (fn [& _])))
     (hs/weak c)))
 
 (deftest live-atom-does-not-retain-dead-world-capsules
-  (let [p (core/world) a (binding [core/*world* p] (core/atom 0))
+  (let [p (core/world) a (core/with-world p (core/atom 0))
         wc (atom-watch-in-dropped-world p a)
-        owner (.-watch-owner ^org.replikativ.spindel.core.RAtom a)]
+        owner (.-watch-owner ^org.replikativ.spindel.impl.engine.RAtom a)]
     (try
       (is (eventually #(nil? (hs/deref-weak wc))))
       (is (eventually #(zero? (hs/msize (:capsules owner)))))
@@ -60,7 +60,7 @@
 
 (deftest surviving-alias-keeps-watches-after-registration-alias-collection
   (let [w (core/world {:verify? true})
-        s (binding [core/*world* w] (core/signal 0))
+        s (core/with-world w (core/signal 0))
         alias (make-alias w s) seen (atom [])
         registered (let [other (make-alias w s)]
                      (add-watch other :k (fn [_ _ o n] (swap! seen conj [o n])))
@@ -75,7 +75,7 @@
 
 (deftest user-value-reachability-is-intentionally-strong
   (let [w (core/world)
-        holder (binding [core/*world* w]
+        holder (core/with-world w
                  (let [a (core/atom nil)] (reset! a a) (hs/weak a)))]
     ;; This is the documented boundary: W-ATOMS values own arbitrary user data.
     (dotimes [_ 3] (System/gc))
@@ -85,14 +85,14 @@
 
 (defn- foreign-watch [p s]
   (let [c (core/fork! p)]
-    (binding [core/*world* c]
+    (core/with-world c
       (core/task (add-watch s :foreign (fn [& _]))))
     (hs/weak c)))
 
 (deftest live-invoking-handle-does-not-retain-its-foreign-world
-  (let [p (core/world) s (binding [core/*world* p] (core/signal 0))
+  (let [p (core/world) s (core/with-world p (core/signal 0))
         wc (foreign-watch p s)
-        o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle s) 2))]
+        o (:foreign-owner (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle s) 2))]
     (try
       (is (eventually #(nil? (hs/deref-weak wc))))
       (is (eventually #(zero? (hs/msize (:capsules o)))))
@@ -102,12 +102,12 @@
 (defn- foreign-alias-churn [p c s]
   (dotimes [_ 100]
     (let [h (core/in-world p s)]
-      (binding [core/*world* c] (core/task (add-watch h :k (fn [& _])))))))
+      (core/with-world c (core/task (add-watch h :k (fn [& _])))))))
 
 (deftest weak-owner-memberships-shrink-after-alias-churn
-  (let [p (core/world) s (binding [core/*world* p] (core/signal 0))
+  (let [p (core/world) s (core/with-world p (core/signal 0))
         c (core/fork! p) child-source (core/in-world c s)
-        token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle child-source) 1)]
+        token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle child-source) 1)]
     (try
       (foreign-alias-churn p c s)
       (is (eventually #(zero? (hs/msize (:owners token)))))
@@ -115,7 +115,7 @@
       (finally (core/release-world! c) (core/release-world! p)))))
 
 (defn- self-valued-source-world []
-  (let [w (core/world {:verify? true}) s (binding [core/*world* w] (core/signal nil))]
+  (let [w (core/world {:verify? true}) s (core/with-world w (core/signal nil))]
     (reset! s s)
     [(hs/weak w) (hs/weak s)]))
 
@@ -124,8 +124,8 @@
     (is (eventually #(every? (comp nil? hs/deref-weak) refs)))))
 
 (defn- child-alias-of-self-watched-parent [p]
-  (let [s (binding [core/*world* p] (core/signal :value))
-        token (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle s) 1)
+  (let [s (core/with-world p (core/signal :value))
+        token (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle s) 1)
         c (core/fork! p)]
     (add-watch s :self (fn [& _] (hs/fence! s)))
     {:alias (core/in-world c s) :refs [(hs/weak s) (hs/weak token)] :child c}))
@@ -141,7 +141,7 @@
         (finally (core/release-world! child) (core/release-world! p))))))
 
 (defn- ref-to-self-watched-source [p]
-  (let [s (binding [core/*world* p] (core/signal :value))]
+  (let [s (core/with-world p (core/signal :value))]
     (add-watch s :self (fn [& _] (hs/fence! s)))
     {:ref (core/world-ref s) :wrapper (hs/weak s)}))
 
@@ -157,7 +157,7 @@
       (finally (core/release-world! p)))))
 
 (defn- pinned-ref-to-self-watched-source [p]
-  (let [s (binding [core/*world* p] (core/signal :value))]
+  (let [s (core/with-world p (core/signal :value))]
     (add-watch s :self (fn [& _] (hs/fence! s)))
     (core/pin! s)
     {:ref (core/world-ref s) :wrapper (hs/weak s)}))
@@ -183,9 +183,9 @@
   ;; callbacks. Keep the parent's handle and sibling alias fenced throughout.
   (doseq [alias [core/in-world (fn [w h] (core/resolve-ref w (core/world-ref h)))]]
     (let [p (core/world {:verify? true})
-          h (binding [core/*world* p] (core/spin :kept))
+          h (core/with-world p (core/spin :kept))
           _ (core/value h)
-          id (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0) rw/ID)
+          id (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0) rw/ID)
           c (core/fork! p) sibling (core/fork! p)
           sh (core/in-world sibling h) target (temporary-computation-alias alias c h)]
       (try

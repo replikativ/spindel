@@ -49,7 +49,7 @@
   ;; the child, cancelling its timer loop and running its finally
   (checked
    (let [w (vworld) fin (atom nil)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [gate (core/deferred)
              t (task (let [[side _] (core/fork)]
                        (if (= side :child)
@@ -66,7 +66,7 @@
   [w fin]
   (let [c (core/fork! w)
         d (core/deferred c)]
-    (binding [core/*world* c]
+    (core/with-world c
       (task (try (await d) (finally (reset! fin :ran)))))
     c))
 
@@ -107,7 +107,7 @@
   (checked
    (let [w (vworld) fin (atom 0) pubs (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [loop-t (task (try (loop [] (sleep 5) (recur)) (finally (swap! fin inc))))
              sp (task (core/savepoint :s nil))]
          (is (wait-until #(seq @pubs)))
@@ -125,7 +125,7 @@
   (checked
    (let [w (vworld) pubs (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (core/savepoint :s nil)))]
          (is (wait-until #(seq @pubs)))
          (let [p (first @pubs)
@@ -137,7 +137,7 @@
          (core/abandon! (first @pubs)))))))
 
 (defn- publish-and-drop! [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (task (core/savepoint :s nil))))
 
 (deftest a-dropped-pending-publication-abandons
@@ -153,7 +153,7 @@
   (checked
    (let [w (vworld)]
      (core/install-handlers! w {:s (fn [p] (core/resume! p 41))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (core/savepoint :s nil)))]
          (is (= [:ok 42] (outcome t)))
          (dotimes [_ 5] (System/gc) (Thread/sleep 10))
@@ -163,7 +163,7 @@
   (checked
    (let [w (vworld) pubs (atom [])]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/savepoint :s 7))]
          (is (wait-until #(seq @pubs)))
          (let [p (first @pubs)]
@@ -187,7 +187,7 @@
          w (vworld {:executor ex})
          fin (atom nil)]
      (deliver parent w)
-     (binding [core/*world* w]
+     (core/with-world w
        (let [entered (promise)
              gate (core/deferred)
              t (task (let [[side _] (core/fork)]
@@ -206,10 +206,10 @@
    submissions while the gate was held, the outcome of the waiting task]."
   [executor submissions]
   (let [w (core/world {:executor executor})
-        d (binding [core/*world* w] (core/deferred))
+        d (core/with-world w (core/deferred))
         entered (promise)
-        waiter (binding [core/*world* w] (task (await d)))]
-    (future (binding [core/*world* w] (task (deliver entered true) (Thread/sleep 300))))
+        waiter (core/with-world w (task (await d)))]
+    (future (core/with-world w (task (deliver entered true) (Thread/sleep 300))))
     (deref entered 1000 false)
     (reset! submissions 0)
     (let [t0 (System/nanoTime)
@@ -248,7 +248,7 @@
   ;; first turn joins it locally and leaves the source's controller alone
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (sleep 100) :woke)]
          (Thread/sleep 10)
          (core/discard! (core/fork! w))
@@ -260,7 +260,7 @@
   (checked
    (let [w (vworld) pubs (atom []) ran (atom false)]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (task (do (core/savepoint :s nil) (reset! ran true)))
        (is (wait-until #(seq @pubs)))
        (let [c (core/instantiate (first @pubs))]
@@ -276,7 +276,7 @@
   []
   (let [w (core/world) pubs (atom [])]
     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w] (task (core/savepoint :s nil)))
+    (core/with-world w (task (core/savepoint :s nil)))
     (wait-until #(seq @pubs))
     [(java.lang.ref.WeakReference. w) (java.lang.ref.WeakReference. (first @pubs))]))
 
@@ -291,7 +291,7 @@
   (checked
    (let [w (vworld {:inline? false}) pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (task (try (core/savepoint :s :a) (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
              b (task (core/savepoint :s :b))]
          (is (wait-until #(= 2 (count @pubs))))
@@ -306,7 +306,7 @@
   (checked
    (let [w (vworld) pubs (atom []) runs (atom 0)]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              c (spin (swap! runs inc) (* 2 (org.replikativ.spindel.incremental.interval/get-new (track x))))
              _ (task (core/savepoint :s nil))]
@@ -324,7 +324,7 @@
   (checked
    (let [w (vworld) pubs (atom []) fin (atom 0)]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (task (try (core/savepoint :s nil) (finally (swap! fin inc))))
        (is (wait-until #(seq @pubs)))
        (let [i (core/instantiate (first @pubs))]
@@ -339,7 +339,7 @@
   ;; T21 drops every edge: an unobserve or a withdrawn host wait after the
   ;; release has nothing left to do, and is not refused
   (let [w (core/world)
-        t (binding [core/*world* w] (task (await (core/deferred))))
+        t (core/with-world w (task (await (core/deferred))))
         unobserve (core/observe! t (fn [_ _]))
         unawait (core/value-async t (fn [_ _]))]
     (core/release-world! w)

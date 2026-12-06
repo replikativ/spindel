@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.allocation-test
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [await sleep spin task track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]))
@@ -48,8 +49,8 @@
         b (core/fork! parent)
         [{:keys [item proj]} fork-id]
         (with-sibling-fork
-          parent a b #'core/new-resource! :after
-          #(let [h (binding [core/*world* a] (task (sleep 1) :done))]
+          parent a b #'engine/new-resource! :after
+          #(let [h (core/with-world a (task (sleep 1) :done))]
              (is (= :done (core/value h 5000 ::timeout)))
              (last-item a :arm)))
         zid (peek item)]
@@ -68,14 +69,14 @@
   (let [parent (core/world {:verify? true :hook (verify/projecting-hook)})
         a (core/fork! parent)
         b (core/fork! parent)
-        c (binding [core/*world* a]
+        c (core/with-world a
             (let [s (core/signal 7)
                   d (spin (iv/get-new (track s)))]
               (spin (inc (await d)))))
         _ (observe-once c)
         [{:keys [item proj]} fork-id]
         (with-sibling-fork
-          parent a b #'core/validate! :before
+          parent a b #'engine/validate! :before
           #(do (observe-once c)
                (last-item a :observe)))
         eid (peek item)]
@@ -89,8 +90,8 @@
         b (core/fork! parent)
         [{:keys [item proj]} fork-id]
         (with-sibling-fork
-          parent a b #'core/new-task! :after
-          #(let [h (binding [core/*world* a] (task :done))]
+          parent a b #'engine/new-task! :after
+          #(let [h (core/with-world a (task :done))]
              (is (= :done (core/value h 5000 ::timeout)))
              (last-item a :spawn-top)))
         kid (nth item 3)
@@ -105,8 +106,8 @@
         b (core/fork! parent)
         [child-id fork-id]
         (with-sibling-fork
-          parent a b #'core/new-activation! :after
-          #(let [h (binding [core/*world* a]
+          parent a b #'engine/new-activation! :after
+          #(let [h (core/with-world a
                      (task (let [[role child] (core/fork)]
                              (when (= :parent role) (core/world-id child)))))]
              (core/value h 5000 ::timeout)))]

@@ -66,9 +66,9 @@
 (deftest a-fork-takes-from-its-own-copy-of-the-queue
   (let [m (core/mailbox)]
     (dotimes [i 50] (m i))
-    (let [child (core/fork! core/*world*) cm (core/in-world child m)]
+    (let [child (core/fork! (core/current-world)) cm (core/in-world child m)]
       (try
-        (binding [core/*world* child]
+        (core/with-world child
           (is (= (range 50) (core/value (task (loop [i 0 acc []]
                                                 (if (< i 50) (recur (inc i) (conj acc (take! cm))) acc)))))))
         (is (= (range 50) (core/value (task (loop [i 0 acc []]

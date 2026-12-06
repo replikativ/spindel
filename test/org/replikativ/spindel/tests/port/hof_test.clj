@@ -38,7 +38,7 @@
                   '(map (fn [x] (await (spin x))) [1])
                   '(reduce (fn [a x] (+ a (await (spin x)))) 0 [1])
                   '(run! (fn [x] (await (spin x))) [1])]]
-      (let [error (try (macroexpand-1 (list 'spin body)) nil
+      (let [error (try (macroexpand (list 'spin body)) nil
                        (catch Throwable e
                          (last (take-while some? (iterate ex-cause e)))))]
         (is (= :is.simm.partial-cps.ioc/unsupported-suspension

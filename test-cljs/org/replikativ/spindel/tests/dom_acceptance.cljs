@@ -26,7 +26,7 @@
                            (batch (reset! text value)
                                   (swap! rows rotate 5)))))
         {:keys [state unmount!]}
-        (binding [core/*world* w]
+        (core/with-world w
           (mount! (spin
                    (el/main (el/header (el/h1 "Rows"))
                             (el/input {:id "edit" :value (iv/get-new (track text))
@@ -75,7 +75,7 @@
                              (vreset! active? false)
                              (swap! events conj "cleanup"))))
         mounted
-        (binding [core/*world* w]
+        (core/with-world w
           (mount!
            (spin
             (el/main
@@ -99,7 +99,7 @@
         r (router/router [["/workspace/:id" :workspace]] {:world w})
         stop (router/start! r)
         {:keys [unmount!]}
-        (binding [core/*world* w]
+        (core/with-world w
           (mount! (spin
                    (let [{:keys [path-params query-params]} (iv/get-new (track (:signal r)))]
                      (el/main (el/element :output {:id "route"} (str (:id path-params) ":" (:tab query-params)))
@@ -118,7 +118,7 @@
                    (.addEventListener js/window "spindel-reload-probe" f)
                    (fn [] (.removeEventListener js/window "spindel-reload-probe" f))))
         {:keys [unmount!]}
-        (binding [core/*world* w]
+        (core/with-world w
           (mount! (spin
                    (let [paused (iv/get-new (track pause?))]
                      (when paused

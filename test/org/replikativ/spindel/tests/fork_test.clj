@@ -2,6 +2,7 @@
   "M5 stage 1b: copy-on-write forks (§8.1, design v3)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -23,7 +24,7 @@
 (deftest fork-isolation
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              c (spin (* 10 (iv/get-new (track x))))
              seen-p (atom [])
@@ -48,8 +49,8 @@
   ;; host, which is not told the fork was released
   (let [w (core/world) pubs (atom []) seen (atom [])]
     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-    (let [t (binding [core/*world* w] (task (core/sleep 30) (inc (core/savepoint :s nil))))
-          c (binding [core/*world* w] (spin 1))]
+    (let [t (core/with-world w (task (core/sleep 30) (inc (core/savepoint :s nil))))
+          c (core/with-world w (spin 1))]
       (core/observe! t (fn [v err?] (swap! seen conj [:task v err?])))
       (core/observe! c (fn [v err?] (swap! seen conj [:comp v err?])))
       (is (wait-until #(seq @pubs)))
@@ -74,7 +75,7 @@
     (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
     ;; observed before its first savepoint, so the publication and every
     ;; instance inherit the five observe edges
-    (let [t (binding [core/*world* w] (task (core/sleep 50) (let [a (core/savepoint :s 0)] (core/savepoint :s a))))]
+    (let [t (core/with-world w (task (core/sleep 50) (let [a (core/savepoint :s 0)] (core/savepoint :s a))))]
       (dotimes [_ 5] (core/observe! t (fn [_ _])))
       (is (wait-until #(seq @pubs)))
       (let [inst (doto (core/instantiate (first @pubs)) (core/activate! 1))]
@@ -88,7 +89,7 @@
 (deftest repeated-forks
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              c (spin (+ 100 (iv/get-new (track x))))
              _ (core/observe! c (fn [_ _]))
@@ -106,7 +107,7 @@
 (deftest parked-task-forks
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (* 2 (await d)))
              child (core/fork! w)]
@@ -119,7 +120,7 @@
 (deftest fork-churn-leaves-the-parent-alone
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 0)
              c (spin (iv/get-new (track x)))
              _ (core/observe! c (fn [_ _]))
@@ -136,7 +137,7 @@
   ;; the run resumes at the effect with [:child nil].
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              out (promise)
              gate (core/deferred)
@@ -160,7 +161,7 @@
   ;; §8.1: a timer re-arms in the fork; an offload fails with err ::forked.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [release (promise)
              sleeper (task (core/sleep 50) :woke)
              waiter (task (try (core/offload #(deref release 5000 :late))
@@ -177,7 +178,7 @@
   ;; the debtor, not the frozen basis row
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              c (spin (* 10 (iv/get-new (track x))))
              unobserve (core/observe! c (fn [_ _]))]
@@ -196,7 +197,7 @@
   ;; basis row it shares with its parent
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal :b)
              c (core/fork! w)]
          (core/release-world! c)
@@ -208,8 +209,8 @@
 (deftest a-body-may-fork-another-world
   (checked
    (let [w (vworld) other (vworld)]
-     (binding [core/*world* other] (core/signal 1))
-     (binding [core/*world* w]
+     (core/with-world other (core/signal 1))
+     (core/with-world w
        (let [t (task (let [c (core/fork! other)]
                        (core/release-world! c)
                        :forked))]
@@ -224,7 +225,7 @@
   ;; released with its owner
   (let [root (core/world)
         a (core/fork! root)
-        x (binding [core/*world* a] (core/signal 1))
+        x (core/with-world a (core/signal 1))
         b (core/fork! a {:owner root})
         c (core/fork! a)]
     (core/release-world! a)
@@ -240,7 +241,7 @@
   "Starts a slice of `w` that holds its gate for `ms`; returns once it runs."
   [w ms]
   (let [entered (promise)]
-    (future (binding [core/*world* w] (task (deliver entered true) (Thread/sleep ms))))
+    (future (core/with-world w (task (deliver entered true) (Thread/sleep ms))))
     (deref entered 1000 false)))
 
 (deftest host-forks-of-a-busy-world-wait-for-their-fork
@@ -258,13 +259,13 @@
   ;; B7: a body of another world may not wait for the world it forks
   (let [w (core/world) other (core/world)]
     (holding-the-gate w 300)
-    (let [r (core/value (binding [core/*world* other]
+    (let [r (core/value (core/with-world other
                           (task (try (core/fork! w) :forked
                                      (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
                         2000 ::timeout)]
       (is (= :busy r)))
     (Thread/sleep 350)
-    (is (= :forked (core/value (binding [core/*world* other]
+    (is (= :forked (core/value (core/with-world other
                                  (task (core/release-world! (core/fork! w)) :forked))
                                2000 ::timeout))
         "an idle world forks at once")
@@ -279,7 +280,7 @@
     (testing (str "delivered " order)
       (checked
        (let [w (vworld)]
-         (binding [core/*world* w]
+         (core/with-world w
            (let [d (core/deferred)
                  c (spin [:got (await d)])
                  seen-p (atom [])
@@ -298,7 +299,7 @@
 (deftest a-mailbox-waiter-at-the-fork-is-served-in-both-worlds
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [mb (core/mailbox)
              t (task (core/take! mb))
              child (core/fork! w)]
@@ -312,7 +313,7 @@
 (deftest a-run-retiring-in-a-fork-closes-only-the-fork-s-sources
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [box (atom nil)
              d (core/deferred)
              t (task (let [s (core/signal 0)] (reset! box s) (await d) :done))
@@ -331,7 +332,7 @@
 (deftest an-explicit-scope-open-at-the-fork-closes-in-each-world
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (core/with-scope (let [v (await d)] (await (task [:sub v])))))
              child (core/fork! w)]
@@ -352,13 +353,13 @@
   ;; computation no longer creates is removed there (§3.4).
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              ids (atom [])
              c (spin (let [v (iv/get-new (track s))]
                        (if (< v 2)
                          (let [a (spin 1)]
-                           (swap! ids conj (aget ^objects (core/row-of a) rw/ID))
+                           (swap! ids conj (aget ^objects (engine/row-of a) rw/ID))
                            (+ v (await a)))
                          v)))
              _ (core/observe! c (fn [_ _]))
@@ -394,7 +395,7 @@
   (doseq [opts [{} {:verify? true}]]
     (testing (pr-str opts)
       (let [w (core/world opts)]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [s (core/signal 0)
                 box (atom nil)
                 c (spin (let [v (iv/get-new (track s))]
@@ -412,10 +413,10 @@
             (core/write! (core/in-world child s) 1)
             (is (= 2 (core/value cc 1000 ::timeout)))
             (let [a-child @box
-                  copy (core/host-call! child #(core/row-of a-child))]
+                  copy (core/host-call! child #(engine/row-of a-child))]
               (is (= 1 (core/value a-child 1000 ::timeout)))
               (is (not (identical? copy (rw/origin copy))) "the fork holds its own copy")
-              (is (identical? (rw/origin copy) (core/host-call! w #(core/row-of (core/in-world w a-child))))
+              (is (identical? (rw/origin copy) (core/host-call! w #(engine/row-of (core/in-world w a-child))))
                   "whose origin is the root's own row")
               (is (= 1 (core/value (core/in-world w a-child) 1000 ::timeout)) "the creator reaches its row")
               (is (= 1 (core/value (core/in-world sibling a-child) 1000 ::timeout)) "so does an untouched sibling")

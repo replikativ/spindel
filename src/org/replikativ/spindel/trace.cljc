@@ -26,7 +26,7 @@
   host code (`savepoint/off-world`), never inside a world, so a driver may
   call into any world from its continuation. In a task body await one with
   `core/external`."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.savepoint :as sp]))
 
 (def ^:private empty-trace {:trace/entries {} :trace/order []})
@@ -72,7 +72,7 @@
   reached twice in one computation is an error: two sites named alike would
   share one entry."
   [w sp decision anchor]
-  (core/update-in-world!
+  (engine/update-in-world!
    w [:savepoint/trace]
    (fn [trace]
      (let [trace (or trace empty-trace)
@@ -131,7 +131,7 @@
                   (try (when (sp/pending? sp) (sp/abandon sp)) (catch #?(:clj Throwable :cljs :default) _ nil))
                   continued))
         trace-of (fn [w]
-                   (assoc (or (core/get-in-world w [:savepoint/trace]) empty-trace)
+                   (assoc (or (engine/get-in-world w [:savepoint/trace]) empty-trace)
                           :trace/world w :trace/session session))
         finish (fn [k] (fn [event] (once! :resolve (assoc (trace-of (:savepoint/world event))
                                                           k (:savepoint/payload event)))))
@@ -182,11 +182,11 @@
                     (fn [fork]
                       ;; the anchor's entry and everything before it are the
                       ;; fork's own trace already; this site is decided anew
-                      (core/update-in-world! (:savepoint/world fork) [:savepoint/trace]
-                                             (fn [t] (let [t (or t empty-trace)]
-                                                       (-> t
-                                                           (update :trace/entries dissoc address)
-                                                           (update :trace/order (fn [o] (vec (remove #{address} o))))))))
+                      (engine/update-in-world! (:savepoint/world fork) [:savepoint/trace]
+                                               (fn [t] (let [t (or t empty-trace)]
+                                                         (-> t
+                                                             (update :trace/entries dissoc address)
+                                                             (update :trace/order (fn [o] (vec (remove #{address} o))))))))
                       (decide-site! fork site-opts))
                     reject)))))))
 

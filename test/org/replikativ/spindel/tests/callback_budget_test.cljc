@@ -253,7 +253,7 @@
         ran (atom 0)
         seen (atom nil)]
     (core/observe! s (fn [v _] (when (= 1 v) (reset! seen @ran))))
-    (binding [core/*world* w]
+    (core/with-world w
       (core/host! w #(do (core/write! s 1)
                          (dotimes [_ 20] (core/task (swap! ran inc))))))
     (is (and (number? @seen) (< @seen 20)))

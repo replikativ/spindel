@@ -38,7 +38,7 @@
 (deftest a-pull-sequence-is-a-value
   (checked
    (let [w (vworld) calls (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [nats (aseq [n 0] (swap! calls inc) (when (< n 4) [n (inc n)]))]
          (is (= [0 1 2 3] (core/value (drain nats) 2000 ::timeout)))
          (is (= [0 1 2 3] (core/value (drain nats) 2000 ::timeout)) "reading never consumes")
@@ -50,7 +50,7 @@
 (deftest concurrent-readers-share-one-realization
   (checked
    (let [w (vworld) calls (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (aseq [n 0] (swap! calls inc) (core/sleep 20) (when (< n 3) [(* 10 n) (inc n)]))
              a (drain xs) b (drain xs)]
          (is (= [0 10 20] (core/value a 2000 ::timeout)))
@@ -61,7 +61,7 @@
 (deftest errors-are-memoized-per-position
   (checked
    (let [w (vworld) calls (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (aseq [n 0] (swap! calls inc) (if (= n 2) (throw (ex-info "boom" {})) [n (inc n)]))]
          (is (= [0 1 [:error "boom"]] (core/value (drain xs) 2000 ::timeout)))
          (is (= [0 1 [:error "boom"]] (core/value (drain xs) 2000 ::timeout)))
@@ -73,7 +73,7 @@
 (deftest a-propagated-cancellation-is-memoized
   (checked
    (let [w (vworld) calls (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [victim (task (core/sleep 5000))
              _ (core/cancel-task! victim)
              xs (aseq [n 0] (swap! calls inc) (await victim) [n (inc n)])]
@@ -86,7 +86,7 @@
 (deftest a-cancelled-reader-does-not-cancel-the-realization
   (checked
    (let [w (vworld) calls (atom 0) done (atom 0) gate (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (aseq [n 0] (swap! calls inc) (core/offload #(deref gate 2000 :late)) (swap! done inc) [n (inc n)])
              reader (task (await xs))]
          (is (wait-until #(= 1 @calls)))
@@ -100,7 +100,7 @@
 (deftest await-any-over-positions-and-deferreds
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/stream)
              d (core/deferred)
              t (task (let [[v _] (await-any [(core/position s) d])] v))]
@@ -114,7 +114,7 @@
 (deftest the-realizer-runs-with-the-creation-bindings
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (binding [*print-length* 7] (aseq [n 0] (when (zero? n) [*print-length* 1])))]
          (is (= [7] (core/value (drain xs) 2000 ::timeout)))))
      (core/release-world! w))))
@@ -122,7 +122,7 @@
 (deftest a-computation-reads-a-sequence
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (aseq [n 0] (when (< n 3) [n (inc n)]))
              c (spin (let [[a nx] (await xs) [b _] (await nx)] (+ a b)))]
          (is (= 1 (core/value c 2000 ::timeout)))))
@@ -131,7 +131,7 @@
 (deftest a-computation-adopts-its-sequence-with-the-same-captures
   (checked
    (let [w (vworld) calls (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (core/signal 1)
              k (core/signal 10)
              c (spin (let [v (iv/get-new (track a))
@@ -158,7 +158,7 @@
 (deftest a-stream-reader-sees-appends-after-its-position
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/stream)]
          (core/append! s :before)
          (let [p (core/position s)
@@ -182,7 +182,7 @@
 (deftest a-computation-stream-ends-when-it-leaves-the-basis
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [c (spin (let [s (core/stream) p (core/position s)] (core/append! s 1) p))
              p (core/value c 2000 ::timeout)]
          ;; the host read was the only demand: the computation goes idle and
@@ -193,7 +193,7 @@
 (deftest a-stream-closed-with-an-error
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/stream) r (drain (core/position s))]
          (core/append! s 1)
          (core/close! s (ex-info "broken" {}))
@@ -203,7 +203,7 @@
 (deftest a-task-stream-ends-when-the-task-retires
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [out (core/deferred)
              producer (task (let [s (core/stream)]
                               (core/deliver! out (core/position s))
@@ -215,7 +215,7 @@
          (is (= [:a :b] (core/value (drain p) 2000 ::timeout)) "Z#18: the producer's retirement ends the stream")))
      (core/release-world! w))))
 
-(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0)))
+(defn- weak-row [h] (java.lang.ref.WeakReference. (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0)))
 
 (defn- collected? [^java.lang.ref.WeakReference r]
   (loop [n 0] (cond (nil? (.get r)) true (> n 50) false :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))
@@ -223,7 +223,7 @@
 (deftest the-head-retains-the-prefix-a-position-only-the-suffix
   ;; production retention (no verify registry): rows live by their handles
   (let [w (core/world) n 200]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/stream)
             head (atom (core/position s))
             first-row (weak-row @head)
@@ -248,7 +248,7 @@
   ;; production retention; the verify registry holds a link until its handle's
   ;; T19, so there a chain unwinds one link per collection
   (let [w (core/world) n 300]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/stream)
             first-row (weak-row (core/position s))
             seen (atom 0)
@@ -267,7 +267,7 @@
 (deftest a-fork-finishes-a-pure-realization-in-both-worlds
   (checked
    (let [w (vworld) started (atom 0) finished (atom 0)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (aseq [n 0] (swap! started inc) (core/sleep 50) (swap! finished inc) [n (inc n)])
              reader (task (first (await xs)))
              _ (is (wait-until #(= 1 @started)))
@@ -282,7 +282,7 @@
 (deftest a-fork-restarts-a-realization-cut-by-the-fork
   (checked
    (let [w (vworld) started (atom 0) gate (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [xs (aseq [n 0] (swap! started inc) [(core/offload #(deref gate 2000 :late)) (inc n)])
              reader (task (first (await xs)))
              _ (is (wait-until #(= 1 @started)))
@@ -300,7 +300,7 @@
 (deftest forked-streams-diverge
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/stream)
              p (core/position s)
              r (drain p)
@@ -312,7 +312,7 @@
          (core/close! cs)
          (is (= [:parent] (core/value r 2000 ::timeout)))
          (is (= [:child] (core/value (core/in-world child r) 2000 ::timeout)))
-         (is (= [:child] (core/value (binding [core/*world* child] (drain p)) 2000 ::timeout))
+         (is (= [:child] (core/value (core/with-world child (drain p)) 2000 ::timeout))
              "the parent's position names the child's own element in the child")
          (core/release-world! child)))
      (core/release-world! w))))

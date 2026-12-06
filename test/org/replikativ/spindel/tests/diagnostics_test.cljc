@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.diagnostics-test
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -34,7 +35,7 @@
       (let [w (core/world {mode true :slice-ms nil})
             s (core/signal w 0)
             d (core/deferred w)
-            t (binding [core/*world* w] (task (core/await d)))]
+            t (core/with-world w (task (core/await d)))]
         (core/pin! s)
         (core/pin! s)
         (flush!)
@@ -102,7 +103,7 @@
             (is (every? nil? [(rw/g world rw/W-LOG) (rw/g world rw/W-INTERN)
                               (rw/g world rw/W-HOOK) (:owner-events family) (:close-events family)]))))
         (is (zero? @hook-calls))
-        (is (every? core/logging? [other journaled-child]))
+        (is (every? engine/logging? [other journaled-child]))
         (is (= {:scope 1} (:rows-by-kind (diag/census journaled-child))))
         (hs/fence! s)
         (doseq [world [child w journaled-child other]]
@@ -124,7 +125,7 @@
             ack (atom nil)
             op (core/cleanup-operation w target (fn [resolve _] (reset! ack resolve) nil))
             d (core/deferred w)
-            t (binding [core/*world* w]
+            t (core/with-world w
                 (task (try (core/await d)
                            (finally (core/await-finalization op)))))]
         (flush!)
@@ -146,12 +147,12 @@
       (let [w (core/world {:verify-rows? true :slice-ms nil})
             publication (atom nil)]
         (core/install-handlers! w {:site #(reset! publication %)})
-        (let [t (binding [core/*world* w] (task (core/savepoint :site 0)))]
+        (let [t (core/with-world w (task (core/savepoint :site 0)))]
           (flush! publication some?)
           (let [p @publication
                 instance (core/instantiate p)
                 snapshot (diag/census instance)]
-            (is (false? (core/logging? instance)))
+            (is (false? (engine/logging? instance)))
             (is (= 1 (:runs snapshot) (get-in snapshot [:rows-by-kind :run])))
             (core/release-world! instance)
             (flush! instance)

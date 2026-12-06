@@ -16,7 +16,7 @@
   ;; behind the queued fork and all three were stuck
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          entered (promise)
          self (promise)
          p (s/interpreter {:bindings {'d d}
@@ -38,7 +38,7 @@
   ;; and the world stalled
   (checked
    (let [w (s/vworld)
-         [d sig] (binding [core/*world* w] [(core/deferred) (core/signal 0)])
+         [d sig] (core/with-world w [(core/deferred) (core/signal 0)])
          busy (promise)
          p (s/interpreter {:bindings {'d d 'sig sig}
                            :namespaces {'host {'busy (fn [ms] (deliver busy true) (Thread/sleep (long ms)))}}})
@@ -51,7 +51,7 @@
      (is (= :delivered (deref delivery 2000 ::stuck)))
      (is (= [:swapped 1] (deref swap 2000 ::stuck)))
      (is (= :busy-done (v u)))
-     (is (= 5 (binding [core/*world* w] (core/value (core/task 5) 1000 ::stalled))) "the world is live")
+     (is (= 5 (core/with-world w (core/value (core/task 5) 1000 ::stalled))) "the world is live")
      (core/release-world! w))))
 
 (deftest a-cancellation-during-forks-runs-the-finalizers
@@ -59,7 +59,7 @@
   ;; SCI finalizer runs (before, with the gate held, it was dropped)
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          p (s/interpreter {:bindings {'d d}})
          t (ev w p "(def cleaned (atom 0)) (task (try (await d) (finally (swap! cleaned inc))))")
          started (promise)
@@ -77,7 +77,7 @@
   ;; the slice, while an evaluation of the source waits on the run
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          p (s/interpreter {:bindings {'d d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (fn [world interpreter]

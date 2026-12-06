@@ -35,7 +35,8 @@
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
 (ns samples-completion
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [spin task track await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -50,7 +51,7 @@
 
 (defn- record [path mk-old mk-new & [hook]]
   (let [w (core/world {:verify? true :hook (or hook (verify/projecting-hook))})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (if (zero? (iv/get-new (track s))) (mk-old) (mk-new)))]
         (core/observe! c (fn [_ _]))
@@ -70,7 +71,7 @@
         (verify/delivery-coherence-hook nil))
 
 (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 0)
           c (spin (let [x (iv/get-new (track s))
                         ;; a fresh String per run: equal captures (§1.6), distinct identities
@@ -93,25 +94,25 @@
 ;; the raw result, a distinct String equal to the cached one
 (let [w (core/world {:verify? true :hook (verify/delivery-coherence-hook nil)})
       raw (atom nil)
-      log! core/log-commit!
+      log! impl/log-commit!
       override (fn [w item]
                  (when (and (= :complete (first item)) (= :equal (peek item)))
-                   (let [^objects run (#'core/processing-run*)
+                   (let [^objects run (#'impl/processing-run*)
                          ^objects comp (aget run rw/R-OF)]
                      (aset comp rw/C-RESULT @raw)))
                  (log! w item))]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 0)
           c (spin (track s) (let [x (String. "same")] (reset! raw x) x))]
       (core/observe! c (fn [_ _]))
       (core/value c 2000 :timeout)
-      (with-redefs [core/log-commit! override] (core/write! s 1))
+      (with-redefs [impl/log-commit! override] (core/write! s 1))
       (core/value c 2000 :timeout)
       (spit-log "completion-replaced-cache.edn" w))))
 
 (defn- observe-log [path setup]
   (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
-    (binding [core/*world* w]
+    (core/with-world w
       (setup)
       (spit-log path w))))
 
@@ -132,7 +133,7 @@
 ;; line so the traces remain short without dropping any projection fields.
 (defn- terminal-observe-log [path exercise]
   (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
-    (binding [core/*world* w]
+    (core/with-world w
       (exercise)
       (spit (str dir path) (str "[\n" (apply str (map #(str (pr-str %) "\n") (verify/log w))) "]\n")))))
 

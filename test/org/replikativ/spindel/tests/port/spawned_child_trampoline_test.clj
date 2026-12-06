@@ -49,11 +49,11 @@
 
 (deftest a-loop-started-by-a-what-if-watch-callback-runs-to-its-end
   ;; A frozen fork plus observe! replaces the old what-if view/watch facade.
-  (let [child (core/fork! core/*world*) d (promise)
-        watched (core/host-call! child #(binding [core/*world* child] (spin :watched)))
+  (let [child (core/fork! (core/current-world)) d (promise)
+        watched (core/host-call! child #(core/with-world child (spin :watched)))
         stop (core/observe! watched (fn [_ err?]
                                       (when-not err?
-                                        (binding [core/*world* child]
+                                        (core/with-world child
                                           (comb/demand! (looper :watch) {:on-success #(deliver d %)})))))]
     (try (is (= [:watch 3] (deref d 2000 ::timeout)))
          (finally (stop)))))
@@ -124,7 +124,7 @@
 (deftest a-loop-over-an-already-discarded-scope-runs-to-its-end
   ;; The equivalent is discarding a fork. A repeated discard should
   ;; settle harmlessly, as the old scope's discard did. Use offload for H4.
-  (let [child (core/fork! core/*world*)]
+  (let [child (core/fork! (core/current-world))]
     (core/discard! child)
     (is (= 3 (h/result (spin (loop [i 0]
                                (if (< i 3)

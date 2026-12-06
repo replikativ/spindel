@@ -8,9 +8,9 @@
       native (v/fork! target)
       ready (promise)
       op (v/cleanup-operation target native (fn [ok _] (deliver ready ok) nil))
-      held (binding [v/*world* target] (task (try nil (finally (v/await-finalization op)))))
+      held (v/with-world target (task (try nil (finally (v/await-finalization op)))))
       joined (promise)
-      parent (binding [v/*world* w]
+      parent (v/with-world w
                (task (try nil (finally (v/await-finalization (v/close-world! target))))))
       child (v/fork! w)]
   (v/on-joined parent #(deliver joined true))

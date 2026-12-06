@@ -9,7 +9,7 @@
 (defn- record! [name scenario]
   (let [w (core/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (scenario w)
         (core/host-call! w (constantly nil))
         (let [items (verify/log w)]
@@ -97,7 +97,7 @@
 (defn- check-restored-site! []
   (let [w (core/world {:slice-ms nil})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [a (core/signal 0)
               b (core/signal 7)
               c (spin (track a)

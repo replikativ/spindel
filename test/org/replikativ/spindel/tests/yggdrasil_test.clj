@@ -92,7 +92,7 @@
           f (ygg/fork! w {:meta {:room :r1}})
           c (:world f)
           ticks (atom 0)]
-      (binding [core/*world* c]
+      (core/with-world c
         (task (loop [] (core/sleep 10) (swap! ticks inc) (recur))))
       (put! (ygg/system c "kb") :x "child")
       (let [res (ygg/merge! f {:stop (fn [] (swap! log conj [:stop (core/sealed? c)]) :stopped)
@@ -149,7 +149,7 @@
         (is (some? (:last-error (ygg/status f))))
         (is (not (core/sealed? c)))
         (is (not (core/complete? c)) "the fork's world survives")
-        (is (= 2 (core/value (binding [core/*world* c] (task (+ 1 1))) 5000 ::timeout)) "the fork runs work again")
+        (is (= 2 (core/value (core/with-world c (task (+ 1 1))) 5000 ::timeout)) "the fork runs work again")
         (is (nil? (val-in kb :x))))
       (testing "a conflict refuses, :force? merges"
         (put! kb :x "parent")
@@ -451,7 +451,7 @@
           f (ygg/fork! w {})]
       (is (= ::ygg/already-registered (caught #(ygg/register! w kb {}))))
       (is (= ::ygg/inherited-system (caught #(ygg/unregister! (:world f) "kb"))))
-      (is (= ::ygg/not-host (caught #(core/value (binding [core/*world* w] (task (ygg/system w "kb"))) 5000 ::timeout)))
+      (is (= ::ygg/not-host (caught #(core/value (core/with-world w (task (ygg/system w "kb"))) 5000 ::timeout)))
           "refused in a body (B7)")
       (close-world! (:world f))
       (ygg/discard! f {})

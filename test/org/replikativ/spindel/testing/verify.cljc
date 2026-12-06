@@ -3,6 +3,7 @@
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
   (:require #?(:clj [clojure.test :as ct])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw #?@(:clj [:refer [acount anth aput!]])])
@@ -127,7 +128,7 @@
                      (filter #(and (== rw/T-EDGE (t %))
                                    (let [k (long (f % rw/E-KIND))]
                                      (or (== k rw/EK-OBSERVE)
-                                         (and (== k rw/EK-WAIT) (core/host-cred? (f % rw/E-CRED))))))
+                                         (and (== k rw/EK-WAIT) (engine/host-cred? (f % rw/E-CRED))))))
                              reg))))
 
 (defn- live* [w]
@@ -232,7 +233,7 @@
       (vec (for [x (rows w)
                  :let [i (row-id x)]
                  :when (kinds (t x))
-                 :let [rs (remove nil? (core/retainers w x))
+                 :let [rs (remove nil? (engine/retainers w x))
                        claimed (into #{} (map #(if (= % ::core/root) :root (row-id %))) rs)
                        expected (get ref i #{})]
                  :when (or (not= claimed expected) (bases-miscounted? x))]
@@ -303,7 +304,7 @@
 (defn- checked? [w]
   (or check-all? (contains? @checked-families (f w rw/W-FAMILY))))
 
-(reset! core/verify-checks
+(reset! engine/verify-checks
         {:commit (fn [w _item]
                    (when (checked? w)
                      ;; Rule R ran to its fixpoint inside the commit: nothing
@@ -473,8 +474,8 @@
   [v]
   (if (sequential? v) (mapv (fn [[_ ver _ _ debtor-id]] [debtor-id ver]) v) v))
 
-(defn- intern! [w x] (core/intern-opaque! w x))
-(defn- identity! [w x] (core/intern-identity! w x))
+(defn- intern! [w x] (engine/intern-opaque! w x))
+(defn- identity! [w x] (engine/intern-identity! w x))
 
 (defn- cached-result
   "Computation `c`'s cached result in the journal's value space, or nil
@@ -552,7 +553,7 @@
                          ;; The model stack is innermost first.
                          :finalizers (vec (rseq (vec (:regions (f r rw/R-FINS)))))
                          :finalizer (when-let [[region [v err?] k ek] (:pending (f r rw/R-FINS))]
-                                      (let [[primary failures] (core/lexical-result [v err?])]
+                                      (let [[primary failures] (engine/lexical-result [v err?])]
                                         {:region region :outcome [(if err? :err :ok) (intern! w primary)]
                                          :prior (mapv #(intern! w %) failures)
                                          :success (intern! w k) :failure (intern! w ek)}))
@@ -562,7 +563,7 @@
                          :resources (mapv id (f r rw/R-RES))}))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))
-                                 row-of (fn [h] (when h (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.core.Handle h :cljs ^core/Handle h)) 0)))]
+                                 row-of (fn [h] (when h (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.impl.engine.Handle h :cljs ^engine/Handle h)) 0)))]
                              (cond-> {:owner (owner-id w (f x rw/OWNER))
                                       :kind (rw/kind-names kind)
                                       ;; a stream's state is its tail link's handle: projected as :tail
@@ -584,7 +585,7 @@
                  (fn [e] (let [k (long (f e rw/E-KIND))
                                cred (f e rw/E-CRED)]
                            {:kind ([:dep :wait :observe :savepoint] k)
-                            :creditor (if (core/host-cred? cred) 0 (id cred))
+                            :creditor (if (engine/host-cred? cred) 0 (id cred))
                             :debtor (id (f e rw/E-DEBTOR))
                             :cont (if-let [kk (f e rw/E-CONT)] (intern! w kk) :restart)
                             :at (f e rw/E-AT)
@@ -645,8 +646,8 @@
   "Call with the actual delivered value in the body, including on re-entry."
   ([debtor delivered] (body-read debtor delivered :ok))
   ([debtor delivered tag]
-   (let [row (core/row-of debtor)
-         r (#'core/processing-run*)
+   (let [row (engine/row-of debtor)
+         r (#'engine/processing-run*)
          version (::version (meta delivered))]
      (assert (nat-int? version) "untagged I15 input")
      (cond-> {:debtor (id row) :version version :epoch (f r rw/R-EPOCH)
@@ -665,7 +666,7 @@
   ([value reads] (body-result value reads nil))
   ([value reads output-version]
    (let [w (core/processing-world)
-         r (#'core/processing-run*)
+         r (#'engine/processing-run*)
          result (with-meta [value] (cond-> {::producer-epoch (f r rw/R-EPOCH)}
                                      (some? output-version) (assoc ::version output-version)))
          ledger (::ledger (meta (f w rw/W-HOOK)))]

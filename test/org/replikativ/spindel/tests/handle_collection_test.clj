@@ -5,6 +5,7 @@
    joined it in the row's creating world) has the collection action; an
    alias of an inherited row registers none."
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -13,7 +14,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (defn- carrier-world [c]
-  (hs/deref-weak (aget ^objects (.-gen ^org.replikativ.spindel.core.Carrier c) 1)))
+  (hs/deref-weak (aget ^objects (.-gen ^org.replikativ.spindel.impl.engine.Carrier c) 1)))
 
 (defn- capture-handle
   "Makes a handle in `w`, capturing the collection action of the carrier it
@@ -22,7 +23,7 @@
   (let [register hs/on-collect! actions (atom []) thread (Thread/currentThread)
         h (with-redefs [hs/on-collect!
                         (fn [x action]
-                          (if (and (instance? org.replikativ.spindel.core.Carrier x)
+                          (if (and (instance? org.replikativ.spindel.impl.engine.Carrier x)
                                    (identical? w (carrier-world x))
                                    (identical? thread (Thread/currentThread)))
                             (swap! actions conj [(hs/weak x) action])
@@ -33,7 +34,7 @@
 
 (defn- raw-row [w id] (hs/mget (aget ^objects w rw/W-REG) id))
 (defn- row-id [h]
-  (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0) rw/ID))
+  (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0) rw/ID))
 (defn- snapshot [^objects row]
   (when row
     {:id (aget row rw/ID) :type (aget row rw/TYPE)
@@ -43,7 +44,7 @@
 (defn- checkpoint! [w]
   (core/assoc-in-world! w [:collection-checkpoint] true))
 (defn- make-handle [w kind]
-  (binding [core/*world* w]
+  (core/with-world w
     (case kind
       :comp (spin :kept)
       :task (task :kept)
@@ -168,12 +169,12 @@
   ;; fixed ordering. The target alias is not used after the injected event.
   (let [divergences (atom [])
         p (core/world {:verify? true :hook (verify/checking-hook divergences)})
-        model (binding [core/*world* p] (spin (* 5 6)))
+        model (core/with-world p (spin (* 5 6)))
         id (row-id model) c (core/fork! p) sibling (core/fork! p)
         sh (core/in-world sibling model)
         prepared (promise) finish (promise) result (promise) sibling-settled (promise)
         [work sibling-work]
-        (binding [core/*world* p]
+        (core/with-world p
           (let [child-work (comb/blocking
                             #(let [[target action] (capture-handle c (fn [] (core/in-world c model)))
                                    value (core/value target)]
@@ -211,7 +212,7 @@
 
 (defn- closed-world-and-cleaner []
   (let [w (core/world {:verify? true})
-        [h action] (capture-handle w #(binding [core/*world* w] (core/deferred)))]
+        [h action] (capture-handle w #(core/with-world w (core/deferred)))]
     ;; A retained row would reach the world through its delivered value.
     (core/deliver! h w)
     (core/release-world! w)
@@ -238,7 +239,7 @@
       (let [div (atom [])
             w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
             seen (atom [])]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [s (core/signal 7)
                 _ (core/release! s)          ; T19: Rule R removes s
                 c (spin (core/track s) :read)]
@@ -270,7 +271,7 @@
   [child s v]
   (let [a (core/in-world child s)]
     (core/write! a v)
-    [(hs/weak a) (core/host-call! child #(core/row-of a))]))
+    [(hs/weak a) (core/host-call! child #(engine/row-of a))]))
 
 (deftest a-collected-fork-alias-leaves-the-lineage-handle-resolvable
   ;; The #414 probe, decided by fork = snapshot: a fork's `in-world` alias
@@ -282,7 +283,7 @@
     (testing (pr-str opts)
       (let [div (atom [])
             w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
-            s (binding [core/*world* w] (core/signal 7))
+            s (core/with-world w (core/signal 7))
             child (core/fork! w)
             [wa row] (transient-alias-write! child s 8)]
         (loop [n 0]
@@ -294,7 +295,7 @@
         (let [b (core/in-world child s)]
           (is (= 8 (core/value b 3000 ::timeout)) "the fork's write is kept")
           (core/write! b 9)
-          (is (= 90 (binding [core/*world* child]
+          (is (= 90 (core/with-world child
                       (core/value (spin (* 10 (iv/get-new (core/track b)))) 3000 ::timeout)))))
         (is (= 7 (core/value s 3000 ::timeout)) "the root is untouched")
         (is (empty? @div) (str "divergences: " (vec (take 2 @div))))

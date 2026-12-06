@@ -8,11 +8,12 @@
    processed."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.rows :as rw]))
 
-(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.core.Handle h) 0))
+(defn- row [h] (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0))
 (defn- rid [h] (aget ^objects (row h) rw/ID))
 
 (defn- refusal [e]
@@ -26,7 +27,7 @@
     (deref p 3000 :timeout)))
 
 (defmacro ^:private in-body [w form]
-  `(binding [core/*world* ~w]
+  `(core/with-world ~w
      (core/value (task (try (let [v# ~form] (if (boolean? v#) v# :accepted))
                             (catch Throwable e# (refusal e#))))
                  3000 :timeout)))
@@ -35,7 +36,7 @@
   "The same sources and tasks in `w`, in the same order: in two fresh roots
    their rows get the same IDs."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal :s0)
           d (core/deferred)
           m (core/mailbox)
@@ -104,7 +105,7 @@
   (array-map
    :in-world      #(outcome (fn [] (core/in-world target (:s h))))
    :resolve-ref   #(outcome (fn [] (core/resolve-ref target (core/world-ref (:s h)))))
-   :host-item     #(outcome (fn [] (core/host-call! target (fn [] (core/row-of (:s h))))))))
+   :host-item     #(outcome (fn [] (core/host-call! target (fn [] (engine/row-of (:s h))))))))
 
 (defn- check-isolated [label run expected before-a before-b a-hs b-hs wrong]
   (testing (name label)

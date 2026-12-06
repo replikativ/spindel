@@ -14,7 +14,8 @@
 ;;     -i formal/test/spindel/oracle/gen/samples-host-throws.clj
 ;; Generated logs are registered in oracle_test.clj (`host-throw-specs`).
 (ns samples-host-throws
-  (:require [org.replikativ.spindel.core :as core :refer [task]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -28,7 +29,7 @@
 (defn- f [^objects row i] (aget row (int i)))
 (defn- queued [w] (count (seq (f w rw/W-INGRESS))))
 (defn- wait-until [g] (loop [n 400] (or (g) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
-(defn- in [w g] (binding [core/*world* w] (g)))
+(defn- in [w g] (core/with-world w (g)))
 
 (defn- under-gate
   "`(g)` while holding `w`'s gate, without running a turn; queued work is
@@ -36,7 +37,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn finish! [n w acc]
   (prn (dump! (str dir "log-sample-" n "-w.edn") (verify/log w)))

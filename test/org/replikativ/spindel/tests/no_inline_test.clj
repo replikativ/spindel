@@ -55,7 +55,7 @@
    (let [w (vworld)
          ran-on (java.util.concurrent.ConcurrentHashMap.)
          record! (fn [tag] (.put ran-on (Thread/currentThread) tag) tag)]
-     (binding [core/*world* w]
+     (core/with-world w
        (testing "the same operation, inline and opted in"
          (let [me (Thread/currentThread)
                inline (task (Thread/currentThread))
@@ -97,9 +97,9 @@
 (deftest commands-return-nil-and-apply-in-fifo-order
   (checked
    (let [w (vworld)
-         [mb s d] (binding [core/*world* w] [(core/mailbox) (core/signal 0) (core/deferred)])
+         [mb s d] (core/with-world w [(core/mailbox) (core/signal 0) (core/deferred)])
          seen (atom [])]
-     (binding [core/*world* w]
+     (core/with-world w
        (core/observe! s (fn [v _] (swap! seen conj v)))
        (let [t (task (loop [i 0 acc []] (if (< i 50) (recur (inc i) (conj acc (take! mb))) acc)))
              rs @(off-thread
@@ -125,7 +125,7 @@
 (deftest host-call-replies-and-an-interrupted-wait-leaves-the-item
   (checked
    (let [w (vworld)
-         s (binding [core/*world* w] (core/signal 1))]
+         s (core/with-world w (core/signal 1))]
      (is (= 42 @(off-thread #(core/host-call! w (fn [] 42)))))
      (is (= 2 @(off-thread #(swap! s inc))) "swap! replies its new value")
      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"boom"
@@ -159,12 +159,12 @@
   (checked
    (let [w (vworld)
          other (vworld)
-         s (binding [core/*world* w] (core/signal 0))]
+         s (core/with-world w (core/signal 0))]
      (is (= [:inner :other]
             (core/host-call! w (fn [] (core/without-inline-turns
                                        (fn [] [(core/host! w (fn [] :inner)) (core/host! other (fn [] :other))])))))
          "an item runs a nested host item at once, and another world's inline")
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= 5 (core/value (task (core/no-inline (core/write! s 5)) (iv/get-new (track s))) 2000 ::timeout))
            "a slice's write is an effect of its run (Z#44), applied at once"))
      (core/release-world! w)
@@ -176,8 +176,8 @@
          w (vworld {:executor ex})
          entered (promise)
          gate (CompletableFuture.)
-         s (binding [core/*world* w] (core/signal 0))
-         t (binding [core/*world* w]
+         s (core/with-world w (core/signal 0))
+         t (core/with-world w
              ;; Join ignores cancellation interrupts until the test opens the gate.
              (task (offload #(do (deliver entered true)
                                  (.join (.orTimeout gate 30 TimeUnit/SECONDS)))
@@ -254,7 +254,7 @@
          worlds (atom [])
          waiting (promise)
          forker (off-thread (fn []
-                              (binding [core/*world* w] (task (swap! worlds conj (core/current-world)) :x))
+                              (core/with-world w (task (swap! worlds conj (core/current-world)) :x))
                               (deliver waiting (Thread/currentThread))
                               (try (core/fork! w) (catch InterruptedException _ :interrupted))))
          ^Thread th (deref waiting 2000 nil)]

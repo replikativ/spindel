@@ -3,6 +3,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await with-scope]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -26,7 +27,7 @@
 (deftest no-handler-is-identity
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (core/savepoint :site 41)))]
          (is (= 42 (core/value t 1000 ::timeout))))))))
 
@@ -34,7 +35,7 @@
   (checked
    (let [w (vworld)]
      (core/install-handlers! w {:site (fn [p] (core/resume! p (* 10 (:payload p))))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (core/savepoint :site 4)))]
          (is (= 41 (core/value t 1000 ::timeout))))))))
 
@@ -43,7 +44,7 @@
    (let [w (vworld)
          pubs (atom [])]
      (core/install-handlers! w {:choose (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 100)
              t (task (let [v (core/savepoint :choose nil)]
                        (+ v (iv/get-new (track x)))))]
@@ -59,7 +60,7 @@
    (let [w (vworld)
          pubs (atom {})]
      (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (task (try (core/savepoint :s :a) (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
              b (task (core/savepoint :s :b))]
          (core/value (core/signal 0) 100 nil)
@@ -74,7 +75,7 @@
          pubs (atom [])
          ran (atom false)]
      (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (do (core/savepoint :s nil) (reset! ran true) :after))]
          (core/value (core/signal 0) 100 nil)
          (core/cancel-task! t)
@@ -91,14 +92,14 @@
   (let [w (core/world {:verify? true :slice-ms 0})
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (core/savepoint :s nil))
             pub (deref published 1000 ::timeout)]
         (core/cancel-task! t)
         (is (:spindel/cancelled (second (outcome w t))))
         (is (nil? (core/abandon! pub)))
         (is (= :abandoned @(:state pub)))
-        (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.core.Publication pub) 0)))
+        (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication pub) 0)))
         (is (some? (:basis pub)) "still an anchor")))
     (core/release-world! w)))
 
@@ -106,7 +107,7 @@
   (let [w (core/world {:verify? true :slice-ms 0})
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (core/savepoint :s nil))
             pub (deref published 1000 ::timeout)
             instance (core/instantiate pub)
@@ -132,12 +133,12 @@
           published (promise)
           failure (ex-info "invalid initial state" {})]
       (core/install-handlers! w {:s #(deliver published %)})
-      (binding [core/*world* w]
+      (core/with-world w
         (let [t (task (try (core/savepoint :s nil) (finally nil)))
               pub (deref published 1000 ::timeout)
               snapshot (fn []
-                         (let [r (aget ^objects (core/row-of t) rw/K-RUN)]
-                           [(#'core/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
+                         (let [r (aget ^objects (engine/row-of t) rw/K-RUN)]
+                           [(#'engine/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
                             (count (filter :accepted (verify/log w)))]))]
           (core/host-call! w
                            (fn []
@@ -164,7 +165,7 @@
      (let [w (vworld)
            pubs (atom [])]
        (core/install-handlers! w {:choose (fn [p] (swap! pubs conj p))})
-       (binding [core/*world* w]
+       (core/with-world w
          (let [c (spin (core/savepoint :choose 1))
                [tag _] (outcome w (task (await c)))]
            (is (= :err tag))
@@ -173,7 +174,7 @@
   (testing "S1: without a handler it is the identity, as in any body"
     (checked
      (let [w (vworld)]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [c (spin (inc (core/savepoint :choose 1)))]
            (is (= [:ok 2] (outcome w (task (await c)))))))
        (core/release-world! w)))))
@@ -192,7 +193,7 @@
    the host delivers the returned gate. Returns {:c :gate}; `log` gets
    :t3-awaiting when T3 parked on C."
   [w log & body]
-  `(binding [core/*world* ~w]
+  `(core/with-world ~w
      (let [self# (atom nil)
            gate# (core/deferred)
            c# (spin (let [t1# (task (let [_t3# (task (swap! ~log conj :t3-awaiting) (await @self#))]
@@ -284,7 +285,7 @@
           pub (promise)
           ran (atom [])]
       (core/install-handlers! w {:s (fn [p] (deliver pub p))})
-      (let [t (binding [core/*world* w] (task (let [v (core/savepoint :s 1)] (swap! ran conj v) (* 2 v))))
+      (let [t (core/with-world w (task (let [v (core/savepoint :s 1)] (swap! ran conj v) (* 2 v))))
             p (deref pub 2000 nil)]
         (core/release-world! w)
         (is (wait-until-true #(= :abandoned @(:state p))))
@@ -298,7 +299,7 @@
           w (core/fork! owner)
           pub (promise)]
       (core/install-handlers! w {:s (fn [p] (deliver pub p))})
-      (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+      (let [t (core/with-world w (task (inc (core/savepoint :s 1))))
             p (deref pub 2000 nil)]
         (core/release-world! w)
         (is (wait-until-true #(= :abandoned @(:state p))))
@@ -315,15 +316,15 @@
    ingress of `w` that `f` reaches: between an operation's start (and any
    check it makes there) and its admission or item."
   [w f]
-  (let [admit @#'core/admit-world!
-        ingress @#'core/ingress*
+  (let [admit @#'engine/admit-world!
+        ingress @#'engine/ingress*
         armed (atom true)
         inject! (fn [x]
                   (when (and (identical? x w) (compare-and-set! armed true false))
                     (core/release-world! w)
                     (is (wait-until-true #(core/released? w)))))]
-    (with-redefs-fn {#'core/admit-world! (fn [x] (inject! x) (admit x))
-                     #'core/ingress* (fn [x g a?] (inject! x) (ingress x g a?))}
+    (with-redefs-fn {#'engine/admit-world! (fn [x] (inject! x) (admit x))
+                     #'engine/ingress* (fn [x g a?] (inject! x) (ingress x g a?))}
       #(do (f) (is (false? @armed) "the release was injected")))))
 
 (deftest an-owners-operation-racing-the-release-does-nothing
@@ -346,7 +347,7 @@
   (let [w (core/world)
         pub (promise)]
     (core/install-handlers! w {:s (fn [p] (deliver pub p))})
-    (let [t (binding [core/*world* w] (task (core/savepoint :s 1)))
+    (let [t (core/with-world w (task (core/savepoint :s 1)))
           p (deref pub 2000 nil)
           inst (core/instantiate p)]
       (core/release-world! inst)
@@ -381,7 +382,7 @@
   ;; completes
   (let [w (core/world {:verify? true})
         log (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [never (core/deferred)
             self (atom nil)
             c (spin (let [_t (task (try (swap! log conj :t-waiting) (await @self)
@@ -404,7 +405,7 @@
         ack (atom nil)
         op (core/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
         log (atom [])
-        t (binding [core/*world* w]
+        t (core/with-world w
             (task (with-scope
                     (let [s (core/signal 0)]
                       (try (swap! log conj :running) (await (core/deferred))
@@ -435,7 +436,7 @@
         ack (atom nil)
         op (core/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
         log (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (task (let [_c (task (try (await (core/deferred))
                                 (finally (swap! log conj :child-cancelled))))]
               (try (swap! log conj :running)
@@ -458,7 +459,7 @@
   (let [w (core/world {:verify? true})
         pub (promise)]
     (core/install-handlers! w {:s (fn [p] (deliver pub p))})
-    (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))
+    (let [t (core/with-world w (task (inc (core/savepoint :s 1))))
           p (deref pub 2000 nil)
           f (core/fork! w)]
       (core/release-world! f)
@@ -494,7 +495,7 @@
         (core/install-handlers! w {:s (fn [p]
                                         (reset! basis (java.lang.ref.WeakReference. (:basis p)))
                                         (if (= :resumed end) (core/resume! p 41) (reset! held p)))})
-        (binding [core/*world* w]
+        (core/with-world w
           (let [t (task (inc (core/savepoint :s 0)))]
             (is (wait-until-true #(some? @basis)))
             (case end
@@ -527,7 +528,7 @@
   (let [w (vworld)
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
-    (let [t (binding [core/*world* w] (task (inc (core/savepoint :s 1))))]
+    (let [t (core/with-world w (task (inc (core/savepoint :s 1))))]
       (core/observe! t (fn [_ _] (some? w))))
     (let [p (deref published 2000 nil)]
       (core/release-world! w)
@@ -541,7 +542,7 @@
   ;; (#405). The basis, an anchor the publication still holds, reaches the
   ;; world's rows but no row reaches the world: the world is collected
   (let [[p ww] (park-and-release!)
-        cell ^objects (.-cell ^org.replikativ.spindel.core.Publication p)
+        cell ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication p)
         let-go? (nil? (aget cell 0))
         ended? (= :abandoned @(:state p))]
     (is let-go? "the cancellation dropped the strong world reference")
@@ -561,7 +562,7 @@
   (let [w (vworld)
         published (promise)]
     (core/install-handlers! w {:s #(deliver published %)})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [d (core/deferred) d2 (core/deferred) mb (core/mailbox)
             xs (core/aseq [n 0] (await d2) [n (inc n)])
             c (spin (await d))]
@@ -587,11 +588,11 @@
 
 (deftest a-released-worlds-handles-refuse-every-host-operation
   (let [w (vworld)
-        [t s d mb] (binding [core/*world* w] [(task 42) (core/signal 1) (core/deferred) (core/mailbox)])]
+        [t s d mb] (core/with-world w [(task 42) (core/signal 1) (core/deferred) (core/mailbox)])]
     (is (= 42 (core/value t 2000 ::timeout)))
     (core/release-world! w)
     (is (true? (core/await-complete w 2000 ::timeout)))
-    (is (nil? (core/anchor-world t)) "the handle no longer reaches its world")
+    (is (nil? (engine/anchor-world t)) "the handle no longer reaches its world")
     (doseq [[op f] [[:deref #(deref t)] [:value #(core/value t 100 ::timeout)]
                     [:value-async #(core/value-async t (fn [_ _]))] [:read-signal #(deref s)]
                     [:write! #(core/write! s 2)] [:deliver! #(core/deliver! d 3)]
@@ -630,15 +631,15 @@
                   :value-async [:threw :released]
                   :on-joined [:returned [:same-thread :called]]}]
     (testing "released, complete"
-      (let [w (vworld) t (binding [core/*world* w] (task 42))]
+      (let [w (vworld) t (core/with-world w (task 42))]
         (is (= 42 (core/value t 2000 ::timeout)))
         (core/release-world! w)
         (is (true? (core/await-complete w 2000 ::timeout)))
         (is (= expected (callback-ops t)))))
     (testing "released, not complete (an op that never settles holds the cleanup)"
       (let [w (vworld)
-            t (binding [core/*world* w] (task 42))]
-        (binding [core/*world* w] (task (core/await-op (fn [_ _] nil))))
+            t (core/with-world w (task 42))]
+        (core/with-world w (task (core/await-op (fn [_ _] nil))))
         (is (= 42 (core/value t 2000 ::timeout)))
         (Thread/sleep 50)
         (core/release-world! w)
@@ -647,7 +648,7 @@
     (testing "an unborn instance, released"
       (let [w (vworld) pub (promise)]
         (core/install-handlers! w {:s #(deliver pub %)})
-        (let [t (binding [core/*world* w] (task (core/savepoint :s 1)))
+        (let [t (core/with-world w (task (core/savepoint :s 1)))
               inst (core/instantiate (deref pub 2000 nil))
               ti (core/in-world inst t)]
           (core/release-world! inst)
@@ -663,7 +664,7 @@
    weak reference to p]. Its own frame, so no stack slot keeps `p`."
   [r]
   (let [p (core/fork! r)
-        [s c] (binding [core/*world* p]
+        [s c] (core/with-world p
                 (let [s (core/signal 1)
                       c (spin (* 10 (iv/get-new (track s))))]
                   (core/observe! c (fn [_ _]))
@@ -674,7 +675,7 @@
     (core/observe! ac (fn [_ _]))
     (core/write! as 2)
     (is (= 20 (core/value ac 2000 ::timeout)))
-    (let [copies (core/host-call! a #(mapv core/row-of [as ac]))]
+    (let [copies (core/host-call! a #(mapv engine/row-of [as ac]))]
       (is (every? #(not (identical? % (rw/origin %))) copies) "a holds its own copies")
       (core/release-world! p)
       (is (true? (core/await-complete p 2000 ::timeout)))

@@ -22,7 +22,7 @@
 ;; under one gate overtake the first invalidation. Then an equal-value write
 ;; produces an equal result carrying different read metadata.
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal (v/versioned-value 5 0))
           c (spin (output s (iv/get-new (track s))))
           cb (fn [_ _])
@@ -44,7 +44,7 @@
 
 ;; Invalidating one's own read before returning submits a stale completion.
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal (v/versioned-value 1 0))
           c (spin (let [x (iv/get-new (track s))
                         p (output s x)]
@@ -54,7 +54,7 @@
   (dump! "stale" w))
 
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal (v/versioned-value 1 0))
           c (spin (output s (iv/get-new (track s))))
           old (core/value c 2000 ::timeout)
@@ -71,7 +71,7 @@
 ;; 1 and 2. The outer witnesses the delivered inner value, including on a
 ;; resumed await. Demanding the idle outer validates both saved results.
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal (v/versioned-value 1 0))
           inner (spin (let [x (iv/get-new (track s))]
                         (v/body-result (first x) [(v/body-read s x)] (first x))))
@@ -87,7 +87,7 @@
 
 ;; The retained loser supplied no value to the body.
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [a (core/signal (v/versioned-value 31 0))
           b (core/signal (v/versioned-value 41 0))
           c (spin (output a (core/await-any [a b])))
@@ -99,7 +99,7 @@
 ;; A group site restarts from the body. As in no-fired-sibling-outlives-a-reentry,
 ;; the second invocation skips the group. Keep the payload equal across the write.
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [a (core/signal (v/versioned-value 31 0))
           b (core/signal (v/versioned-value 41 0))
           first-run? (atom true)
@@ -115,7 +115,7 @@
 
 ;; Final delivery is part of the producer tape even after its handle goes.
 (let [w (world)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           _ (core/deliver! d (v/versioned-value 42 1))
           c (spin (output d (await d)))

@@ -9,6 +9,7 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.dom.elements :as el]
@@ -151,8 +152,8 @@
                made (atom nil)]
            (batch (reset! made (core/signal 0)))
            ;; the drainer runs the item with another world bound
-           (binding [core/*world* other] (fx/settle! env))
-           (is (identical? (:w env) (core/anchor-world @made))
+           (core/with-world other (fx/settle! env))
+           (is (identical? (:w env) (engine/anchor-world @made))
                "the signal is in the batch's world")
            (core/release-world! other))))))
 

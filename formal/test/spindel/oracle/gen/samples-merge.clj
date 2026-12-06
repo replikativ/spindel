@@ -10,7 +10,7 @@
 ;; child is released.
 (let [acc (atom [])
       w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))})]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1) t (core/signal 2) u (core/signal 3)
           c (spin (+ (iv/get-new (track s)) (iv/get-new (track t))))
           stop (core/observe! c (fn [_ _]))
@@ -18,7 +18,7 @@
       (core/write! (core/in-world child s) 10)
       (core/write! (core/in-world child s) 11)
       (core/write! (core/in-world child t) 20)
-      (binding [core/*world* child] (core/value (core/in-world child c) 1000 :timeout))
+      (core/with-world child (core/value (core/in-world child c) 1000 :timeout))
       (core/write! u 30)
       (let [cl (verify/log child)]
         (prn :merged (core/merge! w child))

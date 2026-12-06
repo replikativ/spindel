@@ -28,7 +28,7 @@
 (deftest offload-returns
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (offload #(+ 1 2))))]
          (is (= 4 (core/value t 5000 ::timeout)))
          (is (wait-until #(zero? (:res (census w)))))
@@ -37,21 +37,21 @@
 (deftest offload-error-propagates
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (offload #(throw (ex-info "boom" {:x 1}))))]
          (is (= {:x 1} (try (core/value t 5000 ::timeout) (catch Exception e (ex-data e))))))))))
 
 (deftest sleep-and-continue
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (sleep 20) :woke)]
          (is (= :woke (core/value t 5000 ::timeout))))))))
 
 (deftest cancel-waits-for-the-offload-to-join
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [started (promise)
              release (CompletableFuture.)
              t (task (offload #(do (deliver started true)
@@ -68,7 +68,7 @@
 (deftest cancel-interrupts-blocking-offload
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [started (promise)
              interrupted (promise)
              gate (CountDownLatch. 1)
@@ -100,7 +100,7 @@
                                 (deliver in-gap true)
                                 (deref leave-gap 2000 nil))
                               (real vol v))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [t (task (offload (fn [] (deliver started true)
                                    (deliver outcome (try (Thread/sleep 5000) :not-interrupted
                                                          (catch InterruptedException _ :interrupted))))
@@ -133,7 +133,7 @@
         started (promise) f-go (promise)
         next-started (promise) next-go (promise) next-interrupted (promise)]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [t (task (offload (fn [] (deliver started true) (deref f-go 2000 nil) :done) {:pool pool}))]
           (is (true? (deref started 2000 false)))
           (let [canceller (future (core/cancel-task! t))]
@@ -157,7 +157,7 @@
   ;; the caller's own interrupt survives the offload's retirement
   (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
         w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [caller (Thread/currentThread)]
         (try
           (.interrupt caller)
@@ -174,7 +174,7 @@
   (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))
         w (core/world {:budget 1})
         go (promise)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (core/send-world! w #(deliver go :ran))
                     (offload (fn [] (deref go 2000 :stranded)) {:pool inline}))]
         (is (= :ran (core/value t 5000 ::timeout)))))))
@@ -187,7 +187,7 @@
     (doseq [[label w opts] [[:pool (core/world) {:pool inline}]]]
       (testing (name label)
         (let [held (promise)]
-          (binding [core/*world* w]
+          (core/with-world w
             (is (= :ok (core/value (task (offload (fn [] (deliver held (.isHeldByCurrentThread
                                                                         ^java.util.concurrent.locks.ReentrantLock
                                                                         (aget ^objects w rw/W-LOCK)))
@@ -199,7 +199,7 @@
 (deftest cancel-unschedules-a-timer
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (sleep 60000) :never)]
          (core/cancel-task! t)
          (is (zero? (:runs (census w))))
@@ -208,7 +208,7 @@
 (deftest computation-offload
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 2)
              c (spin (let [v (iv/get-new (track x))] (offload #(* v v))))
              seen (atom [])
@@ -224,7 +224,7 @@
   ;; Z#56: a cleanup slice of a released world may still deliver (Z#40)
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred) d2 (core/deferred) ran (atom nil)
              _ (task (try (await d) (finally (core/deliver! d2 :from-finally) (reset! ran :done))))]
          (core/value (core/signal 0) 100 nil)
@@ -237,7 +237,7 @@
   ;; joins, and its run retires
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [started (promise)
              release (CompletableFuture.)
              _ (task (offload #(do (deliver started true)

@@ -15,7 +15,7 @@
 (defn settle [] (Thread/sleep 50))
 
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           seen (atom [])

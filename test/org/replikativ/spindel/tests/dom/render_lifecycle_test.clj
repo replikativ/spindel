@@ -11,6 +11,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.incremental :as ic]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track await]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -223,7 +224,7 @@
    and records a weak reference to its run in `run`; releases the root
    handle. Returns the control map."
   [env kept run]
-  (let [root (spin (reset! run (java.lang.ref.WeakReference. (#'core/processing-run*)))
+  (let [root (spin (reset! run (java.lang.ref.WeakReference. (#'engine/processing-run*)))
                    (let [child (spin (el/span "child"))]
                      (reset! kept child)
                      (el/div (await child))))

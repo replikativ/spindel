@@ -43,7 +43,7 @@
          (let [done (fx/guard-done done*)
                w (core/world (merge {:slice-ms nil} opts))
                p (page)]
-           (binding [core/*world* w]
+           (core/with-world w
              (f w p (fn [] (core/release-world! w) (js/setTimeout done 0)))))))
 
 (defn- later [ms f] (js/setTimeout f ms))
@@ -240,7 +240,7 @@
                        (done))
                    (let [w (core/world {:budget budget :slice-ms nil})
                          p (page)
-                         {:keys [state ctl u input]} (binding [core/*world* w] (mount-input p (fn [_])))
+                         {:keys [state ctl u input]} (core/with-world w (mount-input p (fn [_])))
                          deferred? (atom false)]
                      (render/on-revision state 1 (fn [_] (later 0 (fn []
                                                                     (core/send-world! w #(reset! u 1))

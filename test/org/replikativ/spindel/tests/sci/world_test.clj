@@ -21,7 +21,7 @@
   ;; against the replacement's heap
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          p (s/interpreter {:bindings {'d d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (registry-resolver registry nil))
@@ -41,7 +41,7 @@
     (testing (str "delivered " order)
       (checked
        (let [w (s/vworld)
-             d (binding [core/*world* w] (core/deferred))
+             d (core/with-world w (core/deferred))
              p (s/interpreter {:bindings {'d d}})
              registry (atom {w p})
              _ (ssci/set-resolver! p (registry-resolver registry nil))
@@ -71,7 +71,7 @@
   ;; the nearest managed ancestor's, and the body sees the room's vars
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          p (s/interpreter {:bindings {'d d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (registry-resolver registry p))
@@ -86,7 +86,7 @@
 (deftest a-resolver-refusal-fails-the-run-without-running-sci-code
   (checked
    (let [w (s/vworld)
-         d (binding [core/*world* w] (core/deferred))
+         d (core/with-world w (core/deferred))
          p (s/interpreter {:bindings {'d d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (registry-resolver registry nil))
@@ -179,7 +179,7 @@
     (testing (str "refused on " path)
       (checked
        (let [w (s/vworld)
-             d (binding [core/*world* w] (core/deferred))
+             d (core/with-world w (core/deferred))
              p (s/interpreter {:bindings {'d d}})
              _ (ssci/set-resolver! p (registry-resolver (atom {w p}) nil))
              t (ev w p "(def ran (atom 0)) (task (try (await d) (swap! ran inc) (finally (swap! ran inc))))")
@@ -229,7 +229,7 @@
   ;; region dropped)
   (checked
    (let [w (s/vworld)
-         [d gate d3] (binding [core/*world* w] [(core/deferred) (core/deferred) (core/deferred)])
+         [d gate d3] (core/with-world w [(core/deferred) (core/deferred) (core/deferred)])
          p (s/interpreter {:bindings {'d d 'gate gate 'd3 d3}})
          refusals (atom 0)
          _ (ssci/set-resolver! p (fn [_ _] (if (pos? @refusals) (do (swap! refusals dec) nil) p)))

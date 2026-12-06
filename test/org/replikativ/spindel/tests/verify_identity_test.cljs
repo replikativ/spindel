@@ -1,5 +1,6 @@
 (ns org.replikativ.spindel.tests.verify-identity-test
   (:require [cljs.test :refer-macros [deftest is]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]))
 
 (deftest opaque-identity-in-verification-journals
@@ -9,7 +10,7 @@
         ek (fn [value] value)
         a (core/cleanup-operation w child k)
         b (core/cleanup-operation w child k)
-        intern #(core/intern-opaque! w %)
+        intern #(engine/intern-opaque! w %)
         ids (mapv intern [k ek a b])
         v [k {:operation a}]]
     (try
@@ -23,7 +24,7 @@
       (is (= 2 (intern (core/closed-ex))))
       (is (< 2 (intern :org.replikativ.spindel.core/closed)) "no user value reaches the control channel")
       (is (< 2 (intern (ex-info "user" {:spindel/cancelled true}))))
-      (let [identity #(core/intern-identity! w %)
+      (let [identity #(engine/intern-identity! w %)
             c1 (core/closed-ex) c2 (core/closed-ex)]
         (is (not= (identity c1) (identity c2)) "fresh control objects keep their own identity IDs")
         (is (< 2 (identity c1)))

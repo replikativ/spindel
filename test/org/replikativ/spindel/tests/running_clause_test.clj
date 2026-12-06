@@ -2,6 +2,7 @@
   "B3/B8: a running lexical finalizer can suspend only on a declared cleanup operation."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -34,7 +35,7 @@
 (deftest a-running-clause-refuses-track-and-settled-await
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              d (core/deferred)
              _ (core/deliver! d :ready)]
@@ -49,8 +50,8 @@
 (deftest a-leave-without-a-running-clause-is-refused
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
-       (let [t (task (core/leave-finalizer!) :unreached)]
+     (core/with-world w
+       (let [t (task (engine/leave-finalizer!) :unreached)]
          (is (= :finally-leave (try (core/value t 2000 ::timeout)
                                     (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
          (is (some #(and (= :finally-leave (first (:item %))) (false? (:accepted %))) (verify/log w))

@@ -79,7 +79,7 @@
 ;; The model is still lazy at fork time. Every child evaluates its own copy;
 ;; physical operations arm there, rather than inheriting a running offload.
 (defn- fork-results [make-model]
-  (let [parent core/*world*
+  (let [parent (core/current-world)
         model (make-model)
         children (mapv (fn [_] (core/fork! parent)) (range 3))]
     (mapv (fn [w]
@@ -93,7 +93,7 @@
 
 (deftest test-parallel-awaiting-same-shared-spin
   (let [shared (spin (+ 10 20))
-        children (mapv (fn [_] (core/fork! core/*world*)) (range 3))]
+        children (mapv (fn [_] (core/fork! (core/current-world))) (range 3))]
     ;; H4: bridge independent worlds through offload; no cross-world wait in a slice.
     (is (= [30 30 30]
            (h/result (apply comb/parallel
@@ -117,8 +117,8 @@
                                                   (core/offload (fn [] 20))))))))))
 
 (deftest test-parallel-model-created-outside-binding
-  (let [w core/*world*
-        model (binding [core/*world* w] (spin (await (spin (* 5 5)))))
+  (let [w (core/current-world)
+        model (core/with-world w (spin (await (spin (* 5 5)))))
         children (mapv (fn [_] (core/fork! w)) (range 3))]
     (is (= [25 25 25]
            (h/result (apply comb/parallel
@@ -127,7 +127,7 @@
 (deftest test-parallel-reactive-fork-isolation
   (let [s (core/signal 10) p (comb/parallel (spin (:new (track s))) (spin :static))]
     (is (= [10 :static] (h/result p)))
-    (let [child (core/fork! core/*world*) cp (core/in-world child p)]
+    (let [child (core/fork! (core/current-world)) cp (core/in-world child p)]
       (reset! (core/in-world child s) 99)
       (is (= [10 :static] (h/result p)))
       (is (= [99 :static] (h/result cp))))))

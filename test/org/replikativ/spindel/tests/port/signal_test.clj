@@ -10,7 +10,7 @@
 
 (deftest test-signal-interval-scalar
   (testing "Interval for scalar values"
-    (let [ctx core/*world*]
+    (let [ctx (core/current-world)]
       (let [counter (core/signal 0)
             spin-result (hot-spin
                          (let [view (track counter)]
@@ -34,7 +34,7 @@
 
 (deftest test-signal-interval-vector
   (testing "Interval for vector values with deltas"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [todos (core/signal [])
             spin-result (hot-spin
                          (let [view (track todos)]
@@ -59,7 +59,7 @@
 
 (deftest test-signal-interval-deltaable-operations
   (testing "Deltaable collections track operations via Interval"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [items (core/signal [])
             deltas-spin (hot-spin
                          (let [{:keys [deltas]} (track items)]
@@ -82,7 +82,7 @@
 
 (deftest test-signal-multiple-observers
   (testing "Multiple spins can observe the same signal"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [counter (core/signal 0)
             doubled (hot-spin
                      (let [{:keys [new]} (track counter)]
@@ -115,7 +115,7 @@
 
 (deftest test-signal-observers-independence
   (testing "Observers execute independently"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [counter (core/signal 0)
             exec-count-1 (atom 0)
             exec-count-2 (atom 0)
@@ -145,7 +145,7 @@
 
 (deftest test-signal-observer-topological-order
   (testing "Observers execute in topological order"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [counter (core/signal 0)
             execution-order (atom [])
             spin1 (hot-spin
@@ -184,7 +184,7 @@
 
 (deftest test-signal-concurrent-updates
   (testing "Signal handles multiple updates between spin executions"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [counter (core/signal 0)
             spin-result (hot-spin
                          (let [{:keys [new]} (track counter)]
@@ -203,7 +203,7 @@
 
 (deftest test-signal-same-value-update
   (testing "Signal update with same value"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [counter (core/signal 0)
             exec-count (atom 0)
             spin-result (hot-spin
@@ -224,7 +224,7 @@
 
 (deftest test-signal-nil-values
   (testing "Signals can hold nil values"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [nullable (core/signal nil)
             spin-result (hot-spin
                          (let [{:keys [new]} (track nullable)]
@@ -242,7 +242,7 @@
 
 (deftest test-signal-false-values
   (testing "Signals can hold false values"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [bool-sig (core/signal false)
             spin-result (hot-spin
                          (let [{:keys [new]} (track bool-sig)]
@@ -260,7 +260,7 @@
 
 (deftest test-multi-signal-dependency-preservation
   (testing "When resuming from later signal, earlier signal dependencies are preserved"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [;; Signal A is tracked first, Signal B is tracked second
             signal-a (core/signal :a1)
             signal-b (core/signal :b1)
@@ -294,7 +294,7 @@
 
 (deftest test-multi-signal-later-then-earlier-sequence
   (testing "Changing signals in reverse order (later then earlier) maintains reactivity"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [signal-a (core/signal 0)
             signal-b (core/signal 0)
             signal-c (core/signal 0)
@@ -343,7 +343,7 @@
   ;; repeated by a branch change; only a change of `condition`, the first
   ;; site, re-runs it. The old engine re-ran the whole body each time.
   (testing "Conditional branches only track signals in taken branch"
-    (let [rt core/*world*]
+    (let [rt (core/current-world)]
       (let [condition (core/signal true)
             signal-true-branch (core/signal :true-val)
             signal-false-branch (core/signal :false-val)

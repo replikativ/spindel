@@ -28,7 +28,7 @@
     (testing (if inline? "inline world" "drainer world")
       (checked
        (let [w (vworld inline?)]
-         (binding [core/*world* w]
+         (core/with-world w
            (let [d (core/deferred)
                  t (binding [*x* :creator] (task (let [a *x*] (await d) [a *x*])))]
              (parked)
@@ -41,7 +41,7 @@
     (testing (if inline? "inline world" "drainer world")
       (checked
        (let [w (vworld inline?)]
-         (binding [core/*world* w]
+         (core/with-world w
            (let [d (core/deferred)
                  t (task (binding [*x* :inner] (let [a *x*] (await d) [a *x*])))]
              (parked)
@@ -55,7 +55,7 @@
 (deftest a-binding-exits-to-the-creators-frame
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (binding [*x* :creator]
                  (task (let [a (binding [*x* :inner] (await d) *x*)] [a *x*])))]
@@ -67,7 +67,7 @@
 (deftest a-child-task-starts-from-its-creators-live-frame
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (let [c (binding [*x* :inner] (task (await d) *x*))]
                        (await c)))]
@@ -79,7 +79,7 @@
 (deftest a-computation-reruns-with-its-creators-bindings
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              seen (atom [])
              c (binding [*x* :creator] (spin [(iv/get-new (track x)) *x*]))
@@ -94,7 +94,7 @@
   (checked
    (let [w (vworld)
          cleaned (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (task (binding [*x* :inner]
                        (try (await d) (finally (deliver cleaned *x*)))))]
@@ -107,7 +107,7 @@
 (deftest a-host-fork-copies-the-runs-frame
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (binding [*x* :creator]
                  (task (let [a (binding [*x* :inner] [(await d) *x*])] [a *x*])))
@@ -122,7 +122,7 @@
 (deftest the-fork-effect-carries-the-live-frame
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [out (promise)
              gate (core/deferred)
              t (binding [*x* :creator]
@@ -145,8 +145,9 @@
          pubs (atom [])
          src (core/fork! root)]
      (core/install-handlers! src {:s (fn [p] (swap! pubs conj p))})
-     (let [t (binding [core/*world* src *x* :creator]
-               (task (let [r (binding [*x* :inner] [(core/savepoint :s nil) *x*])] [r *x*])))]
+     (let [t (core/with-world src
+               (binding [*x* :creator]
+                 (task (let [r (binding [*x* :inner] [(core/savepoint :s nil) *x*])] [r *x*]))))]
        (parked)
        (let [p (first @pubs)
              i (doto (core/instantiate p root) (core/activate! 7))]

@@ -8,6 +8,7 @@
    requires of a world executor), so a test sees which thread handed off."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -75,7 +76,7 @@
 (defn- committed? [w id]
   (boolean (some #(= [:fork-host id] (:item %)) (verify/log w))))
 
-(defn- next-id [w] (#'core/peek-id w))
+(defn- next-id [w] (#'engine/peek-id w))
 
 (defn- recorder
   "A task body's record: [world-id world-state thread-name]."
@@ -98,7 +99,7 @@
                ;; the fork from a host item of w, which first starts a task:
                ;; the child inherits it as runnable work
                (core/host-call! w (fn []
-                                    (binding [core/*world* w]
+                                    (core/with-world w
                                       (task (swap! seen conj (let [r (recorder)]
                                                                (conj r (contains? @accepted (first r)))))))
                                     (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
@@ -137,7 +138,7 @@
          (with-redefs [lt/register-world! (fn [family x id & more]
                                             (swap! regs conj id)
                                             (apply register family x id more))]
-           (binding [core/*world* w]
+           (core/with-world w
              (let [t (task (let [[side child] (core/fork)] (if (= side :parent) (core/world-id child) side)))
                    s (task (core/savepoint :s 1))]
                (is (some #{(core/value t 2000 ::timeout)} @regs) "the effect's child")
@@ -163,7 +164,7 @@
      (is (= [{} {:world-id n}] @got) "called with the source state and the child's id")
      (is (= (inc n) (next-id w)) "the child's id stays unused")
      (is (= before (state)) "no epoch step, MVCC token or log item")
-     (let [s (binding [core/*world* w] (core/signal 1))
+     (let [s (core/with-world w (core/signal 1))
            _ (is (= (+ 2 n) (next-id w)) "an ordinary allocation takes the next id")
            c (core/fork! w {:init-state (fn [s {:keys [world-id]}] (assoc s :id world-id))})]
        (is (= (+ 2 n) (core/world-id c)) "the next fork takes the id after it")
@@ -179,7 +180,7 @@
         err (java.io.StringWriter.)
         c (binding [*err* err]
             (core/host-call! w (fn []
-                                 (binding [core/*world* w] (task (swap! seen conj (recorder))))
+                                 (core/with-world w (task (swap! seen conj (recorder))))
                                  (core/fork! w {:init-state (fn [s _] (assoc s :k :init))}))))
         cid (core/world-id c)]
     (is (some? cid) "the fork returns the child")
@@ -200,7 +201,7 @@
        (is (wait-until #(= 1 (queued))) "the fork is admitted and queued")
        (core/release-world! w)               ; T21 first
        (hs/unlock! lk)
-       (#'core/process! w)
+       (#'engine/process! w)
        (let [r (deref f 2000 ::timeout)]
          (is (:spindel/released (ex-data r)) "the fork is refused when its item runs")
          (is (= n (next-id w)) "no child id")
@@ -219,7 +220,7 @@
          seen (atom [])]
      (deliver parent w)
      (let [c (core/host-call! w (fn []
-                                  (binding [core/*world* w] (task (swap! seen conj (recorder))))
+                                  (core/with-world w (task (swap! seen conj (recorder))))
                                   (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))
            cid (core/world-id c)]
        (is (zero? @nested) "no handoff runs under the parent's gate")
@@ -285,7 +286,7 @@
                                           (on-collect x action))]
              (binding [*err* err]
                (core/host-call! w (fn []
-                                    (binding [core/*world* w] (task (swap! seen conj (recorder))))
+                                    (core/with-world w (task (swap! seen conj (recorder))))
                                     (core/fork! w {:init-state (fn [s _] (assoc s :k :init))})))))
          _ (quiesce!)
          cid (core/world-id c)
@@ -365,14 +366,14 @@
          go (promise)]
      (hs/lock! lk)
      ;; under the held gate: created at once, runnable, not run
-     (binding [core/*world* w]
+     (core/with-world w
        (task (swap! seen conj [(core/world-id (core/current-world)) (.isLocked lk)])))
      (let [fork (future (core/fork! w {:init-state (fn [s _] (assoc s :k 1))}))
            _ (is (wait-until #(= 1 (queued))) "the fork is queued")
            next-item (future (core/host-call! w (fn [] (deliver entered true) (deref go 5000 nil))))
            _ (is (wait-until #(= 2 (queued))) "and an item after it")
            _ (hs/unlock! lk)
-           drainer (future (#'core/process! w))
+           drainer (future (#'engine/process! w))
            _ (is (deref entered 5000 false) "the drainer is inside the next item")
            c (deref fork 5000 ::timeout)
            cid (core/world-id c)]
@@ -400,7 +401,7 @@
      ;; one host item starts two tasks: the first publishes at its savepoint
      ;; while the second is still runnable, so the basis inherits it
      (core/host-call! w (fn []
-                          (binding [core/*world* w]
+                          (core/with-world w
                             (task (core/savepoint :s nil) (swap! seen conj (conj (recorder) :resumed)))
                             (task (swap! seen conj (recorder))))))
      (is (= 1 (count @pubs)))
@@ -431,7 +432,7 @@
          seen (atom [])]
      ;; under b's held gate: created at once, runnable, not run
      (hs/lock! lb)
-     (binding [core/*world* b]
+     (core/with-world b
        (task (swap! seen conj [(core/world-id (core/current-world)) (.isLocked la)])))
      (hs/unlock! lb)
      (let [c (core/host-call! a (fn [] (core/fork! b)))
@@ -451,7 +452,7 @@
      (stale-generation! w)
      (with-synchronous-maintenance
        (core/host-call! w (fn []
-                            (binding [core/*world* w]
+                            (core/with-world w
                               (task (core/savepoint :s nil) :after)
                               (task (swap! seen conj (recorder)))))))
      (quiesce!)
@@ -474,7 +475,7 @@
                                           (verify/log w))))]
      (stale-generation! w)
      (with-synchronous-maintenance
-       (binding [core/*world* w]
+       (core/with-world w
          (task (let [[side child] (core/fork)]
                  (if (= side :child)
                    (let [id (core/world-id (core/current-world))]
@@ -501,7 +502,7 @@
                                      (swap! pubs conj p)
                                      (reset! in-handler (refusal #(core/install-handlers! (:basis p) {:s (fn [_] :replaced)}))))})
      (core/host-call! w (fn []
-                          (binding [core/*world* w]
+                          (core/with-world w
                             (task (core/savepoint :s nil) :after)
                             (task (swap! seen conj (recorder))))))
      (let [p (first @pubs)
@@ -513,7 +514,7 @@
        (is (frozen? #(core/activate! b :go)) "activate! is refused")
        (is (frozen? #(core/swap-world! b assoc :k 1)) "a world-state change is refused")
        (is (frozen? #(core/send-world! b (fn [] nil))) "a sent item is refused")
-       (is (frozen? #(binding [core/*world* b] (task :spawned))) "a spawn is refused")
+       (is (frozen? #(core/with-world b (task :spawned))) "a spawn is refused")
        (is (frozen? #(core/install-handlers! b {:s (fn [_] :replaced)})) "nor can the host")
        (is (frozen? #(core/discard! b)) "discard! is refused")
        (is (frozen? #(core/release-world! b)) "release-world! is refused")
@@ -547,7 +548,7 @@
                                                      (compare-and-set! fired false true))
                                               (throw (ex-info "cleaner failed" {}))
                                               (on-collect x action)))]
-               (binding [core/*world* w]
+               (core/with-world w
                  (task (let [[side child] (core/fork)]
                          (if (= side :parent)
                            (do (deliver kid child)
@@ -584,7 +585,7 @@
                                                 (if (compare-and-set! fail-once true false)
                                                   (throw (ex-info "scheduler down" {}))
                                                   (apply later f more)))]
-               (binding [core/*world* w]
+               (core/with-world w
                  (task (let [[side child] (core/fork)]
                          (if (= side :parent)
                            (do (deliver kid (core/world-id child))

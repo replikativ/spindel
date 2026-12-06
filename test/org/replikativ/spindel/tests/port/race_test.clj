@@ -148,7 +148,7 @@
     (is (= :fallback (h/result t)))))
 
 (deftest timeout-releases-its-timer-and-wait-edges-when-input-wins
-  (let [w core/*world*
+  (let [w (core/current-world)
         census (fn []
                  (core/host-call! w
                                   #(frequencies (map (fn [r] (aget ^objects r rw/TYPE))

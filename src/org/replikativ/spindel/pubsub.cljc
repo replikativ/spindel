@@ -6,8 +6,8 @@
    a position at that topic's tail. A subscription is that position plus the
    task walking it: cancelling the task unsubscribes."
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [aseq await await-any task]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [aseq task]])))
+  (:require [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any task]])
+  #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [aseq task]])))
 
 (def ^:private end #?(:clj (Object.) :cljs #js {}))   ; never equal to an element
 
@@ -24,10 +24,10 @@
    the router's owner closes. Returns the pub."
   ([src topic-fn] (pub src topic-fn {}))
   ([src topic-fn {:keys [multi]}]
-   (let [ctl (core/stream)
+   (let [ctl (engine/stream)
          ;; the router starts where `pub` returns: a sub issued before its
          ;; first slice is not missed
-         ctl-pos (core/position ctl)
+         ctl-pos (engine/position ctl)
          router (task
                  (loop [sp (tagged :src src) cp (tagged :ctl ctl-pos) topics {}]
                    (if (and (nil? sp) (nil? cp))
@@ -38,14 +38,14 @@
                                 (recur sp nil topics)
                                 (let [[topic reply] x
                                       s (or (get topics topic)
-                                            (let [s (core/stream)] (when (nil? sp) (core/close! s)) s))]
-                                  (core/deliver! reply (core/position s))
+                                            (let [s (engine/stream)] (when (nil? sp) (engine/close! s)) s))]
+                                  (engine/deliver! reply (engine/position s))
                                   (recur sp nx (assoc topics topic s))))
                          :src (if (identical? end x)
-                                (do (doseq [s (vals topics)] (core/close! s))
+                                (do (doseq [s (vals topics)] (engine/close! s))
                                     (recur nil cp topics))
                                 (do (doseq [t (if multi (topic-fn x) [(topic-fn x)])]
-                                      (when-let [s (get topics t)] (core/append! s x)))
+                                      (when-let [s (get topics t)] (engine/append! s x)))
                                     (recur nx cp topics))))))))]
      {:ctl ctl :router router})))
 
@@ -54,6 +54,6 @@
    the subscriber sees the elements routed after the router handled the
    subscription. In a body: `(await (sub p topic))`."
   [p topic]
-  (let [d (core/deferred)]
-    (core/append! (:ctl p) [topic d])
+  (let [d (engine/deferred)]
+    (engine/append! (:ctl p) [topic d])
     d))

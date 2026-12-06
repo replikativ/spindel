@@ -1,6 +1,7 @@
 ;; Run from the engine root with src and test on the classpath.
 (ns samples-rerun
   (:require [clojure.pprint :as pp]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -9,7 +10,7 @@
 (defn sample! [n scenario]
   (let [errors (atom [])
         w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook errors))})]
-    (try (binding [core/*world* w] (scenario))
+    (try (core/with-world w (scenario))
          (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 :timeout)))
     (assert (empty? @errors) @errors)
@@ -43,7 +44,7 @@
 (defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
 (let [errors (atom [])
       w (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook errors))})
-      c (binding [core/*world* w] (spin 1))
+      c (core/with-world w (spin 1))
       _ (assert (= 1 (core/value c 2000 :timeout)))
       lk (rw/g w rw/W-LOCK)
       queued #(count (seq (rw/g w rw/W-INGRESS)))]
@@ -52,7 +53,7 @@
     (assert (wait-until #(= 1 (queued))))
     (core/release-world! w)
     (hs/unlock! lk)
-    (#'core/process! w)
+    (#'impl/process! w)
     (deref rerun 2000 ::timeout))
   (assert (true? (core/await-complete w 2000 :timeout)))
   (assert (empty? @errors) @errors)

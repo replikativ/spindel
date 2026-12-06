@@ -17,7 +17,7 @@
       (doseq [[bad actual] [[nil :nil] [ctx (type ctx)] [h :handle]]]
         (let [expected {:spindel/invalid :signal :expected :world :actual actual}]
           (is (= expected (error-data #(v/signal bad 0))))
-          (is (= expected (error-data #(binding [v/*world* bad] (v/signal 0)))))))
+          (is (= expected (error-data #(v/with-world bad (v/signal 0)))))))
       (finally (v/release-world! w)))
     (is (:spindel/released (error-data #(v/signal w 0))))))
 

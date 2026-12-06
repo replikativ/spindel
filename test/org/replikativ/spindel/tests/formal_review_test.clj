@@ -4,6 +4,7 @@
    checks on host source operations, `(await-any [])`, readoption by kind."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task await track]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -18,7 +19,7 @@
      ~@body
      (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
 (defn- wait-until [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 5) (recur (dec n))))))
-(defn- rank [w h] (core/host-call! w #(aget ^objects (#'core/row-of h) rw/C-RANK)))
+(defn- rank [w h] (core/host-call! w #(aget ^objects (#'engine/row-of h) rw/C-RANK)))
 (defn- invalid [f] (try (f) :accepted (catch clojure.lang.ExceptionInfo e (or (:spindel/invalid (ex-data e)) (throw e)))))
 
 (deftest revalidation-raises-the-rank
@@ -26,7 +27,7 @@
   ;; e, so it is raised; c's revalidation must raise c above d
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [flag (core/signal false)
              e1 (spin 1) e2 (spin (inc (await e1))) e3 (spin (inc (await e2)))
              d (spin (if (iv/get-new (track flag)) (do (await e3) 1) 1))
@@ -45,21 +46,21 @@
 (deftest host-items-queued-before-release-are-refused
   (checked
    (let [w (vworld)
-         s (binding [core/*world* w] (core/signal 1))
+         s (core/with-world w (core/signal 1))
          lk (aget ^objects w rw/W-LOCK)
          ran (atom false)]
      (hs/lock! lk)
      (let [queued #(count (seq (aget ^objects w rw/W-INGRESS)))
            op1 (future (core/write! s 2))
            _ (is (wait-until #(= 1 (queued))))
-           op2 (future (binding [core/*world* w] (task (reset! ran true) :ran)))
+           op2 (future (core/with-world w (task (reset! ran true) :ran)))
            _ (is (wait-until #(= 2 (queued))))
            drop (future (core/release! s))]
        (is (nil? (deref drop 1000 ::timeout)))
        (is (= 3 (queued)))
        (core/release-world! w)                  ; T21 first
        (hs/unlock! lk)
-       (is (nil? (try (#'core/process! w) nil (catch Throwable t t))))
+       (is (nil? (try (#'engine/process! w) nil (catch Throwable t t))))
        (run! #(deref % 1000 ::timeout) [op1 op2])
        (is (true? (core/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
@@ -74,20 +75,20 @@
   ;; the last a deferred: the first is blocked
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [gate (core/deferred)
              ts (loop [i 0 prev gate acc []]
                   (if (= i 100) acc
                       (let [t (let [p prev] (task (await p)))] (recur (inc i) t (conj acc t)))))
              top (peek ts)]
-         (is (wait-until #(core/host-call! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
+         (is (wait-until #(core/host-call! w (fn [] (#'engine/blocked? w (#'engine/row-of top) 0)))))
          (core/deliver! gate :go)
          (is (= :go (core/value top 2000 ::timeout))))))))
 
 (deftest host-source-operations-check-kinds
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1) d (core/deferred) m (core/mailbox) t (task 1)]
          (is (= [:write :deliver :post :release]
                 [(invalid #(core/write! d 1)) (invalid #(core/deliver! s 1))
@@ -102,7 +103,7 @@
 (deftest await-any-of-nothing-is-an-error
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= :any (try (core/value (task (core/await-any [])) 1000 ::timeout) nil
                         (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))
        (is (= [] (core/value (task (core/await-all [])) 1000 ::timeout)))))))
@@ -110,7 +111,7 @@
 (deftest readoption-needs-the-same-kind
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [flag (core/signal false)
              c (spin (if (iv/get-new (track flag)) (core/mailbox) (core/signal 1)))
              stop (core/observe! c (fn [_ _]))
@@ -134,14 +135,14 @@
   ;; called from a running body, queue its run; an await (which parks first) still runs the
   ;; debtor inline
   (let [depths (atom [])
-        orig @#'core/slice!]
-    (with-redefs [core/slice! (fn [r g]
-                                (let [r* (#'core/processing-run*)]
-                                  (swap! depths conj (boolean (and r* (aget ^objects r* rw/R-SLICE)))))
-                                (orig r g))]
+        orig @#'engine/slice!]
+    (with-redefs [engine/slice! (fn [r g]
+                                  (let [r* (#'engine/processing-run*)]
+                                    (swap! depths conj (boolean (and r* (aget ^objects r* rw/R-SLICE)))))
+                                  (orig r g))]
       (checked
        (let [w (vworld)]
-         (binding [core/*world* w]
+         (core/with-world w
            (let [c (spin (+ 1 2)) d (spin (+ 3 4)) seen (promise) seen2 (promise)]
              (is (= :ok (core/value (task (core/observe! c (fn [v _] (deliver seen v)))
                                           (core/value-async d (fn [v _] (deliver seen2 v)))
@@ -159,13 +160,13 @@
          lk (aget ^objects w rw/W-LOCK)
          queued #(count (seq (aget ^objects w rw/W-INGRESS)))]
      (hs/lock! lk)
-     (let [a (future (binding [core/*world* w] (core/signal 3)))
+     (let [a (future (core/with-world w (core/signal 3)))
            _ (is (wait-until #(= 1 (queued))))
-           b (future (binding [core/*world* w] (core/aseq [k 0] (when (< k 1) [k (inc k)]))))
+           b (future (core/with-world w (core/aseq [k 0] (when (< k 1) [k (inc k)]))))
            _ (is (wait-until #(= 2 (queued))))]
        (core/release-world! w)
        (hs/unlock! lk)
-       (is (nil? (try (#'core/process! w) nil (catch Throwable t t))))
+       (is (nil? (try (#'engine/process! w) nil (catch Throwable t t))))
        (deref a 1000 nil) (deref b 1000 nil)
        (is (= [[:release-world true] [:create-source-top false] [:create-link-top false]]
               (mapv (juxt (comp first :item) :accepted)
@@ -184,7 +185,7 @@
            attempt (fn [label f]
                      (swap! seen conj [label (try (some? (f))
                                                   (catch clojure.lang.ExceptionInfo _ false))]))]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [body (fn [] (core/release-world! w))
                x (case mk
                    :task (task (body)
@@ -208,7 +209,7 @@
   ;; planned and refused as a whole: every live dep edge keeps rank(creditor) > rank(debtor)
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [cell (atom nil)
              a (spin (await (deref cell)))
              b (spin (inc (await a)))
@@ -219,8 +220,8 @@
                             (doseq [row (hs/mvals (aget ^objects w rw/W-REG))
                                     :when (and (== rw/T-EDGE (aget ^objects row rw/TYPE))
                                                (== rw/EK-DEP (aget ^objects row rw/E-KIND)))]
-                              (let [c (#'core/rv w (aget ^objects row rw/E-CRED))
-                                    d (#'core/rv w (aget ^objects row rw/E-DEBTOR))]
+                              (let [c (#'engine/rv w (aget ^objects row rw/E-CRED))
+                                    d (#'engine/rv w (aget ^objects row rw/E-DEBTOR))]
                                 (when (and (== rw/T-COMP (aget ^objects c rw/TYPE)) (== rw/T-COMP (aget ^objects d rw/TYPE)))
                                   (is (> (long (aget ^objects c rw/C-RANK)) (long (aget ^objects d rw/C-RANK)))
                                       "I12 on every live dep edge"))))))
@@ -233,7 +234,7 @@
   ;; at completion. Checked while the restarted run is parked after its re-await.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 1)
              gates [(core/deferred) (core/deferred)]
              runs (atom -1)
@@ -243,7 +244,7 @@
                            y (await d)]
                        (+ x y (await (nth gates (min i 1))))))
              stop (core/observe! c (fn [_ _]))
-             adopt-base #(core/host-call! w (fn [] (count (seq (aget ^objects (#'core/row-of c) rw/C-ADOPT-BASE)))))]
+             adopt-base #(core/host-call! w (fn [] (count (seq (aget ^objects (#'engine/row-of c) rw/C-ADOPT-BASE)))))]
          (core/deliver! (first gates) 0)
          (is (= 11 (core/value c 1000 ::timeout)))
          (core/write! s 2)                     ; restart: d's edge (after the track) becomes a suffix entry
@@ -258,14 +259,14 @@
   ;; or copy-on-write row, and no rank changes.
   (checked
    (let [parent (pworld)
-         e (binding [core/*world* parent] (spin 5))
+         e (core/with-world parent (spin 5))
          w (core/fork! parent)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [cell (atom nil)
              refused-state (atom nil)
              state (fn []
-                     (let [r (#'core/processing-run*)]
-                       [(#'core/peek-id w) (aget ^objects r rw/R-EIDX) (aget ^objects r rw/R-CURSOR)
+                     (let [r (#'engine/processing-run*)]
+                       [(#'engine/peek-id w) (aget ^objects r rw/R-EIDX) (aget ^objects r rw/R-CURSOR)
                         (set (keys (aget ^objects w rw/W-FWD)))]))
              a (spin (let [before (state)]
                        (try (core/await-all [e (deref cell)])
@@ -283,7 +284,7 @@
          (is (some #(and (= :await (first (:item %))) (false? (:accepted %))) (verify/log w))
              "the await was refused")
          ;; the commit right after the refusal: no dep edge from a was left behind
-         (let [aid (core/host-call! w #(aget ^objects (#'core/row-of a) rw/ID))
+         (let [aid (core/host-call! w #(aget ^objects (#'engine/row-of a) rw/ID))
                l (verify/log w)
                i (first (keep-indexed (fn [i e] (when (and (= :await (first (:item e))) (false? (:accepted e))) i)) l))
                nxt (first (filter :proj (drop (inc i) l)))]

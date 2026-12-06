@@ -36,7 +36,7 @@
 
 ;; 66
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           _ (core/observe! c (fn [_ _]))
@@ -49,14 +49,14 @@
           _ (core/write! (core/in-world child s) 5)
           _ (core/deliver! (core/in-world child d) :child)
           held (core/host-call! w (fn []
-                                  (binding [core/*world* w] (task (+ 1 2)))
+                                  (core/with-world w (task (+ 1 2)))
                                   (core/fork! w {:init-state (fn [s _] (assoc s :k 2))})))]
       (prn :66-refused refused)
-      (prn :66-child (binding [core/*world* child] [(core/value (core/in-world child t) 2000 :timeout)
+      (prn :66-child (core/with-world child [(core/value (core/in-world child t) 2000 :timeout)
                                                    (core/value (core/in-world child c) 2000 :timeout)
                                                    (core/world-state child)]))
       (core/deliver! (core/in-world held d) :held)
-      (prn :66-held (binding [core/*world* held] [(core/value (core/in-world held t) 2000 :timeout)
+      (prn :66-held (core/with-world held [(core/value (core/in-world held t) 2000 :timeout)
                                                  (core/world-state held)]))
       (core/deliver! d :root)
       (prn :66-root [(core/value t 2000 :timeout) (core/world-state w)])
@@ -69,7 +69,7 @@
 ;; 67
 (let [acc (atom []) w (vworld acc) pubs (atom []) kid (promise)]
   (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           gate (core/deferred)
           t (task (let [[side child] (core/fork)]
@@ -79,12 +79,12 @@
           effect (deref kid 2000 nil)
           _ (prn :67-effect (core/value (core/in-world effect t) 2000 :timeout))
           _ (core/host-call! w (fn []
-                               (binding [core/*world* w]
+                               (core/with-world w
                                  (task (inc (core/savepoint :s 1)))
                                  (task (core/write! s 30) :sibling))))
           p (first @pubs)
           inst (doto (core/instantiate p) (core/activate! 41))]
-      (prn :67-instance (binding [core/*world* inst] (core/value (core/signal 0) 200 nil)))
+      (prn :67-instance (core/with-world inst (core/value (core/signal 0) 200 nil)))
       (core/deliver! gate :done)
       (prn :67-root (core/value t 2000 :timeout))
       (core/abandon! p)

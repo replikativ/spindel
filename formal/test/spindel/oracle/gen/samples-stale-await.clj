@@ -1,6 +1,7 @@
 (ns samples-stale-await
   (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-any]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -13,7 +14,7 @@
         w (core/world {:verify? true :slice-ms nil :budget 100000
                      :hook (verify/projecting-hook (verify/checking-hook issues))})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [never (core/deferred)
               xs (atom {})
               ds (into {} (for [k (range 1 (inc n))]
@@ -35,7 +36,7 @@
                         (when (zero? nn) (await-any [ready (ds 1)]))
                         [vs nn]))
               cs (core/observe! c (fn [_ _]))
-              cid (core/host-call! w #(aget ^objects (core/row-of c) 1))]
+              cid (core/host-call! w #(aget ^objects (impl/row-of c) 1))]
           (assert (= [(vec (repeat n 5)) 0] (core/value c 2000 ::timeout)))
           (doseq [s stops] (s))
           (let [start (count (verify/log w))]
@@ -72,7 +73,7 @@
   (let [issues (atom [])
         w (core/world {:verify? true :slice-ms nil :budget 4096
                      :hook (verify/projecting-hook (verify/checking-hook issues))})]
-    (try (binding [core/*world* w] (run w))
+    (try (core/with-world w (run w))
          (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 ::timeout)))
     (assert (empty? @issues))
@@ -99,7 +100,7 @@
                         (await never)
                         [v b]))))
           cs (core/observe! c (fn [_ _]))
-          cid (core/host-call! w #(aget ^objects (core/row-of c) 1))]
+          cid (core/host-call! w #(aget ^objects (impl/row-of c) 1))]
       (assert (some? @zh))
       (ds)
       (core/deliver! gy :y)

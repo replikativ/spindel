@@ -174,7 +174,7 @@
                         (when (compare-and-set! pending? true false)
                           (set! (.-textContent ops-label) (str " | Ops: " (count @log)))
                           (refresh-log! panel @log)))))))
-      (let [ctl (binding [core/*world* world]
+      (let [ctl (core/with-world world
                   (render/render! container (make-app-spin todos mode update-stats!) discharge))]
         (.addEventListener controls "click" handler)
         (reset! cleanup (fn []

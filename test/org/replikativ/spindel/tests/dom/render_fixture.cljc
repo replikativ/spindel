@@ -13,6 +13,7 @@
    is a no-op and reads answer synchronously."
   (:require #?(:clj [clojure.test :refer [is testing]]
                :cljs [cljs.test :refer-macros [is testing async]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             #?(:cljs [org.replikativ.spindel.impl.host :as hs])
             #?(:cljs [org.replikativ.spindel.impl.rows :as rw])
@@ -65,7 +66,7 @@
            ;; Sample between items, including during teardown after release.
            ;; Outstanding timers and parked computations may legitimately remain.
            (let [answer (promise)]
-             (#'core/internal! w #(deliver answer (if (#'core/work-pending? w) :pending :settled)))
+             (#'engine/internal! w #(deliver answer (if (#'engine/work-pending? w) :pending :settled)))
              (recur answer)))))))
 
 (def configs
@@ -91,7 +92,7 @@
                 :mock (mock/make-mock)}]
        (disch/collect-violations!)
        (try
-         (binding [core/*world* w] (f env))
+         (core/with-world w (f env))
          (finally
            (core/release-world! w)
            (settle-world! w q)
@@ -101,7 +102,7 @@
            env {:w w :inline? true :settle! (constantly 0) :mock (mock/make-mock)}]
        (disch/collect-violations!)
        (try
-         (binding [core/*world* w] (f env))
+         (core/with-world w (f env))
          (finally (core/release-world! w))))))
 
 #?(:cljs
@@ -204,7 +205,7 @@
                 w (core/world (assoc opts :executor ex))
                 cleanups (atom [])
                 p (promise)]
-            (try (binding [core/*world* w] (f {:w w :settle! #(settle-world! w q) :cleanups cleanups} #(deliver p true)))
+            (try (core/with-world w (f {:w w :settle! #(settle-world! w q) :cleanups cleanups} #(deliver p true)))
                  (is (true? (deref p wait-ms false)) "the test completes")
                  (finally
                    (doseq [c @cleanups] (c))
@@ -219,7 +220,7 @@
                                            (doseq [c @cleanups] (c))
                                            (core/release-world! w)
                                            (js/setTimeout done* 0)))]
-                    (binding [core/*world* w]
+                    (core/with-world w
                       (f {:w w :settle! (constantly 0) :cleanups cleanups :active? active?} done))))))
 
 (defn on-revision

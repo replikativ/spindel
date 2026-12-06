@@ -26,7 +26,7 @@
     call (a blocking host read) is another run: it reads no context.
     The lexical path has no counter: a continuation resumed in a fork
     would share it."
-  (:require [org.replikativ.spindel.core :as core]
+  (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.hash :as h]
             #?(:clj [clojure.string :as str])
             #?(:clj [replikativ.logging :as log])))
@@ -83,7 +83,7 @@
   [parent slot f]
   (let [live (volatile! #?(:clj (Thread/currentThread) :cljs true))
         reads (volatile! {})]
-    (try (binding [*context* (->Ctx parent slot live (core/run-id) (core/active-keys) reads)] (f))
+    (try (binding [*context* (->Ctx parent slot live (engine/run-id) (engine/active-keys) reads)] (f))
          (finally (vreset! live nil) (vreset! reads nil)))))
 
 #?(:clj (def ^:private diagnose?
@@ -131,11 +131,11 @@
        [nil nil]
        (let [o @(:live c)]
          (if (and (some? o) #?(:clj (identical? o (Thread/currentThread)) :cljs true)
-                  (= (:run c) (core/run-id)))
+                  (= (:run c) (engine/run-id)))
            (if (nil? site)
              [(:parent c) (:slot c)]
              (let [reads (:reads c)
-                   ks (inner-keys (:keys c) (core/active-keys))
+                   ks (inner-keys (:keys c) (engine/active-keys))
                    at (if (or ks (some? k)) [site ks k] site)
                    n (get @reads at 0)
                    slot (:slot c)]

@@ -6,7 +6,7 @@
 (defn fixture [f]
   (let [divergences (atom [])
         w (core/world {:verify? true :hook (verify/checking-hook divergences)})]
-    (binding [core/*world* w]
+    (core/with-world w
       (try (f)
            (finally
              (core/release-world! w)

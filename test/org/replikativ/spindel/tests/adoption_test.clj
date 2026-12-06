@@ -5,6 +5,7 @@
    basis until T12."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await aseq take! offload]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -23,7 +24,7 @@
 
 (defn- rid
   "The row ID behind handle `x`, inside a body or a world item."
-  [x] (aget ^objects (core/row-of x) rw/ID))
+  [x] (aget ^objects (engine/row-of x) rw/ID))
 
 (defn- hid [w x] (core/host-call! w #(rid x)))
 
@@ -48,7 +49,7 @@
   ;; readopts M2.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              gates {0 (core/deferred) 1 (core/deferred) 2 (core/deferred)}
              seen (atom [])
@@ -91,7 +92,7 @@
   ;; leaves no row.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              gates {0 (core/deferred) 1 (core/deferred) 2 (core/deferred)}
              seen (atom [])
@@ -131,7 +132,7 @@
   ;; T12 cancels it.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              never (core/deferred)
              gates {0 (core/deferred) 1 (core/deferred)}
@@ -165,7 +166,7 @@
   ;; predecessor stays in the adoption basis until T12.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              gates {0 (core/deferred) 1 (core/deferred)}
              ls (atom [])
@@ -200,7 +201,7 @@
   ;; retains it, so it is cancelled there, its finally runs once.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              never (core/deferred)
              log (atom [])
@@ -228,7 +229,7 @@
   (testing "a superseded task another live computation awaits runs on and completes"
     (checked
      (let [w (vworld)]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [s (core/signal 0)
                never (core/deferred)
                fin (core/deferred)
@@ -259,7 +260,7 @@
   (testing "it is cancelled once that computation stops awaiting it"
     (checked
      (let [w (vworld)]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [s (core/signal 0)
                never (core/deferred)
                log (atom [])
@@ -284,7 +285,7 @@
   ;; handle (without waiting on it) does not keep the superseded task running.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              never (core/deferred)
              log (atom [])
@@ -306,7 +307,7 @@
   ;; I11b: retention stays bounded by the last runs. Every other run spawns a
   ;; task capturing the run's value; no run completes.
   (let [w (core/world {:verify? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             never (core/deferred)
             c (spin (let [v (iv/get-new (track s))]
@@ -353,7 +354,7 @@
   ;; parks on a mailbox take (a wait edge). The pending await has no baseline.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              t (core/signal 0)
              d (core/deferred)
@@ -378,7 +379,7 @@
   ;; after the cut: it is demoted there and its run is cancelled.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              d (core/deferred)
              mb (core/mailbox)
@@ -406,7 +407,7 @@
 (deftest demote-parked-fresh-computation
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              t (core/signal 0)
              mb (core/mailbox)
@@ -441,7 +442,7 @@
 (deftest idle-computation-keeps-no-run
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              row #(get-in (proj w) [:comps (hid w %)])
              y (spin (try (await d) (finally nil)))]
@@ -453,7 +454,7 @@
   (testing "re-observed while its old run is in cleanup, it starts a fresh run"
     (checked
      (let [w (vworld)]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [started (promise) hold (promise)
                row #(get-in (proj w) [:comps (hid w %)])
                y (spin (offload (hold-until started hold)))
@@ -475,7 +476,7 @@
   (testing "its last handle dropped while the run is in cleanup, it stays until the run retires"
     (checked
      (let [w (vworld)]
-       (binding [core/*world* w]
+       (core/with-world w
          (let [started (promise) hold (promise)
                y (spin (offload (hold-until started hold)))
                u (core/observe! y (fn [_ _]))
@@ -495,7 +496,7 @@
   ;; whichever finishes first.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [[s1 h1 s2 h2] (repeatedly 4 promise)
              pairs (atom [[s1 h1] [s2 h2]])
              pick! (fn [] (let [[s h] (first @pairs)] (swap! pairs rest) (hold-until s h)))
@@ -523,7 +524,7 @@
   ;; its own copy of the run is unretired.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [started (promise) hold (promise)
              y (spin (offload (hold-until started hold)))
              id (hid w y)

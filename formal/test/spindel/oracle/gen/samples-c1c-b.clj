@@ -9,7 +9,8 @@
 ;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1c-b.clj
 (ns samples-c1c-b
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [task await]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -27,7 +28,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn- obs
   "The world's observations; `seen` (an atom {world-id {id row}}) keeps every task and
@@ -41,7 +42,7 @@
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
            ;; a fork's write copies an inherited row: read this world's version of each
-           rows (into {} (map (fn [[id row]] [id (#'core/peek-row w row)])) (get @seen wid))
+           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))]
        {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))
@@ -100,7 +101,7 @@
 ;; the count, and the task is done but not complete. The child completes once the host work
 ;; stops: the owner runs [:owned-done s child], the scope goes and the task completes.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) stop (promise) started (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [pgate (core/deferred)
           t (forking-task kid identity pgate (core/offload (stubborn stop started)))
           child (deref kid 2000 nil)
@@ -125,7 +126,7 @@
 ;; see the collection, so it would keep the parent incomplete).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) parked (promise)
       ws (atom nil) child-log (atom nil)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [pgate (core/deferred)
           t (forking-task kid (fn [c] (java.lang.ref.WeakReference. c)) pgate
                           (core/external (fn [_complete!] (deliver parked true) nil)))
@@ -157,7 +158,7 @@
 ;; fast path the release runs first, then the turn's drain, then completion). Then the
 ;; parent's own child completes ([:owned-done]).
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) stop (promise) started (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [pgate (core/deferred)
           t (forking-task kid identity pgate (core/offload (stubborn stop started)))
           child (deref kid 2000 nil)
@@ -187,7 +188,7 @@
 ;; the parent's last run holds the gate; the run retires and the release runs before
 ;; [:owned-done], and the parent completes only after it.
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) go (promise) spinning (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [pg (core/deferred)
           t (task (let [[side child] (core/fork)]
                     (if (= side :child)
@@ -219,7 +220,7 @@
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) kid (promise) stop (promise) started (promise)
       pubs (atom {})]
   (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-  (binding [core/*world* w]
+  (core/with-world w
     (let [pgate (core/deferred)
           t (forking-task kid identity pgate (core/offload (stubborn stop started)))
           child (deref kid 2000 nil)
@@ -233,7 +234,7 @@
           ws {:parent w :child child :instance i}]
       (checkpoint! sc seen ws :instantiated)
       (core/activate! i 1)
-      (prn :sample-38-instance (binding [core/*world* i] (core/value (core/in-world i b) 2000 :timeout)))
+      (prn :sample-38-instance (core/with-world i (core/value (core/in-world i b) 2000 :timeout)))
       (checkpoint! sc seen ws :activated)
       (deliver stop true)
       (core/await-complete child 2000 :timeout)

@@ -2,6 +2,7 @@
   "Run EDN programs on normal engine ingress and capture their committed states."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task task-with track]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.incremental :as inc]
@@ -570,9 +571,9 @@
   [handles]
   (into (sorted-map)
         (keep (fn [[id [_ h]]]
-                (when (instance? #?(:clj org.replikativ.spindel.core.Handle :cljs core/Handle) h)
-                  (when-let [^objects x (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.core.Handle h
-                                                                  :cljs ^core/Handle h)) 0)]
+                (when (instance? #?(:clj org.replikativ.spindel.impl.engine.Handle :cljs impl/Handle) h)
+                  (when-let [^objects x (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.impl.engine.Handle h
+                                                                  :cljs ^impl/Handle h)) 0)]
                     [id (aget x row/ID)]))))
         handles))
 
@@ -632,7 +633,7 @@
                           (let [w (@worlds world)
                                 reply (volatile! nil)]
                             (core/host! w (fn []
-                                          (binding [core/*world* w]
+                                          (core/with-world w
                                             (vreset! reply
                                                      (try
                                                        (execute! state w cmd)

@@ -401,7 +401,7 @@
   (let [w (core/world {:verify? true :slice-ms nil :budget 4096
                        :hook (verify/projecting-hook)})]
     (try
-      (let [result (binding [core/*world* w]
+      (let [result (core/with-world w
                      (let [d (core/deferred)]
                        (core/deliver! d 7)
                        (core/value (task (core/await-all [d d])) 2000 ::timeout)))]

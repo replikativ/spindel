@@ -27,7 +27,7 @@
 (deftest host-call-returns-and-guards
   (checked
    (let [w (vworld) other (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= 42 (core/host-call! w (fn [] 42))) "a host item's value")
        (is (= [:ok :inside] (outcome (task (core/host-call! (core/current-world) (fn [] :inside)))))
            "inside its own world it runs at once")
@@ -41,7 +41,7 @@
 (deftest value-in-a-callback-is-refused
   (checked
    (let [w (vworld) seen (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              c (spin (* 2 (iv/get-new (track x))))]
          (core/observe! c (fn [_ _] (deliver seen (try (core/value x) :read (catch Exception e (ex-message e))))))
@@ -64,7 +64,7 @@
 (deftest world-state-refuses-handles-and-resolves-refs
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)]
          (is (= :world-state (:spindel/invalid (try (core/assoc-in-world! w [:x] x) nil
                                                     (catch Exception e (ex-data e))))))
@@ -78,7 +78,7 @@
 (deftest world-state-in-a-body-acts-on-the-slice-world
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/swap-world! (core/current-world) assoc :from :task) :done)]
          (is (= [:ok :done] (outcome t)))
          (is (= :task (core/get-in-world w [:from]))))))))
@@ -88,7 +88,7 @@
 (deftest atoms-have-atom-semantics
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (core/atom 0)]
          (is (= 1 (swap! a inc)))
          (is (= 11 (swap! a + 10)))
@@ -101,15 +101,15 @@
 (deftest atoms-are-fork-safe
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (core/atom :parent)
              c (core/fork! w)]
-         (binding [core/*world* c]
+         (core/with-world c
            (reset! a :child)
            (is (= :child @a)))
          (is (= :parent @a) "the parent keeps its value")
          (let [b (core/atom 1)]
-           (binding [core/*world* c]
+           (core/with-world c
              (is (= 1 (:spindel/missing-state-id
                        (try @b nil (catch Exception e {:spindel/missing-state-id (if (:spindel/missing-state (ex-data e)) 1 0)}))))
                  "an atom made after the fork has no state in the child"))))))))
@@ -118,7 +118,7 @@
   ;; the body copied into a fork acts on the fork's atom value
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [a (core/atom 0)
              out (promise)
              gate (core/deferred)
@@ -136,7 +136,7 @@
 (deftest signals-reset-and-swap
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              c (spin (* 10 (iv/get-new (track x))))
              seen (atom [])]
@@ -154,7 +154,7 @@
 (deftest invokable-deferreds-and-mailboxes
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred) mb (core/mailbox)
              t (task [(await d) (core/take! mb)])]
          (is (true? (d :first)) "the first delivery wins")
@@ -166,7 +166,7 @@
   ;; Z#62: (semaphore n) starts with n permits and never exceeds n
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/semaphore 1)]
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
          (core/sem-release! s)
@@ -190,7 +190,7 @@
 (deftest external-completes-from-any-thread
   (checked
    (let [w (vworld) cb (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (inc (core/external (fn [complete!] (deliver cb complete!) nil))))
              complete! (deref cb 1000 nil)]
          @(future (complete! 41))
@@ -201,7 +201,7 @@
 (deftest external-errors-and-throws
   (checked
    (let [w (vworld) cb (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (core/external (fn [complete!] (deliver cb complete!) nil)))]
          ((deref cb 1000 nil) (ex-info "io failed" {:io true}) true)
          (is (= [:err {:io true}] (outcome t))))
@@ -212,7 +212,7 @@
 (deftest external-cancel-protocol
   (checked
    (let [w (vworld) cancels (atom []) cbs (atom [])]
-     (binding [core/*world* w]
+     (core/with-world w
        (testing ":joined from the cancel fn joins at once"
          (let [t (task (core/external (fn [c] (swap! cbs conj c) (fn [] (swap! cancels conj :a) :joined))))]
            (is (wait-until #(= 1 (count @cbs))))
@@ -235,7 +235,7 @@
   ;; child's copy holds no controller of the parent (F1)
   (checked
    (let [w (vworld) cb (promise)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [t (task (try (core/external (fn [c] (deliver cb c) nil))
                           (catch Exception e (if (:spindel/forked (ex-data e)) :forked (throw e)))))
              complete! (deref cb 1000 nil)
@@ -265,7 +265,7 @@
   (checked
    (let [w (vworld) pubs (atom [])]
      (core/install-handlers! w {:ask (fn [p] (swap! pubs conj p))})
-     (binding [core/*world* w]
+     (core/with-world w
        (is (= [:ok :a] (outcome (task (choose [:a :b])))) "[:value v]")
        (is (= [:err {:custom true}] (outcome (task (fail-with "boom")))) "[:error e]")
        (is (= [:ok 7] (outcome (task (later 7)))) "[:external f]")
@@ -285,23 +285,23 @@
 (deftest atom-watches-in-host-items-without-an-ambient-binding
   (checked
    (let [w (vworld)
-         a (binding [core/*world* w] (core/atom 0))
+         a (core/with-world w (core/atom 0))
          seen (atom [])
          watch (fn [k ref old new] (swap! seen conj [k (identical? a ref) old new]))]
      (core/host-call! w
                       (fn []
-                        (binding [core/*world* nil]
+                        (core/with-world nil
                           (is (identical? w (core/current-world)))
                           (is (identical? a (add-watch a :k watch)))
                           (is (= {:k watch} (.getWatches ^clojure.lang.IRef a))))))
-     (binding [core/*world* w] (swap! a inc))
+     (core/with-world w (swap! a inc))
      (is (= [[:k true 0 1]] @seen))
      (core/host-call! w
                       (fn []
-                        (binding [core/*world* nil]
+                        (core/with-world nil
                           (is (identical? a (remove-watch a :k)))
                           (is (empty? (.getWatches ^clojure.lang.IRef a))))))
-     (binding [core/*world* w] (swap! a inc))
+     (core/with-world w (swap! a inc))
      (is (= 1 (count @seen))))))
 
 (deftest world-neutral-refs-reject-unrelated-families
@@ -335,20 +335,20 @@
 (deftest atoms-reject-colliding-ids-in-unrelated-families
   (checked
    (let [w (vworld) other (vworld)
-         a (binding [core/*world* w] (core/atom :root))
-         b (binding [core/*world* other] (core/atom :other))]
-     (binding [core/*world* other]
+         a (core/with-world w (core/atom :root))
+         b (core/with-world other (core/atom :other))]
+     (core/with-world other
        (doseq [op [#(deref a) #(reset! a :wrong) #(swap! a identity)
                    #(compare-and-set! a :other :wrong)
                    #(add-watch a :k (fn [& _])) #(remove-watch a :k)
                    #(.getWatches ^clojure.lang.IRef a)]]
          (is (contains? (try (op) {} (catch Exception e (ex-data e))) :spindel/missing-state)))
        (is (= :other @b)))
-     (binding [core/*world* w] (is (= :root @a))))))
+     (core/with-world w (is (= :root @a))))))
 
 (deftest atom-update-preserves-other-atom-writes
   (checked
-   (binding [core/*world* (vworld)]
+   (core/with-world (vworld)
      (let [a (core/atom 0) b (core/atom 0) created (atom nil)]
        (swap! a (fn [v]
                   (swap! b inc)
@@ -367,7 +367,7 @@
                               [:atom #(core/atom 0) #(swap! % inc)]]]
      (testing (name label)
        (let [w (vworld) log (atom [])]
-         (binding [core/*world* w]
+         (core/with-world w
            (let [ref (mk)
                  c (spin (swap! log conj :c-runs) 1)]
              (add-watch ref :w (fn [_ _ _ _]
@@ -382,7 +382,7 @@
   ;; pending; ::released replaces it in the same slot (one call, not two).
   (checked
    (let [w (vworld) seen (atom [])]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/signal 0)
              quiet (core/signal 0)]
          (core/observe! s (fn [v err?] (swap! seen conj [:s (if err? (ex-data v) v)])))

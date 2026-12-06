@@ -4,7 +4,7 @@ Start with the [runnable fork example](README.md#engine-v2) and the [engine over
 
 ## Working with worlds and effects
 
-- Create a world with `core/world` and bind `core/*world*` while constructing a spin or task. Inside a body, use `await` for a handle and `track` for a signal interval. From a JVM host thread use `core/value`; use `core/value-async` for callback delivery. Blocking reads under a world gate can deadlock.
+- Create a world with `core/world` and select it with `core/with-world` while constructing a spin or task. Inside a body, use `await` for a handle and `track` for a signal interval. From a JVM host thread use `core/value`; use `core/value-async` for callback delivery. Blocking reads under a world gate can deadlock.
 - The CPS transform follows lexical effect sites. Use `loop` or native `doseq` for sequential suspension. Give a callback that needs to suspend its own transformed body. Ordinary callbacks passed to `map` and `reduce` run as Clojure functions.
 - A world serializes its turns. A world executor must run a submitted drainer asynchronously (H2). A synchronous call on a busy world can wait for a future turn. When using a manually driven executor, keep the thread that drives the queue available.
 - Use `in-world` to address a fork's copy of an inherited handle. Releasing a world starts cancellation. Use `on-complete` or, on the JVM, `await-complete` when a test or owner needs physical completion. For a task use `on-joined` or `await-joined`.
@@ -15,7 +15,8 @@ Start with the [runnable fork example](README.md#engine-v2) and the [engine over
 
 | Area | Start here |
 |---|---|
-| World operations, gate, scheduler, row transitions, and public body macros | [core.cljc](src/org/replikativ/spindel/core.cljc) |
+| Public API facade (`sp`) and its name table | [core.cljc](src/org/replikativ/spindel/core.cljc), [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) `exports` |
+| World operations, gate, scheduler, row transitions, and body macros | [impl/engine.cljc](src/org/replikativ/spindel/impl/engine.cljc) |
 | Row layout and family ownership | [impl/rows.cljc](src/org/replikativ/spindel/impl/rows.cljc), [impl/lifetime.cljc](src/org/replikativ/spindel/impl/lifetime.cljc) |
 | JVM and JavaScript host facilities | [impl/host.cljc](src/org/replikativ/spindel/impl/host.cljc) |
 | Body transformation | [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) |

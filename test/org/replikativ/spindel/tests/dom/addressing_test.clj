@@ -6,6 +6,8 @@
    synchronous context, computations capture the address as an input."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.cps :as ms]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.dom.addressing :as addr]
@@ -17,7 +19,7 @@
 
 (defn- now [h] (core/value h 2000 ::timeout))
 
-(defn- rid [h] (core/host-call! core/*world* #(aget ^objects (core/row-of h) rw/ID)))
+(defn- rid [h] (core/host-call! (core/current-world) #(aget ^objects (engine/row-of h) rw/ID)))
 
 (defn card
   "A plain component."
@@ -96,7 +98,7 @@
 
 (deftest d7-effectful?
   (binding [*ns* (the-ns 'org.replikativ.spindel.tests.dom.addressing-test)]
-    (let [e? (fn ([f] (core/effectful? {} f)) ([env f] (core/effectful? env f)))]
+    (let [e? (fn ([f] (ms/effectful? {} f)) ([env f] (ms/effectful? env f)))]
       (testing "effects in the execution scope"
         (is (e? '(await x)))
         (is (e? '(core/track x)))
@@ -157,7 +159,7 @@
   ;; call: the context it sees there is the dead record, holding no run
   (let [kept (atom nil)
         run (atom nil)
-        c (spin (reset! run (#'core/processing-run*))
+        c (spin (reset! run (#'engine/processing-run*))
                 (el/div (spawner kept)))
         _ (now c)
         [fields live values] (now @kept)]

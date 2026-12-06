@@ -55,7 +55,7 @@
            (el/build-element (:tag node) address attrs children)))))
 
 (defn- mount! [w program {:keys [vals delivered]}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [sigs (mapv core/signal vals)
           dfrs (mapv (fn [_] (core/deferred)) (range model/n-deferreds))
           body (h/fresh-body)
@@ -105,7 +105,7 @@
   (let [restore-logs! (h/quiet-logs!)
         w (core/world {:budget 8 :slice-ms nil})
         body (h/fresh-body)
-        in-w (fn [f] (binding [core/*world* w] (f)))]
+        in-w (fn [f] (core/with-world w (f)))]
     (in-w #(render/render! body (make-root) (browser/make-dom-discharge (.-ownerDocument body))))
     (-> (reduce (fn [p step] (.then p (fn [_] (in-w step) (settle! w))))
                 (settle! w)

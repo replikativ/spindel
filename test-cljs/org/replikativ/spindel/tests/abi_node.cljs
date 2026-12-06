@@ -1,8 +1,10 @@
 (ns org.replikativ.spindel.tests.abi-node
-  "Runs the external macro consumer (`abi-consumer.fixture`) compiled with
+  "Runs the external macro consumers (`abi-consumer.fixture`, and
+   `abi-consumer.facade` through the facade alone) compiled with
    advanced optimization on Node: every body handle settles to its expected
    value, the DOM view renders through the headless adapter, SSR renders."
-  (:require [abi-consumer.fixture :as fixture]
+  (:require [abi-consumer.facade :as facade]
+            [abi-consumer.fixture :as fixture]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.testing.dom :as tdom]))
 
@@ -16,7 +18,7 @@
 
 (defn -main []
   (let [w (core/world)
-        cases (concat (fixture/bodies w) (fixture/control-bodies w))
+        cases (concat (fixture/bodies w) (fixture/control-bodies w) (facade/bodies w))
         left (atom (count cases))
         deadline (js/setTimeout #(fail! "timeout; pending" @left) 10000)
         done! (fn []

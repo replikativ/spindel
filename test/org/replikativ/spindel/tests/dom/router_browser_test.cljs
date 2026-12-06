@@ -19,7 +19,7 @@
     (set! (.-window js/globalThis) win)
     (.appendChild (.-head doc) base)
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [r (router/router [["/" :home] ["/about" :about]])
               calls (atom [])
               veto? (atom false)

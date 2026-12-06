@@ -11,6 +11,7 @@
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.diagnostics :as diag]
@@ -21,7 +22,7 @@
           "The fast-path guards; each refuses its fast path when it returns false.
    `quiet-after-item?` (T2) and `start-next?` (T1) are called only by
    `turn-after-item!`; `single-await?` (T3) only by `await-effect!`."
-          [#'core/quiet-after-item? #'core/start-next? #'core/single-await?]))
+          [#'engine/quiet-after-item? #'engine/start-next? #'engine/single-await?]))
 
 (defn- wrap-guard
   "Guard `orig` named `k`, counting admissions into `hits`, or refusing."
@@ -41,10 +42,10 @@
     #?(:clj (with-redefs-fn
               (into {} (map (fn [v] [v (wrap-guard mode hits (keyword (:name (meta v))) @v)])) guards)
               (fn [] [(f) @hits]))
-       :cljs (let [q core/quiet-after-item? sn core/start-next? sa core/single-await?]
-               (with-redefs [core/quiet-after-item? (wrap-guard mode hits :quiet-after-item? q)
-                             core/start-next? (wrap-guard mode hits :start-next? sn)
-                             core/single-await? (wrap-guard mode hits :single-await? sa)]
+       :cljs (let [q engine/quiet-after-item? sn engine/start-next? sa engine/single-await?]
+               (with-redefs [engine/quiet-after-item? (wrap-guard mode hits :quiet-after-item? q)
+                             engine/start-next? (wrap-guard mode hits :start-next? sn)
+                             engine/single-await? (wrap-guard mode hits :single-await? sa)]
                  [(f) @hits])))))
 
 #?(:clj
@@ -112,7 +113,7 @@
   "What a host callback observes about where it runs (H3, B7)."
   [w h]
   [(identical? w (core/processing-world))
-   (boolean (@#'core/holding-gate?))
+   (boolean (@#'engine/holding-gate?))
    #?(:clj (try (core/value h 1 ::timeout) :not-refused
                 (catch Exception e (if (re-find #"B7" (ex-message e)) :refused :other)))
       :cljs :n/a)])
@@ -137,7 +138,7 @@
                      (core/value-async h (fn [v err?]
                                            (swap! out conj [tag (if err? :err v) (context cw h)]))))]
     (core/install-handlers! w {:choose (fn [p] (vreset! pub p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (dotimes [i 3]
         ;; l0: a task that completes in its first slice
         (deliver-to w (task i) [:l0 i])
@@ -307,12 +308,12 @@
      ;; with this world as owner right before its close request
      (let [w (core/world {:verify? true})
            o (core/fork! w)
-           orig @#'core/request-close!
+           orig @#'engine/request-close!
            child (atom nil)]
-       (with-redefs [core/request-close! (fn [x origin]
-                                           (when (and (identical? x o) (nil? @child))
-                                             (reset! child @(future (core/fork! w {:owner o}))))
-                                           (orig x origin))]
+       (with-redefs [engine/request-close! (fn [x origin]
+                                             (when (and (identical? x o) (nil? @child))
+                                               (reset! child @(future (core/fork! w {:owner o}))))
+                                             (orig x origin))]
          (core/release-world! o))
        (is (some? @child))
        (is (core/await-complete @child 5000 false))

@@ -8,7 +8,7 @@
   (let [w (core/world)
         entered (atom false)
         joined (atom false)
-        t (binding [core/*world* w] (task (reset! entered true) (core/sleep 2000)))]
+        t (core/with-world w (task (reset! entered true) (core/sleep 2000)))]
     (try
       (is @entered)
       (core/on-joined t #(reset! joined true))
@@ -20,7 +20,7 @@
 (deftest releasing-a-world-joins-its-timer
   (let [w (core/world)
         entered (atom false)]
-    (binding [core/*world* w]
+    (core/with-world w
       (task (reset! entered true) (core/sleep 2000)))
     (is @entered)
     (core/release-world! w)

@@ -30,12 +30,12 @@
     (is (= 1 (count @calls)))))
 
 (deftest test-atom-forking
-  (let [a (core/atom [1 2 3]) child (core/fork! core/*world*)]
+  (let [a (core/atom [1 2 3]) child (core/fork! (core/current-world))]
     (try
-      (binding [core/*world* child]
+      (core/with-world child
         (is (= [1 2 3] @a)) (swap! a conj 4) (is (= [1 2 3 4] @a)))
       (is (= [1 2 3] @a)) (swap! a conj 5) (is (= [1 2 3 5] @a))
-      (binding [core/*world* child] (is (= [1 2 3 4] @a)))
+      (core/with-world child (is (= [1 2 3 4] @a)))
       (finally (core/release-world! child)))))
 
 (deftest test-atom-execution-context
@@ -58,9 +58,9 @@
 (deftest test-fork-watcher-fires-on-fork-mutation
   (let [a (core/atom 0) rc (atom []) fc (atom [])]
 
-    (let [child (core/fork! core/*world*)]
+    (let [child (core/fork! (core/current-world))]
       (try
-        (binding [core/*world* child]
+        (core/with-world child
           (add-watch a :fork (fn [_ _ o n] (swap! fc conj [o n])))
           (swap! a inc))
         (is (= [] @rc))
@@ -72,9 +72,9 @@
 (deftest test-fork-watcher-parent-stays-silent
   (let [a (core/atom 0) rc (atom []) fc (atom [])]
     (add-watch a :root (fn [_ _ o n] (swap! rc conj [o n])))
-    (let [child (core/fork! core/*world*)]
+    (let [child (core/fork! (core/current-world))]
       (try
-        (binding [core/*world* child]
+        (core/with-world child
 
           (swap! a inc))
         (is (= [] @rc))
@@ -86,9 +86,9 @@
 (deftest test-fork-watcher-independence
   (let [a (core/atom 0) rc (atom []) fc (atom [])]
     (add-watch a :root (fn [_ _ o n] (swap! rc conj [o n])))
-    (let [child (core/fork! core/*world*)]
+    (let [child (core/fork! (core/current-world))]
       (try
-        (binding [core/*world* child]
+        (core/with-world child
           (add-watch a :fork (fn [_ _ o n] (swap! fc conj [o n])))
           (swap! a inc))
         (is (= [] @rc))
@@ -100,9 +100,9 @@
 (deftest test-restored-context-watcher-without-prior-atom
   (let [a (core/atom 0) rc (atom []) fc (atom [])]
 
-    (let [child (core/fork! core/*world*)]
+    (let [child (core/fork! (core/current-world))]
       (try
-        (binding [core/*world* child]
+        (core/with-world child
           (add-watch a :fork (fn [_ _ o n] (swap! fc conj [o n])))
           (swap! a inc))
         (is (= [] @rc))
@@ -127,7 +127,7 @@
 (deftest missing-cell-mutations-cannot-resurrect-state
   (let [a (core/atom :initial) other (core/world)]
     (try
-      (binding [core/*world* other]
+      (core/with-world other
         (is (thrown? Exception (reset! a :resurrected)))
         (is (thrown? Exception (add-watch a :watch (fn [& _]))))
         (is (thrown? Exception (remove-watch a :watch)))

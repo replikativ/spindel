@@ -28,7 +28,7 @@
 (deftest task-await-all
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 2)
              c (spin (* 10 (iv/get-new (track x))))
              d (core/deferred)
@@ -50,7 +50,7 @@
                        (when (and (= :await op) (= :all mode))
                          (reset! at-await [aid (verify/projection w)])))})]
        (try
-         (binding [core/*world* w]
+         (core/with-world w
            (let [ready (core/deferred)
                  other (core/deferred)
                  _ (core/deliver! ready :ready)
@@ -71,7 +71,7 @@
 (deftest task-await-any-cancels-losers
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d1 (core/deferred)
              d2 (core/deferred)
              loser (atom nil)
@@ -85,7 +85,7 @@
 (deftest computation-await-all-restarts
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 1)
              y (core/signal 2)
              a (spin (iv/get-new (track x)))
@@ -104,7 +104,7 @@
   ;; once X is 1 and then awaits D.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 0)
              p (core/deferred)
              k (task (await p))
@@ -123,7 +123,7 @@
   ;; I12: an await that would close a computation cycle fails with ::cycle.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [x (core/signal 0)
              cell (atom nil)
              a (spin (if (pos? (iv/get-new (track x)))
@@ -141,7 +141,7 @@
   ;; the fast path removes the final debtor's dep edge while scanning C.ins
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred) e (core/deferred)]
          (core/deliver! d :delivered)
          (is (= :delivered (core/value (spin (await-any [d e])) 1000 ::timeout)))
@@ -153,7 +153,7 @@
   (let [w (core/world)
         clock (java.lang.management.ManagementFactory/getThreadMXBean)]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [large (mapv core/signal (range 10000))
               small (subvec large 0 1000)
               trial (fn [members]

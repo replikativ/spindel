@@ -34,7 +34,7 @@
   "C with a child that has no back-edge (`variant` :none, :no-await or
    :await-other), observed, settled and released; the delivered child value."
   [w variant]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [k-out (atom nil)
           x (core/signal 0)
           c (spin (let [v (iv/get-new (track x))
@@ -71,7 +71,7 @@
    references between them are C's basis (its creation K) and K's dep edge
    on C. Returns the delivered values; keeps no handle."
   [w reruns]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           k-out (atom nil)
           x (core/signal 0)
@@ -125,7 +125,7 @@
    awaits C (K is in D's basis, not C's). The observed creation is handed
    out through a side cell. Returns its delivered value; keeps no handle."
   [w shape]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           out (atom nil)
           x (core/signal 0)
@@ -163,7 +163,7 @@
    its copy of K; the parent's rows are untouched. The parent then lets go.
    Returns the child world and what each world delivered; keeps no handle."
   [w back?]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           k-out (atom nil)
           x (core/signal 0)
@@ -208,7 +208,7 @@
    stays parked on it; C and K are observed, then let go. Returns nothing;
    `fin` counts the finalizer's runs."
   [w back? fin]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           k-out (atom nil)
           x (core/signal 0)
@@ -254,7 +254,7 @@
    `:released`, the census between letting go and the read. Keeps no
    handle of K; returns C's handle for `:released`."
   [w mode]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           k-out (atom nil)
           x (core/signal 0)
@@ -297,7 +297,7 @@
   [w]
   (let [[mid v] (let [[c x] (rerun-cycle! w :released)
                       mid (settled-census w)]
-                  (binding [core/*world* w]
+                  (core/with-world w
                     (core/write! x 1)
                     [mid (core/value c 2000 ::timeout)]))]
     {:mid mid :c v :end (settled-census w)}))

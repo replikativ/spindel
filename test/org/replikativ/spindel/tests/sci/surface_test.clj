@@ -3,6 +3,7 @@
    no world. Ports sci/{lock,context,boundary,trampoline}_test."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.cps :as ms]
             [org.replikativ.spindel.sci :as ssci]
             [org.replikativ.spindel.tests.sci.support :as s :refer [checked ev v]]
             [sci.core :as sci]))
@@ -15,6 +16,9 @@
     (is (= '#{spin task task-with aseq with-scope with-path
               track await await-all await-any take! acquire! offload external await-finalization await-op sleep savepoint}
            (set (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.core)")))))
+    (testing "each SCI name is the host facade's name"
+      (doseq [n (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.core)"))]
+        (is (contains? ms/public-names (symbol (name ms/facade-ns) (name n))) (str n))))
     (is (= '#{->thunk thunk? force-thunk scope-continuation finalizer-clause}
            (set (keys (ev w ctx "(ns-publics 'is.simm.partial-cps.runtime)")))))
     (core/release-world! w)))
@@ -99,7 +103,7 @@
   ;; run, or a run of an unrelated world, closing it changes nothing
   (checked
    (let [w1 (s/vworld) w2 (s/vworld)
-         gate (binding [core/*world* w1] (core/deferred))
+         gate (core/with-world w1 (core/deferred))
          ctx (s/interpreter {:bindings {'gate gate}})]
      (ev w1 ctx scope-fns)
      (let [a (ev w1 ctx opener)]
@@ -120,7 +124,7 @@
   ;; the same run in a fork that inherited the scope may close it there
   (checked
    (let [w (s/vworld)
-         [gate d] (binding [core/*world* w] [(core/deferred) (core/deferred)])
+         [gate d] (core/with-world w [(core/deferred) (core/deferred)])
          p (s/interpreter {:bindings {'gate gate 'd d}})
          registry (atom {w p})
          _ (ssci/set-resolver! p (fn [w _] (get @registry w)))
@@ -146,7 +150,7 @@
   ;; and the breakpoint handler has no name
   (checked
    (let [w (s/vworld)
-         gate (binding [core/*world* w] (core/deferred))
+         gate (core/with-world w (core/deferred))
          ctx (s/interpreter {:bindings {'gate gate}} {:effects {'fx/eff `effect-for-read-only-test}})
          attempt (fn [src] (try (ev w ctx src) :changed (catch Exception _ :refused)))]
      (doseq [src ["(alter-var-root #'is.simm.partial-cps.ioc/invert-impl (fn [f] (fn [c x] (f c x))))"

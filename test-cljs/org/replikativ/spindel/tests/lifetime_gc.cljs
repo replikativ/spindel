@@ -18,7 +18,7 @@
     (js/setTimeout #(step 0) 0)))
 
 (defn- self-watches [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [a (core/atom :value) s (core/signal :value)]
       (add-watch a :self (fn [_ _ _ _] (meta a)))
       (add-watch s :self (fn [_ _ _ _] (core/handle? s)))
@@ -33,7 +33,7 @@
            #(do (core/release-world! w) (next)))))
 
 (defn- fork-atoms [p]
-  (binding [core/*world* p]
+  (core/with-world p
     (let [a (core/atom :a) b (core/atom :b)]
       {:refs [(hs/weak a) (hs/weak b)] :worlds [(core/fork! p) (core/fork! p)]})))
 
@@ -46,12 +46,12 @@
 
 (defn- foreign-world [p s]
   (let [c (core/fork! p)]
-    (binding [core/*world* c]
+    (core/with-world c
       (task (add-watch s :foreign (fn [_ _ _ _]))))
     (hs/weak c)))
 
 (defn- foreign-ownership [next]
-  (let [p (core/world) s (binding [core/*world* p] (core/signal 0))
+  (let [p (core/world) s (core/with-world p (core/signal 0))
         wc (foreign-world p s)
         owner (:foreign-owner (aget (.-cell s) 2))]
     (assert (= 1 (hs/msize (:capsules owner))))
@@ -62,7 +62,7 @@
            #(do (assert (core/handle? s)) (core/release-world! p) (next)))))
 
 (defn- empty-tokens [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (dotimes [_ 1000] (core/signal 0))))
 
 (defn- token-churn [next]
@@ -73,7 +73,7 @@
            #(do (core/release-world! w) (next)))))
 
 (defn- alias-fixture [w]
-  (let [s (binding [core/*world* w] (core/signal 0))
+  (let [s (core/with-world w (core/signal 0))
         seen (atom [])]
     (add-watch s :k (fn [_ _ _ n] (swap! seen conj n)))
     {:alias (core/in-world w s) :original (hs/weak s) :seen seen}))
@@ -86,7 +86,7 @@
                 (remove-watch alias :k) (core/release-world! w) (next)))))
 
 (defn- isolated-child [p]
-  (let [s (binding [core/*world* p] (core/signal :value))
+  (let [s (core/with-world p (core/signal :value))
         c (core/fork! p)]
     (add-watch s :self (fn [& _] (core/handle? s)))
     {:child c :alias (core/in-world c s) :parent-source (hs/weak s)}))
@@ -107,7 +107,7 @@
                             (core/release-world! p) (next))))))
 
 (defn- neutral-fixture [p pinned?]
-  (let [s (binding [core/*world* p] (core/signal :value))]
+  (let [s (core/with-world p (core/signal :value))]
     (add-watch s :self (fn [& _] (core/handle? s)))
     (when pinned? (core/pin! s))
     {:ref (core/world-ref s) :source (hs/weak s)}))
@@ -146,7 +146,7 @@
   (let [owner (core/world {:slice-ms 0}) child (core/fork! owner) native (core/fork! child)
         ack (atom nil)
         operation (core/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
-        held (binding [core/*world* child] (task (try nil (finally (core/await-finalization operation)))))
+        held (core/with-world child (task (try nil (finally (core/await-finalization operation)))))
         op (core/close-world! owner child)
         [payload withdraw] (withdrawn-payload op)]
     (until "withdrawn callback is collected while physical close is pending"

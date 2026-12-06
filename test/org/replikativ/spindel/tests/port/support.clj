@@ -17,7 +17,7 @@
 
 (defmacro with-world [[w] & body]
   `(let [~w (vworld)]
-     (try (binding [core/*world* ~w] ~@body)
+     (try (core/with-world ~w ~@body)
           (finally (core/release-world! ~w)))))
 
 (defn outcome [h]

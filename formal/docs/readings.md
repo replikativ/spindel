@@ -173,7 +173,7 @@ Assessment: **sound**, matches the engine and verify.
 
 **R3.1-4 (guard). T17 refuses a savepoint arm in a released world, and in a computation run** (`arm-allowed`,
 `formal/src/spindel/engine.clj`). The second is §8.2 S1 "Where": the engine's `savepoint-effect!` refuses a
-computation body before any state change (`core.cljc`, "savepoint in a computation body is not supported"), so
+computation body before any state change (`impl/engine.cljc`, "savepoint in a computation body is not supported"), so
 a model refusal is its counterpart. Spec §8.2 S1: "Not after T21 (2026-12-01): no savepoint is armed in a released
 world". The engine refuses it: `savepoint-effect!` fails with `::released` in a released world and changes nothing
 (spindel#402, `fix/release-settles-waiters` dda08554; engine test
@@ -387,7 +387,7 @@ closed are refused.**
 - The obligation that the guard never fires is P10, which is open (`formal/STATUS.md` P10 row;
   `docs/engine-spec.md` §11).
 - The engine has no such check: it creates the row under `current-scope!` unconditionally
-  (`src/org/replikativ/spindel/core.cljc:4021-4023` for sources, :3325-3327 for spawn).
+  (`src/org/replikativ/spindel/impl/engine.cljc:4021-4023` for sources, :3325-3327 for spawn).
 
 Assessment: **needs sign-off until P10 is proved**. If the guard ever fired on an engine trace, the
 oracle would report an acceptance divergence (`replay`'s `(not= accepted m-acc)`), because the
@@ -446,7 +446,7 @@ and I1 (`docs/engine-spec.md` §6 I1) do not cover this case. See I1-1.
 - Model: the largest id among `R.scope` and the open explicit scopes reachable from it through open
   explicit children (`formal/src/spindel/engine.clj:672-675`).
 - Engine: the top of the run's own scope stack (`R-SCOPES`), else the run scope
-  (`src/org/replikativ/spindel/core.cljc:1317-1323`).
+  (`src/org/replikativ/spindel/impl/engine.cljc:1317-1323`).
 - Spec: "Owner is the current scope" (`docs/engine-spec.md` §5.1 T1).
 
 Assessment: **unclear**. The two agree when every open explicit child of a run's scope chain was opened

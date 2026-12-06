@@ -7,6 +7,7 @@
   #?(:clj (:refer-clojure :exclude [await]))
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin #?(:clj await)]]
             #?(:clj [org.replikativ.spindel.impl.host :as hs])
             [org.replikativ.spindel.impl.rows :as rw]
@@ -20,7 +21,7 @@
                  (:spindel/released d) :released
                  :else (throw e))))))
 
-(defn- id-of [c] (rw/g (core/row-of c) rw/ID))
+(defn- id-of [c] (rw/g (engine/row-of c) rw/ID))
 
 (defn- reruns
   "The log's rerun items of the computation `id`: whether each was accepted."
@@ -28,7 +29,7 @@
   (keep #(when (= [:rerun id] (:item %)) (:accepted %)) (verify/log w)))
 
 (defn- comp-in [w]
-  (binding [core/*world* w] (spin 1)))
+  (core/with-world w (spin 1)))
 
 (deftest a-rerun-is-accepted-in-an-open-world
   (let [w (core/world {:verify? true})
@@ -74,7 +75,7 @@
              _ (is (wait-until #(= (if sealing 2 1) (queued))))]
          (when (= shut :release) (core/release-world! w))
          (hs/unlock! lk)
-         (#'core/process! w)
+         (#'engine/process! w)
          (some-> sealing (deref 2000 ::timeout))
          (deref rerun 2000 ::timeout)))))
 
@@ -88,11 +89,11 @@
      (doseq [shut [:seal :release] live? [false true]]
        (let [w (core/world {:verify? true})
              c (comp-in w)
-             d (binding [core/*world* w] (spin (inc (await c))))
+             d (core/with-world w (spin (inc (await c))))
              _ (when live? (core/observe! c (fn [_ _])) (core/observe! d (fn [_ _])))
              _ (is (= 2 (core/value d)))
-             row (core/row-of c)
-             drow (core/row-of d)
+             row (engine/row-of c)
+             drow (engine/row-of d)
              id (id-of c)
              ;; validity aside: a release makes a live computation idle itself
              state #(vector (rw/gl row rw/C-EPOCH) (rw/g row rw/C-RESTART) (rw/g row rw/C-QUEUED)
@@ -128,7 +129,7 @@
            (core/send-world! w #(deliver res [(refusal (fn [] (core/write! s 1))) (refusal (fn [] (core/rerun! c)))]))
            (when (= shut :release) (core/release-world! w))
            (hs/unlock! lk)
-           (#'core/process! w)
+           (#'engine/process! w)
            (some-> sealing (deref 2000 ::timeout)))
          (is (= (if (= shut :seal) [:sealed :sealed] [:released :released]) (deref res 2000 ::timeout)) (name shut))
          (is (empty? (reruns w id)) "refused before any item")
@@ -149,7 +150,7 @@
                                 (catch clojure.lang.ExceptionInfo e (ex-data e))))]
          (is (wait-until #(= 2 (queued))))
          (hs/unlock! lk)
-         (#'core/process! w)
+         (#'engine/process! w)
          (is (= :returned (deref rerun 2000 ::timeout)))
          (is (= [false] (reruns w (id-of sig))))
          (is (= :rerun (:spindel/invalid (try (core/rerun! sig) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))))

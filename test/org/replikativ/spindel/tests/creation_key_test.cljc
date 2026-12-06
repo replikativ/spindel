@@ -13,7 +13,7 @@
 (use-fixtures :each
   #?(:clj checked-fixture
      :cljs (fn [f] (let [w (core/world {:slice-ms nil})]
-                     (try (binding [core/*world* w] (f)) (finally (core/release-world! w)))))))
+                     (try (core/with-world w (f)) (finally (core/release-world! w)))))))
 
 (defn- now
   "The settled value of `h`. CLJS inline worlds without a time

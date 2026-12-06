@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.sci.running-clause-test
   "B3/B8: a running lexical finalizer can suspend only on a declared cleanup operation."
   (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.tests.engine-followups-test :as followups]
             [org.replikativ.spindel.tests.lexical-cleanup-test :as lexical]
@@ -88,7 +89,7 @@
 (deftest caller-operands-and-host-admission
   (let [w (s/vworld) child (core/fork! w) events (atom []) starts (atom 0)
         op (core/cleanup-operation w child (fn [ok _] (swap! starts inc) (core/on-complete child #(ok :ready))))
-        cold (binding [core/*world* w] (core/spin (swap! events conj :demand)))
+        cold (core/with-world w (core/spin (swap! events conj :demand)))
         ctx (s/interpreter {:bindings {'op op 'read-cold #(core/value-async cold (fn [_ _] (swap! events conj :callback)))}})]
     (try
       (core/release-world! child)
@@ -239,7 +240,7 @@
        (let [early (ev target p "(task (try (enter :early) (await gate) (finally (fail :early))))")
              late (ev target p "(task (try (enter :late) (await gate) (finally (fail :late))))")]
          (is (every? #(true? (deref % 3000 false)) (vals entered)))
-         (with-redefs [core/log-cleanup-failure! #(swap! seen conj %)]
+         (with-redefs [engine/log-cleanup-failure! #(swap! seen conj %)]
            (core/cancel-task! early)
            (is (true? (core/await-joined early 3000 false))))
          (let [op (core/close-world! owner target)

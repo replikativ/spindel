@@ -10,7 +10,7 @@
                                (execute [_ r] (.add q r)))
                    :verify? true
                    :hook (verify/projecting-hook (verify/checking-hook divergences))})
-      child (binding [core/*world* w]
+      child (core/with-world w
               (let [t (task (core/sleep 60000))]
                 (core/host-call! w #(do (core/cancel-task! t) (core/fork! w)))))
       grandchild (core/fork! child)]

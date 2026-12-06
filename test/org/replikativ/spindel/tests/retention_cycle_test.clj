@@ -18,6 +18,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-all with-scope savepoint]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -42,7 +43,7 @@
   [h]
   (try (core/value h 2000 ::timeout) (catch Exception e e)))
 
-(defn- id [h] (aget ^objects (core/row-of h) rw/ID))
+(defn- id [h] (aget ^objects (engine/row-of h) rw/ID))
 
 (defn- live-ids
   "IDs of the rows in the reference live set (verify/live)."
@@ -52,7 +53,7 @@
                             (hs/mkeys (verify/live w)))))
 
 (defn- running? [w h]
-  (core/host-call! w #(let [x (core/row-of h)
+  (core/host-call! w #(let [x (engine/row-of h)
                             r (if (== rw/T-TASK (long (aget ^objects x rw/TYPE)))
                                 (aget ^objects x rw/K-RUN)
                                 (aget ^objects x rw/C-RUN))]
@@ -68,7 +69,7 @@
    `held?` the host awaits T4. C is observed, settled and let go. Returns
    the handles and the reference live IDs after the letting go."
   [w shape held?]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [self (atom nil)
           gate (core/deferred)
           cells {:t1 (atom nil) :t3 (atom nil) :t4 (atom nil)}
@@ -192,7 +193,7 @@
    otherwise. P is observed; the write makes P stop awaiting K but keep
    creating it. Returns the handles."
   [w]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [kself (atom nil)
           t-out (atom nil)
           x (core/signal 0)
@@ -248,7 +249,7 @@
   [w]
   (let [pub (promise)]
     (core/install-handlers! w {:sp (fn [p] (deliver pub p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [self (atom nil)
             cells {:k (atom nil) :t (atom nil)}
             c (spin (let [k (task (let [t (task (await @self))]
@@ -322,7 +323,7 @@
         baseline (settled-census w)
         fin (atom #{})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [self (atom nil)
               gate (core/deferred)
               x (core/signal 0)
@@ -344,7 +345,7 @@
 ;; Forward garbage: the tasks a demoted computation holds
 
 (defn- validity [w h]
-  (core/host-call! w #(aget ^objects (core/row-of h) rw/C-VALIDITY)))
+  (core/host-call! w #(aget ^objects (engine/row-of h) rw/C-VALIDITY)))
 
 (deftest a-task-of-a-let-go-computation-is-cancelled-before-it
   ;; C tracks x, spawns T2 = (task (await g)) and parks on T2; with `cycle?`
@@ -358,7 +359,7 @@
       (let [w (core/world {:verify-rows? true})
             baseline (settled-census w)]
         (try
-          (binding [core/*world* w]
+          (core/with-world w
             (let [self (atom nil)
                   g (core/deferred)
                   x (core/signal 3)
@@ -394,7 +395,7 @@
         baseline (settled-census w)
         opened (atom false)]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [stop (atom nil)
               g (core/deferred)
               x (core/signal 0)
@@ -424,7 +425,7 @@
     (testing (if cycle? "with a task awaiting C" "acyclic")
       (let [w (core/world {:verify-rows? true})]
         (try
-          (binding [core/*world* w]
+          (core/with-world w
             (let [self (atom nil)
                   d-out (atom nil)
                   g (core/deferred)
@@ -459,7 +460,7 @@
 ;; Derived worlds collect inherited garbage first (§8.1 F6)
 
 (defn- comp-field [w h field]
-  (core/host-call! w #(aget ^objects (core/row-of h) field)))
+  (core/host-call! w #(aget ^objects (engine/row-of h) field)))
 
 (deftest a-fork-collects-inherited-garbage-before-its-first-item
   ;; The parent's pending publication alone holds C, K and T; a fork does not
@@ -492,7 +493,7 @@
   [w]
   (let [pubs (atom [])]
     (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [self (atom nil)
             g (core/deferred)
             c (spin (let [k1 (task (do (await g) [:k1 (savepoint :sp 1)]))
@@ -534,7 +535,7 @@
   ;; the epoch steps once, as in a derived world.
   (let [w (core/world {:verify-rows? true})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [g (core/deferred)
               k-out (atom nil)
               c (spin (let [k (task (await g))] (reset! k-out k) (await k)))
@@ -563,7 +564,7 @@
   ;; The later pass must search Y again and reclaim Y and Z.
   (let [w (core/world {:verify-rows? true})]
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [yself (atom nil) yh (atom nil) th (atom nil)
               gy (core/deferred) g (core/deferred)
               y (spin (let [_z (task (await @yself))] (await gy)))
@@ -582,7 +583,7 @@
           (settle! w)
           (uc)
           (settle! w)
-          (is (core/host-call! w #(let [r (core/row-of y)] (boolean (or (aget ^objects r rw/C-IDLE) (aget ^objects r rw/C-DOOMED)))))
+          (is (core/host-call! w #(let [r (engine/row-of y)] (boolean (or (aget ^objects r rw/C-IDLE) (aget ^objects r rw/C-DOOMED)))))
               "Y was demoted")
           (is (not (contains? (live-ids w) (id y))) "Y is outside live")
           (reset! yself nil) (reset! yh nil) (reset! th nil)))
@@ -602,7 +603,7 @@
         pubs (atom [])]
     (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
     (try
-      (binding [core/*world* w]
+      (core/with-world w
         (let [s (core/signal 0)
               never (core/deferred)
               k-out (atom nil)
@@ -635,7 +636,7 @@
   [w]
   (let [pubs (atom []) fins (atom [])]
     (core/install-handlers! w {:sp (fn [p] (swap! pubs conj p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [self (atom nil)
             g (core/deferred)
             c (spin (let [_k2 (task (let [_t (task (try (await @self) (finally (swap! fins conj :t))))]
@@ -683,8 +684,8 @@
     (testing (name variant)
       (let [acc (atom [])
             w (core/world {:verify? true :hook (verify/checking-hook acc)})
-            [d lt] (binding [core/*world* w] (let [d (core/deferred)] [d (task (await d))]))
-            c (binding [core/*world* w]
+            [d lt] (core/with-world w (let [d (core/deferred)] [d (task (await d))]))
+            c (core/with-world w
                 (spin (let [k (task (core/sleep 100000) :k)]
                         [(await lt) (await k)])))
             stop (core/observe! c (fn [_ _]))]
@@ -707,7 +708,7 @@
             w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))
             runs (atom 0)
             seen (atom [])]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [s (core/signal 7)
                 sv (volatile! s)                 ; the body drops it with the handle
                 c (spin (swap! runs inc) (if-let [s @sv] (iv/get-new (track s)) :gone))
@@ -725,13 +726,13 @@
   ;; the verify projection and the oracle fixture generators read a
   ;; validity entry [weak-ref version at baseline debtor-id] by its ID
   (let [w (core/world {:verify? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 7)
             c (spin (iv/get-new (track s)))
             un (core/observe! c (fn [_ _]))]
         (un)
-        (let [[sid v] (core/host-call! w #(vector (aget ^objects (core/row-of s) rw/ID)
-                                                  (aget ^objects (core/row-of c) rw/C-VALIDITY)))]
+        (let [[sid v] (core/host-call! w #(vector (aget ^objects (engine/row-of s) rw/ID)
+                                                  (aget ^objects (engine/row-of c) rw/C-VALIDITY)))]
           (is (= [[sid 0]] (verify/validity-projection v))))))
     (core/release-world! w)))
 
@@ -749,10 +750,10 @@
         runs (atom 0)
         seen (atom [])]
     (core/write! a 8)
-    (binding [core/*world* child]
+    (core/with-world child
       (let [c (spin (swap! runs inc) (if-let [h @slot] (iv/get-new (track h)) :gone))
             un (core/observe! c (fn [v _] (swap! seen conj v)))
-            row (core/host-call! child #(core/row-of a))]
+            row (core/host-call! child #(engine/row-of a))]
         (un)
         (vreset! slot nil)
         {:world w :s s :child child :alias (hs/weak a) :row row :comp c :runs runs :seen seen}))))
@@ -792,7 +793,7 @@
     (testing (pr-str opts)
       (let [div (atom [])
             w (core/world (cond-> opts (:verify? opts) (assoc :hook (verify/checking-hook div))))]
-        (binding [core/*world* w]
+        (core/with-world w
           (let [a (core/signal 1) b (core/signal 2)
                 keep-b (atom b)
                 calls (atom 0)
@@ -800,7 +801,7 @@
                           [(iv/get-new (track @keep-b)) (iv/get-new (track a))]
                           :new))
                 undo (core/observe! c (fn [_ _]))
-                bid (core/host-call! w #(rw/g (core/row-of b) rw/ID))
+                bid (core/host-call! w #(rw/g (engine/row-of b) rw/ID))
                 _ (do (undo) (core/release! b))
                 child (core/fork! w)
                 ch (core/in-world child c)]

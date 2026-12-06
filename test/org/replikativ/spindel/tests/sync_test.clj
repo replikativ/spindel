@@ -2,6 +2,7 @@
   "Mailboxes, semaphores and finalizers on cancellation."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await take! acquire!]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
@@ -29,7 +30,7 @@
 (deftest mailbox-fifo
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [mb (core/mailbox)
              got (atom [])
              a (task (swap! got conj [:a (take! mb)]))
@@ -45,7 +46,7 @@
 (deftest cancelled-waiter-loses-its-place
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [mb (core/mailbox)
              a (task (take! mb))
              b (task (take! mb))]
@@ -57,7 +58,7 @@
 (deftest semaphore-permits
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [s (core/semaphore 1)
              log (atom [])
              t1 (task (acquire! s) (swap! log conj :t1) :t1)
@@ -66,12 +67,12 @@
          (core/sem-release! s)
          (is (= [:t1 :t2] @log))
          (core/sem-release! s)
-         (is (= 1 (aget ^objects (core/row-of s) rw/X-VALUE))))))))
+         (is (= 1 (aget ^objects (engine/row-of s) rw/X-VALUE))))))))
 
 (deftest finalizer-runs-on-cancel
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              s (core/semaphore 1)
              _ (core/value (task (acquire! s)) 1000 ::timeout)   ; taken: 0 left, max 1 (Z#62)
@@ -82,14 +83,14 @@
                                    (core/sem-release! s))))]
          (core/cancel-task! t)
          (is (= [:finally] @log) "the finally region ran in a cleanup slice")
-         (is (= 1 (aget ^objects (core/row-of s) rw/X-VALUE)) "and could release a shared semaphore")
+         (is (= 1 (aget ^objects (engine/row-of s) rw/X-VALUE)) "and could release a shared semaphore")
          (is (= :err (first (outcome t))))
          (is (= 0 (:runs (census w))) "the run retired after its finalizer"))))))
 
 (deftest finalizer-runs-on-normal-exit
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              log (atom [])
              t (task (try (await d) (finally (swap! log conj :finally))))]
@@ -101,7 +102,7 @@
 (deftest structured-cancel-runs-child-finalizers
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              log (atom [])
              t (task (let [child (task (try (await d) (finally (swap! log conj :child))))]
@@ -116,7 +117,7 @@
 (deftest macro-generated-finally-runs-on-cancel
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [d (core/deferred)
              log (atom [])
              t (task (with-cleanup log (await d)))]
@@ -128,7 +129,7 @@
   ;; the source is owned by k's run scope; cancelling k closes it (T16) while
   ;; a task and a computation wait on it
   (let [w (vworld)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [src (promise) gk (core/deferred)
             k (task (let [x (mk)]
                       (when (= op :acquire) (acquire! x))     ; k holds the only permit
@@ -165,7 +166,7 @@
   ;; instead of parking on a source that can never be delivered.
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [src (promise) gk (core/deferred)
              k (task (let [x (core/deferred)] (deliver src x) (await gk)))
              x (deref src 1000 nil)]
@@ -183,7 +184,7 @@
   (checked
    (doseq [cancel? [false true]]
      (testing (if cancel? "cancellation" "completion")
-       (binding [core/*world* (vworld)]
+       (core/with-world (vworld)
          (let [gate (core/deferred)
                k (task (await gate))
                seen (atom [])]
@@ -198,7 +199,7 @@
 
 (deftest closing-a-deferred-delivers-only-to-pending-observers
   (checked
-   (binding [core/*world* (vworld)]
+   (core/with-world (vworld)
      (let [sources (promise)
            gate (core/deferred)
            k (task (core/with-scope
@@ -228,7 +229,7 @@
   ;; reads of a mailbox or semaphore are errors
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [m (core/mailbox) s (core/semaphore 1) d (core/deferred) x (core/signal 1)]
          (testing "await on a mailbox takes, FIFO"
            (let [a (task (await m)) b (task (await m))]
@@ -254,7 +255,7 @@
   ;; at once with err ::closed instead of parking forever
   (checked
    (let [w (vworld)]
-     (binding [core/*world* w]
+     (core/with-world w
        (let [src (promise) gk (core/deferred)
              k (task (let [m (core/mailbox) s (core/semaphore 1)]
                        (core/post! m :left)

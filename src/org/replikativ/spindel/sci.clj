@@ -86,7 +86,7 @@
   (:require [clojure.java.io :as io]
             [org.replikativ.spindel.impl.cps :as ms]
             [is.simm.partial-cps.runtime :as pr]
-            [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
             [sci.core :as sci]
             [sci.ctx-store :as store]
@@ -125,7 +125,7 @@
   "The activation of the run on this thread, when the adapter runs it."
   ^objects []
   (when-let [^objects a (.get adapting)]
-    (when (core/same-activation? (aget a 0))
+    (when (engine/same-activation? (aget a 0))
       a)))
 
 (defn- regions
@@ -142,8 +142,8 @@
   [^objects b]
   (loop [st (aget b 0) n 0]
     (if-let [top (peek st)]
-      (do (when (= :open top) (core/exit-finally!))
-          (core/leave-finalizer!)
+      (do (when (= :open top) (engine/exit-finally!))
+          (engine/leave-finalizer!)
           (aset b 0 (pop st))
           (recur (pop st) (inc n)))
       n)))
@@ -171,7 +171,7 @@
   [^objects cell]
   (when cell
     (when-let [[e mark] (aget cell 0)]
-      (when (core/abort-mark-applies? mark)
+      (when (engine/abort-mark-applies? mark)
         e))))
 
 (defn check-budget!
@@ -188,7 +188,7 @@
     (when-let [dl (aget a 3)]
       (let [now (System/nanoTime)]
         (when (and (> (- now (long dl)) 0)
-                   (core/same-activation? (aget a 0)))
+                   (engine/same-activation? (aget a 0)))
           (aset a 5 true)
           (aset a 3 (num (+ now (long (aget a 4)))))
           (abort-again!)))))
@@ -260,7 +260,7 @@
   (when-let [^objects a (.get handing-off)]
     (.remove handing-off)
     (and (identical? e (aget a 2))
-         (core/same-activation? (aget a 0)))))
+         (engine/same-activation? (aget a 0)))))
 
 (defn- budget-ex
   "The error a hard-aborted run completes with: ordinary, with no cause (the
@@ -289,9 +289,9 @@
   [cfg ^objects a]
   (let [act (aget a 0) w (aget a 1)
         e (budget-ex (aget a 4))]
-    (aset ^objects (aget a 6) 0 [e (core/abort-mark act)])
+    (aset ^objects (aget a 6) 0 [e (engine/abort-mark act)])
     (let [n (close-regions! (aget a 2))]
-      (notify-abandon! cfg {:world w :run-id (core/activation-run-id act) :regions n
+      (notify-abandon! cfg {:world w :run-id (engine/activation-run-id act) :regions n
                             :budget-ms (quot (long (aget a 4)) 1000000)}))
     e))
 
@@ -311,10 +311,10 @@
    with the budget error (`abandon!`), a refused one with the refusal; both
    are put in `own` when given (a continuation hands them on)."
   [cfg [ctx cc stack] f ^objects own]
-  (let [act (core/capture-activation)
-        w (core/activation-world act)
+  (let [act (engine/capture-activation)
+        w (engine/activation-world act)
         ^objects prev (.get adapting)]
-    (if (and prev (core/in-run?) (core/same-activation? (aget prev 0)))
+    (if (and prev (engine/in-run?) (engine/same-activation? (aget prev 0)))
       (do (when (aget prev 5) (abort-again!)) (f))
       (let [b (doto (object-array 1) (aset 0 stack))
             budget (when-let [ms (:slice-budget-ms @cfg)] (* 1000000 (long ms)))
@@ -368,7 +368,7 @@
   [cfg w [ctx cc] f refused]
   (fn [& args]
     (let [entered (volatile! false)]
-      (try (let [target (select cfg (or (core/processing-world) w) ctx)]
+      (try (let [target (select cfg (or (engine/processing-world) w) ctx)]
              ((sci/continuation-context-fn (sci/retarget-continuation-context cc target)
                                            (fn [] (vreset! entered true) (apply f args)))))
            (catch Throwable t
@@ -394,7 +394,7 @@
 ;; ---------------------------------------------------------------------------
 ;; The functions the expansion calls (spliced as values)
 
-(defn- inputs [v] (if (empty? v) core/empty-inputs (object-array v)))
+(defn- inputs [v] (if (empty? v) engine/empty-inputs (object-array v)))
 
 (defn- abi
   "The host functions spliced into expansions for the lineage of `home`."
@@ -414,7 +414,7 @@
                                 (catch Throwable t
                                   (when (identical? t (aget own 0))
                                     (.set handing-off (doto (object-array 3)
-                                                        (aset 0 (core/capture-activation)) (aset 2 t))))
+                                                        (aset 0 (engine/capture-activation)) (aset 2 t))))
                                   (throw t))))))
         body* (fn [cap body] (fn [ok err] (in-run cfg cap #(body (settled ok) (settled err)))))
         fx (fn [native]
@@ -422,79 +422,79 @@
                (let [cap (capture home false)]
                  (thunk-or-nil (native x (k* cap k) (err* cap ek))))))]
     {:create-comp (fn [site ins body]
-                    (core/create-comp! site (inputs ins) (body* (capture home true) body)))
+                    (engine/create-comp! site (inputs ins) (body* (capture home true) body)))
      :spawn (fn
-              ([site ins body] (core/start-task-at! site (inputs ins) (body* (capture home true) body)))
-              ([site ins body opts] (core/start-task-at! site (inputs ins) (body* (capture home true) body) opts)))
+              ([site ins body] (engine/start-task-at! site (inputs ins) (body* (capture home true) body)))
+              ([site ins body opts] (engine/start-task-at! site (inputs ins) (body* (capture home true) body) opts)))
      :new-aseq (fn [site ins step init]
                  (let [cap (capture home true)]
                    ;; `step` binds the state (destructuring, `:or` defaults): SCI
                    ;; code, so it runs inside the adapter with the element's body
-                   (core/new-aseq-at site (inputs ins) (fn [s] (body* cap (fn [ok err] ((step s) ok err)))) init)))
-     :track (fx (fn [x k ek] (core/track-effect! (core/row-of :track x) k ek)))
-     :await (fx core/await-effect!)
-     :await-finalization (fx core/await-finalization-effect!)
-     :await-all (fx core/await-all-effect!)
-     :await-any (fx core/await-any-effect!)
-     :consume (fx (fn [x k ek] (core/consume-effect! (core/row-of :take x) k ek)))
-     :sleep (fx core/sleep-effect!)
+                   (engine/new-aseq-at site (inputs ins) (fn [s] (body* cap (fn [ok err] ((step s) ok err)))) init)))
+     :track (fx (fn [x k ek] (engine/track-effect! (engine/row-of :track x) k ek)))
+     :await (fx engine/await-effect!)
+     :await-finalization (fx engine/await-finalization-effect!)
+     :await-all (fx engine/await-all-effect!)
+     :await-any (fx engine/await-any-effect!)
+     :consume (fx (fn [x k ek] (engine/consume-effect! (engine/row-of :take x) k ek)))
+     :sleep (fx engine/sleep-effect!)
      :offload (fn [f opts k ek]
                 (let [cap (capture home false)]
-                  (thunk-or-nil (core/offload-effect! (in-interpreter cfg (core/processing-world) cap f fail-refused) opts
-                                                      (k* cap k) (err* cap ek)))))
+                  (thunk-or-nil (engine/offload-effect! (in-interpreter cfg (engine/processing-world) cap f fail-refused) opts
+                                                        (k* cap k) (err* cap ek)))))
      :external (fn [f k ek]
                  (let [cap (capture home false)
-                       w (core/processing-world)]
-                   (thunk-or-nil (core/external-effect! (fn [complete!]
-                                                          (let [c ((in-interpreter cfg w cap f fail-refused) complete!)]
+                       w (engine/processing-world)]
+                   (thunk-or-nil (engine/external-effect! (fn [complete!]
+                                                            (let [c ((in-interpreter cfg w cap f fail-refused) complete!)]
                                                           ;; aborted in the start callback (a host helper
                                                           ;; swallowed it): the effect fails now, so the
                                                           ;; parked run resumes into its failure
-                                                            (when-let [^objects a (activation)]
-                                                              (when (aget a 5) (throw (budget-ex (aget a 4)))))
-                                                            (if (fn? c) (in-interpreter cfg w cap c join-refused) c)))
-                                                        (k* cap k) (err* cap ek)))))
+                                                              (when-let [^objects a (activation)]
+                                                                (when (aget a 5) (throw (budget-ex (aget a 4)))))
+                                                              (if (fn? c) (in-interpreter cfg w cap c join-refused) c)))
+                                                          (k* cap k) (err* cap ek)))))
      :await-op (fn [op opts k ek]
                  (let [cap (capture home false)]
-                   (thunk-or-nil (core/await-op-effect! (in-interpreter cfg (core/processing-world) cap op fail-refused) opts
-                                                        (k* cap k) (err* cap ek)))))
+                   (thunk-or-nil (engine/await-op-effect! (in-interpreter cfg (engine/processing-world) cap op fail-refused) opts
+                                                          (k* cap k) (err* cap ek)))))
      :savepoint (fn [site payload k ek]
                   (let [cap (capture home false)]
-                    (thunk-or-nil (core/savepoint-effect! site payload (k* cap k) (err* cap ek)))))
+                    (thunk-or-nil (engine/savepoint-effect! site payload (k* cap k) (err* cap ek)))))
      :custom (fn [sym]
                (fn [args site k ek]
                  (let [cap (capture home false)]
-                   (thunk-or-nil (core/custom-effect! sym args site (k* cap k) (err* cap ek))))))
+                   (thunk-or-nil (engine/custom-effect! sym args site (k* cap k) (err* cap ek))))))
      ;; balanced only: a region opens in a run the adapter runs; the
      ;; innermost open region exits, the innermost running clause leaves
      ;; (B3; unbalanced calls change nothing)
-     :enter-finally (fn [] (when-let [b (regions)] (core/enter-finally!) (aset b 0 (conj (aget b 0) :open))) nil)
-     :guard-catch core/guard-catch!
+     :enter-finally (fn [] (when-let [b (regions)] (engine/enter-finally!) (aset b 0 (conj (aget b 0) :open))) nil)
+     :guard-catch engine/guard-catch!
      :begin-finalizer (fn [outcome k ek]
                         (when-let [b (regions)]
                           (let [cap (capture home false)]
-                            (core/begin-finalizer! outcome (k* cap k) (err* cap ek)))
+                            (engine/begin-finalizer! outcome (k* cap k) (err* cap ek)))
                           (aset b 0 (conj (pop (aget b 0)) :running))))
      :finish-finalizer (fn [outcome]
                          (when-let [b (regions)]
                            (aset b 0 (pop (aget b 0)))
-                           (core/finish-finalizer! outcome)))
+                           (engine/finish-finalizer! outcome)))
      :exit-finally (fn [] (when-let [b (regions)]
                             (let [st (aget b 0)]
                               (when (= :open (peek st))
-                                (core/exit-finally!) (aset b 0 (conj (pop st) :running)))))
+                                (engine/exit-finally!) (aset b 0 (conj (pop st) :running)))))
                      nil)
      :leave-finalizer (fn [] (when-let [b (regions)]
                                (let [st (aget b 0)]
                                  (when (= :running (peek st))
-                                   (core/leave-finalizer!) (aset b 0 (pop st)))))
+                                   (engine/leave-finalizer!) (aset b 0 (pop st)))))
                         nil)
      ;; a scope or saved path acts only in the run that opened it (refused,
      ;; with no effect, in another run or an unrelated world)
-     :open-scope (fn [] (live!) (let [x (core/open-scope!)] (core/seal-owned x x)))
-     :close-scope (fn [s] (when-let [x (core/open-owned s)] (core/close-scope-fx! x)) nil)
-     :push-path (fn [p] (live!) (core/seal-owned (core/push-path! p) nil))
-     :pop-path (fn [s] (when-let [x (core/open-owned s)] (core/pop-path! x)) nil)}))
+     :open-scope (fn [] (live!) (let [x (engine/open-scope!)] (engine/seal-owned x x)))
+     :close-scope (fn [s] (when-let [x (engine/open-owned s)] (engine/close-scope-fx! x)) nil)
+     :push-path (fn [p] (live!) (engine/seal-owned (engine/push-path! p) nil))
+     :pop-path (fn [s] (when-let [x (engine/open-owned s)] (engine/pop-path! x)) nil)}))
 
 ;; ---------------------------------------------------------------------------
 ;; Expansion (SCI's resolution; mirrors the host body macros of core)
@@ -560,7 +560,7 @@
                       (or (ms/region-operation? sym)
                           (and (= (str core-ns) (some-> sym namespace)) (contains? builtin-effects (symbol (name sym))))
                           (contains? (:effects @cfg) sym))))
-    :check-domain core/require-body! :guard (:guard-catch a) :catch-type 'java.lang.Throwable
+    :check-domain engine/require-body! :guard (:guard-catch a) :catch-type 'java.lang.Throwable
     :enter (:enter-finally a) :intrinsic 'is.simm.partial-cps.runtime/finalizer-clause}))
 
 (defn- captured
@@ -868,7 +868,7 @@
      :regions :budget-ms}` when an activation is hard-aborted (`:regions`:
      how many open finally regions were closed without their finalizers).
 
-   Code then acts in the world the host binds (`core/*world*`) or, inside a
+   Code then acts in the world the host selects (`core/with-world`) or, inside a
    body, in the world of the slice. The retired namespaces
    (`retired-spellings`) are registered read-only: a `require`, `:refer`
    or `:as` of one throws, and so does compiling a call of one of their
@@ -965,11 +965,11 @@
   nil)
 
 (defn eval-string
-  "Evaluates `source` in `ctx` with `core/*world*` bound to `world` (host:
+  "Evaluates `source` in `ctx` under `core/with-world` of `world` (host:
    top-level work, e.g. an offloaded evaluation). A program that names a
    retired spelling is rejected first (`check-retired!`): none of its forms
    runs."
   [world ctx source]
   (check-retired! source)
-  (binding [core/*world* world]
+  (engine/with-world world
     (sci/eval-string* ctx source)))

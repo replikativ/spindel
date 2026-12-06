@@ -3,6 +3,7 @@
                :cljs [cljs.test :refer-macros [deftest is]])
             #?(:clj [org.replikativ.spindel.testing.modes :as modes])
             [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as v :refer [task]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -28,16 +29,16 @@
             results (atom [])
             observed (atom nil)
             failure (ex-info "release failed" {})]
-        (binding [v/*world* child]
+        (v/with-world child
           (task (try :waiting (finally (v/await-finalization op)))))
-        (binding [v/*world* target]
+        (v/with-world target
           (let [d (v/deferred)]
             (task (try (v/await d) (finally (throw failure))))))
         (let [first-op (v/close-world! w target)
               stop (v/observe-close! first-op #(swap! results conj [:withdrawn %]))]
           (stop)
           (v/observe-close! first-op #(swap! results conj [:first %]))
-          (binding [v/*world* w]
+          (v/with-world w
             (task (try :parent
                        (finally (reset! observed (v/await-finalization (v/close-world! target)))))))
           (flush!)
@@ -71,7 +72,7 @@
     (fn [flush!]
       (let [w (v/world {:slice-ms 0}) target (v/fork! w) copy (v/fork! w)
             op (v/close-world! w target) result (atom nil)]
-        (binding [v/*world* copy]
+        (v/with-world copy
           (task (try nil
                      (finally (try (v/await-finalization op)
                                    (catch #?(:clj Throwable :cljs :default) e
@@ -85,9 +86,9 @@
   (let [w (v/world {:slice-ms 0})
         failure (ex-info "pre-close" {})
         events (atom [])
-        t (binding [v/*world* w]
+        t (v/with-world w
             (let [d (v/deferred)] (task (try (v/await d) (finally (throw failure))))))]
-    (with-redefs [v/log-cleanup-failure! #(swap! events conj (assoc % :under-gate (host/held? (rw/g w rw/W-LOCK))))]
+    (with-redefs [engine/log-cleanup-failure! #(swap! events conj (assoc % :under-gate (host/held? (rw/g w rw/W-LOCK))))]
       (v/cancel-task! t))
     (is (= [false] (mapv :under-gate @events)))
     (is (= [failure] (mapv :error @events)))
@@ -99,7 +100,7 @@
    (deftest request-cut-precedes-the-target-ingress
      (let [w (v/world {:slice-ms 0}) target (v/fork! w)
            entered (promise) proceed (promise) failure (ex-info "after request" {})
-           t (binding [v/*world* target]
+           t (v/with-world target
                (let [d (v/deferred)] (task (try (v/await d) (finally (throw failure))))))
            worker (future (v/host! target (fn []
                                             (deliver entered true)
@@ -143,7 +144,7 @@
             holder (atom nil)
             result (atom nil)
             gate (v/deferred target)]
-        (binding [v/*world* target]
+        (v/with-world target
           (task (try (v/await gate)
                      (finally
                        (try (v/await-finalization (deref holder))
@@ -160,7 +161,7 @@
     (fn [flush!]
       (let [owner (v/world {:slice-ms 0}) target (v/fork! owner) sibling (v/fork! owner)
             reply (atom nil)]
-        (binding [v/*world* sibling]
+        (v/with-world sibling
           (task (try :protected
                      (finally (try (v/close-world! owner target)
                                    (catch #?(:clj Throwable :cljs :default) e
@@ -207,7 +208,7 @@
             releases (atom {}) report (atom nil)
             draining (fn [tag]
                        (let [op (v/cleanup-operation w target (fn [_ fail] (swap! releases assoc tag fail) nil))]
-                         (binding [v/*world* w]
+                         (v/with-world w
                            (task (try (try nil (finally (v/await-finalization op)))
                                       (finally (throw (ex-info "outer" {:site [tag :outer]}))))))))
             a (draining :a) b (draining :b)]
@@ -233,7 +234,7 @@
               target (v/fork! w {:mergeable? true})
               id (v/world-id target)]
           (case path
-            :close (binding [v/*world* w] (v/close-world! target))
+            :close (v/with-world w (v/close-world! target))
             :release (is (fn? (v/release-world! target)))
             :discard (is (fn? (v/discard! target)))
             :owner (v/release-world! w)
@@ -256,9 +257,9 @@
       (let [w (v/world {:slice-ms 0}) target (v/fork! w)
             release (atom nil) events (atom []) fresh (atom nil)
             op (v/cleanup-operation w target (fn [ok _] (reset! release ok) nil))
-            source (binding [v/*world* w] (v/signal 0))
+            source (v/with-world w (v/signal 0))
             bad (ex-info "stale release" {})
-            c (binding [v/*world* w]
+            c (v/with-world w
                 (v/spin (let [epoch (iv/get-new (v/track source))]
                           (try epoch
                                (finally (when (zero? epoch)
@@ -266,7 +267,7 @@
                                           (throw bad)))))))
             stop (v/observe! c (fn [val err?] (when-not err? (reset! fresh val))))]
         (flush! release some?)
-        (with-redefs [v/log-cleanup-failure! #(swap! events conj %)]
+        (with-redefs [engine/log-cleanup-failure! #(swap! events conj %)]
           (v/write! source 1)
           (@release nil)
           (flush! fresh some?))
@@ -302,21 +303,21 @@
     (fn [flush!]
       (let [w (v/world {:verify? true :slice-ms 0}) publication (atom nil)
             _ (v/install-handlers! w {:choice #(reset! publication %)})
-            publisher (binding [v/*world* w] (task (v/savepoint :choice nil)))
+            publisher (v/with-world w (task (v/savepoint :choice nil)))
             _ (flush! publication some?)
             instance (v/instantiate @publication)
             child (v/fork! w {:owner instance})
             native (v/fork! child)
             ack (atom nil) abandoned (atom nil) physical (atom nil) joined (atom nil)
             op (v/cleanup-operation child native (fn [ok _] (reset! ack ok) nil))
-            held (binding [v/*world* child] (task (try nil (finally (v/await-finalization op)))))
+            held (v/with-world child (task (try nil (finally (v/await-finalization op)))))
             journal (:close-events (rw/g instance rw/W-FAMILY))
             physical? #(some (fn [[kind id]] (and (= :terminal kind) (= (v/world-id instance) id))) %)]
         (flush! ack some?)
         (v/on-complete instance #(reset! abandoned true))
         (let [cap (v/close-world! w instance)]
           (v/observe-close! cap #(reset! physical %))
-          (binding [v/*world* w]
+          (v/with-world w
             (task (try nil (finally (reset! joined (v/await-finalization cap)))))))
         (flush!)
         (is (nil? @physical))
@@ -371,7 +372,7 @@
       (let [w (v/world {:slice-ms 0}) target (v/fork! w) child (v/fork! target)
             ack (atom nil) seen (atom []) late (atom nil)
             adapter (v/cleanup-operation target child (fn [ok _] (reset! ack ok) nil))
-            held (binding [v/*world* target] (task (try nil (finally (v/await-finalization adapter)))))]
+            held (v/with-world target (task (try nil (finally (v/await-finalization adapter)))))]
         (flush! ack some?)
         (let [op (v/close-world! w target)]
           (doseq [id [:a :b]]
@@ -392,7 +393,7 @@
   (with-turns
     (fn [flush!]
       (let [root (v/world {:slice-ms 0}) owner (v/fork! root) kid (atom nil)
-            parent (binding [v/*world* owner]
+            parent (v/with-world owner
                      (task (let [[side c] (v/fork)]
                              (when (= side :parent) (reset! kid c)))))]
         (flush! kid some?)
@@ -408,7 +409,7 @@
 (deftest released-source-refuses-each-host-fork-at-execution
   (doseq [foreign? [false true] cleanup? [false true]]
     (let [w (v/world {:slice-ms 0}) source (v/fork! w) owner (v/fork! w)
-          t (when cleanup? (binding [v/*world* source]
+          t (when cleanup? (v/with-world source
                              (let [d (v/deferred)] (task (try (v/await d) (finally nil))))))]
       (is (= true (v/host-call! source
                                 (fn [] (v/release-world! source)
@@ -451,7 +452,7 @@
      (let [w (v/world)]
        (try
          (rw/s! w rw/W-RELEASED true)
-         (is (thrown? AssertionError (#'v/maybe-complete! w)))
+         (is (thrown? AssertionError (#'engine/maybe-complete! w)))
          (finally (rw/s! w rw/W-RELEASED false) (v/release-world! w))))))
 
 (deftest a-savepoint-basis-cannot-be-released
@@ -462,7 +463,7 @@
     (fn [flush!]
       (let [w (v/world {:slice-ms 0}) pub (atom nil)
             _ (v/install-handlers! w {:p #(reset! pub %)})
-            publisher (binding [v/*world* w] (task (v/savepoint :p nil)))
+            publisher (v/with-world w (task (v/savepoint :p nil)))
             refusal #(try (%) nil (catch #?(:clj Exception :cljs :default) e (:spindel/invalid (ex-data e))))]
         (flush! pub some?)
         (let [b (:basis @pub)]
@@ -484,15 +485,15 @@
      (let [owner (v/world {:slice-ms 0}) child (v/fork! owner)
            resource (v/fork! child) finish (promise) dispatched (promise)
            op (v/cleanup-operation child resource (fn [ok _] (deliver finish ok) nil))
-           held (binding [v/*world* child] (task (try nil (finally (v/await-finalization op)))))
-           check-var #'v/maybe-complete! check @check-var caller (Thread/currentThread)]
+           held (v/with-world child (task (try nil (finally (v/await-finalization op)))))
+           check-var #'engine/maybe-complete! check @check-var caller (Thread/currentThread)]
        (try
          (is (fn? (deref finish 3000 nil)))
          (v/release-world! owner)
          (with-redefs-fn {check-var (fn [w]
                                       (when (identical? owner w) (deliver dispatched (Thread/currentThread)))
                                       (check w))}
-           #(do (#'v/kid-collected! (rw/g child rw/W-KID-TOKEN))
+           #(do (#'engine/kid-collected! (rw/g child rw/W-KID-TOKEN))
                 (let [worker (deref dispatched 3000 nil)]
                   (is (instance? Thread worker))
                   (is (not (identical? caller worker))))))
@@ -513,7 +514,7 @@
             (case path
               :host (is (try (v/fork! w) false
                              (catch #?(:clj Exception :cljs :default) e (:spindel/unpublished (ex-data e)))))
-              :effect (binding [v/*world* w] (task (v/fork))))
+              :effect (v/with-world w (task (v/fork))))
             (flush! child some?))
           (flush! @child)
           (v/observe-close! (v/close-world! w @child) #(reset! report %))
@@ -551,7 +552,7 @@
 
 (deftest released?-is-true-once-the-release-committed
   (let [w (v/world)
-        h (binding [v/*world* w] (v/signal 0))
+        h (v/with-world w (v/signal 0))
         f (v/fork! w)
         invalid? #(try (v/released? %) false
                        (catch #?(:clj Exception :cljs :default) e (= :released? (:spindel/invalid (ex-data e)))))]

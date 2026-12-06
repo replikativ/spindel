@@ -9,7 +9,7 @@
       ready (promise)
       op (core/cleanup-operation root target (fn [ok _] (deliver ready ok) nil))]
   (try
-    (binding [core/*world* root]
+    (core/with-world root
       (let [t (task (try :body (finally (core/await-finalization op))))
             finish (deref ready 2000 nil)]
         (assert finish)
@@ -27,7 +27,7 @@
       target (core/fork! w)
       ready (promise)
       op (core/cleanup-operation w target (fn [ok _] (deliver ready ok) nil))
-      t (binding [core/*world* w]
+      t (core/with-world w
           (task (try :body
                      (finally (try (core/await-finalization op)
                                    (catch Throwable e
@@ -48,7 +48,7 @@
 (let [errors (atom [])
       w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook (verify/checking-hook errors))})
       d (core/deferred w)
-      t (binding [core/*world* w]
+      t (core/with-world w
           (task (try (try (core/await d) (finally (throw (ex-info "inner" {}))))
                      (finally (throw (ex-info "outer" {}))))))]
   (core/release-world! w)
@@ -61,7 +61,7 @@
 (let [w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
       cause (ex-info "protected" {})
       failures [(ex-info "inner" {}) (ex-info "outer" {})]
-      t (binding [core/*world* w]
+      t (core/with-world w
           (task (try (try (throw cause) (finally (throw (first failures))))
                      (finally (throw (second failures))))))]
   (try
@@ -77,7 +77,7 @@
 (let [w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
       child (core/fork! w)
       declared (promise) observing (promise)
-      resource (binding [core/*world* child]
+      resource (core/with-world child
                  (task (core/await-op
                         (fn [ok _]
                           (deliver declared
@@ -85,7 +85,7 @@
       [op finish] (deref declared 2000 nil)]
   (try
     (assert op)
-    (let [observer (binding [core/*world* w] (task (try :body (finally (core/await-finalization op)))))
+    (let [observer (core/with-world w (task (try :body (finally (core/await-finalization op)))))
           notify (deref observing 2000 nil)]
       (assert notify)
       (finish :physical)
@@ -106,7 +106,7 @@
   (core/release-world! child)
   (assert (true? (core/await-complete child 2000 :timeout)))
   (doseq [op [a b a]]
-    (let [t (binding [core/*world* w] (task (try :body (finally (core/await-finalization op)))))]
+    (let [t (core/with-world w (task (try :body (finally (core/await-finalization op)))))]
       (assert (= :body (core/value t 2000 :timeout)))))
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 :timeout)))
@@ -121,7 +121,7 @@
     (assert (core/transfer! target root))
     (core/release-world! target)
     (assert (true? (core/await-complete target 2000 :timeout)))
-    (let [t (binding [core/*world* w] (task (try :body (finally (core/await-finalization op)))))]
+    (let [t (core/with-world w (task (try :body (finally (core/await-finalization op)))))]
       (assert (= :body (core/value t 2000 :timeout)))))
   (core/release-world! root)
   (assert (true? (core/await-complete root 2000 :timeout)))
@@ -133,12 +133,12 @@
 (let [w (core/world {:verify? true :slice-ms 0 :hook (verify/projecting-hook)})
       pub (promise)]
   (core/install-handlers! w {:p #(deliver pub %)})
-  (let [source (binding [core/*world* w] (task (core/savepoint :p 0)))
+  (let [source (core/with-world w (task (core/savepoint :p 0)))
         p (deref pub 2000 nil)
         child (core/instantiate p)]
     (core/activate! child :born)
     (let [op (core/cleanup-operation w child (fn [ok _] (ok :done) nil))
-          t (binding [core/*world* w] (task (try :body (finally (core/await-finalization op)))))]
+          t (core/with-world w (task (try :body (finally (core/await-finalization op)))))]
       (assert (= :body (core/value t 2000 :timeout))))
     (core/dispose! p)
     (core/release-world! child)

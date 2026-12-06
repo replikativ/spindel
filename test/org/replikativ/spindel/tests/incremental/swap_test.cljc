@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.incremental.swap-test
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental :as ic]
             [org.replikativ.spindel.incremental.deltaable :as d]
@@ -8,7 +9,7 @@
 
 (deftest source-writes-carry-the-chosen-deltas
   (let [w (core/world {:slice-ms nil})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal [])
             last-interval (atom nil)
             root (spin (track s))
@@ -24,7 +25,7 @@
 
 (deftest source-baselines-and-recording-origin
   (let [w (core/world {:slice-ms nil})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal nil)
             deliveries (atom [])
             root (spin (track s))
@@ -39,11 +40,11 @@
           (is (= [] (ops)))
           (ic/swap-recording-deltas! s (constantly (pop (conj (d/deltaable-vector []) :foreign))))
           (is (nil? (ops)))
-          (core/host-call! w #(dotimes [i (inc core/delta-bound)] (ic/swap-recording-deltas! s conj i)))
+          (core/host-call! w #(dotimes [i (inc engine/delta-bound)] (ic/swap-recording-deltas! s conj i)))
           (is (nil? (ops)))
           (is (= [] (:old (peek @deliveries))))
           (ic/swap-recording-deltas! s conj :next)
-          (is (= [{:delta :add :path [(inc core/delta-bound)] :value :next}] (ops)))
+          (is (= [{:delta :add :path [(inc engine/delta-bound)] :value :next}] (ops)))
           (let [before (count @deliveries)]
             (doseq [bad [nil [[]] [[] nil :extra] (list [] nil) [[] '()] [[] {}]]]
               (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
@@ -58,7 +59,7 @@
   ;; a missed advisory no-op: the last write recorded no operations, but the
   ;; delivery spans an earlier change, so it must not certify no change
   (let [w (core/world {:slice-ms nil})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal [])
             seen (atom [])
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))]
@@ -83,7 +84,7 @@
 
 (deftest a-refused-update-leaves-value-and-log-intact
   (let [w (core/world {:slice-ms nil})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal [])
             seen (atom [])
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))
@@ -103,7 +104,7 @@
 
 (deftest only-the-invocations-own-wrapper-records
   (let [w (core/world {:slice-ms nil})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal [:a])
             seen (atom [])
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))
@@ -133,7 +134,7 @@
   ;; the write replaces: the outer write records unknown deltas, as a plain
   ;; swap! (whose nested update is lost the same way) always does.
   (let [w (core/world {:slice-ms nil})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal [])
             seen (atom [])
             stop (core/observe! (spin (track s)) (fn [i _] (swap! seen conj i)))]

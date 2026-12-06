@@ -139,7 +139,7 @@
                        "btn-remove-items" (swap! items #(into [] (take (max 0 (- (count %) 100)) %)))
                        "btn-reset" (do (jump! 0) (reset! items (generate-items INITIAL_ITEMS)))
                        nil)))
-          ctl (binding [core/*world* world]
+          ctl (core/with-world world
                 (render/render! container (make-app-spin items position update-panels!) discharge))]
       (.addEventListener container "scroll" scroll!)
       (.addEventListener js/document "click" click!)

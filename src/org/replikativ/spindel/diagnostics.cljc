@@ -1,7 +1,7 @@
 (ns org.replikativ.spindel.diagnostics
   "Immutable snapshots for runtime diagnostics and retention tests
    (engine-spec §10, Diagnostics). Nothing here runs unless called."
-  (:require [org.replikativ.spindel.core :as core]))
+  (:require [org.replikativ.spindel.impl.engine :as engine]))
 
 (defn census
   "Counts for world `w`, read under its gate, as an immutable map:
@@ -47,4 +47,4 @@
    from the host or from `w`'s own gate, not while processing another world
    (B7)."
   [w]
-  (core/census* w))
+  (engine/census* w))

@@ -3,6 +3,7 @@
    item 6) and the portable source identity of element addresses (item 5)."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [await]]
             [org.replikativ.spindel.impl.cps :as ms]
             [org.replikativ.spindel.impl.dom.addressing :as addr]))
@@ -15,11 +16,11 @@
 (deftest scope-annotations-are-trusted-assertions
   (binding [*ns* (the-ns 'org.replikativ.spindel.tests.dom.macro-support-test)]
     (testing "honoured"
-      (is (core/effectful? {} '(passing (await x))) "a transparent macro's operands are walked")
-      (is (core/effectful? {} '(unannotated-waiting x)) "an unannotated macro is expanded"))
+      (is (ms/effectful? {} '(passing (await x))) "a transparent macro's operands are walked")
+      (is (ms/effectful? {} '(unannotated-waiting x)) "an unannotated macro is expanded"))
     (testing "not verified: a macro that breaks the contract misleads the walk"
-      (is (not (core/effectful? {} '(waiting x))) "an effect its transparent expansion adds is not seen")
-      (is (not (core/effectful? {} '(hiding (await x)))) "an opaque macro hides its operands"))))
+      (is (not (ms/effectful? {} '(waiting x))) "an effect its transparent expansion adds is not seen")
+      (is (not (ms/effectful? {} '(hiding (await x)))) "an opaque macro hides its operands"))))
 
 (deftest canonical-source-paths
   (let [roots ["/w/src" "/w/test" "/w"]]

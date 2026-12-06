@@ -58,7 +58,7 @@
 ;; with its own task, and a fork made by the run's `(fork)` effect (owned by the run's
 ;; scope). One :cancel item; the subtree (both scoped tasks, the fork) is derived.
 (let [acc (atom []) sc (atom []) w (vworld acc) kid (promise) parked (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (let [[side _child] (core/fork)]
                     (if (= side :child)
                       (await (core/deferred))
@@ -82,7 +82,7 @@
 
 ;; 23a: a host fork whose owner's gate is busy at fork time; the child is released and
 ;; completes before its owner accepts it, then the owner is released and completes.
-(let [acc (atom []) sc (atom []) src (vworld acc) _ (binding [core/*world* src] (core/signal 0))
+(let [acc (atom []) sc (atom []) src (vworld acc) _ (core/with-world src (core/signal 0))
       owner (core/fork! src) hold (promise) holding (promise)]
   (future (core/host-call! owner (fn [] (deliver holding true) (deref hold 5000 nil) nil)))
   (deref holding 2000 nil)
@@ -105,7 +105,7 @@
 ;; it completes and acknowledges its owner, which then completes at release.
 (let [acc (atom []) sc (atom []) w (vworld acc) pubs (atom {})]
   (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-  (binding [core/*world* w]
+  (core/with-world w
     (task [:resumed (core/savepoint :choose :b)])
     (loop [n 0] (when (and (< n 400) (not (get @pubs :b))) (Thread/sleep 5) (recur (inc n))))
     (let [pub (get @pubs :b)
@@ -127,7 +127,7 @@
 ;; complete at once, a later activate! is refused ("world released"), and the owner completes.
 (let [acc (atom []) sc (atom []) w (vworld acc) pubs (atom {})]
   (core/install-handlers! w {:default (fn [p] (swap! pubs assoc (:payload p) p))})
-  (binding [core/*world* w]
+  (core/with-world w
     (task [:resumed (core/savepoint :choose :b)])
     (loop [n 0] (when (and (< n 400) (not (get @pubs :b))) (Thread/sleep 5) (recur (inc n))))
     (let [pub (get @pubs :b)
@@ -148,7 +148,7 @@
 ;; 25 (W4): a cancelled run whose finally awaits a pending deferred: the await is refused
 ;; and the run ends with the refusal, [:complete r 2 [:opaque v]].
 (let [acc (atom []) sc (atom []) w (vworld acc) started (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           t (task (try (deliver started true) (await (core/deferred))
                        (finally (await d))))
@@ -168,7 +168,7 @@
 ;; (On cancellation entry, 25, the refusal is raised the same way but the run is already
 ;; settled as cancelled: it retires through :finalize without a :complete item.)
 (let [acc (atom []) sc (atom []) w (vworld acc) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           t (task (try :body (finally (await d))))]
       (prn :sample-25b-result (try (core/value t 2000 :timeout) (catch Exception e (ex-data e))))
@@ -187,7 +187,7 @@
       starts (atom 0)
       w (vworld acc {:executor ex})
       ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (core/await-op (fn [res _] (swap! starts inc) (res :ran))))]
       (core/cancel-task! t)
       (run-held!)
@@ -201,7 +201,7 @@
 ;; 26b: cancelled after its start: the op's on-cancel hook runs; the run settles promptly;
 ;; the world completes only after the op settled.
 (let [acc (atom []) sc (atom []) w (vworld acc) stop (promise) started (promise) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (core/await-op (fn [res _]
                                  (core/on-cancel! (fn [] (deliver stop true)))
                                  (deliver started true)
@@ -218,7 +218,7 @@
 ;; 26c: an op that resolved during its start (the run is done) but whose start still waits
 ;; for its stop hook: release cancels it and the world completes after the hook.
 (let [acc (atom []) sc (atom []) w (vworld acc) stop (promise) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (core/await-op (fn [res _]
                                  (core/on-cancel! (fn [] (deliver stop true)))
                                  (res :early)
@@ -233,7 +233,7 @@
 ;; 27 (W1): release with an unretired run (an offload that ignores interruption); the
 ;; world completes at that run's T13 retirement after the offload returns.
 (let [acc (atom []) sc (atom []) w (vworld acc) stop (promise) started (promise) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (core/offload (stubborn stop started)))]
       (deref started 2000 nil)
       (checkpoint! sc ws :running)
@@ -250,7 +250,7 @@
 ;; tracks. The observe and pin are refused (no new root after release; Z#40 allows the
 ;; write), c2 never runs, and the world completes after the slice.
 (let [acc (atom []) sc (atom []) w (vworld acc) seen (atom []) ws {:w w}]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 0)
           c2 (spin (* 10 (iv/get-new (track s))))
           attempt (fn [label f] (try (f) [label :accepted] (catch Exception e [label (ex-message e)])))

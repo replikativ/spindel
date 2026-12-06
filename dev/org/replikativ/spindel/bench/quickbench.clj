@@ -36,7 +36,7 @@
 
 (defn run [kind n warmup]
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [source (core/signal 0)
             roots (if (#{:commit :l0} kind) [] (graph kind source))
             seen (volatile! 0)
@@ -101,7 +101,7 @@
         input (volatile! 0)
         sink (volatile! nil)
         cb (fn [v err?] (when err? (throw v)) (vreset! sink v))]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 1)
             c (spin (* 2 (iv/get-new (track x))))
             _ (core/observe! c (fn [_ _]))
@@ -125,7 +125,7 @@
 
 (defn instr-per-update* [kind n]
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [source (core/signal 0)
             roots (graph kind source)
             cancels (mapv #(core/observe! % (fn [_ _])) roots)
@@ -142,7 +142,7 @@
 
 (defn fork-probe [size n]
   (let [w (core/world)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             cs (mapv (fn [_] (spin (iv/get-new (track x)))) (range size))
             _ (doseq [c cs] (core/observe! c (fn [_ _])))
@@ -162,7 +162,7 @@
   (let [w (core/world)
         pub (promise)]
     (core/install-handlers! w {:choose (fn [p] (deliver pub p))})
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (inc (core/savepoint :choose nil)))
             p (deref pub 1000 nil)
             run1 (fn [i] (let [c (core/instantiate p)] (core/activate! c i) (core/value (core/in-world c t))))]
@@ -179,7 +179,7 @@
                   :swap-scalar 0
                   :swap-map (zipmap (range 1000) (range))
                   (mapv #(hash-map :v %) (range 1000)))]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal initial)
             root (spin (iv/get-new (track s)))
             deliveries (volatile! 0)

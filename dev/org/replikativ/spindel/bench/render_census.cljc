@@ -19,7 +19,7 @@
              [(.-firstElementChild (.-body doc)) (browser/make-dom-discharge doc)])))
 
 (defn- cycle! [w source container discharge i]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [root (spin (el/div {:ref (fn [_] (fn [] nil))}
                              (str (iv/get-new (track source)))))
           {:keys [state unmount!]} (render/render! container root discharge)]
@@ -65,7 +65,7 @@
      ;; across GC, as in the JVM M4 regression, and witness the actual vnode.
      (let [w (core/world {:slice-ms nil})
            child (atom nil)
-           [ctl weak] (binding [core/*world* w]
+           [ctl weak] (core/with-world w
                         (let [root (spin (let [h (spin (el/span "child"))]
                                            (reset! child h)
                                            (let [vn (core/await h)] (el/div vn))))

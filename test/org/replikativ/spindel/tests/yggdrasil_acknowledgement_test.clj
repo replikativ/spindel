@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.yggdrasil-acknowledgement-test
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.tests.ygg-support :refer [caught close-world! dh-system done! root with-stores]]
             [org.replikativ.spindel.yggdrasil :as ygg]))
 
@@ -148,17 +149,17 @@
           failure (ex-info "creation journal unavailable" {})]
       (ygg/system parent "root")
       (register-cleanup-witness! outer "outer" events)
-      (with-redefs [core/fork! (fn [world opts]
-                                 (let [child (fork-world! world opts)]
-                                   (deliver engine-child child)
-                                   (when-not (deref finish-fork 5000 false)
-                                     (throw (ex-info "test did not release the fork" {})))
-                                   child))
-                    core/release-world! (fn [world]
-                                          (when (identical? world (deref engine-child 0 nil))
-                                            (deliver release-requested true)
-                                            (deref finish-release 10000 nil))
-                                          (release-world! world))]
+      (with-redefs [engine/fork! (fn [world opts]
+                                   (let [child (fork-world! world opts)]
+                                     (deliver engine-child child)
+                                     (when-not (deref finish-fork 5000 false)
+                                       (throw (ex-info "test did not release the fork" {})))
+                                     child))
+                    engine/release-world! (fn [world]
+                                            (when (identical? world (deref engine-child 0 nil))
+                                              (deliver release-requested true)
+                                              (deref finish-release 10000 nil))
+                                            (release-world! world))]
         (let [constructor (future
                             (try (ygg/fork! parent {:owner w :journal (fn [_] (throw failure))})
                                  (catch Throwable t t)))

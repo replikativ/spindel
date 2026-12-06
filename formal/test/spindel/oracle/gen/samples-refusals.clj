@@ -23,7 +23,7 @@
 ;;     the outer computation reruns and readopts it (`[:handle-new c]` then `[:create-comp r c ..]`).
 ;;     The forced collections also drop host handles no longer used (more handle-drop items).
 ;; 47  creations inside bodies: create-comp in a task body (owned by the run scope), create-link in a
-;;     task body (an aseq and a seq/amap over it), create-link in a computation body; link-demand
+;;     task body (an aseq and a seq/map over it), create-link in a computation body; link-demand
 ;;     and link-realize as the elements are read. No refusal.
 ;; 48  resources and the semaphore: timer, offload and external fire (resource-fire + resource-ack);
 ;;     an external cancelled while its operation ignores the cancel (cancel fn returns nil): its
@@ -72,7 +72,8 @@
 ;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-refusals.clj
 (ns samples-refusals
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :as core :refer [task spin await await-all track acquire!]]
+  (:require [org.replikativ.spindel.impl.engine :as impl]
+            [org.replikativ.spindel.core :as core :refer [task spin await await-all track acquire!]]
             [org.replikativ.spindel.seq :as aseq]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
@@ -97,7 +98,7 @@
   [w g]
   (let [lk (f w rw/W-LOCK)]
     (hs/lock! lk)
-    (try (g) (finally (hs/unlock! lk) (#'core/handoff! w)))))
+    (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn- validity [v] (verify/validity-projection v))
 
@@ -112,9 +113,9 @@
            wid (f w rw/ID)
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
-           rows (into {} (map (fn [[id row]] [id (#'core/peek-row w row)])) (get @seen wid))
+           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))
-           _ (when-let [o (#'core/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
+           _ (when-let [o (#'impl/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
        {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))
         :runs (long (or (f w rw/W-RUNS) 0))
@@ -139,12 +140,12 @@
         :owned-by (get @owners wid)
         :holders (into (sorted-map)
                        (keep (fn [[sid ^objects e]]
-                               (let [n (count (remove #'core/holder-dead? (aget e 0)))]
+                               (let [n (count (remove #'impl/holder-dead? (aget e 0)))]
                                  (when (pos? n) [sid n]))))
                        (some-> (f w rw/W-OWNED) hs/mentries))
         :comps (into (sorted-map)
                      (for [[id row0] live :when (= rw/T-COMP (f row0 rw/TYPE))
-                           :let [row (#'core/peek-row w row0)]]
+                           :let [row (#'impl/peek-row w row0)]]
                        [id {:epoch (f row rw/C-EPOCH) :done-epoch (f row rw/C-DONE-EPOCH)
                             :idle? (boolean (f row rw/C-IDLE)) :validity (validity (f row rw/C-VALIDITY))}]))}))))
 
@@ -165,7 +166,7 @@
 
 ;; 43
 (let [acc (atom []) sc (sidecar) w (vworld acc) kid (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1) d (core/deferred) m (core/mailbox) sem (core/semaphore 1)
           st (core/stream) h2 (core/signal 5) c (spin 7)
           t (task (await (core/deferred)))
@@ -180,7 +181,7 @@
           _ (checkpoint! sc ws :before)
           lk (f w rw/W-LOCK)
           n (atom 0)
-          q! (fn [g] (let [fu (future (binding [core/*world* w] (try (g) nil (catch Throwable e (ex-message e)))))]
+          q! (fn [g] (let [fu (future (core/with-world w (try (g) nil (catch Throwable e (ex-message e)))))]
                        (swap! n inc)
                        (when-not (wait-until #(= @n (queued w))) (prn :43-not-queued @n))
                        fu))]
@@ -201,7 +202,7 @@
                  (q! #(core/value-async c (fn [_ _])))]]
         (core/release-world! w)                  ; T21 first
         (hs/unlock! lk)
-        (#'core/process! w)
+        (#'impl/process! w)
         (prn :43-ops (mapv #(deref % 2000 :timeout) ops)))
       (prn :43-complete (mapv #(core/await-complete % 2000 :timeout) [effect hostfork w]))
       (checkpoint! sc ws :released)
@@ -210,7 +211,7 @@
 
 ;; 44
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [cell (clojure.core/atom nil)
           a (spin (await (clojure.core/deref cell)))
           b (spin (inc (await a)))
@@ -226,14 +227,14 @@
 
 ;; 45
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [gate (core/deferred)
           ts (loop [i 0 prev gate acc []]
                (if (= i 66) acc
                    (let [t (let [p prev] (task (await p)))] (recur (inc i) t (conj acc t)))))
           top (peek ts)
           ws {:w w}]
-      (prn :45-blocked (wait-until #(core/host-call! w (fn [] (#'core/blocked? w (#'core/row-of top) 0)))))
+      (prn :45-blocked (wait-until #(core/host-call! w (fn [] (#'impl/blocked? w (#'impl/row-of top) 0)))))
       (checkpoint! sc ws :blocked)
       (core/deliver! gate :go)
       (prn :45 (try-val top))
@@ -245,7 +246,7 @@
 
 ;; 46
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           d (core/deferred)
@@ -288,10 +289,10 @@
 
 ;; 47
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [t (task (let [c (spin 41)
                         xs (core/aseq [n 0] (when (< n 2) [n (inc n)]))
-                        ys (aseq/amap inc xs)
+                        ys (aseq/map inc xs)
                         [y0 nx] (await ys)
                         [y1 _] (await nx)]
                     [(await c) y0 y1]))
@@ -307,7 +308,7 @@
 
 ;; 48
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [sem (core/semaphore 1)
           cp (promise)
           t (task [(core/sleep 20)
@@ -342,7 +343,7 @@
 
 ;; 49
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [gate (core/deferred) slow (core/deferred)
           bad (task (await gate) (throw (ex-info "boom" {})))
           ok (task :ok)
@@ -362,7 +363,7 @@
 
 ;; 50
 (let [acc (atom []) sc (sidecar) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/signal 1)
           c (spin (* 2 (iv/get-new (track s))))
           stop (core/observe! c (fn [_ _]))

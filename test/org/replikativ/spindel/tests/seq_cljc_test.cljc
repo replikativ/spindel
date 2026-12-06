@@ -25,7 +25,7 @@
 ;; synchronous read would see it pending)
 (defn- in-world [f]
   (let [w (core/world {:slice-ms nil})]
-    (try (binding [core/*world* w] (f)) (finally (core/release-world! w)))))
+    (try (core/with-world w (f)) (finally (core/release-world! w)))))
 
 (deftest pull-sequences-realize-once
   (in-world
@@ -50,7 +50,7 @@
   (in-world
    #(let [s (core/stream)
           p (core/position s)
-          evens (as/into [] (as/afilter even? (as/amap inc p)))]
+          evens (as/into [] (as/filter even? (as/map inc p)))]
       (dotimes [i 6] (core/append! s i))
       (core/close! s)
       (is (= [2 4 6] (now evens)))
@@ -71,7 +71,7 @@
    #(let [bus (core/stream)
           p (ps/pub (core/position bus) :topic)
           a (now (ps/sub p :a))
-          r (as/into [] (as/amap :v a))]
+          r (as/into [] (as/map :v a))]
       (core/append! bus {:topic :a :v 1})
       (core/append! bus {:topic :b :v 2})
       (core/append! bus {:topic :a :v 3})

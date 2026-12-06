@@ -12,7 +12,7 @@
   (let [div (atom [])
         w (core/world {:verify? true :hook (verify/checking-hook div)})
         started (promise) interrupted (promise) go (promise)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [b (comb/blocking (fn [] (deliver started true)
                                (try (Thread/sleep 30000)
                                     (catch InterruptedException _

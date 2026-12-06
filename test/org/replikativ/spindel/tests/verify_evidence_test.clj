@@ -7,6 +7,7 @@
    production, rows-only and verify worlds."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
@@ -75,7 +76,7 @@
 
 (defn- write-outcome [opts mk]
   (let [w (core/world opts) watched (atom 0)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0) p (mk)]
         (add-watch s :w (fn [_ _ _ _] (swap! watched inc)))
         [(outcome #(do (core/write! s p) :accepted))
@@ -95,7 +96,7 @@
    cutoff compares them in every mode, as production does)."
   [opts mk]
   (let [w (core/world opts) made (atom []) seen (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (iv/get-new (track s)) (let [p (mk)] (swap! made conj p) p))]
         (core/observe! c (fn [v err?] (swap! seen conj (if err? [:err (ex-message v)] (index-of @made v)))))
@@ -122,7 +123,7 @@
    cleanup failure: what the task fails with."
   [opts mk cleanup-fails?]
   (let [w (core/world opts) e (mk)]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [t (task (try (throw e) (finally (when cleanup-fails? (throw (ex-info "cleanup" {}))))))
             r (try (core/value t 1000 ::timeout) (catch Throwable x x))]
         (if (identical? r e)
@@ -136,8 +137,8 @@
         (is (= (if cleanup-fails? ["lexical cleanup failed" true 1] :body-error) production))
         (is (= [production production production] all))))))
 
-(defn- ids [w] #(core/host-call! w (fn [] (core/intern-opaque! w %))))
-(defn- identity-ids [w] #(core/host-call! w (fn [] (core/intern-identity! w %))))
+(defn- ids [w] #(core/host-call! w (fn [] (engine/intern-opaque! w %))))
+(defn- identity-ids [w] #(core/host-call! w (fn [] (engine/intern-identity! w %))))
 
 (deftest value-ids-are-identities
   (let [w (core/world {:verify? true})
@@ -180,8 +181,8 @@
         refs (core/host-call! w
                               (fn []
                                 (let [h (core/deferred w)]
-                                  (core/intern-opaque! w {:nested [#{h} (list h)]})
-                                  (core/intern-opaque! w h)
+                                  (engine/intern-opaque! w {:nested [#{h} (list h)]})
+                                  (engine/intern-opaque! w h)
                                   [(java.lang.ref.WeakReference. h)])))]
     (verify/gc-settle! w)
     (is (every? #(nil? (.get ^java.lang.ref.WeakReference %)) refs))
@@ -195,7 +196,7 @@
   ;; T12: the raw result's identity, and for a current computation run the
   ;; cutoff's outcome; a task completion compares nothing
   (let [w (core/world {:verify? true}) seen (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             lazy (spin (track s) (map inc [1 2 3]))
             unequal (spin [(iv/get-new (track s))])
@@ -218,7 +219,7 @@
   ;; capture is adopted (:equal) though its ID differs; a different one is
   ;; :changed (a new task, no marker)
   (let [w (core/world {:verify? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (let [k (str "capture-" (min (iv/get-new (track s)) 1))]
                       [(await (spin k)) (await (task k))]))]
@@ -238,7 +239,7 @@
   ;; item keeps each object's identity and carries the channel separately
   (doseq [[mk ctl] [[core/closed-ex 2] [#(core/cancelled-ex :test) 1]]]
     (let [w (core/world {:verify? true}) seen (atom [])]
-      (binding [core/*world* w]
+      (core/with-world w
         (let [s (core/signal 0)
               c (spin (track s) (mk))]
           (core/observe! c (fn [v _] (swap! seen conj v)))
@@ -260,7 +261,7 @@
         mk (case payload
              :lazy #(lazy-seq (throw (ex-info "forced" {})))
              :equals #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {})))))]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [s (core/signal 0)
             c (spin (track s) (let [x (mk)] (swap! made conj x) x))]
         (core/observe! c (fn [v err?] (swap! seen conj [(index-of @made v) err?])))
@@ -295,14 +296,14 @@
                                      (when-not (identical? parent (core/processing-world))
                                        (deref parent-put 3000 :timeout)))
                                    id))]
-        (let [a (future (let [id (core/host-call! parent #(core/intern-identity! parent x))]
+        (let [a (future (let [id (core/host-call! parent #(engine/intern-identity! parent x))]
                           (deliver parent-put id)
                           id))
-              b (future (core/host-call! child #(core/intern-identity! child x)))
+              b (future (core/host-call! child #(engine/intern-identity! child x)))
               ia (deref a 5000 :timeout) ib (deref b 5000 :timeout)]
           (is (nat-int? ia))
           (is (= ia ib) "one ID for the object across the family")))
-      (is (= @parent-put (core/host-call! parent #(core/intern-identity! parent x))))
+      (is (= @parent-put (core/host-call! parent #(engine/intern-identity! parent x))))
       (finally (core/release-world! child) (core/release-world! parent)))))
 
 (deftest i15-witnesses-the-cache-of-before-the-completion
@@ -312,20 +313,20 @@
                                 [:delivery-receipts #(verify/delivery-coherence-hook nil) #(String. "same")]]]
     (let [w (core/world {:verify? true :hook (mk-hook)})
           raw (atom nil)
-          log! core/log-commit!
+          log! engine/log-commit!
           corrupt (fn [w item]
                     (when (and (= :complete (first item)) (= :equal (peek item)))
-                      (let [^objects run (#'core/processing-run*)]
+                      (let [^objects run (#'engine/processing-run*)]
                         (aset ^objects (aget run rw/R-OF) rw/C-RESULT @raw)))
                     (log! w item))]
-      (binding [core/*world* w]
+      (core/with-world w
         (let [s (core/signal 0)
               c (spin (track s) (let [x (body)] (reset! raw x) x))]
           (core/observe! c (fn [_ _]))
           (let [original (core/value c 1000 ::timeout)]
-            (with-redefs [core/log-commit! corrupt] (core/write! s 1))
+            (with-redefs [engine/log-commit! corrupt] (core/write! s 1))
             (let [entry (last (filter #(= :complete (first (:item %))) (verify/log w)))
-                  cid (aget ^objects (core/row-of c) rw/ID)
+                  cid (aget ^objects (engine/row-of c) rw/ID)
                   witness (get-in entry [:witnesses cid :result])]
               (testing label
                 (is (= :equal (peek (:item entry))))

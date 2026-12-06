@@ -18,7 +18,7 @@
 
 (deftest long-lived-task-awaiting-fresh-children
   (let [w (core/world {:verify-rows? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [mb (core/mailbox)
             n 300
             done (core/deferred)
@@ -44,7 +44,7 @@
 
 (deftest observed-computation-with-child-per-run
   (let [w (core/world {:verify-rows? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             parent (spin (let [v (iv/get-new (track x))]
                            (await (spin (inc v)))))
@@ -60,7 +60,7 @@
 
 (deftest unobserved-graph-is-reclaimed
   (let [w (core/world {:verify-rows? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)]
         (dotimes [_ 50]
           (let [a (spin (iv/get-new (track x)))
@@ -75,7 +75,7 @@
 (deftest release-world-reclaims-everything
   (let [w (core/world {:verify? true})
         released (atom [])]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [x (core/signal 0)
             c (spin (* 2 (iv/get-new (track x))))
             u (core/observe! c (fn [v err?] (when err? (swap! released conj v))))
@@ -92,7 +92,7 @@
   ;; §0 census: a dvergr-style loop creating a fresh computation, a deferred
   ;; and a timer per iteration stays at a constant row count.
   (let [w (core/world {:verify-rows? true})]
-    (binding [core/*world* w]
+    (core/with-world w
       (let [mb (core/mailbox)
             loop-task (task (loop [acc 0]
                               (let [m (take! mb)]
@@ -118,7 +118,7 @@
   (doseq [kind [:parallel :race :timeout]]
     (testing (name kind)
       (let [w (core/world {:verify-rows? true})]
-        (binding [core/*world* w]
+        (core/with-world w
           (dotimes [i 30]
             (case kind
               :parallel (core/value (comb/parallel (spin i) (spin :b)) 1000 ::timeout)

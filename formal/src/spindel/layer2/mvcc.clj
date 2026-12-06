@@ -1,6 +1,6 @@
 (ns ^:ansatz/lean spindel.layer2.mvcc
   "Layer 2, physical, MVCC representation (spec §8.1 \"Representation (MVCC, 2026-11-15)\",
-  `v2-fork-memory-design` §2, §7; engine `core.cljc` `preserve!`, `version-of`, `view`, `resolve-row`,
+  `v2-fork-memory-design` §2, §7; engine `impl/engine.cljc` `preserve!`, `version-of`, `view`, `resolve-row`,
   `peek-row`, `own-copy!`, `fork-world*`, `instance-world*`, `register-token!`, `prune-cell!`,
   `finish-token!`/`maybe-finish-token!`), kernel-checked (Init only). It replaced the model of the
   engine's earlier forward-map representation (`spindel.cow`, retired: in git history); the

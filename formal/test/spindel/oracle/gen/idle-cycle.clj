@@ -8,7 +8,7 @@
 (defn capture [dest]
   (let [w (s/world {:verify? true :slice-ms nil :hook (v/projecting-hook)})]
     (try
-      (binding [s/*world* w]
+      (s/with-world w
         (let [toggle (s/signal false)
               cached (atom nil)
               a (spin (if (iv/get-new (track toggle)) (await @cached) 17))

@@ -14,7 +14,7 @@
 ;; 18: a pull sequence of two elements read by two tasks: one realization per element, shared;
 ;; the second reader finds the realized links.
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [xs (aseq [n 0] (when (< n 2) [n (inc n)]))
           a (walk xs)
           b (walk xs)]
@@ -26,15 +26,15 @@
 ;; in the child it ends with ::forked at the child's first turn, the link stays unrealized and,
 ;; demanded by the child's copy of the reader, a new realizer starts there.
 (let [acc (atom []) w (vworld acc) gate (promise)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [xs (aseq [n 0] (when (< n 1) [(core/offload (fn [] (deref gate 5000 :late))) (inc n)]))
           r (task (first (await xs)))
           _ (core/value (core/signal 0) 200 nil)
           child (core/fork! w)]
-      (binding [core/*world* child] (core/value-async (core/in-world child r) (fn [_ _])))
+      (core/with-world child (core/value-async (core/in-world child r) (fn [_ _])))
       (Thread/sleep 100)
       (deliver gate :v)
-      (prn (core/value r 2000 :timeout) (binding [core/*world* child] (core/value (core/in-world child r) 2000 :timeout)))
+      (prn (core/value r 2000 :timeout) (core/with-world child (core/value (core/in-world child r) 2000 :timeout)))
       (Thread/sleep 100)
       (core/value (core/signal 0) 200 nil)
       (prn (dump! (str dir "log-sample-19-parent.edn") (verify/log w)))
@@ -44,7 +44,7 @@
 ;; 20: a stream read by a task in each world: appends after the fork go to the world that makes
 ;; them; each world closes its stream and its reader ends.
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [s (core/stream)
           _ (core/append! s :before)
           r (walk (core/position s))
@@ -55,7 +55,7 @@
       (core/append! cs :child)
       (core/close! s)
       (core/close! cs)
-      (prn (core/value r 2000 :timeout) (binding [core/*world* child] (core/value (core/in-world child r) 2000 :timeout)))
+      (prn (core/value r 2000 :timeout) (core/with-world child (core/value (core/in-world child r) 2000 :timeout)))
       (prn (dump! (str dir "log-sample-20-parent.edn") (verify/log w)))
       (prn (dump! (str dir "log-sample-20-child.edn") (verify/log child)))
       (prn :divergences @acc))))
@@ -63,7 +63,7 @@
 ;; 21: a reader cancelled while the element it demanded is being realized (the realizer awaits a
 ;; deferred): the realization continues (it belongs to the root scope) and a later reader gets it.
 (let [acc (atom []) w (vworld acc)]
-  (binding [core/*world* w]
+  (core/with-world w
     (let [d (core/deferred)
           xs (aseq [n 0] (when (< n 1) [(await d) (inc n)]))
           r1 (task (first (await xs)))
