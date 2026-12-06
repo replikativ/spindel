@@ -1770,6 +1770,8 @@
             (slot-fill! w a e res)))
         (invalidate! w e)))))
 
+(declare queue-host-reply!)
+
 (defn- fire-wait!
   "T9 on a wait edge: fills its activation's slot, or resolves the host
    promise; the edge is consumed (D2). `res`: the debtor's result unless
@@ -1785,7 +1787,7 @@
                     (== rw/ACT-PARKED (gl r rw/R-ACT)))
            (slot-fill! w cred e res)))
        (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
-         (aadd! (g w rw/W-CALLBACKS) [cb res]))))))
+         (queue-host-reply! w cb res))))))
 
 (defn- comp-run-cancelled!
   "The debtor side of cancelling `c`'s current run outside `live` (§3.3
@@ -1907,9 +1909,20 @@
   ;; the engine registered (an engine host wait, a built-in adapter's close
   ;; join): work another world, an owner or a blocking host wait depends
   ;; on. Callable as `f`.
-  #?@(:clj [clojure.lang.IFn (invoke [_] (f)) (invoke [_ x] (f x))]
-      :cljs [IFn (-invoke [_] (f)) (-invoke [_ x] (f x))]))
+  #?@(:clj [clojure.lang.IFn (invoke [_] (f)) (invoke [_ x] (f x)) (invoke [_ x y] (f x y))]
+      :cljs [IFn (-invoke [_] (f)) (-invoke [_ x] (f x)) (-invoke [_ x y] (f x y))]))
 #?(:clj (doseq [v [#'->EngineAfter]] (alter-meta! v assoc :no-doc true)))
+
+(defn- queue-host-reply!
+  "The reply `res` ([v err?]) of a host wait, for `(cb v err?)`. A blocking
+   host wait's (`value`'s `EngineAfter`, a promise delivery that runs no
+   user code) is delivered at once, as a `host-call!` reply is in its item:
+   never behind the turn's later items, user callbacks or actions. Any
+   other is queued as a host callback, a unit of the turn (H2)."
+  [w cb res]
+  (if (instance? EngineAfter cb)
+    (cb (nth res 0) (nth res 1))
+    (aadd! (g w rw/W-CALLBACKS) [cb res])))
 
 (defn- sub-after
   "The after-gate entry delivering subscription [live cb] once: engine work
@@ -7080,8 +7093,11 @@
     (throw (invalid-ex :host-call "host-call! while processing another world (B7): use send-world!"))
     :else
     ;; the reply is tagged: on CLJS anything can be thrown, nil and false too
+    ;; JVM: enqueued without inline turns (H2): the caller runs no turn,
+    ;; other work or user callbacks, it waits for its reply
     #?(:clj (let [p (promise)]
-              (ingress* w #(deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t]))) true)
+              (without-inline-turns
+               #(ingress* w (fn [] (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))) true))
               (let [[tag x] @p] (if (= :org.replikativ.spindel.core/threw tag) (throw x) x)))
        :cljs (let [box (volatile! :org.replikativ.spindel.core/none)]
                (ingress* w #(vreset! box (try [:org.replikativ.spindel.core/ok (f)] (catch :default t [:org.replikativ.spindel.core/threw t]))) true)
@@ -7092,7 +7108,8 @@
 (defn ^:no-doc host-call!
   "R5: runs `(f)` as a host item of `w` and returns its value. Inside `w`
    (its slice, item or callback) it runs at once. Elsewhere the JVM caller
-   waits outside the gate; a thread processing another world may not wait
+   waits outside the gate for the world's drainer to run it, running no
+   turn itself (H2); a thread processing another world may not wait
    (B7: use send-world!). On CLJS the item is processed synchronously; a
    world that is not inline cannot answer synchronously."
   [w f]
@@ -7438,27 +7455,27 @@
              ;; creation T21 refused never binds) and before E4 (a discarded
              ;; instance stays unborn)
              (g w rw/W-RELEASED)
-             (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
+             (queue-host-reply! w cb [(released-ex) true])
              (g w rw/W-UNBORN)
-             (aadd! (g w rw/W-CALLBACKS) [cb [(unborn-ex) true]])
+             (queue-host-reply! w cb [(unborn-ex) true])
              :else
              ;; read-only until it links an edge (SF4: no fork copy for a read)
              (let [x (handle-row w h)
                    d (row-view-of w h)]
                (cond
                  (consuming? d)
-                 (aadd! (g w rw/W-CALLBACKS) [cb [(invalid-ex :value "a host read of a mailbox or semaphore (Z#54)") true]])
+                 (queue-host-reply! w cb [(invalid-ex :value "a host read of a mailbox or semaphore (Z#54)") true])
                  (stream? d)
-                 (aadd! (g w rw/W-CALLBACKS) [cb [(stream-ex) true]])
+                 (queue-host-reply! w cb [(stream-ex) true])
                  (and (source? d) (not (deferred? d)))
-                 (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                 (queue-host-reply! w cb (debtor-result d))
                  :else
           ;; T22 allocates the host-wait edge first (the model's order); a
           ;; debtor that is settled consumes it at once, so no edge row is made.
                  (let [idle? (and (comp? d) (g d rw/C-IDLE))]
                    (if (and (not idle?) (settled? d))
                      (let [eid (alloc-id! w)]
-                       (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                       (queue-host-reply! w cb (debtor-result d))
                        (commit! w [:host-await (g d rw/ID) eid]))
                      (let [d (rv w x)
                            e (link-host-demand! w rw/EK-WAIT cb d)]
@@ -7481,18 +7498,25 @@
 #?(:clj
    (defn ^:no-doc value
      "Host read (H3), JVM only: blocks the calling host thread on a host
-      promise, outside the gate. Never call it inside a body (B7). With a
-      timeout, returns `timeout-val` when the result is not there in time."
+      promise, outside the gate. Never call it inside a body (B7). It runs no
+      turn itself: the read is enqueued for the world's drainer (H2), so a
+      caller occupying the world's executor waits for another of its
+      workers. With a timeout, returns `timeout-val` when the result is not
+      there in time."
      ([h] (value h nil nil))
      ([h timeout-ms timeout-val]
       (when (processing-run*) (throw (invalid-ex :host-call "blocking value inside a body (B7)")))
       ;; R7: a callback runs under the gate; waiting there would deadlock
       (when (holding-gate?) (throw (invalid-ex :host-call "blocking value while processing a world (B7)")))
       (let [p (promise)
-            unawait (value-async h (fn [v err?] (deliver p [v err?])))
+            ;; H2: registered without inline turns, so this thread never runs
+            ;; a turn, other work or user callbacks; the reply is delivered
+            ;; at once (`queue-host-reply!`), never behind user callbacks
+            unawait (without-inline-turns
+                     #(value-async h (EngineAfter. (fn [v err?] (deliver p [v err?])))))
             res (if timeout-ms (deref p timeout-ms :org.replikativ.spindel.core/timeout) @p)]
         (if (= :org.replikativ.spindel.core/timeout res)
-          (do (unawait) timeout-val)
+          (do (without-inline-turns unawait) timeout-val)
           (let [[v err?] res] (if err? (throw v) v)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -8544,7 +8568,7 @@
                       (when-not (contains? pending id)
                         (aadd! (g w rw/W-CALLBACKS) [cb nil id]))
                       (s! w rw/W-OBS-DELIVERIES (assoc pending id res)))
-                    (aadd! (g w rw/W-CALLBACKS) [cb res])))))))
+                    (queue-host-reply! w cb res)))))))
         (let [pins (g w rw/W-PINS)]
           (when (pos? (hs/msize pins))
             (doseq [[x n] (hs/mvals pins)] (dotimes [_ n] (ref-dec! w (rv w x))))
@@ -9188,7 +9212,8 @@
                       (deliver p (try [:org.replikativ.spindel.core/ok (f)] (catch Throwable t [:org.replikativ.spindel.core/threw t])))))]
          (require-world op lo)
          (admit-host-domain! lo false)
-         (ingress* lo item true)
+         ;; H2: without inline turns; the caller waits for the reply
+         (without-inline-turns #(ingress* lo item true))
          (let [[tag x] @p] (if (= :org.replikativ.spindel.core/threw tag) (throw x) x))))
      :cljs (host-call-for! op lo f)))
 

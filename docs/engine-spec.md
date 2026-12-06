@@ -1079,7 +1079,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     holds no gate does the same for its own operations.
     Such an operation is enqueued, handed to the world's drainer and returns
     without waiting for its item: it has queued-result semantics, the ones
-    of a non-inline world.
+    of a non-inline world. On the JVM, the blocking calls (`value`, the
+    `host-call!` clients and the two-world calls) always take this path,
+    whatever the world's or the thread's setting. Their caller runs no
+    turn and waits for its reply, as an opted-in `host-call!` client does
+    below.
     - **Condition:** this keeps turns off the caller because the world's
       executor runs handoffs asynchronously (the executor contract, Handoff
       below); an executor that refuses them gets the fallback runner.
@@ -1207,9 +1211,14 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       register nothing when the outcome is already announced: a world
       whose completion is announced (`await-complete`, which reads the
       announcement below), or a task of a completed world
-      (`await-joined`). Blocking `value`, `host-call!` and the two-world
-      calls still combine inline (H1): their caller may run queued work and
-      its after-gate actions before it returns.
+      (`await-joined`). On the JVM the blocking `value`, `host-call!` and
+      the two-world calls register the same way, without inline turns: a
+      blocking caller never runs a turn, other work or user callbacks; it
+      waits for its reply. The drainer delivers that reply where it is
+      known, as a promise delivery that runs no user code: `host-call!`'s
+      in its item, `value`'s when the read settles. It is never behind
+      the turn's later items, user callbacks or actions. CLJS
+      processes them synchronously, unchanged.
     - **Contract (completion is announced only after the terminal
       publication).** A world's complete mark is set under its gate once
       its runs, cleanup and owned worlds have retired, and on its own it
@@ -1262,7 +1271,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       registers there) while it occupies one of that executor's workers,
       unless the executor has capacity for one drain beyond all such
       waiting work: the scheduled drain may need the very worker the
-      waiting work holds. A
+      waiting work holds. A blocking host call (`value`, `host-call!`, a
+      two-world call, `await-complete`, `await-joined`) from a thread
+      occupying the world's executor waits for a worker of that executor:
+      it runs no turn itself. A
       single-worker executor (a one-thread fixed pool, a `ForkJoinPool` of
       parallelism 1) satisfies the executor contract above; with it, work
       that waits for its world strands the drain until the wait ends (a

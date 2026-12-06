@@ -1127,6 +1127,60 @@
         (deref releasing 5000 nil)
         (is (core/complete? c))))))
 
+(deftest a-blocking-value-never-runs-queued-work
+  ;; t1's value on A reads a signal. While the read is in its item, t2
+  ;; queues a host item that waits for a flag t1 sets only after value
+  ;; returns. value runs no turn: the drainer runs t2's item, and the
+  ;; reply was delivered before it, so t1 returns and sets the flag.
+  (let [a (core/world)
+        s (core/with-world a (core/signal 1))
+        _ (is (= 1 (core/value s 5000 ::timeout)))
+        orig-result @#'engine/debtor-result
+        armed (atom false)
+        latch (promise)
+        t2-saw (promise)
+        t2 (atom nil)]
+    (with-redefs [engine/debtor-result (fn [d]
+                                         (when (compare-and-set! armed true false)
+                                           (reset! t2 (future (engine/host! a (fn [] (deliver t2-saw (deref latch 3000 ::timeout)) nil))))
+                                           (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS))))))
+                                         (orig-result d))]
+      (reset! armed true)
+      (let [t0 (System/nanoTime)
+            v (core/value s 10000 ::timeout)
+            ms (/ (- (System/nanoTime) t0) 1e6)]
+        (deliver latch true)
+        (is (= 1 v))
+        (is (< ms 2000) (str "value returned without running t2's item (" ms " ms)"))
+        (is (true? (deref t2-saw 5000 ::none)) "t2's item saw the flag set after value returned")
+        (deref @t2 5000 nil)))))
+
+(deftest blocking-host-calls-keep-their-results-throws-and-order
+  (let [a (core/world)
+        log (atom [])]
+    (testing "results and throws"
+      (is (= 3 (core/host-call! a (fn [] (+ 1 2)))))
+      (is (nil? (core/host-call! a (fn [] nil))))
+      (is (= ::boom (try (core/host-call! a (fn [] (throw (ex-info "boom" {:k ::boom}))))
+                         (catch clojure.lang.ExceptionInfo e (:k (ex-data e)))))))
+    (testing "FIFO after host! from the same thread"
+      (dotimes [i 50]
+        (engine/host! a (fn [] (swap! log conj [:host i])))
+        (core/host-call! a (fn [] (swap! log conj [:call i]))))
+      (is (= (vec (mapcat (fn [i] [[:host i] [:call i]]) (range 50))) @log)))
+    (testing "value reads after a write from the same thread"
+      (let [s (core/with-world a (core/signal 0))]
+        (dotimes [i 20]
+          (core/write! s i)
+          (is (= i (core/value s 5000 ::timeout))))))
+    (testing "a two-world call (merge!)"
+      (let [s (core/with-world a (core/signal 1))
+            c (core/fork! a {:mergeable? true})]
+        (core/write! (core/in-world c s) 10)
+        (core/seal! c)
+        (is (true? (core/merge! a c)))
+        (is (= 10 (core/value s 5000 ::timeout)))))))
+
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
   ;; engine-lane entry of the batch (an EngineAfter, a world's handoff) runs
