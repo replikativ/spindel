@@ -333,3 +333,75 @@
     (is (nil? (core/deliver! d 1)))
     (is (= 1 (core/value d 2000 ::timeout)) "it commits later")
     (core/release-world! w)))
+
+;; ---------------------------------------------------------------------------
+;; Decisions on #451: a handle of another family throws at the call; IAtom
+;; interop reports a refusal decided during the call as its condition
+
+(defn- outcome [f]
+  (try (let [v (f)] [:returned v])
+       (catch clojure.lang.ExceptionInfo e [(:type (ex-data e)) (:reason (ex-data e))])))
+
+(deftest a-handle-of-another-family-throws-at-the-call
+  (let [a (vworld) b (vworld)
+        [s d mb st sem c] (core/with-world a [(core/signal 0) (core/deferred) (core/mailbox) (core/stream)
+                                              (core/semaphore 1) (spin 1)])
+        k (core/with-world a (task (await (core/deferred))))
+        before (count (verify/log b))
+        lineage [::core/invalid :lineage]]
+    (core/with-world b
+      (is (= (vec (repeat 13 lineage))
+             (core/value
+              (task [(outcome #(core/write! s 1)) (outcome #(reset! s 1)) (outcome #(swap! s inc))
+                     (outcome #(compare-and-set! s 0 1)) (outcome #(core/deliver! d 1)) (outcome #(d 1))
+                     (outcome #(core/post! mb 1)) (outcome #(core/append! st 1)) (outcome #(core/close! st))
+                     (outcome #(core/release-permit! sem)) (outcome #(core/rerun! c)) (outcome #(core/detach! k))
+                     (outcome #(core/swap-deltas! s (fn [v] [v nil])))])
+              2000 ::timeout))))
+    (is (empty? (filter #(#{:write :deliver :post :append :close :release :rerun :detach :refused-local} (first (:item %)))
+                        (drop before (verify/log b))))
+        "no command was submitted to b")
+    (is (= 0 (core/value s)) "a unchanged")
+    (core/release-world! a) (core/release-world! b)))
+
+(deftest iatom-interop-reports-a-decided-refusal
+  (let [w (vworld)
+        s (core/value (core/with-world w (task (core/signal 0))) 2000 ::timeout)]
+    ;; s was owned by the task's run scope: closed once the task retired
+    (is (wait-until #(false? (core/write! s 1))) "a write to the closed signal is refused")
+    (testing "decided during the call: the condition of its reason"
+      (is (= [::core/closed nil] (outcome #(reset! s 1))))
+      (is (= [::core/closed nil] (outcome #(swap! s inc))))
+      (is (= [::core/closed nil] (outcome #(core/swap-deltas! s (fn [v] [(inc v) nil])))))
+      (is (= [:returned false] (outcome #(compare-and-set! s 0 1))) "compareAndSet: false"))
+    (testing "the fork-cut relation (same family): refused in the item, reported by reset!"
+      (let [left (core/fork! w)
+            sl (core/signal left 0)
+            right (core/fork! w)]
+        (is (= [[:returned false] [::core/invalid :lineage] [::core/invalid :lineage] [:returned false]]
+               (core/value (core/with-world right
+                             (task [(outcome #(core/write! sl 1)) (outcome #(reset! sl 1))
+                                    (outcome #(swap! sl inc)) (outcome #(compare-and-set! sl 0 1))]))
+                           2000 ::timeout)))
+        (is (= 0 (core/value sl)))
+        (core/release-world! left) (core/release-world! right)))
+    (testing "queued: reset! returns the value, the write is decided as write! is"
+      (let [s2 (core/signal w 0)
+            [_ r] (held w 2 #(let [sealing (future (core/seal! w))]
+                               (is (wait-until (fn [] (= 1 (queued w)))))
+                               [sealing (future (reset! s2 7))]))]
+        (is (= 7 r))
+        (is (= [false :sealed] (vec (take 2 (last (entries w :write))))))
+        (is (= 0 (core/value s2)))
+        (core/unseal! w)))
+    (testing "decided inline while unbound: :unbound with its evidence"
+      (let [lk (rw/g w rw/W-LOCK)]
+        (hs/lock! lk)
+        (let [r (try (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
+                       (is (= 1 (queued w)))
+                       (try (reset! h 1) :returned (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                     (finally (hs/unlock! lk)))]
+          (#'engine/process! w)
+          (is (= [::core/invalid :unbound :write] ((juxt :type :reason :op) r)))
+          (is (vector? (:evidence r)) "verify mode: the probe's evidence"))))
+    (core/release-world! w)))

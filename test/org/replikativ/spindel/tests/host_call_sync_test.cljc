@@ -5,7 +5,7 @@
    at admission is refused :kind or :unbound in its item."
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
-            [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
 #?(:cljs
@@ -105,3 +105,27 @@
                        (core/value-async d (fn [v _]
                                              (is (= 1 v) "committed later")
                                              (finish w done)))))))))
+
+#?(:cljs
+   (deftest iatom-interop-on-cljs
+     ;; a refusal decided during the call throws its condition; a queued
+     ;; reset! returns the value; a bare swap! on a world that is not
+     ;; inline refuses before submission
+     (async done
+            (let [w (core/world {:verify? true})
+                  t (core/with-world w (task (core/signal 0)))
+                  kind (fn [f] (try (f) :returned (catch :default e (:type (ex-data e)))))]
+              (core/value-async t (fn [s _]
+                                    (later
+                                     (fn []
+                                       (is (false? (core/write! s 1)) "the task's signal closed with its scope")
+                                       (is (= ::core/closed (kind #(reset! s 1))))
+                                       (is (= ::core/closed (kind #(swap! s inc))))
+                                       (let [nw (core/world {:inline? false})
+                                             s2 (core/signal nw 0)]
+                                         (is (= 5 (reset! s2 5)) "queued: the value")
+                                         (is (= :not-synchronous (reason #(swap! s2 inc))))
+                                         (core/value-async s2 (fn [v _]
+                                                                (is (= 5 v) "the queued write committed, the swap never ran")
+                                                                (core/release-world! nw)
+                                                                (finish w done))))))))))))

@@ -108,10 +108,12 @@
    :host-item     #(outcome (fn [] (core/host-call! target (fn [] (engine/row-of (:s h))))))))
 
 (def ^:private command-refusals
-  "§4.4: a command decides a handle outside the world's lineage in its
-   item: refused, status false (a stamped `:lineage` diagnostic). reset!
-   keeps its IAtom contract and returns the value it was given."
-  {:write! false :reset! :accepted :deliver! false :invoke false :post! false
+  "§4.4: within one family a command decides a handle outside the world's
+   lineage (the fork-cut relation) in its item: refused, status false (a
+   stamped `:lineage` diagnostic). reset!, which cannot return a status,
+   throws the refusal it observed. A handle of another family throws at
+   the call."
+  {:write! false :deliver! false :invoke false :post! false
    :release-permit! false :append! false :close! false :rerun! false :detach! false})
 
 (defn- check-isolated [label run expected before-a before-b a-hs b-hs wrong]
@@ -131,7 +133,7 @@
     (is (= (map rid (vals ha)) (map rid (vals hb))) "the fixture: colliding row ids")
     (let [before-a (snapshot ha) before-b (snapshot hb)]
       (doseq [[label run] (concat (body-cases b ha) (host-handle-cases b ha))]
-        (check-isolated label run (get command-refusals label :lineage) before-a before-b ha hb wrong))
+        (check-isolated label run :lineage before-a before-b ha hb wrong))
       (testing "two-world host operations"
         (doseq [[label run expected]
                 [[:merge! #(let [c (core/fork! a {:mergeable? true})]

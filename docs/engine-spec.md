@@ -815,8 +815,10 @@ still queued, its kind is checked when the item runs.
 **Commands.** `write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`,
 `release-permit!`, `activate!` and `detach!` are commands: one host item
 each. Admission (wrong kind on a bound handle, a released handle or world, a
-sealed world, the B7 domain) is checked at the call and throws; nothing was
-submitted. The decision is made under the gate, and the call returns what
+sealed world, the B7 domain, a handle of another family: `:lineage`) is
+checked at the call and throws; nothing was submitted. Family identity is
+fixed data, checked without the gate; the fork-cut relation within one
+family is decided in the item. The decision is made under the gate, and the call returns what
 it observed of it:
 - `true`: the item committed during this call;
 - `false`: it was refused during this call, with no state change and a
@@ -833,8 +835,11 @@ outcome chooses confirmation at submission: it submits the command once
 from an item of the target world (`send-world!`, addressing the handle with
 `in-world`), where it decides inline. `host-call!` gives the same on a JVM
 host thread and on an inline CLJS world without a backlog. Handle interop
-keeps its contracts: `reset!`/`swap!` return the value, and `(d v)` returns
-`deliver!`'s status.
+keeps its contracts: `(d v)` returns `deliver!`'s status; `reset!`/`swap!`
+return the value, and a refusal decided during the call throws the
+condition of its reason (`::released`, `::sealed`, `::closed`, or
+`::invalid` with the reason), while a queued `reset!` is decided as
+`write!` is; `compare-and-set!` returns false on any refusal.
 
 *The probe.* The item examines its operand once, without side effects: no
 alias, no copy, no throw. It reads the cell's row pointer and released slot

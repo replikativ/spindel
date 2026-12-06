@@ -3494,7 +3494,7 @@
 ;; (set when the creating item commits), the source capsule (watches), handle
 ;; metadata and the alias's slot: the carrier of the generation it joined
 ;; (own rows), unbound, released, or nil (an inherited row's alias).
-(declare host-call! write! deliver! post! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
+(declare host-call! write! deliver! post! handle-reset! handle-swap! handle-claim! handle-watch! handle-unwatch! handle-watches)
 
 (deftype ^:no-doc Handle [^objects anchor ^objects cell row]
   ;; anchor: its world's W-ANCHOR, [world family], shared by all the world's
@@ -3522,12 +3522,12 @@
             clojure.lang.IDeref
             (deref [this] (value this))
             clojure.lang.IAtom
-            (reset [this v] (write! this v) v)
+            (reset [this v] (handle-reset! this v))
             (swap [this f] (handle-swap! this #(f %)))
             (swap [this f a] (handle-swap! this #(f % a)))
             (swap [this f a b] (handle-swap! this #(f % a b)))
             (swap [this f a b xs] (handle-swap! this #(apply f % a b xs)))
-            (compareAndSet [this o n] (handle-swap! this #(if (identical? % o) n %) (fn [old _] (identical? old o)) false))
+            (compareAndSet [this o n] (handle-swap! :swap this #(if (identical? % o) n %) (fn [old _] (identical? old o)) false true))
             clojure.lang.IRef
             (addWatch [this k f] (handle-watch! this k f) this)
             (removeWatch [this k] (handle-unwatch! this k) this)
@@ -3548,7 +3548,7 @@
              (-hash [this] (if (some? row)
                              (hash-combine (goog/getUid anchor) (goog/getUid row))
                              (goog/getUid this)))
-             IReset (-reset! [this v] (write! this v) v)
+             IReset (-reset! [this v] (handle-reset! this v))
              ISwap
              (-swap! [this f] (handle-swap! this #(f %)))
              (-swap! [this f a] (handle-swap! this #(f % a)))
@@ -6078,6 +6078,18 @@
     (processing-world*)
     (if (instance? Handle h) (handle-world h) (processing-world*))))
 
+(defn- command-world
+  "`world-of` for a command or IAtom operation on handle `h`, after the
+   family check (§4.4): a handle of another family is a programming error,
+   refused at the call with :org.replikativ.spindel.core/invalid :lineage, nothing submitted. Family
+   identity is fixed data, read without the gate; the fork-cut relation
+   within one family is decided in the item (the :lineage refusal)."
+  [op h]
+  (let [w (world-of h)]
+    (when-not (identical? (handle-family h) (g w rw/W-FAMILY))
+      (throw (invalid-ex :lineage (str (name op) ": the handle belongs to an unrelated family") {:op op})))
+    w))
+
 ;; ---------------------------------------------------------------------------
 ;; Host API
 
@@ -6297,7 +6309,7 @@
    world shut), nil queued and not decided during this call."
   [h v]
   (admit-kind! h :post)
-  (admit-change! (world-of h))
+  (admit-change! (command-world :post h))
   (gated (world-of h) (post-item! (processing-world*) h v)))
 
 (defn ^:no-doc semaphore
@@ -6316,7 +6328,7 @@
    not decided during this call."
   [h]
   (admit-kind! h :release)
-  (admit-change! (world-of h))
+  (admit-change! (command-world :release h))
   (gated (world-of h)
          (let [w (processing-world*)
                ev (command-evidence w)
@@ -6371,7 +6383,7 @@
    during this call."
   [h v]
   (admit-kind! h :deliver)
-  (admit-change! (world-of h))
+  (admit-change! (command-world :deliver h))
   (gated (world-of h) (deliver-item! (processing-world*) h v)))
 
 ;; ---------------------------------------------------------------------------
@@ -6559,7 +6571,7 @@
    queued and not decided during this call."
   [h v]
   (admit-kind! h :append)
-  (admit-change! (world-of h))
+  (admit-change! (command-world :append h))
   (gated (world-of h)
          (let [w (processing-world*)
                ev (command-evidence w)
@@ -6588,7 +6600,7 @@
   ([h] (close! h nil))
   ([h err]
    (admit-kind! h :close)
-   (admit-change! (world-of h))
+   (admit-change! (command-world :close h))
    (gated (world-of h)
           (let [w (processing-world*)
                 ev (command-evidence w)
@@ -6696,22 +6708,58 @@
      (when-not (gone? w x) (probed! w (receipt-commit! w [:write (g x rw/ID) [:opaque v]]) ev))
      old)))
 
-(defn- write-d!
-  "T2 with the write's deltas (nil when unknown)."
+(deftype ^:no-doc Refusal [op reason data])
+#?(:clj (doseq [v [#'->Refusal]] (alter-meta! v assoc :no-doc true)))
+
+(defn- refused
+  "`refuse-command!`, keeping the decision for IAtom interop, which cannot
+   return a status: a Refusal of `op` with its reason and diagnostic data."
+  [w reason ev item operand op]
+  (refuse-command! w reason ev item operand)
+  (Refusal. op reason (cond-> {:row (operand-id operand)} ev (assoc :evidence (aget ^objects ev 2)))))
+
+(defn- refusal-ex
+  "IAtom interop (§4.4): a refusal decided during the call, as the typed
+   condition of its reason."
+  [^Refusal r]
+  (let [reason (.-reason r)]
+    (case reason
+      :released (released-ex)
+      :released-handle (released-ex "handle released" {:reason :released-handle} nil)
+      :sealed (sealed-ex)
+      :closed (closed-ex)
+      (invalid-ex reason (str (name (.-op r)) ": refused (" (name reason) ")") (assoc (.-data r) :op (.-op r))))))
+
+(defn- write-d*
+  "T2 with the write's deltas (nil when unknown): true committed, a Refusal
+   decided during this call, nil queued."
   [h v ds]
   (admit-kind! h :write)
-  (admit-change! (world-of h))
+  (admit-change! (command-world :write h))
   (gated (world-of h)
          (let [w (processing-world*)
                ev (command-evidence w)
                o (or (shut-reason w true) (probe w h :write ev))]
            (cond
-             (keyword? o) (refuse-command! w o ev #(vector :write % [:opaque v]) h)
-             (closed? (peek-row w o)) (refuse-command! w :closed ev #(vector :write % [:opaque v]) o)
+             (keyword? o) (refused w o ev #(vector :write % [:opaque v]) h :write)
+             (closed? (peek-row w o)) (refused w :closed ev #(vector :write % [:opaque v]) o :write)
              :else
              (let [x (rv w o)]
                (notify-watches! w (g x rw/ID) h (write-row! w x v ds ev) v)
                true)))))
+
+(defn- write-d!
+  "T2 with the write's deltas: the command's status (§4.4)."
+  [h v ds]
+  (let [r (write-d* h v ds)] (if (instance? Refusal r) false r)))
+
+(defn- handle-reset!
+  "reset! on a signal or cell (IAtom): the value. A refusal decided during
+   the call throws its condition (§4.4); a queued write returns the value
+   and is decided as `write!` is (a refused journal entry)."
+  [h v]
+  (let [r (write-d* h v nil)]
+    (if (instance? Refusal r) (throw (refusal-ex r)) v)))
 
 (defn ^:no-doc write!
   "T2: `version += 1`, fire dep edges and deliver observe edges (§4.5.1).
@@ -6738,7 +6786,7 @@
    unbound handle turns out not to be a computation."
   [h]
   (admit-kind! h :rerun)
-  (let [w (world-of h)]
+  (let [w (command-world :rerun h)]
     (admit-change! w)
     (admit-world! w)
     (gated w
@@ -7194,24 +7242,40 @@
    records unknown deltas (§4.4) and, as a plain swap! does, replaces the
    nested write's value."
   ([h f] (handle-swap! h f (fn [_ n] n) false))
-  ([h f ret deltas?] (handle-swap! :swap h f ret deltas?))
-  ([op h f ret deltas?]
+  ([h f ret deltas?] (handle-swap! :swap h f ret deltas? false))
+  ([op h f ret deltas?] (handle-swap! op h f ret deltas? false))
+  ([op h f ret deltas? cas?]
    (admit-kind! h op)
-   (host-call! (world-of h)
-               #(let [x (require-row-kind op (row-of h))
-                      old (g x rw/X-VALUE)
-                      ver (gl x rw/VERSION)
-                      result (f old)]
-                  (when (and deltas?
-                             (not (and (vector? result)
-                                       (= 2 (count result))
-                                       (let [ops (nth result 1)]
-                                         (or (nil? ops) (vector? ops))))))
-                    (throw (invalid-ex :delta (str (name op) " expects the updater to return [new ops], ops nil or a vector")
-                                       {:op op :expected '[new ops-or-nil]})))
-                  (let [n (if deltas? (nth result 0) result)]
-                    (write-d! h n (when (and deltas? (== ver (gl x rw/VERSION))) (nth result 1)))
-                    (ret old n))))))
+   (host-call! (command-world op h)
+               #(let [w (processing-world*)
+                      ev (command-evidence w)
+                      o (or (shut-reason w true) (probe w h op ev))]
+                  (if (keyword? o)
+                    ;; decided before f runs (§4.4 probe): the refused write
+                    (let [r (refused w o ev (fn [id] [:write id [:opaque nil]]) h :write)]
+                      (if cas? false (throw (refusal-ex r))))
+                    (let [x (peek-row w o)
+                          old (g x rw/X-VALUE)
+                          ver (gl x rw/VERSION)
+                          result (f old)]
+                      (when (and deltas?
+                                 (not (and (vector? result)
+                                           (= 2 (count result))
+                                           (let [ops (nth result 1)]
+                                             (or (nil? ops) (vector? ops))))))
+                        (throw (invalid-ex :delta (str (name op) " expects the updater to return [new ops], ops nil or a vector")
+                                           {:op op :expected '[new ops-or-nil]})))
+                      (let [n (if deltas? (nth result 0) result)
+                            ;; f may have written the source: its deltas then
+                            ;; describe a replaced value (unknown)
+                            ds (when (and deltas? (== ver (gl (peek-row w o) rw/VERSION))) (nth result 1))
+                            ;; the write runs inline (this item holds the
+                            ;; gate): decided now. A refusal throws its
+                            ;; condition; compareAndSet answers false
+                            r (write-d* h n ds)]
+                        (cond (not (instance? Refusal r)) (ret old n)
+                              cas? false
+                              :else (throw (refusal-ex r))))))))))
 
 (defn ^:no-doc swap-deltas!
   "Update a signal or cell in one host item. f receives its plain value
@@ -8578,7 +8642,7 @@
   [h s]
   (require-body!)
   (admit-kind! h :detach)
-  (let [w (world-of h)]
+  (let [w (command-world :detach h)]
     (gated w
            (let [w (processing-world*)
                  ev (command-evidence w)
