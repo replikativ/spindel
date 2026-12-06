@@ -36,9 +36,9 @@
 ;; Re-export protocols from deltaable.protocols
 ;; =============================================================================
 
-(def PDeltaable proto/PDeltaable)
-(def PWrapDeltaable proto/PWrapDeltaable)
-(def PUnwrapDeltaable proto/PUnwrapDeltaable)
+(def ^:no-doc PDeltaable proto/PDeltaable)
+(def ^:no-doc PWrapDeltaable proto/PWrapDeltaable)
+(def ^:no-doc PUnwrapDeltaable proto/PUnwrapDeltaable)
 
 ;; =============================================================================
 ;; Re-export constructors and helpers from sub-namespaces
@@ -48,12 +48,12 @@
 (def remove-at dvec/remove-at)
 (def insert-at dvec/insert-at)
 (def move-to dvec/move-to)
-(def filter-vec dvec/filter-vec)
-(def find-index dvec/find-index)
-(def update-first-where dvec/update-first-where)
-(def update-by-key dvec/update-by-key)
+(def ^:no-doc filter-vec dvec/filter-vec)
+(def ^:no-doc find-index dvec/find-index)
+(def ^:no-doc update-first-where dvec/update-first-where)
+(def ^:no-doc update-by-key dvec/update-by-key)
 (def deltaable-map dmap/deltaable-map)
-(def deltaable-map-with-deltas dmap/deltaable-map-with-deltas)
+(def ^:no-doc deltaable-map-with-deltas dmap/deltaable-map-with-deltas)
 (def deltaable-set dset/deltaable-set)
 
 ;; =============================================================================
@@ -90,7 +90,9 @@
        "Deref returns the wrapped value"
        v)))
 
-(defn deltaable-value
+#?(:clj (doseq [v [#'->DeltaableValue #'map->DeltaableValue]] (alter-meta! v assoc :no-doc true)))
+
+(defn ^:no-doc deltaable-value
   "Create a DeltaableValue wrapper for simple values.
 
    This is used for numbers, strings, keywords, etc. that don't have
@@ -119,7 +121,7 @@
 
 ;; Helper Functions
 
-(defn has-deltas?
+(defn ^:no-doc has-deltas?
   "Returns true if value has non-empty structural deltas.
 
    Returns false for:
@@ -129,7 +131,7 @@
   [x]
   (seq (proto/get-deltas x)))
 
-(defn unwrap
+(defn ^:no-doc unwrap
   "Unwrap a deltaable value to get the raw value.
 
    For DeltaableValue: returns the wrapped value
@@ -235,7 +237,7 @@
   nil
   (wrap-deltaable [_] nil))
 
-(defn wrap-nested
+(defn ^:no-doc wrap-nested
   "DEPRECATED: Shallow wrapping doesn't need wrap-nested anymore.
 
    This function is kept for backwards compatibility but now just
@@ -246,7 +248,7 @@
   [x path]
   (proto/wrap-deltaable x))
 
-(defn clear-deltas
+(defn ^:no-doc clear-deltas
   "Return a copy of deltaable collection with deltas cleared (O(1) operation).
 
    This creates a new deltaable with the same inner value but empty delta vector.
@@ -308,7 +310,7 @@
 ;; Delta Transducers - Transform delta streams
 ;; =============================================================================
 
-(defn map-delta
+(defn ^:no-doc map-delta
   "Delta transducer that transforms values in deltas.
 
    Applies f to:
@@ -337,7 +339,7 @@
                          (update :old-value f))
              :remove delta))))))
 
-(defn filter-delta
+(defn ^:no-doc filter-delta
   "Delta transducer that filters deltas with enter/exit semantics.
 
    Uses :old-value to determine if items entered or exited the filter:
@@ -399,7 +401,7 @@
              :else
              result)))))))
 
-(defn remove-delta
+(defn ^:no-doc remove-delta
   "Delta transducer that removes deltas - inverse of filter-delta.
 
    Equivalent to (d/filter-delta (complement pred))
@@ -409,7 +411,7 @@
   [pred]
   (filter-delta (complement pred)))
 
-(defn keep-delta
+(defn ^:no-doc keep-delta
   "Delta transducer that transforms and filters in one step.
 
    Applies f to values, keeps only non-nil results.
@@ -581,7 +583,7 @@
              (update-in coll ks #(apply-at op % (peek path) delta)))))
        (throw (delta-ex op "unknown delta op"))))))
 
-(defn transduce-deltas
+(defn ^:no-doc transduce-deltas
   "Transduce deltas through xf and apply to initial collection.
 
    Like clojure.core/transduce but specialized for delta streams:
@@ -603,7 +605,7 @@
    (fn [deltas]
      (transduce-deltas xf init deltas))))
 
-(defn merge-deltas
+(defn ^:no-doc merge-deltas
   "Merge multiple delta sequences into one.
 
    Concatenates delta sequences in order. Useful for combining
@@ -614,7 +616,7 @@
   [& delta-seqs]
   (apply concat delta-seqs))
 
-(defn compact-deltas
+(defn ^:no-doc compact-deltas
   "Compact a sequence of deltas by removing redundant operations.
 
    Optimizations:

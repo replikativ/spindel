@@ -35,16 +35,17 @@
    to the second leg's old one, or both legs were delivered from one source
    in one world and the versions meet. Equal endpoints are not enough.
    Otherwise the composed deltas are unknown. The token is not part of
-   equality, printing or lookup."
+   equality, printing or lookup. The types, factories and fields are not API, and
+   `PInterval` is not an extension point (its readers are)."
   (:require [org.replikativ.spindel.incremental.algebra :as a]
             [org.replikativ.spindel.incremental.deltaable :as d]))
 
-(defprotocol PInterval
+(defprotocol ^:no-doc PInterval
   (get-old [this] "Return the old endpoint, or nil when absent.")
   (get-new [this] "Return the new endpoint.")
   (get-deltas [this] "Return the recorded operations or algebra delta, or nil if unknown.")
-  (has-deltas? [this] "Whether the interval carries effective operations.")
-  (commit [this] "Advance an interval's baseline to its new endpoint (keeping its source token)."))
+  (^:no-doc has-deltas? [this] "Whether the interval carries effective operations.")
+  (^:no-doc commit [this] "Advance an interval's baseline to its new endpoint (keeping its source token)."))
 
 (def ^:private missing #?(:clj (Object.) :cljs (js-obj)))
 
@@ -185,6 +186,8 @@
        (-write writer (print-tag i))
        (pr-writer (print-fields i) writer opts))))
 
+#?(:clj (doseq [v [#'->Interval #'->TypedInterval]] (alter-meta! v assoc :no-doc true)))
+
 (defn interval
   "Create a shallow interval. The one-argument form has no old endpoint."
   ([new-value] (Interval. missing new-value nil nil nil nil))
@@ -217,7 +220,7 @@
     (typed-interval? x) (not (identical? missing (.-old-value ^TypedInterval x)))
     :else false))
 
-(defn as-interval
+(defn ^:no-doc as-interval
   "Coerce to an interval. Raw values have no old endpoint. Deltaable
    collections expose their shallow operation log and current value."
   [x]
@@ -265,7 +268,7 @@
   [i]
   (and (baseline? i) (not= (get-old i) (get-new i))))
 
-(defn static?
+(defn ^:no-doc static?
   "Whether the value has neither a baseline nor effective operations."
   [i]
   (and (not (baseline? i)) (not (has-deltas? i))))
@@ -296,7 +299,7 @@
                   (let [v (:version acc)]
                     (and (some? v) (= v (:old-version next)))))))))
 
-(defn as-interval-with-old
+(defn ^:no-doc as-interval-with-old
   "Describe current relative to prev's new endpoint. A nil prev supplies no
    baseline. `current` is kept only when it starts at prev's new endpoint
    (`matches-baseline?`) across a D-V3 junction; otherwise it is diffed (a
@@ -316,7 +319,7 @@
           (identical? old new) (unchanged new)
           :else (interval old new [{:delta :replace :old-value old :value new}]))))))
 
-(defn derive-interval
+(defn ^:no-doc derive-interval
   "Create a shallow output interval based on the previous output, when present."
   [prev-output new-value deltas]
   (if (some? prev-output)
