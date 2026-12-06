@@ -10,9 +10,18 @@
    - results: each thread is the only writer of the forks it made, so a
      read of such a fork returns the thread's last write (or the value the
      fork inherited), also after merges;
-   - a callback runs only while its own world is processed;
+   - a callback runs only while its own world is processed; at the end of
+     each round, for each pair of families, a callback of one writes a unique
+     value into a mirror signal of the other: it arrives there, and the
+     mirror's same-ID counterpart in the callback's own family is unchanged;
    - after the release every world completes, keeps no row (`:verify-rows?`
      registry) and every root's version index is empty.
+
+   The families' signals start from distinct values, and their IDs collide
+   (checked). One deadline bounds a round, teardown included: a deadlock or a
+   stuck worker or teardown ends the round at once, before any census (which
+   would wait for a held gate), with the stacks of the threads involved, and
+   no further round runs.
 
    `run-rounds` is the recorded stress (`(run-rounds 2000 {})` from a REPL);
    the suite runs a bounded number of rounds."
@@ -33,6 +42,9 @@
   (when (instance? clojure.lang.ExceptionInfo e)
     (let [d (ex-data e)]
       (or (:spindel/invalid d) (when (:spindel/released d) :released) (when (:spindel/sealed d) :sealed)))))
+
+(defn- init [i] [:init i])
+(defn- mirror-init [i] [:mirror i])
 
 (defn- worker
   "One thread's random operations. `own` maps each world the thread made to
@@ -63,7 +75,7 @@
             (let [i (if (and w (.nextBoolean rnd)) family (.nextInt rnd nfam))
                   parent (if (and w (= i family) (.nextBoolean rnd)) w (roots i))
                   owner (pick (same i))
-                  inherited (if (identical? parent (roots i)) 0 (:value (own parent)))
+                  inherited (if (identical? parent (roots i)) (init i) (:value (own parent)))
                   c (guard :fork #(core/fork! parent {:mergeable? true :owner owner}))]
               (if (= ::failed c)
                 (recur (inc k) own n)
@@ -149,8 +161,12 @@
                            (outcome #(core/fork! w {:owner b}))]]
               (when-not (every? #{:lineage} results) (fail! [:cross-family results]))
               (tally! :cross-family)
-              (let [r (read-of w family)]
-                (when (not= value r) (fail! [:after-cross-family value r])))
+              ;; both operands unchanged
+              (let [r (read-of w family)
+                    expected-b (if (identical? b (roots j)) (init j) (:value (own b)))
+                    rb (read-of b j)]
+                (when (not= value r) (fail! [:after-cross-family value r]))
+                (when (not= expected-b rb) (fail! [:after-cross-family-other expected-b rb])))
               (recur (inc k) own n))))))))
 
 (defn- empty-index? [w] (= {:cells 0 :listed 0 :versions 0} (:token-index (diag/census w))))
@@ -161,60 +177,132 @@
   [f]
   (loop [n 0] (cond (f) true (> n 100) false :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))
 
+(defn- row-id [h] (aget ^objects (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0) 0))
+
+(defn- stacks [threads]
+  (mapv (fn [^Thread t] {:thread (.getName t) :state (str (.getState t))
+                         :stack (mapv str (take 25 (.getStackTrace t)))})
+        threads))
+
+(defn- within
+  "Runs `f` on a daemon thread until `deadline` (nanoTime): its value, or
+   {:abort what :stacks ..} when it is not done in time or throws."
+  [what deadline f]
+  (let [[t p] (daemon f)
+        v (deref p (max 1 (quot (- deadline (System/nanoTime)) 1000000)) ::late)]
+    (cond (= ::late v) {:abort what :stacks (stacks [t])}
+          (instance? Throwable v) {:abort what :thrown (str v)}
+          :else v)))
+
+(defn- callback-crossing
+  "For each pair of families i != j: a callback of a fork of i writes a unique
+   value into j's mirror signal in a fork of j. It arrives there (waited for),
+   and the same-ID mirror in i's fork, j's signal and i's other mirror keep
+   their values. Returns the failures."
+  [seed roots sigs mirrors deadline]
+  (let [n (count roots)]
+    (into []
+          (for [i (range n) j (range n) :when (not= i j)
+                :let [fi (core/fork! (roots i))
+                      tj (core/fork! (roots j))
+                      u [:crossing seed i j]
+                      unobserve (core/observe! (core/in-world fi (sigs i))
+                                               (fn [v _] (when (= u v) (core/write! (core/in-world tj (mirrors j)) v))))
+                      _ (core/write! (core/in-world fi (sigs i)) u)
+                      until (min deadline (+ (System/nanoTime) 10000000000))
+                      arrived (loop []
+                                (let [v (core/value (core/in-world tj (mirrors j)) 5000 ::timeout)]
+                                  (cond (= u v) true
+                                        (> (System/nanoTime) until) v
+                                        :else (do (Thread/sleep 1) (recur)))))
+                      foreign (core/value (core/in-world fi (mirrors i)) 5000 ::timeout)
+                      other (core/value (core/in-world tj (sigs j)) 5000 ::timeout)]
+                f (do (unobserve)
+                      (core/release-world! fi)
+                      (core/release-world! tj)
+                      [(when-not (true? arrived) [:crossing-lost i j arrived])
+                       (when (not= (mirror-init i) foreign) [:crossing-foreign-mirror i j foreign])
+                       (when (not= (init j) other) [:crossing-other-signal i j other])])
+                :when f]
+            f))))
+
 (defn- run-workers
-  "Runs the workers, then releases every world, forks first. Returns what
-   failed, holding no world: the forks' tokens can then be collected."
-  [seed {:keys [threads] :as opts} roots sigs mirrors]
-  (let [all-own (atom [])
-        wrong (atom [])
-        failures (atom [])
-        fail! (fn [x] (swap! failures conj x))
-        rnd (Random. seed)
+  "Runs the workers until `deadline`; nil, or the failure that ends the round
+   (a deadlock or a stuck worker), checked before any world is touched."
+  [seed {:keys [threads] :as opts} roots sigs mirrors all-own wrong fail! deadline]
+  (let [rnd (Random. seed)
         workers (vec (for [_ (range threads)]
                        (let [s (.nextLong rnd)]
                          (daemon #(do (worker s opts roots sigs mirrors all-own wrong fail!) :done)))))
-        results (mapv (fn [[_ p]] (deref p 60000 ::stuck)) workers)
+        results (mapv (fn [[_ p]] (deref p (max 1 (quot (- deadline (System/nanoTime)) 1000000)) ::stuck)) workers)
         dl (.findDeadlockedThreads (ManagementFactory/getThreadMXBean))
-        stuck (count (filter #{::stuck} results))
-        thrown (filterv #(instance? Throwable %) results)]
+        stuck (count (filter #{::stuck} results))]
     (if (or dl (pos? stuck))
-      {:deadlock (some-> dl seq vec) :stuck stuck}
-      (let [worlds (into (vec roots) @all-own)
-            left (mapv (fn [w] [w (core/release-world! w)]) (rseq worlds))
-            incomplete (count (remove #(true? (core/await-complete % 10000 false)) worlds))
-            rows (into {} (keep (fn [[w f]] (let [n (f)] (when (and n (pos? n)) [(core/world-id w) n])))) left)]
-        (reset! all-own nil)
-        (when (or (seq @failures) (seq @wrong) (seq thrown) (pos? incomplete) (seq rows))
-          {:failures (vec (take 5 @failures)) :wrong (vec (take 5 @wrong))
-           :thrown (mapv str thrown) :incomplete incomplete :rows-left rows})))))
+      {:abort :workers :deadlock (some-> dl seq vec) :stuck stuck
+       :stacks (stacks (map first workers))}
+      (doseq [r results :when (instance? Throwable r)] (fail! [:thrown (str r)])))))
+
+(defn- teardown
+  "The crossing check, then the release of every world, forks first: what
+   failed. Holds no world afterwards."
+  [seed roots sigs mirrors all-own deadline]
+  (let [crossing (callback-crossing seed roots sigs mirrors deadline)
+        worlds (into (vec roots) @all-own)
+        left (mapv (fn [w] [w (core/release-world! w)]) (rseq worlds))
+        incomplete (count (remove #(true? (core/await-complete % 10000 false)) worlds))
+        rows (into {} (keep (fn [[w f]] (let [n (f)] (when (and n (pos? n)) [(core/world-id w) n])))) left)]
+    (reset! all-own nil)
+    (when (or (seq crossing) (pos? incomplete) (seq rows))
+      {:crossing crossing :incomplete incomplete :rows-left rows})))
 
 (defn round
   "One round with fresh roots; nil when every check passed, else a map of
-   what failed."
-  [seed {:keys [families] :or {families 2} :as opts}]
+   what failed (with :abort when the round could not finish in time)."
+  [seed {:keys [families round-ms] :or {families 2 round-ms 120000} :as opts}]
   (let [opts (merge {:ops 60 :threads 4} opts)
+        deadline (+ (System/nanoTime) (* round-ms 1000000))
         roots (vec (repeatedly families #(core/world {:verify-rows? true})))
-        sigs (mapv #(core/with-world % (core/signal 0)) roots)
-        mirrors (mapv #(core/with-world % (core/signal 0)) roots)
-        failed (run-workers seed opts roots sigs mirrors)]
-    (if (:deadlock failed)
-      (assoc failed :seed seed)
-      ;; the roots' version indexes empty once every fork's token ended
-      (let [indexes (mapv #(if (or (empty-index? %) (collected-eventually? (fn [] (empty-index? %))))
-                             :empty
-                             (:token-index (diag/census %)))
-                          roots)]
-        (when (or failed (not-every? #{:empty} indexes))
-          (assoc failed :seed seed :indexes indexes))))))
+        sigs (vec (map-indexed (fn [i r] (core/with-world r (core/signal (init i)))) roots))
+        mirrors (vec (map-indexed (fn [i r] (core/with-world r (core/signal (mirror-init i)))) roots))
+        all-own (atom [])
+        wrong (atom [])
+        failures (atom [])
+        fail! (fn [x] (swap! failures conj x))
+        aligned (when-not (and (apply = (map row-id sigs)) (apply = (map row-id mirrors)))
+                  [:ids-not-aligned (mapv row-id sigs) (mapv row-id mirrors)])
+        stalled (run-workers seed opts roots sigs mirrors all-own wrong fail! deadline)
+        torn (when-not stalled (within :teardown deadline #(teardown seed roots sigs mirrors all-own deadline)))
+        ;; the roots' version indexes empty once every fork's token ended
+        indexes (when-not (or stalled (:abort torn))
+                  (within :index deadline
+                          (fn [] (mapv #(if (or (empty-index? %) (collected-eventually? (fn [] (empty-index? %))))
+                                          :empty
+                                          (:token-index (diag/census %)))
+                                       roots))))]
+    (cond
+      stalled (assoc stalled :seed seed :failures (vec (take 5 @failures)))
+      (:abort torn) (assoc torn :seed seed)
+      (:abort indexes) (assoc indexes :seed seed)
+      (or aligned (seq @failures) (seq @wrong) torn (not-every? #{:empty} indexes))
+      (merge torn {:seed seed :aligned aligned :failures (vec (take 5 @failures)) :wrong (vec (take 5 @wrong))
+                   :indexes indexes}))))
 
 (defn run-rounds
   "`n` rounds from `seed`: {:rounds n :failed [..] :tally {operation count}}."
   ([n opts] (run-rounds n 20261206 opts))
   ([n seed opts]
    (let [tally (atom {})
-         failed (into [] (keep #(round (+ seed %) (assoc opts :tally tally))) (range n))]
+         ;; a round that could not finish leaves threads or gates behind: no further round
+         failed (reduce (fn [failed i]
+                          (if-let [f (round (+ seed i) (assoc opts :tally tally))]
+                            (cond-> (conj failed f) (:abort f) reduced)
+                            failed))
+                        [] (range n))]
      {:rounds n :failed failed :tally (into (sorted-map-by #(compare (str %1) (str %2))) @tally)})))
 
 (deftest concurrent-multi-world-operations-across-two-families
-  (let [{:keys [failed]} (run-rounds 12 {:threads 4 :ops 60})]
-    (is (empty? failed) (str "failed rounds: " (take 2 failed)))))
+  (let [{:keys [failed tally]} (run-rounds 12 {:threads 4 :ops 60})]
+    (is (empty? failed) (str "failed rounds: " (take 2 failed)))
+    (is (every? #(pos? (get tally % 0)) [:fork :write :read [:merge true] [:transfer true] :callback
+                                         :callback-write :cross-family])
+        (str "every operation ran: " tally))))
