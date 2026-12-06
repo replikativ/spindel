@@ -30,7 +30,8 @@
 #?(:clj (set! *warn-on-reflection* true))
 
 (declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
-         deliver-observe! value cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
+         deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
+#?(:clj (declare value))
 
 ;; ---------------------------------------------------------------------------
 ;; Execution context: the world being processed and the run holding the slice
@@ -7094,23 +7095,22 @@
                     (commit! w [:host-unawait (g e rw/ID)]))))))
       nil)))
 
-(defn value
-  "Host read (H3): blocks the calling host thread on a host promise, outside
-   the gate. Never call it inside a body (B7). With a timeout, returns
-   `timeout-val` when the result is not there in time."
-  ([h] (value h nil nil))
-  ([h timeout-ms timeout-val]
-   (when (processing-run*) (throw (ex-info "blocking value inside a body (B7)" {})))
-   ;; R7: a callback runs under the gate; waiting there would deadlock
-   (when (holding-gate?) (throw (ex-info "blocking value while processing a world (B7)" {})))
-   #?(:clj
+#?(:clj
+   (defn value
+     "Host read (H3), JVM only: blocks the calling host thread on a host
+      promise, outside the gate. Never call it inside a body (B7). With a
+      timeout, returns `timeout-val` when the result is not there in time."
+     ([h] (value h nil nil))
+     ([h timeout-ms timeout-val]
+      (when (processing-run*) (throw (ex-info "blocking value inside a body (B7)" {})))
+      ;; R7: a callback runs under the gate; waiting there would deadlock
+      (when (holding-gate?) (throw (ex-info "blocking value while processing a world (B7)" {})))
       (let [p (promise)
             unawait (value-async h (fn [v err?] (deliver p [v err?])))
             res (if timeout-ms (deref p timeout-ms :org.replikativ.spindel.core/timeout) @p)]
         (if (= :org.replikativ.spindel.core/timeout res)
           (do (unawait) timeout-val)
-          (let [[v err?] res] (if err? (throw v) v))))
-      :cljs (throw (ex-info "blocking value is JVM-only; use value-async" {})))))
+          (let [[v err?] res] (if err? (throw v) v)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Resources (T15, T17, T18): offload and timers
