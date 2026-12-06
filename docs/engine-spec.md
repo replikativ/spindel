@@ -1168,11 +1168,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       executor (the capacity contract below), as with any thread pool.
       `await-complete` and `await-joined` register without inline turns,
       so their thread never runs other work's user actions, and they
-      register nothing when the outcome is already published: a world
-      whose terminal close is published (`await-complete`, read from a
+      register nothing when the outcome is already announced: a world
+      whose completion is announced (`await-complete`, read from a
       per-world flag set in the engine lane after the report, the verify
-      commit and the owner acknowledgement), or a task of a completed world
-      (`await-joined`). Blocking `value`, `host-call!` and the two-world
+      commit and the owner acknowledgement, or at an E4 discard), or a task
+      of a completed world (`await-joined`). Blocking `value`, `host-call!` and the two-world
       calls still combine inline (H1): their caller may run queued work and
       its after-gate actions before it returns.
     - **Contract (completion is announced only after the terminal
@@ -1187,8 +1187,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       once (after its gate). If it finds the world complete but not yet
       published, it waits for the publication, whichever drainer handles
       it. So by the time a completion is announced, `observe-close!` finds
-      the report. `complete?` remains a snapshot of the complete mark.
-      The one exception is a discarded unborn instance (E4, §5.1). Its
+      the report. The public `complete?` reads the same announcement: it is
+      true only once completion has been announced, never on the complete
+      mark alone (engine layers read the mark itself). The one exception
+      is a discarded unborn instance (E4, §5.1). Its
       discard satisfies `complete?`, `on-complete` and `await-complete` at
       once and abandons its host joins (`on-joined`, `await-joined` of its
       copied tasks). Its physical close, and so `observe-close!`'s report,
@@ -1390,7 +1392,8 @@ inherited). After the wind-down only cleanup remains, so a released world comple
 finalizers, resources and owned children are done.
 
 Completion runs the host terminal subscriptions (`on-complete`, admitted after release and
-never revoked) after the gate and acknowledges the owner's token. A pending close or counted
+never revoked) after the gate, from the terminal publication (H2's announcement contract),
+and acknowledges the owner's token. A pending close or counted
 scope processes its acknowledgement through owner ingress. An open owner's uncounted token is
 acknowledged directly at a cut ordered with the first close request. A pending holder
 publication retains its accepted token until acknowledgement. The terminal operation delivers
@@ -1400,7 +1403,8 @@ A fork copies its parent's `runs` (it inherits every unretired run) and acknowle
 first turn the inherited resources that were cancelling or fired but unacknowledged (they
 have no counterpart in it); discard of an unborn instance immediately satisfies `complete?`
 and `on-complete` (E4). Its physical close operation still waits for all accepted child
-acknowledgements. A released marker or emptied owner list is not completion.
+acknowledgements. E4 is the one exception to H2's announcement contract (completion is
+announced only after the terminal publication, H2, after-gate lanes). A released marker or emptied owner list is not completion.
 
 ### 5.2 Ownership of created rows (R#9)
 

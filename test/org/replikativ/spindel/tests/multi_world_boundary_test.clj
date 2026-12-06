@@ -1008,7 +1008,7 @@
                                                   (deref go 5000 nil)))]
       (let [op-f (future (core/close-world! p c))]
         (is (deref paused 5000 false) "the drainer paused after completion, before the publication")
-        (is (core/complete? c))
+        (is (not (core/complete? c)) "complete under the gate, not announced")
         (is (= ::early (deref (future (core/await-complete c 300 ::early)) 5000 ::hung))
             "not published: no early return")
         (deliver go true)
@@ -1024,6 +1024,7 @@
   ;; second drainer takes the item), and so does a public on-complete:
   ;; neither is announced before the publication; when they are, observing
   ;; the close (observe-close!'s subscription) finds the report at once.
+  ;; complete? reads the same announcement.
   (let [p (core/world)
         c (core/fork! p {:owner p})
         orig @#'engine/publish-close-outcome!
@@ -1041,17 +1042,18 @@
                                                   (apply orig state more))]
       (let [closing (future (core/close-world! p c))]
         (is (deref paused 5000 false) "the drainer unlocked C and paused before its engine lane")
-        (is (core/complete? c))
+        (is (not (core/complete? c)) "complete? is false until the publication")
         (engine/host! p (fn []
                           (core/on-complete c (fn [] (deliver cb-saw (reported?))))
                           nil))
         (let [waiter (future (let [r (core/await-complete c 5000 ::timeout)]
-                               [r (reported?)]))]
+                               [r (reported?) (core/complete? c)]))]
           (is (= ::pending (deref waiter 500 ::pending))
               "a registered wait is not announced before the publication")
           (is (not (realized? cb-saw)) "nor a public completion callback")
+          (is (not (core/complete? c)) "nor complete?")
           (deliver go true)
-          (is (= [true true] (deref waiter 5000 ::hung)) "announced with the report out")
+          (is (= [true true true] (deref waiter 5000 ::hung)) "announced with the report out")
           (is (true? (deref cb-saw 5000 ::none)) "the callback ran with the report out")
           (is (some? (deref closing 5000 nil))))))))
 

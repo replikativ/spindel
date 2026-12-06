@@ -275,7 +275,7 @@
 (def ^:no-doc ^:const W-RR-SCRATCH 77) ; Rule R's reusable search memo and stack, local to the world (never inherited)
 (def ^:no-doc ^:const W-RQ-SPARE 78) ; the empty list W-RQ is swapped with at a Rule R round (never inherited)
 (def ^:no-doc ^:const W-SUBMITTING 79) ; T21 finish reservation: host submissions between their release check and their enqueue (hs/submissions)
-(def ^:no-doc ^:const W-PUBLISHED 80) ; terminal close published (a flag, release/acquire): set in the engine lane after the publication, the verify commit and the owner acknowledgement; await-complete's fast path reads only this
+(def ^:no-doc ^:const W-ANNOUNCED 80) ; completion announced (a flag, release/acquire): set in the engine lane by the terminal publication, after the report, the verify commit and the owner acknowledgement, or under the gate at an unborn instance's discard (E4); the public complete? and await-complete's fast path read only this
 (def ^:no-doc ^:const W-SIZE 81)
 
 ;; Scope

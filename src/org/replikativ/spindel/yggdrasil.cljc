@@ -136,7 +136,7 @@
             rec (:record m)]
         (when (and (or (nil? rec) (:acknowledged? @rec))
                    (empty? (:obligations m))
-                   (or (:complete? m) (some-> (deref-weak (:world m)) engine/complete?)
+                   (or (:complete? m) (some-> (deref-weak (:world m)) engine/complete-mark?)
                        (nil? (entry-world e))))
           (drop-holder! hk))))))
 
@@ -161,7 +161,7 @@
 (defn- parent-live? [r]
   (let [pe (entry (:parent r))
         pw (entry-world pe)]
-    (and pe pw (not (:complete? @pe)) (not (engine/complete? pw)))))
+    (and pe pw (not (:complete? @pe)) (not (engine/complete-mark? pw)))))
 
 (defn- parent-ended!
   "§2.5: the end of the parent's world (or a discard of the parent) discards
@@ -448,7 +448,7 @@
                {:fork/id id :children (mapv #(:fork/id @%) (unsettled-children r))})
       (and (= :discard op) (not internal?) (some #(= :settling (:status @%)) (unsettled-children r)))
       (refusal ::children-settling "a fork of this fork is settling" {:fork/id id})
-      (and (#{:transfer :partition} op) (not (some-> (entry (:child r)) entry-world engine/complete?)))
+      (and (#{:transfer :partition} op) (not (some-> (entry (:child r)) entry-world engine/complete-mark?)))
       (refusal ::runtime-live (str (name op) ": the fork's runtime has not ended") {:fork/id id}))))
 
 (defn- claim!
@@ -775,7 +775,7 @@
                            (finish-pending-cleanup! phk)
                            (maybe-drop-holder! phk))]
            (locking claim-lock
-             (when (or (not (identical? pe (entry phk))) (:complete? @pe) (engine/complete? parent))
+             (when (or (not (identical? pe (entry phk))) (:complete? @pe) (engine/complete-mark? parent))
                (throw (refusal ::parent-ended "fork!: the parent completed during construction" {})))
              (check-record-open! prec "fork!")
              (swap! pe assoc-in [:obligations id] (observe-progress! rec)))
@@ -799,7 +799,7 @@
                      ;; If the parent ended, the new fork owes a discard.
                      (let [ended (locking claim-lock
                                    (let [reason (or (::parent-ended @rec)
-                                                    (when (or (:complete? @pe) (engine/complete? parent)) :parent-ended))]
+                                                    (when (or (:complete? @pe) (engine/complete-mark? parent)) :parent-ended))]
                                      (when (and prec (unsettled? (:fork/id @prec)))
                                        (swap! prec update :children conj id))
                                      (swap! rec #(cond-> (assoc % :status :open) reason (assoc ::parent-ended reason)))
@@ -885,7 +885,7 @@
        "Seals `w` and returns true, or false when its runtime already ended
         (released or complete): nothing to stop, restart or close."
        [w]
-       (if (engine/complete? w)
+       (if (engine/complete-mark? w)
          false
          (try (engine/seal! w) true
               (catch clojure.lang.ExceptionInfo e (if (released-ex? e) false (throw e))))))
@@ -993,7 +993,7 @@
 
      (defn- ready-to-clean? [e]
        (and (empty? (:obligations @e))
-            (or (:complete? @e) (some-> (entry-world e) engine/complete?) (nil? (entry-world e)))))
+            (or (:complete? @e) (some-> (entry-world e) engine/complete-mark?) (nil? (entry-world e)))))
 
      (defn- clean-when-ready!
        "Returns a per-system failure (the existing incomplete-discard
@@ -1230,7 +1230,7 @@
          (swap! rec assoc ::cascade-claimed (boolean (::internal opts))
                 ::resume (assoc (select-keys opts [:close :deadline-ms]) :on-discard hook))
          (discard-children! rec)
-         (let [live? (and child (not (or (engine/complete? child) (released? child))))]
+         (let [live? (and child (not (or (engine/complete-mark? child) (released? child))))]
            (swap! rec assoc :phase :mutating :reason (or (::reason opts) :discarded))
            (journal-quietly! rec :plan)
            (finish! rec child opts live? :discarded hook))))
@@ -1319,7 +1319,7 @@
               (if (= :merge (:operation claimed))
                 (do (try (merge-systems! rec ropts)
                          (catch Throwable t (throw (incomplete! rec t))))
-                    (finish! rec child ropts (not (engine/complete? child)) :merged (:on-merge ropts)))
+                    (finish! rec child ropts (not (engine/complete-mark? child)) :merged (:on-merge ropts)))
                 (finish! rec child ropts false :discarded (:on-discard ropts))))
             (if (and (#{:merged :discarded} (:status r)) (not (:acknowledged? r)))
               (do (retry-claim! rec opts)
@@ -1406,7 +1406,7 @@
         Otherwise returns {fork-id status}; a later call may retry."
        [world deadline-ms]
        (host-only! "await-child-settlements!")
-       (when-not (engine/complete? world)
+       (when-not (engine/complete-mark? world)
          (throw (refusal ::runtime-live "await-child-settlements!: the world is still running" {})))
        (when-let [e (entry (own-holder world))]
          (let [deadline (+ (System/nanoTime) (* 1000000 (long deadline-ms)))
