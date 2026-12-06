@@ -134,3 +134,40 @@
        (is (nil? (collected! #(throw (#'engine/frozen-ex)))))
        (is (identical? user (thrown #(collected! (fn [] (throw user))))))
        (is (= :x (thrown #(collected! (fn [] (throw :x)))))))))
+
+#?(:cljs
+   (deftest an-external-registration-throwing-nil-or-false-settles
+     (doseq [x [nil false]]
+       (let [w (core/world {:slice-ms 0})
+             t (core/with-world w (task (core/external (fn [_] (throw x)))))
+             completed (atom false)]
+         (is (= [x true] (settled t)) (pr-str x))
+         (core/release-world! w)
+         (core/on-complete w #(reset! completed true))
+         (is (true? @completed) "release reaches physical completion")))))
+
+#?(:cljs
+   (core/defeffect checked-probe [[x] ctx] [:value (:key ctx)]))
+
+#?(:cljs
+   (engine/register-effect-check!
+    `checked-probe
+    (fn [[x]] (case x :nil (throw nil) :false (throw false) nil))))
+
+#?(:cljs
+   (defn- probe-keys [xs]
+     (task (loop [xs xs acc []]
+             (if (empty? xs)
+               acc
+               (recur (rest xs) (conj acc (try (checked-probe (first xs))
+                                               (catch :default e [:refused e])))))))))
+
+#?(:cljs
+   (deftest a-falsey-effect-check-throw-refuses
+     (in-world
+      (fn []
+        (let [[ok-key] (first (settled (probe-keys [:ok])))
+              [nil-refusal false-refusal after] (first (settled (probe-keys [:nil :false :ok])))]
+          (is (= [:refused nil] nil-refusal))
+          (is (= [:refused false] false-refusal))
+          (is (= ok-key after) "a refused call consumes no ordinal"))))))

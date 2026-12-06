@@ -7540,11 +7540,12 @@
                                   nil))
                      ctl {:external true :flag flag :cell cell}]
                  (set-ctl! w z ctl)
-                 (let [res (try [(f complete!) nil] (catch #?(:clj Throwable :cljs :default) t [nil t]))]
-                   (if-let [t (second res)]
-                     (complete! t true)
-                     (when (fn? (first res))
-                       (set-ctl! w z (assoc ctl :cancel (first res)))))))))
+                 ;; a flag, not the thrown value: CLJS may throw nil or false
+                 (let [[x threw?] (try [(f complete!) false] (catch #?(:clj Throwable :cljs :default) t [t true]))]
+                   (if threw?
+                     (complete! x true)
+                     (when (fn? x)
+                       (set-ctl! w z (assoc ctl :cancel x))))))))
             (unwind! ek))))
 
 ;; ---------------------------------------------------------------------------
@@ -9790,10 +9791,11 @@
     (if-let [r (valid-run)]
       (let [h (or (get @effect-handlers sym)
                   (throw (invalid-ex :effect "unregistered effect" {:op sym})))
+            ;; [thrown] or nil: CLJS may throw nil or false
             refusal (when-let [check (get @effect-checks sym)]
-                      (try (check args) nil (catch #?(:clj Throwable :cljs :default) t t)))]
+                      (try (check args) nil (catch #?(:clj Throwable :cljs :default) t [t])))]
         (if refusal
-          (ek refusal)
+          (ek (nth refusal 0))
           ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
           (let [key (effect-key! r site)
                 op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
