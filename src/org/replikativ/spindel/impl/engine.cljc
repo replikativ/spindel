@@ -7390,6 +7390,14 @@
        (alias! w (rw/origin x))
        (pending-alias w cell (.-creator ^Ref r))))))
 
+(defn- updater-abort!
+  "Verify mode: a swap's updater threw after its probe accepted, so the
+   command neither committed nor was refused: the abort answers the probe
+   (`[:h-abort hid stamp]`)."
+  [w ev]
+  (when ev
+    (handle-event! (g w rw/W-FAMILY) [:h-abort (aget ^objects ev 0) (aget ^objects ev 1)])))
+
 (defn- handle-swap!
   "Apply f to the plain source value in one host item. With deltas?, f
    returns exactly [new-value operations], operations nil or a vector, for
@@ -7406,19 +7414,25 @@
                #(let [w (processing-world*)
                       ev (command-evidence w)
                       o (or (shut-reason w true) (probe w h op ev))]
-                  (if (keyword? o)
-                    ;; decided before f runs (§4.4 probe): the refused write
+                  ;; a probe refusal, or a closed source, is decided before f
+                  ;; runs (§4.4), so a throwing f cannot replace it
+                  (if (or (keyword? o) (closed? (peek-row w o)))
                     (let [r (write-decided w h o ev nil nil)]
                       (if cas? false (throw (refusal-ex r))))
                     (let [x (peek-row w o)
                           old (g x rw/X-VALUE)
                           ver (gl x rw/VERSION)
-                          result (f old)]
+                          result (try (f old)
+                                      (catch #?(:clj Throwable :cljs :default) t
+                                        ;; verify mode: the probe is answered by the abort
+                                        (updater-abort! w ev)
+                                        (throw t)))]
                       (when (and deltas?
                                  (not (and (vector? result)
                                            (= 2 (count result))
                                            (let [ops (nth result 1)]
                                              (or (nil? ops) (vector? ops))))))
+                        (updater-abort! w ev)
                         (throw (invalid-ex :delta (str (name op) " expects the updater to return [new ops], ops nil or a vector")
                                            {:op op :expected '[new ops-or-nil]})))
                       (let [n (if deltas? (nth result 0) result)
@@ -7427,9 +7441,11 @@
                             ds (when (and deltas? (== ver (gl (peek-row w o) rw/VERSION))) (nth result 1))
                             ;; the write is decided on the probe's operand
                             ;; (its linearization point; the handle is not
-                            ;; consulted again). A refusal throws its
-                            ;; condition; compareAndSet answers false
-                            r (write-decided w h o ev n ds)]
+                            ;; consulted again), against the world as f left
+                            ;; it: f may have sealed or released it. A
+                            ;; refusal throws its condition; compareAndSet
+                            ;; answers false
+                            r (write-decided w h (or (shut-reason w true) o) ev n ds)]
                         (cond (not (instance? Refusal r)) (ret old n)
                               cas? false
                               :else (throw (refusal-ex r))))))))))

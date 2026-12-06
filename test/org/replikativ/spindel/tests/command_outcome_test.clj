@@ -364,16 +364,16 @@
         (is (= 0 (core/value sl)))
         (core/release-world! left) (core/release-world! right)))
     (testing "queued: reset! returns the value, the write is decided as write! is"
-      ;; the forks' releases leave items in w's ingress: let them drain first
-      (is (wait-until #(zero? (queued w))))
-      (let [s2 (core/signal w 0)
+      ;; a fresh world: the forks' releases may still queue items in w
+      (let [w (vworld)
+            s2 (core/signal w 0)
             [_ r] (held w 2 #(let [sealing (future (core/seal! w))]
                                (is (wait-until (fn [] (= 1 (queued w)))))
                                [sealing (future (reset! s2 7))]))]
         (is (= 7 r))
-        (is (= [false :sealed] (vec (take 2 (last (entries w :write))))))
+        (is (= [[false :sealed]] (map #(vec (take 2 %)) (entries w :write))) "journaled once, not thrown")
         (is (= 0 (core/value s2)))
-        (core/unseal! w)))
+        (core/release-world! w)))
     (testing "decided inline while unbound: :unbound with its evidence"
       (let [lk (rw/g w rw/W-LOCK)]
         (hs/lock! lk)

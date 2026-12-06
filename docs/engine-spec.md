@@ -839,10 +839,20 @@ from an item of the target world (`send-world!`, addressing the handle with
 `in-world`), where it decides inline. `host-call!` gives the same on a JVM
 host thread and on an inline CLJS world without a backlog. Handle interop
 keeps its contracts: `(d v)` returns `deliver!`'s status; `reset!`/`swap!`
-return the value, and a refusal decided during the call throws the
-condition of its reason (`::released`, `::sealed`, `::closed`, or
-`::invalid` with the reason), while a queued `reset!` is decided as
-`write!` is; `compare-and-set!` returns false on any refusal.
+return the value. `reset!` does not wait for its decision: a refusal
+decided during the call throws the condition of its reason (`::released`,
+`::sealed`, `::closed`, or `::invalid` with the reason), and a queued
+`reset!` returns the value and is decided as `write!` is (journaled only).
+On the JVM `swap!` returns the new value, so its caller waits for the
+decision (as `host-call!`): it throws any refusal, decided inline or by
+another drainer while it waits, and that refusal is journaled once. On
+CLJS `swap!` needs a synchronous answer: on a world that is not inline it
+is refused before submission (`::invalid :not-synchronous`). A probe
+refusal or a closed source is decided before the updater runs; after it,
+the write is decided on the probe's operand against the world as the
+updater left it (an updater that sealed or released the world refuses the
+write). An updater that throws aborts the command: no commit, no refusal.
+`compare-and-set!` returns false on any refusal.
 
 *The probe.* The item examines its operand once, without side effects: no
 alias, no copy, no throw. It reads the cell's row pointer and released slot

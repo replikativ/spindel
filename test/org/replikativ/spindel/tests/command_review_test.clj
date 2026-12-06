@@ -198,3 +198,39 @@
         "a released or wrong-kind handle of another family fails :lineage")
     (is (= [::core/released nil] (outcome #(reset! released 1))) "in its own family the released cell decides")
     (core/release-world! a) (core/release-world! b)))
+
+(deftest a-swap-decides-against-the-world-its-updater-left
+  (testing "an updater that seals the world: the write is refused :sealed"
+    (let [w (core/world {:verify? true})
+          s (core/signal w 0)]
+      (is (= [::core/sealed nil] (outcome #(swap! s (fn [v] (core/seal! w) (inc v))))))
+      (is (= 0 (core/value s)) "unchanged")
+      (is (= [[false :sealed]] (entries w :write)))
+      (core/release-world! w)))
+  (testing "a closed source is refused before the updater runs"
+    (let [w (core/world {:verify? true})
+          s (core/value (core/with-world w (task (core/signal 0))) 2000 ::timeout)
+          ran (atom false)]
+      (is (wait-until #(false? (core/write! s 1))) "closed once its owner retired")
+      (is (= [::core/closed nil] (outcome #(swap! s (fn [_] (reset! ran true) (throw (ex-info "updater" {})))))))
+      (is (false? @ran))
+      (core/release-world! w))))
+
+(deftest a-queued-swap-throws-its-refusal
+  ;; JVM swap! returns the new value, so it waits for its decision and throws
+  ;; a refusal another drainer decided; the refusal is journaled once
+  (let [w (core/world {:verify? true})
+        s (core/signal w 0)
+        lk (rw/g w rw/W-LOCK)]
+    (hs/lock! lk)
+    (let [r (try (future (core/seal! w))
+                 (assert (wait-until #(= 1 (queued w))))
+                 (let [r (future (outcome #(swap! s inc)))]
+                   (is (wait-until #(= 2 (queued w))) "the swap is queued behind the seal")
+                   r)
+                 (finally (hs/unlock! lk)))]
+      (#'engine/process! w)
+      (is (= [::core/sealed nil] (deref r 2000 ::timeout)))
+      (is (= [[false :sealed]] (entries w :write)) "one journaled refusal")
+      (is (= 0 (core/value s))))
+    (core/release-world! w)))
