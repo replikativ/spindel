@@ -172,7 +172,7 @@
 #?(:clj
    (deftest a-callback-that-writes-once-is-delivered-in-the-same-turn
      (let [[ex ^java.util.concurrent.LinkedBlockingQueue q] (manual-executor)
-           w (core/world {:budget budget :slice-ms nil :executor ex})
+           w (core/world {:budget budget :slice-ms 0 :executor ex})
            seen (atom [])
            s (volatile! nil)]
        (vreset! s (core/signal w 0))
@@ -211,7 +211,7 @@
 
 #?(:cljs
    (deftest a-callback-that-writes-once-is-delivered-in-the-same-turn
-     (let [w (core/world {:budget budget :slice-ms nil})
+     (let [w (core/world {:budget budget :slice-ms 0})
            seen (atom [])
            s (volatile! nil)]
        (vreset! s (core/signal w 0))
@@ -222,7 +222,7 @@
        (core/release-world! w))))
 
 (deftest coalescing-is-per-registration
-  (let [w (core/world {:slice-ms nil})
+  (let [w (core/world {:slice-ms 0})
         s (core/signal w 0)
         seen (atom [])
         cb (fn [v _] (swap! seen conj v))]
@@ -236,7 +236,7 @@
    (deftest a-pending-observer-runs-while-unrelated-work-remains
      (doseq [units [1 4]]
        (let [[ex ^java.util.concurrent.LinkedBlockingQueue q] (manual-executor)
-             w (core/world {:executor ex :budget units :slice-ms nil})
+             w (core/world {:executor ex :budget units :slice-ms 0})
              s (core/signal w 0)
              items (atom 0)
              delivery (atom nil)]
@@ -249,7 +249,7 @@
          (core/release-world! w)))))
 
 (deftest an-observer-gets-a-turn-before-unrelated-tasks-finish
-  (let [w (core/world {:budget 4 :slice-ms nil})
+  (let [w (core/world {:budget 4 :slice-ms 0})
         s (core/signal w 0)
         ran (atom 0)
         seen (atom nil)]

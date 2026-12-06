@@ -41,7 +41,7 @@
   [opts f]
   (async done*
          (let [done (fx/guard-done done*)
-               w (core/world (merge {:slice-ms nil} opts))
+               w (core/world (merge {:slice-ms 0} opts))
                p (page)]
            (core/with-world w
              (f w p (fn [] (core/release-world! w) (js/setTimeout done 0)))))))
@@ -238,7 +238,7 @@
                  (if (or @hit (> budget 12))
                    (do (is (some? @hit) "a budget at which the callback deferred and the flush came too late")
                        (done))
-                   (let [w (core/world {:budget budget :slice-ms nil})
+                   (let [w (core/world {:budget budget :slice-ms 0})
                          p (page)
                          {:keys [state ctl u input]} (core/with-world w (mount-input p (fn [_])))
                          deferred? (atom false)]

@@ -340,7 +340,7 @@
                                          x (task (await g2))]
                                      (vreset! t2 x)
                                      (await g1)
-                                     (core/detach! x (impl/root-scope w))
+                                     (impl/detach-to! x (impl/root-scope w))
                                      (await g3)
                                      v))]
                       (await t1)))]
@@ -405,7 +405,7 @@
       :savepoint-cycle-local
       (let [d (handle a)
             self (volatile! nil)
-            lt (task-with {:fork-local true} (await d))
+            lt (task-with {:fork-local? true} (await d))
             h (spin (let [k (task (let [_t (task (await @self))]
                                     [:k (core/savepoint :generated 0)]))]
                       [(await lt) (await k)]))]

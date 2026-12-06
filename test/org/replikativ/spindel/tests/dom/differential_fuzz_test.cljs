@@ -73,7 +73,7 @@
                            :else (step (inc n))))))]
     (step 0)))
 
-(def runtime {:world #(core/world {:budget 8 :slice-ms nil}) :mount! mount!
+(def runtime {:world #(core/world {:budget 8 :slice-ms 0}) :mount! mount!
               :settle! settle! :deliver! core/deliver! :close! core/release-world!
               :activate! (constantly nil)})
 
@@ -103,7 +103,7 @@
    to quiescence. Resolves to the body's innerHTML."
   [make-root steps]
   (let [restore-logs! (h/quiet-logs!)
-        w (core/world {:budget 8 :slice-ms nil})
+        w (core/world {:budget 8 :slice-ms 0})
         body (h/fresh-body)
         in-w (fn [f] (core/with-world w (f)))]
     (in-w #(render/render! body (make-root) (browser/make-dom-discharge (.-ownerDocument body))))

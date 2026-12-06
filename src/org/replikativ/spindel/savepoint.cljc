@@ -9,13 +9,17 @@
    continued: its own publication is armed, or `w` is an instance of it that
    has not been activated yet.
 
-     (resume sp v)   continue sp's world with v
-     (fork sp)       sp in a new world, an instance of the publication
-     (copy sp k)     sp only in k new worlds, never in its own (S8)
-     (abandon sp)    unwind the computation suspended at sp
+     (resume! sp v)  continue sp's world with v
+     (fork! sp)      sp in a new world, an instance of the publication
+     (copy! sp k)    sp only in k new worlds, never in its own (S8)
+     (abandon! sp)   unwind the computation suspended at sp
 
    A publication keeps its basis after it is resumed, so an anchor (the state
-   at a site, to replay from) is the savepoint itself; `dispose` drops it.
+   at a site, to replay from) is the savepoint itself; `dispose!` drops it.
+
+   Options: `open!` and `fork!` take `:handlers` and `:seed`, the
+   `savepoint` effect `:id`. An unknown key is refused before anything is
+   submitted; a key given as nil is omitted.
 
    A *session* owns the worlds it makes: their root is the session's root
    world, so they outlive the worlds they were forked from. Handlers run as
@@ -92,7 +96,7 @@
 (engine/register-effect!
  `savepoint
  (fn [[site payload opts] ctx]
-   (publish-op site payload (address (:id opts) ctx))))
+   (publish-op site payload (address (:id (engine/options :savepoint #{:id} opts)) ctx))))
 
 (defn- unwrap
   "The payload a handler or a no-handler run sees."
@@ -239,8 +243,8 @@
          (if (:spindel/released (ex-data e)) fallback (throw e)))))
 
 (defn- given-back?
-  "Whether the session gave `w` back itself (`release-world!`, `abandon`,
-   `close!`): its end is nobody's business any more."
+  "Whether the session gave `w` back itself (`release-world!`, `abandon!`,
+   `close-op`): its end is nobody's business any more."
   [s w]
   (let [{:keys [phase worlds]} @(:lifecycle s)]
     (or (not= :open phase)
@@ -268,7 +272,7 @@
    handler threw; while `w` is released, a refusal from another released
    world the handler read is taken for `w`'s. A handler refused because
    `w` was released after the session gave it back (`release-world!`,
-   `abandon`, `close!`) is dropped silently, as an end that finds `w` given
+   `abandon!`, `close-op`) is dropped silently, as an end that finds `w` given
    back and released before its handler runs: that end is nobody's
    business any more. Any other throw of a handler is reported, not
    raised: it would reach the host thread delivering."
@@ -292,7 +296,7 @@
 
 (defn- complete-now
   "Runs `(f)`, a completion delivered synchronously at a site that returns
-   nothing to its caller (`start!`, `resume`, or a close observer): its
+   nothing to its caller (`start!`, `resume!`, or a close observer): its
    continuation runs in a trampoline of its own. A CPS operation that
    completes on the calling thread must return what its continuation
    returned or run it to its end."
@@ -359,23 +363,24 @@
 (defn open!
   "Opens a session rooted at `w`. Options: `:handlers` {site handler}
    (see `install-handlers!` for what a terminal handler may assume),
-   `:seed` (default: a random uuid). The caller must `close!` it."
+   `:seed` (default: a random uuid). The caller must close it (`close-op`)."
   ([w] (open! w nil))
-  ([w {:keys [handlers seed]}]
-   (engine/host-call!
-    w
-    (fn []
-      (when (session w)
-        (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists})))
-      (let [s (->Session w (atom nil)
-                         (atom {:phase :open :admitted 0 :worlds {} :waiters []})
-                         (atom {}) (atom []))]
-        (engine/assoc-in-world! w [:savepoint/session] s)
-        (engine/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
-        (install-handlers! w (or handlers {}))
+  ([w opts]
+   (let [{:keys [handlers seed]} (engine/options :open! #{:handlers :seed} opts)]
+     (engine/host-call!
+      w
+      (fn []
+        (when (session w)
+          (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists})))
+        (let [s (->Session w (atom nil)
+                           (atom {:phase :open :admitted 0 :worlds {} :waiters []})
+                           (atom {}) (atom []))]
+          (engine/assoc-in-world! w [:savepoint/session] s)
+          (engine/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
+          (install-handlers! w (or handlers {}))
         ;; every site reaches the session's dispatcher; Law 1 inside it
-        (engine/install-handlers! w {:default (publication-handler s)})
-        s)))))
+          (engine/install-handlers! w {:default (publication-handler s)})
+          s))))))
 
 (defn start!
   "Runs `(f)` (which creates a task) in the session's root world. Its
@@ -417,9 +422,9 @@
   "The initial state of an instance: its `seed` and `handlers` merged over
    the inherited ones. The handler table it makes is kept in `made` (a
    volatile), for the end of an instance released before it is resumed.
-   That write is its one side effect: `instantiate` and `consume` document
+   That write is its one side effect: `instantiate` and `consume!` document
    an `init-state` as pure because it runs while the instance is private
-   (under the committing gate for `consume`) and must not reach the
+   (under the committing gate for `consume!`) and must not reach the
    engine; a write to a volatile of the caller's reaches nothing else."
   [seed handlers made]
   (fn [state]
@@ -482,15 +487,16 @@
   [s]
   (count (remove val (:worlds @(:lifecycle s)))))
 
-(defn fork
+(defn fork!
   "`sp` in a new world that starts as `sp`'s world was at the site: an
    instance of its publication, owned by the session's root. Options:
    `:handlers` merged over the inherited ones, `:seed` the child's seed.
    `sp` need not be pending: a resumed savepoint is an anchor until it is
    disposed (S9). Returns the child savepoint, pending."
-  ([sp] (fork sp nil))
-  ([sp {:keys [handlers] child-seed :seed}]
-   (let [s (::session sp)]
+  ([sp] (fork! sp nil))
+  ([sp opts]
+   (let [{:keys [handlers] child-seed :seed} (engine/options :fork! #{:handlers :seed} opts)
+         s (::session sp)]
      (with-admission
        s :fork
        (fn []
@@ -500,11 +506,11 @@
                                      {:type ::not-pending :operation :fork :savepoint/address (:savepoint/address sp)})))
                seed (or child-seed (next-seed! s sp))
                made (volatile! nil)
-               w (engine/instantiate pub (:root s) (instance-state seed handlers made))]
+               w (engine/instantiate pub {:owner (:root s) :init-state (instance-state seed handlers made)})]
            (register-worlds! s [w])
            (instance-sp sp w seed made)))))))
 
-(defn copy
+(defn copy!
   "`k` copies of the pending `sp`, consuming it (S8): its computation
    continues only in the copies. Returns their savepoints, in order. A
    publication its run's cancellation ended is copied too: the copies are
@@ -520,13 +526,13 @@
                   (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
               seeds (vec (repeatedly k #(next-seed! s sp)))
               made (vec (repeatedly k #(volatile! nil)))
-              ws (engine/consume pub k (:root s) (fn [i] (instance-state (nth seeds i) nil (nth made i))))]
+              ws (engine/consume! pub k {:owner (:root s) :init-of (fn [i] (instance-state (nth seeds i) nil (nth made i)))})]
           (register-worlds! s ws)
           (mapv #(instance-sp sp %1 %2 %3) ws seeds made))))))
 
 (declare resume-pending)
 
-(defn resume
+(defn resume!
   "Continues the computation suspended at `sp`, in `sp`'s world, with `v`.
    Consumes `sp`. Does nothing for a publication its run's cancellation
    ended (a release, a cancelled parent or scope): a handler racing the
@@ -557,7 +563,7 @@
 
 (declare release-world!)
 
-(defn abandon
+(defn abandon!
   "Unwinds the computation suspended at `sp` (S7); an unactivated fork is
    discarded without running anything: the session gives its world back.
    Consumes `sp`. Does nothing for a publication its run's cancellation
@@ -571,14 +577,14 @@
         (engine/abandon! pub))))
   nil)
 
-(defn dispose
+(defn dispose!
   "Drops the anchor `sp` (S9): its publication's basis is freed once no
    other reference holds it; a pending one is abandoned first. An
    unactivated fork used as an anchor is discarded (S7); the publication it
    instantiates stays, other anchors may share it."
   [sp]
   (if (instance-sp? sp)
-    (when (pending? sp) (abandon sp))
+    (when (pending? sp) (abandon! sp))
     (engine/dispose! (::pub sp))))
 
 (defn ^:no-doc spend-key
@@ -649,12 +655,13 @@
                 (finish (if (:spindel/released (ex-data e)) [:ok nil] [:error e]))))))
          nil)))))
 
-(defn close!
+(defn close-op
   "Returns a CPS operation `(fn [resolve reject])` that closes the session.
    Once invoked, it refuses new work. All callers resolve after every
    child world the session made has physically completed, including
    children already being released. A failed child release submission
-   rejects the waiting callers and can be retried by calling close again.
+   rejects the waiting callers and can be retried by invoking a new
+   `close-op`. Constructing the operation has no effect.
    The root belongs to the caller."
   [s]
   (fn [resolve reject]

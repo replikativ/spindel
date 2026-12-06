@@ -39,7 +39,7 @@
 (deftest cb10-a-write-then-a-throw
   (async done*
          (let [done (fx/guard-done done*)
-               w (core/world {:slice-ms nil})
+               w (core/world {:slice-ms 0})
                m (mock/make-mock)]
            (core/with-world w
              (let [a (core/signal 0)

@@ -52,7 +52,7 @@
              ;; nested explicit scope with a child and a grandchild parked on d
              _a (keep! (task (core/with-scope (keep! (task (keep! (task (await d))) (await d))) (await d))))
              ;; a child detached to the root
-             b (keep! (task (keep! (core/detach! (task (await d)) (engine/root-scope (core/current-world)))) :b))
+             b (keep! (task (keep! (engine/detach-to! (task (await d)) (engine/root-scope (core/current-world)))) :b))
              ;; a computation-owned task
              c (core/spin (await (keep! (task :c))))
              _ (core/observe! c (fn [_ _]))
@@ -115,7 +115,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (promise)
-             t (task (deliver child (core/detach! (task (await d)) (engine/root-scope (core/current-world)))) :parent)]
+             t (task (deliver child (engine/detach-to! (task (await d)) (engine/root-scope (core/current-world)))) :parent)]
          (is (= :parent (core/value t 2000 ::timeout)))
          (is (true? (core/await-joined t 2000 ::timeout)) "the child now belongs to the root")
          (is (= ::timeout (core/await-joined @child 100 ::timeout)))
@@ -195,7 +195,7 @@
      (core/with-world a
        (let [d (core/deferred)
              k (task (await d))]
-         (core/detach! k (deref sb 2000 nil))
+         (engine/detach-to! k (deref sb 2000 nil))
          (is (some #(and (= :detach (first (:item %))) (false? (:accepted %))) (verify/log a))
              "refused: the scope is not in this world")
          (core/deliver! d :d)

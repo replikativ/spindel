@@ -55,7 +55,7 @@
   (in-world
    (let [bus (core/stream)
          by-type (ps/pub (core/position bus) :type)
-         by-to (ps/pub (core/position bus) :to {:multi true})
+         by-to (ps/pub (core/position bus) :to {:multi? true})
          msgs (core/value (ps/sub by-type :msg) 3000 ::timeout)
          alice (core/value (ps/sub by-to :alice) 3000 ::timeout)
          bob (core/value (ps/sub by-to :bob) 3000 ::timeout)

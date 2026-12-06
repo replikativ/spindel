@@ -74,7 +74,7 @@
   (core/install-handlers! w {:sp (fn [p] (deliver pub p))})
   (let [d (in w #(core/deferred))
         s (in w #(core/signal 0))
-        lt (in w #(task-with {:fork-local true} (await d)))
+        lt (in w #(task-with {:fork-local? true} (await d)))
         self (atom nil)
         c (in w #(spin (let [k (task (let [_t (task (await @self))]
                                        [:k (core/savepoint :sp 0)]))]

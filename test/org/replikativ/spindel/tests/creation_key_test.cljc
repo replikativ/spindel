@@ -12,7 +12,7 @@
 ;; synchronous read would see it pending)
 (use-fixtures :each
   #?(:clj checked-fixture
-     :cljs (fn [f] (let [w (core/world {:slice-ms nil})]
+     :cljs (fn [f] (let [w (core/world {:slice-ms 0})]
                      (try (core/with-world w (f)) (finally (core/release-world! w)))))))
 
 (defn- now

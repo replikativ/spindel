@@ -73,7 +73,7 @@
                (task
                 (let [child (task :done)
                       detached (task (await waiting))]
-                  (core/detach! detached (engine/root-scope w))
+                  (engine/detach-to! detached (engine/root-scope w))
                   (core/with-scope
                     (let [scoped (task :scoped)]
                       (await child)
@@ -197,7 +197,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (core/detach! (task (await d)) (engine/root-scope w))) :parent-done)]
+             t (task (reset! child (engine/detach-to! (task (await d)) (engine/root-scope w))) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
@@ -225,7 +225,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (core/detach! (task (await d)) (engine/root-scope w))) :parent-done)]
+             t (task (reset! child (engine/detach-to! (task (await d)) (engine/root-scope w))) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
@@ -278,7 +278,7 @@
                 (await gk))]
     (deref started 1000 nil)
     (core/cancel-task! (deref inner 1000 nil))      ; inner run: cleanup, waits on the ack
-    (core/detach! k (deref sa 1000 nil))            ; k's run scope moves under the explicit scope
+    (engine/detach-to! k (deref sa 1000 nil))            ; k's run scope moves under the explicit scope
     (core/deliver! ga :close)                       ; closing it cancels k
     (core/value a 1000 ::timeout)
     {:a a :k k}))
@@ -296,7 +296,7 @@
                        (engine/close-scope-fx! s)
                        :j))
              s (deref sa 1000 nil)]
-         (core/detach! j s)                            ; refused: s is j's own scope
+         (engine/detach-to! j s)                            ; refused: s is j's own scope
          (core/deliver! gate :go)
          (is (= [:ok :j] (outcome (do (core/value j 1000 ::timeout) j))))
          (Thread/sleep 50)

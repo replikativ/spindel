@@ -92,7 +92,7 @@
        (let [s (core/signal 1) d (core/deferred) m (core/mailbox) t (task 1)]
          (is (= [:write :deliver :post :release]
                 [(invalid #(core/write! d 1)) (invalid #(core/deliver! s 1))
-                 (invalid #(core/post! s 1)) (invalid #(core/sem-release! m))]))
+                 (invalid #(core/post! s 1)) (invalid #(core/release-permit! m))]))
          (is (= :accepted (invalid #(do (core/pin! t) (core/unpin! t)))) "a task may be pinned")
          (is (= :take (try (core/value (task (core/take! s)) 1000 ::timeout) nil
                            (catch clojure.lang.ExceptionInfo e (:spindel/invalid (ex-data e))))))

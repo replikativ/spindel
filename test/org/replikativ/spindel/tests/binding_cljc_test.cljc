@@ -25,7 +25,7 @@
 ;; slow the host is (#363's default 5 ms slice can spill a slow turn, and a
 ;; synchronous read would see it pending)
 (defn- in-world [f]
-  (let [w (core/world {:slice-ms nil})]
+  (let [w (core/world {:slice-ms 0})]
     (try (core/with-world w (f)) (finally (core/release-world! w)))))
 
 (deftest a-body-binding-spans-an-effect
@@ -101,7 +101,7 @@
   ;; with-world expands to clojure.core/binding: a body region on both hosts
   (in-world
    #(let [a (core/current-world)
-          b (core/world {:slice-ms nil})
+          b (core/world {:slice-ms 0})
           d (core/deferred)
           t (task (core/with-world b (await d) (identical? b (core/current-world))))]
       (try

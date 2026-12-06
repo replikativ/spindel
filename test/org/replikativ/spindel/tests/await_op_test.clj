@@ -76,7 +76,7 @@
 (deftest detach-waives-the-join
   (in-world [w]
             (let [started (promise) never (promise)
-                  t (task (await-op (fn [_ _] (deliver started true) (future (deref never))) {:detach true}))]
+                  t (task (await-op (fn [_ _] (deliver started true) (future (deref never))) {:detach? true}))]
               (deref started 2000 nil)
               (core/cancel-task! t)
               (core/release-world! w)

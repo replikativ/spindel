@@ -390,10 +390,107 @@
     (when parent (aadd! (gm parent rw/S-CHILDREN) s))
     (register! w s)))
 
+;; Option maps (Q2). Every entry point that takes options checks them
+;; before it submits anything.
+
+(defn- option-error
+  "The refusal of the options map `opts` of the entry point `op`, or nil: a
+   non-map, a key outside `known` (`:reason :unknown-option`), on CLJS a
+   non-nil key of `jvm-only` (`:reason` the key). A key given as nil counts
+   as omitted."
+  [op known jvm-only opts]
+  (when (some? opts)
+    (if-not (map? opts)
+      (ex-info (str (name op) ": options must be a map") {:spindel/invalid op :reason :options})
+      (some (fn [[k v]]
+              (cond
+                (not (contains? known k))
+                (ex-info (str (name op) ": unknown option " (pr-str k))
+                         {:spindel/invalid op :reason :unknown-option :key k})
+                #?@(:cljs [(and (some? v) (contains? jvm-only k))
+                           (ex-info (str (name op) ": option " (pr-str k) " is JVM-only")
+                                    {:spindel/invalid op :reason k :key k})])
+                :else nil))
+            opts))))
+
+(defn ^:no-doc options
+  "Q2: the options map `opts` of the entry point `op`, checked before any
+   submission and with its nil-valued keys dropped (nil means omitted).
+   Throws the refusal of `option-error`. `known` includes `jvm-only`."
+  ([op known opts] (options op known #{} opts))
+  ([op known jvm-only opts]
+   (if-let [e (option-error op known jvm-only opts)]
+     (throw e)
+     (when opts
+       (reduce-kv (fn [m k v] (if (nil? v) (dissoc m k) m)) opts opts)))))
+
 ;; A turn's time slice (H2). JS: 5 ms, so a long drain yields to paint and
 ;; input. JVM: none by default; the drainer runs on its own thread, and the
 ;; clock read per unit cost 2-7% in the quickbench graphs.
 (def ^:private default-slice-ms #?(:clj nil :cljs 5))
+
+(defn- world*
+  [{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
+    :or {inline? true budget 4096 slice-ms default-slice-ms}}]
+  #?(:clj (when (and (instance? java.util.concurrent.ThreadPoolExecutor executor)
+                     (instance? java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy
+                                (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor executor)))
+            (throw (ex-info "world: a CallerRunsPolicy executor would run submissions on the caller (H2)"
+                            {:spindel/invalid :executor}))))
+  (prohibit-initializer-reentry!)
+  (let [w (rw/new-row nil nil rw/W-SIZE)
+        next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
+                :cljs (doto (long-array 1) (aset 0 1)))]
+    (s! w rw/TYPE rw/T-WORLD)
+    (s! w rw/W-LOCK (hs/lock))
+    (s! w rw/W-NEXT next)
+    (s! w rw/W-READY (alist))
+    (s! w rw/W-RESUME (alist))
+    (s! w rw/W-START (alist))
+    (s! w rw/W-CLEANUP (alist))
+    (s! w rw/W-DRAINING false)
+    (s! w rw/W-RQ (alist))
+    (s! w rw/W-PURPLE (alist))
+    (s! w rw/W-PINS (hs/vmap))
+    (s! w rw/W-CALLBACKS (alist))
+    (s! w rw/W-INGRESS (hs/mpsc))
+    (s! w rw/W-SCHEDULED (hs/flag false))
+    (s! w rw/W-SEALED (hs/flag false))
+    (s! w rw/W-ADMITTING (hs/kids))
+    (s! w rw/W-EXEC (or executor (hs/executor)))
+    (s! w rw/W-INLINE (boolean inline?))
+    (s! w rw/W-BUDGET (long budget))
+    (s! w rw/W-SLICE (hs/ms->ticks slice-ms))
+    (s! w rw/W-ROOTS (hs/lmap))
+    (s! w rw/W-RELEASED false)
+    (s! w rw/W-UNBORN false)
+    (s! w rw/W-AFTER (alist))
+    (s! w rw/W-STATE {})
+    (s! w rw/W-ATOMS {})
+    (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []) :close-events (clojure.core/atom []))))
+    (s! w rw/W-ANCHOR (object-array [w (g w rw/W-FAMILY)]))
+    (s! w rw/W-WATCHES (lt/index))
+    (s! w rw/W-SWEEP-GEN 0)
+    (s! w rw/W-SWEEP-PENDING (hs/flag false))
+    (s! w rw/W-META-CLOSED false)
+    (s! w rw/W-RUNS 0)                       ; C1 W1; run rows, kids, subscriptions and
+    (s! w rw/W-COMPLETE false)               ; the outstanding set are made on first use
+    (when (or verify? verify-rows?)
+      (s! w rw/W-REG (hs/lmap)))
+    (when verify?
+      (s! w rw/W-LOG (alist))
+       ;; intern-identity!: [strong weak counter], shared by the family's
+       ;; forks; IDs start after 1 and 2 (the model's cancelled and closed)
+      (s! w rw/W-INTERN #?(:clj [(java.util.concurrent.ConcurrentHashMap.) (hs/weak-id-map)
+                                 (java.util.concurrent.atomic.AtomicLong. 2)]
+                           :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
+      (s! w rw/W-HOOK hook))
+    (let [id (alloc-ids! w 2)]
+      (s! w rw/ID id)
+      (s! w rw/W-EPOCH (rw/epoch id 0 (g w rw/W-FAMILY)))
+      (s! w rw/W-ROOT (new-scope w (inc id) :root nil)))
+    (lt/register-world! (g w rw/W-FAMILY) w (g w rw/ID) (g w rw/W-WATCHES) 0 request-atom-sweep!)
+    w))
 
 (defn ^:no-doc world
   "A new world. `:verify? true` keeps an id->row registry and a commit log
@@ -403,7 +500,7 @@
    savepoint instances inherit these modes. A turn ends after `:budget`
    units (ingress items, slices and host callbacks, one unit each) or,
    checked between units, once `:slice-ms` milliseconds have passed (H2;
-   nil: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
+   0: no time slice; default 5 on JS, none on the JVM). `:executor` (JVM)
    runs the world's drainer, default offloads and op starts; it must run
    every submission asynchronously, never on the submitting thread's stack
    (H2). Runtime detection covers the drainer only: a pool with a
@@ -415,69 +512,14 @@
    (after-gate callbacks, an offload function, also on a direct `:pool`)
    must not occupy a worker the next drain needs; a single-worker executor
    leaves no worker for it, the default (a virtual thread per submission)
-   always does."
+   always does. Options are `:budget`, `:slice-ms`, `:inline?` and
+   `:executor` (JVM only; refused on CLJS with `:reason :executor`); an
+   unknown key is refused before the world is made, a key given as nil is
+   omitted."
   ([] (world {}))
-  ([{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
-     :or {inline? true budget 4096 slice-ms default-slice-ms}}]
-   #?(:clj (when (and (instance? java.util.concurrent.ThreadPoolExecutor executor)
-                      (instance? java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy
-                                 (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor executor)))
-             (throw (ex-info "world: a CallerRunsPolicy executor would run submissions on the caller (H2)"
-                             {:spindel/invalid :executor}))))
-   (prohibit-initializer-reentry!)
-   (let [w (rw/new-row nil nil rw/W-SIZE)
-         next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
-                 :cljs (doto (long-array 1) (aset 0 1)))]
-     (s! w rw/TYPE rw/T-WORLD)
-     (s! w rw/W-LOCK (hs/lock))
-     (s! w rw/W-NEXT next)
-     (s! w rw/W-READY (alist))
-     (s! w rw/W-RESUME (alist))
-     (s! w rw/W-START (alist))
-     (s! w rw/W-CLEANUP (alist))
-     (s! w rw/W-DRAINING false)
-     (s! w rw/W-RQ (alist))
-     (s! w rw/W-PURPLE (alist))
-     (s! w rw/W-PINS (hs/vmap))
-     (s! w rw/W-CALLBACKS (alist))
-     (s! w rw/W-INGRESS (hs/mpsc))
-     (s! w rw/W-SCHEDULED (hs/flag false))
-     (s! w rw/W-SEALED (hs/flag false))
-     (s! w rw/W-ADMITTING (hs/kids))
-     (s! w rw/W-EXEC (or executor (hs/executor)))
-     (s! w rw/W-INLINE (boolean inline?))
-     (s! w rw/W-BUDGET (long budget))
-     (s! w rw/W-SLICE (hs/ms->ticks slice-ms))
-     (s! w rw/W-ROOTS (hs/lmap))
-     (s! w rw/W-RELEASED false)
-     (s! w rw/W-UNBORN false)
-     (s! w rw/W-AFTER (alist))
-     (s! w rw/W-STATE {})
-     (s! w rw/W-ATOMS {})
-     (s! w rw/W-FAMILY (cond-> (lt/family) verify? (assoc :owner-events (clojure.core/atom []) :close-events (clojure.core/atom []))))
-     (s! w rw/W-ANCHOR (object-array [w (g w rw/W-FAMILY)]))
-     (s! w rw/W-WATCHES (lt/index))
-     (s! w rw/W-SWEEP-GEN 0)
-     (s! w rw/W-SWEEP-PENDING (hs/flag false))
-     (s! w rw/W-META-CLOSED false)
-     (s! w rw/W-RUNS 0)                       ; C1 W1; run rows, kids, subscriptions and
-     (s! w rw/W-COMPLETE false)               ; the outstanding set are made on first use
-     (when (or verify? verify-rows?)
-       (s! w rw/W-REG (hs/lmap)))
-     (when verify?
-       (s! w rw/W-LOG (alist))
-       ;; intern-identity!: [strong weak counter], shared by the family's
-       ;; forks; IDs start after 1 and 2 (the model's cancelled and closed)
-       (s! w rw/W-INTERN #?(:clj [(java.util.concurrent.ConcurrentHashMap.) (hs/weak-id-map)
-                                  (java.util.concurrent.atomic.AtomicLong. 2)]
-                            :cljs [(js/Map.) (hs/weak-id-map) (volatile! 2)]))
-       (s! w rw/W-HOOK hook))
-     (let [id (alloc-ids! w 2)]
-       (s! w rw/ID id)
-       (s! w rw/W-EPOCH (rw/epoch id 0 (g w rw/W-FAMILY)))
-       (s! w rw/W-ROOT (new-scope w (inc id) :root nil)))
-     (lt/register-world! (g w rw/W-FAMILY) w (g w rw/ID) (g w rw/W-WATCHES) 0 request-atom-sweep!)
-     w)))
+  ([opts]
+   (world* (options :world #{:budget :slice-ms :inline? :executor :verify-rows? :verify? :hook}
+                    #{:executor} opts))))
 
 (declare handoff!)
 
@@ -2817,7 +2859,7 @@
     :permits (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
     (:position :append :close) (stream? x)
     (:ready? :position-id) (link? x)
-    (:write :swap :swap-deltas :swap-changed?) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
+    (:write :swap :swap-deltas :swap-changed!) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
     :deliver (and (source? x) (== rw/SRC-DEFERRED (gl x rw/X-KIND)))
     :post (and (source? x) (== rw/SRC-MAILBOX (gl x rw/X-KIND)))
     :release (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
@@ -4323,9 +4365,7 @@
 (defn- fork-local-opt
   "Validate `task-with` options before allocating anything for T4."
   [opts]
-  (when opts
-    (when-let [bad (seq (remove #{:fork-local :limits} (keys opts)))]
-      (throw (invalid-op :task-with (str "task-with: unknown options " (vec bad)))))
+  (when-let [opts (options :task-with #{:fork-local? :limits} opts)]
     (when-some [limits (:limits opts)]
       (if (and (map? limits)
                (seq limits)
@@ -4336,13 +4376,13 @@
                        limits))
         (throw (ex-info "task-with: limits are reserved" {:spindel/invalid :task-with :reason :limits-unavailable}))
         (throw (ex-info "task-with: invalid limits" {:spindel/invalid :task-with :reason :invalid-limits}))))
-    (boolean (:fork-local opts))))
+    (boolean (:fork-local? opts))))
 
 (defn ^:no-doc start-task-at!
   "T4. Inside a computation run the task is a creation in its basis,
    adopted by later runs (§5.2); inside a task run it is a structured child
    of the run scope (Q10); at top level it is owned by the root scope.
-   `opts` (`task-with`): `{:fork-local true}` makes the task fork-local
+   `opts` (`task-with`): `{:fork-local? true}` makes the task fork-local
    (Z#77), as is every task created under a fork-local scope; never inside
    a computation."
   ([site inputs body] (start-task-at! site inputs body nil))
@@ -5627,7 +5667,7 @@
   (and (hs/flag? (g w rw/W-SEALED)) (not (and (identical? w (processing-world*)) (processing-run*)))))
 
 (def ^:private expected-kind
-  {:write #{:signal :cell} :swap #{:signal :cell} :swap-deltas #{:signal :cell} :swap-changed? #{:signal :cell}
+  {:write #{:signal :cell} :swap #{:signal :cell} :swap-deltas #{:signal :cell} :swap-changed! #{:signal :cell}
    :deliver :deferred :post :mailbox :release :semaphore
    :take #{:mailbox :semaphore} :pin #{:computation :task :source}
    :cancel-task :task :fork-local? :task :join :task :detach :task :rerun :computation
@@ -5957,7 +5997,7 @@
     (not (hs/dq-empty? (deque x rw/X-VALUE)))
     (pos? (gl x rw/X-VALUE))))
 
-(defn- consume! [x]
+(defn- take-one! [x]
   (if (mailbox? x)
     (hs/dq-poll! (deque x rw/X-VALUE))
     (do (s! x rw/X-VALUE (dec (gl x rw/X-VALUE))) :acquired)))
@@ -5975,7 +6015,7 @@
                   deliver? (run-current? w r)]
               (cond
                 (and deliver? (available? x))
-                (let [v (consume! x)]
+                (let [v (take-one! x)]
                   (s! x rw/VERSION (inc (gl x rw/VERSION)))
                   (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
                   (k v))
@@ -6043,7 +6083,7 @@
    (create-source-top! w rw/SRC-SEMAPHORE (long n)
                        #(do (s! % rw/X-WAITERS (hs/deque)) (s! % rw/X-MAX (long n))))))
 
-(defn ^:no-doc sem-release!
+(defn ^:no-doc release-permit!
   "Gives the permit to the first armed waiter, or returns it (§4.3). A
    release at the maximum is refused and throws (Z#62, old over-release)."
   [h]
@@ -6255,12 +6295,13 @@
    ID. Its first tail link is part of the creation item (ID = stream ID + 1)."
   ([] (stream (source-world) nil))
   ([w-or-opts] (if (and (map? w-or-opts) (not (record? w-or-opts))) (stream (source-world) w-or-opts) (stream w-or-opts nil)))
-  ([w {:keys [id]}]
-   (create-source-top! w rw/SRC-STREAM nil
-                       (fn [x]
-                         (let [sid (id-of x)]
-                           (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id sid) 0]
-                                                       nil (inc sid))))))))
+  ([w opts]
+   (let [{:keys [id]} (options :stream #{:id} opts)]
+     (create-source-top! w rw/SRC-STREAM nil
+                         (fn [x]
+                           (let [sid (id-of x)]
+                             (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id sid) 0]
+                                                         nil (inc sid)))))))))
 
 (defn- end-stream!
   "Realizes the stream's tail as the end, or with the error `err`, inside the
@@ -6876,11 +6917,10 @@
   [h f]
   (handle-swap! :swap-deltas h f (fn [_ n] n) true))
 
-(defn ^:no-doc swap-changed?
-  "swap! on a signal or cell, returning whether its value changed (old
-   swap-signal-changed?)."
+(defn ^:no-doc swap-changed!
+  "swap! on a signal or cell, returning whether its value changed."
   [h f & args]
-  (handle-swap! :swap-changed? h #(apply f % args) (fn [old n] (not= old n)) false))
+  (handle-swap! :swap-changed! h #(apply f % args) (fn [old n] (not= old n)) false))
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
@@ -7041,16 +7081,19 @@
 
 (defn ^:no-doc atom
   "A fork-safe atom in the current world. Values are strong; a value that
-   references its wrapper makes that wrapper application-reachable."
-  [init & {:keys [meta]}]
-  (require-body!)
-  (let [w (require-creation-world :atom (current-world))]
-    (host-call! w #(let [id (alloc-id! w)
-                         family (g w rw/W-FAMILY)
-                         a (RAtom. id family meta (lt/owner))]
-                     (s! w rw/W-ATOMS (assoc (g w rw/W-ATOMS) id [(hs/weak a) init]))
-                     (lt/clean-atom-on-collection! a family request-atom-sweep!)
-                     a))))
+   references its wrapper makes that wrapper application-reachable. The
+   one option is `:meta`; any other key (a `:validator` among them) is
+   refused."
+  [init & {:as opts}]
+  (let [{:keys [meta]} (options :atom #{:meta} opts)]
+    (require-body!)
+    (let [w (require-creation-world :atom (current-world))]
+      (host-call! w #(let [id (alloc-id! w)
+                           family (g w rw/W-FAMILY)
+                           a (RAtom. id family meta (lt/owner))]
+                       (s! w rw/W-ATOMS (assoc (g w rw/W-ATOMS) id [(hs/weak a) init]))
+                       (lt/clean-atom-on-collection! a family request-atom-sweep!)
+                       a)))))
 
 (defn ^:no-doc value-async
   "T22/H3: demands `h` through a host wait edge and calls `(cb v err?)` once
@@ -7402,9 +7445,9 @@
    world's progress (an item it enqueued) needs the drain to run on another
    worker than its own: a `:pool` of its own threads, or a world executor
    with a worker to spare (not a single-worker pool, nor a direct `:pool`
-   on one)."
+   on one). The one option is `:pool` (JVM only)."
   [f opts k ek]
-  (if-let [refusal (finalizer-refusal)] (ek refusal)
+  (if-let [refusal (or (option-error :offload #{:pool} #{:pool} opts) (finalizer-refusal))] (ek refusal)
           (if-let [r (valid-run)]
             (arm-and-park!
              r :offload k ek
@@ -7578,16 +7621,16 @@
     joined?))
 
 (defn ^:no-doc await-op-effect!
-  "`(await-op op)` / `(await-op op {:detach true})`."
+  "`(await-op op)` / `(await-op op {:detach? true})`."
   [op opts k ek]
-  (if-let [refusal (finalizer-refusal)] (ek refusal)
+  (if-let [refusal (or (option-error :await-op #{:detach?} #{} opts) (finalizer-refusal))] (ek refusal)
           (if-let [r (valid-run)]
             (let [#?@(:clj [frame (thread-frame)])]
               (arm-and-park!
                r :op k ek
                (fn [w z]
                  (let [ex (g w rw/W-EXEC)
-                       c (object-array [:new false nil false [] 0 false (boolean (:detach opts)) w z ex nil])
+                       c (object-array [:new false nil false [] 0 false (boolean (:detach? opts)) w z ex nil])
                        start (fn []
                                (when (rw/locking-row c (when (= :new (aget c 0)) (aset c 0 :started) true))
                                  (try
@@ -8214,43 +8257,46 @@
                    (and (== rw/T-SCOPE (gl owner rw/TYPE))
                         (within? w owner scope))))))))))))
 
-(defn ^:no-doc detach!
-  "Q10: re-owns the running task `h` to an outer scope, so it outlives its
-   creator. `(detach! h)` moves it to the root scope of the world the body
-   runs in; with `s`, to that engine scope. A scope in the task's own
-   run-scope subtree is refused: the scope tree stays acyclic (Z#69)."
-  ([h] (detach! h (g (world-of h) rw/W-ROOT)))
-  ([h s]
-   (require-body!)
-   (admit-kind! h :detach)
-   (let [w (world-of h)]
-     (gated w
-            (let [k (require-row-kind :detach (row-of h))
-                  family? (identical? (g s rw/S-WORLD) (g w rw/W-FAMILY))
-                  s (if family? (rv w s) s)   ; e.g. (root-scope w): a raw row pointer
-                  old (rv w (g k rw/OWNER))
-                  rs (when-let [kr (rv w (g k rw/K-RUN))] (rv w (g kr rw/R-SROW)))]
-              (if (or (g k rw/K-DONE) (not (g s rw/S-OPEN))
-                      (not (and old (not (fn? old)) (== rw/T-SCOPE (gl old rw/TYPE))))
-                      (not (and family? (inherited? w s)))   ; C1c: a scope of this world
-                      (and rs (within? w s rs))
+(defn ^:no-doc detach-to!
+  "`detach!` to the engine scope `s`. A scope in the task's own run-scope
+   subtree is refused: the scope tree stays acyclic (Z#69)."
+  [h s]
+  (require-body!)
+  (admit-kind! h :detach)
+  (let [w (world-of h)]
+    (gated w
+           (let [k (require-row-kind :detach (row-of h))
+                 family? (identical? (g s rw/S-WORLD) (g w rw/W-FAMILY))
+                 s (if family? (rv w s) s)   ; e.g. (root-scope w): a raw row pointer
+                 old (rv w (g k rw/OWNER))
+                 rs (when-let [kr (rv w (g k rw/K-RUN))] (rv w (g kr rw/R-SROW)))]
+             (if (or (g k rw/K-DONE) (not (g s rw/S-OPEN))
+                     (not (and old (not (fn? old)) (== rw/T-SCOPE (gl old rw/TYPE))))
+                     (not (and family? (inherited? w s)))   ; C1c: a scope of this world
+                     (and rs (within? w s rs))
                      ;; Z#77: no unmarked task inside a fork-local subtree (LOC1)
-                      (and (g s rw/S-LOCAL) (not (g k rw/K-LOCAL))))
-                (refuse! w [:detach (g k rw/ID) (g s rw/ID)])
-                (do
-                  (hs/oset-del! (gm old rw/S-TASKS) (id-of k))
-                  (hs/oset-add! (gm s rw/S-TASKS) (id-of k) k)
+                     (and (g s rw/S-LOCAL) (not (g k rw/K-LOCAL))))
+               (refuse! w [:detach (g k rw/ID) (g s rw/ID)])
+               (do
+                 (hs/oset-del! (gm old rw/S-TASKS) (id-of k))
+                 (hs/oset-add! (gm s rw/S-TASKS) (id-of k) k)
             ;; the run scope's parent follows the owner (Z#26)
-                  (when rs
-                    (remove-row! (gm old rw/S-CHILDREN) rs)
-                    (s! rs rw/S-PARENT s)
-                    (aadd! (gm s rw/S-CHILDREN) rs))
-                  (s! k rw/OWNER s)
+                 (when rs
+                   (remove-row! (gm old rw/S-CHILDREN) rs)
+                   (s! rs rw/S-PARENT s)
+                   (aadd! (gm s rw/S-CHILDREN) rs))
+                 (s! k rw/OWNER s)
                  ;; §10.10 T5: the old owner no longer holds the task's run
-                  (purple! w old)
-                  (remove-scope-if-empty! w old)
-                  (commit! w [:detach (g k rw/ID) (g s rw/ID)])))))
-     h)))
+                 (purple! w old)
+                 (remove-scope-if-empty! w old)
+                 (commit! w [:detach (g k rw/ID) (g s rw/ID)])))))
+    h))
+
+(defn ^:no-doc detach!
+  "Q10: re-owns the running task `h` to the root scope of the world the
+   body runs in, so it outlives its creator. Returns `h`."
+  [h]
+  (detach-to! h (g (world-of h) rw/W-ROOT)))
 
 (defn ^:no-doc root-scope [w] (g (require-world :root-scope w) rw/W-ROOT))
 
@@ -8575,51 +8621,52 @@
    `{:spindel/invalid :busy}` if it tries to fork `w` while its slice is suspended."
   ([w] (fork! w nil))
   ([w opts]
-   (require-body!)
-   (require-world :fork w)
-   (when-some [owner (:owner opts)] (require-world :fork owner))
+   (let [opts (options :fork #{:mergeable? :owner :init-state} opts)]
+     (require-body!)
+     (require-world :fork w)
+     (when-some [owner (:owner opts)] (require-world :fork owner))
    ;; a body forks its own world with the (fork) effect; a host fork of
    ;; another world is a host operation of that world, also from a body
-   (when (and (processing-run*) (identical? w (processing-world*)))
-     (throw (ex-info "fork! inside a body: use the (fork) effect" {})))
+     (when (and (processing-run*) (identical? w (processing-world*)))
+       (throw (ex-info "fork! inside a body: use the (fork) effect" {})))
    ;; A watch or cross-world host entry can suspend this world's slice on
    ;; the host stack. That stack cannot be copied to a child.
-   (when (interrupted-slice? w)
-     (throw (ex-info "fork!: a host fork must wait until the world's slice has returned"
-                     {:spindel/invalid :busy})))
-   (let [owner (:owner opts)
-         init-state (:init-state opts)
-         other-owner? (and owner (not (identical? owner w)))]
-     (when owner (require-family! :fork w owner))
-     (when (and other-owner? init-state)
-       (throw (ex-info "fork!: :init-state with another :owner is not supported"
-                       {:spindel/invalid :init-state})))
-     (if-not other-owner?
+     (when (interrupted-slice? w)
+       (throw (ex-info "fork!: a host fork must wait until the world's slice has returned"
+                       {:spindel/invalid :busy})))
+     (let [owner (:owner opts)
+           init-state (:init-state opts)
+           other-owner? (and owner (not (identical? owner w)))]
+       (when owner (require-family! :fork w owner))
+       (when (and other-owner? init-state)
+         (throw (ex-info "fork!: :init-state with another :owner is not supported"
+                         {:spindel/invalid :init-state})))
+       (if-not other-owner?
        ;; the child is handed off from `w`'s W-AFTER only, after the gate
        ;; that processed the item is released: a queued caller's reply is
        ;; delivered from inside that gate
-       (host-fork-call! w #(fork-host-item! w init-state (:mergeable? opts)))
-       (let [c (host-fork-call!
-                w
-                (fn []
-                  (when (g w rw/W-UNBORN) (throw (ex-info "fork! of an unactivated instance" {})))
-                  (let [c (fork-world* w)]
-                    (install-owner-edge! c owner nil nil)
-                    (when (:mergeable? opts)
-                      (s! c rw/W-MPARENT (g w rw/ID))
-                      (s! c rw/W-MBASE {}))
+         (host-fork-call! w #(fork-host-item! w init-state (:mergeable? opts)))
+         (let [c (host-fork-call!
+                  w
+                  (fn []
+                    (when (g w rw/W-UNBORN) (throw (ex-info "fork! of an unactivated instance" {})))
+                    (let [c (fork-world* w)]
+                      (install-owner-edge! c owner nil nil)
+                      (when (:mergeable? opts)
+                        (s! c rw/W-MPARENT (g w rw/ID))
+                        (s! c rw/W-MBASE {}))
                     ;; as activate!: the owner's gate is only tried, never waited
                     ;; for (E3); a released owner releases the child
-                    (publish-owned-child! owner c #(publish-world! c))
-                    (commit! w [:fork-host (g c rw/ID)])
+                      (publish-owned-child! owner c #(publish-world! c))
+                      (commit! w [:fork-host (g c rw/ID)])
                     ;; the child's inherited work is scheduled after this gate,
                     ;; also when the caller stopped waiting for the reply (D)
-                    (aadd! (g w rw/W-AFTER) c)
-                    c)))]
+                      (aadd! (g w rw/W-AFTER) c)
+                      c)))]
          ;; the caller's handoff only outside every gate: inside one (a host
          ;; item of `w`), W-AFTER above hands `c` off after it (S4)
-         (when-not (holding-gate?) (handoff! c))
-         c)))))
+           (when-not (holding-gate?) (handoff! c))
+           c))))))
 
 (defn- quiescent*
   "§9 under the gate: no unretired run, no cleanup entry, no outstanding
@@ -8757,6 +8804,7 @@
    its second gate only tries it and refuses if it is unavailable."
   ([parent child] (merge! parent child nil))
   ([parent child opts]
+   (options :merge #{:resolve} opts)
    (require-world :merge parent)
    (require-world :merge child)
    ;; another family is misuse; another world of the family a refusal (L12)
@@ -9514,6 +9562,25 @@
                                                      [:instance (id-of child) (ffirst (g basis rw/W-LINEAGE)) act (id-of owner)])))
   child)
 
+(defn- instantiate* [pub owner init-state]
+  (require-body!)
+  (let [b (or (:basis pub)
+              (throw (ex-info "instantiate: the publication is disposed" {:spindel/invalid :disposed})))
+        selected (publication-world pub true)
+        owner (or owner selected
+                  (throw (ex-info "instantiate: the publication's world is gone; name an owner"
+                                  {:spindel/invalid :owner})))]
+    (require-world :instantiate owner)
+    (require-instance-family! b owner)
+    (when (:fork-local pub)
+      (throw (invalid-op :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
+     ;; Compute the initial state before allocating the instance, then set
+     ;; it directly while the instance is still private.
+    (let [initial (g b rw/W-STATE)
+          st (if init-state (with-instance-initializer init-state initial) initial)
+          act (:act pub)]
+      (publish-instance! (instance-world* b act owner st nil) b act owner))))
+
 (defn ^:no-doc instantiate
   "S3: a frozen fork of the publication's basis, not yet activated: the
    run's copy is parked on its savepoint, which is the fork's pending
@@ -9521,31 +9588,17 @@
    `owner` owns the instance once it is activated. This defaults to the
    slice's world in a slice, or the publication's world on the host. The
    owner must be of the same family. The pure `init-state`
-   (state -> state) runs before anyone can reach the instance."
-  ([pub] (instantiate pub nil nil))
-  ([pub owner] (instantiate pub owner nil))
-  ([pub owner init-state]
-   (require-body!)
-   (let [b (or (:basis pub)
-               (throw (ex-info "instantiate: the publication is disposed" {:spindel/invalid :disposed})))
-         selected (publication-world pub true)
-         owner (or owner selected
-                   (throw (ex-info "instantiate: the publication's world is gone; name an owner"
-                                   {:spindel/invalid :owner})))]
-     (require-world :instantiate owner)
-     (require-instance-family! b owner)
-     (when (:fork-local pub)
-       (throw (invalid-op :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
-     ;; Compute the initial state before allocating the instance, then set
-     ;; it directly while the instance is still private.
-     (let [initial (g b rw/W-STATE)
-           st (if init-state (with-instance-initializer init-state initial) initial)
-           act (:act pub)]
-       (publish-instance! (instance-world* b act owner st nil) b act owner)))))
+   (state -> state) runs before anyone can reach the instance. Options are
+   `:owner` and `:init-state`; an unknown key is refused before anything
+   is made, a key given as nil is omitted."
+  ([pub] (instantiate pub nil))
+  ([pub opts]
+   (let [{:keys [owner init-state]} (options :instantiate #{:owner :init-state} opts)]
+     (instantiate* pub owner init-state))))
 
 (declare consume-pending)
 
-(defn ^:no-doc consume
+(defn ^:no-doc consume!
   "S8: continues the run suspended at the publication only in `k` new
    instances (owned by `owner`, default the publication's world), never in
    its own world: its savepoint is consumed, so it can no longer be resumed
@@ -9560,20 +9613,22 @@
    cancelled, by its world's release T21 among others) has no continuation
    left to consume, but its basis survives until S9: S8 is then `k`
    instantiations of it (S3), owned by `owner` (default the publication's
-   world, whose release discards an instance at activation, F2)."
-  ([pub k] (consume pub k nil nil))
-  ([pub k owner] (consume pub k owner nil))
-  ([pub k owner init-of]
-   (require-body!)
-   (let [w0 (publication-world pub false)]
-     (if (and (= :abandoned @(:state pub)) (:basis pub))
-       (let [owner (or owner w0 (throw (ex-info "consume: the publication's world is gone; name an owner"
-                                                {:spindel/invalid :owner})))]
-         (mapv (fn [i] (instantiate pub owner (when init-of (init-of i)))) (range k)))
-       (consume-pending pub k owner init-of w0)))))
+   world, whose release discards an instance at activation, F2). Options
+   are `:owner` and `:init-of`; an unknown key is refused before anything is
+   consumed, a key given as nil is omitted."
+  ([pub k] (consume! pub k nil))
+  ([pub k opts]
+   (let [{:keys [owner init-of]} (options :consume #{:owner :init-of} opts)]
+     (require-body!)
+     (let [w0 (publication-world pub false)]
+       (if (and (= :abandoned @(:state pub)) (:basis pub))
+         (let [owner (or owner w0 (throw (ex-info "consume!: the publication's world is gone; name an owner"
+                                                  {:spindel/invalid :owner})))]
+           (mapv (fn [i] (instantiate* pub owner (when init-of (init-of i)))) (range k)))
+         (consume-pending pub k owner init-of w0))))))
 
 (defn- consume-pending
-  "S8 of a pending publication (`consume`); `w0` its world."
+  "S8 of a pending publication (`consume!`); `w0` its world."
   [pub k owner init-of w0]
   (let [w (or w0 (throw (ex-info "consume: the savepoint is not pending" {:spindel/invalid :consume})))
         owner (require-world :consume (or owner w))
@@ -9852,12 +9907,14 @@
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(start-task-at! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
      (defmacro ^:no-doc task-with
-       "`task` with options, a map evaluated at run time. `{:fork-local true}`
+       "`task` with options, a map evaluated at run time. `{:fork-local? true}`
         (Z#77): the task, and every task its runs create under their scopes,
         is retired in every fork of the world without running anything (no
         finalizer); its waiters there get :org.replikativ.spindel.core/forked with :spindel/fork-local.
         Fork-local tasks are refused inside a computation. `:limits` is
-        reserved. Omitted or nil limits allow ordinary task admission."
+        reserved. Omitted or nil limits allow ordinary task admission. An
+        unknown key is refused before the task is created; a key given as
+        nil is omitted."
        [opts & body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(start-task-at! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body) ~opts)))

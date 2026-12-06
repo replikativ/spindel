@@ -6,7 +6,8 @@
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.core :as sp]
             #?@(:clj [[org.replikativ.spindel.combinators]
-                      [org.replikativ.spindel.impl.engine]])))
+                      [org.replikativ.spindel.impl.engine]
+                      [org.replikativ.spindel.savepoint]])))
 
 (def ^:private macros
   '#{with-world spin task task-with aseq with-scope with-path with-key convey defeffect})
@@ -23,7 +24,7 @@
      released? on-complete await-complete host-call! send-world! without-inline-turns
      world-state swap-world! reset-world! get-in-world assoc-in-world! update-in-world!
      ;; sources and handles
-     signal write! rerun! swap-deltas! swap-changed? mailbox post! semaphore sem-release!
+     signal write! rerun! swap-deltas! swap-changed! mailbox post! semaphore release-permit!
      permits deferred deliver! atom stream append! close! position ready? position-id
      handle? value value-async observe! pin! unpin! release! cancel-task! fork-local?
      owned-task? detach! on-joined await-joined
@@ -33,7 +34,7 @@
      await await-all await-any track take! acquire! sleep offload external await-op
      await-finalization fork savepoint on-cancel! can-register-cancel-hook? register-effect!
      ;; savepoint publications
-     install-handlers! resume! abandon! instantiate consume dispose! activate!
+     install-handlers! resume! abandon! instantiate consume! dispose! activate!
      ;; sequences
      from-coll map filter keep mapcat take drop take-while partition-all dedupe reductions
      concat merge latest take-latest reduce into sequence transduce comp cat
@@ -61,6 +62,18 @@
     sample org.replikativ.spindel.combinators
     relieve org.replikativ.spindel.combinators
     discard! nil})
+
+(def ^:private renamed
+  "Old name -> [namespace new name]: the old name is gone, no alias."
+  '{swap-changed? [org.replikativ.spindel.impl.engine swap-changed!]
+    sem-release! [org.replikativ.spindel.impl.engine release-permit!]
+    consume [org.replikativ.spindel.impl.engine consume!]
+    fork [org.replikativ.spindel.savepoint fork!]
+    copy [org.replikativ.spindel.savepoint copy!]
+    resume [org.replikativ.spindel.savepoint resume!]
+    abandon [org.replikativ.spindel.savepoint abandon!]
+    dispose [org.replikativ.spindel.savepoint dispose!]
+    close! [org.replikativ.spindel.savepoint close-op]})
 
 (deftest the-table-counts
   (is (= 126 (count functions)))
@@ -90,10 +103,27 @@
                                                  org.replikativ.spindel.combinators]))
                "removed"))))))
 
+#?(:clj
+   (deftest renamed-names-have-no-alias
+     (doseq [[old [home new]] renamed]
+       (testing (str old " -> " new)
+         (when (= 'org.replikativ.spindel.impl.engine home)
+           (is (nil? (ns-resolve this-ns (symbol "sp" (name old)))) "unresolvable as sp/x"))
+         (is (not (contains? (ns-interns home) old)) "not defined in its namespace")
+         (is (some? (ns-resolve home new)) "the new name is")))))
+
+#?(:clj
+   (deftest detach-takes-the-task-only
+     (is (= '([h]) (:arglists (meta #'sp/detach!))))
+     (is (= '([h s]) (:arglists (meta #'org.replikativ.spindel.impl.engine/detach-to!))))
+     (is (:no-doc (meta #'org.replikativ.spindel.impl.engine/detach-to!)))
+     (is (nil? (ns-resolve this-ns 'sp/detach-to!)) "not in the facade")))
+
 #?(:cljs
    (deftest the-cljs-facade-is-exactly-the-table
      (let [publics (set (keys (ns-publics 'org.replikativ.spindel.core)))]
        (is (= 122 (count publics)))
        (is (= (reduce disj functions jvm-only) publics))
        (is (not (contains? publics 'value)))
-       (is (not-any? publics (keys hidden))))))
+       (is (not-any? publics (keys hidden)))
+       (is (not-any? publics '[swap-changed? sem-release! consume])))))

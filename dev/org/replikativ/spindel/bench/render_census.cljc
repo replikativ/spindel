@@ -63,7 +63,7 @@
    (defn- check-kept-child! [container discharge]
      ;; A production world has no row registry. Hold the child and controller
      ;; across GC, as in the JVM M4 regression, and witness the actual vnode.
-     (let [w (core/world {:slice-ms nil})
+     (let [w (core/world {:slice-ms 0})
            child (atom nil)
            [ctl weak] (core/with-world w
                         (let [root (spin (let [h (spin (el/span "child"))]
@@ -81,7 +81,7 @@
                    (.close (.-defaultView (.-ownerDocument container))))))))
 
 (defn -main [& _]
-  (let [w (core/world {:verify-rows? true :slice-ms nil})
+  (let [w (core/world {:verify-rows? true :slice-ms 0})
         source (core/signal w 0)
         [container discharge] (fixture)
         run! (fn [from to] (doseq [i (range (inc from) (inc to))]

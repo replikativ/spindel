@@ -17,7 +17,7 @@
              @a)))
 
 (defn- in-world [f]
-  (let [w (sp/world {:slice-ms nil})]
+  (let [w (sp/world {:slice-ms 0})]
     (try (sp/with-world w (f)) (finally (sp/release-world! w)))))
 
 (defn- all [p] (now (sp/into [] p)))

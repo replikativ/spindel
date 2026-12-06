@@ -75,7 +75,7 @@
            {:label "non-inline, budget 8" :opts {:inline? false :budget 8}}]
      ;; no time slice: a turn ends only at its budget, so an inline
      ;; operation completes before it returns however slow the host is
-     :cljs [{:label "inline" :opts {:slice-ms nil}}]))
+     :cljs [{:label "inline" :opts {:slice-ms 0}}]))
 
 (defn with-world
   "Calls `(f env)` with a fresh world bound, made with `opts` (JVM: in
@@ -98,7 +98,7 @@
            (settle-world! w q)
            (is (empty? @divergences) (str "Rule R divergences: " (vec (take 3 @divergences)))))))
      :cljs
-     (let [w (core/world (merge {:slice-ms nil} opts))
+     (let [w (core/world (merge {:slice-ms 0} opts))
            env {:w w :inline? true :settle! (constantly 0) :mock (mock/make-mock)}]
        (disch/collect-violations!)
        (try

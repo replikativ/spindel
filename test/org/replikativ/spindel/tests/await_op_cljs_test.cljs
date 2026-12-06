@@ -28,7 +28,7 @@
 
 (deftest cancelling-before-operation-start-joins
   (async done
-         (let [world (core/world {:slice-ms nil})
+         (let [world (core/world {:slice-ms 0})
                started? (atom false)
                handle (core/with-world world
                         (core/task

@@ -180,7 +180,7 @@
   []
   (case (setting "spindel.compare.slice-ms" "SPINDEL_COMPARE_SLICE_MS" "default")
     "default" {}
-    "none" {:slice-ms nil}))
+    "none" {:slice-ms 0}))
 
 (defn- spindel-world []
   (core/world (merge (slice-option) (when (verify-rows?) {:verify-rows? true}))))

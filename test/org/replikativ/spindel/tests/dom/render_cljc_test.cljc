@@ -58,7 +58,7 @@
                                                               (done))))))))))
 
 (deftest m2-unmount-from-a-ref-during-the-first-commit
-  (in-world {:slice-ms nil}
+  (in-world {:slice-ms 0}
             (fn [_w done]
               (let [m (mock/make-mock)
                     d (core/deferred)
@@ -82,7 +82,7 @@
                 (done)))))
 
 (deftest m8-stop-from-a-ref-during-a-commit
-  (in-world {:slice-ms nil}
+  (in-world {:slice-ms 0}
             (fn [_w done]
               (let [m (mock/make-mock)
                     d (core/deferred)

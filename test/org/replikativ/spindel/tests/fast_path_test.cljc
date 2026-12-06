@@ -229,7 +229,7 @@
       ;; a fork: a fork-local run is retired at its first entry (W-RETIRE),
       ;; an inherited parked run resumes there
       (let [d (core/deferred)
-            local (core/task-with {:fork-local true} (await d))
+            local (core/task-with {:fork-local? true} (await d))
             plain (task (inc (await d)))
             _ (drain!)
             f (blocking drain! #(core/fork! w))]
@@ -288,7 +288,7 @@
         (is (= (k slow) (k fast)) (str k " are the ordinary paths'"))))))
 
 (deftest fast-paths-run-and-match-the-ordinary-paths
-  (check-variant #?(:clj {} :cljs {:slice-ms nil}) [:quiet-after-item? :start-next? :single-await?]))
+  (check-variant #?(:clj {} :cljs {:slice-ms 0}) [:quiet-after-item? :start-next? :single-await?]))
 
 #?(:clj
    (deftest fast-paths-match-under-small-budgets-and-an-expiring-slice

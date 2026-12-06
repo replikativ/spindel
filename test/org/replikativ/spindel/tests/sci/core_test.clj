@@ -131,7 +131,7 @@
 (deftest a-fork-local-task-from-sci
   (checked
    (let [w (s/vworld) ctx (s/interpreter)
-         t (ev w ctx "(task-with {:fork-local true} (sleep 1000))")]
+         t (ev w ctx "(task-with {:fork-local? true} (sleep 1000))")]
      (is (core/fork-local? t))
      (core/release-world! w))))
 

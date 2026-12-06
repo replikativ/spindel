@@ -105,9 +105,9 @@
                      (record! (:savepoint/world sp) sp decision (when keep? sp))
                      (if (and until (until sp))
                        (park! sp (:value decision))
-                       (do (sp/resume sp (:value decision))
+                       (do (sp/resume! sp (:value decision))
                            ;; no anchor: its basis is not needed
-                           (when-not keep? (sp/dispose sp)))))
+                           (when-not keep? (sp/dispose! sp)))))
                    (catch #?(:clj Throwable :cljs :default) error
                      (fail! sp error))))
                (fn [error] (fail! sp error))))))
@@ -128,7 +128,7 @@
         ;; a replay starts), it is what a partial-cps caller continues in
         fail! (fn [sp error]
                 (let [continued (once! :reject error)]
-                  (try (when (sp/pending? sp) (sp/abandon sp)) (catch #?(:clj Throwable :cljs :default) _ nil))
+                  (try (when (sp/pending? sp) (sp/abandon! sp)) (catch #?(:clj Throwable :cljs :default) _ nil))
                   continued))
         trace-of (fn [w]
                    (assoc (or (engine/get-in-world w [:savepoint/trace]) empty-trace)
@@ -151,17 +151,19 @@
   always); `:until` (fn [sp]) a site at which to stop, decided and recorded
   but left pending (`:trace/pending`, `:trace/pending-value`).
   Returns a CPS operation resolving the trace; a computation that throws
-  resolves one with `:trace/error`."
+  resolves one with `:trace/error`. An unknown option is refused when `run`
+  is called, before the operation exists; a key given as nil is omitted."
   ([session f policy] (run session f policy nil))
   ([session f policy opts]
-   (fn [resolve reject]
-     (let [resolve (sp/off-world resolve) reject (sp/off-world reject)]
-       (try
-         (sp/install-handlers! (:root session)
-                               (:table (handlers-of (assoc opts :policy policy) session resolve reject)))
-         (sp/start! session f)
-         (catch #?(:clj Throwable :cljs :default) error
-           (reject error)))))))
+   (let [opts (engine/options :run #{:anchor? :until} opts)]
+     (fn [resolve reject]
+       (let [resolve (sp/off-world resolve) reject (sp/off-world reject)]
+         (try
+           (sp/install-handlers! (:root session)
+                                 (:table (handlers-of (assoc opts :policy policy) session resolve reject)))
+           (sp/start! session f)
+           (catch #?(:clj Throwable :cljs :default) error
+             (reject error))))))))
 
 (defn replay
   "Runs the computation of `trace` again from `address` under `policy`: an
@@ -171,24 +173,25 @@
   Returns a CPS operation resolving the new trace."
   ([trace address policy] (replay trace address policy nil))
   ([trace address policy opts]
-   (fn [resolve reject]
-     (let [resolve (sp/off-world resolve) reject (sp/off-world reject)
-           anchor (get-in trace [:trace/entries address :savepoint])]
-       (if-not (and anchor (sp/anchor? anchor))
-         (reject (ex-info "Trace holds no anchor at address" {:type ::no-anchor :address address}))
-         (let [{:keys [table site-opts]}
-               (handlers-of (assoc opts :policy policy :old trace) (:trace/session trace) resolve reject)]
-           (invoke! #(sp/fork anchor (cond-> {:handlers table} (:seed opts) (assoc :seed (:seed opts))))
-                    (fn [fork]
+   (let [opts (engine/options :replay #{:anchor? :until :seed} opts)]
+     (fn [resolve reject]
+       (let [resolve (sp/off-world resolve) reject (sp/off-world reject)
+             anchor (get-in trace [:trace/entries address :savepoint])]
+         (if-not (and anchor (sp/anchor? anchor))
+           (reject (ex-info "Trace holds no anchor at address" {:type ::no-anchor :address address}))
+           (let [{:keys [table site-opts]}
+                 (handlers-of (assoc opts :policy policy :old trace) (:trace/session trace) resolve reject)]
+             (invoke! #(sp/fork! anchor (cond-> {:handlers table} (:seed opts) (assoc :seed (:seed opts))))
+                      (fn [fork]
                       ;; the anchor's entry and everything before it are the
                       ;; fork's own trace already; this site is decided anew
-                      (engine/update-in-world! (:savepoint/world fork) [:savepoint/trace]
-                                               (fn [t] (let [t (or t empty-trace)]
-                                                         (-> t
-                                                             (update :trace/entries dissoc address)
-                                                             (update :trace/order (fn [o] (vec (remove #{address} o))))))))
-                      (decide-site! fork site-opts))
-                    reject)))))))
+                        (engine/update-in-world! (:savepoint/world fork) [:savepoint/trace]
+                                                 (fn [t] (let [t (or t empty-trace)]
+                                                           (-> t
+                                                               (update :trace/entries dissoc address)
+                                                               (update :trace/order (fn [o] (vec (remove #{address} o))))))))
+                        (decide-site! fork site-opts))
+                      reject))))))))
 
 (defn earliest
   "The first address of `trace`, in program order, that is in `addresses`."
@@ -212,12 +215,12 @@
                       (vals (:trace/entries retained)))]
      (doseq [{anchor :savepoint} (vals (:trace/entries trace))
              :when (and anchor (not (contains? shared (anchor-id anchor))))]
-       (try (sp/dispose anchor) (catch #?(:clj Throwable :cljs :default) _ nil)))
+       (try (sp/dispose! anchor) (catch #?(:clj Throwable :cljs :default) _ nil)))
      (when-let [pending (:trace/pending trace)]
        (when (and (not (identical? (:savepoint/world pending)
                                    (some-> retained :trace/pending :savepoint/world)))
                   (sp/pending? pending))
-         (try (sp/abandon pending) (catch #?(:clj Throwable :cljs :default) _ nil))))
+         (try (sp/abandon! pending) (catch #?(:clj Throwable :cljs :default) _ nil))))
      (let [s (:trace/session trace) w (:trace/world trace)]
        (when (and s w
                   (not (identical? w (:trace/world retained))))

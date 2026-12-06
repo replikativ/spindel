@@ -1,6 +1,6 @@
 (ns spindel.z62-test
   "Z#62: a semaphore's maximum is its permit count at creation (`SourceRow.max`); a release at the
-  maximum is refused (engine `sem-release!`). Pins on tasks (engine `kind-ok?` :pin): a pinned task
+  maximum is refused (engine `release-permit!`). Pins on tasks (engine `kind-ok?` :pin): a pinned task
   is a retention root."
   (:require [clojure.test :refer [deftest is testing]]
             [spindel.state :as s]

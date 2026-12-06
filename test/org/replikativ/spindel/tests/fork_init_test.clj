@@ -407,7 +407,7 @@
      (is (= 1 (count @pubs)))
      (stale-generation! w)
      (let [i (with-synchronous-maintenance
-               (core/instantiate (first @pubs) nil #(assoc % :k :init)))
+               (core/instantiate (first @pubs) {:init-state #(assoc % :k :init)}))
            iid (core/world-id i)
            mine #(filterv (fn [r] (= iid (first r))) @seen)]
        (quiesce!)

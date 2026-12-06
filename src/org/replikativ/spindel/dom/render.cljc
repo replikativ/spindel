@@ -726,10 +726,13 @@
    `:stop!` ends the updates and keeps the DOM; `:unmount!` tears the mount
    down: the cleanups run, the container is cleared. Both run under the
    world's gate; asked for while the mount runs user code (a ref, a
-   cleanup), they wait until that code returns."
+   cleanup), they wait until that code returns. The one option is
+   `:world`; an unknown key is refused before anything is mounted, a key
+   given as nil is omitted."
   ([container h discharge] (render! container h discharge {}))
-  ([container h discharge {:keys [world]}]
-   (let [w (or world (engine/current-world)
+  ([container h discharge opts]
+   (let [{:keys [world]} (engine/options :render! #{:world} opts)
+         w (or world (engine/current-world)
                (throw (ex-info "render!: no world (use sp/with-world or pass :world)" {})))
          m (atom {:world w :root h :container container
                   :phase :pending :request nil :busy false
