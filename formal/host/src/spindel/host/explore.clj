@@ -142,3 +142,27 @@
 (defn summary [{:keys [states edges violations]}]
   {:states states :edges edges
    :violations (mapv (fn [{:keys [kind trace]}] {:kind kind :steps (count trace)}) violations)})
+
+(defn simulate
+  "Seeded random walks for configurations too large to exhaust: `runs` walks
+   to a terminal state each (or `max-steps`). Checks safety violations and
+   deadlocks; not AG EF goal. Returns {:runs n :violations [...]}."
+  [scenario & {:keys [runs seed max-steps] :or {runs 10000 seed 1 max-steps 2000}}]
+  (binding [m/*defs* (defs scenario)]
+    (let [rnd (java.util.Random. seed)
+          s0 (init scenario)]
+      (loop [r 0 vs []]
+        (if (or (= r runs) (>= (count vs) 3))
+          {:runs r :violations vs}
+          (do (when (Thread/interrupted) (throw (InterruptedException. "simulate")))
+              (let [v (loop [s s0 labels [] n 0]
+                        (cond
+                          (:violations s) {:kind (:violations s) :trace labels}
+                          (= n max-steps) {:kind [:too-long] :trace labels}
+                          :else
+                          (let [nexts (vec (m/successors s))]
+                            (if (empty? nexts)
+                              (when-not (goal? s) {:kind [:deadlock] :trace labels})
+                              (let [[l s'] (nth nexts (.nextInt rnd (count nexts)))]
+                                (recur s' (conj labels l) (inc n)))))))]
+                (recur (inc r) (cond-> vs v (conj (assoc v :run r)))))))))))
