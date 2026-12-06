@@ -167,14 +167,18 @@ jobs:
           # One JVM for all oracle checks. The oracle loads the model (formal/src) only, not
           # the proofs (formal/proof), which the step above has kernel-checked. The checks run
           # in order and the first divergence exits non-zero.
-          name: Fork/write schedules and generated engine oracle smokes (default and retention-cycle pools, with determinism)
+          # :families? runs two root families with colliding ids, interleaved, plus refused
+          # cross-family operations, and replays each family's journal on its own.
+          name: Fork/write schedules and generated engine oracle smokes (default and retention-cycle pools, two families, with determinism)
           command: >-
-            cd formal && timeout 40m clojure -M:oracle
+            cd formal && timeout 50m clojure -M:oracle
             '{:fork-write? true}'
             '{:count 32 :seconds 300}'
             '{:determinism? true :count 32 :seconds 300}'
             '{:pool :cycle :count 16 :seconds 300}'
             '{:pool :cycle :determinism? true :count 16 :seconds 300}'
+            '{:families? true :count 32 :seconds 300}'
+            '{:families? true :determinism? true :count 16 :seconds 300}'
 
 workflows:
   weekly-engine-checks:

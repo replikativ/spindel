@@ -1590,7 +1590,9 @@
                  mo (frequencies (keep #(when-not (norm (:id %)) (:owner %)) (:forks mw)))
                  mn (set (keep #(when (norm (:id %)) (:owner %)) (:forks mw)))]
            d (concat
-              (for [f [:runs :released? :complete?] :when (not= (get e f) (get m f))]
+              ;; a field the sidecar leaves out is not observable at that checkpoint (`:runs` before a derived
+              ;; world's first gate entry, spec F6)
+              (for [f [:runs :released? :complete?] :when (and (contains? e f) (not= (get e f) (get m f)))]
                 {:step step :world k :field f :engine (get e f) :model (get m f)})
               (when (not= (or (:kids e) 0) (:open-kids m))
                 [{:step step :world k :field :kids :engine (:kids e) :model (:open-kids m)}])
