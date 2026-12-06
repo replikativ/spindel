@@ -980,7 +980,10 @@ the counted forks of the task's scopes (§8.1 F2). Computations created by
 the task, and work those computations own, are joined at world completion.
 `on-joined` takes a task handle in its target world and invokes the callback
 once after the gate when the task completes, or when its world completes
-(including an abandoned unborn instance). The caller may withdraw.
+(including an abandoned unborn instance). The target world is read once at
+the call; its item answers a completed world before resolving the handle,
+so a join queued behind the world's release is delivered even when the
+task's creation was refused. The caller may withdraw.
 `await-joined` is the blocking JVM host form. These joins are admitted after
 release, allocate no engine row, edge, handle or id, and do not travel to
 the child at a fork.

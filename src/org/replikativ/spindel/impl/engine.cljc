@@ -8534,27 +8534,33 @@
           (fn [] (hs/flag-set! live false) nil))
       (on-joined* w h live cb))))
 
-(defn- on-joined* [w h live cb]
+(defn- on-joined*
+  "Registers the join on `w`, the world `on-joined` captured (read once)."
+  [w h live cb]
   (dispatch-after! w (fn []
-                         ;; kind and lineage from the handle's own row (kinds never
-                         ;; change); a complete world answers before any row is
-                         ;; resolved, since the versions it read may be gone (its
-                         ;; MVCC token ended); else a read-only view, no copy
-                       (let [x (handle-row w h)]
-                         (cond
-                           (not (and x (task? x))) nil   ; an unbound handle that named no task
-                             ;; a finished world has every task complete and reads no lineage
-                           (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED) (g (peek-row w x) rw/K-COMPLETE))
-                           (deliver-subs! w [[live cb]])
-                           :else
-                           (let [m (or (g w rw/W-JOIN-SUBS) {})
-                                 id (g x rw/ID)
-                                 subs (get m id [])
+                       ;; a complete world answers before the operand is
+                       ;; resolved: every task in it is complete, the versions
+                       ;; it read may be gone (its MVCC token ended), and its
+                       ;; completion let go of the handles' anchors, so `h`
+                       ;; (unbound when its creation was refused) resolves to
+                       ;; nothing there
+                       (if (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED))
+                         (deliver-subs! w [[live cb]])
+                         ;; kind and lineage from the handle's own row (kinds
+                         ;; never change); a read-only view, no copy
+                         (let [x (handle-row w h)]
+                           (cond
+                             (not (and x (task? x))) nil   ; an unbound handle that named no task
+                             (g (peek-row w x) rw/K-COMPLETE) (deliver-subs! w [[live cb]])
+                             :else
+                             (let [m (or (g w rw/W-JOIN-SUBS) {})
+                                   id (g x rw/ID)
+                                   subs (get m id [])
                                    ;; withdrawn entries are pruned as the list grows
-                                 subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
-                                        (filterv (comp hs/flag? first) subs)
-                                        subs)]
-                             (s! w rw/W-JOIN-SUBS (assoc m id (conj subs [live cb]))))))))
+                                   subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
+                                          (filterv (comp hs/flag? first) subs)
+                                          subs)]
+                               (s! w rw/W-JOIN-SUBS (assoc m id (conj subs [live cb])))))))))
   (fn [] (hs/flag-set! live false) nil))
 
 #?(:clj

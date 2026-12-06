@@ -234,3 +234,20 @@
       (is (= [[false :sealed]] (entries w :write)) "one journaled refusal")
       (is (= 0 (core/value s))))
     (core/release-world! w)))
+
+(deftest on-joined-delivers-across-a-refused-creation
+  ;; release, then a task creation (refused: its handle stays unbound), then
+  ;; the join, all queued: the join meets a complete world and delivers
+  (let [w (core/world)
+        lk (rw/g w rw/W-LOCK)
+        called (promise)]
+    (hs/lock! lk)
+    (try (future (core/release-world! w))
+         (assert (wait-until #(= 1 (queued w))))
+         (let [h (deref (future (core/with-world w (task 1))) 2000 ::timeout)]
+           (assert (wait-until #(= 2 (queued w))))
+           (is (fn? (deref (future (core/on-joined h #(deliver called true))) 2000 ::timeout)))
+           (is (wait-until #(= 3 (queued w)))))
+         (finally (hs/unlock! lk)))
+    (#'engine/process! w)
+    (is (true? (deref called 2000 ::timeout)))))
