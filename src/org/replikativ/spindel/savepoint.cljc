@@ -96,7 +96,17 @@
 (engine/register-effect!
  `savepoint
  (fn [[site payload opts] ctx]
-   (publish-op site payload (address (:id (engine/options :savepoint #{:id} opts)) ctx))))
+   (publish-op site payload (address (:id opts) ctx))))
+
+;; checked before the occurrence key is allocated: a refused call does not
+;; shift the default addresses of the calls after it
+(engine/register-effect-check!
+ `savepoint
+ (fn [args]
+   (when-not (<= 2 (count args) 3)
+     (throw (ex-info "savepoint takes [site payload] or [site payload opts]"
+                     {:spindel/invalid :savepoint :reason :arity :arguments (count args)})))
+   (engine/options :savepoint #{:id} (nth args 2 nil))))
 
 (defn- unwrap
   "The payload a handler or a no-handler run sees."

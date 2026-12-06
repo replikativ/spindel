@@ -159,3 +159,24 @@
      (is (= (unknown :for-keyed :order)
             (try (macroexpand-1 '(org.replikativ.spindel.incremental/for-keyed [x [] :key :id :order 1] x))
                  (catch Exception e (ex-data (ex-cause e))))))))
+
+#?(:clj
+   (deftest a-refused-session-savepoint-takes-no-occurrence
+     ;; the options are checked before the occurrence key is allocated, so a
+     ;; caught refusal does not shift the default address of the next call
+     (let [w (core/world)
+           seen (promise)
+           s (savepoint/open! w {:handlers {:choose (fn [p] (deliver seen p) (savepoint/resume! p 1))}})
+           t (savepoint/start! s #(core/task
+                                   (loop [opts {:idd :choice} refusals 0]
+                                     (let [r (try (savepoint/savepoint :choose 0 opts)
+                                                  (catch Exception _ ::refused))]
+                                       (if (= ::refused r) (recur nil (inc refusals)) refusals)))))
+           [_ key] (:savepoint/address (deref seen 2000 nil))]
+       (is (= 1 (core/value t 2000 ::timeout)) "one call was refused")
+       (is (zero? (bit-and key 0xFFFFF)) "the published call is the site's first occurrence")
+       (let [closed (promise)]
+         ((savepoint/close-op s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+         (is (= [:ok nil] (deref closed 2000 ::timeout))))
+       (core/release-world! w))))
+

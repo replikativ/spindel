@@ -9741,6 +9741,17 @@
 ;; and `task` refers to it, so it exists on both platforms
 (def ^:no-doc empty-inputs (object-array 0))
 
+(defonce ^:private effect-checks (clojure.core/atom {}))
+
+(defn ^:no-doc register-effect-check!
+  "An argument check of the registered effect `sym`, internal to spindel's
+   own effects: `(check args)` runs before the occurrence key is allocated
+   and throws to refuse the call, which then consumes no ordinal (§8.2
+   addresses stay those of the calls that were made)."
+  [sym check]
+  (swap! effect-checks assoc sym check)
+  sym)
+
 (defn ^:no-doc register-effect!
   "R3: makes `sym` (qualified) an effect of spin/task bodies. `handler` is
    `(fn [args ctx] op)`, called inside the slice; `ctx` is {:effect :site
@@ -9760,18 +9771,22 @@
     (if-let [r (valid-run)]
       (let [h (or (get @effect-handlers sym)
                   (throw (ex-info "unregistered effect" {:spindel/invalid :effect :effect sym})))
+            refusal (when-let [check (get @effect-checks sym)]
+                      (try (check args) nil (catch #?(:clj Throwable :cljs :default) t t)))]
+        (if refusal
+          (ek refusal)
           ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
-            key (effect-key! r site)
-            op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
-                             :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
-                    (catch #?(:clj Throwable :cljs :default) t [:error t]))]
-        (case (when (vector? op) (first op))
-          :value (k (nth op 1))
-          :error (ek (nth op 1))
-          :external (external-effect! (nth op 1) k ek)
-          :savepoint (savepoint-effect! (nth op 1) (nth op 2) k ek)
-          :await (await-effect! (nth op 1) k ek)
-          (ek (ex-info "an effect handler returned no op" {:spindel/invalid :effect :effect sym :op op}))))
+          (let [key (effect-key! r site)
+                op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
+                                 :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
+                        (catch #?(:clj Throwable :cljs :default) t [:error t]))]
+            (case (when (vector? op) (first op))
+              :value (k (nth op 1))
+              :error (ek (nth op 1))
+              :external (external-effect! (nth op 1) k ek)
+              :savepoint (savepoint-effect! (nth op 1) (nth op 2) k ek)
+              :await (await-effect! (nth op 1) k ek)
+              (ek (ex-info "an effect handler returned no op" {:spindel/invalid :effect :effect sym :op op}))))))
       (unwind! ek))))
 
 ;; ---------------------------------------------------------------------------
