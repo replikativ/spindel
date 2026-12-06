@@ -511,8 +511,9 @@
 (defn ^:no-doc options
   "Q2: the options map `opts` of the entry point `op`, checked before any
    submission, in one pass that also drops its nil-valued keys (nil means
-   omitted); `opts` itself when none is nil. Throws `::invalid` for a
-   non-map (`:reason op`, `:expected :map`), a key outside `known`
+   omitted); `opts` itself when none is nil. Throws
+   `:org.replikativ.spindel.core/invalid` for a non-map (`:reason op`,
+   `:expected :map`), a key outside `known`
    (`:reason :unknown-option`, `:op`, `:key`) and, on CLJS, a non-nil key
    of `jvm-only` (`:reason` the key). `known` includes `jvm-only`."
   ([op known opts] (options op known #{} opts))

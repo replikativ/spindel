@@ -452,7 +452,9 @@
      (let [w (v/world)]
        (try
          (rw/s! w rw/W-RELEASED true)
-         (is (thrown? AssertionError (#'engine/maybe-complete! w)))
+         (is (= [:org.replikativ.spindel.core/invalid :invariant]
+                (try (#'engine/maybe-complete! w) nil
+                     (catch clojure.lang.ExceptionInfo e ((juxt :type :reason) (ex-data e))))))
          (finally (rw/s! w rw/W-RELEASED false) (v/release-world! w))))))
 
 (deftest a-savepoint-basis-cannot-be-released
