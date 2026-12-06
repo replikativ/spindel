@@ -3574,13 +3574,6 @@
   [h]
   (or (anchor-world h) (throw (released-ex))))
 
-(defn- let-go-handle?
-  "Whether `h` is a handle of a released world that completed (its anchor
-   cleared), used outside a body."
-  [h]
-  (and (instance? Handle h) (nil? (anchor-world h))
-       (not (and (processing-run*) (processing-world*)))))
-
 #?(:clj (def ^:private world-array-class (class (object-array 0))))
 
 (defn ^:no-doc world?
@@ -8342,35 +8335,38 @@
   [h cb]
   (require-body!)
   (admit-kind! h :join)
-  (if (let-go-handle? h)
-    ;; its world completed (and let go of its handles): every task in it is
-    (do (cb) (fn [] nil))
-    (on-joined* h cb)))
+  ;; the anchor is read once: completion may clear it at any time (JVM)
+  (let [live (hs/flag true)
+        w (if (and (processing-run*) (processing-world*)) (processing-world*) (anchor-world h))]
+    (if (nil? w)
+      ;; its world completed (and let go of its handles): every task in it
+      ;; is. Delivered at once, claimed as every delivery path is (§4.3)
+      (do (when (hs/flag-cas! live true false) (cb))
+          (fn [] (hs/flag-set! live false) nil))
+      (on-joined* w h live cb))))
 
-(defn- on-joined* [h cb]
-  (let [w (world-of h)
-        live (hs/flag true)]
-    (dispatch-after! w (fn []
+(defn- on-joined* [w h live cb]
+  (dispatch-after! w (fn []
                          ;; kind and lineage from the handle's own row (kinds never
                          ;; change); a complete world answers before any row is
                          ;; resolved, since the versions it read may be gone (its
                          ;; MVCC token ended); else a read-only view, no copy
-                         (let [x (handle-row w h)]
-                           (cond
-                             (not (and x (task? x))) nil   ; an unbound handle that named no task
+                       (let [x (handle-row w h)]
+                         (cond
+                           (not (and x (task? x))) nil   ; an unbound handle that named no task
                              ;; a finished world has every task complete and reads no lineage
-                             (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED) (g (peek-row w x) rw/K-COMPLETE))
-                             (deliver-subs! w [[live cb]])
-                             :else
-                             (let [m (or (g w rw/W-JOIN-SUBS) {})
-                                   id (g x rw/ID)
-                                   subs (get m id [])
+                           (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED) (g (peek-row w x) rw/K-COMPLETE))
+                           (deliver-subs! w [[live cb]])
+                           :else
+                           (let [m (or (g w rw/W-JOIN-SUBS) {})
+                                 id (g x rw/ID)
+                                 subs (get m id [])
                                    ;; withdrawn entries are pruned as the list grows
-                                   subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
-                                          (filterv (comp hs/flag? first) subs)
-                                          subs)]
-                               (s! w rw/W-JOIN-SUBS (assoc m id (conj subs [live cb]))))))))
-    (fn [] (hs/flag-set! live false) nil)))
+                                 subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
+                                        (filterv (comp hs/flag? first) subs)
+                                        subs)]
+                             (s! w rw/W-JOIN-SUBS (assoc m id (conj subs [live cb]))))))))
+  (fn [] (hs/flag-set! live false) nil))
 
 #?(:clj
    (defn ^:no-doc await-joined

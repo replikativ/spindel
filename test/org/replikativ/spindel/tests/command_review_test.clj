@@ -72,3 +72,17 @@
       (#'engine/process! i)
       (is (released? (deref got 2000 nil)))
       (core/release-world! w))))
+
+(deftest on-joined-across-the-completion-cut
+  ;; JVM: completion may clear the handle's anchor between two reads; the
+  ;; anchor is read once (simulated: the first read sees the world, every
+  ;; later one sees it let go)
+  (let [w (core/world) t (core/with-world w (task :done))]
+    (is (= :done (core/value t 2000 ::timeout)))
+    (core/release-world! w)
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    (let [n (atom 0) joined (promise)]
+      (with-redefs [engine/anchor-world (fn [_] (when (= 1 (swap! n inc)) w))]
+        (is (= :returned (try (core/on-joined t #(deliver joined true)) :returned
+                              (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+      (is (true? (deref joined 2000 false)) "joined: the task is complete"))))
