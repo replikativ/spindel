@@ -235,8 +235,8 @@
               id (v/world-id target)]
           (case path
             :close (v/with-world w (v/close-world! target))
-            :release (is (fn? (v/release-world! target)))
-            :discard (is (fn? (v/release-world! target)))
+            :release (is (nil? (v/release-world! target)))
+            :discard (is (nil? (v/release-world! target)))
             :owner (v/release-world! w)
             :merge (do (v/seal! target) (is (v/merge! w target))))
           (v/release-world! target)
