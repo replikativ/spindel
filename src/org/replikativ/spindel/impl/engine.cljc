@@ -2084,6 +2084,18 @@
   [w x]
   (not (same-id? (rw/creator x) (g w rw/ID))))
 
+(defn- forked-retry?
+  "B3: whether `v`, the error the completing run `r` of a realizer ends
+   with, is the forked error this world injected into it at its first turn
+   (`activate-dormant!`): `r` was inherited by `w`, and `v` is the very
+   instance recorded on `w`'s image of it for `w`. Anything else (a
+   wrapped, forged, fork-local or inherited forked error, one from another
+   world's injection) is an ordinary error."
+  [w r v]
+  (and (inherited-row? w r)
+       (when-let [rec (g r rw/R-FORKED)]
+         (and (identical? v (nth rec 1)) (same-id? (nth rec 0) (g w rw/ID))))))
+
 (defn- held?
   "§3.4 `held_W(x)`: an own row with an unended generation (`handles > 0`),
    or an inherited row until T21 starts in `w` (A1: then ordinary Rule R
@@ -2411,7 +2423,10 @@
           ;; replay consumes and never recomputes; :none for a stale run
           (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v]
                       (case changed? true :changed false :equal :none)]))
-        (do
+        (let [l (g x rw/K-LINK)
+              ;; B3: decided from this run before it can retire, on the
+              ;; error path of a realizer only
+              retry? (and err? l (forked-retry? w r v))]
           (s! r rw/R-ACT rw/ACT-DONE)
           (run-ended! w r)
           ;; Q10: children not awaited and not detached are cancelled, in the
@@ -2422,7 +2437,7 @@
           (retire-check! w r)
           (commit! w [:complete (g r rw/ID) (if err? 2 1) [:identity v] [:control v] :none])
           ;; a realizer's completion realizes its link in the next item (C0)
-          (when-let [l (g x rw/K-LINK)] (link-done! w (rv w l) v err?))))))
+          (when l (link-done! w (rv w l) v err? retry?))))))
   nil)
 
 ;; ---------------------------------------------------------------------------
@@ -6117,11 +6132,14 @@
   nil)
 
 (defn ^:no-doc semaphore
-  "T1 at top level: a counting semaphore with `n` permits (§4.3)."
+  "T1 at top level: a counting semaphore with `n` permits (§4.3), a
+   positive integer the host counts exactly: at most Long/MAX_VALUE on the
+   JVM, Number.MAX_SAFE_INTEGER on CLJS."
   ([n] (semaphore (source-world) n))
   ([w n]
-   (when-not (pos? n)
-     (throw (invalid-ex :semaphore "a semaphore needs a positive permit count" {:value n})))
+   (when-not (and (integer? n) (pos? n)
+                  (<= n #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))
+     (throw (invalid-ex :semaphore "a semaphore needs a positive integer permit count within the host's exact range" {:value n})))
    (create-source-top! w rw/SRC-SEMAPHORE (long n)
                        #(do (s! % rw/X-WAITERS (hs/deque)) (s! % rw/X-MAX (long n))))))
 
@@ -6183,16 +6201,48 @@
 ;; root scope (never closed by a run's retirement); a pull link is realized
 ;; by a root task started when it is first demanded, at most once per world.
 
+(deftype ^:no-doc StreamId [^long family ^long id]
+  ;; §6.1 S3: the automatic id of a stream (or a pull sequence's chain): an
+  ;; opaque value of a reserved type, equal by its family's number and the
+  ;; head's row id, holding no world or row. An explicit `:id` of this type
+  ;; is refused, so automatic and explicit ids never meet.
+  #?@(:clj [Object
+            (equals [_ o] (and (instance? StreamId o)
+                               (== family (.-family ^StreamId o)) (== id (.-id ^StreamId o))))
+            (hashCode [_] (unchecked-add-int (unchecked-multiply-int 31 (Long/hashCode family)) (Long/hashCode id)))
+            (toString [_] (str "#stream-id[" family " " id "]"))]
+      :cljs [IEquiv
+             (-equiv [_ o] (and (instance? StreamId o) (== family (.-family o)) (== id (.-id o))))
+             IHash
+             (-hash [_] (hash-combine (hash family) (hash id)))
+             IPrintWithWriter
+             (-pr-writer [_ wr _] (-write wr (str "#stream-id[" family " " id "]")))]))
+#?(:clj (doseq [v [#'->StreamId]] (alter-meta! v assoc :no-doc true)))
+
+(defn- stream-id
+  "The automatic stream id of head row `id` in `w`'s family."
+  [w id]
+  (StreamId. (long (:rank (g w rw/W-FAMILY))) (long id)))
+
+(defn- explicit-stream-id
+  "An explicit stream id `id`, refused when it is of the automatic type."
+  [op id]
+  (when (instance? StreamId id)
+    (throw (invalid-ex :stream-id (str (name op) ": an automatic stream id cannot be given as :id")
+                       {:op op})))
+  id)
+
 (defn- new-link!
   "A link in `w`'s root scope, returned as its handle (a position): the top
    handle `top` when given, else a new one. `spec` is [f s frame stream-id
-   index] (f nil for a push link; stream-id nil: the link's own ID). It is
+   index] (f nil for a push link; stream-id nil: an automatic id from the
+   link's own ID). It is
    retained by its positions and the chain that reaches it. It makes no
    item: the operation that creates it commits it (C0, one item each)."
   ([w spec top] (new-link! w spec top (alloc-id! w)))
   ([w spec top id]
    (let [x (new-source! w rw/SRC-LINK nil (rv w (g w rw/W-ROOT)) 0 0 id)
-         spec (if (nil? (nth spec 3)) (assoc spec 3 id) spec)]
+         spec (if (nil? (nth spec 3)) (assoc spec 3 (stream-id w id)) spec)]
      (s! x rw/X-REALIZE spec)
      (if top (do (bind-handle! top x) top) (do (s! x rw/HANDLES 0) (handle! w x))))))
 
@@ -6231,12 +6281,15 @@
 (defn- link-done!
   "After the realizer of `x` completed (its T12 item) with `res`: [v s'] →
    the next link; nil → the end; an error → memoized (also a cancellation
-   its body propagated), except :org.replikativ.spindel.core/forked (V2), which leaves the link
-   unrealized and restarts it when it is demanded. One item:
-   [:link-realize x tag v next] (tag 1 value, 0 end, 2 error; next 0 when
-   none). A link nothing reaches any more (no position, no reader) is left
-   alone: nobody can read it."
-  [w x res err?]
+   its body propagated). B3: once per link and world, the forked error this
+   world injected into the realizer's own run (`retry?`, decided at T12)
+   leaves the link unrealized instead: the retry is marked with `w`'s id
+   on `w`'s image of the link, and a demanded link restarts in this item, a
+   cold one at its next demand. A second one, as any other forked error, is
+   memoized. One item: [:link-realize x tag v next] (tag 1 value, 0 end, 2
+   error; next 0 when none); a retry has none. A link nothing reaches any
+   more (no position, no reader) is left alone: nobody can read it."
+  [w x res err? retry?]
   (s! x rw/X-RTASK nil)
   (when (and (zero? (gl x rw/VERSION)) (g x rw/X-OPEN)
              (or (pos? (gl x rw/REFS)) (held? w x))
@@ -6244,8 +6297,9 @@
     (let [fail (fn [e] (realize! w x (Failure. e))
                  (commit! w [:link-realize (g x rw/ID) 2 [:opaque e] 0]))]
       (cond
-        (and err? (hs/condition? res :forked))
-        (when (hot? x) (start-realizer! w x))
+        (and retry? (not (same-id? (g w rw/ID) (g x rw/X-RETRIED))))
+        (do (s! x rw/X-RETRIED (g w rw/ID))
+            (when (hot? x) (start-realizer! w x)))
         err? (fail res)
         (nil? res) (do (realize! w x nil)
                        (commit! w [:link-realize (g x rw/ID) 0 [:opaque nil] 0]))
@@ -6271,6 +6325,7 @@
   ([f init] (new-aseq f init nil))
   ([f init id]
    (require-body!)
+   (explicit-stream-id :aseq id)
    (if-let [r (processing-run*)]
      (when (valid-run)
        (body-released!)
@@ -6327,6 +6382,70 @@
               (commit! w [:create-link (g r rw/ID) (g nx rw/ID)])
               h)))))))
 
+;; Q7 (§6.1 S2): the position of `nil` is the end, already settled. Each
+;; coercion makes a fresh link of the current world, realized as the end in
+;; its creation item: [:create-link r L] (or [:create-link-top root L]),
+;; then [:link-realize L 0 nil 0]. No realizer ever starts (no T12), so
+;; `ready?` is true once the creation committed and `await` returns nil at
+;; once. Not shared: each world and each call has its own link. In a
+;; computation run it is keyed at a site of its own (END-SITE, never a macro
+;; site, which is non-negative, nor the sources' -1), so an input switching
+;; between nil and a collection leaves the keys of later creations alone.
+
+(def ^:private ^:const END-SITE -2)
+
+(defn- ended-link? [x]
+  (and (link? x) (== 1 (gl x rw/VERSION)) (nil? (g x rw/X-VALUE)) (nil? (nth (g x rw/X-REALIZE) 0))))
+
+(defn- end-link!
+  "Realizes the fresh push link `x` (no realizer) as the end, its own item."
+  [w x]
+  (realize! w x nil)
+  (commit! w [:link-realize (g x rw/ID) 0 [:opaque nil] 0]))
+
+(defn ^:no-doc ended-link
+  "A fresh position at the end, settled in its creation item (Q7: the
+   coercion of nil). In a computation run it is a creation of its basis,
+   readopted by the next run at the same place."
+  []
+  (require-body!)
+  (if-let [r (processing-run*)]
+    (when (valid-run)
+      (body-released!)
+      (let [w (processing-world*)
+            x (rv w (g r rw/R-OF))]
+        (if (comp? x)
+          (let [key (creation-key! r END-SITE)   ; §5.2: first, a rejected creation changes nothing
+                old (adopt! w r x key ended-link?)
+                at (next-at! r)]
+            (if old
+              (do (s! old rw/AT at)
+                  (commit! w [:create-link (g r rw/ID) (g old rw/ID)])
+                  (handle! w old))
+              (let [h (new-link! w [nil nil nil nil 0] nil)
+                    nx (row-of h)]
+                (s! nx rw/KEY key)
+                (s! nx rw/AT at)
+                (aadd! (gm x rw/C-BASIS) nx)
+                (ref-inc! nx)
+                (commit! w [:create-link (g r rw/ID) (g nx rw/ID)])
+                (end-link! w nx)
+                h)))
+          (do (next-at! r)
+              (let [h (new-link! w [nil nil nil nil 0] nil)]
+                (commit! w [:create-link (g r rw/ID) (handle-id h)])
+                (end-link! w (row-of h))
+                h)))))
+    (let [w (require-creation-world :aseq *world*)
+          h (top-handle w :link)]
+      (gated w
+             (if (host-released? w)
+               (refuse! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0])
+               (let [x (row-of (new-link! w [nil nil nil nil 0] h))]
+                 (commit! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) (handle-id h)])
+                 (end-link! w x))))
+      h)))
+
 (defn ^:no-doc stream
   "A push stream (C0): `append!` adds elements, `close!` ends it, and it ends
    when the scope that created it closes (Z#18: a task's stream at the task's
@@ -6337,11 +6456,13 @@
   ([] (stream (source-world) nil))
   ([w-or-opts] (if (and (map? w-or-opts) (not (record? w-or-opts))) (stream (source-world) w-or-opts) (stream w-or-opts nil)))
   ([w opts]
-   (let [{:keys [id]} (options :stream #{:id} opts)]
+   (let [{:keys [id]} (options :stream #{:id} opts)
+         id (explicit-stream-id :stream id)]
      (create-source-top! w rw/SRC-STREAM nil
                          (fn [x]
-                           (let [sid (id-of x)]
-                             (s! x rw/X-VALUE (new-link! (processing-world*) [nil nil nil (or id sid) 0]
+                           (let [sid (id-of x)
+                                 pw (processing-world*)]
+                             (s! x rw/X-VALUE (new-link! pw [nil nil nil (if (nil? id) (stream-id pw sid) id) 0]
                                                          nil (inc sid)))))))))
 
 (defn- end-stream!
@@ -7265,8 +7386,17 @@
             (let [left (max 0 (- (long (g z rw/Z-DEADLINE)) (hs/now-ms)))]
               (hs/oset-add! (armed-set w) (id-of z) z)
               (set-ctl! w z (hs/schedule! left (fn [] (join! w z [nil false])))))
-            (do (resource-fire! w z [(forked-ex) true])
-                (resource-ack! w z))))))))
+            (let [ex (forked-ex)]
+              ;; B3: the injection is recorded on this world's image of the
+              ;; owning run before it fires (`forked-retry?`)
+              (let [r (rv w (g z rw/OWNER))
+                    k (g r rw/R-OF)]
+                ;; only a realizer task's run consults it (K-LINK is fixed
+                ;; at creation), so no other run keeps the error
+                (when (and (task? k) (g k rw/K-LINK))
+                  (s! r rw/R-FORKED [(g w rw/ID) ex])))
+              (resource-fire! w z [ex true])
+              (resource-ack! w z))))))))
 
 (defn- drop-entries!
   "Removes the elements `x` of list `l` with `(pred x)`."
