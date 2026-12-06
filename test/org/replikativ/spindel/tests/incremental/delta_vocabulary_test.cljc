@@ -194,3 +194,167 @@
 (defspec set-wrapper-ops-round-trip 200
   (prop/for-all [start (gen/set (gen/choose 0 4)) steps gen-steps]
                 (round-trip? d/deltaable-set set-step start steps)))
+
+;; ---------------------------------------------------------------------------
+;; D-V3, the junction rule
+
+(deftest equal-junctions-do-not-carry-deltas
+  (testing "the list/vector counterexample"
+    (let [leg1 (iv/interval [] (list 1) [{:delta :replace :value (list 1)}])
+          leg2 (iv/interval [1] [1 2] [{:delta :add :path [1] :value 2}])
+          m (iv/merge-intervals leg1 leg2)]
+      (is (= (list 1) [1]) "the junction is equal")
+      (is (nil? (iv/get-deltas m)))
+      (is (= [] (iv/get-old m)))
+      (is (= [1 2] (iv/get-new m)))
+      (is (= (refused :add) (refusal #(apply-all [] (into (iv/get-deltas leg1) (iv/get-deltas leg2)))))
+          "the composition the rule refuses does not apply")
+      (let [i (iv/as-interval-with-old leg1 leg2)]
+        (is (not (identical? leg2 i)))
+        (is (= [1 2] (apply-all (iv/get-new leg1) (iv/get-deltas i)))))))
+  (testing "manual intervals: identical junction keeps deltas, equal does not"
+    (let [mid [1]
+          leg1 (iv/interval [] mid [{:delta :add :path [0] :value 1}])
+          leg2 (iv/interval mid [1 2] [{:delta :add :path [1] :value 2}])
+          equal (iv/interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}])]
+      (is (= [{:delta :add :path [0] :value 1} {:delta :add :path [1] :value 2}]
+             (iv/get-deltas (iv/merge-intervals leg1 leg2))))
+      (is (identical? leg2 (iv/as-interval-with-old leg1 leg2)))
+      (is (= mid (iv/get-old equal)))
+      (is (nil? (iv/get-deltas (iv/merge-intervals leg1 equal))))
+      (is (not (identical? equal (iv/as-interval-with-old leg1 equal))))
+      (testing "unknown is absorbing"
+        (is (nil? (iv/get-deltas (iv/merge-intervals (iv/merge-intervals leg1 equal)
+                                                     (iv/interval [1 2] [1 2] []))))))))
+  (testing "typed intervals follow the same rule"
+    (let [alg sa/sequence-algebra
+          mid [1 2]
+          leg1 (iv/typed-interval alg [1] mid (a/state-diff alg [1] mid))
+          leg2 (iv/typed-interval alg mid [1 2 3] (a/state-diff alg mid [1 2 3]))
+          equal (iv/typed-interval alg (into [] mid) [1 2 3] (a/state-diff alg mid [1 2 3]))]
+      (is (some? (iv/get-deltas (iv/merge-intervals leg1 leg2))))
+      (is (nil? (iv/get-deltas (iv/merge-intervals leg1 equal))))
+      (is (identical? leg2 (iv/as-interval-with-old leg1 leg2)))
+      (let [i (iv/as-interval-with-old leg1 equal)]
+        (is (not (identical? equal i)))
+        (is (= [1 2 3] (a/apply-deltas alg mid (iv/get-deltas i))))))))
+
+(deftest the-shape-premise
+  ;; a leg [] -> [1] that claims a replace by (list 1): the = verifier
+  ;; accepts it, the identical junction lets its deltas cross, and the
+  ;; replay is refused rather than misapplied
+  (let [mid [1]
+        leg1 (iv/interval [] mid [{:delta :replace :value (list 1)}])
+        leg2 (iv/interval mid [1 2] [{:delta :add :path [1] :value 2}])
+        m (iv/merge-intervals leg1 leg2)]
+    (is (= mid (apply-all [] (iv/get-deltas leg1))) "the = verifier accepts the lie")
+    (is (= 2 (count (iv/get-deltas m))))
+    (is (= (refused :add) (refusal #(apply-all [] (iv/get-deltas m)))))))
+
+(deftest the-token-is-provenance
+  (let [i (iv/source-interval 1 2 [] 3 4 [1 2 3])
+        j (iv/source-interval 1 2 [] 5 6 [9 9 9])
+        k (iv/interval 1 2 [])]
+    (is (= i j k))
+    (is (= (hash i) (hash j) (hash k)))
+    (is (= (pr-str i) (pr-str (iv/source-interval 1 2 [] 3 4 nil))))
+    (is (= ::none (get i :src ::none)))
+    (is (= (iv/commit i) (iv/commit j)))
+    (testing "commit keeps the token: it composes with the next delivery"
+      (let [c (iv/commit (iv/source-interval [] [1] [{:delta :add :path [0] :value 1}] 3 4 [1 2 3]))
+            nx (iv/source-interval [1] [1 2] [{:delta :add :path [1] :value 2}] 4 5 [1 2 3])]
+        (is (= [{:delta :add :path [1] :value 2}] (iv/get-deltas (iv/merge-intervals c nx))))))
+    (testing "an equal token with meeting versions carries deltas across equal values"
+      (let [a (iv/source-interval [] [1] [{:delta :add :path [0] :value 1}] 3 4 [1 2 3])
+            b (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] 4 5 [1 2 3])
+            other-world (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] 4 5 [1 2 4])
+            gap (iv/source-interval (into [] [1]) [1 2] [{:delta :add :path [1] :value 2}] nil 5 [1 2 3])]
+        (is (= 2 (count (iv/get-deltas (iv/merge-intervals a b)))))
+        (is (nil? (iv/get-deltas (iv/merge-intervals a other-world))))
+        (is (nil? (iv/get-deltas (iv/merge-intervals a gap))))
+        (is (= 5 (:version (iv/merge-intervals a b))))
+        (is (= 3 (:old-version (iv/merge-intervals a b))))))
+    (testing "manual and engine legs do not compose, even on an identical junction"
+      (let [mid [1]
+            e (iv/source-interval [] mid [{:delta :add :path [0] :value 1}] 3 4 [1 2 3])
+            manual (iv/interval mid [1 2] [{:delta :add :path [1] :value 2}])]
+        (is (nil? (iv/get-deltas (iv/merge-intervals e manual))))
+        (is (nil? (iv/get-deltas (iv/merge-intervals manual (iv/source-interval mid [1 2] [] 4 5 [1 2 3])))))
+        (is (not (identical? manual (iv/as-interval-with-old e manual))))))))
+
+(deftest known-empty-and-unknown
+  (is (iv/no-change? (iv/interval [1] [1] [])))
+  (is (false? (iv/no-change? (iv/interval [1] [1] nil))))
+  (is (false? (iv/no-change? (iv/interval [1] [1]))))
+  (is (= [1] (apply-all [1] (iv/get-deltas (iv/interval [1] [1] [])))))
+  (is (nil? (iv/get-deltas (iv/merge-intervals (iv/interval [1] [1] nil) (iv/unchanged [1]))))))
+
+;; ---------------------------------------------------------------------------
+;; Engine intervals
+
+(defn- deliveries
+  "Runs `f` with [signal deliveries] in a fresh world: deliveries collects
+   every interval a computation tracking the signal (initially `init`)
+   returns."
+  [init f]
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      (sp/with-world w
+        (let [s (sp/signal init)
+              out (atom [])
+              stop (sp/observe! (spin (track s)) (fn [i _] (swap! out conj i)))]
+          (try (f s out) (finally (stop)))))
+      (finally (sp/release-world! w)))))
+
+(deftest engine-legs-compose
+  (deliveries []
+              (fn [s out]
+                (dotimes [n 3] (ic/swap-recording-deltas! s conj n))
+                (let [[_ l1 l2 l3] @out
+                      m (reduce iv/merge-intervals [l1 l2 l3])]
+                  (is (= [] (iv/get-old m)))
+                  (is (= [0 1 2] (iv/get-new m)))
+                  (is (= (into [] cat (map iv/get-deltas [l1 l2 l3])) (iv/get-deltas m)))
+                  (is (= [0 1 2] (apply-all [] (iv/get-deltas m))))
+                  (is (identical? l2 (iv/as-interval-with-old l1 l2)))
+                  (is (identical? (iv/get-new l1) (iv/get-old l2))
+                      "a track edge's old endpoint is the value it delivered")))))
+
+(deftest a-lying-swap-deltas-keeps-its-claim
+  (deliveries [1]
+              (fn [s out]
+                (sp/swap-deltas! s (fn [_] [[1 2] [{:delta :add :path [0] :value 9}]]))
+                (let [i (peek @out)]
+                  (is (= [{:delta :add :path [0] :value 9}] (iv/get-deltas i)))
+                  (is (= [1 2] (iv/get-new i)))
+                  (is (not= (iv/get-new i) (apply-all (iv/get-old i) (iv/get-deltas i)))
+                      "a verifying consumer detects the mismatch")))))
+
+#?(:clj
+   (deftest divergent-forks-do-not-compose
+     ;; parent and child write the same value from the same version: the
+     ;; versions and endpoints meet, the worlds differ
+     (let [root (sp/world {:slice-ms 0})]
+       (try
+         (let [s (sp/signal root [])
+               c (sp/with-world root (spin (track s)))
+               parent (atom [])
+               stop (sp/observe! c (fn [i _] (swap! parent conj i)))
+               child (sp/fork! root)
+               cs (sp/in-world child s)
+               kids (atom [])
+               cstop (sp/observe! (sp/in-world child c) (fn [i _] (swap! kids conj i)))]
+           (try
+             (ic/swap-recording-deltas! s conj :a)
+             (ic/swap-recording-deltas! cs conj :a)
+             (ic/swap-recording-deltas! cs conj :b)
+             (let [p (peek @parent)
+                   k (peek @kids)]
+               (is (= [:a] (iv/get-new p) (iv/get-old k)))
+               (is (= (:version p) (:old-version k)))
+               (is (some? (iv/get-deltas p)))
+               (is (some? (iv/get-deltas k)))
+               (is (nil? (iv/get-deltas (iv/merge-intervals p k))))
+               (is (= [:a :b] (iv/get-new (iv/merge-intervals p k)))))
+             (finally (cstop) (stop) (sp/release-world! child))))
+         (finally (sp/release-world! root))))))
