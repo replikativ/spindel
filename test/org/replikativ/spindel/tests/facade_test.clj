@@ -150,9 +150,15 @@
   "The aliases of the facade in the libspecs of `text`'s ns form, read as
    ClojureScript (prefix lists, `:refer [...]` anywhere, any whitespace)."
   [text]
-  (let [ns-form (try (binding [*read-eval* false]
-                       (read-string {:read-cond :allow :features #{:cljs} :eof nil} text))
-                     (catch Exception _ nil))
+  (let [ns-form (binding [*read-eval* false
+                          *default-data-reader-fn* (fn [_ v] v)]
+                  ;; read through to the ns form; a parse failure throws
+                  (let [r (java.io.PushbackReader. (java.io.StringReader. text))]
+                    (loop []
+                      (let [form (read {:read-cond :allow :features #{:cljs} :eof ::eof} r)]
+                        (cond (= ::eof form) nil
+                              (and (seq? form) (= 'ns (first form))) form
+                              :else (recur))))))
         specs (when (and (seq? ns-form) (= 'ns (first ns-form)))
                 (for [clause (rest ns-form)
                       :when (and (seq? clause) (#{:require :require-macros} (first clause)))
@@ -186,17 +192,20 @@
   (for [root roots
         f (file-seq (io/file root))
         :when (re-find #"\.clj[cs]$" (.getName f))
-        [n line] (world-var-lines (slurp f))]
+        [n line] (try (world-var-lines (slurp f))
+                      (catch Exception e [[0 (str "unreadable: " (ex-message e))]]))]
     (str (.getPath f) ":" n ": " line)))
 
 (deftest the-gate-reads-libspecs
   (doseq [[label text] [["plain" "(ns a (:require [org.replikativ.spindel.core :as sp]))\n(binding [sp/*world* w])"]
                         ["whitespace" "(ns a (:require [ \n org.replikativ.spindel.core\n :refer [spin]\n :as  sp]))\n(binding [sp/*world* w])"]
                         ["prefix list" "(ns a (:require (org.replikativ.spindel [core :as sp])))\n(binding [sp/*world* w])"]
-                        ["qualified" "(ns a)\n(binding [org.replikativ.spindel.core/*world* w])"]]]
+                        ["qualified" "(ns a)\n(binding [org.replikativ.spindel.core/*world* w])"]
+                        ["after a leading form" "(comment x)\n(ns a (:require [org.replikativ.spindel.core :as sp]))\n(binding [sp/*world* w])"]]]
     (is (= 1 (count (world-var-lines text))) label))
   (is (empty? (world-var-lines "(ns a (:require [org.replikativ.spindel.impl.engine :as sp]))\n(binding [sp/*world* w])"))
-      "the implementation's var is not the removed spelling"))
+      "the implementation's var is not the removed spelling")
+  (is (thrown? Exception (world-var-lines "(ns a (:require [org.replikativ.spindel.core :as sp])")) "a parse failure surfaces"))
 
 (deftest no-clojurescript-source-binds-the-removed-world-var
   (is (empty? (world-var-spellings ["src" "test" "test-cljs" "dev" "examples"]))))

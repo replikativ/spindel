@@ -3340,18 +3340,27 @@
                      (or (keyword? a) (symbol? a) (string? a)) (= a b)
                      :else false))))
 
+;; The operands of a built-in sequence operator (org.replikativ.spindel.seq)
+;; as its head's initial state: compared element by element on adoption,
+;; where the operator, not user code, decides how its step reads them.
+;; Every other initial state keeps the conservative comparison.
+(deftype ^:no-doc Operands [xs])
+
+(defn ^:no-doc operands [xs] (Operands. xs))
+(defn ^:no-doc operands? [x] (instance? Operands x))
+(defn ^:no-doc operands-vec [^Operands o] (.-xs o))
+
 (defn- same-init?
   "C0 adoption: a pull sequence's initial state is the same if it is
-   `same-capture?`, or if both are vectors of one type and count whose
-   elements are, one by one (an operator's operands, compared like
-   captures). Anything else keeps the conservative rule."
+   `same-capture?`, or if both are `Operands` whose elements are, one by one."
   [a b]
   (or (same-capture? a b)
-      (and (vector? a) (vector? b) (identical? (type a) (type b))
-           (== (count a) (count b))
-           (loop [i 0]
-             (or (== i (count a))
-                 (and (same-capture? (nth a i) (nth b i)) (recur (inc i))))))))
+      (and (instance? Operands a) (instance? Operands b)
+           (let [xa (.-xs ^Operands a) xb (.-xs ^Operands b)]
+             (and (== (count xa) (count xb))
+                  (loop [i 0]
+                    (or (== i (count xa))
+                        (and (same-capture? (nth xa i) (nth xb i)) (recur (inc i))))))))))
 
 (defn- same-inputs? [a b]
   (let [^objects a a ^objects b b]
@@ -3760,11 +3769,16 @@
   (some-> (aget ^objects (.-cell ^Handle h) 3) carrier-gen))
 
 (defn- top-handle
-  "A handle returned before its creating item commits (H1)."
-  [w]
-  (let [h (new-handle w nil)]
-    (aset ^objects (.-cell ^Handle h) 3 unbound-slot)
-    h))
+  "A handle returned before its creating item commits (H1). `kind`, when
+   known, is the kind of the row the item creates (`handle-kind` reports it
+   while the item is queued)."
+  ([w] (top-handle w nil))
+  ([w kind]
+   (let [h (new-handle w nil)
+         ^objects cell (.-cell ^Handle h)]
+     (aset cell 3 unbound-slot)
+     (when kind (aset cell 2 {:kind kind}))
+     h)))
 
 (defn- bind-alias!
   "An alias handle resolved from a pending ref (`resolve-ref`) receives the
@@ -4265,7 +4279,7 @@
                   (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]])
                   h)))))))
     (let [w (require-creation-world :spin *world*)
-          h (top-handle w)
+          h (top-handle w :computation)
           fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
       (admitting w
@@ -4373,7 +4387,7 @@
                h)))))
      (let [w (require-creation-world :task *world*)
            local (fork-local-opt opts)
-           h (top-handle w)
+           h (top-handle w :task)
            fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
        (admitting w
@@ -5903,7 +5917,7 @@
     (create-source-top-host! w kind v init)))
 
 (defn- create-source-top-host! [w kind v init]
-  (let [h (top-handle w)]
+  (let [h (top-handle w (rw/kind-names kind))]
     (gated w
            ;; admitted before T21, processed after it: refused (model root-shut),
            ;; the handle stays unbound
@@ -6177,7 +6191,7 @@
          (commit! w [:create-link (g r rw/ID) (handle-id h)])
          h))
      (let [w (require-creation-world :aseq *world*)
-           h (top-handle w)
+           h (top-handle w :link)
            fr (host-frame)]
        (gated w
               ;; admitted before T21, processed after it: refused (root-shut)
@@ -6321,13 +6335,15 @@
 (defn ^:no-doc handle-kind
   "The kind of `h`'s row as the addressed world sees it: :link, :stream,
    :task, :computation or a source kind (:signal, :cell, :deferred,
-   :mailbox, :semaphore); nil while its creating item is still queued. The
+   :mailbox, :semaphore). While its creating item is still queued, the kind
+   that creation records; nil for an alias of a pending reference. The
    addressed world is the current world, else the handle's own (refused
    with :org.replikativ.spindel.core/released once that completed). A row
    of another world must be one the addressed world inherited, by family
-   and fork cut (:org.replikativ.spindel.core/invalid :lineage). Only
-   immutable data is read, without the gate (kinds never change): whether
-   the row is still live there is checked by the operation that reads it."
+   and fork cut (:org.replikativ.spindel.core/invalid :lineage). It reads,
+   without the gate, only facts that never change once the row is bound
+   (kind, creator, ID): whether the row is still live there is checked by
+   the operation that reads it."
   [h]
   (check-unreleased! h)
   (let [home (anchor-world h)
@@ -6335,7 +6351,8 @@
         x (aget ^objects (.-cell ^Handle h) 0)]
     (cond
       (nil? w) (throw (released-ex))
-      (identical? w home) (row-kind x)
+      ;; queued: the kind its creation recorded (nil for an alias of a pending ref)
+      (identical? w home) (if x (row-kind x) (:kind (aget ^objects (.-cell ^Handle h) 2)))
       (nil? x) (throw (lineage-ex nil))
       :else (row-kind (require-inherited! w (handle-family h) x)))))
 

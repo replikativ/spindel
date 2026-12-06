@@ -87,19 +87,24 @@
 
 (defn ^:no-doc seq-source
   "The position a sequence function reads for argument `x` (see the
-   namespace doc): checked once, at construction, by immutable data only (a
-   handle's kind and lineage); the read checks that its row is live. A
-   handle whose creation is still queued is checked by the first read of
-   the result."
+   namespace doc): checked once, at construction, by a handle's kind and
+   lineage, which never change once its row is bound; the read checks
+   that its row is live. A
+   handle whose creation is still queued is admitted by the kind that
+   creation records; an alias of a pending reference (kind unknown) is
+   checked by the first read of a wrapper position."
   [x]
   (cond
     (engine/handle? x)
     (let [kind (engine/handle-kind x)]
       (case kind
         :link x
-        nil (aseq [p x]
-                  (let [k (engine/handle-kind p)]
-                    (if (and k (not= :link k)) (refuse-kind k) (await p))))
+        ;; an alias of a pending reference: checked at its first read, by
+        ;; a wrapper created in the world the handle is addressed in
+        nil (binding [engine/*world* (or (engine/current-world) (engine/anchor-world x))]
+              (aseq [p x]
+                    (let [k (engine/handle-kind p)]
+                      (if (and k (not= :link k)) (refuse-kind k) (await p)))))
         (refuse-kind kind)))
     (nil? x) (from-coll nil)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
@@ -209,8 +214,13 @@
     (unsafe-xf x)
     (let [ops (.-ops ^Stage x)]
       (doseq [op (if (vector? ops) ops [ops])]
-        (when-not (and (vector? op) (some-> (op-arity (nth op 0 nil)) inc (== (count op))))
-          (throw (ex-info (str "not a known Stage op: " (if (vector? op) (pr-str (nth op 0 nil)) (type-name op))
+        ;; a tag is looked up, or printed, only when it is a keyword: an
+        ;; edited tag may be any value (a lazy seq is not realized)
+        (when-not (and (vector? op) (keyword? (nth op 0 nil))
+                       (some-> (op-arity (nth op 0)) inc (== (count op))))
+          (throw (ex-info (str "not a known Stage op: "
+                               (let [tag (when (vector? op) (nth op 0 nil))]
+                                 (if (keyword? tag) (str tag) (str "a " (type-name (if (vector? op) tag op)))))
                                "; the ops are " (pr-str (sort (keys op-arity))) ", made by sp/map, sp/take, …")
                           {:type :org.replikativ.spindel.core/unsafe-transducer :op op}))))
       ops)))
@@ -231,8 +241,12 @@
 ;; Operator heads (.internal/head-tail-design.md): a sequence's operands are
 ;; its initial state, never captures of its step, so a tail link (which
 ;; keeps only the step and its own state) does not reach the consumed
-;; input. A computation re-run with the same operands adopts the head: the
-;; engine compares a vector initial state element by element.
+;; input. The head's state is an `engine/operands` tuple, which the engine
+;; compares element by element on adoption (`same-capture?`, as captures):
+;; only these steps read it, through `args`, and only element by element.
+;; A tail's state is a plain vector or seq of the same shape.
+
+(defn- args [st] (if (engine/operands? st) (engine/operands-vec st) st))
 
 (defn map
   "`(f a b …)` of the elements of `src` and `srcs` read in lockstep: one
@@ -242,17 +256,18 @@
   ([f src]
    (aseq [p (seq-source src)] (when-let [[v nx] (await p)] [(f v) nx])))
   ([f a b]
-   (aseq [ps [(seq-source a) (seq-source b)]]
-         (when-let [[va na] (await (nth ps 0))]
-           (when-let [[vb nb] (await (nth ps 1))]
-             [(f va vb) [na nb]]))))
+   (aseq [ps (engine/operands [(seq-source a) (seq-source b)])]
+         (let [ps (args ps)]
+           (when-let [[va na] (await (nth ps 0))]
+             (when-let [[vb nb] (await (nth ps 1))]
+               [(f va vb) [na nb]])))))
   ([f src src2 & srcs]
    (let [n (+ 2 (count srcs))]
-     (aseq [ps (mapv seq-source (list* src src2 srcs))]
-           (loop [i 0 vs [] nxs []]
+     (aseq [ps (engine/operands (mapv seq-source (list* src src2 srcs)))]
+           (loop [ps (args ps) i 0 vs [] nxs []]
              (if (< i n)
                (when-let [[v nx] (await (nth ps i))]
-                 (recur (inc i) (conj vs v) (conj nxs nx)))
+                 (recur ps (inc i) (conj vs v) (conj nxs nx)))
                [(apply f vs) nxs]))))))
 
 (defn filter
@@ -274,8 +289,8 @@
              (let [x (f v)] (if (some? x) [x nx] (recur nx))))))))
 
 (defn- concat-1 [f src]
-  (aseq [st [nil (seq-source src)]]
-        (loop [buf (nth st 0) p (nth st 1)]
+  (aseq [st (engine/operands [nil (seq-source src)])]
+        (loop [buf (nth (args st) 0) p (nth (args st) 1)]
           (if-let [s (seq buf)]
             [(first s) [(rest s) p]]
             (when-let [[v nx] (await p)]
@@ -293,17 +308,17 @@
    Stage, which stops on its `n`th input (on its first for 0)."
   ([n] (stage :take n))
   ([n src]
-   (aseq [st [n (seq-source src)]]
-         (let [n (nth st 0)]
+   (aseq [st (engine/operands [n (seq-source src)])]
+         (let [[n p] (args st)]
            (when (pos? n)
-             (when-let [[v nx] (await (nth st 1))] [v [(dec n) nx]]))))))
+             (when-let [[v nx] (await p)] [v [(dec n) nx]]))))))
 
 (defn drop
   "All but the first `n` elements. `(drop n)`: the Stage."
   ([n] (stage :drop n))
   ([n src]
-   (aseq [st [n (seq-source src)]]
-         (loop [n (nth st 0) p (nth st 1)]
+   (aseq [st (engine/operands [n (seq-source src)])]
+         (loop [n (nth (args st) 0) p (nth (args st) 1)]
            (when-let [[v nx] (await p)]
              (if (pos? n) (recur (dec n) nx) [v [0 nx]]))))))
 
@@ -334,9 +349,9 @@
   "The elements that differ from their predecessor. `(dedupe)`: the Stage."
   ([] (stage :dedupe))
   ([src]
-   (aseq [st [none (seq-source src)]]
-         (let [prev (nth st 0)]
-           (loop [p (nth st 1)]
+   (aseq [st (engine/operands [none (seq-source src)])]
+         (let [[prev p] (args st)]
+           (loop [p p]
              (when-let [[v nx] (await p)]
                (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]])))))))
 
@@ -346,9 +361,9 @@
    then `(f acc v)` per element. An empty `src` without `init` gives `(f)`. A
    `reduced` accumulator is the last element, unwrapped."
   ([f src]
-   (aseq [st [:first nil (seq-source src)]]
-         (case (nth st 0)
-           :first (if-let [[v nx] (await (nth st 2))]
+   (aseq [st (engine/operands [:first nil (seq-source src)])]
+         (case (nth (args st) 0)
+           :first (if-let [[v nx] (await (nth (args st) 2))]
                     (if (reduced? v) [@v [:done]] [v [:step v nx]])
                     [(f) [:done]])
            :step (when-let [[v nx] (await (nth st 2))]
@@ -356,10 +371,10 @@
                      (if (reduced? acc) [@acc [:done]] [acc [:step acc nx]])))
            :done nil)))
   ([f init src]
-   (aseq [st [:init init (seq-source src)]]
-         (case (nth st 0)
-           :init (let [acc (nth st 1)]
-                   (if (reduced? acc) [@acc [:done]] [acc [:step acc (nth st 2)]]))
+   (aseq [st (engine/operands [:init init (seq-source src)])]
+         (case (nth (args st) 0)
+           :init (let [[_ acc p] (args st)]
+                   (if (reduced? acc) [@acc [:done]] [acc [:step acc p]]))
            :step (when-let [[v nx] (await (nth st 2))]
                    (let [acc (f (nth st 1) v)]
                      (if (reduced? acc) [@acc [:done]] [acc [:step acc nx]])))
@@ -368,9 +383,9 @@
 (defn concat
   "The elements of each source in turn."
   [& srcs]
-  (aseq [ps (cc/into [] (cc/map seq-source) srcs)]
+  (aseq [ps (engine/operands (cc/into [] (cc/map seq-source) srcs))]
         ;; a list: a tail's state must not share the head's vector
-        (loop [ps (if (vector? ps) (seq (apply list ps)) ps)]
+        (loop [ps (if (engine/operands? ps) (seq (apply list (engine/operands-vec ps))) ps)]
           (when ps
             (if-let [[v nx] (await (first ps))]
               [v (cons nx (next ps))]
@@ -389,8 +404,8 @@
   "The elements of all sources in the order they become ready (by
    readiness, `await-any`); ends when every source has ended."
   [& srcs]
-  (aseq [ps (cc/into [] (map-indexed (fn [i src] (tagged i (seq-source src)))) srcs)]
-        (loop [ps ps]
+  (aseq [ps (engine/operands (cc/into [] (map-indexed (fn [i src] (tagged i (seq-source src)))) srcs))]
+        (loop [ps (args ps)]
           (let [live (vec (keep-indexed (fn [i p] (when p i)) ps))]
             (when (seq live)
               (let [[[i v] nx] (await-any (mapv ps live))]
@@ -413,21 +428,34 @@
                   (if (and r (not (identical? none r))) (recur (nth r 0) (nth r 1)) [v nx]))
                 [v nx]))))))
 
+(defn- ring-add
+  "Window `[buf i]` (at most `n` elements, `i` the oldest once full) with `x`
+   added: a full window overwrites its oldest slot, so it never holds more
+   than `n` elements."
+  [[buf i] n x]
+  (if (< (count buf) n) [(conj buf x) 0] [(assoc buf i x) (rem (inc i) n)]))
+
+(defn- ring-vec
+  "The window's elements, oldest first, in a vector of their own."
+  [[buf i]]
+  (if (zero? i) buf (cc/into (cc/into [] (subvec buf i)) (subvec buf 0 i))))
+
 (defn take-latest
-  "Each read yields a vector of the newest available elements, at most `n`:
-   it waits for one, then takes what is already realized (a sliding window
-   of `n`). A failed position is left for the next read."
+  "Each read yields a vector of the newest available elements, at most `n`
+   (at least 1): it waits for one, then takes what is already realized (a
+   sliding window of `n`). A failed position is left for the next read."
   [n src]
-  (aseq [p (seq-source src)]
-        (when p
-          (when-let [[v nx] (await p)]
-            (loop [acc [v] nx nx]
-              (if (engine/ready? nx)
-                (let [r (try (await nx) (catch #?(:clj Throwable :cljs :default) _ none))]
-                  (if (and r (not (identical? none r)))
-                    (recur (let [acc (conj acc (nth r 0))] (if (> (count acc) n) (subvec acc 1) acc)) (nth r 1))
-                    [acc nx]))
-                [acc nx]))))))
+  (let [n (max 1 n)]
+    (aseq [p (seq-source src)]
+          (when p
+            (when-let [[v nx] (await p)]
+              (loop [ring [[v] 0] nx nx]
+                (if (engine/ready? nx)
+                  (let [r (try (await nx) (catch #?(:clj Throwable :cljs :default) _ none))]
+                    (if (and r (not (identical? none r)))
+                      (recur (ring-add ring n (nth r 0)) (nth r 1))
+                      [(ring-vec ring) nx]))
+                  [(ring-vec ring) nx])))))))
 
 (defn reduce
   "A computation of reducing the elements of `src` with `f`, as Clojure's

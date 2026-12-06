@@ -42,6 +42,17 @@
 (defn- wait-until [f]
   (loop [n 0] (cond (f) true (> n 500) false :else (do (Thread/sleep 5) (recur (inc n))))))
 
+(defn- start-reader
+  "A task reading `(op head)` from the stream's current position `head`, and
+   a weak reference to that same head row; the caller keeps neither the
+   head nor the output's head (the task keeps only its cursor once its body
+   has started)."
+  [s op seen]
+  (let [head (sp/position s)
+        out (op head)]
+    [(weak-row head)
+     (sp/task (loop [p out] (when-let [[_ nx] (sp/await p)] (swap! seen inc) (recur nx))))]))
+
 (deftest a-moving-reader-does-not-retain-the-consumed-input
   ;; production retention (no verify registry): rows live by their handles
   (doseq [[label op] [["drop" #(sp/drop 0 %)]
@@ -58,17 +69,72 @@
       (try
         (sp/with-world w
           (let [s (sp/stream)
-                first-row (weak-row (sp/position s))
                 seen (atom 0)
-                ;; the task keeps only its cursor once its body has started
-                reader (sp/task (loop [p (op (sp/position s))]
-                                  (when-let [[_ nx] (sp/await p)] (swap! seen inc) (recur nx))))]
+                [first-row reader] (start-reader s op seen)]
             (dotimes [i n] (sp/append! s i))
-            (is (wait-until #(<= (dec n) @seen)) label)
+            (is (wait-until #(<= n @seen)) (str label ": every element read"))
             (is (collected? first-row) (str label ": the first input row is collected"))
             (sp/close! s)
             (sp/value reader 2000 ::timeout)))
         (finally (sp/release-world! w))))))
+
+(deftest a-changed-seed-is-a-new-sequence
+  ;; the stable-head counterpart is a-rerun-with-the-same-sources-adopts-the-sequences
+  (let [w (sp/world)]
+    (try
+      (sp/with-world w
+        (let [trigger (sp/signal 1)
+              c (sp/spin (let [revision (iv/get-new (sp/track trigger))]
+                           [(sp/aseq [s (with-meta [0] {:revision revision})]
+                                     (when s [(:revision (meta s)) nil]))
+                            (sp/reductions + (with-meta [] {:revision revision}) [])]))
+              unobserve (sp/observe! c (fn [_ _]))
+              firsts #(mapv (fn [h] (first (sp/value h 2000 ::timeout))) (sp/value c 2000 ::timeout))]
+          (let [[v seed] (firsts)]
+            (is (= 1 v))
+            (is (= 1 (:revision (meta seed)))))
+          (sp/write! trigger 2)
+          (let [[v seed] (firsts)]
+            (is (= 2 v) "an aseq seed is compared by identity")
+            (is (= 2 (:revision (meta seed))) "so is an explicit reductions seed"))
+          (unobserve)))
+      (finally (sp/release-world! w)))))
+
+(deftest take-latest-keeps-only-its-window
+  (let [w (sp/world)]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream)
+              h (sp/take-latest 1 (sp/position s))
+              early (atom (Object.))
+              weak (java.lang.ref.WeakReference. @early)]
+          (sp/append! s @early)
+          (reset! early nil)
+          (dotimes [_ 50] (sp/append! s (Object.)))
+          (let [window (first (sp/value h 2000 ::timeout))]
+            (is (collected? weak) "the window does not keep what it slid past")
+            (is (= 1 (count window))))))
+      (finally (sp/release-world! w)))))
+
+(deftest a-queued-position-is-its-own-sequence
+  (let [hold? (atom true)
+        q (java.util.concurrent.LinkedBlockingQueue.)
+        ex (reify java.util.concurrent.Executor
+             (execute [_ r] (if @hold? (.add q r) (.execute ^java.util.concurrent.Executor @hs/default-executor r))))
+        w (sp/world {:inline? false :executor ex})]
+    (try
+      (let [p (sp/with-world w (sp/from-coll [1]))
+            sig (sp/with-world w (sp/signal 1))]
+        (is (identical? p (sp/sequence p)) "no world selected: the queued position itself")
+        (is (identical? p (sp/with-world w (sp/sequence p))))
+        (is (= :signal (:kind (try (sp/sequence sig) nil (catch Exception e (ex-data e)))))
+            "a queued signal is refused by the kind its creation records")
+        (reset! hold? false)
+        (loop [] (when-let [t (.poll q)] (.run ^Runnable t) (recur)))
+        (is (= [1] (sp/with-world w (sp/value (sp/into [] (sp/sequence p)) 2000 ::timeout)))))
+      (finally (reset! hold? false)
+               (loop [] (when-let [t (.poll q)] (.run ^Runnable t) (recur)))
+               (sp/release-world! w)))))
 
 (deftest a-handle-of-an-unrelated-world-is-refused
   (let [a (sp/world) b (sp/world)]

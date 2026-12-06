@@ -164,7 +164,14 @@
         (is (refused? (seq/->Stage [(pop op)])) "a missing argument")
         (is (refused? (seq/->Stage nil)))
         (is (refused? (seq/->Stage (list op))))
-        (is (re-find #"not a known Stage op: :step" (second (refusal (seq/->Stage [[:step identity]])))) "the hint"))
+        (is (re-find #"not a known Stage op: :step" (second (refusal (seq/->Stage [[:step identity]])))) "the hint")
+        (let [realized (atom 0)
+              tag (map (fn [x] (swap! realized inc) x) [1 2])]
+          (is (refused? (seq/->Stage [[tag]])) "a tag that is not a keyword")
+          (is (= :org.replikativ.spindel.core/unsafe-transducer
+                 (:type (try (sp/comp (seq/->Stage [[tag 1]])) nil
+                             (catch #?(:clj Exception :cljs :default) e (ex-data e))))))
+          (is (zero? @realized) "is neither looked up nor printed")))
       (testing "an edit that is an op is the op a constructor makes, its state per fold"
         (let [edited (seq/->Stage [(assoc op 1 1)])]
           (is (= (now (sp/into [] (sp/take 1) [5 6])) (now (sp/into [] edited [5 6]))))
