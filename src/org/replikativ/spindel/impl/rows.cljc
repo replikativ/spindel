@@ -393,7 +393,9 @@
 (def ^:no-doc ^:const RT-SCOPE 18)    ; the owning scope whose S-OBLIG names it, or nil (a computation's)
 (def ^:no-doc ^:const RT-STAGED 19)   ; the worker's tagged outcome [tag o], written by its tagged catch
 (def ^:no-doc ^:const RT-STREAMS 20)  ; the topic streams in creation (ascending ID) order, until the transition
-(def ^:no-doc ^:const RT-SIZE 21)
+(def ^:no-doc ^:const RT-CELL 21)     ; a weak reference to the `Router` cell its creation bound: E4 revokes the
+                                      ; cell's pin on T (weak: the world never holds the allowance's carrier)
+(def ^:no-doc ^:const RT-SIZE 22)
 
 ;; Resource (§1, T15-T18)
 (def ^:no-doc ^:const Z-KIND 12)      ; :offload :timer :external

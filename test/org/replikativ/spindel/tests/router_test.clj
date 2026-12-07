@@ -216,28 +216,101 @@
      (is (= :published (state p)))
      (sp/release-world! w))))
 
+(deftest a-cancelled-savepoint-run-refuses-the-activation-and-keeps-its-owed-router
+  ;; the router is created in the task that takes the savepoint; its handle
+  ;; rebound into the unborn instance is cancelled before the activation
+  ;; (T14: the obligation is owed, the savepoint no longer armed). The
+  ;; activation is refused (:missing), the instance stays unborn with the
+  ;; obligation owed; the discard drops it
+  (checked
+   (let [w (vworld)
+         pubs (atom [])
+         bus (sp/with-world w (sp/stream))
+         holder (promise)
+         _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+         t (sp/with-world w (task (let [p (ps/pub (sp/position bus) :t)] (deliver holder p) (sp/savepoint :s nil))))
+         p (deref holder 5000 nil)
+         _ (is (wait-until #(seq @pubs)))
+         i (sp/instantiate (first @pubs))]
+     (sp/cancel-task! (sp/in-world i t))
+     (is (wait-until #(some #{:cancel} (map (comp first :item) (verify/log i)))))
+     (is (= [(rid p)] (keys (rw/g i rw/W-OWED))) "owed")
+     (is (false? (sp/activate! i 1)) "refused: the pending savepoint is not armed")
+     (is (true? (rw/g i rw/W-UNBORN)) "still unborn")
+     (is (= [(rid p)] (keys (rw/g i rw/W-OWED))) "the obligation still owed")
+     (is (empty? (supplies i)) "nothing ran")
+     (sp/release-world! i)
+     (is (true? (sp/await-complete i 3000 ::timeout)))
+     (is (= :release-world (last (map (comp first :item) (verify/log i)))))
+     (is (empty? (supplies i)) "dropped at the discard")
+     (sp/release-world! w))))
+
+(defn- pub-capturing
+  "`pub` in `i` whose topic function captures a fresh 4 MB array, a reply
+   subscribed there (pending: the unborn instance serves nothing), and a
+   weak reference to the array: [wr p d]. The array is captured in this
+   frame only."
+  [i]
+  (let [b (byte-array (* 4 1024 1024))
+        p (sp/with-world i (ps/pub (sp/position (sp/with-world i (sp/stream))) (fn [_] (alength ^bytes b))))]
+    [(java.lang.ref.WeakReference. b) p (sp/with-world i (ps/sub p :a))]))
+
 (deftest a-discarded-instance-reclaims-its-router-graph
   ;; E4, physical reclamation: `pub` in an unborn instance (its worker
-  ;; queued, its run registered), then the discard; the host still holds the
-  ;; Router: what its topic function captured is collected, and a `sub` on it
-  ;; is refused
+  ;; queued, its run registered) and a `sub` there, then the discard. The
+  ;; host still holds the instance, the reply and the Router across the
+  ;; collections: what the worker's topic function captured is collected
+  ;; (the root scope's S-TASKS, the worker's body and the Router's pin on T
+  ;; no longer reach it), the reply reads as a deferred of a released world,
+  ;; and a `sub` on the Router is refused
   (let [pubs (atom [])
         w (sp/world)
         _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
         _ (sp/with-world w (task (sp/savepoint :s nil)))
         _ (is (wait-until #(seq @pubs)))
         i (sp/instantiate (first @pubs))
-        big (atom (byte-array (* 4 1024 1024)))
-        wr (java.lang.ref.WeakReference. @big)
-        p (let [b @big]
-            (sp/with-world i (ps/pub (sp/position (sp/with-world i (sp/stream))) (fn [_] (alength ^bytes b)))))]
-    (reset! big nil)
+        [wr p d] (pub-capturing i)]
     (is (= :published (state p)))
     (sp/release-world! i)
     (is (true? (sp/await-complete i 3000 ::timeout)))
     (is (collected? wr) "the topic function's capture is collected")
+    (is (some? i))
+    (is (= ::sp/released (second (outcome #(v d)))) "the pending reply reads ::released")
     (is (= [:threw ::sp/released nil] (outcome #(ps/sub p :a))) "refused, the Router held")
     (sp/release-world! w)))
+
+(defn- weak-router
+  "`pub` in `i`, held only weakly by the caller: a weak reference to the
+   `Router` and R's ID."
+  [i]
+  (let [p (sp/with-world i (ps/pub (sp/position (sp/with-world i (sp/stream))) :t))]
+    [(java.lang.ref.WeakReference. p) (rid p)]))
+
+(deftest a-t19-queued-behind-an-e4-discard-is-refused
+  ;; verify: the discard queues behind a held gate, then the last `Router`
+  ;; is collected and its T19 queues behind the discard; the drain commits
+  ;; E4 and refuses the T19 inside its item (a host item of a released
+  ;; world), as the model does
+  (checked
+   (let [w (vworld)
+         pubs (atom [])
+         _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+         _ (sp/with-world w (task (sp/savepoint :s nil)))
+         _ (is (wait-until #(seq @pubs)))
+         i (sp/instantiate (first @pubs))
+         [wr r] (weak-router i)
+         t19 (fn [] (filter #(= [:handle-drop r] (:item %)) (verify/log i)))]
+     (queued-behind i #(do (future (sp/release-world! i))
+                           (Thread/sleep 100)
+                           (is (collected? wr) "the last Router is collected")
+                           (Thread/sleep 100)))
+     (is (true? (sp/await-complete i 3000 ::timeout)))
+     (is (wait-until #(seq (t19))))
+     (let [items (mapv (comp first :item) (verify/log i))]
+       (is (= [false] (mapv :accepted (t19))) "refused")
+       (is (< (.indexOf ^java.util.List items :release-world) (.indexOf ^java.util.List items :handle-drop))
+           "after the discard"))
+     (sp/release-world! w))))
 
 ;; ---------------------------------------------------------------------------
 ;; Seal and release at the call and behind it

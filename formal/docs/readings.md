@@ -594,16 +594,30 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
   `release-unborn` sets the flag and empties `owed`. T21's sweep is not gated: an unborn world never
   runs T21 (E4 runs no wind-down). The oracle projects `:unborn` and `:owed` on both sides and compares
   them strictly.
+- Layer 2 follows E4 and a refused activation. `SysReach.step` goes through `sys-item`: a
+  `release-world` of an unborn cell is its E4 release (`sys-release-unborn`), never T21 and its sweep, as
+  the engine's `release-world*` takes E4 while `W-UNBORN`. `act-ok` requires the engine's guard
+  (`activate!`: unborn and the pending savepoint armed, `sp-res`, else `:missing`) through `act-due`; then
+  T18 accepts the fire. A refused activation leaves the cell unborn and the world's `unborn` and `owed`
+  intact (`sys_test` `c1-unborn-release-world-is-e4`, `c1-activation-needs-an-armed-pending-savepoint`;
+  the router sample `:cancel-refused`: the router in the savepoint-taking task, its rebound handle
+  cancelled before activation).
 - The routers of a discarded instance stay as they are in the model: its release of an unborn instance
   sets the flag and empties `owed`, and GK does not cover an E4-released instance (layer 2: a live cell
   is an E4-released unborn instance or holds `quiet-world-inv`). The engine reclaims them physically
   (F3, no semantics): after the E4 commit, `reclaim-discarded-routers!` drops the run rows, each router
-  scope's `S-OBLIG` and the router index, and severs each Router's own `T` slot, worker and scope, so a
-  held Router no longer reaches the root scope. Nothing is settled (no supply, no alias); a `sub` on a
-  held Router of the discarded world is refused with `::released` (`router-test`
+  scope's `S-OBLIG` and the router index; each own worker leaves its owner scope's `S-TASKS` and drops
+  its `K-BODY`; each own Router row drops its `T`, worker, scope and cell slots, `T` its owner, and the
+  `Router` cell (reached through the row's weak `RT-CELL`) its pin on `T`. Nothing is settled (no
+  supply, no alias). A held instance, reply and Router together reach none of the worker's captures; the
+  reply reads `::released`, and a `sub` on the Router is refused with `::released` (`router-test`
   `a-discarded-instance-reclaims-its-router-graph`).
+- A T19 queued behind the discard is refused inside its item (`gen-drop!` rechecks `W-RELEASED`), the
+  model's refusal of a host item in a released world (`host-item-refused`); E4 keeps the counts, so the
+  count check alone would accept it (`router-test` `a-t19-queued-behind-an-e4-discard-is-refused`).
 - Assessment: **sound** on the oracle's replays (the B3 trace, seed 20261129 program 12, and the router
-  samples `:cancel-unborn` and `:cancel-activate`: T14 before the discard and before the activation).
+  samples `:cancel-unborn`, `:cancel-activate` and `:cancel-refused`: T14 before the discard, before the
+  activation, and before a refused activation).
 
 ## §6 Invariants and temporal laws
 

@@ -1964,4 +1964,29 @@
     (is (= [:cancel :release-world] (items :cancel-unborn :inst)) "cancel-unborn: T14, then the discard")
     (is (empty? (supplied :cancel-unborn :inst)) "cancel-unborn: no supply")
     (is (= :cancel (first (items :cancel-activate :inst))) "cancel-activate: T14 first")
-    (is (= [:resource-fire] (supplied :cancel-activate :inst)) "cancel-activate: the supply is on the activation")))
+    (is (= [:resource-fire] (supplied :cancel-activate :inst)) "cancel-activate: the supply is on the activation")
+    ;; the router in the savepoint-taking task, its handle cancelled before activation: refused (:missing), still
+    ;; unborn and owing; the discard drops it
+    (let [l (:log (get-in router-samples [:cancel-refused :spec :inst]))]
+      (is (= [[:cancel true] [:resource-fire false] [:release-world true]] (mapv (juxt (comp first :item) :accepted) l))
+          "cancel-refused: the activation is refused")
+      (is (= [true 1] ((juxt :unborn (comp count :owed)) (:proj (first l)))) "cancel-refused: unborn, one owed")
+      (is (empty? (supplied :cancel-refused :inst)) "cancel-refused: no supply"))))
+
+;; :link-state is chosen by provenance: a log recorded in projection format 2 (its header's :proj-format)
+;; compares a realized link's payload in ordinary replay too; the same log without the marker (pre-split) is
+;; tolerated
+(deftest a-current-log-compares-link-payloads-in-ordinary-replay
+  (let [ws (get-in router-samples [:eof :spec :root])
+        [i id] (first (for [[i e] (map-indexed vector (:log ws))
+                            [id x] (get-in e [:proj :sources])
+                            :when (and (vector? (:state x)) (= :ok (first (:state x))) (contains? x :next)
+                                       (integer? (second (:state x))))]
+                        [i id]))
+        bad (update-in ws [:log i :proj :sources id :state 1] inc)
+        divs (fn [w] (:n-divergences (:res (:root (o/replay-family {:root w})))))]
+    (is (= 2 (:proj-format ws)) "a current sample carries the format")
+    (is (some? i) "the sample realizes a link")
+    (is (zero? (divs ws)) "ordinary replay of the recorded log")
+    (is (pos? (divs bad)) "a wrong payload diverges")
+    (is (zero? (divs (dissoc bad :proj-format))) "a log without the marker tolerates it (:link-state)")))

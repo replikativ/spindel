@@ -865,18 +865,28 @@
   [^objects w]
   @(:handle-events (aget w rw/W-FAMILY)))
 
+(def ^:no-doc proj-format
+  "The projection's format version, carried by every log `log` returns (its
+   metadata) and by a recorded log's header (`:proj-format`). 2: a realized
+   link's `:state` is its payload ([:ok v] or [:err e]) apart from the next
+   link (`:next`); logs without it interned [v next] as one opaque value."
+  2)
+
 (defn log
-  "The commit log (opaque payloads are interned Nats already)."
+  "The commit log (opaque payloads are interned Nats already), tagged with
+   its `proj-format` (metadata)."
   [w]
-  (mapv (fn [entry]
-          (let [item (:item entry)
-                request-cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
-                cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
-            (cond-> entry
-              (:adapter-starts entry) (update :adapter-starts deref)
-              request-cut (assoc :request-events (subvec (close-events w) 0 request-cut))
-              cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
-        (f w rw/W-LOG)))
+  (with-meta
+    (mapv (fn [entry]
+            (let [item (:item entry)
+                  request-cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
+                  cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
+              (cond-> entry
+                (:adapter-starts entry) (update :adapter-starts deref)
+                request-cut (assoc :request-events (subvec (close-events w) 0 request-cut))
+                cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
+          (f w rw/W-LOG))
+    {:proj-format proj-format}))
 
 #?(:clj
    (defn gc-settle!

@@ -1145,7 +1145,7 @@
   (case [true]
     (simp only [sys-activate hg])
     (simp only [act-ok Bool.and_eq_true] at hg)
-    (have nr := (bnot-true _ (And.right (And.right hg))))
+    (have nr := (bnot-true _ (And.left (And.right (And.right hg)))))
     (apply (cinv-put cells m (act-cell (cells m) v) hc))
     (intro h) (simp only [kid-done-c act-cell]) (simp only [kid-done-c] at h) (exact h)
     (intros hl hj)
@@ -1572,7 +1572,7 @@
   (case [true]
     (simp only [sys-activate hg])
     (simp only [act-ok Bool.and_eq_true] at hg)
-    (have nr := (bnot-true _ (And.right (And.right hg))))
+    (have nr := (bnot-true _ (And.left (And.right (And.right hg)))))
     (apply (qsinv-put cells m (act-cell (cells m) v) hq))
     (intro hl) (simp only [act-cell] at hl)
     (have c := (qsinv-live cells m hq hl))

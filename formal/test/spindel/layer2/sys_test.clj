@@ -503,6 +503,23 @@
     (is (true? (:complete (c2 3))) "complete at once (sample 24), with its copied runs")
     (is (false? (sys/act-ok (c2 3))) "a later activation is refused")))
 
+(deftest c1-unborn-release-world-is-e4
+  (let [w (assoc (prefix-world-c1) :unborn true)
+        cells (c1-cells {1 (c1-cell (prefix-world-c1)) 3 (c1-cell w :parent 1 :unborn true :pending 99)})
+        rw [(o/ctor-idx :release-world)]]
+    (is (= ((sys/sys-release-unborn cells 3) 3) ((sys/sys-item cells 3 rw) 3)) "an unborn cell's release-world is E4")
+    (is (= (dissoc w :released) (dissoc (:world ((sys/sys-item cells 3 rw) 3)) :released)) "no T21, no sweep")
+    (is (= ((sys/sys-step cells 1 rw) 1) ((sys/sys-item cells 1 rw) 1)) "a born cell's is T21")
+    (let [c1 (sys/sys-item cells 3 rw)] (is (= c1 (sys/sys-item c1 3 rw)) "a released one refuses"))))
+
+(deftest c1-activation-needs-an-armed-pending-savepoint
+  (let [w (assoc (prefix-world-c1) :unborn true :pending-act 99 :owed [7])
+        cells (c1-cells {3 (c1-cell w :parent 1 :unborn true :pending 99)})]
+    ;; the engine refuses `:missing` (sp-res): the cell stays unborn, its owed obligations intact
+    (is (false? (sys/act-ok (cells 3))) "no armed resource 99: refused")
+    (is (= cells (sys/sys-activate cells 3 0)))
+    (is (= [7] (:owed (:world ((sys/sys-activate cells 3 0) 3)))))))
+
 (deftest c1-fork-discharge
   (let [w (released-busy)
         z (:id (first (:res w)))

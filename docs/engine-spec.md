@@ -884,12 +884,20 @@ t]`, `:pending` until the creation item moves it once, to `:published`
   the activation (S4) the owed obligations run first, `:cancelled` in
   phase `:live` in ascending router ID, before the pending savepoint
   fires; at the discard (E4) they are dropped unexecuted (no settle, no
-  alias, no supply; T21's sweep does not run there). After the E4 commit
-  the engine reclaims the discarded world's router graph physically
-  (F3): its run rows, the scopes' obligation registrations and the
-  router index are dropped, and each `Router` of the world loses its
-  strong path to `T`, the worker and the scope; a `sub` on such a held
-  `Router` stays refused with `::released`. Verify journals record each
+  alias, no supply; T21's sweep does not run there). A `release-world`
+  of an unborn instance is always its E4 discard, never T21. An
+  activation whose pending savepoint is no longer armed (the run that
+  took it was cancelled) is refused (`:missing`): the instance stays
+  unborn and keeps what it owes. After the E4 commit the engine
+  reclaims the discarded world's router graph physically (F3): its run
+  rows, the scopes' obligation registrations and the router index are
+  dropped, each worker it created leaves its owner scope's tasks and
+  drops its body, and each `Router` of the world loses its strong path
+  to `T`, the worker and the scope (its cell's pin on `T` included). A
+  held `Router`, reply or world reaches none of that work; a `sub` on
+  such a `Router` stays refused with `::released`, and a pending reply
+  reads `::released` like any deferred of a released world. A T19 that
+  reaches the released world afterwards is refused inside its item. Verify journals record each
   executed obligation as **supply** on the outermost item that contains
   its trigger (`{R {:tag :outcome :aliases}}`): T28's `[:retire-local]`,
   T21's `[:release-world]` and an activation's `[:resource-fire]` carry

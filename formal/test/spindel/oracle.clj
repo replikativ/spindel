@@ -409,9 +409,11 @@
                   in `SourceRow.queue` (not projected by the engine)
   :wait-at        `:edges :at` of non-dep edges: spec §2 gives `at` a meaning for dep edges
                   only (re-entry point); the engine leaves 0, the model stores the site index
-  :link-state     `:sources :state` of a realized link (C0) in logs recorded before both sides projected its
-                  payload ([:ok v] or [:err e], apart from the next link's `:next`): the engine interned
-                  [v next-handle] (or the failure box) as one opaque value. Newly recorded logs need none
+  :link-state     `:sources :state` of a link (C0) in logs recorded before both sides projected a realized
+                  link's payload ([:ok v] or [:err e], apart from the next link's `:next`) and nil before
+                  its realization: the engine interned its value as one opaque Nat ([v next-handle], the
+                  failure box, nil as 0). Chosen by provenance: a log whose format (`log-proj-format`) is 2
+                  or later is compared without it
   :link-pull      `:sources :pull` of a realized link (C0): the engine keeps the realizer of a link
                   that a computation body created for as long as a handle holds the link (a lazy
                   sequence is a value: readers can still pull it), the model has no realizer
@@ -419,6 +421,19 @@
   {:mailbox-state true :wait-at true :link-state true :link-pull true})
 
 (def ^:dynamic *deviations* pending-deviations)
+
+(defn log-proj-format
+  "The projection format a log was recorded in: its header's `:proj-format` (a recorded family's world
+  spec, a map log), carried as the log's metadata (verify's `log`, `read-log`); 1 when it has none
+  (recorded before the format was marked)."
+  [log]
+  (or (:proj-format (meta log)) 1))
+
+(defn- ordinary-deviations
+  "The deviations ordinary (non-strict) replay tolerates for `log`: `pending-deviations`, without
+  `:link-state` for a log recorded in format 2 or later (its links' payloads compare)."
+  [proj-format]
+  (cond-> pending-deviations (>= (long proj-format) 2) (dissoc :link-state)))
 
 (defn- canon-validity [v]
   (cond (= v :invalid) :invalid (empty? v) #{} :else (set v)))
@@ -449,8 +464,7 @@
      :sources (rows :sources #(cond-> (update % :kind (partial kw-of source-kinds))
                                 (and (:mailbox-state *deviations*) (= :mailbox (kw-of source-kinds (:kind %))))
                                 (dissoc :state)
-                                (and (:link-state *deviations*) (= :link (kw-of source-kinds (:kind %)))
-                                     (pos? (:version %)))
+                                (and (:link-state *deviations*) (= :link (kw-of source-kinds (:kind %))))
                                 (dissoc :state)
                                 (and (:link-pull *deviations*) (= :link (kw-of source-kinds (:kind %)))
                                      (pos? (:version %)))
@@ -1084,7 +1098,9 @@
   [path]
   (let [x (edn/read-string (slurp path))
         tag #(if (instance? clojure.lang.IObj %) (vary-meta % assoc :sample (.getName (io/file path))) %)]
-    (cond-> (tag x) (and (map? x) (vector? (:log x))) (update :log tag))))
+    (cond-> (tag x)
+      (and (map? x) (vector? (:log x))) (update :log tag)
+      (and (map? x) (vector? (:log x)) (:proj-format x)) (update :log vary-meta assoc :proj-format (:proj-format x)))))
 
 (defn- cells [ds] (set (map (juxt :table :id :field) ds)))
 
@@ -1253,6 +1269,8 @@
   :refusal-state? (require snapshots on every refused await; any refused await
   with :refusal-state {:before ... :after ...} is checked automatically, with
   :next-id, the acting run's :effect-index and :cursor in both snapshots),
+  :proj-format (the log's projection format, default `log-proj-format`: from 2 a realized link's payload
+  compares in ordinary replay too),
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does), :first-items (model items applied after the first commit's `[:retire-local]` within that
@@ -1260,8 +1278,8 @@
   :first-items its first gate entry must be T28, without them it must not be; either mismatch is a divergence at
   commit 0, flagged `t28-flag`). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? deviations init family? worlds? unborn? owned? sealed-from first-items derived?
-                 i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
-  (binding [*deviations* (if strict? (or deviations {}) pending-deviations)
+                 i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step proj-format] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+  (binding [*deviations* (if strict? (or deviations {}) (ordinary-deviations (or proj-format (log-proj-format log))))
             *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
         t28-at-0 (t28-first? log)
@@ -1526,7 +1544,7 @@
   commit i: the fork-host commit, the savepoint's arm), :fork (the fork effect `[:fork r c]` at
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
-  await snapshots in its log. Returns {world {:res :init}}."
+  await snapshots in its log; its :proj-format (else the log's) selects ordinary replay's deviations. Returns {world {:res :init}}."
   [spec & {:keys [strict? deviations fail-fast? logged-only? checked-step close-events i15?] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
@@ -1546,7 +1564,7 @@
                                                          (s/resource-find (proj->world proj) (last item)))) log)]))]
     (loop [todo (keys spec) out {}]
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
-      (let [{:keys [log at kind refusal-state?] parent :from} (spec k)
+      (let [{:keys [log at kind refusal-state? proj-format] parent :from} (spec k)
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
             ;; a derived world (layer 2's fork-cell / fork-effect-cell / inst-cell, `derive-world`) starts with
             ;; `inherit`, z the instance's pending activation, the savepoint's resource (the arm's last field), 0 for
@@ -1568,7 +1586,7 @@
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state? :i15? i15?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step :close-events close-events
-                        :owned? owned? :finalizer-cuts finalizer-cuts)]
+                        :owned? owned? :finalizer-cuts finalizer-cuts :proj-format (or proj-format (log-proj-format log)))]
         (let [out (assoc out k {:res res :init init})]
           (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
             out

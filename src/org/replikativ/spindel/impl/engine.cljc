@@ -3910,17 +3910,19 @@
 
 (defn- gen-drop!
   "T19 of `gen` in its world `w`, inside an item: the count goes, Rule R
-   applies (§3.4); refused when T21 revoked it meanwhile. A no-op unless
-   this claims the generation's end."
+   applies (§3.4); refused when the world was released meanwhile (T21
+   revoked the count; an E4 discard keeps it, and a host item of a released
+   world is refused, `host-item-refused`). A no-op unless this claims the
+   generation's end."
   [w ^objects gen]
   (when (gen-apply! gen)
     (let [x (hs/deref-weak (aget gen 0))]
-      (if (and x (pos? (gl x rw/HANDLES)) (not (g x rw/REMOVED)))
+      (if (and x (not (g w rw/W-RELEASED)) (pos? (gl x rw/HANDLES)) (not (g x rw/REMOVED)))
         (let [x (rv w x)]
           (s! x rw/HANDLES (dec (gl x rw/HANDLES)))
           (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))
           (commit! w [:handle-drop (id-of x)]))
-        ;; T21 revoked the count meanwhile: a refused item
+        ;; released meanwhile: a refused item
         (refuse! w [:handle-drop (aget gen 6)])))))
 
 (defn- gen-meta-drop!
@@ -8256,6 +8258,7 @@
   [w ^Router rt x t]
   (let [c (new-gen! w x 1)
         ^objects cell (.-cell rt)]
+    (s! x rw/RT-CELL (hs/weak cell))
     (rw/locking-row cell
                     (aset cell 0 :published)
                     (aset cell 1 (g x rw/ID))
@@ -10249,18 +10252,28 @@
   "E4, physical reclamation (F3), no transition: nothing settles (no supply,
    no alias, no state). A discarded unborn instance drops its run rows, its
    scopes' obligation registrations (S-OBLIG) and its router index, and each
-   router it created lets go of the work: R of its T, worker and scope, T
-   of its owner scope. A `Router` the host still holds reaches no scope,
-   task or run of the discarded instance (a `sub` on it is refused
-   ::released at the call)."
+   router it created lets go of the work: its worker leaves its owner
+   scope's S-TASKS and drops its body, R drops its T, worker and scope, T
+   its owner scope, and the `Router` cell its pin on T. A `Router`, a reply
+   or the world the host still holds reaches no worker of the discarded
+   instance (a `sub` on the `Router` is refused at the call: the world is
+   released)."
   [w]
   (s! w rw/W-RUN-ROWS nil)
   (doseq [x0 (vals (g w rw/W-ROUTERS))]
     (when-let [x (pk w x0)]
       (when-let [s (rv w (g x rw/RT-SCOPE))] (s! s rw/S-OBLIG nil))
       (when (own-row? w x)
+        (when-let [k (pk w (g x rw/RT-WORKER))]
+          (when (own-row? w k)
+            (let [o (rv w (g k rw/OWNER))]
+              (when (and o (not (fn? o)) (== rw/T-SCOPE (gl o rw/TYPE)))
+                (hs/oset-del! (gm o rw/S-TASKS) (id-of k))))
+            (s! k rw/K-BODY nil)))
         (when-let [t (router-t w x)] (s! t rw/OWNER nil))
-        (doseq [i [rw/RT-T rw/RT-WORKER rw/RT-SCOPE]] (s! x i nil)))))
+        (when-let [^objects cell (some-> (g x rw/RT-CELL) hs/deref-weak)]
+          (rw/locking-row cell (aset cell 3 nil)))
+        (doseq [i [rw/RT-T rw/RT-WORKER rw/RT-SCOPE rw/RT-CELL]] (s! x i nil)))))
   (s! w rw/W-ROUTERS nil)
   (s! w rw/W-RUNNING nil))
 
