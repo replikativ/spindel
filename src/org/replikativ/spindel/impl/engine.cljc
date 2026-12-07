@@ -7421,7 +7421,10 @@
       ;; a creation item, like a source's: never a synchronous call into `w`,
       ;; so a callback under another world's gate can create here (spec §5.0,
       ;; effective world). The item holds `a` until it has registered it.
-      (host! w #(s! w rw/W-ATOMS (assoc (g w rw/W-ATOMS) id [(hs/weak a) init])))
+      ;; Admitted before T21 but processed after it, it stores nothing: the
+      ;; atom is one of a released world.
+      (host! w #(when-not (host-released? w)
+                  (s! w rw/W-ATOMS (assoc (g w rw/W-ATOMS) id [(hs/weak a) init]))))
       (lt/clean-atom-on-collection! a family request-atom-sweep!)
       a)))
 

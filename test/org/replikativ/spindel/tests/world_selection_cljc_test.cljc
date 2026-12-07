@@ -3,12 +3,15 @@
    `current-world`, the slice's world, else the bound `*world*`, else the
    processed world. The callbacks run for real under the observed world's
    gate (an `observe!` callback of an inline world), not on a host thread
-   with a binding."
+   with a binding. The worlds have no time slice, so a turn ends only at
+   its budget: the callback is delivered before `observe!` returns."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.core :as sp :refer [spin aseq]]
-            [org.replikativ.spindel.impl.engine :as engine]))
+            [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]))
 
 (defn- in-callback
   "Calls `(f)` in the first `observe!` callback of a computation of `w`, with
@@ -65,7 +68,7 @@
     x))
 
 (deftest implicit-entry-points-use-the-effective-world
-  (let [a (sp/world) b (sp/fork! (sp/world))
+  (let [a (sp/world {:slice-ms 0}) b (sp/fork! (sp/world {:slice-ms 0}))
         fa (sp/fork! a) fb (sp/fork! b)]
     (try
       (doseq [[k f] (creations a b fa fb)]
@@ -83,7 +86,7 @@
       (finally (run! sp/release-world! [fa fb a b])))))
 
 (deftest a-body-copied-into-a-fork-uses-its-slice-world
-  (let [a (sp/world)
+  (let [a (sp/world {:slice-ms 0})
         c (sp/with-world a
             (spin (sp/with-world a
                     [(sp/current-world) (home (sp/signal 1)) (home (sp/mailbox)) (home (sp/semaphore 1))
@@ -91,8 +94,24 @@
         f (sp/fork! a)
         out (volatile! ::pending)]
     (try
-      ;; inline worlds without a time slice settle synchronously
+      ;; an inline world without a time slice settles synchronously
       (sp/value-async (sp/in-world f c) (fn [v _] (vreset! out v)))
       (is (= 8 (count @out)))
       (is (every? #(identical? f %) @out) "the slice world wins over the bound and the processed world")
       (finally (run! sp/release-world! [f a])))))
+
+(deftest an-atom-created-behind-the-release-stores-nothing
+  ;; The creation item of an atom, admitted before T21 and processed after
+  ;; it, must not reinstall state the release cleared: the atom is one of a
+  ;; released world.
+  (with-turns
+    (fn [flush!]
+      (let [b (sp/world {:inline? false :budget 1 :slice-ms 0})
+            _ (sp/release-world! b)
+            x (sp/with-world b (sp/atom ::payload))]
+        (flush!)
+        (is (sp/released? b))
+        (is (empty? (aget ^objects b rw/W-ATOMS)) "no state after the release's cleanup")
+        (is (= :org.replikativ.spindel.core/released
+               (try (sp/with-world b @x) :none
+                    (catch #?(:clj Exception :cljs :default) e (:type (ex-data e))))))))))
