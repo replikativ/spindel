@@ -65,19 +65,19 @@
 
 (defn- run-later!
   "Lifecycle work off the gate, once: handed to the layer's executor, or,
-   when handing it over throws, run on a fresh thread (JVM) or as a
-   macrotask (JS). The two share a once-only claim (`hs/execute-or!`'s),
-   so an executor that queued the work and then threw never runs it twice.
-   The work's own throw is dropped."
+   when handing it over throws, run on a fresh thread (JVM, through
+   `hs/execute-surely-or!`'s once-only claim and failure rule) or as a
+   macrotask (JS, the same claim). An executor that queued the work and
+   then threw never runs it twice. The work's own throw is dropped."
   [thunk]
-  (let [claim #?(:clj (java.util.concurrent.atomic.AtomicBoolean. false) :cljs (volatile! false))
-        run (fn []
-              (when #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicBoolean claim false true)
-                       :cljs (when-not @claim (vreset! claim true) true))
-                (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil))))]
-    (try (@executor run)
-         (catch #?(:clj Throwable :cljs :default) _
-           #?(:clj (hs/fresh-thread! run) :cljs (hs/macrotask! run))))
+  (let [work (fn [] (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil)))]
+    #?(:clj (hs/execute-surely! (reify java.util.concurrent.Executor
+                                  (execute [_ r] (@executor #(.run ^Runnable r))))
+                                work)
+       :cljs (let [claim (volatile! false)
+                   run (fn [] (when-not @claim (vreset! claim true) (work)))]
+               (try (@executor run)
+                    (catch :default _ (hs/macrotask! run)))))
     nil))
 
 (defn- refusal [type msg data]
@@ -832,11 +832,12 @@
                        (do (swap! rec assoc ::rollback-world child)
                            ;; off this thread on the agent pool with the
                            ;; caller's bindings, as `future`; once on a fresh
-                           ;; thread if the pool refuses
-                           (hs/execute-surely! clojure.lang.Agent/soloExecutor
-                                               (bound-fn* (fn []
-                                                            (try (engine/on-complete child rollback!) (catch Throwable _ nil))
-                                                            (try (engine/release-world! child) (catch Throwable _ nil))))))
+                           ;; thread if the pool refuses; on this host thread
+                           ;; when no thread starts and no queued copy runs
+                           (let [undo (bound-fn* (fn []
+                                                   (try (engine/on-complete child rollback!) (catch Throwable _ nil))
+                                                   (try (engine/release-world! child) (catch Throwable _ nil))))]
+                             (hs/execute-surely-or! clojure.lang.Agent/soloExecutor (fn [_] (undo)) undo)))
                        (try (rollback!) (catch Throwable _ nil)))
                      (throw t)))]
              (when ended (run-later! #(parent-ended! rec ended)))
@@ -1384,11 +1385,10 @@
                              (deliver attempt error)))]
              ;; on the agent pool with the caller's bindings, as `future`;
              ;; once on a fresh thread if the pool refuses. If no thread
-             ;; starts at all, the attempt is cleared and settled with that
-             ;; error, never left installed
-             (try (hs/execute-surely! clojure.lang.Agent/soloExecutor
-                                      (bound-fn* #(settle! (try (f) nil (catch Throwable t t)))))
-                  (catch Throwable t (settle! t)))))
+             ;; starts and no queued copy runs, the attempt is cleared and
+             ;; settled with that error; a queued copy settles it itself
+             (hs/execute-surely-or! clojure.lang.Agent/soloExecutor settle!
+                                    (bound-fn* #(settle! (try (f) nil (catch Throwable t t)))))))
          (when-let [error (deref current (remaining-ms deadline) nil)]
            (throw error))))
 

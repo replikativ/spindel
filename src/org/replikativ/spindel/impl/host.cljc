@@ -430,20 +430,33 @@
      (.start (doto (Thread. ^Runnable f "spindel-handoff") (.setDaemon true)))
      nil))
 
-(defn ^:no-doc execute-surely!
+(defn ^:no-doc execute-surely-or!
   "Runs `f` later, also when the executor refuses it. JVM: when submitting
    throws, whatever it throws (a rejection, a shutdown, an executor that ran
    or queued `f` and then threw), `f` runs on a fresh daemon platform thread
    unless the executor already started it. `execute-or!`'s once-only
    claim: `f` runs once, also when the executor runs a queued `f` later.
-   Throws only when no thread can be started."
-  [ex f]
+   When no thread can be started either, the failure takes the same claim:
+   won, `f` never runs and `(on-fail t)` is called (`on-fail` nil: `t` is
+   thrown); lost, a queued copy of `f` runs and owns its settlement, and
+   nothing is reported."
+  [ex on-fail f]
   #?(:clj (let [claim (java.util.concurrent.atomic.AtomicBoolean. false)
                 run (fn [] (when (.compareAndSet claim false true) (f)))]
             (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
-                 (catch Throwable _ (fresh-thread! run))))
+                 (catch Throwable _
+                   (try (fresh-thread! run)
+                        (catch Throwable t
+                          (when (.compareAndSet claim false true)
+                            (if on-fail (on-fail t) (throw t))))))))
      :cljs (macrotask! f))
   nil)
+
+(defn ^:no-doc execute-surely!
+  "`execute-surely-or!` without a failure callback: when no thread can be
+   started and no queued copy of `f` runs, the failure is thrown."
+  [ex f]
+  (execute-surely-or! ex nil f))
 
 ;; A turn's time slice (H2): a cheap monotonic clock, in ticks
 
