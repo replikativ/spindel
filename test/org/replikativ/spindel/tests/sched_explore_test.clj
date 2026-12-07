@@ -75,8 +75,9 @@
    `redefs`: a fn returning an injected defect's redefinitions, called,
    installed and removed with the instrumentation, under its lock. Its own
    deadline and stop token: a run still going when either fires is
-   abandoned; another exploration is unaffected. {:dfs r :pct r :failure f}."
-  [sc {:keys [bound pct-runs seed minutes redefs] :or {minutes 10}}]
+   abandoned; another exploration is unaffected. `max-steps`: a run past
+   that many steps is a livelock. {:dfs r :pct r :failure f}."
+  [sc {:keys [bound pct-runs seed minutes redefs max-steps] :or {minutes 10 max-steps 200000}}]
   (let [label (scenario-key sc)
         deadline (+ (System/currentTimeMillis) (long (* minutes 60000)))
         stop (volatile! false)
@@ -84,10 +85,10 @@
                (sched/with-instrumentation
                  redefs
                  (fn []
-                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline :stop stop :label label})]
+                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline :stop stop :label label :max-steps max-steps})]
                      (if (:failure d)
                        {:dfs d :failure (:failure d)}
-                       (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline :stop stop :label label})]
+                       (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline :stop stop :label label :max-steps max-steps})]
                          {:dfs d :pct p :failure (:failure p)}))))))]
     (or (deref work (+ (long (* minutes 60000)) 60000) nil)
         ;; this exploration only (it may still wait for the lock): its
@@ -823,8 +824,10 @@
                     (@#'engine/isolated! "after-gate requeue" (.-f ^org.replikativ.spindel.impl.engine.EngineAfter x))
                     :else (@#'engine/isolated! "handoff" #(@#'engine/handoff! x)))))))))
 
-(defn- explore-with [redefs sc]
-  (explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3 :redefs redefs}))
+(defn- explore-with
+  ([redefs sc] (explore-with redefs sc {}))
+  ([redefs sc opts]
+   (explore sc (merge {:bound 2 :pct-runs 0 :seed 1 :minutes 3 :redefs redefs} opts))))
 
 (defmacro ^:private found-with
   "The first violation the exploration of `sc` finds under the
@@ -1048,7 +1051,10 @@
                                              (fn [w]
                                                (loop [] (when-not (hs/submit-enter! (aget ^objects w rw/W-SUBMITTING)) (recur)))
                                                (@#'engine/admit-world! w))})
-                                     (scenarios :release))))]
+                                     (scenarios :release)
+                                     ;; a cap far below the deadline's reach,
+                                     ;; also on a slow host
+                                     {:max-steps 20000})))]
       ;; the livelock alone: the run's own threads all unwound and were
       ;; joined (else :leaked-threads), its gates and mutexes released
       ;; (else :tainted)
