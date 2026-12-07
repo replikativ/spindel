@@ -1657,7 +1657,8 @@
 
 ;; C1/E4: an unborn instance (layer 2, layer2/sys.clj `Cell.unborn`) released before its activation: nothing
 ;; in it runs, its copied work and finalizers included; the engine logs `[:release-world]` and only
-;; sets the flag (the instance is complete at once, layer 2)
+;; sets the flag (the instance is complete at once, layer 2); the router obligations it owes are dropped unexecuted
+;; (their routers stay as they are: E4 runs nothing)
 (a/defn release-unborn [w :- World] World (set-released w true))
 
 (a/defn t21-release-world [w :- World] Outcome
@@ -1668,7 +1669,8 @@
 ;; §3.1 root 6), and its pending activation is z (root 5: the instance's pending savepoint resource; 0 for
 ;; a fork). world-step's Rule R then demotes what only the parent's roots held (the engine's
 ;; `inherited-savepoints!` at the child's first turn). Refused once released, like T21: GK keeps no
-;; pending activation in a released world, and no released world is derived from (layer 2's guards).
+;; pending activation in a released world, and no released world is derived from (layer 2's guards). A fork
+;; (z = 0) then runs the router obligations owed through T28 (`t-inherit`, after `oblig-locals`).
 ;; Fork = snapshot: the rows inherited at the cut (id < base) carry no handle in the derived world (the runtime
 ;; projects an inherited row's count as 0; its admission is the cut, `held`); publications keep theirs.
 (a/defn cut-below [b :- Nat, x :- Nat] Bool (Nat.blt x b))
@@ -1681,8 +1683,6 @@
     (tbl-filter (cut-below (:base w)) (tbl-ids source-id (:sources w))))
   (tbl-filter (cut-below (:base w)) (tbl-ids router-id (:routers w)))))
 (a/defn inherit-raw [w :- World, z :- Nat] World (set-pending-act (set-pubs (inherit-zero w) (List.nil PubRow)) z))
-(a/defn t-inherit [w :- World, z :- Nat] Outcome
-  (if (:released w) (refuse w) (accept (inherit-raw w z))))
 
 ;; ---- T1 in a body (engine `[:create-source st kind v fresh]`): in a computation run, `fresh`
 ;; naming a source of C's basis or adoption basis adopts it (by creation key, Z#82; no allocation, the
@@ -1939,8 +1939,11 @@
                (some r1) (if (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1))
                              (complete-raw (retire-pre w r) r1 (task-final-res (retire-pre w r) (:of r1) (RunResult.mk res-err v)) false)
                              (t13-retire (retire-pre w r) rid)))))
-;; §4.3: the routers whose worker is fork-local (their registering scope is a retired run's) run their
-;; obligation once the runs are retired (the engine's T16 backstop as the scopes close): :cancelled, phase :live
+;; §4.3: the routers whose worker is fork-local (their registering scope is a retired run's) keep running
+;; through T28: their obligation is owed, :cancelled in phase :live, until the world is born. An unborn world
+;; executes no router obligation (engine `router-transition!`, W-OWED): a fork's first commit runs them in its
+;; `inherit 0`, after T28 (`t-inherit`); an instance's runs them at its activation, before the pending savepoint
+;; fires (`t-resource-fire`); an unborn instance's discard (E4, `release-unborn`) drops them unexecuted.
 (a/defn local-worker [w :- World, x :- RouterRow] Bool
   (Bool.and (Nat.beq (:state x) rs-running) (task-local-id w (:worker x))))
 (a/defn oblig-local [w :- World, x :- Nat] World
@@ -1948,8 +1951,23 @@
 (a/defn oblig-locals [w :- World] World (nat-fold oblig-local w (tbl-ids router-id (:routers w))))
 (a/defn t28-retire-local [w :- World, v :- Nat] Outcome
   (if (tbl-any (run-of-local w) (:runs w))
-      (accept (oblig-locals (nat-fold (retire-one v) w (local-order w))))
+      (accept (nat-fold (retire-one v) w (local-order w)))
       (refuse w)))
+;; Item.inherit: a fork (z = 0) is born with it and runs the owed obligations; an instance (z its pending
+;; activation) is unborn and keeps them owed
+(a/defn inherit-owed [w :- World, z :- Nat] World (if (Nat.beq z 0) (oblig-locals w) w))
+(a/defn t-inherit [w :- World, z :- Nat] Outcome
+  (if (:released w) (refuse w) (accept (inherit-owed (inherit-raw w z) z))))
+;; S4: the fire of the pending activation's armed savepoint is the instance's activation: the owed obligations
+;; run first (their supply on its entry); refused as T18, with the world unchanged
+(a/defn act-due [w :- World, z :- Nat] Bool
+  (Bool.and (Bool.not (Nat.beq z 0))
+            (Bool.and (Nat.beq z (:pending-act w))
+                      (match (resource-find w z) none false (some zr) (Nat.beq (:phase zr) rp-armed)))))
+(a/defn t-resource-fire [w :- World, z :- Nat, tag :- Nat, v :- Nat] Outcome
+  (if (act-due w z)
+      (if (:accepted (t18-resource-fire (oblig-locals w) z tag v)) (t18-resource-fire (oblig-locals w) z tag v) (refuse w))
+      (t18-resource-fire w z tag v)))
 
 ;; fork = snapshot: the host's handle items name own rows; a handle on a row inherited at the cut (id < base) is
 ;; refused (the runtime never emits one: an inherited row's count is frozen and projected as 0)
@@ -2078,7 +2096,7 @@
     (fire e tag val) (t9-fire w e tag val)
     (resource-ack z) (t15-resource-ack w z)
     (arm st kind k fresh) (if (arm-refused w st) (refuse w) (t17-arm w st kind k fresh))
-    (resource-fire z tag val) (t18-resource-fire w z tag val)
+    (resource-fire z tag val) (t-resource-fire w z tag val)
     (handle-drop x) (t-handle-drop w x)
     (pin x) (if (world-released w) (refuse w) (t20-pin w x))
     (unpin x) (t20-unpin w x)

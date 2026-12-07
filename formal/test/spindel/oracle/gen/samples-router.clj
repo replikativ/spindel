@@ -7,6 +7,11 @@
 ;; :release a running router at T21: the wind-down runs its obligation in phase :release (trigger (b))
 ;; :fork    a fork of a world with a running router: each world serves its own copy; the child subscribes
 ;;          and appends, then both are released (supply on each world's own items)
+;; :unborn  B3's trace: a fork-local task owns a running router with a pending reply, a savepoint is taken, an
+;;          instance of it is released unborn (E4): T28 at its first gate entry, the obligation owed and dropped
+;;          (no supply, no alias)
+;; :activate the same trace, activated: the owed obligation runs on the activation's `[:resource-fire]` entry,
+;;          `:cancelled` in phase :live, before the fire
 ;;
 ;; From the repository root (one -Xmx1g JVM):
 ;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-router.clj
@@ -16,6 +21,8 @@
   (:require [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.pubsub :as ps]
             [org.replikativ.spindel.seq :as as]
+            [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.testing.verify :as verify]
             [clojure.pprint]))
 
@@ -99,6 +106,50 @@
     (swap! out assoc :fork {:spec {:root {:log rl :kind :root :engine-id (core/world-id w)}
                                    :child {:log (verify/log child) :kind :fork-host :from :root :at (fork-at rl 0)
                                            :engine-id (core/world-id child)}}})))
+
+;; :unborn and :activate (B3's trace)
+(defn- arm-at [log] (last (keep-indexed (fn [i e] (when (= [:arm :savepoint] [(first (:item e)) (nth (:item e) 2 nil)]) i)) log)))
+(defn- unborn-instance
+  "A world whose fork-local task owns a running router with a pending reply, a savepoint taken there, and an
+  instance of it: [w i]."
+  []
+  (let [w (vworld acc) pubs (atom [])
+        bus (core/with-world w (core/stream))
+        holder (promise)
+        _ (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+        _ (core/with-world w (engine/task-with {:fork-local? true}
+                                               (let [p (ps/pub (core/position bus) :t)] (deliver holder p) (await (core/deferred)))))
+        p (deref holder 5000 nil)
+        latch (promise) held (promise)
+        holder-f (future (with-held-gate [w] (deliver held true) @latch :ok))]
+    @held
+    (core/with-world w (ps/sub p :a))
+    (core/with-world w (task (core/savepoint :s nil)))
+    (deliver latch true) @holder-f
+    (loop [n 0] (when (and (empty? @pubs) (< n 300)) (Thread/sleep 10) (recur (inc n))))
+    [w (core/instantiate (first @pubs))]))
+(defn- instance-spec [w i]
+  (let [rl (verify/log w)]
+    {:root {:log rl :kind :root :engine-id (core/world-id w)}
+     :inst {:log (verify/log i) :kind :instance :from :root :at (arm-at rl) :engine-id (core/world-id i)}}))
+
+(let [[w i] (unborn-instance)]
+  (core/release-world! i)
+  (settle)
+  (core/release-world! w)
+  (settle)
+  (prn :unborn (mapv (comp first :item) (verify/log i)))
+  (swap! out assoc :unborn {:spec (instance-spec w i)}))
+
+(let [[w i] (unborn-instance)]
+  (core/host-call! i (fn [] nil))
+  (core/activate! i 1)
+  (settle)
+  (core/release-world! i)
+  (core/release-world! w)
+  (settle)
+  (prn :activate (mapv (comp first :item) (verify/log i)))
+  (swap! out assoc :activate {:spec (instance-spec w i)}))
 
 (spit path (with-out-str (clojure.pprint/pprint {:samples @out})))
 (prn :router-samples (into {} (for [[k {:keys [spec]}] @out]

@@ -1272,7 +1272,7 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (i1-runs-oblig-locals _ (nat-fold-pres2 acts-parked i1-runs (retire-one v) (acts-parked-retire-one v) (i1-runs-retire-one v) (local-order w) w hga h)))))
+    (exact (nat-fold-pres2 acts-parked i1-runs (retire-one v) (acts-parked-retire-one v) (i1-runs-retire-one v) (local-order w) w hga h))))
 (tree/restate! GR0 '[well-formed-raw])
 (tree/restate! GR0 '[well-formed-detach])
 (tree/restate! GR0 '[well-formed-demote-epoch])

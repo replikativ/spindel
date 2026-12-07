@@ -104,48 +104,53 @@
      (sp/release-world! child)
      (sp/release-world! w))))
 
+(defn- unborn-instance-with-a-pending-reply
+  "B3's trace: a savepoint taken while a fork-local task owns a running
+   router with a pending reply; then an instance of it. [w p reply i]"
+  [w]
+  (let [pubs (atom [])
+        bus (sp/with-world w (sp/stream))
+        holder (promise)
+        _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+        _ (sp/with-world w (engine/task-with {:fork-local? true}
+                                             (let [p (ps/pub (sp/position bus) :t)] (deliver holder p) (await (sp/deferred)))))
+        p (deref holder 5000 nil)
+        d (queued-behind w #(let [d (sp/with-world w (ps/sub p :a))]
+                              (sp/with-world w (task (sp/savepoint :s nil)))
+                              d))]
+    (is (wait-until #(seq @pubs)))
+    [p d (sp/instantiate (first @pubs))]))
+
 (deftest an-unborn-instance-runs-no-obligation
-  ;; B3: a savepoint taken while a fork-local task owns a running router
-  ;; with a pending reply; the instance is released without activation: no
-  ;; T28, no supply, no alias
+  ;; an unborn world executes no router obligation: T28 retires the worker
+  ;; at the first gate entry and the obligation is owed; the discard (E4)
+  ;; drops it: no settle, no alias, no supply
   (checked
-   (let [w (vworld) pubs (atom [])
-         bus (sp/with-world w (sp/stream))
-         holder (promise)
-         _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-         _ (sp/with-world w (engine/task-with {:fork-local? true}
-                                              (let [p (ps/pub (sp/position bus) :t)] (deliver holder p) (await (sp/deferred)))))
-         p (deref holder 5000 nil)
-         _ (queued-behind w #(do (sp/with-world w (ps/sub p :a))
-                                 (sp/with-world w (task (sp/savepoint :s nil)))))
-         _ (is (wait-until #(seq @pubs)))
-         i (sp/instantiate (first @pubs))]
+   (let [w (vworld)
+         [p _ i] (unborn-instance-with-a-pending-reply w)]
      (sp/release-world! i)
      (is (true? (sp/await-complete i 3000 ::timeout)))
-     (is (= [[:release-world]] (mapv :item (verify/log i))) "nothing but the release")
-     (is (empty? (supplies i)))
+     (is (= [[:retire-local] [:release-world]] (mapv :item (verify/log i))) "T28 first, then the discard")
+     (is (empty? (supplies i)) "no obligation ran")
      (is (= :published (state p)))
      (sp/release-world! w))))
 
-(deftest an-activated-instance-retires-at-activation
-  ;; B3: the deferred T28 runs first in the activation item
+(deftest an-activated-instance-runs-the-owed-obligation-before-the-fire
+  ;; the same trace, activated: the owed obligation runs in the activation
+  ;; item, :cancelled in phase :live, before the pending savepoint fires;
+  ;; its supply is on that item's entry
   (checked
-   (let [w (vworld) pubs (atom [])
-         bus (sp/with-world w (sp/stream))
-         holder (promise)
-         _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
-         _ (sp/with-world w (engine/task-with {:fork-local? true}
-                                              (let [p (ps/pub (sp/position bus) :t)] (deliver holder p) (await (sp/deferred)))))
-         p (deref holder 5000 nil)
-         _ (v (sp/with-world w (ps/sub p :a)))
-         _ (sp/with-world w (task (sp/savepoint :s nil)))
-         _ (is (wait-until #(seq @pubs)))
-         i (sp/instantiate (first @pubs))]
+   (let [w (vworld)
+         [p _ i] (unborn-instance-with-a-pending-reply w)]
      (sp/host-call! i (fn [] nil))
+     (is (= [:retire-local] (mapv (comp first :item) (verify/log i))) "T28 at the first gate entry")
      (is (empty? (supplies i)) "nothing before activation")
      (sp/activate! i 1)
      (is (wait-until #(seq (supplies i))))
-     (is (= [:retire-local] (mapv first (supplies i))))
+     (let [[[tag s]] (supplies i)]
+       (is (= :resource-fire tag) "the activation's own entry")
+       (is (= :cancelled (:tag (get s (rid p)))))
+       (is (= 1 (count (:aliases (get s (rid p))))) "the pending reply settled with an alias of T"))
      (sp/release-world! i)
      (sp/release-world! w))))
 

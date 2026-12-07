@@ -1597,18 +1597,6 @@
 (a/theorem well-formed-inherit-raw [w :- World, z :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (inherit-raw w z)) true))
   (intro h) (simp only [inherit-raw]) (exact (well-formed-set-pending-act _ z (well-formed-set-pubs _ _ (well-formed-inherit-zero w h)))))
-(a/theorem well-formed-t-inherit [w :- World, z :- Nat]
-  (=> (= (well-formed w) true) (= (well-formed (:world (t-inherit w z))) true))
-  (intro h)
-  (cases hr (:released w))
-  (simp only [t-inherit hr accept]) (exact (well-formed-inherit-raw w z h))
-  (simp only [t-inherit hr refuse]) (exact h))
-(a/theorem t-inherit-refuse [w :- World, z :- Nat]
-  (=> (= (:accepted (t-inherit w z)) false) (= (:world (t-inherit w z)) w))
-  (intro ha)
-  (cases hr (:released w))
-  (simp [t-inherit hr accept] at ha)
-  (simp only [t-inherit hr refuse]))
 
 (a/theorem well-formed-create-source-in-run [w :- World, r :- RunRow, kind :- Nat, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (create-source-in-run w r kind v)) true))
@@ -2097,7 +2085,44 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (well-formed-oblig-locals _ (well-formed-nat-fold (retire-one v) (well-formed-retire-one v) (local-order w) w h)))))
+    (exact (well-formed-nat-fold (retire-one v) (well-formed-retire-one v) (local-order w) w h))))
+(a/theorem well-formed-inherit-owed [w :- World, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (inherit-owed w z)) true))
+  (intro h)
+  (cases hz (Nat.beq z 0))
+  (case [false] (simp only [inherit-owed hz]) (exact h))
+  (case [true] (simp only [inherit-owed hz]) (exact (well-formed-oblig-locals w h))))
+(a/theorem well-formed-t-inherit [w :- World, z :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (simp only [t-inherit hr accept]) (exact (well-formed-inherit-owed _ z (well-formed-inherit-raw w z h)))
+  (simp only [t-inherit hr refuse]) (exact h))
+(a/theorem t-inherit-refuse [w :- World, z :- Nat]
+  (=> (= (:accepted (t-inherit w z)) false) (= (:world (t-inherit w z)) w))
+  (intro ha)
+  (cases hr (:released w))
+  (simp [t-inherit hr accept] at ha)
+  (simp only [t-inherit hr refuse]))
+;; S4: the activation's fire runs the owed obligations first; refused with the world unchanged
+(a/theorem well-formed-t-resource-fire [w :- World, z :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-resource-fire w z tag v))) true))
+  (intro h)
+  (cases hd (act-due w z))
+  (case [false] (simp only [t-resource-fire hd]) (exact (well-formed-t18-resource-fire w z tag v h)))
+  (case [true]
+    (cases ha (:accepted (t18-resource-fire (oblig-locals w) z tag v)))
+    (case [false] (simp only [t-resource-fire hd ha refuse]) (exact h))
+    (case [true] (simp only [t-resource-fire hd ha]) (exact (well-formed-t18-resource-fire _ z tag v (well-formed-oblig-locals w h))))))
+(a/theorem t-resource-fire-refuse [w :- World, z :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (:accepted (t-resource-fire w z tag v)) false) (= (:world (t-resource-fire w z tag v)) w))
+  (intro hr)
+  (cases hd (act-due w z))
+  (case [false] (simp only [t-resource-fire hd] at hr) (simp only [t-resource-fire hd]) (exact (t18-resource-fire-refuse w z tag v hr)))
+  (case [true]
+    (cases ha (:accepted (t18-resource-fire (oblig-locals w) z tag v)))
+    (case [false] (simp only [t-resource-fire hd ha refuse]))
+    (case [true] (simp only [t-resource-fire hd ha] at hr) (simp [ha] at hr))))
 (a/theorem t28-retire-local-refuse [w :- World, v :- Nat]
   (=> (= (:accepted (t28-retire-local w v)) false) (= (:world (t28-retire-local w v)) w))
   (intro ha)
@@ -2399,7 +2424,7 @@
   (rename_i st kind k fresh) (cases hc (arm-refused w st))
   (simp only [hc]) (exact (well-formed-t17-arm w _ _ _ _ h))
   (simp only [hc refuse]) (exact h)
-  (exact (well-formed-t18-resource-fire w _ _ _ h))
+  (exact (well-formed-t-resource-fire w _ _ _ h))
   (exact (well-formed-t-handle-drop w _ h))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc]) (exact (well-formed-t20-pin w _ h))
@@ -2519,7 +2544,7 @@
   (rename_i st kind k fresh) (cases hc (arm-refused w st))
   (simp only [hc] at ha) (simp only [hc]) (exact (t17-arm-refuse w _ _ _ _ ha))
   (simp only [hc refuse])
-  (exact (t18-resource-fire-refuse w _ _ _ ha))
+  (exact (t-resource-fire-refuse w _ _ _ ha))
   (exact (t-handle-drop-refuse w _ ha))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc] at ha) (simp only [hc]) (exact (t20-pin-refuse w _ ha))
@@ -2673,7 +2698,7 @@
   (simp only [item-token-ok] at hg) (simp only [transition t9-fire t9-fire-ok hg Bool.false_and refuse])
   (simp only [item-token-ok] at hg) (simp only [transition t15-resource-ack hg refuse])
   (simp only [transition arm-refused in-cleanup opt-test t17-arm (run-tok-none w _ hg) refuse Bool.or_false])
-  (simp only [transition t18-resource-fire (res-tok-none w _ hg) refuse])
+  (simp only [transition t-resource-fire act-due t18-resource-fire (res-tok-none w _ hg) refuse Bool.and_false])
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)

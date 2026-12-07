@@ -2007,13 +2007,14 @@
   (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-locals w)) true))
   (intro h) (simp only [oblig-locals])
   (exact (nat-fold-pres (i8-closed x8s) oblig-local (i8-closed-oblig-local x8s) _ w h)))
+(swap! (:renames G8) assoc 'well-formed-oblig-local 'i8-closed-oblig-local 'well-formed-oblig-locals 'i8-closed-oblig-locals)
 (a/theorem i8-closed-t28-retire-local [x8s :- (List Nat), w :- World, v :- Nat]
   (=> (= (acts-parked w) true) (= (i8-closed x8s w) true) (= (i8-closed x8s (:world (t28-retire-local w v))) true))
   (intros hga h)
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (i8-closed-oblig-locals x8s _ (nat-fold-pres2 acts-parked (i8-closed x8s) (retire-one v) (acts-parked-retire-one v) (i8-closed-retire-one x8s v) (local-order w) w hga h)))))
+    (exact (nat-fold-pres2 acts-parked (i8-closed x8s) (retire-one v) (acts-parked-retire-one v) (i8-closed-retire-one x8s v) (local-order w) w hga h))))
 
 ;; ---- the raw step
 

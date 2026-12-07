@@ -1285,7 +1285,7 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (sl-oblig-locals x _ (nat-fold-pres (i10-slice-at x) (retire-one v) (sl-retire-one x v) (local-order w) w h)))))
+    (exact (nat-fold-pres (i10-slice-at x) (retire-one v) (sl-retire-one x v) (local-order w) w h))))
 
 ;; ---- engine.clj Parts F, F2
 
@@ -1663,13 +1663,32 @@
              (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x _ _) (Eq.trans (sl-set-winding x w _) h))))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
-;; Item.inherit: set-pubs and set-pending-act only
+;; Item.inherit: set-pubs and set-pending-act, then a fork's owed router obligations
+(a/theorem sl-inherit-owed [x :- Nat, w :- World, z :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (inherit-owed w z)) true))
+  (intro h)
+  (cases hz (Nat.beq z 0))
+  (case [false] (simp only [inherit-owed hz]) (exact h))
+  (case [true] (simp only [inherit-owed hz]) (exact (sl-oblig-locals x w h))))
 (a/theorem sl-t-inherit [x :- Nat, w :- World, z :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-inherit w z))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pubs x _ _) (sl-inherit-zero x w h))))
+  (simp only [t-inherit hr accept])
+  (have hi (= (i10-slice-at x (inherit-raw w z)) true))
+  (simp only [inherit-raw]) (exact (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pubs x _ _) (sl-inherit-zero x w h))))
+  (exact (sl-inherit-owed x _ z hi))
   (simp only [t-inherit hr refuse]) (exact h))
+;; S4: the activation's owed obligations, then T18
+(a/theorem sl-t-resource-fire [x :- Nat, w :- World, z :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-resource-fire w z tag v))) true))
+  (intro h)
+  (cases hd (act-due w z))
+  (case [false] (simp only [t-resource-fire hd]) (exact (sl-t18-resource-fire x w z tag v h)))
+  (case [true]
+    (cases ha (:accepted (t18-resource-fire (oblig-locals w) z tag v)))
+    (case [false] (simp only [t-resource-fire hd ha refuse]) (exact h))
+    (case [true] (simp only [t-resource-fire hd ha]) (exact (sl-t18-resource-fire x _ z tag v (sl-oblig-locals x w h))))))
 
 (a/theorem sl-t1-create-nonstream [x :- Nat, w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t1-create-nonstream w st kind v fresh))) true))
@@ -2040,7 +2059,7 @@
   (rename_i st kind k fresh) (cases hc (arm-refused w st))
   (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t17-arm _ w _ _ _ _ hx)))
   (simp only [hc refuse]) (exact h)
-  (exact (i10-slice-intro _ _ (sl-t18-resource-fire _ w _ _ _ hx)))
+  (exact (i10-slice-intro _ _ (sl-t-resource-fire _ w _ _ _ hx)))
   (exact (i10-slice-intro _ _ (sl-t-handle-drop _ w _ hx)))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc]) (exact (i10-slice-intro _ _ (sl-t20-pin _ w _ hx)))
@@ -3557,7 +3576,7 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (s9-oblig-locals _ (nat-fold-pres inv-i9 (retire-one v) (s9-retire-one v) (local-order w) w h)))))
+    (exact (nat-fold-pres inv-i9 (retire-one v) (s9-retire-one v) (local-order w) w h))))
 
 ;; ---- engine.clj Parts F, F2
 
@@ -3957,12 +3976,30 @@
              (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released _ _) (Eq.trans (s9-set-winding w _) h))))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
+(a/theorem s9-inherit-owed [w :- World, z :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (inherit-owed w z)) true))
+  (intro h)
+  (cases hz (Nat.beq z 0))
+  (case [false] (simp only [inherit-owed hz]) (exact h))
+  (case [true] (simp only [inherit-owed hz]) (exact (s9-oblig-locals w h))))
 (a/theorem s9-t-inherit [w :- World, z :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-inherit w z))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t-inherit hr accept inherit-raw]) (exact (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pubs _ _) (s9-inherit-zero w h))))
+  (simp only [t-inherit hr accept])
+  (have hi (= (inv-i9 (inherit-raw w z)) true))
+  (simp only [inherit-raw]) (exact (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pubs _ _) (s9-inherit-zero w h))))
+  (exact (s9-inherit-owed _ z hi))
   (simp only [t-inherit hr refuse]) (exact h))
+(a/theorem s9-t-resource-fire [w :- World, z :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-resource-fire w z tag v))) true))
+  (intro h)
+  (cases hd (act-due w z))
+  (case [false] (simp only [t-resource-fire hd]) (exact (s9-t18-resource-fire w z tag v h)))
+  (case [true]
+    (cases ha (:accepted (t18-resource-fire (oblig-locals w) z tag v)))
+    (case [false] (simp only [t-resource-fire hd ha refuse]) (exact h))
+    (case [true] (simp only [t-resource-fire hd ha]) (exact (s9-t18-resource-fire _ z tag v (s9-oblig-locals w h))))))
 
 (a/theorem s9-t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t1-create-nonstream w st kind v fresh))) true))
@@ -4275,7 +4312,7 @@
   (rename_i st kind k fresh) (cases hc (arm-refused w st))
   (simp only [hc]) (exact (s9-t17-arm w _ _ _ _ hs h))
   (simp only [hc refuse]) (exact h)
-  (exact (s9-t18-resource-fire w _ _ _ h))
+  (exact (s9-t-resource-fire w _ _ _ h))
   (exact (s9-t-handle-drop w _ h))
   (rename_i x) (cases hc (world-released w))
   (simp only [hc]) (exact (s9-t20-pin w _ h))

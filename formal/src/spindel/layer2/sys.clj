@@ -484,7 +484,8 @@
 ;; the pending activation ends with its fire (the engine clears W-PENDING-ACT as it fires): `inherit 0` after
 ;; fire-ack, while the savepoint no longer retains its run either way; an unborn instance runs nothing, so it
 ;; has published nothing of its own (the own publications are empty since `inst-world`, or since its retirement's
-;; `inherit` when it held fork-local runs: activation waits for `rpend` to clear)
+;; `inherit` when it held fork-local runs: activation waits for `rpend` to clear). The fire of the pending savepoint
+;; runs the router obligations owed through T28 first (spindel.engine `t-resource-fire`: an unborn world executes none)
 (a/defn act-world [c :- Cell, v :- Nat] World (wake-all (inherit-world (fire-ack (:world c) (:pending c) res-ok v) 0) (:dormant c)))
 (a/defn act-cell [c :- Cell, v :- Nat] Cell
   (Cell.mk (act-world c v) (:live c) (:parent c) (:owner c)

@@ -876,11 +876,18 @@ t]`, `:pending` until the creation item moves it once, to `:published`
   which reads `nil` as the end); `T` realized with tag 0 or 2; in phase
   `:live`, a fresh alias of `T` to each pending reply, in FIFO order, and
   nothing in phase `:release` (T21's wind-down); the unregistration
-  (`oblig`, the worker); then `R` keeps only its state and `T`. An unborn
-  instance's discard executes no obligation (E4). Verify journals record
-  each executed obligation as **supply** on the outermost item that
-  contains its trigger (`{R {:tag :outcome :aliases}}`): T28's
-  `[:retire-local]` and T21's `[:release-world]` carry those they run.
+  (`oblig`, the worker); then `R` keeps only its state and `T`. **An
+  unborn world executes no router obligation:** one raised while it is
+  unborn (T28 retiring a fork-local worker, or any other trigger) is
+  *owed*: `R` stays `:running` with the obligation recorded. At the
+  activation (S4) the owed obligations run first, `:cancelled` in phase
+  `:live` in ascending router ID, before the pending savepoint fires; at
+  the discard (E4) they are dropped unexecuted (no settle, no alias, no
+  supply; T21's sweep does not run there). Verify journals record each
+  executed obligation as **supply** on the outermost item that contains
+  its trigger (`{R {:tag :outcome :aliases}}`): T28's `[:retire-local]`,
+  T21's `[:release-world]` and an activation's `[:resource-fire]` carry
+  those they run.
 - **Lifetime.** A `Router` has no `release!`; dropping the last one ends
   `R`'s generation (T19, a collection action queued in `H`). A late `sub`
   on a held terminal `Router` is served through `W.routers` with an alias
@@ -1727,7 +1734,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T21 | `release-world` | At target ingress revoke admissions and begin [world release](#world-release-t21). Terminal close waits for run retirement and owned-child acknowledgements. |
 | T22 | `host-await(d)` / `host-unawait(E)` | **Await:** requires a public awaitable handle. A private resource keeps its T17 activation waiter and cannot acquire a host wait. Adds a `wait` edge with creditor host on `d` (demanding it, T5/T11), and validates `d` if it is idle. A root while it exists. **Fire:** when `d` settles or becomes final, the edge is consumed and the host promise receives the result. **Unawait:** a host that stops waiting removes the edge. |
 | T27 | `rerun(C)` (host) | A write to `C`'s rerun source (§4.1). **`C` idle:** its validity becomes invalid, so the next demand replaces it: T11 if `C` has started, otherwise T5 (a computation never demanded has no run to replace). **Otherwise:** the epoch step of §4.5 step 3, `restart := true` (the next run starts from the body, not at a fired edge), `C`'s creditors are marked, and `C` is scheduled if demanded. |
-| T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item; in an unborn instance, the first step of its activation (S4), never of its discard (E4). For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:fork-local? true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion and W1 are re-checked. A router whose worker is retired runs its close obligation, `:cancelled`, in phase `:live` (its supply is on `[:retire-local]`). `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
+| T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item, also in an unborn instance. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:fork-local? true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion and W1 are re-checked. A router whose worker is retired runs its close obligation, `:cancelled`, in phase `:live` (its supply is on `[:retire-local]`); in an unborn instance that obligation is owed (§4.3) and runs at its activation, before the fire. `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
 | T29 | `reject(R, X)` | **Requires:** a valid token of a computation run of `C` (§2), `C` not idle, `X` in `C.basis`. A creation of `R` rejected `X` (captures, path, kind or initial state differ, §5.2): `X` leaves the prefix candidates without a revisit and moves from `basis` to the adoption basis, before the creation's own item. Nothing else changes; T12 releases it, the next T11 drops it. |
 
 **Returning from a cleanup slice.** A run can have its result while its
@@ -1814,7 +1821,7 @@ the ordered report (§9).
 
 A fork copies its parent's `runs` (it inherits every unretired run) and acknowledges at its
 first turn the inherited resources that were cancelling or fired but unacknowledged (they
-have no counterpart in it); discard of an unborn instance runs nothing (its deferred T28, inherited collection and router obligations are dropped unexecuted) and immediately satisfies `complete?`
+have no counterpart in it); discard of an unborn instance runs nothing (the router obligations it owes are dropped unexecuted, §4.3) and immediately satisfies `complete?`
 and `on-complete` (E4). Its physical close operation still waits for all accepted child
 acknowledgements. E4 is the one exception to H2's announcement contract (completion is
 announced only after the terminal publication, H2, after-gate lanes). A released marker or emptied owner list is not completion.
@@ -2158,14 +2165,11 @@ is activated, fired, acknowledged or re-armed. Normatively this holds at the
 fork boundary: no operation on `W′` observes a run in `L`. T28 is `W′`'s
 first item, processed at its first gate entry (the inline fast path, a
 drainer turn, a host operation), before the first ingress item, the first
-normalization and the first dormant activation. In an unborn instance
-(S3) T28 and the collection below are deferred to its activation (S4),
-whose item takes them first, before it reads the pending activation (they
-may cancel its run: the activation is then refused `:missing` and the
-instance stays unborn, with them done); the host items it commits before
-see `L`'s runs parked as inherited, and run nothing of them. Its discard (E4) drops
-both unexecuted, with the router obligations of `L`'s runs: no supply, no
-alias. A child that is never entered is collected or completed without
+normalization and the first dormant activation, also in an unborn
+instance (S3). An unborn world executes no router obligation: one that
+T28 or the collection below raises there is owed (§4.3), runs at the
+activation (S4) before the pending savepoint fires, and is dropped
+unexecuted at the discard (E4): no settle, no alias, no supply. A child that is never entered is collected or completed without
 it. Retiring at copy time instead would cost
 `O(|L|)` under the parent's gate on every fork; no operation can observe the
 difference, since every access to `W′`'s rows goes through its gate.

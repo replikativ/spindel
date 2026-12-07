@@ -1447,10 +1447,17 @@
                 m-acc (if main (:accepted s1) true)
                 issues (refusal-state-issues w0 refusal-state? entry)
                 acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
+                ;; the first commit's `inherit` runs a fork's owed obligations: their supply is on its T28 entry
                 sup (when (and main (or (seq (:supply entry)) (some #(zero? (:state %)) (:routers w0))))
                       (supply-diffs (:supply entry)
-                                    (model-supply w0 (if (:accepted s1) (or (:raw s1) (:world (en/raw w0 main))) w0)
-                                                  (= (ctor-idx :release-world) (first main)))))
+                                    (merge (model-supply w0 (if (:accepted s1) (or (:raw s1) (:world (en/raw w0 main))) w0)
+                                                         (= (ctor-idx :release-world) (first main)))
+                                           (when s2
+                                             (:supply (reduce (fn [{:keys [world supply]} it]
+                                                                (let [raw (:world (en/raw world it))]
+                                                                  {:world (:world (checked-step world it))
+                                                                   :supply (merge supply (model-supply world raw false))}))
+                                                              {:world (:world s1) :supply {}} first-items))))))
                 sup (into (vec sup) (map (fn [it] {:table :supply :id (second it) :field :refused-ev :engine it :model nil})) ev-refused)
                 ds (into (if proj (diff proj (world->proj w1)) []) sup)
                 dq (when (seq ds) (into (diff (world->proj (resync proj)) (world->proj w1)) sup))

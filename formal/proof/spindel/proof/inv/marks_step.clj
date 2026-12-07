@@ -1402,9 +1402,8 @@
     (have hq (forall [u :- World, x :- Nat] (=> (= (Bool.and (comp-facts u) (i7-idle u)) true) (= (marks-waiting hxm u) true) (= (marks-waiting hxm (retire-one v u x)) true))))
     (intros u x hu hk) (simp only [Bool.and_eq_true] at hu) (exact (marks-waiting-retire-one hxm v u x (And.left hu) (And.right hu) hk))
     (have h0 (= (Bool.and (comp-facts w) (i7-idle w)) true)) (simp only [hg h7 Bool.and_self])
-    (exact (marks-waiting-oblig-locals hxm _
-             (nat-fold-pres2 (fn [u :- World] (Bool.and (comp-facts u) (i7-idle u))) (marks-waiting hxm) (retire-one v)
-               (pres-and comp-facts i7-idle (retire-one v) (comp-facts-retire-one v) (i7-idle-retire-one v)) hq (local-order w) w h0 h)))))
+    (exact (nat-fold-pres2 (fn [u :- World] (Bool.and (comp-facts u) (i7-idle u))) (marks-waiting hxm) (retire-one v)
+             (pres-and comp-facts i7-idle (retire-one v) (comp-facts-retire-one v) (i7-idle-retire-one v)) hq (local-order w) w h0 h))))
 
 ;; ===========================================================================
 ;; Part F. Rule R: demote (the round's strays are exempt; i14's i14-validity-rule-r gives their creditors)

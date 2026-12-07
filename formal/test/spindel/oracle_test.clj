@@ -1954,4 +1954,10 @@
     (is (= [:complete] (supplied :eof :root)) "eof: the worker's T12 carries the supply")
     (is (= [:release-world] (supplied :release :root)) "release: the wind-down carries the supply")
     (is (= [:close-scope] (supplied :scope :root)) "scope: T16 runs the obligation")
-    (is (some #{:router-sub} (items :fork :child)) "fork: the child subscribes to its own copy")))
+    (is (some #{:router-sub} (items :fork :child)) "fork: the child subscribes to its own copy")
+    ;; an unborn world executes no router obligation (B3's trace): T28 at the first gate entry, the obligation
+    ;; owed; the discard drops it, the activation runs it before the fire
+    (is (= [:retire-local :release-world] (items :unborn :inst)) "unborn: T28, then the discard")
+    (is (empty? (supplied :unborn :inst)) "unborn: no supply")
+    (is (= :retire-local (first (items :activate :inst))) "activate: T28 at the first gate entry")
+    (is (= [:resource-fire] (supplied :activate :inst)) "activate: the supply is on the activation")))

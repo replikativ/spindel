@@ -6029,15 +6029,13 @@
   "Z#77: before anything else at a fork's first gate entry, the fork-local
    runs it inherited are retired (T28, F6), and what it inherited outside
    `live` is collected (`inherited-rule-r!`). Between items both queues
-   are empty. An unborn instance (E4) defers both to its activation; its
-   discard drops them unexecuted."
+   are empty. Also in an unborn instance (E4): a router obligation they
+   raise there is owed (`router-transition!`)."
   #?(:clj {:inline (fn [w] `(let [w# ~w]
-                              (when (and (not (g w# rw/W-UNBORN))
-                                         (or (g w# rw/W-RETIRE) (some-> (g w# rw/W-PURPLE) acount pos?)))
+                              (when (or (g w# rw/W-RETIRE) (some-> (g w# rw/W-PURPLE) acount pos?))
                                 (inherited-rule-r! w#))))})
   [w]
-  (when (and (not (g w rw/W-UNBORN))
-             (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?)))
+  (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
     (inherited-rule-r! w)))
 
 (defn- run-turn-from!
@@ -8159,11 +8157,19 @@
    :live a fresh alias of T to each pending reply, in FIFO order (nothing
    in :release); the unregistration; then R lets go of everything but its
    state and T. Verify mode records the supply for the enclosing item's
-   entry (W-SUPPLY). An unborn instance's discard (E4, phase :discard)
-   executes no obligation: its storage goes with the instance."
+   entry (W-SUPPLY). An unborn world executes no obligation: one raised
+   while it is unborn is owed (W-OWED; R stays :running), runs at its
+   activation (`run-owed!`) and is dropped at its discard (E4, phase
+   :discard)."
   [w x0 tag o]
   (when-let [x (pk w x0)]
-    (when (and (= :running (g x rw/RT-STATE)) (not= :discard (g w rw/W-PHASE)))
+    (when (and (= :running (g x rw/RT-STATE)) (g w rw/W-UNBORN) (not= :discard (g w rw/W-PHASE)))
+      ;; the registration moves to W-OWED: its scope may go (the model's
+      ;; subtree emptiness reads no registration); the obligation's edge stays
+      (when-let [s (rv w (g x rw/RT-SCOPE))]
+        (s! s rw/S-OBLIG (not-empty (dissoc (g s rw/S-OBLIG) (id-of x)))))
+      (s! w rw/W-OWED (assoc (or (g w rw/W-OWED) (sorted-map)) (id-of x) x0)))
+    (when (and (= :running (g x rw/RT-STATE)) (not (g w rw/W-UNBORN)) (not= :discard (g w rw/W-PHASE)))
       (let [x (rv w x0)
             fail? (not= :ended tag)
             live? (not= :release (g w rw/W-PHASE))
@@ -8220,6 +8226,16 @@
           (when (some? (g w rw/W-REG))
             (when-let [f (:sweep @verify-checks)] (f w rid)))
           (router-transition! w x0 :cancelled (cancelled-ex :org.replikativ.spindel.core/cancelled)))))))
+
+(defn- run-owed!
+  "S4: the obligations owed while unborn run at the activation, before the
+   pending savepoint fires: `:cancelled` in phase :live, in ascending router
+   ID; their supply goes on the activation's own entry."
+  [w]
+  (when-let [m (g w rw/W-OWED)]
+    (s! w rw/W-OWED nil)
+    (doseq [[_ x0] m]
+      (router-transition! w x0 :cancelled (cancelled-ex :org.replikativ.spindel.core/cancelled)))))
 
 (defn- remove-router!
   "Rule R removes R (no `Router` holds it and no obligation is registered):
@@ -10235,11 +10251,10 @@
       (hs/flag-set! (aget h 2) true))
     (if (g w rw/W-UNBORN)
       ;; E4: an instance that never ran is discarded as if dropped: nothing
-      ;; in it runs, its copied finalizers included. Its deferred inherited
-      ;; retirement and collection are dropped, and a router obligation it
-      ;; holds is not executed (phase :discard): no supply, no alias.
-      (let [item (do (s! w rw/W-RETIRE nil)
-                     (s! w rw/W-PURPLE (alist))
+      ;; in it runs, its copied finalizers included. The router obligations
+      ;; it owes are dropped, and none is executed (phase :discard): no
+      ;; supply, no alias.
+      (let [item (do (s! w rw/W-OWED nil)
                      (s! w rw/W-PHASE :discard)
                      (rule-r! w)
                      (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
@@ -12047,21 +12062,17 @@
                  (publish-owned-child! pw w nil))
                (if (g w rw/W-RELEASED)
                  (refuse :released)
-                 (do
-                   ;; the inherited retirement and collection deferred at
-                   ;; gate entry (T28, F6) come first, before the pending
-                   ;; activation is read: they may cancel its run
-                   (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
-                     (inherited-rule-r! w))
-                   (if-let [z (sp-res w zid)]
-                     (do (s! w rw/W-UNBORN false)
-                         (s! w rw/W-PENDING-ACT nil)
-                         (sp-fire! w z v)
-                         ;; Settle the other inherited resources in this first turn.
-                         (when (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE)) (activate-dormant! w))
-                         (when (g w rw/W-NORMALIZE) (normalize! w))
-                         true)
-                     (refuse :missing)))))))))
+                 (let [z (sp-res w zid)]
+                   (s! w rw/W-UNBORN false)
+                   (s! w rw/W-PENDING-ACT nil)
+                   ;; the obligations owed while unborn run first; their
+                   ;; supply goes on the fire's entry
+                   (run-owed! w)
+                   (sp-fire! w z v)
+                   ;; Settle the other inherited resources in this first turn.
+                   (when (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE)) (activate-dormant! w))
+                   (when (g w rw/W-NORMALIZE) (normalize! w))
+                   true)))))))
 
 (defn ^:no-doc offload [& _] (throw (invalid-ex :outside-body "offload outside a body")))
 

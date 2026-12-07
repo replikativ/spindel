@@ -517,15 +517,18 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 - Assessment: **sound**. The ids and the journal are unchanged. In the reordered form, the proofs can
   use T's freshness after R's bump.
 
-**R-RT-4. T28's fork-local obligations run after the retired runs.**
-- Model: `t28-retire-local` folds `oblig-local` over the routers after the `retire-one` fold
-  (`formal/src/spindel/engine.clj:1932-1942`). A router whose worker is fork-local runs `:cancelled`
-  in phase `:live`.
+**R-RT-4. T28's fork-local obligations run after the retired runs, once the world is born.**
+- Model: `t28-retire-local` only retires the runs; a router whose worker is fork-local stays running,
+  its obligation owed (R-RT-8). The first commit's `inherit` runs it in a fork (`t-inherit`, z = 0:
+  `oblig-locals` after `inherit-raw`, `formal/src/spindel/engine.clj`), `:cancelled` in phase `:live`.
 - Engine: T16's backstop runs as the fork-local scopes close inside `[:retire-local]`
-  (`engine.cljc:8197-8202`). The supply sits on that `[:retire-local]` item (`router-test`
-  `retire-local-carries-the-supply-of-a-fork-local-router`).
-- Assessment: **sound** for the outermost-item supply rule (pr10b §8). Within the item, the order is
-  the model's. The obligation's rows are disjoint from the retired runs' rows (R-RT-2).
+  (`router-backstop!`). The supply sits on that `[:retire-local]` item (`router-test`
+  `retire-local-carries-the-supply-of-a-fork-local-router`); the oracle counts the first commit's
+  `inherit` with it.
+- Assessment: **sound** for the outermost-item supply rule (pr10b §8). Within the commit, the model
+  runs the obligations after `inherit-raw` (the engine zeroes the inherited counts and clears the own
+  publications at the derivation, before T28). The obligation's rows are disjoint from the retired runs'
+  rows (R-RT-2), and it counts no handle on an inherited row (`alias-count`).
 
 **R-RT-5. I1's closed half allows a running router's streams.**
 - A source with owner 0 is closed, or it is a stream of a router that holds it (`src0-ok`,
@@ -572,6 +575,30 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 - `router-ev` is refused once released (`t-router-ev`), and the oracle reports a refused one as a
   supply divergence: after T21 no obligation is live, so there is no alias evidence to deliver.
 - Assessment: **sound**. The model and the engine take the same steps. The strict replays agree.
+
+**R-RT-8. An unborn world executes no router obligation.**
+- Rule (pr10b decision on the B3 review item, `docs/engine-spec.md` §4.3, §5.1 T28, §8.1 F6): T28 and
+  the inherited collection run at the first gate entry, also in an unborn instance. An obligation raised
+  while the world is unborn is owed: R stays `:running`. At the activation (S4) the owed obligations run
+  before the pending savepoint fires, `:cancelled` in phase `:live`, their supply on the activation's
+  `[:resource-fire]` entry. At the discard (E4) they are dropped unexecuted: no settle, no alias, no
+  supply, and T21's sweep does not run (E4 runs no wind-down).
+- Engine: `router-transition!` records an obligation raised under `W-UNBORN` in `W-OWED` (router id →
+  router) instead of running it; `activate!` clears `W-UNBORN` and runs them (`run-owed!`, ascending
+  ID) before `sp-fire!`; the E4 branch of `release-world*` clears `W-OWED`.
+- Model: the only trigger in an unborn world is T28's retirement of a fork-local worker, so the owed set
+  is derived: the running routers whose worker is fork-local (`local-worker`). `t28-retire-local` leaves
+  them; `t-inherit` runs them for a fork (z = 0) and keeps them for an instance (z its pending
+  activation); `t-resource-fire` runs them first when the fired resource is the armed pending
+  activation (`act-due`), and refuses as T18 with the world unchanged; `release-unborn` runs nothing.
+  Layer 2's `act-world` reaches the same through `fire-ack`, and `retire-cell` through `inherit`.
+- The routers of a discarded instance are left as they are, in both: the coordinator's note asked for
+  them to leave `W-ROUTERS`. The model's release of an unborn instance only sets the flag, and GK does
+  not cover an E4-released instance (layer 2: a live cell is an E4-released unborn instance or holds
+  `quiet-world-inv`). An unborn instance may also hold running routers whose worker is not fork-local;
+  E4 leaves those running too.
+- Assessment: **sound** on the oracle's replays (the B3 trace and seed 20261129 program 12, which the
+  deferral of T28 to the activation had broken: `:t28-missing`).
 
 ## §6 Invariants and temporal laws
 
