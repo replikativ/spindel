@@ -3653,6 +3653,20 @@
 
 (defn- handle-family [^Handle h] (aget ^objects (.-anchor h) 1))
 
+(defn- admit-family!
+  "§4.4, every operation on a handle, before its mutable cell is read: the
+   family of `h` (fixed data, read without the gate) against that of the
+   world `w` the operation acts on, by default the running body's (outside
+   a body an operation acts on the handle's own world). A handle of another
+   family is refused with :org.replikativ.spindel.core/invalid :lineage,
+   whatever its cell holds; within its family the cell decides (released:
+   :org.replikativ.spindel.core/released)."
+  ([op h] (admit-family! op (when (processing-run*) (processing-world*)) h))
+  ([op w h]
+   (when (and w (not (identical? (handle-family h) (g w rw/W-FAMILY))))
+     (throw (invalid-ex :lineage (str (if op (name op) "handle") ": the handle belongs to an unrelated family")
+                        {:op op})))))
+
 (defn- handle-world
   "The world a host operation through `h` acts on: refused with :org.replikativ.spindel.core/released
    once the world was released."
@@ -3687,11 +3701,14 @@
 (declare check-unreleased!)
 
 (defn- require-handle
-  "`h` is a handle, not released (A3: an operation through a released
+  "`h` is a handle of the family of the world `w` the operation acts on
+   (`admit-family!`), not released (A3: an operation through a released
    handle object fails :org.replikativ.spindel.core/released)."
-  [op h]
-  (when-not (instance? Handle h) (throw (wrong-kind op :handle (input-kind h))))
-  (check-unreleased! h))
+  ([op h] (require-handle op (when (processing-run*) (processing-world*)) h))
+  ([op w h]
+   (when-not (instance? Handle h) (throw (wrong-kind op :handle (input-kind h))))
+   (admit-family! op w h)
+   (check-unreleased! h)))
 
 (defn- require-creation-world [op w]
   (require-world op w)
@@ -4217,7 +4234,8 @@
    resolves to its own image (S1); it must be in `w`'s lineage."
   [w h]
   (if (instance? Handle h)
-    (let [home (anchor-world h)
+    (let [_ (admit-family! nil w h)
+          home (anchor-world h)
           ^objects cell (.-cell ^Handle h)
           x (aget cell 0)]
       (when (identical? released-slot (aget cell 3)) (throw (released-ex)))
@@ -6052,6 +6070,7 @@
    item still queued) is checked in the item."
   [h op]
   (when-not (instance? Handle h) (throw (wrong-kind op (expected-kind op) (input-kind h))))
+  (admit-family! op h)
   (check-unreleased! h)
   (when-let [x (aget ^objects (.-cell ^Handle h) 0)] (require-row-kind op x)))
 
@@ -6300,29 +6319,12 @@
     (processing-world*)
     (if (instance? Handle h) (handle-world h) (processing-world*))))
 
-(defn- admit-family!
-  "§4.4 admission, before the handle's mutable cell is read: inside a run
-   (outside one the operation acts on the handle's own world, `world-of`),
-   a handle of another family is refused with
-   :org.replikativ.spindel.core/invalid :lineage."
-  [op ^Handle h]
-  (when-let [w (when (processing-run*) (processing-world*))]
-    (when-not (identical? (handle-family h) (g w rw/W-FAMILY))
-      (throw (invalid-ex :lineage (str (name op) ": the handle belongs to an unrelated family") {:op op})))))
-
 (defn- command-world
   "The world a command or IAtom operation `op` on handle `h` acts on, after
-   its admission checks in order (§4.4): the operand is a handle; then the
-   family, fixed data read without the gate: a handle of another family is
-   a programming error, refused at the call with
-   :org.replikativ.spindel.core/invalid :lineage, nothing submitted; then
-   the handle's mutable cell (released, the kind of a bound row:
-   `admit-kind!`). So a released or wrong-kind handle of another family
-   fails :lineage. The fork-cut relation within one family is decided in
-   the item (the :lineage refusal)."
+   handle admission (§4.4, `admit-kind!`: a handle, its family, then its
+   cell), refused at the call, nothing submitted. The fork-cut relation
+   within one family is decided in the item (the :lineage refusal)."
   [op h]
-  (when-not (instance? Handle h) (throw (wrong-kind op (expected-kind op) (input-kind h))))
-  (admit-family! op h)
   (admit-kind! h op)
   (world-of h))
 
@@ -6990,9 +6992,9 @@
    (kind, creator, ID): whether the row is still live there is checked by
    the operation that reads it."
   [h]
-  (check-unreleased! h)
-  (let [home (anchor-world h)
-        w (or (current-world) home)
+  (let [w (or (current-world) (when (instance? Handle h) (anchor-world h)))
+        _ (require-handle :handle-kind w h)
+        home (anchor-world h)
         x (aget ^objects (.-cell ^Handle h) 0)]
     (cond
       (nil? w) (throw (released-ex))
@@ -7281,6 +7283,8 @@
    carries nothing."
   [h]
   (when-not (instance? Handle h) (throw (wrong-kind :release-handle :handle (input-kind h))))
+  ;; the family before the slot: a second release in its family does nothing
+  (admit-family! :release-handle h)
   ;; T21: a released world's handles are released (a finalizer of its own
   ;; may still release, Z#40)
   (let [w (world-of h)]
@@ -7506,7 +7510,6 @@
    creator's row, never a generation's carrier."
   [h]
   (require-handle :world-ref h)
-  (check-unreleased! h)
   (try
     (let [cell (.-cell ^Handle h)
           row (aget ^objects cell 0)
@@ -7661,7 +7664,7 @@
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
 (defn- handle-watch-token [h w]
-  (check-unreleased! h)
+  (require-handle :watch w h)
   (let [cell (.-cell ^Handle h) row (handle-row w h)]
     (when-not (watchable-source? row)
       (throw (invalid-ex :watch "watches are supported on signals and cells")))
@@ -7692,9 +7695,7 @@
    status (§4.4). A handle whose kind is not known yet (an alias of a
    pending ref) delivers."
   [h v]
-  ;; the family before the cell, as the commands' admission orders it
-  (admit-family! :invoke h)
-  (check-unreleased! h)
+  (require-handle :invoke h)
   (let [^objects cell (.-cell ^Handle h)
         x (aget cell 0)]
     (case (if x (row-kind x) (:kind (aget cell 2)))
@@ -9197,8 +9198,7 @@
    resolves to `w`'s copy when `w` processes it."
   [w h]
   (require-world :in-world w)
-  (require-handle :in-world h)
-  (check-unreleased! h)
+  (require-handle :in-world w h)
   (let [x (aget ^objects (.-cell ^Handle h) 0)]
     (require-inherited! w (handle-family h) x)
     (if x

@@ -182,23 +182,6 @@
   (try [:returned (f)]
        (catch clojure.lang.ExceptionInfo e [(:type (ex-data e)) (:reason (ex-data e))])))
 
-(deftest admission-compares-families-before-the-cell
-  ;; the operand's type, then its family (fixed), then its mutable cell
-  (let [a (core/world) b (core/world)
-        s (core/signal a 0)
-        released (doto (core/in-world a s) core/release!)
-        d (core/deferred a)]
-    (is (= [[::core/invalid :lineage] [::core/invalid :lineage] [::core/invalid :lineage] [::core/invalid :lineage]]
-           (core/value (core/with-world b
-                         (task [(outcome #(reset! released 1))
-                                (outcome #(core/write! released 1))
-                                (outcome #(reset! d 1))
-                                (outcome #(core/deliver! (doto (core/in-world a d) core/release!) 1))]))
-                       2000 ::timeout))
-        "a released or wrong-kind handle of another family fails :lineage")
-    (is (= [::core/released nil] (outcome #(reset! released 1))) "in its own family the released cell decides")
-    (core/release-world! a) (core/release-world! b)))
-
 (deftest a-swap-decides-against-the-world-its-updater-left
   (testing "an updater that seals the world: the write is refused :sealed"
     (let [w (core/world {:verify? true})
@@ -255,15 +238,54 @@
 ;; ---------------------------------------------------------------------------
 ;; Review round 3 (2148018e)
 
-(deftest invocation-compares-families-before-the-cell
-  ;; (d v) and (mb v) admit as the named commands do: the family before the cell
+(defmacro ^:private effect-outcome
+  "[condition-type reason] of what the body effect `form` failed with, or
+   [:returned value] (lexical in the body, unlike `outcome`'s thunk)."
+  [form]
+  `(try [:returned ~form]
+        (catch clojure.lang.ExceptionInfo e# [(:type (ex-data e#)) (:reason (ex-data e#))])))
+
+(deftest every-handle-operation-compares-families-before-the-cell
+  ;; §4.4 handle admission: from a body of family B (or naming world B), a
+  ;; handle of family A fails :lineage, live or released, of any kind; in
+  ;; its own family the released cell decides
   (let [a (core/world) b (core/world)
-        d (doto (core/in-world a (core/deferred a)) core/release!)
-        mb (doto (core/in-world a (core/mailbox a)) core/release!)]
-    (is (= [[::core/invalid :lineage] [::core/invalid :lineage]]
-           (core/value (core/with-world b (task [(outcome #(d 1)) (outcome #(mb 1))])) 2000 ::timeout))
-        "a released handle of another family fails :lineage")
-    (is (= [::core/released nil] (outcome #(d 1))) "in its own family the released cell decides")
+        st (core/stream a)
+        src {:signal (core/signal a 0) :deferred (core/deferred a) :mailbox (core/mailbox a)
+             :semaphore (core/semaphore a 1) :stream st :position (core/position st)
+             :task (core/with-world a (task (core/sleep 60000))) :computation (core/with-world a (spin 1))}
+        handle (fn [k released?] (cond-> (core/in-world a (src k)) released? (doto core/release!)))
+        host [[:write! :signal #(core/write! % 1)] [:reset! :signal #(reset! % 1)] [:swap! :signal #(swap! % inc)]
+              [:swap-changed! :signal #(core/swap-changed! % inc)] [:swap-deltas! :signal #(core/swap-deltas! % identity)]
+              [:value-async :signal #(core/value-async % (fn [& _]))] [:observe! :signal #(core/observe! % (fn [& _]))]
+              [:add-watch :signal #(add-watch % ::k (fn [& _]))] [:remove-watch :signal #(remove-watch % ::k)]
+              [:pin! :signal core/pin!] [:unpin! :signal core/unpin!] [:release! :signal core/release!]
+              [:world-ref :signal core/world-ref] [:handle-kind :signal engine/handle-kind]
+              [:reset! :deferred #(reset! % 1)] [:deliver! :deferred #(core/deliver! % 1)] [:invoke :deferred #(% 1)]
+              [:post! :mailbox #(core/post! % 1)] [:invoke :mailbox #(% 1)]
+              [:release-permit! :semaphore core/release-permit!] [:permits :semaphore engine/permits]
+              [:append! :stream #(core/append! % 1)] [:close! :stream core/close!] [:position :stream core/position]
+              [:ready? :position core/ready?] [:position-id :position core/position-id] [:seq/map :position #(core/map inc %)]
+              [:rerun! :computation core/rerun!] [:demand! :computation comb/demand!]
+              [:cancel-task! :task core/cancel-task!] [:fork-local? :task core/fork-local?] [:detach! :task core/detach!]
+              [:on-joined :task #(core/on-joined % (fn [& _]))]]
+        effects [[:await :deferred #(task (effect-outcome (await %)))] [:await :task #(task (effect-outcome (await %)))]
+                 [:await :computation #(task (effect-outcome (await %)))] [:track :signal #(task (effect-outcome (core/track %)))]
+                 [:take! :mailbox #(task (effect-outcome (core/take! %)))]
+                 [:acquire! :semaphore #(task (effect-outcome (core/acquire! %)))]]
+        lineage [::core/invalid :lineage]]
+    (doseq [released? [false true]
+            :let [label #(str (name %1) " " (name %2) (when released? ", released"))]]
+      (doseq [[op k f] host]
+        (is (= lineage (core/value (core/with-world b (task (outcome #(f (handle k released?))))) 2000 ::timeout))
+            (label op k)))
+      (doseq [[op k f] effects]
+        (is (= lineage (core/value (core/with-world b (f (handle k released?))) 2000 ::timeout)) (label op k)))
+      (is (= lineage (outcome #(core/in-world b (handle :signal released?)))) (label :in-world :signal))
+      (is (= lineage (outcome #(core/with-world b (engine/handle-kind (handle :signal released?)))))
+          (label :handle-kind-in :signal)))
+    (is (= [::core/released nil] (outcome #((handle :deferred true) 1))) "in its own family the released cell decides")
+    (is (nil? (core/release! (handle :signal true))) "a second release in its family does nothing")
     (core/release-world! a) (core/release-world! b)))
 
 (deftest a-release-flip-is-recorded-after-its-world-completed

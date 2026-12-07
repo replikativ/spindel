@@ -812,17 +812,27 @@ admits a computation, task or source. A host operation on the wrong kind
 throws at the call when the handle is bound. If the handle's creation is
 still queued, its kind is checked when the item runs.
 
+**Handle admission.** Every operation on a handle checks, in this order,
+before it reads the handle's mutable cell: the operand is a handle; then
+its family, fixed data read without the gate, against the family of the
+world the operation acts on (the running body's world; the world
+`in-world` names; for kind inspection, the current world; outside a body
+an operation acts on the handle's own world); then the cell. This holds
+for commands and invocation (`(d v)`, `(mb v)`), IAtom interop, host
+reads and callbacks, body effects (`await`, `track`, `take!`,
+`acquire!`), `world-ref`, `in-world`, `release!`, pins and watches. A
+handle of another family fails `::invalid :lineage`, live or released,
+whatever its kind. Within its family the cell decides: a released handle
+fails `::released` (a second `release!` does nothing), then the kind of a
+bound row. The fork-cut relation within one family is decided by the
+operation (for a command, in its item).
+
 **Commands.** `write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`,
 `release-permit!`, `activate!` and `detach!` are commands: one host item
-each. Admission (wrong kind on a bound handle, a released handle or world, a
-sealed world, the B7 domain, a handle of another family: `:lineage`) is
-checked at the call and throws; nothing was submitted. The checks run in
-this order: the operand is a handle; its family, fixed data checked
-without the gate; then the handle's mutable cell (released, the kind of a
-bound row). A released or wrong-kind handle of another family therefore
-fails `:lineage`, also when invoked (`(d v)`, `(mb v)`). The fork-cut relation within one family is decided in
-the item. The decision is made under the gate, and the call returns what
-it observed of it:
+each. Admission (handle admission above, a released world, a sealed world,
+the B7 domain) is checked at the call and throws; nothing was submitted.
+The decision is made under the gate, and the call returns what it
+observed of it:
 - `true`: the item committed during this call;
 - `false`: it was refused during this call, with no state change and a
   refused journal entry carrying its reason;
