@@ -6298,6 +6298,16 @@
     (processing-world*)
     (if (instance? Handle h) (handle-world h) (processing-world*))))
 
+(defn- admit-family!
+  "§4.4 admission, before the handle's mutable cell is read: inside a run
+   (outside one the operation acts on the handle's own world, `world-of`),
+   a handle of another family is refused with
+   :org.replikativ.spindel.core/invalid :lineage."
+  [op ^Handle h]
+  (when-let [w (when (processing-run*) (processing-world*))]
+    (when-not (identical? (handle-family h) (g w rw/W-FAMILY))
+      (throw (invalid-ex :lineage (str (name op) ": the handle belongs to an unrelated family") {:op op})))))
+
 (defn- command-world
   "The world a command or IAtom operation `op` on handle `h` acts on, after
    its admission checks in order (§4.4): the operand is a handle; then the
@@ -6310,10 +6320,7 @@
    the item (the :lineage refusal)."
   [op h]
   (when-not (instance? Handle h) (throw (wrong-kind op (expected-kind op) (input-kind h))))
-  ;; outside a run the operation acts on the handle's own world (`world-of`)
-  (when-let [w (when (processing-run*) (processing-world*))]
-    (when-not (identical? (handle-family h) (g w rw/W-FAMILY))
-      (throw (invalid-ex :lineage (str (name op) ": the handle belongs to an unrelated family") {:op op}))))
+  (admit-family! op h)
   (admit-kind! h op)
   (world-of h))
 
@@ -7683,6 +7690,8 @@
    status (§4.4). A handle whose kind is not known yet (an alias of a
    pending ref) delivers."
   [h v]
+  ;; the family before the cell, as the commands' admission orders it
+  (admit-family! :invoke h)
   (check-unreleased! h)
   (let [^objects cell (.-cell ^Handle h)
         x (aget cell 0)]

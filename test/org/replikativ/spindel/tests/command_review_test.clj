@@ -251,3 +251,17 @@
          (finally (hs/unlock! lk)))
     (#'engine/process! w)
     (is (true? (deref called 2000 ::timeout)))))
+
+;; ---------------------------------------------------------------------------
+;; Review round 3 (2148018e)
+
+(deftest invocation-compares-families-before-the-cell
+  ;; (d v) and (mb v) admit as the named commands do: the family before the cell
+  (let [a (core/world) b (core/world)
+        d (doto (core/in-world a (core/deferred a)) core/release!)
+        mb (doto (core/in-world a (core/mailbox a)) core/release!)]
+    (is (= [[::core/invalid :lineage] [::core/invalid :lineage]]
+           (core/value (core/with-world b (task [(outcome #(d 1)) (outcome #(mb 1))])) 2000 ::timeout))
+        "a released handle of another family fails :lineage")
+    (is (= [::core/released nil] (outcome #(d 1))) "in its own family the released cell decides")
+    (core/release-world! a) (core/release-world! b)))

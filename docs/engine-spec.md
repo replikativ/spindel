@@ -820,7 +820,7 @@ checked at the call and throws; nothing was submitted. The checks run in
 this order: the operand is a handle; its family, fixed data checked
 without the gate; then the handle's mutable cell (released, the kind of a
 bound row). A released or wrong-kind handle of another family therefore
-fails `:lineage`. The fork-cut relation within one family is decided in
+fails `:lineage`, also when invoked (`(d v)`, `(mb v)`). The fork-cut relation within one family is decided in
 the item. The decision is made under the gate, and the call returns what
 it observed of it:
 - `true`: the item committed during this call;
