@@ -3,8 +3,9 @@
    `current-world`, the slice's world, else the bound `*world*`, else the
    processed world. The callbacks run for real under the observed world's
    gate (an `observe!` callback of an inline world), not on a host thread
-   with a binding. The worlds have no time slice, so a turn ends only at
-   its budget: the callback is delivered before `observe!` returns."
+   with a binding. CLJS: the worlds have no time slice, so a turn ends only
+   at its budget and the callback is delivered before `observe!` returns;
+   the JVM waits for it."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
@@ -21,13 +22,16 @@
   [w f]
   (let [s (sp/signal w 0)
         c (sp/with-world w (spin (sp/track s)))
-        out (volatile! nil)]
+        ;; JVM: another holder of the gate (a handle's cleanup) can queue the
+        ;; observation, so the caller waits for it, outside the gate
+        out #?(:clj (promise) :cljs (volatile! nil))]
     (sp/observe! c (fn [_ _]
-                     (when (nil? @out)
-                       (vreset! out [(try (f) (catch #?(:clj Throwable :cljs :default) e [:threw (ex-message e)]))
-                                     (identical? w (sp/processing-world))
-                                     (sp/in-run?)]))))
-    @out))
+                     (when-not #?(:clj (realized? out) :cljs (some? @out))
+                       (let [v [(try (f) (catch #?(:clj Throwable :cljs :default) e [:threw (ex-message e)]))
+                                (identical? w (sp/processing-world))
+                                (sp/in-run?)]]
+                         #?(:clj (deliver out v) :cljs (vreset! out v))))))
+    #?(:clj (deref out 10000 nil) :cljs @out)))
 
 (defn- home [h] (engine/anchor-world h))
 
