@@ -7933,7 +7933,7 @@
 (defn ^:no-doc on-cancel!
   "Inside an `await-op` op's start: registers `f` to run once when the op is
    cancelled. Hooks run on the executor, outside every world (on the
-   dispatching thread if the executor rejects the submission), and the op's
+   dispatching thread if submitting one throws), each once, and the op's
    join waits for them. If the op is already cancelled, `f` is delivered at
    registration (spec §5.0): registered under a gate (from an item the
    start reached inline), it runs after that gate; otherwise synchronously
@@ -7972,7 +7972,11 @@
     (when (seq hooks)
       (let [ex (aget c 10)]
         (aadd! (g (processing-world*) rw/W-AFTER)
-               #(doseq [f hooks] (hs/execute-or! ex (fn [_] (op-run-hook! c f)) (fn [] (op-run-hook! c f)))))))
+               ;; each hook on its own: a failed submission runs that hook
+               ;; here (once), and never skips the others
+               #(doseq [f hooks]
+                  (isolated! "cancel hook submission"
+                             (fn [] (hs/execute-or! ex (fn [_] (op-run-hook! c f)) (fn [] (op-run-hook! c f)))))))))
     joined?))
 
 (defn ^:no-doc await-op-effect!

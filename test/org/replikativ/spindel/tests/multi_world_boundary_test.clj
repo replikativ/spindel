@@ -1255,6 +1255,38 @@
           (is (true? (core/await-complete a 30000 ::timeout)))
           (is (realized? hook) "A's completion waited for the deferred hook")
           (is (false? (deref hook 30000 ::none)) "the hook ran after B's gate")
+          (finally (deliver go true)))))
+    (testing "a cancel hook whose submission is queued and then throws runs once"
+      ;; the executor accepts the start, queues the first hook and throws
+      ;; IllegalStateException, then accepts the second: each hook runs once
+      ;; (the fallback or the queued run, never both) and the op joins
+      (let [armed (atom true) queued-ran (promise)
+            ex (reify java.util.concurrent.Executor
+                 (execute [_ r]
+                   (if (and (some #(re-find #"op_cancel" (.getClassName ^StackTraceElement %))
+                                  (.getStackTrace (Thread/currentThread)))
+                            (compare-and-set! armed true false))
+                     (do (Thread/startVirtualThread
+                          (fn [] (Thread/sleep 50) (try (.run ^Runnable r) (finally (deliver queued-ran true)))))
+                         (throw (IllegalStateException. "queued, then threw")))
+                     (Thread/startVirtualThread ^Runnable r))))
+            a (core/world {:executor ex})
+            runs [(atom 0) (atom 0)]
+            started (promise) go (promise)
+            t (core/with-world a (task (await-op (fn [res _]
+                                                   (core/on-cancel! #(swap! (runs 0) inc))
+                                                   (core/on-cancel! #(swap! (runs 1) inc))
+                                                   (deliver started true)
+                                                   @go
+                                                   (res :x)))))]
+        (try
+          (is (deref started 30000 false))
+          (core/cancel-task! t)
+          (deliver go true)
+          (core/release-world! a)
+          (is (true? (core/await-complete a 30000 ::timeout)))
+          (is (deref queued-ran 30000 false))
+          (is (= [false 1 1] [@armed @(runs 0) @(runs 1)]))
           (finally (deliver go true)))))))
 
 (deftest a-parking-action-never-holds-back-the-engine-lane

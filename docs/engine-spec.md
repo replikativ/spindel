@@ -857,7 +857,7 @@ the gate, with the run's bindings (B10) and the originating world.
   never starts and is acknowledged at once.
 - During start the op registers cancel hooks (`on-cancel!`); a registration
   after cancellation runs at once. Cancel runs each committed hook once, on the
-  executor.
+  executor, or on the dispatching thread when its submission fails (§5.0).
 - The first `resolve`/`reject` fires the resource (T18). It is acknowledged
   (T15) only when start has returned, every committed hook has returned and the
   op settled. Adapter precondition: settle only after the op's own host work
@@ -1222,8 +1222,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       gate, as an after-gate action of the innermost enclosing gate;
       otherwise synchronously on the registering thread. Cancellation
       hooks, offload functions and `await-op` starts are submitted to an
-      executor and run on its worker; a cancellation hook whose submission
-      is rejected runs on the dispatching thread. An after-gate action must
+      executor and run on its worker, each once. A failed submission
+      (whatever the executor throws) runs the cancellation hook on the
+      dispatching thread, and fails the offload or `await-op` start. An after-gate action must
       not wait for any host thread to make progress, since it may be
       running on that thread. It may wait for engine progress (a reply, a
       completion), subject to the capacity contract. `await-complete` and

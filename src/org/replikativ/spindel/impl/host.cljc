@@ -401,11 +401,18 @@
            (macrotask js/globalThis)))
 
 (defn ^:no-doc execute-or!
-  "execute!, calling `(on-reject t)` instead of throwing when the executor
-   refuses the work."
+  "Runs `f` later: on `ex` (JVM), as a macrotask (JS). JVM: when submitting
+   throws, whatever it throws (a rejection, a shutdown, an executor that
+   queued or ran `f` and then threw), `(on-reject t)` runs instead, on this
+   thread. `f` and `on-reject` share a once-only claim: exactly one of them
+   runs, also when the executor runs a queued `f` later. A throw after `f`
+   has claimed the work is rethrown."
   [ex on-reject f]
-  #?(:clj (try (.execute ^java.util.concurrent.Executor ex ^Runnable f)
-               (catch java.util.concurrent.RejectedExecutionException t (on-reject t)))
+  #?(:clj (let [claim (java.util.concurrent.atomic.AtomicBoolean. false)
+                run (fn [] (when (.compareAndSet claim false true) (f)))]
+            (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
+                 (catch Throwable t
+                   (if (.compareAndSet claim false true) (on-reject t) (throw t)))))
      :cljs (macrotask! f))
   nil)
 
@@ -424,14 +431,17 @@
      nil))
 
 (defn ^:no-doc execute-surely!
-  "Runs `f` later, also when the executor refuses it. JVM: when `ex` throws
-   instead of accepting `f` (rejection, shutdown, or an executor that ran or
-   queued `f` and then threw), `f` runs on a fresh daemon platform thread.
-   `f` may therefore start twice and must claim its work itself. Throws only
-   when no thread can be started."
+  "Runs `f` later, also when the executor refuses it. JVM: when submitting
+   throws, whatever it throws (a rejection, a shutdown, an executor that ran
+   or queued `f` and then threw), `f` runs on a fresh daemon platform thread
+   unless the executor already started it. `execute-or!`'s once-only
+   claim: `f` runs once, also when the executor runs a queued `f` later.
+   Throws only when no thread can be started."
   [ex f]
-  #?(:clj (try (.execute ^java.util.concurrent.Executor ex ^Runnable f)
-               (catch Throwable _ (fresh-thread! f)))
+  #?(:clj (let [claim (java.util.concurrent.atomic.AtomicBoolean. false)
+                run (fn [] (when (.compareAndSet claim false true) (f)))]
+            (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
+                 (catch Throwable _ (fresh-thread! run))))
      :cljs (macrotask! f))
   nil)
 
