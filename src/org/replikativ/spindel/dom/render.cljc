@@ -471,9 +471,13 @@
            (when (= :after-W (get-in old [:obs :T :st])) (dispatch! m :T))))))
 
 (defn- report-teardown!
-  "Reports a teardown's throw that no caller receives."
+  "Reports a teardown's throw that no caller receives. Never throws, as
+   the engine's reporter: a throwing logging backend can neither cut T
+   short nor replace a caller's own throw."
   [ex]
-  (log/error :render/teardown-failed {:error ex}))
+  (try (log/error :render/teardown-failed {:error ex})
+       (catch #?(:clj Throwable :cljs :default) _ nil))
+  nil)
 
 (defn- publish!
   "R5: T's outcome, ::ok or {::failed thrown} (whatever was thrown, nil
@@ -507,11 +511,12 @@
           (catch #?(:clj Throwable :cljs :default) t (vreset! outcome {::failed t}))))
       (finally
         (swap! m assoc :ledger {} :current {} :current-vdom nil :deferred [] :restore-pending [])
-        (publish! m @outcome)
-        (try (close-rev! (:rev @m))
+        (try (publish! m @outcome)
              (finally
-               (swap! m (fn [s] (-> s (assoc :phase :unmounted) (assoc-in [:obs :T :st] :done))))
-               #?(:clj (deliver (:t-done @m) true))))))))
+               (try (close-rev! (:rev @m))
+                    (finally
+                      (swap! m (fn [s] (-> s (assoc :phase :unmounted) (assoc-in [:obs :T :st] :done))))
+                      #?(:clj (deliver (:t-done @m) true))))))))))
 
 (defn- run-obligation!
   "R3: runs obligation `slot` if it is :queued, claimed by one CAS to

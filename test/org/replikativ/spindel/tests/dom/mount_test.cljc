@@ -12,7 +12,8 @@
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.testing.dom :as mock]
-            [org.replikativ.spindel.tests.dom.render-fixture :as fx]))
+            [org.replikativ.spindel.tests.dom.render-fixture :as fx]
+            #?(:clj [taoensso.trove :as trove])))
 
 (defn- dom [env] (mock/dom (:discharge (:mock env)) :container))
 
@@ -371,33 +372,41 @@
      ;; engine drains on a fresh thread and the sender gets :executor. That
      ;; drainer claims T, whose discharge throws, and hands the throw to the
      ;; ticket before the sender handles :executor: the sender still gets
-     ;; :executor, and the discharge's throw is reported once and consumed
-     (let [inline-next (atom false)
-           ex (reify java.util.concurrent.Executor
-                (execute [_ r] (if (compare-and-set! inline-next true false)
-                                 (.run ^Runnable r)
-                                 (future (.run ^Runnable r)))))
-           w (core/world {:inline? false :executor ex})
-           {:keys [discharge]} (mock/make-mock)
-           m (render/render! :container (core/with-world w (spin (el/div "x"))) discharge {:world w})
-           reports (atom [])
-           retire @#'render/retire!
-           ticket (atom nil)]
-       (is (= :ok (render/await-revision m 1 fx/wait-ms)))
-       (mock/fail-when! discharge #(= :clear-container (:op %)))
-       (reset! inline-next true)
-       (with-redefs [render/report-teardown! #(swap! reports conj (ex-message %))
-                     render/retire! (fn [tk t]
-                                      (reset! ticket tk)
-                                      ;; the drainer's T is done first
-                                      (deref (:t-done @(.-state m)) fx/wait-ms nil)
-                                      (retire tk t))]
-         (is (= :executor (try (render/unmount! m) nil
-                               (catch Exception e (:reason (ex-data e))))))
-         (is (= ["mock discharge failure"] @reports) "reported once")
-         (is (= :gone (some-> @ticket deref)) "consumed, not left on the mount"))
-       (is (= :unmounted (render/phase m)))
-       (core/release-world! w))))
+     ;; :executor, and the discharge's throw is reported once and consumed.
+     ;; A logging backend that throws changes neither, and T completes.
+     (doseq [[label backend-throws?] [[:logging-backend false] [:throwing-logging-backend true]]]
+       (testing label
+         (let [inline-next (atom false)
+               ex (reify java.util.concurrent.Executor
+                    (execute [_ r] (if (compare-and-set! inline-next true false)
+                                     (.run ^Runnable r)
+                                     (future (.run ^Runnable r)))))
+               w (core/world {:inline? false :executor ex})
+               {:keys [discharge]} (mock/make-mock)
+               m (render/render! :container (core/with-world w (spin (el/div "x"))) discharge {:world w})
+               reports (atom [])
+               retire @#'render/retire!
+               ticket (atom nil)
+               log-fn trove/*log-fn*]
+           (is (= :ok (render/await-revision m 1 fx/wait-ms)))
+           (mock/fail-when! discharge #(= :clear-container (:op %)))
+           (reset! inline-next true)
+           (trove/set-log-fn! (fn [_ _ _ id _]
+                                (when (= :render/teardown-failed id) (swap! reports conj id))
+                                (when backend-throws? (throw (ex-info "logging backend" {})))))
+           (try
+             (with-redefs [render/retire! (fn [tk t]
+                                            (reset! ticket tk)
+                                            ;; the drainer's T is done first
+                                            (deref (:t-done @(.-state m)) fx/wait-ms nil)
+                                            (retire tk t))]
+               (is (= :executor (try (render/unmount! m) nil
+                                     (catch Exception e (:reason (ex-data e))))))
+               (is (= [:render/teardown-failed] @reports) "reported once")
+               (is (= :gone (some-> @ticket deref)) "consumed, not left on the mount"))
+             (finally (trove/set-log-fn! log-fn)))
+           (is (= [:unmounted true] [(render/phase m) (realized? (:t-done @(.-state m)))]) "T completed")
+           (core/release-world! w))))))
 
 #?(:clj
    (deftest an-interrupted-caller-leaves-the-teardown-to-its-item
