@@ -1557,12 +1557,21 @@
   (intro h) (simp only [wind-start])
   (exact (well-formed-nat-fold done-res-cancel well-formed-done-res-cancel _ _ (well-formed-zero-handles _ (well-formed-revoke-roots w h)))))
 
+(a/theorem well-formed-oblig-running [w :- World, x :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-running w x)) true))
+  (intro h)
+  (cases hf (router-running-of x (:routers w))) (case' [some rx]) (case' [none])
+  (simp only [oblig-running hf]) (exact h)
+  (simp only [oblig-running hf]) (exact (well-formed-oblig-run w rx _ _ h)))
+(a/theorem well-formed-oblig-sweep [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-sweep w)) true))
+  (intro h) (simp only [oblig-sweep]) (exact (well-formed-nat-fold oblig-running well-formed-oblig-running _ w h)))
 (a/theorem well-formed-t21-release-world [w :- World]
   (=> (= (well-formed w) true) (= (well-formed (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
-  (exact (well-formed-set-winding _ false (well-formed-run-cascade _ _ (well-formed-wind-close w _ (well-formed-wind-start _ (well-formed-set-winding w true h))))))
+  (exact (well-formed-set-winding _ false (well-formed-oblig-sweep _ (well-formed-run-cascade _ _ (well-formed-wind-close w _ (well-formed-wind-start _ (well-formed-set-winding w true h)))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem t21-release-world-refuse [w :- World]
@@ -2357,10 +2366,14 @@
   (simp [t-router-stage hf hg accept] at ha))
 (a/theorem well-formed-t-router-ev [w :- World, x :- Nat, as :- (List Nat)]
   (=> (= (well-formed w) true) (= (well-formed (:world (t-router-ev w x as))) true))
-  (intro h) (simp only [t-router-ev accept]) (exact (well-formed-set-ev w _ h)))
+  (intro h) (cases hr (:released w))
+  (simp only [t-router-ev hr accept]) (exact (well-formed-set-ev w _ h))
+  (simp only [t-router-ev hr refuse]) (exact h))
 (a/theorem t-router-ev-refuse [w :- World, x :- Nat, as :- (List Nat)]
   (=> (= (:accepted (t-router-ev w x as)) false) (= (:world (t-router-ev w x as)) w))
-  (intro ha) (simp [t-router-ev accept] at ha))
+  (intro ha) (cases hr (:released w))
+  (simp [t-router-ev hr accept] at ha)
+  (simp only [t-router-ev hr refuse]))
 
 (a/theorem well-formed-transition [w :- World, it :- Item]
   (=> (= (well-formed w) true) (= (well-formed (:world (transition w it))) true))

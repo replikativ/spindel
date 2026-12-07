@@ -745,6 +745,15 @@
 (a/theorem sl-oblig-locals [x :- Nat, w :- World]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-locals w)) true))
   (intro h) (simp only [oblig-locals]) (exact (nat-fold-pres (i10-slice-at x) oblig-local (sl-oblig-local x) _ w h)))
+(a/theorem sl-oblig-running [x :- Nat, w :- World, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-running w y)) true))
+  (intro h)
+  (cases hf (router-running-of y (:routers w))) (case' [some r]) (case' [none])
+  (simp only [oblig-running hf]) (exact h)
+  (simp only [oblig-running hf]) (exact (sl-oblig-run x w r _ _ h)))
+(a/theorem sl-oblig-sweep [x :- Nat, w :- World]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-sweep w)) true))
+  (intro h) (simp only [oblig-sweep]) (exact (nat-fold-pres (i10-slice-at x) oblig-running (sl-oblig-running x) _ w h)))
 
 (a/theorem sl-debtor-side [x :- Nat, w :- World, r :- RunRow]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (debtor-side w r)) true))
@@ -1648,10 +1657,10 @@
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw wind-close wind-start sl-set-winding])
-  (exact (sl-run-cascade x _ _ (nat-fold-pres (i10-slice-at x) _ (sl-close-scope-keep x _) _ _
+  (exact (sl-oblig-sweep x _ (sl-run-cascade x _ _ (nat-fold-pres (i10-slice-at x) _ (sl-close-scope-keep x _) _ _
            (nat-fold-pres (i10-slice-at x) done-res-cancel (sl-done-res-cancel x) _ _ (sl-zero-handles x _
            (Eq.trans (sl-set-base x _ _) (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
-             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x _ _) (Eq.trans (sl-set-winding x w _) h)))))))))))
+             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x _ _) (Eq.trans (sl-set-winding x w _) h))))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; Item.inherit: set-pubs and set-pending-act only
@@ -1962,7 +1971,9 @@
   (simp only [t-router-stage hf hg accept sl-router-upd]) (exact h))
 (a/theorem sl-t-router-ev [x :- Nat, w :- World, y :- Nat, as :- (List Nat)]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-ev w y as))) true))
-  (intro h) (simp only [t-router-ev accept sl-set-ev]) (exact h))
+  (intro h) (cases hr (:released w))
+  (simp only [t-router-ev hr accept sl-set-ev]) (exact h)
+  (simp only [t-router-ev hr refuse]) (exact h))
 
 (a/theorem i10-gate [w :- World, b :- Bool, o :- Outcome]
   (=> (= (inv-i10-slice w) true) (= (inv-i10-slice (:world o)) true) (= (inv-i10-slice (:world (require-root-open w b o))) true))
@@ -3012,6 +3023,15 @@
 (a/theorem s9-oblig-locals [w :- World]
   (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-locals w)) true))
   (intro h) (simp only [oblig-locals]) (exact (nat-fold-pres inv-i9 oblig-local (s9-oblig-local) _ w h)))
+(a/theorem s9-oblig-running [w :- World, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-running w y)) true))
+  (intro h)
+  (cases hf (router-running-of y (:routers w))) (case' [some r]) (case' [none])
+  (simp only [oblig-running hf]) (exact h)
+  (simp only [oblig-running hf]) (exact (s9-oblig-run w r _ _ h)))
+(a/theorem s9-oblig-sweep [w :- World]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-sweep w)) true))
+  (intro h) (simp only [oblig-sweep]) (exact (nat-fold-pres inv-i9 oblig-running s9-oblig-running _ w h)))
 
 (a/theorem s9-debtor-side [w :- World, r :- RunRow]
   (=> (= (inv-i9 w) true) (= (inv-i9 (debtor-side w r)) true))
@@ -3931,10 +3951,10 @@
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw wind-close wind-start s9-set-winding])
-  (exact (s9-run-cascade _ _ (nat-fold-pres inv-i9 _ (s9-close-scope-keep _) _ _
+  (exact (s9-oblig-sweep _ (s9-run-cascade _ _ (nat-fold-pres inv-i9 _ (s9-close-scope-keep _) _ _
            (nat-fold-pres inv-i9 done-res-cancel s9-done-res-cancel _ _ (s9-zero-handles _
            (Eq.trans (s9-set-base _ _) (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
-             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released _ _) (Eq.trans (s9-set-winding w _) h)))))))))))
+             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released _ _) (Eq.trans (s9-set-winding w _) h))))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem s9-t-inherit [w :- World, z :- Nat]
@@ -4220,7 +4240,9 @@
   (simp only [t-router-stage hf hg accept s9-router-upd]) (exact h))
 (a/theorem s9-t-router-ev [w :- World, y :- Nat, as :- (List Nat)]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-ev w y as))) true))
-  (intro h) (simp only [t-router-ev accept s9-set-ev]) (exact h))
+  (intro h) (cases hr (:released w))
+  (simp only [t-router-ev hr accept s9-set-ev]) (exact h)
+  (simp only [t-router-ev hr refuse]) (exact h))
 
 (a/theorem s9-gate [w :- World, b :- Bool, o :- Outcome]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world o)) true) (= (inv-i9 (:world (require-root-open w b o))) true))

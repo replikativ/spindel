@@ -1244,9 +1244,11 @@
 
 (def ^:no-doc verify-checks
   "Verify modes only (test builds set it): {:pass (fn [w]) :commit (fn [w
-   item])}, run at the backward search's entry and after every commit of a
-   world with a registry (`:verify?` or `:verify-rows?`; `item` is nil
-   without a log); each throws on a divergence from the reference Rule R."
+   item]) :sweep (fn [w rid])}, run at the backward search's entry and after
+   every commit of a world with a registry (`:verify?` or `:verify-rows?`;
+   `item` is nil without a log); each throws on a divergence from the
+   reference Rule R. :sweep records (without throwing) a router T21's
+   wind-down found still running (`router-sweep!`)."
   (clojure.core/atom nil))
 
 (defn ^:no-doc reg-commit!
@@ -8104,9 +8106,11 @@
   "A fresh public alias of link `x` that holds its own allowance at once,
    so it keeps `x` after R is gone: an own row's alias starts a generation
    of its own (+1 handle, whatever generations live), so the count is a
-   function of the state; an inherited row's carries nothing."
+   function of the state; an inherited row's carries nothing, and so does
+   one on a released world (the model's `alias-count`: none is reached, T21's
+   sweep leaves no obligation to run; formal/docs/readings.md R-RT-6)."
   [w x]
-  (if (own-row? w x)
+  (if (and (own-row? w x) (not (g w rw/W-RELEASED)))
     (let [h (new-handle w x)
           x (rv w x)]
       (s! x rw/HANDLES (inc (gl x rw/HANDLES)))
@@ -8200,6 +8204,22 @@
   (when-let [m (g s rw/S-OBLIG)]
     (doseq [rid (sort (keys m))]
       (router-transition! w (get m rid) :cancelled (cancelled-ex :org.replikativ.spindel.core/cancelled)))))
+
+(defn- router-sweep!
+  "§5, T21, the end of the wind-down: the obligation of every router still
+   running, `:cancelled` in phase :release, in ascending router ID (the
+   model's `oblig-sweep`). On reachable states none is left: the
+   wind-down cancelled every worker. Verify mode records one as a Rule R
+   reference-check violation (`verify-checks` :sweep), so a regression
+   shows instead of being repaired here."
+  [w]
+  (when-let [m (g w rw/W-ROUTERS)]
+    (doseq [rid (sort (keys m))]
+      (let [x0 (get m rid)]
+        (when (= :running (some-> (pk w x0) (g rw/RT-STATE)))
+          (when (some? (g w rw/W-REG))
+            (when-let [f (:sweep @verify-checks)] (f w rid)))
+          (router-transition! w x0 :cancelled (cancelled-ex :org.replikativ.spindel.core/cancelled)))))))
 
 (defn- remove-router!
   "Rule R removes R (no `Router` holds it and no obligation is registered):
@@ -10200,7 +10220,10 @@
                 (close-scope! w sc cleanup)))
             (doseq [r runs]
               (when-not ((:done? cleanup) r)
-                (cancel! w (rv w r) :org.replikativ.spindel.core/cancelled)))))
+                (cancel! w (rv w r) :org.replikativ.spindel.core/cancelled)))
+            ;; §5: a router still running is a missed obligation (none on
+            ;; reachable states)
+            (router-sweep! w)))
         (finally (s! w rw/W-PHASE prev))))))
 
 (defn- release-world*

@@ -996,7 +996,9 @@
      ;; GK's savepoint clause and its companion (spindel.completion.savepoint-owner): an armed savepoint's owner run
      ;; is alive and no computation's run; once released, no savepoint is armed (root 6 empty after T21)
      :savepoint-owner-alive (svo/savepoint-owner-alive-rest w')
-     :savepoints-revoked (quiet/savepoints-revoked-rest w')}))
+     :savepoints-revoked (quiet/savepoints-revoked-rest w')
+     ;; GK's router clause: once released, no router is running and none holds an allowance (T21's sweep)
+     :routers-revoked (quiet/routers-revoked-rest w')}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)
@@ -1428,8 +1430,10 @@
                 w0 (if s0 (:world s0) w)
                 n0 (:next-id w0)
                 w0 (if (and family? main (nil? allocator-before)) (align w0 main proj) w0)
-                ;; §4.3: the alias identities of the obligations the item runs
-                w0 (reduce (fn [w it] (:world (en/raw w it))) w0 (when main (supply-ev-items (:supply entry))))
+                ;; §4.3: the alias identities of the obligations the item runs; refused once released (no live
+                ;; obligation after T21): a supply there is a divergence
+                [w0 ev-refused] (reduce (fn [[w rs] it] (let [o (en/raw w it)] [(:world o) (if (:accepted o) rs (conj rs it))]))
+                                        [w0 []] (when main (supply-ev-items (:supply entry))))
                 s1 (when main
                      (if (and sealed-from (>= i sealed-from) (sys/seal-shut true w0 main))
                        {:world w0 :accepted false}
@@ -1447,6 +1451,7 @@
                       (supply-diffs (:supply entry)
                                     (model-supply w0 (if (:accepted s1) (or (:raw s1) (:world (en/raw w0 main))) w0)
                                                   (= (ctor-idx :release-world) (first main)))))
+                sup (into (vec sup) (map (fn [it] {:table :supply :id (second it) :field :refused-ev :engine it :model nil})) ev-refused)
                 ds (into (if proj (diff proj (world->proj w1)) []) sup)
                 dq (when (seq ds) (into (diff (world->proj (resync proj)) (world->proj w1)) sup))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))

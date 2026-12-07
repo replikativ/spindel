@@ -328,8 +328,8 @@
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) (+ (:handles s) 1) (:queue s)
                 (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))
 ;; a fresh alias of link t: an own row's starts a generation of its own (+1 handle); an inherited row's
-;; carries nothing, and none is counted on a released world (GK: every count is 0 once released; the engine
-;; runs no obligation after T21's wind-down, which cancels every worker, docs/readings.md R-RT-6)
+;; carries nothing, and none is counted on a released world (GK: every count is 0 once released), as in the
+;; engine's `fresh-alias!`. Neither reaches it: no obligation runs after T21's sweep (docs/readings.md R-RT-6)
 (a/defn alias-count [w :- World, t :- Nat] World
   (if (Bool.or (inherited w t) (:released w)) w (source-upd w t source-handle-inc)))
 (a/defn reply-open [s :- SourceRow] Bool

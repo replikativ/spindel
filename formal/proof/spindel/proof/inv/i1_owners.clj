@@ -1033,7 +1033,8 @@
           well-formed-t1-create-stream {well-formed-create-stream-in-run [(tok-run-mem w st r ht)]}
           well-formed-oblig-worker     {well-formed-oblig-run [(router-of-worker-mem k (:routers w) x hf)]}
           well-formed-oblig-done       {well-formed-oblig-run [(router-of-worker-mem k (:routers w) x hf)]}
-          well-formed-oblig-local      {well-formed-oblig-run [(tbl-find-mem RouterRow router-id x rx (:routers w) hf)]}})
+          well-formed-oblig-local      {well-formed-oblig-run [(tbl-find-mem RouterRow router-id x rx (:routers w) hf)]}
+          well-formed-oblig-running    {well-formed-oblig-run [(router-running-of-mem x (:routers w) rx hf)]}})
 (tree/restate! GSO '[well-formed-fire-edge])
 (a/theorem i1-detached-closed-serve-or [w :- World, x :- Nat, res :- RunResult, keep :- (=> SourceRow SourceRow),
                          hk :- (forall [s :- SourceRow] (= (source-id (keep s)) (source-id s))),
@@ -1410,6 +1411,15 @@
     (cases hw (router-is-worker k hd))
     (case [false] (simp only [router-of-worker hw] at h) (exact (List.Mem.tail hd (ih h))))
     (case [true] (simp only [router-of-worker hw] at h) (have e := (Option.some.inj h)) (rw [← e]) (exact (List.Mem.head t)))))
+(a/theorem router-running-of-mem [y :- Nat, xs :- (List RouterRow), x :- RouterRow]
+  (=> (= (router-running-of y xs) (Option.some RouterRow x)) (List.Mem x xs))
+  (induction xs)
+  (case [nil] (intro h) (simp [router-running-of] at h))
+  (case [cons hd t ih]
+    (intro h)
+    (cases hw (router-is-running y hd))
+    (case [false] (simp only [router-running-of hw] at h) (exact (List.Mem.tail hd (ih h))))
+    (case [true] (simp only [router-running-of hw] at h) (have e := (Option.some.inj h)) (rw [← e]) (exact (List.Mem.head t)))))
 
 ;; ---- §4.3 the close obligation: the tails and replies keep the bundle (no router row changes); x's streams
 ;; are then shut, and R's row drops them

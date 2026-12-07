@@ -27,6 +27,15 @@
     (doseq [[k fs] (distinct (mapcat (comp row-key-sets o/world->proj) ws))]
       (is (= (o/projected-fields k) fs) (str "sample " n ", " k)))))
 
+(defn- log-entries
+  "A recorded log's entries: a journal, a map with its `:log`, or a family sample file
+  (`{:samples {name {:spec {family {:log ...}}}}}`, e.g. log-sample-router.edn)."
+  [log]
+  (cond (vector? log) log
+        (:samples log) (vec (for [[_ {:keys [spec]}] (sort-by key (:samples log)), [_ {l :log}] (sort-by key spec), e l] e))
+        (map? log) (or (:log log) [])
+        :else []))
+
 (defn- sample-files []
   (->> (file-seq (io/file "test/spindel/oracle"))
        (filter #(re-find #"\.edn$" (.getName ^java.io.File %)))
@@ -40,7 +49,7 @@
                   (reduce (fn [acc [f k fs]] (update acc [f k] (fnil conj #{}) fs)) {}
                           (for [f (sample-files)
                                 :let [log (o/read-log (str f))
-                                      entries (cond (vector? log) log (map? log) (or (:log log) []) :else [])]
+                                      entries (log-entries log)]
                                 p (keep :proj entries)
                                 [k fs] (distinct (row-key-sets (o/canon p)))]
                             [(.getName ^java.io.File f) k fs])))]
@@ -63,7 +72,7 @@
     (into (sorted-map)
           (for [f (sample-files)
                 :let [log (o/read-log (str f))
-                      entries (cond (vector? log) log (map? log) (or (:log log) []) :else [])
+                      entries (log-entries log)
                       miss (set (for [p (keep :proj entries)
                                       [k fs] (distinct (row-key-sets (o/canon p)))
                                       :let [t (if (vector? k) (first k) k)]

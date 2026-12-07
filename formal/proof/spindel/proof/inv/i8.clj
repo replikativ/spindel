@@ -1022,6 +1022,9 @@
   (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
   (simp only [oblig-worker hf]) (exact h)
   (simp only [oblig-worker hf]) (exact (i8-closed-oblig-run x8s w x tag v h)))
+;; the tree uses these hand proofs (a restated raw step reaches the obligation)
+(swap! (:renames G8) assoc 'well-formed-oblig-close 'i8-closed-oblig-close 'well-formed-oblig-run 'i8-closed-oblig-run
+       'well-formed-oblig-worker 'i8-closed-oblig-worker)
 (a/theorem i8-rks-oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat] (= (run-keys (:runs (oblig-worker w k tag v))) (run-keys (:runs w)))
   (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
   (simp only [oblig-worker hf])
@@ -1469,6 +1472,16 @@
   (=> (= (reach-mem x (List.append Nat x8s (tbl-ids run-id (:runs w)))) true)
       (= (reach-mem x (List.append Nat x8s (cj (cancel-jobs (tbl-ids run-id (:runs w)))))) true))
   (intro q) (simp only [reach-mem-append cj-cancel-jobs] at q) (simp only [reach-mem-append cj-cancel-jobs]) (exact q))
+(a/theorem i8-closed-oblig-running [x8s :- (List Nat), w :- World, x :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-running w x)) true))
+  (intro h)
+  (cases hf (router-running-of x (:routers w))) (case' [some rx]) (case' [none])
+  (simp only [oblig-running hf]) (exact h)
+  (simp only [oblig-running hf]) (exact (i8-closed-oblig-run x8s w rx _ _ h)))
+(a/theorem i8-closed-oblig-sweep [x8s :- (List Nat), w :- World]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-sweep w)) true))
+  (intro h) (simp only [oblig-sweep])
+  (exact (nat-fold-pres (i8-closed x8s) oblig-running (i8-closed-oblig-running x8s) _ w h)))
 (a/theorem i8-closed-t21-release-world [x8s :- (List Nat), w :- World]
   (=> (= (acts-parked w) true) (= (i8-closed x8s w) true) (= (i8-closed x8s (:world (t21-release-world w))) true))
   (intros hga h)
@@ -1485,7 +1498,7 @@
     (simp only [wind-close]) (exact (i8-closed-wind-fold x8s _ _ _ g2))
     (rw [wind-start-run-ids] at g3)
     (have g4 := (i8-closed-esc-mono _ _ _ (fn [x :- Nat] (esc-wind x8s w x)) g3))
-    (have g5 := (i8-closed-run-cascade-esc x8s _ _ (acts-parked-wind-close w _ (acts-parked-wind-start (set-winding w true) ga)) g4))
+    (have g5 := (i8-closed-oblig-sweep x8s _ (i8-closed-run-cascade-esc x8s _ _ (acts-parked-wind-close w _ (acts-parked-wind-start (set-winding w true) ga)) g4)))
     (exact (i8-closed-of-view x8s _ _ (well-formed-set-winding _ false (i8-closed-well-formed x8s _ g5)) (rfl) g5))))
 
 ;; ---- i8-closed's exempt form, uniform names (spindel.proof.pres.exempt): the escape list x8s holds the

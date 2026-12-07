@@ -6,8 +6,8 @@
 
   Theorems:
     step-savepoint-owner-alive   i1-runs w, savepoint-owner-alive w, rule-r-safe raw -> savepoint-owner-alive (world-step w it)
-    t21-no-alive-run             acts-parked w -> no run of T21's world is alive
-    t21-no-held-savepoint        acts-parked w, i1-runs w, savepoint-owner-alive w -> no resource of T21's world is held"
+    t21-no-alive-run             acts-parked w -> no run of T21's cascade world (before its sweep) is alive
+    t21-no-held-savepoint        acts-parked w, i1-runs w, savepoint-owner-alive w -> no resource of T21's cascade world is held"
   (:require [ansatz.core :as a]
             [clojure.string :as str]
             [spindel.completion.savepoint-owner :refer :all]
@@ -759,25 +759,28 @@
   (simp only [not-alive-of Nat.beq_refl Bool.not_true Bool.or_false] at nq)
   (simp only [run-dead]) (exact nq))
 
+;; (T21's cascade world: its sweep runs after, spindel.proof.completion.quiet `savepoints-revoked-t21-release-world`)
 (a/theorem t21-no-alive-run [w :- World]
-  (=> (= (acts-parked w) true) (= (:released w) false) (= (tbl-all run-dead (:runs (:world (t21-release-world w)))) true))
-  (intros hga hr)
-  (simp only [t21-release-world hr accept release-world-raw])
+  (=> (= (acts-parked w) true)
+      (= (tbl-all run-dead (:runs (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w)))))) true))
+  (intro hga)
   (have hg0 := (acts-parked-wind-close w _ (acts-parked-wind-start _ (acts-parked-set-winding w true hga))))
   (have e (= (tbl-ids run-id (:runs w)) (run-ids (wind-close w (wind-start (set-winding w true))))))
   (rw [wind-close-run-ids wind-start-run-ids])
   (rw [e])
   (exact (cancel-all-dead _ (acts-parked-well-formed _ hg0) (acts-parked-acts-alive _ hg0))))
 (a/theorem t21-no-held-savepoint [w :- World]
-  (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true) (= (:released w) false)
-      (= (tbl-all res-unheld (:res (:world (t21-release-world w)))) true))
-  (intros hga hi h hr)
-  (have q := (savepoint-owner-alive-rest-of _ (savepoint-owner-alive-t21-release-world w h)))
-  (have i := (grk-1 (List.nil Nat) _ (i1-runs-rest-of _ (i1-runs-t21-release-world w hi))))
-  (have d := (t21-no-alive-run w hga hr))
+  (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true)
+      (= (tbl-all res-unheld (:res (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w)))))) true))
+  (intros hga hi h)
+  (have q := (savepoint-owner-alive-rest-of _ (savepoint-owner-alive-run-cascade _ (cancel-jobs (tbl-ids run-id (:runs w))) (savepoint-owner-alive-wind-close w _
+                (savepoint-owner-alive-wind-start _ (savepoint-owner-alive-set-winding w true h))))))
+  (have i := (grk-1 (List.nil Nat) _ (i1-runs-rest-of _ (i1-runs-exempt-run-cascade (List.nil Nat) _ (cancel-jobs (tbl-ids run-id (:runs w))) (i1-runs-wind-close w _
+                (i1-runs-wind-start _ (i1-runs-set-winding w true hi)))))))
+  (have d := (t21-no-alive-run w hga))
   (simp only [savepoint-owner-alive-rest sv-keys-ok] at q)
-  (apply (tbl-all-mono2 ResRow (sv-res-ok (:comps (:world (t21-release-world w))) (:runs (:world (t21-release-world w))) (:next-id (:world (t21-release-world w))))
-           (r1-ok (:runs (:world (t21-release-world w)))) res-unheld _ (:res (:world (t21-release-world w))) q i))
+  (apply (tbl-all-mono2 ResRow (sv-res-ok (:comps (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))) (:runs (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))) (:next-id (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))))
+           (r1-ok (:runs (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w)))))) res-unheld _ (:res (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))) q i))
   (intros z h1 h2)
   (cases hh (res-held z))
   (case [false] (simp only [res-unheld hh Bool.not_false]))
@@ -787,7 +790,7 @@
     (apply (any-elim RunRow (res-of-run z) (= (res-unheld z) true) _ (And.left h2)))
     (intros p mp hp)
     (simp only [res-of-run Bool.and_eq_true] at hp)
-    (have a := (tbl-all-mem RunRow (sv-run-ok (:comps (:world (t21-release-world w))) (:next-id (:world (t21-release-world w))) z) p _ (And.right h1) mp))
+    (have a := (tbl-all-mem RunRow (sv-run-ok (:comps (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))) (:next-id (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))) z) p _ (And.right h1) mp))
     (simp only [sv-run-ok (And.left hp) Bool.not_true Bool.false_or Bool.and_eq_true] at a)
     (have b := (tbl-all-mem RunRow run-dead p _ d mp))
     (simp only [run-dead (And.left a) Bool.not_true] at b) (cases b)))

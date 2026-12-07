@@ -16,7 +16,7 @@
             [spindel.engine-test :as et]))
 
 (def theorems '[step-cleanup-runs-exist step-cleanup-runs-exist-rest cleanup-runs-exist-empty step-quiet-world-inv quiet-world-inv-empty quiet-rows transition-quiet quiet-refused quiet-step quiet-stays
-                quiet-no-open live-root quiet-root-only quiet-task-complete quiet-scope-complete qh-forks])
+                quiet-no-open live-root quiet-root-only quiet-task-complete quiet-scope-complete qh-forks quiet-no-router-root])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]
@@ -37,6 +37,7 @@
     (is (true? (en/world-quiet w)))
     (is (true? (q/host-roots-revoked-rest w)) "K")
     (is (true? (q/savepoints-revoked-rest w)) "K's savepoint clause")
+    (is (true? (q/routers-revoked-rest w)) "K's router clause")
     (is (true? (svo/savepoint-owner-alive-rest w)) "savepoint owners")
     (is (true? (qw/cleanup-runs-exist-rest w)) "every cleanup entry has its run")
     (is (true? (qw/i3 w)) "I3")

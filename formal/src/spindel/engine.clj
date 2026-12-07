@@ -1632,9 +1632,19 @@
   (match (run-find w rid) none w (some r) (if (run-done-normal r) (cancel-res w r) w)))
 (a/defn wind-start [w :- World] World (nat-fold done-res-cancel (zero-handles (revoke-roots w)) (tbl-ids run-id (:runs w))))
 ;; §4.3: the close obligations the wind-down runs see the phase :release (`winding`): their pending replies
-;; get nothing
+;; get nothing. At its end every router still running runs its obligation, :cancelled, in ascending ID (the
+;; engine's `router-sweep!`; none on reachable states: the cascade cancelled every worker)
+;; (the first running row of ID x: R's ID is unique on reachable worlds, as the engine's index is)
+(a/defn router-is-running [x :- Nat, r :- RouterRow] Bool (Bool.and (Nat.beq (:state r) rs-running) (Nat.beq (:id r) x)))
+(a/defn router-running-of [x :- Nat, xs :- (List RouterRow)] (Option RouterRow)
+  (match xs nil (Option.none RouterRow)
+         (cons h t) (if (router-is-running x h) (Option.some RouterRow h) (router-running-of x t))))
+(a/defn oblig-running [w :- World, x :- Nat] World
+  (match (router-running-of x (:routers w)) none w (some rx) (oblig-run w rx rs-cancelled cancelled-code)))
+(a/defn oblig-sweep [w :- World] World (nat-fold oblig-running w (tbl-ids router-id (:routers w))))
 (a/defn release-world-raw [w :- World] World
-  (set-winding (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w)))) false))
+  (set-winding (oblig-sweep (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w)))))
+               false))
 ;; C1 world completion (T21, Z#67), layer 1 part: the world's unretired runs (the engine's W-RUNS:
 ;; +1 at run creation, -1 at T13; every task and computation run, cleanup included) and the local
 ;; test; a world is complete once released, with no run left and every owned child world complete
@@ -2050,10 +2060,12 @@
     (some rx) (if (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed)))
                   (accept (router-upd w x (router-stage-row tag v)))
                   (refuse w))))
-;; evidence (internal): the identities of the aliases router x's obligation delivers, FIFO order
+;; evidence (internal): the identities of the aliases router x's obligation delivers, FIFO order. Refused once
+;; released: after T21 no obligation is live (its sweep ran the last ones), so there is nothing to deliver
 (a/defn ev-other [x :- Nat, e :- RouterEv] Bool (Bool.not (Nat.beq (:id e) x)))
 (a/defn t-router-ev [w :- World, x :- Nat, as :- (List Nat)] Outcome
-  (accept (set-ev w (List.cons RouterEv (RouterEv.mk x as) (tbl-filter (ev-other x) (:ev w))))))
+  (if (:released w) (refuse w)
+      (accept (set-ev w (List.cons RouterEv (RouterEv.mk x as) (tbl-filter (ev-other x) (:ev w)))))))
 
 (a/defn transition [w :- World, it :- Item] Outcome
   (match it

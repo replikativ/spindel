@@ -1590,5 +1590,8 @@
     (case [true]
       (have mr := (And.left (tok-facts w st r ht)))
       (simp only [t12-complete ht hn accept])
-      (exact (current-members-complete-raw-x xm hx gx gk w r (RunResult.mk tag v) chg mr (normal-alive r hn) (acts-parked-free-of-tok w st r hga ht)
-               (comp-facts-u1-of-i10-current w r hg10r mr) (tag-ok-none tag htag) hg10 hga hg h7 hk he h)))))
+      ;; §4.3: then the worker's router obligation
+      (exact (current-members-oblig-done xm hx _ (:of r) (RunResult.mk tag v)
+               (marks-waiting-complete-raw-x hx w r (RunResult.mk tag v) chg (comp-facts-u1-of-i10-current w r hg10r mr) hg h7 mr (normal-alive r hn) hk)
+               (current-members-complete-raw-x xm hx gx gk w r (RunResult.mk tag v) chg mr (normal-alive r hn) (acts-parked-free-of-tok w st r hga ht)
+                 (comp-facts-u1-of-i10-current w r hg10r mr) (tag-ok-none tag htag) hg10 hga hg h7 hk he h))))))

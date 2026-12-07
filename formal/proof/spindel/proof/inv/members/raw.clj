@@ -170,24 +170,29 @@
   (case [true] (simp only [t21-release-world hr refuse]) (exact h))
   (case [false]
     (simp only [t21-release-world hr accept release-world-raw])
-    (have g0 := (i10-current-exempt-zero-handles gx gk _ (i10-current-exempt-revoke-roots gx gk w hg)))
-    (have k0 := (marks-waiting-zero-handles hx _ (marks-waiting-revoke-roots hx w hk)))
-    (have e0 := (edge-kinds-zero-handles _ (edge-kinds-revoke-roots w he)))
-    (have c0 := (current-members-zero-handles xm _ (current-members-revoke-roots xm hx w hk he h)))
-    ;; wind-start: the done runs' resource cancels
-    (have g1 (= (i10-current-exempt gx gk (wind-start w)) true))
+    ;; the phase :release (r7), then wind-start: the done runs' resource cancels
+    (have g0 := (i10-current-exempt-zero-handles gx gk _ (i10-current-exempt-revoke-roots gx gk _ (i10-current-exempt-set-winding gx gk w true hg))))
+    (have k0 := (marks-waiting-zero-handles hx _ (marks-waiting-revoke-roots hx _ (marks-waiting-set-winding hx w true hk))))
+    (have e0 := (edge-kinds-zero-handles _ (edge-kinds-revoke-roots _ (edge-kinds-set-winding w true he))))
+    (have c0 := (current-members-zero-handles xm _ (current-members-revoke-roots xm hx _ (marks-waiting-set-winding hx w true hk)
+                  (edge-kinds-set-winding w true he) (current-members-set-winding xm w true h))))
+    (have g1 (= (i10-current-exempt gx gk (wind-start (set-winding w true))) true))
     (exact (i10-current-exempt-nat-fold gx gk done-res-cancel (i10-current-exempt-done-res-cancel gx gk) (tbl-ids run-id (:runs w)) _ g0))
-    (have k1 (= (marks-waiting hx (wind-start w)) true))
+    (have k1 (= (marks-waiting hx (wind-start (set-winding w true))) true))
     (exact (marks-waiting-nat-fold hx done-res-cancel (marks-waiting-done-res-cancel hx) (tbl-ids run-id (:runs w)) _ k0))
-    (have e1 (= (edge-kinds (wind-start w)) true))
+    (have e1 (= (edge-kinds (wind-start (set-winding w true))) true))
     (exact (edge-kinds-nat-fold done-res-cancel edge-kinds-done-res-cancel (tbl-ids run-id (:runs w)) _ e0))
-    (have c1 (= (current-members xm (wind-start w)) true))
+    (have c1 (= (current-members xm (wind-start (set-winding w true))) true))
     (exact (current-members-nat-fold xm done-res-cancel (current-members-done-res-cancel xm) (tbl-ids run-id (:runs w)) _ c0))
     ;; wind-close: the local closes
-    (have c2 (= (current-members xm (wind-close w (wind-start w))) true))
+    (have c2 (= (current-members xm (wind-close w (wind-start (set-winding w true)))) true))
     (simp only [wind-close]) (exact (current-members-wind-fold xm hx _ _ _ k1 c1))
-    (exact (current-members-run-cascade-g xm hx gx gk _ _ (i10-current-exempt-wind-close gx gk w _ g1)
-             (marks-waiting-wind-close hx w _ k1) (edge-kinds-wind-close w _ e1) c2))))
+    (have k2 := (marks-waiting-wind-close hx w _ k1))
+    ;; the cascade, then the end-of-wind-down sweep (§4.3)
+    (have c3 := (current-members-run-cascade-g xm hx gx gk _ (cancel-jobs (tbl-ids run-id (:runs w))) (i10-current-exempt-wind-close gx gk w _ g1)
+                  k2 (edge-kinds-wind-close w _ e1) c2))
+    (have k3 := (marks-waiting-run-cascade hx _ (cancel-jobs (tbl-ids run-id (:runs w))) k2))
+    (exact (current-members-set-winding xm _ false (current-members-oblig-sweep xm hx _ k3 c3)))))
 
 ;; ===========================================================================
 ;; The assembly: every item keeps current-members (transition), through the host guard (host-guarded-transition) and post (raw)
@@ -308,7 +313,112 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (nat-fold-pres2 h3ctx (current-members xm) (retire-one v) (h3ctx-retire-one v) (current-members-retire-one xm v) (local-order w) w hc h))))
+    (have c1 := (nat-fold-pres2 h3ctx (current-members xm) (retire-one v) (h3ctx-retire-one v) (current-members-retire-one xm v) (local-order w) w hc h))
+    (have p := (h3ctx-parts _ (nat-fold-pres h3ctx (retire-one v) (h3ctx-retire-one v) (local-order w) w hc)))
+    ;; §4.3: then the fork-local routers' obligations
+    (exact (current-members-oblig-locals xm (List.nil Nat) _ (And.left (And.right (And.right (And.right (And.right p))))) c1))))
+
+(tree/restate! H3 '[well-formed-terminal-link well-formed-reply-rows well-formed-router-stream-rows well-formed-tick-if
+                    well-formed-t-router-create well-formed-t-router-create-top well-formed-t-router-stage well-formed-t-router-ev])
+;; ---- §4.3 routers: sub (enqueue: an append on the control stream's tail link, a source row; late and sealed:
+;; settled replies), serve (a settled reply, a fresh stream), sealed (T settled); marks-waiting carried through
+(a/theorem current-members-append-raw [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat, v :- Nat, old :- Nat]
+  (=> (= (tbl-has comp-id old (:comps w)) false) (= (marks-waiting hx w) true) (= (current-members xm w) true)
+      (= (current-members xm (append-raw w x v old)) true))
+  (intros hc hk h) (simp only [append-raw])
+  (exact (current-members-realize-link xm hx (bump (source-ins (source-upd w x (stream-set-tail (:next-id w))) (new-link (:next-id w) root-scope-id x))) old v false _ hc
+           (marks-waiting-source-ins-fresh hx (source-upd w x (stream-set-tail (:next-id w))) (new-link (:next-id w) root-scope-id x) (rfl)
+             (marks-waiting-source-upd hx w x (stream-set-tail (:next-id w)) (stream-set-tail-id _) hk))
+           (current-members-source-ins-fresh xm (source-upd w x (stream-set-tail (:next-id w))) (new-link (:next-id w) root-scope-id x) (rfl)
+             (current-members-source-upd xm w x (stream-set-tail (:next-id w)) (stream-set-tail-id _) h)))))
+(a/theorem current-members-sub-enqueue [xm :- (List Nat), hx :- (List Nat), w :- World, x :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (:world (sub-enqueue w x d e))) true))
+  (intros hk h)
+  (cases hf (source-find w (:ctl x)))
+  (case [none] (simp only [sub-enqueue hf refuse]) (exact h))
+  (case [some c]
+    (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+    (case [false] (simp only [sub-enqueue hf hg refuse]) (exact h))
+    (case [true]
+      (simp only [sub-enqueue hf hg accept])
+      (have hc (= (tbl-has comp-id (:tail c) (:comps (reply-rows w))) false))
+      (exact (hk-source-not-comp w (:tail c) (current-members-well-formed xm w h) (link-pending-has w (:tail c) (bool-and-right _ _ hg))))
+      (exact (current-members-router-upd xm _ (:id x) (router-enqueue-row d)
+               (current-members-append-raw xm hx (reply-rows w) (:ctl x) e (:tail c) hc (marks-waiting-reply-rows hx w hk) (current-members-reply-rows xm w h)))))))
+(a/theorem current-members-sub-sealed [xm :- (List Nat), hx :- (List Nat), w :- World, v :- Nat, a :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (sub-sealed w v a)) true))
+  (intros hk h) (simp only [sub-sealed])
+  (have k1 := (marks-waiting-end-link hx (terminal-link w) (:next-id w) true v (marks-waiting-terminal-link hx w hk)))
+  (have h1 := (current-members-end-link xm hx (terminal-link w) (:next-id w) true v (marks-waiting-terminal-link hx w hk) (current-members-terminal-link xm w h)))
+  (exact (current-members-alias-count xm _ (:next-id w)
+           (current-members-settle-reply xm hx _ (+ (:next-id w) 1) a (marks-waiting-reply-rows hx _ k1) (current-members-reply-rows xm _ h1)))))
+(a/theorem current-members-router-sub-raw [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (:world (router-sub-raw w x d dec v a))) true))
+  (intros hk h)
+  (cases hf (router-find w x))
+  (case [none] (simp only [router-sub-raw hf refuse]) (exact h))
+  (case [some rx]
+    (cases h2 (Nat.beq dec 2))
+    (case [true]
+      (cases hd (Nat.beq d (+ (:next-id w) 1)))
+      (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+      (case [true] (simp only [router-sub-raw hf h2 hd accept]) (exact (current-members-sub-sealed xm hx w v a hk h))))
+    (case [false]
+      (cases hd (Nat.beq d (:next-id w)))
+      (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+      (case [true]
+        (cases h0 (Nat.beq dec 0))
+        (case [true]
+          (cases hs (Nat.beq (:state rx) rs-running))
+          (case [false] (simp only [router-sub-raw hf h2 hd h0 hs refuse]) (exact h))
+          (case [true] (simp only [router-sub-raw hf h2 hd h0 hs]) (exact (current-members-sub-enqueue xm hx w rx d v hk h))))
+        (case [false]
+          (cases h1 (Nat.beq dec 1))
+          (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 refuse]) (exact h))
+          (case [true]
+            (cases hs (Nat.beq (:state rx) rs-running))
+            (case [true] (simp only [router-sub-raw hf h2 hd h0 h1 hs refuse]) (exact h))
+            (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 hs accept])
+              (exact (current-members-alias-count xm _ (:t rx)
+                       (current-members-settle-reply xm hx _ d v (marks-waiting-reply-rows hx w hk) (current-members-reply-rows xm w h)))))))))))
+(a/theorem current-members-t-router-sub [xm :- (List Nat), hx :- (List Nat), w :- World, st :- Nat, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-router-sub w st x d dec v a))) true))
+  (intros hk h)
+  (cases h0 (Nat.beq st 0))
+  (case [true] (simp only [t-router-sub h0]) (exact (current-members-router-sub-raw xm hx w x d dec v a hk h)))
+  (case [false]
+    (cases ht (tok-run w st))
+    (case [none] (simp only [t-router-sub h0 ht refuse]) (exact h))
+    (case [some r] (simp only [t-router-sub h0 ht])
+      (exact (current-members-tick-if xm _ (:id r) (current-members-router-sub-raw xm hx w x d dec v a hk h))))))
+(a/theorem current-members-t-router-serve [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat, d :- Nat, s :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-router-serve w x d s v))) true))
+  (intros hk h)
+  (cases hf (router-find w x))
+  (case [none] (simp only [t-router-serve hf refuse]) (exact h))
+  (case [some rx]
+    (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d))))
+    (case [false] (simp only [t-router-serve hf hg refuse]) (exact h))
+    (case [true]
+      (cases hs (Nat.beq s (:next-id w)))
+      (case [true] (simp only [t-router-serve hf hg hs accept])
+        (exact (current-members-settle-reply xm hx _ d v
+                 (marks-waiting-router-stream-rows hx _ (marks-waiting-router-upd hx w x (router-served-row s true) hk))
+                 (current-members-router-stream-rows xm _ (current-members-router-upd xm w x (router-served-row s true) h)))))
+      (case [false]
+        (cases hm (reach-mem s (:streams rx)))
+        (case [false] (simp only [t-router-serve hf hg hs hm refuse]) (exact h))
+        (case [true] (simp only [t-router-serve hf hg hs hm accept])
+          (exact (current-members-router-upd xm _ x (router-served-row s false) (current-members-settle-reply xm hx w d v hk h))))))))
+(a/theorem current-members-t-router-sealed [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-router-sealed w x v))) true))
+  (intros hk h)
+  (cases hn (Nat.beq x (:next-id w)))
+  (case [false] (simp only [t-router-sealed hn refuse]) (exact h))
+  (case [true] (simp only [t-router-sealed hn accept])
+    (exact (current-members-end-link xm hx _ (+ x 1) true v
+             (marks-waiting-terminal-link hx _ (marks-waiting-router-ins hx _ _ (marks-waiting-bump hx w hk)))
+             (current-members-terminal-link xm _ (current-members-router-ins xm _ _ (current-members-bump xm w h)))))))
 
 (a/theorem current-members-transition [xm :- (List Nat), w :- World, it :- Item]
   (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (:world (transition w it))) true))
@@ -416,7 +526,24 @@
   (case [retire-local v] (simp only [transition]) (exact (current-members-t28-retire-local xm w _ (h3ctx-intro w hga hgd hg7 hg10 hk hke) h)))
   (case [reject st x] (simp only [transition]) (exact (current-members-t-reject xm w _ _ h)))
   (case [rerun c] (simp only [transition]) (exact (current-members-t27-rerun xm w _ h)))
-  (case [inherit z] (simp only [transition]) (exact (current-members-t-inherit xm w _ h))))
+  (case [inherit z] (simp only [transition]) (exact (current-members-t-inherit xm w _ h)))
+  (case [router-create st x] (simp only [transition]) (cases hc (create-in-scope-refused w st))
+    (case [false] (simp only [hc]) (exact (current-members-require-root-open xm w _ _ h (current-members-t-router-create xm w st x h))))
+    (case [true] (simp only [hc refuse]) (exact h)))
+  (case [router-create-top sc x] (simp only [transition]) (cases hr (world-released w))
+    (case [true] (simp only [hr refuse]) (exact h))
+    (case [false] (simp only [hr]) (exact (current-members-require-root-open xm w _ _ h (current-members-t-router-create-top xm w sc x h)))))
+  (case [router-sealed sc x v] (simp only [transition]) (cases hr (world-released w))
+    (case [true] (simp only [hr refuse]) (exact h))
+    (case [false] (simp only [hr]) (exact (current-members-require-root-open xm w _ _ h (current-members-t-router-sealed xm (List.nil Nat) w x v hk h)))))
+  (case [router-sub st x d dec v a] (simp only [transition]) (cases hr (world-released w))
+    (case [true] (simp only [hr refuse]) (exact h))
+    (case [false] (simp only [hr]) (exact (current-members-require-root-open xm w _ _ h (current-members-t-router-sub xm (List.nil Nat) w st x d dec v a hk h)))))
+  (case [router-serve x d s v] (simp only [transition]) (cases hr (world-released w))
+    (case [true] (simp only [hr refuse]) (exact h))
+    (case [false] (simp only [hr]) (exact (current-members-require-root-open xm w _ _ h (current-members-t-router-serve xm (List.nil Nat) w x d s v hk h)))))
+  (case [router-stage x tag v] (simp only [transition]) (exact (current-members-t-router-stage xm w _ _ _ h)))
+  (case [router-ev x as] (simp only [transition]) (exact (current-members-t-router-ev xm w _ _ h))))
 
 (a/theorem current-members-raw [xm :- (List Nat), w :- World, it :- Item]
   (=> (= (chain-to-edge-kinds w) true) (= (current-members xm w) true) (= (current-members xm (:world (raw w it))) true))

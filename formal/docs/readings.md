@@ -535,18 +535,43 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 - Assessment: **sound**. The spec states I1 for sources owned by a scope. §4.3 gives a router's streams
   owner 0 and makes R responsible for them. `docs/engine-spec.md` I1 has the router clause.
 
-**R-RT-6. A released world counts no alias allowance.**
+**R-RT-6. A released world counts no alias allowance, in the model and in the engine.**
 - Model: `alias-count` adds T's +1 handle only on a world that is not released
-  (`formal/src/spindel/rule.clj`, `alias-count`). The engine's `fresh-alias!` has no such test
-  (`engine.cljc:8103-8115`).
-- The engine path is unreachable. A late or sealed `sub` is refused once the world is released
-  (transition's `world-released`). In phase `:release`, an obligation delivers no aliases. After T21's
-  wind-down no router runs, because the wind-down cancels every worker (pr10b §4.1, `W-PHASE`).
-- The model cannot yet derive that from its invariants. "A running router has a live worker" is one of
-  the router invariants deferred to the follow-up PR (pr10b §8). GK (`host-roots-revoked`: every count
-  is 0 once released) is a per-step invariant, so it needs the guard.
-- Assessment: **needs sign-off**. The guard changes no reachable state: the oracle's replays agree.
-  It can go once the follow-up proves that no router is running after T21.
+  (`formal/src/spindel/rule.clj`, `alias-count`). The engine's `fresh-alias!` has the same test: on a
+  released world an own row's alias starts no generation and adds no handle (`engine.cljc`,
+  `fresh-alias!`).
+- Neither path is reached. A late or sealed `sub` is refused once the world is released (transition's
+  `world-released`). In phase `:release`, an obligation delivers no aliases. After T21 no router runs:
+  the sweep at the end of the wind-down (R-RT-7) runs every obligation left.
+- Removing the guard from the model was tried and not kept. GK (`host-roots-revoked`: every count is 0
+  once released) is proved per primitive edit. At `alias-count` it then needs "not released" from the
+  path. That holds there only because a running router's obligation runs before T21 or inside its
+  wind-down. The obligation takes R's row, not a lookup in the world, so that fact would have to be
+  threaded from all five obligation callers (T12, the cancelled debtor side, T28, the sweep) through
+  `oblig-run`. GK's router clause (`routers-revoked`, R-RT-7) does not reach a row passed in that way.
+  The guard stays, and the engine has the same guard, so the two take the same step.
+- Assessment: **sound**. The guard changes no reachable state: the oracle's replays agree.
+
+**R-RT-7. T21 ends with a sweep of the routers still running.**
+- Model: `release-world-raw` runs `oblig-sweep` after the cancel cascade, inside `winding` (phase
+  `:release`): every router still running runs its obligation, `:cancelled`, in ascending ID
+  (`formal/src/spindel/engine.clj`, `oblig-running`, `oblig-sweep`). Engine: `router-sweep!` at the end
+  of `wind-down!`, after the runs are cancelled, under the same `W-PHASE :release` (`engine.cljc`).
+- On reachable worlds both are no-ops: the wind-down cancels every worker, and a worker's cancel runs
+  its obligation. If the engine ever left a router running past T21, its sweep would supply an
+  obligation the model's cascade did not, and the oracle replay would diverge. In verify mode the
+  engine's sweep also records a Rule R reference-check failure (`verify-checks` `:sweep`), so a
+  regression is reported, not repaired silently.
+- The model's sweep takes the first running row of each ID (`router-running-of`). Router IDs are
+  distinct on reachable worlds (R-RT-5), as the engine's `W-ROUTERS` keys are. The lookup keeps the
+  sweep's postcondition, "no router is running", provable without that fact.
+- With the sweep, GK gets its router clause (`routers-revoked`, `formal/src/spindel/completion/quiet.clj`
+  Part D): once released, no router is running and none holds a `Router` allowance, so
+  `router-roots` is empty in a quiet world. The stronger invariant "a running router has a live worker
+  run" stays with the follow-up PR (pr10b §8).
+- `router-ev` is refused once released (`t-router-ev`), and the oracle reports a refused one as a
+  supply divergence: after T21 no obligation is live, so there is no alias evidence to deliver.
+- Assessment: **sound**. The model and the engine take the same steps. The strict replays agree.
 
 ## §6 Invariants and temporal laws
 

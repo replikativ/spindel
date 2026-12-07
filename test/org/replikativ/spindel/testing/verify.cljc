@@ -348,7 +348,12 @@
                                          (pos? (acount (f w rw/W-RQ))) (conj {:queue :rq :n (acount (f w rw/W-RQ))})
                                          (pos? (acount (f w rw/W-PURPLE))) (conj {:queue :purple :n (acount (f w rw/W-PURPLE))})))
                      (check! :rule-r w (violations w))))
-         :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))})
+         :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))
+         ;; §5: T21's wind-down found a router still running (a missed
+         ;; obligation): recorded, not thrown, so the transition completes
+         :sweep (fn [w rid]
+                  (swap! failures conj {:spindel/verify :rule-r :world (f w rw/ID)
+                                        :violations [{:router rid :running-after :wind-down}]}))})
 
 (defn- inherited?
   "Fork = snapshot: `w` did not create `row` (it inherited it at a cut)."
