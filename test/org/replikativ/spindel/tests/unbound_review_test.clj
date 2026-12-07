@@ -332,11 +332,11 @@
           (is (= d0 d) "nothing made beyond the wait"))))))
 
 ;; ---------------------------------------------------------------------------
-;; 6. Legacy pub: the control stream in the creation world
+;; 6. pub: the router in its creation world
 
-(deftest legacy-pub-makes-its-control-stream-in-its-creation-world
-  ;; a free caller's control item queued in A, drained by a thread that has
-  ;; B bound. At 59a94eaa the zero-argument stream selected B
+(deftest pub-makes-its-router-in-its-creation-world
+  ;; a free caller's creation item queued in A, drained by a thread that has
+  ;; B bound. At 59a94eaa the legacy zero-argument stream selected B
   (let [a (sp/world {:inline? false})
         b (sp/world)
         src (sp/with-world a (sp/from-coll [1]))
@@ -349,7 +349,7 @@
         [tag p] (deref fu 5000 [:timeout])]
     (is (= :ok tag) (when-not (= :ok tag) (pr-str p)))
     (when (= :ok tag)
-      (is (identical? a (engine/anchor-world (:ctl p))) "the control stream is A's"))
+      (is (identical? a (aget ^objects (.-anchor ^org.replikativ.spindel.impl.engine.Router p) 0)) "the router is A's"))
     (sp/release-world! a)
     (sp/release-world! b)))
 

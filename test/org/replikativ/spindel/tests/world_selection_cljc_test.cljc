@@ -39,6 +39,11 @@
   "A world as its id: a CLJS world is an array that refers to itself."
   [x] (if (sp/world? x) [:world (sp/world-id x)] x))
 
+(defn- router-home
+  "The world a `Router` was created in (its anchor)."
+  [r]
+  (aget (.-anchor ^org.replikativ.spindel.impl.engine.Router r) 0))
+
 (defn- origin-id [op] (.-origin-id ^org.replikativ.spindel.impl.engine.CleanupOperation op))
 
 (defn- creations
@@ -59,7 +64,7 @@
      [:aseq #(home (aseq [s 0] nil))]
      [:sequence-nil #(home (sp/sequence nil))]
      [:atom #(hash-map :atom (sp/atom ::init))]
-     [:pub #(home (:router (sp/pub (sp/sequence nil) identity)))]
+     [:pub #(router-home (sp/pub (sp/sequence nil) identity))]
      [:close-world! #(by-id (origin-id (sp/close-world! (if (identical? b (sp/current-world)) fb fa))))]]))
 
 (defn- settle
@@ -80,13 +85,9 @@
           (let [[v gate? in-run?] (in-callback a f)]
             (is (and gate? (not in-run?)) "the callback runs under A's gate, outside a run")
             (is (identical? a (settle v [a b])) (str k " landed in " (pr-str (describe v))))))
-        ;; pub reads its control stream's position synchronously; under a
-        ;; different bound world that read is refused (B7) until the router
-        ;; redesign
-        (when-not (= :pub k)
-          (testing (str k ", in a callback of A with *world* bound to B: the binding")
-            (let [[v] (in-callback a #(sp/with-world b (f)))]
-              (is (identical? b (settle v [a b])) (str k " landed in " (pr-str (describe v))))))))
+        (testing (str k ", in a callback of A with *world* bound to B: the binding")
+          (let [[v] (in-callback a #(sp/with-world b (f)))]
+            (is (identical? b (settle v [a b])) (str k " landed in " (pr-str (describe v)))))))
       (finally (run! sp/release-world! [fa fb a b])))))
 
 (deftest a-body-copied-into-a-fork-uses-its-slice-world

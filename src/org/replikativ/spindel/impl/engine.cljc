@@ -31,7 +31,7 @@
 
 (declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
          deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!
-         host-released?)
+         host-released? router-transition! router-backstop! remove-router! router-of)
 #?(:clj (declare value))
 
 ;; ---------------------------------------------------------------------------
@@ -504,7 +504,7 @@
   (when-let [reg (g w rw/W-REG)]
     (hs/mdel! reg (g row rw/ID)))
   (let [t (long (g row rw/TYPE))]
-    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES))
+    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES) (== t rw/T-ROUTER))
       (s! row rw/REMOVED true)))
   nil)
 
@@ -1208,12 +1208,27 @@
         (vector? x) (mapv #(opaque-item w %) x)
         :else x))
 
+(defn- holding-supply
+  "Verify mode: runs `(f)` as the extent of an enclosing item (T21's
+   wind-down, T28) whose own entry, committed after it, takes the terminal
+   supply of every router it settled; the entries of nested items do not."
+  [w f]
+  (if (some? (g w rw/W-LOG))
+    (do (s! w rw/W-SUPPLY-HOLD (inc (long (or (g w rw/W-SUPPLY-HOLD) 0))))
+        (try (f) (finally (s! w rw/W-SUPPLY-HOLD (dec (long (g w rw/W-SUPPLY-HOLD)))))))
+    (f)))
+
 (defn- log-accept!
   "Verify mode: appends the accepted entry for `item0`; returns the logged
    item (the observer's argument)."
   [w item0]
-  (let [item (opaque-item w item0)]
-    (aadd! (g w rw/W-LOG) {:item item :accepted true})
+  (let [item (opaque-item w item0)
+        ;; §4.3: the terminal supply of the routers this item settled
+        ;; (not inside an enclosing item: its own entry takes it)
+        supply (when-let [s (when (zero? (long (or (g w rw/W-SUPPLY-HOLD) 0))) (g w rw/W-SUPPLY))]
+                 (s! w rw/W-SUPPLY nil)
+                 (into {} (map (fn [[rid tag o as]] [rid {:tag tag :outcome (opaque-item w o) :aliases (opaque-item w as)}])) s))]
+    (aadd! (g w rw/W-LOG) (cond-> {:item item :accepted true} supply (assoc :supply supply)))
     item))
 
 (defn- observe-commit!
@@ -2063,6 +2078,7 @@
              (not= :root (g s rw/S-KIND))       ; the administrative allowance (I11a)
              (zero? (hs/oset-count (g s rw/S-TASKS)))
              (zero? (acount (g s rw/S-CHILDREN)))
+             (empty? (g s rw/S-OBLIG))            ; §4.3: no pending close obligation
              (not (contains? (g w rw/W-OWNED-N) (id-of s)))
              (not (contains? (g w rw/W-NORMALIZE) (id-of s))))
     (unregister! w s)
@@ -2188,6 +2204,8 @@
        (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
          (when-let [r (rv w (g (rv w t) rw/K-RUN))]
            (when-not (and cleanup ((:done? cleanup) r)) (cancel! w r :org.replikativ.spindel.core/cancelled)))))
+     ;; §5 (c): an obligation still registered once the tasks are cancelled
+     (router-backstop! w s)
      (when (pos? (acount (g s rw/S-CHILDREN)))
        (let [cs (acopy (g s rw/S-CHILDREN))]
          (dotimes [i (acount cs)]
@@ -2346,7 +2364,10 @@
     (let [x (rv w (g r rw/R-OF))]
       (when (task? x)
         ;; debtor side (R#14): the task fails with :org.replikativ.spindel.core/cancelled
-        (finish-task! w x (cancelled-ex reason) true)
+        (let [c (cancelled-ex reason)]
+          ;; §5 (b): a router's worker settles its obligation with it, at once
+          (when-let [rid (g x rw/K-ROUTER)] (router-transition! w (router-of w rid) :cancelled c))
+          (finish-task! w x c true))
         (when-let [l (g x rw/K-LINK)] (link-cancelled! (rv w l)))))
     (retire-check! w r)))
 
@@ -2556,6 +2577,11 @@
           ;; Q10: children not awaited and not detached are cancelled, in the
           ;; whole run-scope subtree (C1 R4)
           (when-let [s (rv w (g r rw/R-SROW))] (cancel-subtree! w s :org.replikativ.spindel.core/cancelled))
+          ;; §5 (a): a router's worker ended; its tagged catch staged the outcome
+          (when-let [rid (g x rw/K-ROUTER)]
+            (let [rt (router-of w rid)
+                  [tag o] (or (some-> rt (g rw/RT-STAGED)) (if err? [:failed v] [:ended nil]))]
+              (router-transition! w rt tag o)))
           (finish-task! w x v err?)
           (s! r rw/R-SLICE false)
           (retire-check! w r)
@@ -3823,7 +3849,7 @@
    engine reason (the verification registry) and for signals and cells,
    whose capsules have watches (G1)."
   [w row]
-  (or (some? (g w rw/W-REG)) (watchable-source? row)))
+  (or (some? (g w rw/W-REG)) (watchable-source? row) (== rw/T-ROUTER (gl row rw/TYPE))))
 
 (defn- gen-join!
   "Joins `gen` if it is live and its carrier is reachable: the carrier, held
@@ -5316,7 +5342,9 @@
             (when (and (g row rw/K-DONE) (not (held? w row)) (nil? (pk w (g row rw/K-RUN))))
               (unregister! w (rv w x0)))))
         (source? row)
-        (when-not (held? w row) (unregister! w (rv w x0)))))))
+        (when-not (held? w row) (unregister! w (rv w x0)))
+        (== rw/T-ROUTER (gl row rw/TYPE))
+        (when-not (held? w row) (remove-router! w (rv w x0)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) for retention cycles: backward search (§10.10)
@@ -7729,7 +7757,8 @@
    rw/T-SOURCE :source
    rw/T-EDGE :edge
    rw/T-ACT :activation
-   rw/T-RES :resource})
+   rw/T-RES :resource
+   rw/T-ROUTER :router})
 
 (defn- token-index
   "The owner-side MVCC index (§8.1 token end): its fork cells, the rows they
@@ -7957,6 +7986,408 @@
     (when-not (identical? w (processing-world*)) (aadd! (g (processing-world*) rw/W-AFTER) w))
     (handoff! w))
   nil)
+
+;; ---------------------------------------------------------------------------
+;; Routers (§4.3, Q11): `pub` creates a router row R in one item, with its
+;; control stream, its terminal link T and its worker task, and a close
+;; obligation that settles R's streams, T and pending replies exactly once
+;; per world copy, at the worker's end (T12), its cancellation (T14) or its
+;; scope's close (T16), in phase :live or :release (W-PHASE).
+
+(deftype ^:no-doc Router [family ^objects anchor creator ^objects cell])
+;; The value `pub` returns: it holds no row, only the family, the home's
+;; clearable anchor, the creating world's ID and a cell [state id carrier]
+;; under its monitor: :pending until the creation item moves it once, to
+;; :published (R's ID and an allowance in R's generation) or :refused (T21).
+#?(:clj (ns-unmap 'org.replikativ.spindel.impl.engine '->Router))
+
+(def ^:private ^:const ROUTER-SITE -3)   ; a creation site of its own (§5.2), never a macro's
+
+(defn ^:no-doc router? [x] (instance? Router x))
+
+(defn- router-cell
+  "[state id] of `rt`, read under its monitor."
+  [^Router rt]
+  (let [^objects cell (.-cell rt)]
+    (rw/locking-row cell [(aget cell 0) (aget cell 1)])))
+
+(defn- router-refused! [^Router rt]
+  (let [^objects cell (.-cell rt)]
+    (rw/locking-row cell (aset cell 0 :refused))))
+
+(defn- router-of
+  "R of ID `rid` as `w` sees it (W-ROUTERS), for writing; nil once removed."
+  [w rid]
+  (when-let [x (get (g w rw/W-ROUTERS) rid)] (rv w x)))
+
+(defn- router-stream!
+  "A stream owned by router `rid` (§5.2): never in a scope's sources (no
+   scope close ends it), retained by R until the transition."
+  [w rid]
+  (let [x (new-source! w rw/SRC-STREAM nil rid 0 0)
+        sid (id-of x)]
+    (s! x rw/HANDLES 0)
+    (s! x rw/X-VALUE (new-link! w [nil nil nil (stream-id w sid) 0] nil (inc sid)))
+    (ref-inc! x)
+    x))
+
+(defn- terminal-link!
+  "An unrealized push link of the root scope with no handle: R's T (the
+   caller counts R's edge), or a sub's sealed link. Its aliases hold it."
+  [w]
+  (let [id (alloc-id! w)
+        x (new-source! w rw/SRC-LINK nil (rv w (g w rw/W-ROOT)) 0 0 id)]
+    (s! x rw/X-REALIZE [nil nil nil (stream-id w id) 0])
+    (s! x rw/HANDLES 0)
+    x))
+
+(defn- fresh-alias!
+  "A fresh public alias of link `x` that holds its own allowance at once
+   (an own row's live generation, joined or started; an inherited row's
+   carries nothing), so it keeps `x` after R is gone."
+  [w x]
+  (if (own-row? w x)
+    (let [h (new-handle w x)
+          c (or (when-let [g0 (g x rw/HREF)] (gen-join! g0))
+                (let [x (rv w x)]
+                  ;; a dead generation's T19 is already queued by whoever ended it
+                  (s! x rw/HANDLES (inc (gl x rw/HANDLES)))
+                  (new-gen! w x 1)))]
+      (aset ^objects (.-cell ^Handle h) 3 c)
+      h)
+    (new-handle w (rw/origin x))))
+
+(defn- settle-reply!
+  "Delivers reply deferred `d` (a row of `w`) with `v`, inside the caller's
+   item (the `deliver` body, without its own commit)."
+  [w d v]
+  (s! d rw/X-VALUE v)
+  (s! d rw/VERSION 1)
+  (settle! w d))
+
+(defn- router-close!
+  "The tagged internal close (§4.3) of stream `x`: its tail ends with the end
+   (`fail?` false) or with the failure `o`. The tag is never inferred from
+   `o`, so a CLJS nil throw stays a failure (the public close reads nil as
+   the end)."
+  [w x fail? o]
+  (when (g x rw/X-OPEN)
+    (let [t (row-of (g x rw/X-VALUE))]
+      (when (zero? (gl t rw/VERSION))
+        (realize! w t (when fail? (Failure. o)))))
+    (s! x rw/X-OPEN false)
+    (settle! w x)))
+
+(defn- router-append!
+  "Appends `v` to router stream `x` (the `append` body, without its commit):
+   the new tail's handle."
+  [w x v]
+  (let [t (row-of (g x rw/X-VALUE))
+        [_ _ _ sid i] (g t rw/X-REALIZE)
+        nh (new-link! w [nil nil nil sid (inc (long i))] nil)]
+    (s! x rw/X-VALUE nh)
+    (s! x rw/VERSION (inc (gl x rw/VERSION)))
+    (realize! w t [v nh])
+    nh))
+
+(defn- router-transition!
+  "§5, the close obligation of router `x` (any reference), once per world
+   copy, inside the enclosing transition (no commit of its own): the state;
+   the tagged close of the control stream, then of the topics in ascending
+   ID; T realized (tag 0 or 2); in phase :live a fresh alias of T to each
+   pending reply, in FIFO order (nothing in :release); the unregistration;
+   then R lets go of everything but its state and T. Verify mode records the
+   supply for the enclosing item's entry (W-SUPPLY)."
+  [w x0 tag o]
+  (when-let [x (pk w x0)]
+    (when (= :running (g x rw/RT-STATE))
+      (let [x (rv w x0)
+            fail? (not= :ended tag)
+            live? (not= :release (g w rw/W-PHASE))
+            close (fn [s0]
+                    (let [s (rv w s0)]
+                      (router-close! w s fail? o)
+                      (s! s rw/OWNER nil)
+                      (ref-dec! w s)))
+            t (rv w (g x rw/RT-T))
+            aliases (volatile! [])]
+        (s! x rw/RT-STATE tag)
+        (close (g x rw/RT-CTL))
+        (doseq [s (sort-by id-of (vals (g x rw/RT-TOPICS)))] (close s))
+        (realize! w t (when fail? (Failure. o)))
+        (doseq [d0 (g x rw/RT-PENDING)]
+          (let [d (rv w d0)]
+            (when live?
+              (let [a (fresh-alias! w t)]
+                (settle-reply! w d a)
+                (vswap! aliases conj a)))
+            (ref-dec! w d)))
+        (when-let [s (rv w (g x rw/RT-SCOPE))]
+          (s! s rw/S-OBLIG (not-empty (dissoc (g s rw/S-OBLIG) (id-of x)))))
+        (when-let [k (rv w (g x rw/RT-WORKER))] (s! k rw/K-ROUTER nil))
+        (doseq [i [rw/RT-SCOPE rw/RT-WORKER rw/RT-STAGED rw/RT-CTL rw/RT-TOPICS rw/RT-PENDING]] (s! x i nil))
+        (when (logging? w)
+          (s! w rw/W-SUPPLY (conj (or (g w rw/W-SUPPLY) [])
+                                  [(id-of x) tag [:opaque o] [:opaque-seq @aliases]])))
+        ;; the obligation's edge goes last: R may now be Rule R work
+        (ref-dec! w x)))))
+
+(defn- router-backstop!
+  "§5 (c), T16: the obligations of scope `s` still registered after its
+   tasks were cancelled, in ascending router ID."
+  [w s]
+  (when-let [m (g s rw/S-OBLIG)]
+    (doseq [rid (sort (keys m))]
+      (router-transition! w (get m rid) :cancelled (cancelled-ex :org.replikativ.spindel.core/cancelled)))))
+
+(defn- remove-router!
+  "Rule R removes R (no `Router` holds it and no obligation is registered):
+   it leaves W-ROUTERS and lets go of T."
+  [w x]
+  (unregister! w x)
+  (s! w rw/W-ROUTERS (dissoc (g w rw/W-ROUTERS) (id-of x)))
+  (when-let [t (g x rw/RT-T)]
+    (s! x rw/RT-T nil)
+    (ref-dec! w (rv w t))))
+
+(defn- publish-router!
+  "The creation item binds `rt` to R: its allowance starts R's generation."
+  [w ^Router rt x]
+  (let [c (new-gen! w x 1)
+        ^objects cell (.-cell rt)]
+    (rw/locking-row cell
+                    (aset cell 0 :published)
+                    (aset cell 1 (g x rw/ID))
+                    (aset cell 2 c))))
+
+(defn- new-router-row [w rid state]
+  (let [x (debtor-row w rid rw/T-ROUTER rw/RT-SIZE nil 0 0 1)]
+    (s! x rw/RT-STATE state)
+    (register! w x)
+    (s! w rw/W-ROUTERS (assoc (g w rw/W-ROUTERS) rid x))
+    x))
+
+(defn- router-sealed!
+  "§4.1: `pub` queued behind a seal: R is terminal at creation, [:failed
+   sealed], with T settled (tag 2); no worker, no obligation."
+  [w rt s]
+  (let [x (new-router-row w (alloc-id! w) :failed)
+        t (terminal-link! w)
+        o (sealed-ex)]
+    (s! x rw/RT-T t)
+    (ref-inc! t)
+    (realize! w t (Failure. o))
+    (publish-router! w rt x)
+    (commit! w [:router-create 0 (id-of x) 0 (id-of t) 0 (id-of s) [:sealed [:opaque o]]])))
+
+(defn- router-create!
+  "§4.1, the creation item: R, its control stream, T, and the worker task
+   owned by `owner` (a scope, or a computation whose run made it: never
+   adopted), with the obligation registered on the worker and in `scope`'s
+   S-OBLIG (none for a computation's). The worker's private cursor is the
+   control stream's head. `r` the creating run, nil on the host."
+  [w rt owner scope key at make-body frame r]
+  ;; `key`: the creation key (§5.2), the worker's KEY in a computation's basis
+  (let [x (new-router-row w (alloc-id! w) :running)
+        rid (id-of x)
+        ctl (router-stream! w rid)
+        t (terminal-link! w)
+        cp (public-position w (g ctl rw/X-VALUE))
+        k (new-task! w owner (if scope 0 key) at empty-inputs (make-body cp) 0)
+        local (and scope (boolean (g scope rw/S-LOCAL)))]    ; Z#77: K2 inheritance
+    (when r (set-origin! k (conj (frame-of (rv w (g r rw/R-OF))) key) r))
+    (when local (s! k rw/K-LOCAL true))
+    (if scope
+      (hs/oset-add! (gm scope rw/S-TASKS) (id-of k) k)
+      (do (aadd! (gm owner rw/C-BASIS) k)
+          (set-creator! k owner)))
+    (ref-inc! k)
+    (s! k rw/K-ROUTER rid)
+    (s! x rw/RT-CTL ctl)
+    (s! x rw/RT-TOPICS {})
+    (s! x rw/RT-PENDING #?(:clj clojure.lang.PersistentQueue/EMPTY :cljs cljs.core/PersistentQueue.EMPTY))
+    (s! x rw/RT-T t)
+    (ref-inc! t)
+    (s! x rw/RT-WORKER k)
+    (s! x rw/RT-SCOPE scope)
+    (when scope (s! scope rw/S-OBLIG (assoc (g scope rw/S-OBLIG) rid x)))
+    (ref-inc! x)                                           ; the obligation's edge
+    (start-task! w k frame)
+    (publish-router! w rt x)
+    (commit! w [:router-create (if r (g r rw/ID) 0) rid (id-of ctl) (id-of t) (id-of k)
+                (if scope (id-of scope) 0) :running])))
+
+(defn ^:no-doc new-router!
+  "`pub` after its operand checks (§4.1): an ordinary creation. In a body it
+   runs inline in the slice's item (a task run: owned by the current scope;
+   a computation run: by the computation, with no scope entry, a fresh
+   router per run); on the host one item of `current-world`, its seal
+   checked at the call. `make-body`: (fn [ctl-position]) → the worker's
+   body. Returns the `Router`, pending until its item runs."
+  [make-body]
+  (require-body!)
+  (if-let [r (processing-run*)]
+    (when (valid-run)
+      (body-released!)
+      (let [w (processing-world*)
+            x (rv w (g r rw/R-OF))
+            key (creation-key! r ROUTER-SITE)     ; §5.2: first, a rejected creation changes nothing
+            ;; §4.1 (option b): never adopted; a predecessor with the same
+            ;; key stays in the adoption basis until T12 or the next cut
+            _ (when (comp? x) (adopt! w r x key (constantly false)))
+            at (next-at! r)
+            rt (Router. (g w rw/W-FAMILY) (g w rw/W-ANCHOR) (g w rw/ID) (object-array [:pending nil nil]))]
+        (if (comp? x)
+          (router-create! w rt x nil key at make-body (thread-frame) r)
+          (let [s (current-scope! w r)]
+            (router-create! w rt s s key at make-body (thread-frame) r)))
+        rt))
+    (let [w (require-creation-world :pub (current-world))
+          rt (Router. (g w rw/W-FAMILY) (g w rw/W-ANCHOR) (g w rw/ID) (object-array [:pending nil nil]))
+          fr (host-frame)]
+      (admitting w
+                 #(gated w
+                         (let [s (rv w (g w rw/W-ROOT))]
+                           (cond
+                             ;; admitted before T21, processed after it: refused
+                             (host-released? w)
+                             (do (router-refused! rt)
+                                 (refuse! w [:router-create 0 0 0 0 0 (id-of s) :running]))
+                             ;; admitted before the seal, processed after it (C2)
+                             (host-sealed? w) (router-sealed! w rt s)
+                             :else (router-create! w rt s s 0 0 make-body fr nil)))))
+      rt)))
+
+(defn- worker-router
+  "The router whose worker is the running task, while its obligation is
+   registered."
+  [w]
+  (when-let [r (processing-run*)]
+    (when-let [rid (g (peek-row w (g r rw/R-OF)) rw/K-ROUTER)]
+      (router-of w rid))))
+
+(defn ^:no-doc router-serve!
+  "The worker serves control element [topic did] (§4.3, FIFO): `did` is the
+   head of the pending replies. One item [:router-serve R d s p fresh?]: the
+   topic's stream (made on its first sub), a fresh position at its tail
+   delivered to the reply."
+  [[topic did]]
+  (let [w (processing-world*)]
+    (when-let [x (worker-router w)]
+      (let [q (g x rw/RT-PENDING)
+            d (rv w (peek q))]
+        (when-not (and d (== (long did) (id-of d)))
+          (throw (invalid-ex :invariant "router: the served reply is not the head of the pending replies"
+                             {:reply did})))
+        (let [s0 (get (g x rw/RT-TOPICS) topic)
+              s (if s0 (rv w s0) (router-stream! w (id-of x)))
+              p (public-position w (g s rw/X-VALUE))]
+          (when-not s0 (s! x rw/RT-TOPICS (assoc (g x rw/RT-TOPICS) topic s)))
+          (settle-reply! w d p)
+          (s! x rw/RT-PENDING (pop q))
+          (ref-dec! w d)
+          (commit! w [:router-serve (id-of x) did (id-of s) [:opaque p] (nil? s0)]))))))
+
+(defn ^:no-doc router-route!
+  "The worker appends element `v` to the streams of `topics` that exist, one
+   [:append] item each, so a routing that fails part-way keeps what it
+   routed."
+  [v topics]
+  (let [w (processing-world*)]
+    (doseq [topic topics]
+      (when-let [x (worker-router w)]
+        (when-let [s0 (get (g x rw/RT-TOPICS) topic)]
+          (let [s (rv w s0)
+                nh (router-append! w s v)]
+            (commit! w [:append (id-of s) [:opaque v] (handle-id nh)])))))))
+
+(defn ^:no-doc router-stage!
+  "The worker's tagged outcome (§5 (a)): `[tag o]`, :ended or :failed, read
+   by its T12. After the transition it does nothing."
+  [tag o]
+  (let [w (processing-world*)]
+    (when-let [x (worker-router w)] (s! x rw/RT-STAGED [tag o]))))
+
+(defn- router-sub-item!
+  "§4.2 item 5, `sub`'s own decision in `w`: running, `[topic d]` is appended
+   to the control stream and d enters the pending replies; terminal, d gets
+   a fresh alias of T. `bind` makes reply row d the caller's handle."
+  [w rid topic bind]
+  (let [x (router-of w rid)
+        d (new-source! w rw/SRC-DEFERRED nil (rv w (g w rw/W-ROOT)) 0 0)]
+    (if (= :running (g x rw/RT-STATE))
+      (let [e [topic (id-of d)]]
+        (router-append! w (rv w (g x rw/RT-CTL)) e)
+        (s! x rw/RT-PENDING (conj (g x rw/RT-PENDING) d))
+        (ref-inc! d)
+        (let [h (bind d)]
+          (commit! w [:router-sub rid (id-of d) [:enqueue [:opaque e]]])
+          h))
+      (let [a (fresh-alias! w (rv w (g x rw/RT-T)))]
+        (settle-reply! w d a)
+        (let [h (bind d)]
+          (commit! w [:router-sub rid (id-of d) [:late [:opaque a]]])
+          h)))))
+
+(defn- router-sub-sealed!
+  "§4.2: `sub` queued behind a seal: the reply is a fresh link settled
+   :org.replikativ.spindel.core/sealed; R does not change."
+  [w rid bind]
+  (let [o (sealed-ex)
+        l (terminal-link! w)
+        d (new-source! w rw/SRC-DEFERRED nil (rv w (g w rw/W-ROOT)) 0 0)]
+    (realize! w l (Failure. o))
+    (settle-reply! w d (fresh-alias! w l))
+    (let [h (bind d)]
+      (commit! w [:router-sub rid (id-of d) [:sealed (id-of l) [:opaque o]]])
+      h)))
+
+(defn ^:no-doc router-sub!
+  "`sub` (§4.2), a constructing composite on its `Router`. Checks at the
+   call, in §4.0.1's order: a `Router`; its family against the effective
+   world E (§2.10); a refused one (:org.replikativ.spindel.core/released);
+   pending, a body gets :unbound, E other than its home :lineage, a gate
+   B7, and a free caller waits for the creation (JVM; CLJS: released, then
+   :not-synchronous); published, R must be inherited by E. Then E admits it
+   (released, sealed). The reply is a deferred of E returned at once: in a
+   body bound in the slice's item, on the host by the [:router-sub] item."
+  [rt topic]
+  (when-not (router? rt) (throw (wrong-kind :sub :router (input-kind rt))))
+  (let [^Router rt rt
+        home (aget ^objects (.-anchor rt) 0)
+        run (processing-run*)
+        e (or (current-world) home (throw (released-ex)))]
+    (when-not (identical? (.-family rt) (g e rw/W-FAMILY))
+      (throw (invalid-ex :lineage "sub: the router belongs to an unrelated family" {:op :sub})))
+    (let [[st] (router-cell rt)]
+      (case st
+        :refused (throw (released-ex))
+        :pending (cond run (throw (unbound-ex :sub))
+                       (not (same-id? (g e rw/ID) (.-creator rt))) (throw (lineage-ex nil))
+                       (holding-gate?) (throw (b7-ex :sub))
+                       :else (do (host-call! (or home (throw (released-ex))) (fn [] nil))
+                                 (when (= :refused (first (router-cell rt))) (throw (released-ex)))))
+        nil))
+    (let [rid (second (router-cell rt))]
+      (when-not (inherited-id? e (.-creator rt) rid) (throw (lineage-ex nil)))
+      (if run
+        (when (valid-run)
+          (body-released!)
+          ;; §3: R leaves W-ROUTERS only once no `Router` holds it
+          (when-not (contains? (g e rw/W-ROUTERS) rid) (throw (released-ex)))
+          (next-at! run)
+          (router-sub-item! e rid topic (fn [d] (s! d rw/HANDLES 0) (handle! e d))))
+        (let [w (require-creation-world :sub e)
+              h (top-handle w :deferred)]
+          (admitting w
+                     #(gated w
+                             (cond
+                               (or (host-released? w) (not (contains? (g w rw/W-ROUTERS) rid)))
+                               (do (top-refused! w h)
+                                   (refuse! w [:router-sub rid 0 :refused]))
+                               (host-sealed? w) (router-sub-sealed! w rid (fn [d] (bind-handle! h d) h))
+                               :else (router-sub-item! w rid topic (fn [d] (bind-handle! h d) h)))))
+          h)))))
 
 ;; ---------------------------------------------------------------------------
 ;; World state (M6 R1): application data of a world, outside the reactive
@@ -8677,13 +9108,8 @@
       (when (pred (anth l i)) (hs/remove-at! l i))
       (recur (dec i)))))
 
-(defn- retire-local!
-  "Z#77 T28 `[:retire-local]`, at a fork's first gate entry: the fork-local
-   runs it inherited (W-RETIRE) are removed without running anything: no
-   slice, finalizer, cleanup slice, host callback, resource fire or
-   acknowledgement, timer re-arm. A task without a result fails with
-   :org.replikativ.spindel.core/forked (fork-local), which its inherited waiters receive; the run
-   scopes close with the sources they own (Z#18). Everything else stays."
+(defn- retire-local-runs!
+  "`retire-local!` up to its item."
   [w]
   (let [rs (into [] (comp (mapcat vals) (map #(rv w %))) (g w rw/W-RETIRE))
         ids (into #{} (map id-of) rs)
@@ -8736,9 +9162,19 @@
       (doseq [r rs] (finish-task! w (rv w (g r rw/R-OF)) ex true)))
     ;; T13: the runs retire, their scopes close with their sources (Z#18)
     ;; and go, and the tasks complete (C1c)
-    (doseq [r rs] (retire! w r))
-    (commit! w [:retire-local])
-    (maybe-complete! w)))
+    (doseq [r rs] (retire! w r))))
+
+(defn- retire-local!
+  "Z#77 T28 `[:retire-local]`, at a fork's first gate entry: the fork-local
+   runs it inherited (W-RETIRE) are removed without running anything: no
+   slice, finalizer, cleanup slice, host callback, resource fire or
+   acknowledgement, timer re-arm. A task without a result fails with
+   :org.replikativ.spindel.core/forked (fork-local), which its inherited waiters receive; the run
+   scopes close with the sources they own (Z#18). Everything else stays."
+  [w]
+  (holding-supply w #(retire-local-runs! w))
+  (commit! w [:retire-local])
+  (maybe-complete! w))
 
 (defn- new-resource!
   "T17: an outstanding resource owned by `r`, with `at = R.effect-index`."
@@ -9649,14 +10085,23 @@
                     (mapcat (fn [r] (when-let [ss (g r rw/R-SCOPES)]
                                       (map #(rv w (anth ss %)) (range (acount ss))))))
                     (sort-by id-of))]
-    (close-scope! w (rv w (g w rw/W-ROOT)) cleanup)
-    (doseq [sc scopes]
-      (when (and (g sc rw/S-OPEN) (= :explicit (g sc rw/S-KIND))
-                 (not (when-let [r (scope-run w sc)] ((:keep? cleanup) r))))
-        (close-scope! w sc cleanup)))
-    (doseq [r runs]
-      (when-not ((:done? cleanup) r)
-        (cancel! w (rv w r) :org.replikativ.spindel.core/cancelled)))))
+    ;; §5: the close obligations run here see the phase :release (W-PHASE),
+    ;; also through a run that retires at once inside this extent
+    (let [prev (g w rw/W-PHASE)]
+      (s! w rw/W-PHASE :release)
+      (try
+        (holding-supply
+         w
+         #(do
+            (close-scope! w (rv w (g w rw/W-ROOT)) cleanup)
+            (doseq [sc scopes]
+              (when (and (g sc rw/S-OPEN) (= :explicit (g sc rw/S-KIND))
+                         (not (when-let [r (scope-run w sc)] ((:keep? cleanup) r))))
+                (close-scope! w sc cleanup)))
+            (doseq [r runs]
+              (when-not ((:done? cleanup) r)
+                (cancel! w (rv w r) :org.replikativ.spindel.core/cancelled)))))
+        (finally (s! w rw/W-PHASE prev))))))
 
 (defn- release-world*
   "T21 inside `w`'s gate. Also the owner-close release of a fork (F2)."
@@ -9716,17 +10161,26 @@
       ;; the copies this world made)
         (if-let [reg (g w rw/W-REG)]
           (doseq [x0 (vec (hs/mvals reg))]
-            (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x0 rw/TYPE))
+            (when (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-ROUTER} (gl x0 rw/TYPE))
               (if (inherited-row? w x0)
                 (when (zero? (gl x0 rw/REFS)) (aadd! (g w rw/W-RQ) x0))
                 (when (pos? (gl x0 rw/HANDLES))
                   (let [x (rv w x0)]
                     (s! x rw/HANDLES 0)
                     (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x)))))))
-          (doseq [x (vals (g w rw/W-FWD))]
-            (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE} (gl x rw/TYPE))
-                       (zero? (gl x rw/REFS)) (not (g x rw/REMOVED)))
-              (aadd! (g w rw/W-RQ) x))))
+          (do (doseq [x (vals (g w rw/W-FWD))]
+                (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-ROUTER} (gl x rw/TYPE))
+                           (zero? (gl x rw/REFS)) (not (g x rw/REMOVED)))
+                  (aadd! (g w rw/W-RQ) x)))
+              ;; §3: routers are found through W-ROUTERS, in production too;
+              ;; an own router's `Router` allowances are revoked as handles are
+              (doseq [x0 (vals (g w rw/W-ROUTERS))]
+                (if (inherited-row? w x0)
+                  (when (zero? (gl x0 rw/REFS)) (aadd! (g w rw/W-RQ) x0))
+                  (when (pos? (gl x0 rw/HANDLES))
+                    (let [x (rv w x0)]
+                      (s! x rw/HANDLES 0)
+                      (when (zero? (gl x rw/REFS)) (aadd! (g w rw/W-RQ) x))))))))
         (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
           ;; the observer runs once the transition is complete (released)
           (mark-released! w)
@@ -9750,7 +10204,7 @@
   (when (g w rw/W-MBASE) (s! w rw/W-MBASE {}))
   (when-let [reg (g w rw/W-REG)]
     (doseq [x (vec (hs/mvals reg))]
-      (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-RES} (gl x rw/TYPE)) (inherited-row? w x))
+      (when (and (#{rw/T-COMP rw/T-TASK rw/T-SOURCE rw/T-RES rw/T-ROUTER} (gl x rw/TYPE)) (inherited-row? w x))
         (hs/mdel! reg (g x rw/ID)))))
   (s! w rw/W-LINEAGE (doall (map (fn [[a cut]] [a cut]) (g w rw/W-LINEAGE))))
   (when (g w rw/W-UNBORN)
@@ -9794,6 +10248,7 @@
     (lt/locked #(do (s! w rw/W-META-CLOSED true)
                     (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))))
     (s! w rw/W-ATOMS {})
+    (s! w rw/W-ROUTERS nil)
     (lt/unregister-world! (g w rw/W-FAMILY) (g w rw/ID))))
 
 (defn ^:no-doc open-scope!
@@ -10038,6 +10493,9 @@
      (s! c rw/W-UNBORN false)
      (s! c rw/W-SHUT nil)
      (s! c rw/W-PUB-WORLD nil)
+     (s! c rw/W-PHASE nil)                    ; §5: never inherited
+     (s! c rw/W-SUPPLY nil)
+     (s! c rw/W-SUPPLY-HOLD nil)
      (s! c rw/W-WATCHES (lt/index))
      (s! c rw/W-SWEEP-PENDING (hs/flag false))
      (s! c rw/W-META-CLOSED false)

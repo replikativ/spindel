@@ -85,9 +85,20 @@
                          (filter #(identical? row (canon (f (canon %) rw/E-ACT))) (f x rw/C-INS)))
                        (filter #(and % (== rw/EK-WAIT (long (f (canon %) rw/E-KIND)))) (f row rw/A-MEMBERS))))
     rw/T-SCOPE (concat (some-> (f row rw/S-PARENT) list)
-                       (keep #(f (canon %) rw/K-RUN) (hs/mvals (f row rw/S-TASKS))))
-    rw/T-TASK (some-> (f row rw/K-RUN) list)
+                       (keep #(f (canon %) rw/K-RUN) (hs/mvals (f row rw/S-TASKS)))
+                       ;; §4.3: a pending close obligation retains its router
+                       (vals (f row rw/S-OBLIG)))
+    ;; a router's worker retains it while the obligation is registered (the
+    ;; only registration of a computation's router)
+    rw/T-TASK (concat (some-> (f row rw/K-RUN) list)
+                      (some->> (f row rw/K-ROUTER) (hs/mget *reg*) list))
     rw/T-EDGE [(f row rw/E-DEBTOR)]
+    ;; R -> its control and topic streams and pending replies (until the
+    ;; transition), and T (until R is removed)
+    rw/T-ROUTER (concat (some-> (f row rw/RT-CTL) list)
+                        (vals (f row rw/RT-TOPICS))
+                        (f row rw/RT-PENDING)
+                        (some-> (f row rw/RT-T) list))
     nil))
 
 (defn- successors [row] (map canon (successors* row)))
@@ -124,7 +135,7 @@
                      (concat armed (map canon (f w rw/W-DORMANT))))
            zid))])))
 
-(declare live*)
+(declare live* held?)
 
 (defn live
   "The least set containing the roots and closed under `successors`."
@@ -138,6 +149,8 @@
                      (filter #(and (== rw/T-SCOPE (t %)) (= :explicit (f % rw/S-KIND)) (f % rw/S-OPEN)) reg)
                      (map first (vals (f w rw/W-PINS)))
                      (savepoint-roots w)
+                     ;; §4.3: a router its `Router` values hold (an allowance)
+                     (filter #(and (== rw/T-ROUTER (t %)) (held? w %)) reg)
                       ;; observe edges, and host awaits (pending host promises)
                      (filter #(and (== rw/T-EDGE (t %))
                                    (let [k (long (f % rw/E-KIND))]
