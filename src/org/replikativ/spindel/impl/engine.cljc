@@ -6855,11 +6855,8 @@
 
 (defn ^:no-doc observe!
   "T8: `cb` receives (value err?) with its newest pending result. Returns an
-   unobserve fn. `cb` may run on any thread that submits to
-   the world (a drainer, or a host thread whose call combined inline, H1),
-   including one that then blocks on its own reply: it must not wait for a
-   host thread to progress past a submission to this world, but may wait
-   for engine progress (spec §5.0, callback threads)."
+   unobserve fn. `cb` runs under the gate, while the world is
+   processing (H3): it must not block (B7; spec §5.0, callback threads)."
   [h cb]
   (require-handle :observe h)
   (let [w (world-of h)
@@ -7430,11 +7427,8 @@
 (defn ^:no-doc value-async
   "T22/H3: demands `h` through a host wait edge and calls `(cb v err?)` once
    it settles. Returns a fn that withdraws the wait (host-unawait).
-   `cb` may run on any thread that submits to
-   the world (a drainer, or a host thread whose call combined inline, H1),
-   including one that then blocks on its own reply: it must not wait for a
-   host thread to progress past a submission to this world, but may wait
-   for engine progress (spec §5.0, callback threads)."
+   `cb` runs under the gate, while the world is
+   processing (H3): it must not block (B7; spec §5.0, callback threads)."
   [h cb]
   (require-handle :value-async h)
   (let [w (world-of h)
@@ -8273,11 +8267,11 @@
    terminal close is published (H2: completion is announced only by the
    publication; a discarded unborn instance at its discard, E4); at once if
    it is. Accepted after release. Returns a fn
-   that withdraws it. `cb` may run on any thread that submits to
-   the world (a drainer, or a host thread whose call combined inline, H1),
-   including one that then blocks on its own reply: it must not wait for a
-   host thread to progress past a submission to this world, but may wait
-   for engine progress (spec §5.0, callback threads)."
+   that withdraws it. `cb` is an after-gate action: it runs on the
+   thread that unlocks the gate where it became due (a drainer, or a host
+   thread whose operation combined inline there, H1). It must not wait for
+   any host thread to make progress, since it may be running on that
+   thread; it may wait for engine progress (spec §5.0, callback threads)."
   [w cb]
   (require-body!)
   (require-world :on-complete w)
@@ -8364,8 +8358,8 @@
       (require-world :await-complete w)
       (if (announced? w)
         ;; completion is announced (in the engine lane by the terminal
-        ;; publication, after the report, the verify commit and the owner
-        ;; acknowledgement, or at an unborn instance's discard, E4; a
+        ;; publication, after the report and the verify commit, before the
+        ;; owner acknowledgement, or at an unborn instance's discard, E4; a
         ;; volatile read): no registration, no item, no drain needed (an
         ;; executor this thread occupies may be the one the drain would
         ;; need). W-COMPLETE is not enough: it is set under the gate before
@@ -8391,11 +8385,11 @@
    once if it is, or if its world is complete (a task that never runs again,
    as in an unborn instance, is abandoned with its world). Makes no row, edge
    or handle; accepted after release. Returns a fn that withdraws it.
-   `cb` may run on any thread that submits to
-   the world (a drainer, or a host thread whose call combined inline, H1),
-   including one that then blocks on its own reply: it must not wait for a
-   host thread to progress past a submission to this world, but may wait
-   for engine progress (spec §5.0, callback threads)."
+   `cb` is an after-gate action: it runs on the
+   thread that unlocks the gate where it became due (a drainer, or a host
+   thread whose operation combined inline there, H1). It must not wait for
+   any host thread to make progress, since it may be running on that
+   thread; it may wait for engine progress (spec §5.0, callback threads)."
   [h cb]
   (require-body!)
   (admit-kind! h :join)
@@ -9420,11 +9414,11 @@
 
 (defn ^:no-doc observe-close!
   "Call cb with the ordered report when the target completes. Returns a
-   withdrawal. `cb` may run on any thread that submits to
-   the world (a drainer, or a host thread whose call combined inline, H1),
-   including one that then blocks on its own reply: it must not wait for a
-   host thread to progress past a submission to this world, but may wait
-   for engine progress (spec §5.0, callback threads)."
+   withdrawal. `cb` is an after-gate action: it runs on the
+   thread that unlocks the gate where it became due (a drainer, or a host
+   thread whose operation combined inline there, H1). It must not wait for
+   any host thread to make progress, since it may be running on that
+   thread; it may wait for engine progress (spec §5.0, callback threads)."
   [op cb]
   (require-body!)
   (when-not (and (instance? CleanupOperation op) (.-close-result ^CleanupOperation op))

@@ -1208,17 +1208,19 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       whose completion is announced (`await-complete`, which reads the
       announcement below), or a task of a completed world
       (`await-joined`).
-    - **Callback threads (contract).** A world's after-gate user actions
-      run on the thread that unlocks its gate. That is either a drainer or
-      a host thread whose submission combined inline (`host!`,
-      `send-world!`, `value`, `host-call!` and the two-world calls; H1). A
-      callback may therefore run on any thread that submits to its world,
-      including one that then blocks on its own reply. A callback must not
-      wait for a host thread to progress past a submission to the
-      callback's world, since that thread may be the one running it. It
-      may wait for engine progress (a reply, a completion), subject to the
-      capacity contract. `await-complete` and `await-joined` register
-      without inline turns, so a thread waiting there runs no callbacks.
+    - **Callback threads (contract).** Callbacks delivered under a gate
+      (H3: `observe!`, `value-async`, ...) run while the world is
+      processing and must not block (B7). After-gate actions
+      (`on-complete`, `observe-close!`, `on-joined`, `on-cancel!` hooks,
+      offload and op starts, ...) run after the unlock of the gate where
+      they became due, on the thread that unlocks it. That is a drainer,
+      or any host thread whose operation combined inline there (`host!`,
+      `send-world!`, `value`, `host-call!`, the two-world calls; H1). An
+      after-gate action must not wait for any host thread to make
+      progress, since it may be running on that thread. It may wait for
+      engine progress (a reply, a completion), subject to the capacity
+      contract. `await-complete` and `await-joined` register without
+      inline turns, so a thread waiting there runs no callbacks.
     - **Contract (completion is announced only after the terminal
       publication).** A world's complete mark is set under its gate once
       its runs, cleanup and owned worlds have retired, and on its own it
