@@ -3984,39 +3984,75 @@
   [_w h]
   (some-> (aget ^objects (.-cell ^Handle h) 3) carrier-gen))
 
+(defn- verify-stamp!
+  "Verify mode: the next stamp of family `fam`'s handle-event counter, taken
+   inside the cell monitor of the event it orders; nil otherwise."
+  [fam]
+  (when-let [n (:stamps fam)]
+    #?(:clj (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong n) :cljs (vswap! n inc))))
+
 (defn- pending-registry
   "S5: what was derived from one creation while its item is queued, flat:
    the refs taken (`handle-ref`; their cells receive the row) and the
    aliases resolved (`pending-alias`; held weakly, each bound), from the
-   creation's handle or from any alias of it, at any depth. [row ref-cells
-   aliases]: `publish-pending!` sets the row once and drops the entries.
-   Its own monitor orders every registration against the publication: an
-   entry registered before it is published, one after it sees the row. It
-   references no handle cell (a ref must not retain the creation's handle,
-   whose carrier ends the generation)."
+   creation's handle or from any alias of it, at any depth. [state row
+   ref-cells aliases], a state machine under its own monitor: :pending
+   registers entries; the creating item moves it once, to :published
+   (`publish-pending!`: the row, the generation installed before it) or to
+   :refused (`refuse-pending!`), and drops the entries. An entry registered
+   before is published, or refused; one after sees the row, or the refusal.
+   It references no handle cell (a ref must not retain the creation's
+   handle, whose carrier ends the generation)."
   []
-  (object-array 3))
+  (doto (object-array 4) (aset 0 :pending)))
 
 (defn- register-pending!
-  "Registers `entry` in slot `i` of registry `reg` (1: a ref cell, 2: a
-   weak alias), unless the row was published: then the row."
+  "Registers `entry` in slot `i` of registry `reg` (2: a ref cell, 3: a
+   weak alias) while it is pending. Published: the row, whose generation
+   the caller joins. Refused: fails as the creation was refused (T21,
+   :org.replikativ.spindel.core/released)."
   [^objects reg i entry]
   (rw/locking-row reg
-                  (or (aget reg 0)
-                      (do (aset reg i (conj (or (aget reg i) []) entry)) nil))))
+                  (case (aget reg 0)
+                    :pending (do (aset reg i (conj (or (aget reg i) []) entry)) nil)
+                    :published (aget reg 1)
+                    :refused (throw (released-ex)))))
 
 (defn- publish-pending!
-  "The creation commits `row`: published to registry `reg`, under its
-   monitor; every registered ref receives it. Returns the registered
-   aliases (weak), which the caller binds, one after another."
-  [^objects reg row]
+  "The creating item commits `row`, whose generation is installed (its
+   `HREF`): in one step under registry `reg`'s monitor, the row goes to the
+   creation's handle cell (under its monitor, with the verify-mode stamp of
+   family `fam`), to the registry and to every registered ref. Returns
+   [stamp aliases]: the registered aliases (weak), which the caller binds."
+  [^objects reg ^objects cell row fam]
   (rw/locking-row reg
-                  (aset reg 0 row)
-                  (doseq [^objects ref-cell (aget reg 1)] (aset ref-cell 0 row))
-                  (let [aliases (aget reg 2)]
-                    (aset reg 1 nil)
-                    (aset reg 2 nil)
-                    aliases)))
+                  (let [st (rw/locking-row cell (aset cell 0 row) (verify-stamp! fam))]
+                    (aset reg 0 :published)
+                    (aset reg 1 row)
+                    (doseq [^objects ref-cell (aget reg 2)] (aset ref-cell 0 row))
+                    (let [aliases (aget reg 3)]
+                      (aset reg 2 nil)
+                      (aset reg 3 nil)
+                      [st aliases]))))
+
+(defn- refuse-pending!
+  "The creating item was refused: registry `reg` is :refused for good and
+   drops its entries. The refs and aliases taken before stay unbound; later
+   derivations fail (`register-pending!`)."
+  [^objects reg]
+  (rw/locking-row reg
+                  (aset reg 0 :refused)
+                  (aset reg 2 nil)
+                  (aset reg 3 nil)))
+
+(defn- ref-row
+  "The row ref cell `cell` names; nil while its creation is pending. A
+   pending ref's slot is set by the publication, so it is read under the
+   registry's monitor: the row's generation is installed before."
+  [^objects cell]
+  (if (== 1 (alength cell))
+    (aget cell 0)
+    (rw/locking-row (aget cell 1) (aget cell 0))))
 
 (defn- top-handle
   "A handle returned before its creating item commits (H1). `kind`, when
@@ -4034,13 +4070,6 @@
      (when-let [es (:handle-events (g w rw/W-FAMILY))]
        (swap! es conj [:h-create (intern-handle! (g w rw/W-FAMILY) h)]))
      h)))
-
-(defn- verify-stamp!
-  "Verify mode: the next stamp of family `fam`'s handle-event counter, taken
-   inside the cell monitor of the event it orders; nil otherwise."
-  [fam]
-  (when-let [n (:stamps fam)]
-    #?(:clj (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong n) :cljs (vswap! n inc))))
 
 (defn- handle-event!
   "Verify mode: appends `event` to family `fam`'s handle events."
@@ -4068,8 +4097,10 @@
 (defn- top-refused!
   "The creating item of top handle `h` was refused (admitted before T21,
    processed after it): `h` stays unbound for good (verify mode: its
-   creation is marked refused, `[:h-refused hid stamp]`)."
+   creation is marked refused, `[:h-refused hid stamp]`). Its registry is
+   refused: the refs and aliases derived from it fail from then on."
   [w h]
+  (refuse-pending! (:pending (aget ^objects (.-cell ^Handle h) 2)))
   (when (logging? w)
     (let [^Creation c (creation! h)
           ;; the stamp and the mark together, under the record's monitor,
@@ -4110,23 +4141,23 @@
   [h row]
   (let [w (anchor-world h)
         ^objects cell (.-cell ^Handle h)
+        ;; the generation before the row: whoever finds the row joins it
+        c (new-gen! w row 1)
+        gen (carrier-gen c)
         ;; verify mode: the binding's stamp (§4.4), ordered against command
         ;; probes by the cell monitor
-        st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (handle-family h)))]
+        [st aliases] (publish-pending! (:pending (aget cell 2)) cell row (handle-family h))]
     (when st
       (handle-event! (handle-family h) [:h-bind (intern-handle! (handle-family h) h) st (rw/creator row) (id-of row)]))
-    (let [aliases (publish-pending! (:pending (aget cell 2)) row)
-          _ (attach-watch-token! w cell row)
-          c (new-gen! w row 1)
-          gen (carrier-gen c)]
-      (doseq [a aliases]
-        (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))
-      (when-not (rw/locking-row cell
-                                (when (identical? unbound-slot (aget cell 3))
-                                  (aset cell 3 c)
-                                  true))
-        (when (gen-spend! gen)
-          (hs/mpsc-add! (g w rw/W-INGRESS) (fn [] (gen-drop! w gen))))))))
+    (attach-watch-token! w cell row)
+    (doseq [a aliases]
+      (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))
+    (when-not (rw/locking-row cell
+                              (when (identical? unbound-slot (aget cell 3))
+                                (aset cell 3 c)
+                                true))
+      (when (gen-spend! gen)
+        (hs/mpsc-add! (g w rw/W-INGRESS) (fn [] (gen-drop! w gen)))))))
 
 (defn- inherited-id?
   "Whether an entity was created here or in an ancestor before the fork cut.
@@ -6897,7 +6928,8 @@
           h (top-handle w :link)]
       (gated w
              (if (host-released? w)
-               (refuse! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0])
+               (do (top-refused! w h)
+                   (refuse! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0]))
                (let [x (row-of (new-link! w [nil nil nil nil 0] h))]
                  (commit! w [:create-link-top (g (rv w (g w rw/W-ROOT)) rw/ID) (handle-id h)])
                  (end-link! w x))))
@@ -7564,7 +7596,7 @@
           bound (aget cell 0)
           reg (when-not bound (:pending (aget cell 2)))
           ref-cell (when-not bound (object-array [nil reg (pending-creation h)]))
-          row (or bound (register-pending! reg 1 ref-cell))]
+          row (or bound (register-pending! reg 2 ref-cell))]
       (if row
         (Ref. (object-array [(rw/origin row)]) (handle-family h) (rw/creator row))
         ;; the creating world's ID: a pending ref resolves only there (S5)
@@ -7595,15 +7627,17 @@
    family exists already, so it can never inherit it (a fork's cut precedes
    the row's ID, an ancestor never inherits). There the alias is unbound,
    like the creation's own handle (H2), registered with the creation, and is
-   bound when the item commits (`bind-handle!`), or at once if it did."
+   bound when the item commits (`bind-handle!`), or at once if it did. A
+   refused creation fails first, wherever: its world may be gone."
   [w reg ^Creation creation creator]
+  (when (identical? :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex)))
   (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil)))
   (let [h (top-handle w nil reg)]
     (when creation
       (aset ^objects (.-cell ^Handle h) 2 {:pending reg :creation creation})
       ;; verify mode: the alias names its creation (§4.4)
       (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-handle! (g w rw/W-FAMILY) h) (.-hid creation)]))
-    (when-let [row (register-pending! reg 2 (hs/weak h))]
+    (when-let [row (register-pending! reg 3 (hs/weak h))]
       (bind-alias! h row (g row rw/HREF)))
     h))
 
@@ -7620,7 +7654,7 @@
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
    (let [cell (.-cell ^Ref r)
-         x (aget ^objects cell 0)]
+         x (ref-row cell)]
      (require-inherited! w (.-family ^Ref r) x)
      (if x
        (alias! w (rw/origin x))
@@ -9272,12 +9306,15 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world w h)
-  (let [x (aget ^objects (.-cell ^Handle h) 0)]
+  ;; under the cell monitor: a pending creation's row is set there by its
+  ;; publication, after its generation is installed
+  (let [^objects cell (.-cell ^Handle h)
+        x (rw/locking-row cell (aget cell 0))]
     (require-inherited! w (handle-family h) x)
     (if x
       (alias! w (rw/origin x))
       ;; registered with the creation directly, never through `h`
-      (pending-alias w (:pending (aget ^objects (.-cell ^Handle h) 2)) (pending-creation h)
+      (pending-alias w (:pending (aget cell 2)) (pending-creation h)
                      (some-> (anchor-world h) id-of)))))
 
 (defn- publish-world!
