@@ -109,9 +109,35 @@
       (finally (stop)))))
 
 (deftest test-parallel-pure-children-one-shot
-  (let [runs (atom 0) outer (spin (swap! runs inc) (await (comb/parallel (spin (+ 1 2)) (spin (* 3 4)))))]
-    (dotimes [_ 3] (is (= [3 12] (h/result outer))))
-    (is (= 1 @runs))))
+  ;; observed: demand keeps outer non-idle, so its dep edges keep `parallel`
+  ;; and the children live across the reads (an idle outer would depend on
+  ;; the dropped `parallel` handle, see the next test)
+  (let [runs (atom 0) outer (spin (swap! runs inc) (await (comb/parallel (spin (+ 1 2)) (spin (* 3 4)))))
+        stop (core/observe! outer (fn [_ _]))]
+    (try
+      (dotimes [_ 3] (is (= [3 12] (h/result outer))))
+      (is (= 1 @runs))
+      (finally (stop)))))
+
+(deftest an-idle-cache-is-reused-while-its-debtor-is-retained
+  ;; spec §3.2-3.4: an idle computation retains none of its debtors; its
+  ;; result is validated from (debtor, version) at the next demand. A debtor
+  ;; its body created is kept by its handle alone: held, the second read
+  ;; reuses the cache (also across a GC); released, Rule R removes it and the
+  ;; read reruns the body (a fresh `parallel` and fresh children)
+  (doseq [[label release? runs-after] [[:held false 1] [:released true 2]]]
+    (let [runs (atom 0)
+          p (atom nil)
+          outer (spin (swap! runs inc)
+                      (let [par (comb/parallel (spin (+ 1 2)) (spin (* 3 4)))]
+                        (reset! p par)
+                        (await par)))]
+      (is (= [3 12] (h/result outer)))
+      (when release? (core/release! @p))
+      (System/gc)
+      (is (= [3 12] (h/result outer)))
+      (is (= runs-after @runs) (name label))
+      (is (some? @p) "the held handle is reachable until here"))))
 
 (deftest parallel-follows-a-child-back-to-its-first-value
   (let [s (core/signal 1) outer (spin (await (comb/parallel (spin (:new (track s))) (spin :other))))
