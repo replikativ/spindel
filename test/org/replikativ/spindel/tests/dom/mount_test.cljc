@@ -343,7 +343,12 @@
                               (el/p {:ref (fn [el]
                                             (when el
                                               (core/release-world! c)
-                                              (deref (future (render/unmount! @mp)) fx/wait-ms nil)
+                                              ;; parked behind this commit: it returns after the teardown
+                                              (future (render/unmount! @mp))
+                                              (loop [n 0]
+                                                (when (and (not= :unmount (:request @(.-state ^org.replikativ.spindel.dom.render.Mount @mp))) (< n 1000))
+                                                  (Thread/sleep 5)
+                                                  (recur (inc n))))
                                               cleanup))}
                                     "b"))))
                m (render/render! :container root (:discharge (mock/make-mock)) {:world c})]
@@ -352,3 +357,51 @@
            (is (not= :stuck (deref (future (end! c m s) :done) fx/wait-ms :stuck)))
            (is (= [false :census] (deref seen fx/wait-ms nil)) "the cleanup ran outside the gate")
            (is (= ::render/unmounted (render/await-revision m 99 fx/wait-ms)) "torn down"))))))
+
+#?(:clj
+   (deftest a-duplicate-request-returns-once-its-request-has-run
+     ;; while one unmount! runs a slow teardown cleanup on a live world, a
+     ;; second host caller: unmount! waits until the DOM is detached; stop!
+     ;; returns once the withdrawal ran, which precedes the cleanups
+     (doseq [[kind request! waits?] [[:unmount render/unmount! true]
+                                     [:stop render/stop! false]]]
+       (testing kind
+         (let [c (core/world)
+               in-cleanup (promise)
+               go (promise)
+               {:keys [discharge]} (mock/make-mock)
+               root (core/with-world c (spin (el/div {:ref (fn [el] (when el (fn [] (deliver in-cleanup true) (deref go fx/wait-ms nil))))} "x")))
+               m (render/render! :container root discharge {:world c})
+               _ (render/await-revision m 1 fx/wait-ms)
+               first-call (future (render/unmount! m))
+               _ (deref in-cleanup fx/wait-ms nil)
+               second-call (future (request! m)
+                                   [(mock/dom discharge :container) (:root @(.-state m))])]
+           (if waits?
+             (is (= :waiting (deref second-call 300 :waiting)) "not while the cleanup runs")
+             (is (= [[[:div {} "x"]] nil] (deref second-call fx/wait-ms :stuck)) "withdrawn, the DOM still there"))
+           (deliver go true)
+           (when waits?
+             (is (= [[] nil] (deref second-call fx/wait-ms :stuck)) "after the DOM is detached"))
+           (is (nil? (deref first-call fx/wait-ms :stuck)))
+           (core/release-world! c))))))
+
+#?(:clj
+   (deftest a-release-and-an-unmount-in-one-item-run-the-teardown-after-the-gate
+     ;; one host item releases its own world, then unmounts: the cleanup's
+     ;; synchronous call to another world is answered, not refused (B7)
+     (let [c (core/world)
+           other (core/world)
+           seen (promise)
+           root (core/with-world c
+                  (spin (el/div {:ref (fn [el]
+                                        (when el
+                                          (fn [] (deliver seen (try (core/host-call! other (fn [] :answered))
+                                                                    (catch Exception e (:reason (ex-data e))))))))}
+                                "x")))
+           m (render/render! :container root (:discharge (mock/make-mock)) {:world c})]
+       (render/await-revision m 1 fx/wait-ms)
+       (core/host-call! c (fn [] (core/release-world! c) (render/unmount! m)))
+       (is (= :answered (deref seen fx/wait-ms nil)))
+       (is (= :unmounted (render/phase m)))
+       (core/release-world! other))))

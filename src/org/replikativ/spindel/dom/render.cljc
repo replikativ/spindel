@@ -9,18 +9,18 @@
   delivery is committed or superseded, and after exhaustion the committed
   tree is the newest delivery.
 
-  Every lifecycle step runs under the world's gate: the flush, the
-  commit, a stop and a teardown. Once the world takes no host item
-  (released, or complete), a stop or teardown runs on the caller's thread.
-  Each transition is claimed by one swap of the mount's state, and its
-  user code runs after the claim with no lock held: a commit or deferred
-  flush claims :busy, a stop :stopped, a teardown :tearing-down. Each
-  claimed step ends in one unconditional epilogue that ends :busy and
-  takes the request slot. A stop or unmount asked for while the mount is
-  :busy is held there, claimed by the epilogue and run after the gate (an
-  after-gate action, never under it); a teardown runs once, by whichever
-  caller claims it, and every other request returns at once. A mount's
-  host state, never world state:
+  The flush, the commit and the deferred flush run under the world's
+  gate. Each transition is claimed by one swap of the mount's state, and
+  its user code runs after the claim with no lock held: a commit or
+  deferred flush claims :busy, a stop :stopped, a teardown :tearing-down.
+  Each claimed step ends in one unconditional epilogue that ends :busy and
+  takes the request slot. A stop or unmount is claimed under the gate (or,
+  once the world takes no host item, on the caller's thread) and runs
+  outside any gate: on the thread of a caller that holds none, otherwise
+  after the gate (`engine/after-gate!`). One asked for while the mount is
+  :busy is held in the request slot and claimed by the epilogue. A
+  teardown runs once, by whichever caller claims it. A mount's host
+  state, never world state:
 
   - :anchor   the world's anchor: it reaches the world until the world
               completes, so a retained mount keeps no completed world
@@ -40,6 +40,8 @@
               is still queued
   - :deferred the queued deferred setups [{:addr :f :el}], in enqueue order
   - :next :posted?  the stored delivery and whether a flush is posted
+  - :withdrawn :torn-down  (JVM) promises delivered once the withdrawal
+              and the teardown have run, also when they throw; nil on CLJS
   - :rev      an atom {:revision n :deferred n :waiters [...]}: the
               committed render revision, bumped once per commit, the count
               of deferred flushes, and their waiters
@@ -215,7 +217,7 @@
    withdrawn (§4.3: one claim). When the revision is already reached or
    the mount already torn down, `cb` runs at once on the calling thread,
    before this returns; otherwise on the thread that commits the revision
-   or the teardown, under the world's gate. Returns a withdrawal, a fn of
+   (under the world's gate) or runs the teardown. Returns a withdrawal, a fn of
    no arguments: after it returns no delivery starts (one already started
    may finish), and the mount no longer holds `cb`. Withdrawing again does
    nothing."
@@ -362,7 +364,9 @@
    the root: the mount no longer holds the root's alias."
   [m]
   (let [[old _] (swap-vals! m assoc :unobserved? true :unobserve nil :root nil)]
-    (when-let [u (:unobserve old)] (u))))
+    (when-not (:unobserved? old)
+      (try (when-let [u (:unobserve old)] (u))
+           (finally #?(:clj (deliver (:withdrawn old) true)))))))
 
 (defn- teardown!
   "Unmounts (§3.5), after `request-step` claimed it: the phase is
@@ -370,6 +374,7 @@
    stop or unmount finds nothing to do. The waiters are settled with
    ::unmounted also when the discharge throws."
   [m]
+  #?(:clj (swap! m assoc :teardown-thread (Thread/currentThread)))
   (try
     (unobserve! m)
     (let [addrs (keys (:ledger @m))]
@@ -382,7 +387,9 @@
     (finally
       (swap! m assoc :ledger {} :current {} :current-vdom nil)
       (try (close-rev! (:rev @m))
-           (finally (swap! m assoc :phase :unmounted))))))
+           (finally
+             (swap! m assoc :phase :unmounted)
+             #?(:clj (deliver (:torn-down @m) true)))))))
 
 (defn- request-step
   "The transition a stop or unmount request (§3.5, addendum §3.8.4) makes
@@ -419,7 +426,17 @@
          (engine/after-gate! #(run-claim! m claim))
          (run-claim! m claim))))))
 
-(defn- request! [m kind] (transition! m #(request-step % kind)))
+(defn- request!
+  "A stop or unmount the mount asks for itself (a revocation, a refused
+   registration), under the gate: claimed now, run after the gate."
+  [m kind]
+  (transition! m #(request-step % kind) true))
+
+(defn- claim-request!
+  "Claims a stop or unmount (`request-step`): the claim to run, or nil."
+  [m kind]
+  (let [[old _] (swap-vals! m (comp first #(request-step % kind)))]
+    (second (request-step old kind))))
 
 (defn- end-busy-step
   "The end of the mount's user code: clears :busy and takes the request
@@ -808,38 +825,61 @@
     (try (engine/host-call! w #(if (engine/released? w) (throw (engine/released-ex)) (f)))
          (catch #?(:clj Throwable :cljs :default) t
            (if (released? t) (f) (throw t))))
-    (f))
+    (f)))
+
+(defn- await-request!
+  "JVM: a caller that holds no gate, other than the teardown's own thread,
+   returns once the request has run: after the withdrawal (stop) or the
+   teardown (unmount), also when another caller runs it or it was held.
+   On CLJS only a reentrant caller can see a stop or teardown in flight."
+  [m kind]
+  #?(:clj (let [s @m]
+            (when-not (or (engine/processing-world)
+                          (identical? (:teardown-thread s) (Thread/currentThread)))
+              (deref (if (= kind :unmount) (:torn-down s) (:withdrawn s)))))
+     :cljs nil)
   nil)
 
 (defn- request-from-host!
-  "A stop or unmount from `stop!`/`unmount!`. One that can no longer do
-   anything (after a teardown was claimed; a stop once stopped) returns at
-   once, without an item: a cleanup of the teardown, which runs after the
-   gate, may ask for it."
+  "A stop or unmount from `stop!`/`unmount!`: claimed in the world's item,
+   then run outside any gate (`engine/after-gate!`: at once on a caller
+   that holds none). One that can no longer do anything (after a teardown
+   was claimed; a stop once stopped) takes no item: a cleanup of the
+   teardown may ask for it."
   [m kind]
   (let [phase (:phase @m)]
     (when-not (or (contains? #{:tearing-down :unmounted} phase)
                   (and (= kind :stop) (= :stopped phase)))
-      (in-world! m #(request! m kind)))))
+      (when-let [claim (in-world! m #(claim-request! m kind))]
+        (engine/after-gate! #(run-claim! m claim)))))
+  (await-request! m kind))
 
 (defn stop!
-  "Ends the mount's updates and keeps its DOM. Runs under the world's gate;
-   asked for while the mount runs user code (a ref, a cleanup), it is held
-   until that code returns and then runs after the gate. Synchronous, as
-   `host-call!`: when it returns (nil), the stop has run or is held; the
-   JVM caller waits, and on CLJS a world that cannot run it at once refuses
-   with :not-synchronous."
+  "Ends the mount's updates and keeps its DOM: withdraws its observation.
+   Claimed under the world's gate, as `host-call!` (the JVM caller waits;
+   on CLJS a world that cannot run it at once refuses with
+   :not-synchronous), and run outside any gate. Asked for while the mount
+   runs user code (a ref, a cleanup), it is held until that code returns.
+   A caller that holds no gate returns (nil) once the withdrawal has run,
+   also when another caller's stop or teardown runs it or it was held. A
+   caller that holds a gate (user code of a world: a ref, a callback)
+   returns at once; its stop runs after that gate. On CLJS only such a
+   caller can see a stop in flight."
   [mount]
   (request-from-host! (state-of mount) :stop))
 
 (defn unmount!
   "Tears the mount down: its cleanups run and the container is cleared.
-   Runs under the world's gate; asked for while the mount runs user code,
-   it is held until that code returns and then runs after the gate.
-   Synchronous, as `host-call!`: when it returns (nil), the teardown is
-   complete, held, or (once the world takes no host item) running on the
-   thread that claimed it first; the JVM caller waits, and on CLJS a world
-   that cannot run it at once refuses with :not-synchronous."
+   Claimed under the world's gate, as `host-call!` (the JVM caller waits;
+   on CLJS a world that cannot run it at once refuses with
+   :not-synchronous), and run once, outside any gate, by the caller that
+   claims it. Asked for while the mount runs user code, it is held until
+   that code returns. A caller that holds no gate returns (nil) once the
+   teardown is complete, also when another caller runs it or it was held;
+   a throw of the teardown reaches the caller that ran it. A caller that
+   holds a gate (user code of a world), or a cleanup of the teardown
+   itself, returns at once; its teardown runs after that gate. On CLJS only
+   such a caller can see a teardown in flight."
   [mount]
   (request-from-host! (state-of mount) :unmount))
 
@@ -909,6 +949,7 @@
          _ (when (= :stream (known-kind w h)) (throw (stream-refusal)))
          a (engine/in-world w h)
          m (atom {:anchor (aget ^objects w rw/W-ANCHOR)
+                  :withdrawn #?(:clj (promise) :cljs nil) :torn-down #?(:clj (promise) :cljs nil)
                   :root a :container container
                   :phase :pending :request nil :busy false
                   :current-vdom nil :store (cache/new-store)
