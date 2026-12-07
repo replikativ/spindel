@@ -308,6 +308,48 @@
                             :when (not= [[path :gate nil] [path :done]] (vec mine))]
                         [:late-callback path (vec mine)])))))})
 
+(defn late-registration-merge-scenario
+  "A late registration through merge's second-gate re-entry: during a merge
+   (lo A, hi its fork B), A's watch calls `host!` on B (the held path, a
+   nested entry of B), and that item registers `observe-close!` of a
+   published report. The observer runs once, in the registering thread's
+   unlock batch: on that thread, after its gate (`holding-gate?` nil), not
+   later on a drainer."
+  [workers]
+  {:mode :delay
+   :setup (fn []
+            (let [seen (atom [])
+                  holding-gate? @#'engine/holding-gate?
+                  o (world workers)
+                  c (engine/fork! o)
+                  op (engine/close-world! o c)
+                  _ (engine/await-complete c)
+                  a (world workers)
+                  s (core/with-world a (core/signal 0))
+                  b (engine/fork! a {:mergeable? true})]
+              (core/write! (core/in-world b s) 7)
+              (engine/seal! b)
+              (add-watch s ::late
+                         (fn [& _]
+                           (swap! seen conj [:registering (Thread/currentThread)])
+                           (engine/host! b (fn []
+                                             (engine/observe-close!
+                                              op (fn [_] (swap! seen conj [:observer (Thread/currentThread) (holding-gate?)])))
+                                             nil))))
+              {:a a :b b :seen seen}))
+   :threads [(fn [{:keys [a b]}] (engine/merge! a b))]
+   :check (fn [{:keys [seen]} res]
+            (let [s @seen
+                  reg (some #(when (= :registering (first %)) (second %)) s)
+                  obs (filter #(= :observer (first %)) s)]
+              (cond-> []
+                (not= [:ok true] (res 0)) (conj [:merge (res 0)])
+                (not= 1 (count obs)) (conj [:observer-runs (count obs)])
+                (and (= 1 (count obs)) (not (identical? reg (second (first obs)))))
+                (conj [:observer-not-on-registering-thread (.getName ^Thread (second (first obs)))])
+                (and (= 1 (count obs)) (some? (nth (first obs) 2)))
+                (conj [:observer-under-gate]))))})
+
 (defn lanes-scenario
   "After-gate lanes: an item of A queues a send to B (engine lane: B's
    handoff) and a user callback (action lane) that waits for B's item. The
@@ -505,6 +547,7 @@
    :two (two-world-scenario nil)
    :two-1w (two-world-scenario 1)
    :late-registration (late-registration-scenario nil)
+   :late-registration-merge (late-registration-merge-scenario nil)
    :lanes (lanes-scenario nil)
    :lanes-1w (lanes-scenario 1)
    :release-queue-then-throw (assoc (release-scenario :queue-then-throw [:host :send]) :mode :delay)
@@ -561,6 +604,7 @@
 (defclean :two)
 (defclean :two-1w)
 (defclean :late-registration)
+(defclean :late-registration-merge)
 (defclean :lanes)
 (defclean :lanes-1w)
 (defclean :release-queue-then-throw)
