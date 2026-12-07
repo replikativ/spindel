@@ -3,6 +3,23 @@ version: 2.1
 orbs:
   tools: replikativ/clj-tools@0
 
+commands:
+  skip-unchanged-formal:
+    steps:
+      - run:
+          name: Skip on a branch whose formal/ and .circleci/ match its engine-v2 merge base
+          command: .circleci/skip-unchanged-formal.sh
+  restore-proof-cache:
+    steps:
+      - run:
+          # A new proof cache each month (and with each formal/deps.edn), so stale entries do
+          # not accumulate; the first run of a month proves everything from its tactics.
+          name: Proof cache epoch
+          command: date -u +%Y-%m > /tmp/proof-cache-epoch
+      - restore_cache:
+          keys:
+            - formal-proof-cache-v1-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-
+
 jobs:
   prepare:
     executor: tools/clojurecli
@@ -155,17 +172,66 @@ jobs:
           name: Check the macro ABI of an external CLJS consumer and run it advanced on Node
           command: bin/run-abi-cljs
 
+  # The formal checks run as five parallel jobs. formal-proofs-1 and -2 kernel-check the model
+  # and its proofs (formal/src, formal/proof), each namespace in one shard, its tactics run with
+  # no cache. formal and formal-replay run the formal tests (formal-replay: kernel-replay-test,
+  # formal: every other one) on the proofs loaded from the proof cache. formal-oracle runs the
+  # engine-log oracle. Together they check what `cd formal && clojure -M:test` and the oracle
+  # step checked in one job. See formal/test/spindel/ci.clj.
+  formal-proofs:
+    executor: tools/clojurecli
+    parameters:
+      shard:
+        type: integer
+    environment:
+      ANSATZ_PROOF_CACHE: /home/circleci/proof-cache
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - skip-unchanged-formal
+      - restore-proof-cache
+      - run:
+          name: Kernel-check proof shard << parameters.shard >> (formal/src, formal/proof)
+          command: cd formal && timeout 40m clojure -M:test:ci proofs << parameters.shard >>
+
   formal:
+    executor: tools/clojurecli
+    environment:
+      ANSATZ_PROOF_CACHE: /home/circleci/proof-cache
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - skip-unchanged-formal
+      - restore-proof-cache
+      - run:
+          name: Formal tests except kernel-replay-test, on the proofs from the proof cache
+          command: cd formal && timeout 40m clojure -M:test:ci tests -r '^(?!spindel\.kernel-replay-test$).*-test$'
+      - save_cache:
+          key: formal-proof-cache-v1-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-{{ .Revision }}
+          paths:
+            - /home/circleci/proof-cache
+
+  formal-replay:
+    executor: tools/clojurecli
+    environment:
+      ANSATZ_PROOF_CACHE: /home/circleci/proof-cache
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - skip-unchanged-formal
+      - restore-proof-cache
+      - run:
+          name: Kernel-replay certificates (kernel-replay-test), on the proofs from the proof cache
+          command: cd formal && timeout 40m clojure -M:test:ci tests -n spindel.kernel-replay-test
+
+  formal-oracle:
     executor: tools/clojurecli
     steps:
       - attach_workspace:
           at: /home/circleci/
       - run:
-          name: Formal model, proofs and engine-log oracle (formal/)
-          command: cd formal && timeout 40m clojure -M:test
-      - run:
           # One JVM for all oracle checks. The oracle loads the model (formal/src) only, not
-          # the proofs (formal/proof), which the step above has kernel-checked. The checks run
+          # the proofs (formal/proof), which formal-proofs-* kernel-check. The checks run
           # in order and the first divergence exits non-zero.
           # :families? runs two root families with colliding ids, interleaved, plus refused
           # cross-family operations, and replays each family's journal on its own.
@@ -224,7 +290,27 @@ workflows:
           context: docker-deploy
           requires:
             - tools/build
+      - formal-proofs:
+          name: formal-proofs-1
+          shard: 1
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal-proofs:
+          name: formal-proofs-2
+          shard: 2
+          context: docker-deploy
+          requires:
+            - tools/setup
       - formal:
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal-replay:
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal-oracle:
           context: docker-deploy
           requires:
             - tools/setup
@@ -242,7 +328,11 @@ workflows:
             - tools/cljstest
             - node-lifetime-gc
             - abi-cljs
+            - formal-proofs-1
+            - formal-proofs-2
             - formal
+            - formal-replay
+            - formal-oracle
       - tools/release:
           context:
             - github-token
