@@ -168,18 +168,36 @@
                   (range (max (count a) (count b))))))
         (distinct (concat (keys a) (keys b)))))
 
+(defn- without-handle-evidence
+  "A run without its §4.4 handle evidence: commit entries' :probe fields, a
+   handle-local refusal's handle, stamp and evidence, and the families'
+   handle events. Their identities and stamps are taken on host threads
+   too, in an order a schedule does not fix; the evidence pass checks
+   them, determinism does not compare them."
+  [run]
+  (let [entry (fn [e] (cond-> (dissoc e :probe)
+                        (= :refused-local (first (:item e))) (update :item #(subvec % 0 3))))
+        part (fn [r] (cond-> (dissoc r :handle-events)
+                       (:family r) (update :family (fn [fam] (into (empty fam) (map (fn [[k w]] [k (update w :log #(mapv entry %))])) fam)))))]
+    (if (:families run)
+      (update run :families (fn [fs] (into (empty fs) (map (fn [[k v]] [k (part v)])) fs)))
+      (part run))))
+
 (defn run-determinism-case [p schedule deadline]
   (try
-    (let [a (driver/run-program p schedule deadline)
-          b (driver/run-program p schedule deadline)
+    (let [a0 (driver/run-program p schedule deadline)
+          b0 (driver/run-program p schedule deadline)
           ;; The controlled programs produce no host UUIDs. The verification
           ;; log already interns opaque values. All engine IDs, including
-          ;; allocator and refusal snapshots, compare as recorded.
+          ;; allocator and refusal snapshots, compare as recorded; the
+          ;; handle evidence does not (`without-handle-evidence`).
+          a (without-handle-evidence a0)
+          b (without-handle-evidence b0)
           diff (when (not= a b)
                  (or (first-log-difference (run-logs a) (run-logs b))
                      (let [[left right] (data/diff a b)]
                        {:event :run :first left :second right})))]
-      (assoc a :commits (log-coverage (run-logs a))
+      (assoc a0 :commits (log-coverage (run-logs a))
              :failure (or (first (:failures a))
                           (first (:failures b))
                           (when diff (assoc diff :kind :determinism)))))
