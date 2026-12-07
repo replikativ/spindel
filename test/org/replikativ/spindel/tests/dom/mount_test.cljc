@@ -10,6 +10,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.render :as render]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.testing.dom :as mock]
             [org.replikativ.spindel.tests.dom.render-fixture :as fx]))
 
@@ -37,6 +38,8 @@
             (is (= [1 nil] ((juxt :computation :edge) (:rows-by-kind (diag/census p))))
                 "the parent's computation gains no demand")
             (is (pos? (:edge (:rows-by-kind (diag/census c)) 0)) "the fork's alias is observed")
+            ;; the parent's computation is counted only while it is reachable
+            #?(:clj (java.lang.ref.Reference/reachabilityFence root))
             (fx/unmount! env m)
             (core/release-world! c)))))))
 
@@ -305,6 +308,96 @@
            (is (= expected [r (render/phase m)]))
            (fx/unmount! env m)
            (when-not (or (identical? w (:w env)) (core/complete? w)) (core/release-world! w))))))))
+
+#?(:cljs
+   (deftest an-unmount-after-release-claims-on-the-caller
+     ;; R4.4 on CLJS: released, not yet complete (a cancellation finalizer
+     ;; waits on a timer), a world that is not inline admits no item: an
+     ;; unmount! from a fresh macrotask claims on the caller, as on the JVM,
+     ;; instead of refusing with :not-synchronous
+     (async done*
+            (let [done (fx/guard-done done*)
+                  w (core/world {:inline? false})
+                  mk (mock/make-mock)
+                  m (render/render! :container (core/with-world w (spin (el/div "x"))) (:discharge mk) {:world w})]
+              ;; the fork and the task are made in w's item (a world that is
+              ;; not inline answers no host call at once)
+              (core/send-world! w (fn []
+                                    (let [c (core/fork! w)
+                                          op (engine/cleanup-operation w c (fn [ok _] (js/setTimeout #(ok :ok) 200) nil))]
+                                      (core/with-world w
+                                        (core/task (try (core/sleep 100000) (finally (core/await-finalization op))))))))
+              ((fn step [n]
+                 (if (or (= :mounted (render/phase m)) (= n 100))
+                   (do (core/release-world! w)
+                       ((fn wait [k]
+                          (if (or (core/released? w) (= k 100))
+                            (do (is (and (core/released? w) (not (core/complete? w))) "between released? and complete?")
+                                (render/unmount! m)
+                                (is (= :unmounted (render/phase m)))
+                                (is (empty? (mock/dom (:discharge mk) :container)) "the DOM is detached")
+                                (done))
+                            (js/setTimeout #(wait (inc k)) 0)))
+                        0))
+                   (js/setTimeout #(step (inc n)) 0)))
+               0)))))
+
+#?(:cljs
+   (deftest a-falsy-discharge-throw-reaches-the-caller
+     ;; R5: T's outcome is tagged, so a thrown false or nil still reaches the
+     ;; waiting caller; it is published before the waiters are settled and
+     ;; before the phase reads :unmounted
+     (fx/each-world
+      (fn [env]
+        (doseq [thrown [false nil]]
+          (testing (pr-str thrown)
+            (let [m (fx/render! env (spin (el/div "x")))
+                  d (:discharge (:mock env))
+                  publish render/publish!
+                  seen (atom [])]
+              (render/on-revision m 9 (fn [_] (swap! seen conj [:waiter (render/phase m)])))
+              (mock/fail-when! d #(when (= :clear-container (:op %)) (throw thrown)))
+              (with-redefs [render/publish! (fn [mm o] (swap! seen conj [:publish (render/phase m)]) (publish mm o))]
+                (is (= [:thrown thrown] (try (render/unmount! m) [:returned]
+                                             (catch :default e [:thrown e])))))
+              (mock/fail-when! d nil)
+              (is (= [[:publish :tearing-down] [:waiter :tearing-down]] @seen))
+              (is (seq (mock/children d :container)) "the DOM stays attached")
+              (is (= :unmounted (render/phase m))))))))))
+
+#?(:clj
+   (deftest a-handoff-throw-stays-the-senders-own
+     ;; R5: the executor runs the unmount's submission inline once, so the
+     ;; engine drains on a fresh thread and the sender gets :executor. That
+     ;; drainer claims T, whose discharge throws, and hands the throw to the
+     ;; ticket before the sender handles :executor: the sender still gets
+     ;; :executor, and the discharge's throw is reported once and consumed
+     (let [inline-next (atom false)
+           ex (reify java.util.concurrent.Executor
+                (execute [_ r] (if (compare-and-set! inline-next true false)
+                                 (.run ^Runnable r)
+                                 (future (.run ^Runnable r)))))
+           w (core/world {:inline? false :executor ex})
+           {:keys [discharge]} (mock/make-mock)
+           m (render/render! :container (core/with-world w (spin (el/div "x"))) discharge {:world w})
+           reports (atom [])
+           retire @#'render/retire!
+           ticket (atom nil)]
+       (is (= :ok (render/await-revision m 1 fx/wait-ms)))
+       (mock/fail-when! discharge #(= :clear-container (:op %)))
+       (reset! inline-next true)
+       (with-redefs [render/report-teardown! #(swap! reports conj (ex-message %))
+                     render/retire! (fn [tk t]
+                                      (reset! ticket tk)
+                                      ;; the drainer's T is done first
+                                      (deref (:t-done @(.-state m)) fx/wait-ms nil)
+                                      (retire tk t))]
+         (is (= :executor (try (render/unmount! m) nil
+                               (catch Exception e (:reason (ex-data e))))))
+         (is (= ["mock discharge failure"] @reports) "reported once")
+         (is (= :gone (some-> @ticket deref)) "consumed, not left on the mount"))
+       (is (= :unmounted (render/phase m)))
+       (core/release-world! w))))
 
 #?(:clj
    (deftest an-interrupted-caller-leaves-the-teardown-to-its-item

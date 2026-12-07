@@ -470,25 +470,31 @@
            #?(:clj (deliver (:w-done old) true))
            (when (= :after-W (get-in old [:obs :T :st])) (dispatch! m :T))))))
 
+(defn- report-teardown!
+  "Reports a teardown's throw that no caller receives."
+  [ex]
+  (log/error :render/teardown-failed {:error ex}))
+
 (defn- publish!
-  "R5: T's throw goes to its claimant while the claimant still waits (its
-   ticket :waiting -> [::handed ex], before T is done), else it is
-   reported."
-  [m ex]
-  (when ex
-    (let [tk (get-in @m [:obs :T :tk])]
+  "R5: T's outcome, ::ok or {::failed thrown} (whatever was thrown, nil
+   and false too). A failure goes to its claimant while the claimant still
+   waits (its ticket :waiting -> [::handed thrown]), else it is reported."
+  [m outcome]
+  (when (map? outcome)
+    (let [ex (::failed outcome)
+          tk (get-in @m [:obs :T :tk])]
       (when-not (and tk (compare-and-set! tk :waiting [::handed ex]))
-        (log/error :render/teardown-failed {:error ex})))))
+        (report-teardown! ex)))))
 
 (defn- run-t!
   "T, the teardown (§3.5): the cleanups, all in the world captured once at
    its start (also when the world completes meanwhile), then the
-   discharge. A discharge that throws may leave the DOM attached. The
-   mount is then :unmounted and its waiters settled with ::unmounted; the
-   throw is published before T is done."
+   discharge. A discharge that throws may leave the DOM attached. Its
+   outcome is published first; then the waiters are settled with
+   ::unmounted, the phase is :unmounted and T is done."
   [m]
   (let [w (world m)
-        ex (volatile! nil)]
+        outcome (volatile! ::ok)]
     (try
       (let [addrs (keys (:ledger @m))]
         (cleanup-pass! m nil w)
@@ -498,13 +504,13 @@
               (disch/remove-element! discharge a))
             (clear-container! discharge container)
             (cache/reset-store! store))
-          (catch #?(:clj Throwable :cljs :default) t (vreset! ex t))))
+          (catch #?(:clj Throwable :cljs :default) t (vreset! outcome {::failed t}))))
       (finally
         (swap! m assoc :ledger {} :current {} :current-vdom nil :deferred [] :restore-pending [])
+        (publish! m @outcome)
         (try (close-rev! (:rev @m))
              (finally
                (swap! m (fn [s] (-> s (assoc :phase :unmounted) (assoc-in [:obs :T :st] :done))))
-               (publish! m @ex)
                #?(:clj (deliver (:t-done @m) true))))))))
 
 (defn- run-obligation!
@@ -889,15 +895,22 @@
   #?(:clj (deref (if (= slot :T) (:t-done @m) (:w-done @m)))
      :cljs nil))
 
+(defn- interrupt? [t] #?(:clj (instance? InterruptedException t) :cljs false))
+
 (defn- retire!
-  "A free caller leaves with throw `t` before its request completed: its
-   ticket :waiting -> :gone, so T reports a later throw. A ticket already
-   handed T's throw: that throw is the caller's."
+  "R5: a free caller leaves with throw `t` before its request completed:
+   its ticket becomes :gone, so T reports a later throw. A throw T already
+   handed it is consumed: an interrupted caller rethrows it (the interrupt
+   status set again); otherwise the caller's own throw (a handoff error)
+   wins and the handed one is reported."
   [tk t]
-  (let [[old _] (swap-vals! tk #(if (= :waiting %) :gone %))]
+  (let [[old _] (reset-vals! tk :gone)]
     (if (vector? old)
-      (do #?(:clj (when (instance? InterruptedException t) (.interrupt (Thread/currentThread))))
-          (throw (second old)))
+      (if (interrupt? t)
+        (do #?(:clj (.interrupt (Thread/currentThread)))
+            (throw (second old)))
+        (do (report-teardown! (second old))
+            (throw t)))
       (throw t))))
 
 (defn- call-claim!
@@ -905,12 +918,13 @@
    item of `w` (`host-call!`), then waits until its obligation is done and
    rethrows a throw T handed it. A world that admits no item (released,
    complete: `w` nil) has the caller claim directly, so the runs happen on
-   its own stack (`after-gate!` at once)."
+   its own stack (`after-gate!` at once); admission is checked before
+   CLJS refuses a world that cannot answer at once (:not-synchronous)."
   [m w kind]
   (let [tk (atom :waiting)
         slot (slot-of kind)]
     (try
-      (if (nil? w)
+      (if (or (nil? w) (engine/released? w))
         (claim-obligation! m kind tk)
         (try (engine/host-call! w #(claim-obligation! m kind tk))
              (catch #?(:clj Throwable :cljs :default) t
