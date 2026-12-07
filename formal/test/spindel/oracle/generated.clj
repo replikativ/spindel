@@ -77,7 +77,7 @@
               {:kind :model-replay :event op :world world :commit log-length :engine-pending pending? :model-pending model?})))
         pub-ops))
 
-(defn- replay-failure [family observations checked-step close-events pub-ops]
+(defn- replay-failure [family observations checked-step close-events pub-ops handle-events]
   (or
    (some (fn [[k {:keys [log from at]}]]
            (or (when (and from (not (nat-int? at)))
@@ -107,6 +107,7 @@
             model)
       (pub-op-failure model pub-ops)
       (oracle/check-close-events close-events family model)
+      (oracle/check-handle-evidence family handle-events)
       (when-let [obs (first (oracle/check-observations family model observations))]
         (assoc obs :kind :host-model :event (:field obs)))))))
 
@@ -115,10 +116,10 @@
       {:kind :tooling :event event :message (ex-message e) :data (ex-data e)}))
 
 (defn- check-family
-  [{:keys [family observations trace close-events pub-ops]} checked-step]
+  [{:keys [family observations trace close-events pub-ops handle-events]} checked-step]
   (let [allocation (allocator-trace family trace)]
     {:failure (or (:failure allocation)
-                  (replay-failure (:family allocation) observations checked-step close-events pub-ops))
+                  (replay-failure (:family allocation) observations checked-step close-events pub-ops handle-events))
      :commits (log-coverage family)}))
 
 (defn check-run
@@ -167,18 +168,36 @@
                   (range (max (count a) (count b))))))
         (distinct (concat (keys a) (keys b)))))
 
+(defn- without-handle-evidence
+  "A run without its §4.4 handle evidence: commit entries' :probe fields, a
+   handle-local refusal's handle, stamp and evidence, and the families'
+   handle events. Their identities and stamps are taken on host threads
+   too, in an order a schedule does not fix; the evidence pass checks
+   them, determinism does not compare them."
+  [run]
+  (let [entry (fn [e] (cond-> (dissoc e :probe)
+                        (= :refused-local (first (:item e))) (update :item #(subvec % 0 3))))
+        part (fn [r] (cond-> (dissoc r :handle-events)
+                       (:family r) (update :family (fn [fam] (into (empty fam) (map (fn [[k w]] [k (update w :log #(mapv entry %))])) fam)))))]
+    (if (:families run)
+      (update run :families (fn [fs] (into (empty fs) (map (fn [[k v]] [k (part v)])) fs)))
+      (part run))))
+
 (defn run-determinism-case [p schedule deadline]
   (try
-    (let [a (driver/run-program p schedule deadline)
-          b (driver/run-program p schedule deadline)
+    (let [a0 (driver/run-program p schedule deadline)
+          b0 (driver/run-program p schedule deadline)
           ;; The controlled programs produce no host UUIDs. The verification
           ;; log already interns opaque values. All engine IDs, including
-          ;; allocator and refusal snapshots, compare as recorded.
+          ;; allocator and refusal snapshots, compare as recorded; the
+          ;; handle evidence does not (`without-handle-evidence`).
+          a (without-handle-evidence a0)
+          b (without-handle-evidence b0)
           diff (when (not= a b)
                  (or (first-log-difference (run-logs a) (run-logs b))
                      (let [[left right] (data/diff a b)]
                        {:event :run :first left :second right})))]
-      (assoc a :commits (log-coverage (run-logs a))
+      (assoc a0 :commits (log-coverage (run-logs a))
              :failure (or (first (:failures a))
                           (first (:failures b))
                           (when diff (assoc diff :kind :determinism)))))

@@ -762,9 +762,9 @@
 (defn- split-families
   "The per-family parts of a run of `roots` (each root and its descendants are
    one family, whose world and row ids collide with the other families'): its
-   worlds, its commit trace, its close events, observations and publication
-   operations, and the handle ids of its worlds."
-  [roots root-of worlds family trace events-of observations pub-ops handles]
+   worlds, its commit trace, its close and handle events, observations and
+   publication operations, and the handle ids of its worlds."
+  [roots root-of worlds family trace events-of handle-events-of observations pub-ops handles]
   (let [label-root (into {} (map (fn [[k w]] [k (root-of w)])) worlds)
         mine? (fn [r k] (= r (label-root k)))]
     (into (sorted-map)
@@ -772,6 +772,7 @@
                  [r {:family (into (by-world) (filter #(mine? r (key %))) family)
                      :trace (into [] (comp (filter #(= r (:root %))) (map #(dissoc % :root))) trace)
                      :close-events (events-of (worlds r))
+                     :handle-events (handle-events-of (worlds r))
                      :observations (mapv (fn [cp]
                                            (-> cp
                                                (update :log-length #(into (by-world) (filter (fn [e] (mine? r (key e)))) %))
@@ -1000,8 +1001,9 @@
                                           @(:results state)))
               base {:failures @failures :decisions @(:decisions scheduler) :limits limits :outcomes outcomes}]
           (if (= [:root] roots)
-            (merge base {:family family :close-events (verify/close-events root) :observations [settled obs]
+            (merge base {:family family :close-events (verify/close-events root) :handle-events (verify/handle-events root)
+                         :observations [settled obs]
                          :trace (mapv #(dissoc % :root) @trace) :ids (handle-ids @(:handles state))
                          :pub-ops @(:pub-ops state)})
-            (assoc base :families (split-families roots root-of @worlds family @trace verify/close-events
+            (assoc base :families (split-families roots root-of @worlds family @trace verify/close-events verify/handle-events
                                                   [settled obs] @(:pub-ops state) @(:handles state)))))))))

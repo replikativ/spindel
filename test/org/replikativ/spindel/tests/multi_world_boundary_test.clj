@@ -86,7 +86,8 @@
           left (core/fork! r)
           s (core/with-world left (core/signal 0))
           right (core/fork! r)]
-      (is (= :lineage (in-body right (core/write! s 1))) "control: writes check lineage")
+      (is (false? (core/value (core/with-world right (task (core/write! s 1))) 3000 ::timeout))
+          "control: writes check lineage (a command refused in its item, §4.4)")
       (is (= :lineage (in-body right (add-watch s ::k (fn [& _])))))
       (is (= :lineage (in-body right (remove-watch s ::k)))))))
 
@@ -509,7 +510,9 @@
             s (core/with-world r (core/signal 0))
             c (core/fork! r {:owner r})
             hc (core/in-world c s)]
-        (is (= 1 (release-after-admission c #(core/write! hc 1))))
+        ;; the command's status (§4.4): refused during the call when the
+        ;; caller ran the item, undecided (nil) when another drainer did
+        (is (= (if inline? false nil) (release-after-admission c #(core/write! hc 1))))
         (is (= [[:write (row-id s)]] (mapv #(vec (take 2 (:item %))) (refused-entries c :write))))
         (is (= 0 (core/value s 1000 ::timeout)))))))
 
@@ -606,7 +609,8 @@
       (reset! s-call (future (reset! s-thread (Thread/currentThread)) (core/write! hc 1)))
       (is (deref s-admitted 5000 false) "S passed admission")
       (core/release-world! c)
-      (is (= 1 (deref @s-call 5000 ::timeout)))
+      ;; the write's status (§4.4): never committed (refused in its item)
+      (is (contains? #{false nil} (deref @s-call 5000 ::timeout)))
       (do
         (is (not @close-armed) "the close was forced")
         ;; the next turn drains S's item and tries again

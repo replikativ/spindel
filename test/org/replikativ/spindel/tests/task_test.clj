@@ -197,7 +197,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (engine/detach-to! (task (await d)) (engine/root-scope w))) :parent-done)]
+             t (task (let [c (task (await d))] (engine/detach-to! c (engine/root-scope w)) (reset! child c)) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
@@ -225,7 +225,7 @@
      (core/with-world w
        (let [d (core/deferred)
              child (atom nil)
-             t (task (reset! child (engine/detach-to! (task (await d)) (engine/root-scope w))) :parent-done)]
+             t (task (let [c (task (await d))] (engine/detach-to! c (engine/root-scope w)) (reset! child c)) :parent-done)]
          (is (= :parent-done (core/value t 1000 ::timeout)))
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
@@ -237,9 +237,9 @@
        (let [d (core/deferred)
              child (atom nil)
              t (task (let [c (task (await d))]
-                       (reset! child (core/detach! c))
-                       [(identical? c @child) (core/owned-task? c)]))]
-         (is (= [true false] (core/value t 1000 ::timeout)) "returns the task, which the creator no longer owns")
+                       (reset! child c)
+                       [(core/detach! c) (core/owned-task? c)]))]
+         (is (= [true false] (core/value t 1000 ::timeout)) "committed (§4.4); the creator no longer owns the task")
          (core/deliver! d :late)
          (is (= :late (core/value @child 1000 ::timeout)) "the detached child was not cancelled"))))))
 

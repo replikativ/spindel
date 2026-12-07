@@ -15,9 +15,9 @@
             ;; Sources created after a fork belong to a later basis: fork now.
             fresh-child (core/fork! (core/current-world))]
         (try
-          (is (= :v (core/deliver! (core/in-world fresh-child d) :v)))
+          (is (true? (core/deliver! (core/in-world fresh-child d) :v)))
           (let [cm (core/in-world fresh-child m)]
-            (is (nil? (core/post! cm :msg))) (is (nil? (cm :msg))))
+            (is (true? (core/post! cm :msg))) (is (true? (cm :msg))))
           (finally (core/release-world! fresh-child))))
       (finally (core/release-world! grandchild) (core/release-world! child)))))
 
@@ -34,7 +34,7 @@
           (is (thrown? Exception (core/post! (core/in-world w m) :msg)))
           (is (thrown? Exception ((core/in-world w m) :msg)))))
       (core/with-world left
-        (is (= 0 @a)) (is (= :v (core/deliver! d :v))) (is (nil? (m :msg))))
+        (is (= 0 @a)) (is (true? (core/deliver! d :v))) (is (true? (m :msg))))
       (finally (core/release-world! left) (core/release-world! right)))))
 
 ;; dropped: the old default :warn missing-state mode. the runtime always throws
