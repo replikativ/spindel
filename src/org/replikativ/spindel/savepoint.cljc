@@ -522,6 +522,16 @@
            (throw (seed-key-ex)))
          :else (throw (seed-key-ex))))))
 
+(defn- inert-named
+  "Keyword or symbol `k` rebuilt by `f` from its namespace and name, which
+   must be primitive strings (nil namespace allowed): on CLJS `(symbol nil
+   w)` keeps any object as its name."
+  [k f]
+  (let [ns (namespace k) n (name k)]
+    (if (and (string? n) (or (nil? ns) (string? ns)))
+      (f ns n)
+      (throw (seed-key-ex)))))
+
 (defn- inert-key
   "`k` rebuilt as inert data: fresh collections and symbols, no metadata at
    any level, numbers canonical by exact class; else ::invalid :seed-key.
@@ -535,8 +545,8 @@
       ;; exact types: on CLJS a subclass of Keyword or Symbol passes
       ;; keyword?/symbol? and could carry a world; strings and booleans
       ;; are primitives there (typeof)
-      (identical? c #?(:clj clojure.lang.Keyword :cljs Keyword)) (keyword (namespace k) (name k))
-      (identical? c #?(:clj clojure.lang.Symbol :cljs Symbol)) (symbol (namespace k) (name k))
+      (identical? c #?(:clj clojure.lang.Keyword :cljs Keyword)) (inert-named k keyword)
+      (identical? c #?(:clj clojure.lang.Symbol :cljs Symbol)) (inert-named k symbol)
       (or (string? k) (boolean? k)) k
       #?@(:clj [(instance? Number k) (inert-number k)]
           :cljs [(number? k) (if (js/isNaN k) (throw (seed-key-ex)) k)])

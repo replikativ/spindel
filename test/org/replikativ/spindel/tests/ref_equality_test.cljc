@@ -91,7 +91,8 @@
        (try
          (doseq [[label k] [["NaN" ##NaN]
                             ["NaN nested" [:k ##NaN]]
-                            #?@(:cljs [["a Keyword subclass" (keyword-subclass w)]])]]
+                            #?@(:cljs [["a Keyword subclass" (keyword-subclass w)]
+                                       ["a symbol named by a world" (symbol nil w)]])]]
            (is (= :seed-key (refused k)) label))
          (is (empty? @(.-seed-counts s)) "nothing counted")
          #?(:cljs (let [k (doto (keyword "x") (aset "world" w))]
