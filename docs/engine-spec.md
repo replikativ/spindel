@@ -970,7 +970,7 @@ the gate, with the run's bindings (B10) and the originating world.
   never starts and is acknowledged at once.
 - During start the op registers cancel hooks (`on-cancel!`); a registration
   after cancellation runs at once. Cancel runs each committed hook once, on the
-  executor.
+  executor, or on the dispatching thread when its submission fails (§5.0).
 - The first `resolve`/`reject` fires the resource (T18). It is acknowledged
   (T15) only when start has returned, every committed hook has returned and the
   op settled. Adapter precondition: settle only after the op's own host work
@@ -1323,9 +1323,29 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       register nothing when the outcome is already announced: a world
       whose completion is announced (`await-complete`, which reads the
       announcement below), or a task of a completed world
-      (`await-joined`). Blocking `value`, `host-call!` and the two-world
-      calls still combine inline (H1): their caller may run queued work and
-      its after-gate actions before it returns.
+      (`await-joined`).
+    - **Callback threads (contract).** Callbacks delivered under a gate
+      (H3: `observe!`, `value-async`) run while the world is processing
+      and must not block (B7). After-gate actions are dispatched after the
+      unlock of the gate where they became due, on the thread that unlocks
+      it: a drainer, or a host thread whose operation combined inline there
+      (`host!`, `value`, `host-call!`, the two-world calls; H1). A
+      registration queued as an item (`on-complete`; `on-joined` of a live
+      world's task) follows its target's gate, possibly after the
+      registration returns. A registration delivered at once (`on-joined`
+      of a task whose world completed, `observe-close!` of a published
+      report, `on-cancel!` on a cancelled op) runs, on a thread holding a
+      gate, as an after-gate action of the innermost enclosing gate;
+      otherwise synchronously on the registering thread. Cancellation
+      hooks, offload functions and `await-op` starts are submitted to an
+      executor and run on its worker, each once. A failed submission
+      (whatever the executor throws) runs the cancellation hook on the
+      dispatching thread, and fails the offload or `await-op` start. An after-gate action must
+      not wait for any host thread to make progress, since it may be
+      running on that thread. It may wait for engine progress (a reply, a
+      completion), subject to the capacity contract. `await-complete` and
+      `await-joined` register without inline turns, so a thread waiting
+      there runs no callbacks.
     - **Contract (completion is announced only after the terminal
       publication).** A world's complete mark is set under its gate once
       its runs, cleanup and owned worlds have retired, and on its own it
@@ -1333,8 +1353,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       the publication step of the world's terminal close. The announcement
       is one atomic transition of the world's completion registrations,
       from the pending list to "announced". It happens in the engine lane
-      after the report, the verify commit and the owner acknowledgement,
-      and it takes the pending list in the same step. `await-complete` and
+      after the report and the verify commit, and before the owner
+      acknowledgement: an owner's completion is announced only after its
+      owned worlds' completions (structured completion). It takes the
+      pending list in the same step. `await-complete` and
       the engine's other completion waits taken are delivered right there,
       in the engine lane. The public `on-complete` callbacks taken run in
       the action lane, after the close observers. A registration that
