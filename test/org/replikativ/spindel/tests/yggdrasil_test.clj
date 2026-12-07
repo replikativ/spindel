@@ -437,7 +437,25 @@
           (is (every? #(= :discarded (st %)) forks))
           (is (every? ygg/fork-handle? forks))
           (is (not-any? (deref @#'ygg/holders) holder-keys))
-          (is (not-any? (deref @#'ygg/settlements) fork-ids)))))))
+          (is (not-any? (deref @#'ygg/settlements) fork-ids))))))
+  (doseq [mode [:refuses :queues-then-throws]]
+    (testing (str "the layer's executor " (name mode) ": the holder is dropped, its cleanup runs once")
+      (with-stores
+        (let [w (root [(dh-system "kb")])
+              hk (core/get-in-world w [::ygg/holder])
+              completed! @#'ygg/world-completed!
+              runs (atom 0)]
+          (ygg/set-executor! (fn [f]
+                               (when (= mode :queues-then-throws) (future (Thread/sleep 50) (f)))
+                               (throw (java.util.concurrent.RejectedExecutionException. "shut down"))))
+          (try
+            (with-redefs-fn {#'ygg/world-completed! (fn [k] (when (= k hk) (swap! runs inc)) (completed! k))}
+              (fn []
+                (done! w)
+                (is (eventually #(not (contains? @@#'ygg/holders hk))) "the holder is dropped")
+                (Thread/sleep 200)
+                (is (= 1 @runs) "world-completed! ran once")))
+            (finally (ygg/set-executor! (fn [f] (future-call f) nil)))))))))
 
 (deftest a-child-only-system-is-adopted-on-merge-and-cleaned-on-discard
   (with-stores

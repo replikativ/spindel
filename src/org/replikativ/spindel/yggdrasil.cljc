@@ -56,13 +56,29 @@
 (defn set-executor!
   "The executor that runs the layer's lifecycle work (cleanup and discards
    after a world completed): `(f thunk)` runs `thunk` on a host thread. The
-   engine's `on-complete` callbacks only hand work to it."
+   engine's `on-complete` callbacks only hand work to it. When `f` throws
+   (a refusing or shut-down pool), the work runs once on a fresh thread
+   (JVM) or as a macrotask (JS) instead."
   [f]
   (reset! executor f)
   nil)
 
-(defn- run-later! [thunk]
-  (@executor (fn [] (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil)))))
+(defn- run-later!
+  "Lifecycle work off the gate, once: handed to the layer's executor, or,
+   when handing it over throws, run on a fresh thread (JVM) or as a
+   macrotask (JS). The two share a once-only claim (`hs/execute-or!`'s),
+   so an executor that queued the work and then threw never runs it twice.
+   The work's own throw is dropped."
+  [thunk]
+  (let [claim #?(:clj (java.util.concurrent.atomic.AtomicBoolean. false) :cljs (volatile! false))
+        run (fn []
+              (when #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicBoolean claim false true)
+                       :cljs (when-not @claim (vreset! claim true) true))
+                (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil))))]
+    (try (@executor run)
+         (catch #?(:clj Throwable :cljs :default) _
+           #?(:clj (hs/fresh-thread! run) :cljs (hs/macrotask! run))))
+    nil))
 
 (defn- refusal [type msg data]
   (ex-info msg (assoc data :type type)))
