@@ -1,12 +1,15 @@
 (ns org.replikativ.spindel.tests.sched-explore-test
   "Controlled-scheduling exploration of the JVM host boundary (engine-spec
    §5.0) with `testing.sched`: small scenarios over the engine API, two or
-   three host threads, explored exhaustively up to a preemption bound and
-   with PCT. Every scenario must be clean; injected defects must be found.
+   three host threads, explored exhaustively up to a preemption or delay
+   bound and with PCT. Every scenario must be clean and reach a choice
+   point at each racing site it declares (:requires); each injected defect
+   must be found.
 
-   Depth (system properties): spindel.sched.bound (DFS preemption bound,
-   default 1), spindel.sched.pct (PCT runs, default 200), spindel.sched.seed.
-   The release gate runs bound 2 and 5000 PCT runs."
+   Depth (system properties): spindel.sched.bound (DFS bound, default 1),
+   spindel.sched.pct (PCT runs, default 200), spindel.sched.seed,
+   spindel.sched.minutes (deadline per scenario, default 10). The release
+   gate runs bound 2, 5000 PCT runs and 40 minutes, in a JVM of its own."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.impl.engine :as engine]
@@ -17,6 +20,7 @@
 (def ^:private bound (Long/getLong "spindel.sched.bound" 1))
 (def ^:private pct-runs (Long/getLong "spindel.sched.pct" 200))
 (def ^:private seed (Long/getLong "spindel.sched.seed" 1))
+(def ^:private minutes (Long/getLong "spindel.sched.minutes" 10))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -72,19 +76,30 @@
                        {:dfs d :failure (:failure d)}
                        (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline})]
                          {:dfs d :pct p :failure (:failure p)}))))))]
-    (deref work (+ (* minutes 60000) 60000) {:failure {:violations [[:explorer-timeout]]}})))
+    (or (deref work (+ (* minutes 60000) 60000) nil)
+        ;; the exploration stops after its current run (and removes its
+        ;; redefinitions) before the next one starts
+        (do (sched/request-stop!)
+            (deref work 120000 nil)
+            {:failure {:violations [[:explorer-timeout]]}}))))
 
 (defn- clean!
   "Explores scenario `k` and asserts it clean and fully explored."
   [k sc]
   (let [t0 (System/currentTimeMillis)
-        {:keys [dfs pct failure]} (explore sc {:bound bound :pct-runs pct-runs :seed seed})]
+        {:keys [dfs pct failure]} (explore sc {:bound bound :pct-runs pct-runs :seed seed :minutes minutes})]
     (println "sched" (name k) (name (:mode sc :preemption)) "bound" bound "dfs-runs" (:runs dfs) "exhausted" (boolean (:exhausted? dfs))
              "pct-runs" (:runs pct) "ms" (- (System/currentTimeMillis) t0) (if failure "FAILED" "clean"))
     (is (= nil (when failure k)) (when failure (report-str k failure)))
     (when-not failure
       (is (:exhausted? dfs) (str (name k) ": DFS cut short after " (:runs dfs) " runs"))
-      (is (:complete? pct) (str (name k) ": PCT cut short after " (:runs pct) " runs")))
+      (is (:complete? pct) (str (name k) ": PCT cut short after " (:runs pct) " runs"))
+      ;; the racing sites the scenario is built for: a choice point (two
+      ;; threads runnable, one of them here) explored at each
+      (let [counts (merge-with + (:counts dfs) (:counts pct))
+            missing (remove #(pos? (get counts [:choice %] 0))
+                            (concat (:requires sc) (when (>= bound 2) (:gate-requires sc))))]
+        (is (empty? missing) (str (name k) ": no choice point at " (vec missing)))))
     (merge-with + (:counts dfs) (:counts pct))))
 
 ;; ---------------------------------------------------------------------------
@@ -99,6 +114,8 @@
   {:setup (fn [] (let [a (world workers) c (engine/fork! a)] {:a a :c c :seen (atom [])}))
    :threads [(fn [{:keys [a]}] (engine/release-world! a) nil)
              (fn [{:keys [a c seen]}] (engine/await-complete a) (swap! seen conj (engine/complete? c)))]
+   ;; the child's debt under the owner's close lock, and the owner turn's count read
+   :requires #{:kids-add! :kids-count :close-lock}
    :check (fn [{:keys [seen]} _]
             (when-not (= [true] @seen) [[:owner-announced-before-child @seen]]))})
 
@@ -148,48 +165,67 @@
    :threads [(fn [{:keys [a]}] (engine/release-world! a) nil)
              (fn [{:keys [a aw]}] (let [r (engine/await-complete a)] (swap! aw conj [r (published? a)])))
              (fn [{:keys [a cb]}] (engine/on-complete a (fn [] (swap! cb conj (published? a)))) nil)]
+   :requires #{:complete-subs/deref :complete-subs/swap-vals :complete-subs/reset-vals}
    :check (fn [{:keys [cb aw]} _]
             (cond-> []
               (not= [true] @cb) (conj [:on-complete @cb])
               (not= [[true true]] @aw) (conj [:await-complete @aw])))})
 
 (defn release-scenario
-  "(d) Host operations race a release (T21, the finish reservation word):
-   t1 releases A and awaits its completion; t2 and t3 submit items. An
-   admitted item runs exactly once and never after A finished; a refused
-   one gets ::released and never runs."
+  "(d) Host operations race a release (T21, the finish reservation word).
+   The setup submits an item through each op while A is live (ordered
+   before the release: admitted, and it runs). t1 releases A, awaits its
+   completion, then submits through each op again (ordered after T21:
+   refused, never run).
+   t2.. submit one item each, racing the release: an admitted item runs
+   exactly once and never after A finished; a refused one gets ::released
+   and never runs."
   [workers ops]
   (let [submit (fn [op a f]
-                 (case op
-                   :host (do (engine/host! a f) :admitted)
-                   :send (do (engine/send-world! a f) :admitted)
-                   :no-inline (do (engine/without-inline-turns #(engine/host! a f)) :admitted)
-                   :host-call (do (engine/host-call! a f) :admitted)))]
-    {:setup (fn [] {:a (world workers) :runs (atom {}) :late (atom [])})
-     :threads (into [(fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))]
-                    (map-indexed
-                     (fn [i op]
-                       (fn [{:keys [a runs late]}]
-                         (refused-or
-                          #(submit op a (fn []
-                                          (swap! runs update i (fnil inc 0))
-                                          (when (aget ^objects a rw/W-FINISHED) (swap! late conj i))))))))
+                 (refused-or
+                  #(case op
+                     :host (do (engine/host! a f) :admitted)
+                     :send (do (engine/send-world! a f) :admitted)
+                     :no-inline (do (engine/without-inline-turns (fn [] (engine/host! a f))) :admitted)
+                     :host-call (do (engine/host-call! a f) :admitted))))
+        item (fn [{:keys [a runs late]} tag]
+               (fn []
+                 (swap! runs update tag (fnil inc 0))
+                 (when (aget ^objects a rw/W-FINISHED) (swap! late conj tag))))
+        n (count ops)]
+    {:setup (fn [] (let [ctx {:a (world workers) :runs (atom {}) :late (atom [])}]
+                     (assoc ctx :before (mapv #(submit % (:a ctx) (item ctx [:before %])) ops))))
+     :threads (into [(fn [{:keys [a] :as ctx}]
+                       (engine/release-world! a)
+                       (let [done (engine/await-complete a)]
+                         {:done done :after (mapv #(submit % a (item ctx [:after %])) ops)}))]
+                    (map-indexed (fn [i op] (fn [ctx] (submit op (:a ctx) (item ctx [:race i])))))
                     ops)
-     :check (fn [{:keys [runs late]} res]
-              (into (if (seq @late) [[:ran-after-finish @late]] [])
-                    (for [i (range (count ops))
-                          :let [r (res (inc i))
-                                want ({[:ok :admitted] 1 [:ok ::refused] 0} r)
-                                n (get @runs i 0)]
-                          :when (not= want n)]
-                      [:item (nth ops i) r :runs n])))}))
+     :requires #{:submit-enter!-after}
+     :check (fn [{:keys [runs late before]} res]
+              (let [{:keys [done after]} (second (res 0))]
+                (-> (cond-> []
+                      (seq @late) (conj [:ran-after-finish @late])
+                      (not= true done) (conj [:t1 (res 0)])
+                      (not= (repeat n :admitted) before) (conj [:live-submission-refused before])
+                      (not= (repeat n ::refused) after) (conj [:post-release-submission-admitted after]))
+                    (into (for [op ops :let [k (get @runs [:before op] 0)] :when (not= 1 k)]
+                            [:live-item op :runs k]))
+                    (into (for [op ops :let [k (get @runs [:after op] 0)] :when (not= 0 k)]
+                            [:refused-item op :runs k]))
+                    (into (for [i (range n)
+                                :let [r (res (inc i))
+                                      want ({[:ok :admitted] 1 [:ok ::refused] 0} r)
+                                      k (get @runs [:race i] 0)]
+                                :when (not= want k)]
+                            [:racing-item (nth ops i) r :runs k])))))}))
 
 (defn two-world-scenario
   "(e) A two-world call (merge, lo A, hi its fork B) races a host item of B
    that issues a host operation of A through the held path (a nested entry
    of A inside B's gate). No deadlock; the merge decides (true, or refused
-   while B is not quiescent); B's item runs at most once, and the nested
-   operation exactly as often. (A queued `host!` processed by another
+   while B is not quiescent); B's item, once accepted, runs exactly once
+   (refused: never), and the nested operation exactly as often. (A queued `host!` processed by another
    thread returns nil to its caller, Z#78.)"
   [workers]
   {:setup (fn [] (let [a (world workers)
@@ -204,7 +240,7 @@
    :check (fn [{:keys [outer ran]} res]
             (cond-> []
               (not (#{[:ok [true 7]] [:ok [false 0]]} (res 0))) (conj [:merge (res 0)])
-              (not (#{[[:ok :outer] 1] [[:ok nil] 1] [[:ok nil] 0] [[:ok ::refused] 0]} [(res 1) @outer]))
+              (not (#{[[:ok :outer] 1] [[:ok nil] 1] [[:ok ::refused] 0]} [(res 1) @outer]))
               (conj [:host (res 1) :runs @outer])
               (not= @outer @ran) (conj [:nested-runs @ran :outer @outer])))})
 
@@ -222,41 +258,120 @@
                                  (engine/on-joined h (fn [] (deref p) (swap! done inc))))))]
    :check (fn [{:keys [done]} _] (when-not (= 1 @done) [[:callback-runs @done]]))})
 
-(defn resource-scenario
-  "A resource of a task of A, left waiting by the setup, completes as an
-   internal item while A is released: an offload or await-op start
-   (`execute-or!` on A's executor) whose function waits for t1's go, or a
-   timer (managed: it fires on a thread of its own at any point). t2
-   releases A and awaits its completion; t3 reads the task's value. No
-   deadlock; A completes; the value is the result, or the release's
-   refusal or cancellation; the function ran at most once."
-  [workers kind]
+(defn timer-scenario
+  "A timer of a task of A (managed: it fires on a thread of its own at any
+   point once the main phase started) races A's release: t1 releases A
+   and awaits its completion; t2 reads the task's value. No deadlock; A
+   completes; the value is the result, or the release's refusal or
+   cancellation; the continuation ran at most once."
+  [workers]
   {:mode :delay
-   :setup (fn [] (let [a (world workers) go (promise) ran (atom 0)
-                       body (fn [] (deref go) (swap! ran inc) 42)
-                       t (core/with-world a
-                           (case kind
-                             :offload (core/task (core/offload body))
-                             :await-op (core/task (core/await-op (fn [resolve _reject] (resolve (body)))))
-                             :timer (core/task (core/sleep 5) (swap! ran inc) 42)))]
-                   {:a a :t t :go go :ran ran}))
-   :threads [(fn [{:keys [go]}] (deliver go true) nil)
-             (fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))
+   :setup (fn [] (let [a (world workers) ran (atom 0)]
+                   {:a a :ran ran :t (core/with-world a (core/task (core/sleep 5) (swap! ran inc) 42))}))
+   :threads [(fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))
              (fn [{:keys [t]}] (settled-or #(engine/value t)))]
+   :requires #{:timer-fire}
    :check (fn [{:keys [ran]} res]
             (cond-> []
-              (not= [:ok true] (res 1)) (conj [:await-complete (res 1)])
-              (not (#{[:ok 42] [:ok ::refused] [:ok ::cancelled]} (res 2))) (conj [:value (res 2)])
-              (< 1 @ran) (conj [:function-runs @ran])
-              (and (= [:ok 42] (res 2)) (not= 1 @ran)) (conj [:value-without-run @ran])))})
+              (not= [:ok true] (res 0)) (conj [:await-complete (res 0)])
+              (not (#{[:ok 42] [:ok ::refused] [:ok ::cancelled]} (res 1))) (conj [:value (res 1)])
+              (< 1 @ran) (conj [:continuation-runs @ran])
+              (and (= [:ok 42] (res 1)) (not= 1 @ran)) (conj [:value-without-run @ran])))})
+
+(defn start-scenario
+  "Release before and after a resource's physical start. t1 creates a task
+   of A in the explored phase whose resource starts on A's executor (after
+   the gate, `execute-or!`), then reads its value; t2 releases A (T14
+   cancels the resource) and awaits its completion; with exit :go, t3
+   delivers go.
+   - :offload: the function records its start, then waits for go (:go) or
+     for nothing (:interrupt: only the release's interrupt ends it);
+   - :await-op: the start records itself and resolves after go (:go), or
+     registers an `on-cancel!` hook that rejects (:hook: only cancellation
+     ends it).
+   No deadlock; A completes; a start refused by cancellation
+   (:cancel-before-start, recorded by the controller) never invokes the
+   function; it runs at most once; the value is 42 only after a run."
+  [workers kind exit]
+  {:mode :delay
+   :setup (fn [] {:a (world workers) :go (promise) :started (atom 0)})
+   :threads (cond-> [(fn [{:keys [a go started]}]
+                       (let [never (promise)
+                             body (fn []
+                                    (swap! started inc)
+                                    ;; checked at once: a run after a refused start may crash the engine
+                                    (when (some #(= :cancel-before-start (first %)) (sched/events))
+                                      (sched/violation! [:refused-start-ran (sched/events)]))
+                                    (case exit :go (deref go) :interrupt (deref never))
+                                    42)]
+                         (settled-or
+                          #(engine/value
+                            (core/with-world a
+                              (case kind
+                                :offload (core/task (core/offload body))
+                                :await-op (core/task
+                                           (core/await-op
+                                            (fn [resolve reject]
+                                              (case exit
+                                                :go (resolve (body))
+                                                :hook (do (swap! started inc)
+                                                          (engine/on-cancel! (fn [] (reject (ex-info "cancelled" {})))))))))))))))
+                     (fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))]
+              (= :go exit) (conj (fn [{:keys [go]}] (deliver go true) nil)))
+   :requires (case kind :offload #{:ctl-start! :ctl-cancel!} :await-op #{:op-cancel!})
+   :check (fn [{:keys [started events]} res]
+            (let [n @started]
+              (cond-> []
+                (not= [:ok true] (res 1)) (conj [:await-complete (res 1)])
+                (not (#{[:ok 42] [:ok ::refused] [:ok ::cancelled]} (res 0))) (conj [:value (res 0)])
+                (< 1 n) (conj [:function-runs n])
+                (and (pos? n) (some #(= :cancel-before-start (first %)) events))
+                (conj [:refused-start-ran n events])
+                (and (= [:ok 42] (res 0)) (not= 1 n)) (conj [:value-without-run n]))))})
+
+(defn close-scenario
+  "The close observer lane. A owns C; a task of C holds an offload whose
+   function waits for go and ignores interrupts, so C's close is not
+   published before go. t1 closes C (`close-world!`), registers a close
+   observer (`observe-close!`) and a completion callback (`on-complete`),
+   registers and withdraws a second observer, then delivers go; t2 awaits
+   C's completion. Both registered before publication: the observer runs
+   once, first, with the published report; the callback runs once, after
+   it, and finds that report published; the withdrawn observer never runs."
+  [workers]
+  {:mode :delay
+   :setup (fn [] (let [a (world workers) c (engine/fork! a) go (promise)]
+                   (core/with-world c
+                     (core/task (core/offload (fn []
+                                                (loop []
+                                                  (when-not (try (deref go) (catch InterruptedException _ nil))
+                                                    (recur)))))))
+                   {:a a :c c :go go :seen (atom [])}))
+   :threads [(fn [{:keys [a c go seen]}]
+               (let [report #(:outcome @(:result (aget ^objects c rw/W-CLOSE)))
+                     op (engine/close-world! a c)]
+                 (engine/observe-close! op (fn [r] (swap! seen conj [:observer r (report)])))
+                 (engine/on-complete c (fn [] (swap! seen conj [:complete (report)])))
+                 ((engine/observe-close! op (fn [_] (swap! seen conj [:withdrawn]))))
+                 (deliver go true)
+                 nil))
+             (fn [{:keys [c]}] (engine/await-complete c))]
+   :requires #{:close-result/swap-vals :close-result/reset-vals :close-result/swap}
+   :check (fn [{:keys [seen]} res]
+            (let [s @seen
+                  [[_ r1 p1] [_ p2]] s]
+              (cond-> []
+                (not= [:ok true] (res 1)) (conj [:await-complete (res 1)])
+                (not= [:observer :complete] (mapv first s)) (conj [:delivery (mapv first s)])
+                (not (and (some? r1) (identical? r1 p1) (identical? r1 p2))) (conj [:reports (some? r1) (identical? r1 p1) (identical? r1 p2)]))))})
 
 (defn transfer-scenario
   "transfer! (the counterpart of merge): R owns forks C and N; t1 moves C
    to N (a two-world item, lo R, hi C); t2 runs a host item of C that issues
    a host operation of R through the held path; t3 releases R (F2 releases
-   C and N) and awaits its completion. No deadlock; R completes; C's item
-   runs at most once, and its nested operation is either run once or
-   refused (R released) for each run."
+   C and N) and awaits its completion. No deadlock; R completes; C's item,
+   once accepted, runs exactly once (refused: never), and its nested
+   operation is either run once or refused (R released) for each run."
   [workers]
   {:mode :delay
    :setup (fn [] (let [r (world workers) c (engine/fork! r) n (engine/fork! r)]
@@ -271,7 +386,7 @@
    :check (fn [{:keys [outer ran]} res]
             (cond-> []
               (not (#{[:ok true] [:ok false] [:ok ::refused]} (res 0))) (conj [:transfer (res 0)])
-              (not (#{[[:ok :outer] 1] [[:ok nil] 1] [[:ok nil] 0] [[:ok ::refused] 0]} [(res 1) @outer]))
+              (not (#{[[:ok :outer] 1] [[:ok nil] 1] [[:ok ::refused] 0]} [(res 1) @outer]))
               (conj [:host (res 1) :runs @outer])
               (not= @outer @ran) (conj [:nested-runs @ran :outer @outer])
               (not= [:ok true] (res 2)) (conj [:await-complete (res 2)])))})
@@ -288,6 +403,7 @@
    :threads [(fn [{:keys [kc]}] (@#'engine/kid-collected! kc) nil)
              (fn [{:keys [a]}] (engine/release-world! a) nil)
              (fn [{:keys [a]}] (engine/await-complete a))]
+   :requires #{:kids-add! :kids-count :close-lock :kid-token}
    :check (fn [{:keys [a]} res]
             (let [debt (hs/kids-count (aget ^objects a rw/W-KIDS))]
               (cond-> []
@@ -301,7 +417,9 @@
    does not finish for them even at bound 1. Bounded (one worker)
    variants where the capacity contract allows them: no scenario's
    after-gate work waits for a world whose drain needs the worker it
-   holds. (b)'s latch variant, a contract violation, is not here
+   holds. An offload that only a release's interrupt ends waits for its
+   world's progress (the cancelling turn), so it has no one-worker variant:
+   the drain is queued behind it. (b)'s latch variant, a contract violation, is not here
    (`a-callback-waiting-for-a-blocking-caller-is-found`)."
   {:own (own-scenario nil)
    :own-1w (own-scenario 1)
@@ -315,7 +433,8 @@
    :host-call-complete-b-1w (value-scenario :host-call :complete-b 1)
    :complete (complete-scenario nil)
    :complete-1w (complete-scenario 1)
-   :release (release-scenario nil [:host :send])
+   ;; at bound 2: a finish closing the word finds work enqueued meanwhile
+   :release (assoc (release-scenario nil [:host :send]) :gate-requires #{:submit-reopen!})
    :release-1w (release-scenario 1 [:host :send])
    :release-no-inline (release-scenario nil [:no-inline :host-call])
    :release-rejecting (release-scenario :reject [:host :send])
@@ -323,12 +442,18 @@
    :two-1w (two-world-scenario 1)
    :lanes (lanes-scenario nil)
    :lanes-1w (lanes-scenario 1)
-   :offload (resource-scenario nil :offload)
-   :offload-1w (resource-scenario 1 :offload)
-   :await-op (resource-scenario nil :await-op)
-   :await-op-1w (resource-scenario 1 :await-op)
-   :timer (resource-scenario nil :timer)
-   :timer-1w (resource-scenario 1 :timer)
+   :release-queue-then-throw (assoc (release-scenario :queue-then-throw [:host :send]) :mode :delay)
+   :offload (start-scenario nil :offload :go)
+   :offload-1w (start-scenario 1 :offload :go)
+   :offload-interrupt (start-scenario nil :offload :interrupt)
+   :await-op (start-scenario nil :await-op :go)
+   :await-op-1w (start-scenario 1 :await-op :go)
+   :await-op-hook (start-scenario nil :await-op :hook)
+   :await-op-hook-1w (start-scenario 1 :await-op :hook)
+   :timer (timer-scenario nil)
+   :timer-1w (timer-scenario 1)
+   :close (close-scenario nil)
+   :close-1w (close-scenario 1)
    :transfer (transfer-scenario nil)
    :transfer-1w (transfer-scenario 1)
    :collected (collected-scenario nil)
@@ -372,12 +497,18 @@
 (defclean :two-1w)
 (defclean :lanes)
 (defclean :lanes-1w)
+(defclean :release-queue-then-throw)
 (defclean :offload)
 (defclean :offload-1w)
+(defclean :offload-interrupt)
 (defclean :await-op)
 (defclean :await-op-1w)
+(defclean :await-op-hook)
+(defclean :await-op-hook-1w)
 (defclean :timer)
 (defclean :timer-1w)
+(defclean :close)
+(defclean :close-1w)
 (defclean :transfer)
 (defclean :transfer-1w)
 (defclean :collected)
@@ -387,10 +518,14 @@
   "Yield points the scenarios are built to reach (`hs/execute!` has no
    engine call site)."
   #{:try-lock! :unlock! :lock! :mpsc-add! :mpsc-poll! :mpsc-empty? :flag-cas! :flag-set! :flag?
-    :kids-add! :kids-count :submit-enter! :submit-hold! :submit-leave! :submit-retry-due?
-    :submit-consume! :submit-release! :submit-close! :kid-accept! :kid-move! :kid-token
-    :kid-finish! :execute-surely! :execute-or! :fresh-thread! :deref :worker-take :announced?
-    :announce-completion! :swap-vals! :reset-vals! :timer-fire :unschedule!})
+    :kids-add! :kids-count :submit-enter! :submit-enter!-after :submit-hold! :submit-hold!-after
+    :submit-leave! :submit-retry-due? :submit-consume! :submit-release! :submit-close!
+    :kid-accept! :kid-move! :kid-token :kid-finish! :execute-surely! :execute-or! :fresh-thread!
+    :deref :worker-take :timer-fire :unschedule!
+    :complete-subs/deref :complete-subs/swap-vals :complete-subs/reset-vals
+    :close-result/deref :close-result/swap-vals :close-result/reset-vals :close-result/swap
+    :close-lock :close-unlock :ownership-lock :ownership-unlock
+    :ctl-start! :ctl-finish! :ctl-cancel! :op-cancel! :op-settle! :op-finish!})
 
 (deftest yield-points-are-reached
   ;; every scenario without deviations, the requeue of a two-world item
@@ -430,13 +565,73 @@
 (defn- explore-with [redefs sc]
   (with-redefs-fn redefs #(explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3})))
 
+(defn- found
+  "The first violation the exploration of `sc` under `redefs` finds."
+  [redefs sc]
+  (first (:violations (:failure (explore-with redefs sc)))))
+
+(defn- split-announce
+  "Defect (r12): the announcement as a read, then a plain write; a
+   registration between the two is lost."
+  [w]
+  (let [a (aget ^objects w rw/W-COMPLETE-SUBS)
+        marker @#'engine/completion-announced
+        taken @a]
+    (reset! a marker)
+    (if (identical? taken marker) [] taken)))
+
+(defn- cancel-without-claim
+  "Defect: cancellation before start reports the start refused but leaves
+   the controller startable."
+  [{:keys [cell]}]
+  (let [^objects c cell]
+    (locking c
+      (case (aget c 0)
+        :new true
+        :running (do (aset c 2 true) (.interrupt ^Thread (aget c 1)) false)
+        false))))
+
+(defn- cancel-without-interrupt
+  "Defect: cancellation after start never interrupts the running function."
+  [{:keys [cell]}]
+  (let [^objects c cell]
+    (locking c
+      (case (aget c 0)
+        :new (do (aset c 0 :cancelled) true)
+        :running (do (aset c 2 true) false)
+        false))))
+
 (deftest injected-defects-are-found
   (testing "run-after! runs the action lane before the engine lane"
-    (let [f (:failure (explore-with {#'engine/run-after! actions-first-run-after} (scenarios :lanes)))]
-      (is (= :deadlock (:outcome (first (:violations f)))) (pr-str (show (:violations f))))))
+    (let [v (found {#'engine/run-after! actions-first-run-after} (scenarios :lanes))]
+      (is (= :deadlock (:outcome v)) (pr-str (show v)))))
   (testing "await-complete's fast path reads the complete mark, not the announcement (r10)"
     (let [await0 engine/await-complete
-          f (:failure (explore-with {#'engine/await-complete
-                                     (fn [w & more] (if (engine/complete-mark? w) true (apply await0 w more)))}
-                                    (scenarios :complete)))]
-      (is (= :await-complete (first (first (:violations f)))) (pr-str (show (:violations f)))))))
+          v (found {#'engine/await-complete
+                    (fn [w & more] (if (engine/complete-mark? w) true (apply await0 w more)))}
+                   (scenarios :complete))]
+      (is (= :await-complete (first v)) (pr-str (show v)))))
+  (testing "the announcement split into a read and a reset! (r12)"
+    (let [v (found {#'engine/announce-completion! split-announce} (scenarios :complete))]
+      (is (or (= :deadlock (:outcome v)) (= :on-complete (first v))) (pr-str (show v)))))
+  (testing "a cancellation before start that leaves the start possible"
+    (let [v (found {#'hs/ctl-cancel! cancel-without-claim} (scenarios :offload))]
+      (is (= :refused-start-ran (first v)) (pr-str (show v)))))
+  (testing "a release that never interrupts a running offload"
+    (let [v (found {#'hs/ctl-cancel! cancel-without-interrupt} (scenarios :offload-interrupt))]
+      (is (= :deadlock (:outcome v)) (pr-str (show v)))))
+  (testing "send-world! refusing every submission off the gate"
+    (let [send0 engine/send-world!
+          v (found {#'engine/send-world!
+                    (fn [w f] (if (hs/held? (aget ^objects w rw/W-LOCK)) (send0 w f) (throw (engine/released-ex))))}
+                   (scenarios :release))]
+      (is (= :live-submission-refused (first v)) (pr-str (show v)))))
+  (testing "completion callbacks delivered before close observers"
+    (let [publish0 @#'engine/publish-close-outcome!
+          notify-completion! @#'engine/notify-completion!
+          v (found {#'engine/publish-close-outcome!
+                    (fn [& args] (let [[observers callbacks] (apply publish0 args)]
+                                   (notify-completion! callbacks)
+                                   [observers []]))}
+                   (scenarios :close))]
+      (is (= :delivery (first v)) (pr-str (show v))))))

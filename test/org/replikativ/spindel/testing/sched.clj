@@ -4,27 +4,39 @@
    reservation word, completion publication and announcement).
 
    Managed threads run one at a time. Each stops at yield points placed
-   before the host primitives (`impl.host`, installed with `with-redefs`)
-   and before the completion atom operations, and a strategy picks the
-   thread that runs next. Blocking is managed: a thread waiting on an
-   undelivered promise, a held gate (`hs/lock!`) or an idle executor worker
-   is not runnable. No runnable thread while one is still waiting (and not
-   an idle worker) is a deadlock.
+   before the host primitives (`impl.host`, installed with `with-redefs`),
+   at every operation on the completion subscriptions and close results
+   (managed atoms), at the close and ownership locks (managed mutexes), at
+   the offload and await-op controller transitions, and after a submission
+   reservation (before the plain admission reads), and a strategy picks
+   the thread that runs next. Blocking is managed: a thread waiting on an
+   undelivered promise (woken by an interrupt, as a real promise wait), a
+   held gate or mutex, or an idle executor worker is not runnable. No
+   runnable thread while one is still waiting (and not an idle worker) is a
+   deadlock.
 
-   Strategies: exhaustive depth-first search with a preemption bound (CHESS;
-   every schedule replays from scratch) and PCT (seeded random priorities).
+   Strategies: exhaustive depth-first search with a preemption bound (CHESS)
+   or a delay bound, every schedule replayed from scratch and checked
+   against the recorded choice points, and PCT (seeded random priorities).
    A failing run reports its schedule: the thread chosen at each choice
    point, replayable with `replay`.
 
-   Scope: one exploration at a time per JVM (the redefinitions are global
-   while it runs; unmanaged threads fall through to the originals). Work the
-   engine hands to unmanaged machinery is cut: metadata jobs and collection
+   JVM monitors that stay monitors (the lifetime registry, row monitors of
+   handle cells, MVCC versions and the offload/await-op controllers): a
+   thread never switches while it holds one (the steps inside run
+   atomically); each suppressed switch is counted as :in-monitor/<label>.
+
+   Scope: one exploration at a time per JVM (`with-instrumentation` is
+   serialized; the redefinitions are global while it runs and unmanaged
+   threads fall through to the originals). Metadata jobs and collection
    actions are dropped while exploring (they create no runnable work, §5.0)."
   (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.lifetime :as lt])
-  (:import [java.util ArrayDeque Random]
-           [java.util.concurrent ConcurrentLinkedQueue Executor RejectedExecutionException Semaphore TimeUnit]
+            [org.replikativ.spindel.impl.lifetime :as lt]
+            [org.replikativ.spindel.impl.rows :as rw])
+  (:import [java.lang StackWalker StackWalker$StackFrame]
+           [java.util ArrayDeque Random]
+           [java.util.concurrent ConcurrentLinkedQueue Executor RejectedExecutionException Semaphore]
            [java.util.concurrent.locks ReentrantLock]))
 
 ;; ---------------------------------------------------------------------------
@@ -50,8 +62,10 @@
    :trace (volatile! [])                ; [thread-name label] per yield
    :counts (java.util.HashMap.)         ; label -> yields
    :monitors (volatile! [])             ; JVM monitors no yield may happen under
+   :mutexes (java.util.IdentityHashMap.) ; monitor object -> managed mutex
    :violations (volatile! [])
    :reports (volatile! [])
+   :events (volatile! [])               ; event! records, passed to the check as :events
    :aborted (volatile! false)
    :outcome (promise)
    :next-name (volatile! {})
@@ -101,6 +115,15 @@
                   (vswap! (:results run) assoc i r)))
               false))))
 
+(def ^:private ^java.lang.management.ThreadMXBean mx
+  (java.lang.management.ManagementFactory/getThreadMXBean))
+
+(defn- jvm-monitor-held?
+  "Whether this thread holds any JVM monitor (costly: only at switches)."
+  []
+  (pos? (alength (.getLockedMonitors ^java.lang.management.ThreadInfo
+                  (first (.getThreadInfo mx (long-array [(.getId (Thread/currentThread))]) true false))))))
+
 (defn- decide!
   "The thread to run next, called by the running thread `me` at a yield
    point (or as it ends); nil when none can run."
@@ -113,12 +136,23 @@
       (when (seq en)
         (vswap! (:steps run) inc)
         (let [cur (when me (some #(when (= (:idx %) (:idx me)) %) en))]
-          (if (or (= 1 (count en)) (= :setup @(:phase run)))
-            (or cur (first en))
+          (cond
+            (or (= 1 (count en)) (= :setup @(:phase run))) (or cur (first en))
+            ;; inside a JVM monitor another thread may enter: no switch while
+            ;; `me` can run on (the steps inside the monitor are atomic)
+            (and cur (jvm-monitor-held?))
+            (do (.merge ^java.util.HashMap (:counts run) [:in-monitor (:label (st me))] 1 +)
+                cur)
+            :else
             (let [k (count @(:choices run))
                   c ((:choose run) run en cur k)]
-              (vswap! (:choices run) conj {:en (mapv :idx en) :c (:idx c)
-                                           :cur (:idx cur) :pre @(:pre run)})
+              ;; the choice point's identity: who could run, who ran, and
+              ;; where the deciding thread stands (replay checks all three)
+              (vswap! (:choices run) conj {:en (mapv :idx en) :c (:idx c) :cur (:idx cur)
+                                           :at (when me [(:idx me) (:label (st me))])
+                                           :pre @(:pre run)})
+              ;; a choice point at this label (coverage: a race explored here)
+              (when me (.merge ^java.util.HashMap (:counts run) [:choice (:label (st me))] 1 +))
               (when (and cur (not= (:idx c) (:idx cur))) (vswap! (:pre run) inc))
               c)))))))
 
@@ -130,13 +164,23 @@
       {:outcome (if (= :setup @(:phase run)) :setup-deadlock :deadlock)
        :blocked (mapv (fn [t] [(:name t) (:label (st t)) (:where (st t))]) stuck)})))
 
+(defn- park!
+  "`me` waits for its turn. An interrupt meanwhile is recorded as pending
+   (:intr, for managed waits) and its JVM flag set again once `me` runs."
+  [me]
+  (let [got (loop [got false]
+              (if (try (.acquire ^Semaphore (:sem me)) true
+                       (catch InterruptedException _ (vreset! (:intr me) true) false))
+                got
+                (recur true)))]
+    (when got (.interrupt (Thread/currentThread)))))
+
 (defn- hand-to!
   "`me` stops; `nxt` runs. Returns once `me` is chosen again (or the run is
    aborted)."
   [run me nxt]
   (.release ^Semaphore (:sem nxt))
-  (when me
-    (.acquireUninterruptibly ^Semaphore (:sem me))))
+  (when me (park! me)))
 
 (defn- switch!
   "Scheduling decision at a yield point of `me` (its state already set)."
@@ -144,7 +188,7 @@
   (let [nxt (decide! run me)]
     (cond
       (nil? nxt) (do (deliver (:outcome run) (outcome-now run))
-                     (.acquireUninterruptibly ^Semaphore (:sem me)))
+                     (park! me))
       (= (:idx nxt) (:idx me)) nil
       :else (hand-to! run me nxt))))
 
@@ -161,7 +205,7 @@
   (->> (.getStackTrace (Thread/currentThread))
        (map (fn [^StackTraceElement e] (str (.getClassName e) ":" (.getLineNumber e))))
        (filter #(re-find #"spindel" %))
-       (remove #(re-find #"testing\.sched\$|testing.sched\$" %))
+       (remove #(re-find #"testing\.sched\$" %))
        (take 10)
        vec))
 
@@ -176,7 +220,7 @@
      (let [run (run-of m) me (me-of m)]
        (cond
          (aborted? run) (when block (throw abort-error))
-         ;; never switch inside a JVM monitor another thread may enter
+         ;; never switch inside a registered JVM monitor
          (holding-monitor? run)
          (when (and block (not (block)))
            (vswap! (:violations run) conj [:blocked-in-monitor (:name me) label]))
@@ -205,11 +249,15 @@
   [run nm f daemon?]
   (when-not (aborted? run)
     (let [t {:idx (count @(:threads run)) :name nm :sem (Semaphore. 0)
-             :st (volatile! {:status :ready :label :start}) :daemon? daemon?}
+             :st (volatile! {:status :ready :label :start}) :daemon? daemon?
+             ;; an interrupt sent to this thread and not yet observed by a
+             ;; managed wait (the JVM flag itself is consumed and restored
+             ;; by the semaphore wait, so other threads cannot read it)
+             :intr (volatile! false)}
           th (Thread. ^Runnable
                       (fn []
                         (.set tl (object-array [run t]))
-                        (.acquireUninterruptibly ^Semaphore (:sem t))
+                        (park! t)
                         (try
                           (when-not (aborted? run) (f))
                           (catch Throwable e
@@ -225,16 +273,22 @@
 ;; ---------------------------------------------------------------------------
 ;; Managed primitives
 
-(defn- block-until!
-  "Blocks the calling managed thread until `(ok?)`."
-  [label ok?]
-  (when-not (ok?) (yield! label ok? false)))
+(defn- await-interrupt!
+  "After a call that may have interrupted managed thread `th` (parked):
+   returns once `th` recorded the interrupt, or after 20 ms without one
+   (no interrupt was sent; only a defect pays this wait)."
+  [run ^Thread th]
+  (when-let [t (some #(when (identical? th (:thread %)) %) @(:threads run))]
+    (let [end (+ (System/nanoTime) 20000000)]
+      (loop []
+        (when-not (or @(:intr t) (> (System/nanoTime) end))
+          (Thread/onSpinWait)
+          (recur))))))
 
 (defn- managed-lock
   "A gate: a ReentrantLock whose operations go to an inner lock, with a
    yield point before unlock (`hs/unlock!` is inlined at its call sites, so
-   only the object can intercept it). Its JVM monitor (the close lock) is
-   the proxy's own."
+   only the object can intercept it)."
   []
   (let [inner (ReentrantLock.)]
     (proxy [ReentrantLock] []
@@ -261,26 +315,110 @@
       (iterator [] (.iterator inner))
       (toString [] (.toString inner)))))
 
+(defn- with-mutex
+  "`(f)` holding the managed mutex standing for JVM monitor `o` (a close
+   lock, an ownership lock): acquiring it waits like a gate (`lock!`), with
+   yield points before acquire and release, so steps under it interleave and
+   contention is managed."
+  [run o site f]
+  (let [^ReentrantLock l (or (.get ^java.util.IdentityHashMap (:mutexes run) o)
+                             (let [l (ReentrantLock.)] (.put ^java.util.IdentityHashMap (:mutexes run) o l) l))
+        [acq rel] site]
+    (if (.isHeldByCurrentThread l)
+      (.lock l)
+      (loop []
+        (yield! acq #(not (.isLocked l)) false)
+        (when-not (.tryLock l) (recur))))
+    (try (f)
+         (finally (yield! rel) (.unlock l)))))
+
+(deftype ^:no-doc ManagedAtom [^clojure.lang.Atom a labels]
+  ;; labels: {op label}; a yield point before every operation
+  clojure.lang.IDeref
+  (deref [_] (yield! (:deref labels)) (.deref a))
+  clojure.lang.IAtom2
+  (swap [_ f] (yield! (:swap labels)) (.swap a f))
+  (swap [_ f x] (yield! (:swap labels)) (.swap a f x))
+  (swap [_ f x y] (yield! (:swap labels)) (.swap a f x y))
+  (swap [_ f x y args] (yield! (:swap labels)) (.swap a f x y args))
+  (compareAndSet [_ o n] (yield! (:cas labels)) (.compareAndSet a o n))
+  (reset [_ v] (yield! (:reset labels)) (.reset a v))
+  (swapVals [_ f] (yield! (:swap-vals labels)) (.swapVals a f))
+  (swapVals [_ f x] (yield! (:swap-vals labels)) (.swapVals a f x))
+  (swapVals [_ f x y] (yield! (:swap-vals labels)) (.swapVals a f x y))
+  (swapVals [_ f x y args] (yield! (:swap-vals labels)) (.swapVals a f x y args))
+  (resetVals [_ v] (yield! (:reset-vals labels)) (.resetVals a v))
+  clojure.lang.IRef
+  (setValidator [_ f] (.setValidator a f))
+  (getValidator [_] (.getValidator a))
+  (getWatches [_] (.getWatches a))
+  (addWatch [this k f] (.addWatch a k f) this)
+  (removeWatch [this k] (.removeWatch a k) this))
+
+(defn- atom-labels [site]
+  (into {} (for [op [:deref :swap :cas :reset :swap-vals :reset-vals]]
+             [op (keyword (name site) (name op))])))
+
+(def ^:private complete-subs-labels (atom-labels :complete-subs))
+(def ^:private close-result-labels (atom-labels :close-result))
+
+(def ^:private ^StackWalker walker (StackWalker/getInstance))
+
+(defn- source-lines
+  "The engine source lines containing `needle`."
+  [needle]
+  (with-open [r (clojure.java.io/reader (clojure.java.io/resource "org/replikativ/spindel/impl/engine.cljc"))]
+    (into #{} (keep-indexed (fn [i ^String l] (when (.contains l ^String needle) (inc i)))) (line-seq r))))
+
+(def ^:private atom-sites
+  ;; engine line -> site: where a world's completion subscriptions and a
+  ;; close request's result are created
+  (merge (zipmap (source-lines "rw/W-COMPLETE-SUBS (clojure.core/atom") (repeat :complete-subs))
+         (zipmap (source-lines ":result (clojure.core/atom") (repeat :close-result))))
+
+(defn- atom-site
+  "The engine site creating an atom on this thread (the first frame
+   outside clojure.core and this namespace): :complete-subs, :close-result
+   or nil."
+  []
+  (.walk walker
+         (reify java.util.function.Function
+           (apply [_ s]
+             (-> ^java.util.stream.Stream s
+                 (.filter (reify java.util.function.Predicate
+                            (test [_ fr] (let [c (.getClassName ^StackWalker$StackFrame fr)]
+                                           (not (or (.startsWith c "clojure.") (.contains c "testing.sched")))))))
+                 (.findFirst)
+                 (.map (reify java.util.function.Function
+                         (apply [_ fr] (let [^StackWalker$StackFrame fr fr]
+                                         (when (= "engine.cljc" (.getFileName fr))
+                                           (atom-sites (.getLineNumber fr)))))))
+                 (.orElse nil))))))
+
 (defn executor
   "A managed executor for the current run: each submission runs on a fresh
-   managed thread (unbounded, the default JVM executor's capacity), or on
-   one of `workers` managed workers taking from a FIFO queue. Asynchronous
-   (never runs a submission inside `execute`). Call it on a managed thread
-   (a scenario's setup)."
+   managed thread (nil: unbounded, the default JVM executor's capacity), or
+   on one of `workers` managed workers taking from a FIFO queue. :reject
+   refuses every submission (the fresh-thread fallback); :queue-then-throw
+   queues a submission for its one worker and then throws (a run followed
+   by a throw: the fallback starts the same runnable a second time).
+   Asynchronous (never runs a submission inside `execute`). Call it on a
+   managed thread (a scenario's setup)."
   ([] (executor nil))
   ([workers]
    (let [run (run-of (current))
-         ;; :reject: refuses every submission (the fresh-thread fallback)
          reject? (= :reject workers)
+         then-throw? (= :queue-then-throw workers)
+         n (if then-throw? 1 workers)
          q (ArrayDeque.)
          live (volatile! 0)]
      (reify Executor
        (execute [_ r]
          (when (or reject? (aborted? run)) (throw (RejectedExecutionException. "sched: refused")))
-         (if (nil? workers)
+         (if (nil? n)
            (spawn! run (fresh-name run "w") #(.run ^Runnable r) false)
            (do (.addLast q r)
-               (when (< (long @live) (long workers))
+               (when (< (long @live) (long n))
                  (vswap! live inc)
                  (spawn! run (fresh-name run "p")
                          (fn []
@@ -292,7 +430,8 @@
                                       (when (identical? e abort-error) (throw e))
                                       (vswap! (:violations run) conj [:worker-threw e]))))
                              (recur)))
-                         true)))))))))
+                         true))
+               (when then-throw? (throw (RejectedExecutionException. "sched: queued, then threw"))))))))))
 
 (defn- default-executor [run]
   (or @(:default-ex run)
@@ -301,6 +440,17 @@
                  (execute [_ r]
                    (when (aborted? run) (throw (RejectedExecutionException. "sched: aborted")))
                    (spawn! run (fresh-name run "v") #(.run ^Runnable r) false))))))
+
+(defn event!
+  "Records an event of the current run (the check sees them as :events)."
+  [e]
+  (when-let [m (current)] (vswap! (:events (run-of m)) conj e))
+  nil)
+
+(defn events
+  "The events of the current run so far."
+  []
+  (when-let [m (current)] @(:events (run-of m))))
 
 (defn violation!
   "Records a property violation of the current run."
@@ -314,16 +464,25 @@
 (def ^:private yielding-hs
   "Host primitives with a yield point before them."
   ['try-lock! 'flag-cas! 'flag-set! 'flag? 'kids-add! 'kids-count
-   'submit-enter! 'submit-hold! 'submit-leave! 'submit-retry-due? 'submit-consume!
+   'submit-leave! 'submit-retry-due? 'submit-consume!
    'submit-release! 'submit-close! 'submit-reopen!
    'kid-accept! 'kid-move! 'kid-token 'kid-finish! 'unschedule!
-   'execute-surely! 'execute-or! 'execute!])
+   'execute-surely! 'execute-or! 'execute!
+   'ctl-start!])
 
-(def yield-labels
-  "Every label a yield point can carry."
-  (into #{:unlock! :mpsc-add! :mpsc-poll! :mpsc-empty? :lock! :deref :worker-take :start
-          :fresh-thread! :announced? :announce-completion! :swap-vals! :reset-vals! :timer-fire}
-        (map keyword yielding-hs)))
+(def ^:private yielding-engine
+  "Engine functions with a yield point before them: the await-op
+   controller's transitions."
+  ['op-settle! 'op-finish!])
+
+(defn- promise-wait!
+  "A managed wait for promise `x`: until delivered or interrupted."
+  [m x]
+  (let [intr (:intr (me-of m))
+        ok? #(or (realized? x) @intr)]
+    (when-not (ok?) (yield! :deref ok? false))
+    ;; the interrupt is observed here (the deref throws on its JVM flag)
+    (vreset! intr false)))
 
 (defn- promise? [x]
   (and (instance? clojure.lang.IPending x) (instance? clojure.lang.IBlockingDeref x)
@@ -332,8 +491,7 @@
 (defn- instrumentation []
   (let [orig (fn [sym] @(ns-resolve 'org.replikativ.spindel.impl.host sym))
         deref0 clojure.core/deref
-        swap-vals0 clojure.core/swap-vals!
-        reset-vals0 clojure.core/reset-vals!
+        atom0 clojure.core/atom
         lock!0 hs/lock!
         lock0 hs/lock
         mpsc0 hs/mpsc
@@ -342,17 +500,44 @@
         executor0 hs/executor
         metadata0 hs/metadata-later!
         collect0 hs/on-collect!
-        family0 lt/family
+        enter0 hs/submit-enter!
+        ctl-cancel0 hs/ctl-cancel!
+        ctl-finish0 hs/ctl-finish!
+        op-cancel0 @#'engine/op-cancel!
+        hold0 hs/submit-hold!
         report0 engine/report!
-        announced0 @#'engine/announced?
-        announce0 @#'engine/announce-completion!
-        register! (fn [o] (when-let [m (current)] (vswap! (:monitors (run-of m)) conj o)) o)]
+        close-lock0 @#'engine/with-close-lock
+        ownership0 lt/with-ownership]
     (merge
      (into {} (for [s yielding-hs]
                 (let [f (orig s) l (keyword s)]
                   [(ns-resolve 'org.replikativ.spindel.impl.host s)
                    (fn [& args] (yield! l) (apply f args))])))
-     {#'hs/lock (fn [] (if (current) (register! (managed-lock)) (lock0)))
+     (into {} (for [s yielding-engine]
+                (let [v (ns-resolve 'org.replikativ.spindel.impl.engine s) f @v l (keyword s)]
+                  [v (fn [& args] (yield! l) (apply f args))])))
+     {;; a reservation, then (another step) the plain admission reads after it
+      #'hs/submit-enter! (fn [a] (yield! :submit-enter!) (let [r (enter0 a)] (yield! :submit-enter!-after) r))
+      #'hs/submit-hold! (fn [a] (yield! :submit-hold!) (let [r (hold0 a)] (yield! :submit-hold!-after) r))
+;; cancellations, recorded: a start refused by cancellation (:cancel-before-start)
+      #'hs/ctl-cancel! (fn [ctl] (yield! :ctl-cancel!)
+                         (let [^objects c (:cell ctl)
+                               running (when (= :running (aget c 0)) (aget c 1))
+                               r (ctl-cancel0 ctl)]
+                           ;; a cancellation interrupts the running thread
+                           (when (and running (current)) (await-interrupt! (run-of (current)) running))
+                           (when r (event! [:cancel-before-start :offload]))
+                           r))
+      ;; the worker retires and clears the controller's interrupt
+      #'hs/ctl-finish! (fn [ctl] (yield! :ctl-finish!)
+                         (let [r (ctl-finish0 ctl)]
+                           (when-let [m (current)] (vreset! (:intr (me-of m)) false))
+                           r))
+      #'engine/op-cancel! (fn [^objects c] (yield! :op-cancel!)
+                            (let [r (op-cancel0 c)]
+                              (when (= :never (aget c 0)) (event! [:cancel-before-start :await-op]))
+                              r))
+      #'hs/lock (fn [] (if (current) (managed-lock) (lock0)))
       #'hs/mpsc (fn [] (if (current) (managed-queue) (mpsc0)))
       #'hs/lock! (fn [^ReentrantLock lk]
                    (if (and (managed?) (not (.isHeldByCurrentThread lk)))
@@ -361,6 +546,17 @@
                        (when-not (.tryLock lk) (recur)))
                      (lock!0 lk))
                    nil)
+      ;; the close monitor and the family ownership lock as managed mutexes
+      #'engine/with-close-lock (fn [w f]
+                                 (if (managed?)
+                                   (with-mutex (run-of (current)) (aget ^objects w rw/W-LOCK)
+                                     [:close-lock :close-unlock] f)
+                                   (close-lock0 w f)))
+      #'lt/with-ownership (fn [family f]
+                            (if (managed?)
+                              (with-mutex (run-of (current)) (:ownership-lock family)
+                                [:ownership-lock :ownership-unlock] f)
+                              (ownership0 family f)))
       #'hs/fresh-thread! (fn [f]
                            (if-let [m (current)]
                              (do (yield! :fresh-thread!)
@@ -383,28 +579,46 @@
       #'hs/metadata-later! (fn ([f] (when-not (current) (metadata0 f)))
                              ([f ms] (when-not (current) (metadata0 f ms))))
       #'hs/on-collect! (fn [x f] (when-not (current) (collect0 x f)))
-      #'lt/family (fn [] (let [fam (family0)] (register! (:ownership-lock fam)) fam))
       #'engine/report! (fn [what t]
                          (if-let [m (current)]
                            (do (vswap! (:reports (run-of m)) conj [what t]) nil)
                            (report0 what t)))
-      #'engine/announced? (fn [w] (yield! :announced?) (announced0 w))
-      #'engine/announce-completion! (fn [w] (yield! :announce-completion!) (announce0 w))
-      #'clojure.core/swap-vals! (fn [& args] (yield! :swap-vals!) (apply swap-vals0 args))
-      #'clojure.core/reset-vals! (fn [a v] (yield! :reset-vals!) (reset-vals0 a v))
+      ;; the completion subscriptions and close results: managed atoms
+      #'clojure.core/atom (fn
+                            ([x] (if-let [site (and (managed?) (atom-site))]
+                                   (ManagedAtom. (atom0 x) (if (= :complete-subs site)
+                                                             complete-subs-labels close-result-labels))
+                                   (atom0 x)))
+                            ([x & options] (apply atom0 x options)))
+      ;; a promise wait, interruptible as the real one: it ends on delivery
+      ;; or on an interrupt (the real deref then throws InterruptedException)
       #'clojure.core/deref (fn
-                             ([x] (when (and (promise? x) (current)) (block-until! :deref #(realized? x)))
-                              (deref0 x))
+                             ([x] (if-let [m (and (promise? x) (current))]
+                                    (do (promise-wait! m x) (deref0 x))
+                                    (deref0 x)))
                              ([x ms v]
                               ;; a timed wait is a wait: deadlock detection needs no clock
-                              (if (and (promise? x) (current))
-                                (do (block-until! :deref #(realized? x)) (deref0 x))
+                              (if-let [m (and (promise? x) (current))]
+                                (do (promise-wait! m x) (deref0 x))
                                 (deref0 x ms v))))})))
 
+(defonce ^:private instrumentation-lock (ReentrantLock.))
+
+(defonce ^:private stop (volatile! false))
+
+(defn request-stop!
+  "Asks the running exploration to stop after its current run."
+  []
+  (vreset! stop true))
+
 (defn with-instrumentation
-  "Calls `(f)` with the yield points and managed primitives installed."
+  "Calls `(f)` with the yield points and managed primitives installed. One
+   at a time per JVM: a second caller waits."
   [f]
-  (with-redefs-fn (instrumentation) f))
+  (.lock ^ReentrantLock instrumentation-lock)
+  (try (vreset! stop false)
+       (with-redefs-fn (instrumentation) f)
+       (finally (.unlock ^ReentrantLock instrumentation-lock))))
 
 (def ^:private lt-monitor
   ;; lifetime's registry monitor: no yield under it
@@ -451,7 +665,9 @@
       (abort! run)
       (let [results @(:results run)
             checked (when (= :complete (:outcome res))
-                      (try (seq ((:check scenario (constantly nil)) @(:ctx run) results))
+                      (try (seq ((:check scenario (constantly nil))
+                                 (let [c @(:ctx run)] (if (map? c) (assoc c :events @(:events run)) c))
+                                 results))
                            (catch Throwable t [[:check-threw t]])))
             threw (for [[i [tag t]] results :when (= :threw tag)
                         :when (not ((:allowed-throw scenario (constantly false)) t))]
@@ -487,13 +703,25 @@
               (or cur (first en))))
       (or cur (first en)))))
 
+(defn- replay-mismatch
+  "The first choice point where `log` (a run's choices) departs from
+   `frames` (the choice points a prefix was taken from), or where the run
+   ended before the prefix was used up; nil when it replays faithfully."
+  [frames log n]
+  (or (first (for [i (range (min n (count frames)))
+                   :let [f (nth frames i) l (nth log i nil)]
+                   :when (not= (select-keys f [:en :cur :at]) (select-keys l [:en :cur :at]))]
+               [:nondeterministic-replay i (select-keys f [:en :cur :at]) (select-keys l [:en :cur :at])]))
+      (when (< (count log) n) [:replay-prefix-unused n (count log)])))
+
 (defn- pct-chooser
-  "PCT (Burckhardt et al.): random distinct priorities, `d`-1 change points
-   among the first `k` choice points; the highest-priority runnable thread
-   runs."
+  "PCT (Burckhardt et al.): random distinct priorities, `d`-1 distinct
+   change points among the first `k` choice points; the highest-priority
+   runnable thread runs."
   [^Random rnd d k]
   (let [prio (volatile! {})
-        changes (into {} (map (fn [j] [(.nextInt rnd (int (max 1 k))) j])) (range 1 d))]
+        points (loop [s #{}] (if (>= (count s) (min (dec d) k)) s (recur (conj s (.nextInt rnd (int (max 1 k)))))))
+        changes (zipmap (sort points) (range 1 d))]
     (fn [_run en cur step]
       (doseq [t en]
         (when-not (contains? @prio (:idx t))
@@ -517,23 +745,24 @@
     :preemption (if (and cur (not= a cur)) 1 0)
     :delay (if (= a (or cur (first en))) 0 1)))
 
+(defn- stop? [deadline-ms]
+  (or @stop (and deadline-ms (> (System/currentTimeMillis) deadline-ms))))
+
 (defn dfs
   "Exhaustive search of `scenario`'s schedules with at most `bound`
    preemptions (`:mode :preemption`, the default; CHESS) or deviations
    from the default schedule (`:mode :delay`, delay bounding: switches when
    a thread blocks or ends count too, which keeps scenarios with many
    short-lived executor threads tractable). Every schedule replays from
-   scratch. Stops at the first failing schedule. Returns {:runs n
-   :exhausted? bool :failure summary}."
+   scratch, checked against the choice points it was derived from. Stops at
+   the first failing schedule. Returns {:runs n :exhausted? bool :failure
+   summary}."
   [scenario {:keys [bound max-runs deadline-ms mode] :or {bound 2 max-runs 100000 mode :preemption} :as opts}]
   (loop [prefix [] frames [] runs 0 counts {}]
     (let [r (run-once scenario (replay-chooser prefix) opts)
           counts (merge-with + counts (:counts r))
           log (:choices r)
-          r (if-let [i (first (filter #(not= (:en (nth log % nil)) (:en (nth frames %)))
-                                      (range (min (count prefix) (count frames)))))]
-              (update r :violations conj [:nondeterministic-replay i])
-              r)
+          r (if-let [m (replay-mismatch frames log (count prefix))] (update r :violations conj m) r)
           kept (subvec frames 0 (min (count prefix) (count frames)))
           frames (loop [fs kept
                         pre (reduce + 0 (map #(cost mode % (:c %)) kept))
@@ -553,7 +782,7 @@
                   (cond (neg? i) nil (alt i) i :else (recur (dec i))))]
           (cond
             (nil? i) {:runs (inc runs) :exhausted? true :counts counts}
-            (or (>= (inc runs) max-runs) (and deadline-ms (> (System/currentTimeMillis) deadline-ms)))
+            (or (>= (inc runs) max-runs) (stop? deadline-ms))
             {:runs (inc runs) :exhausted? false :counts counts}
             :else
             (let [a (alt i)
@@ -563,23 +792,27 @@
 
 (defn pct
   "`n` PCT runs of `scenario` with priority-change depth `d`, from `seed`.
-   Stops at the first failing schedule."
+   The change points range over the longest schedule seen so far. Stops at
+   the first failing schedule."
   [scenario {:keys [n d seed deadline-ms] :or {n 1000 d 3 seed 1} :as opts}]
-  (let [rnd (Random. (long seed))
-        k (max 1 (count (:choices (run-once scenario (replay-chooser []) opts))))]
-    (loop [i 0 counts {}]
-      (if (or (= i n) (and deadline-ms (> (System/currentTimeMillis) deadline-ms)))
+  (let [rnd (Random. (long seed))]
+    (loop [i 0 counts {} k (max 1 (count (:choices (run-once scenario (replay-chooser []) opts))))]
+      (if (or (= i n) (stop? deadline-ms))
         {:runs i :counts counts :complete? (= i n)}
         (let [r (run-once scenario (pct-chooser rnd d k) opts)
               counts (merge-with + counts (:counts r))]
           (if (failed? r)
             {:runs (inc i) :failure (assoc (summary r) :pct {:seed seed :d d :k k :run i}) :counts counts}
-            (recur (inc i) counts)))))))
+            (recur (inc i) counts (max k (count (:choices r))))))))))
 
 (defn replay
-  "Replays `schedule` (a failure's :schedule) once."
+  "Replays `schedule` (a failure's :schedule) once; a schedule the run did
+   not use up is reported."
   [scenario schedule opts]
-  (summary (run-once scenario (replay-chooser schedule) opts)))
+  (let [r (run-once scenario (replay-chooser schedule) opts)]
+    (summary (cond-> r
+               (< (count (:choices r)) (count schedule))
+               (update :violations conj [:replay-prefix-unused (count schedule) (count (:choices r))])))))
 
 (defn schedule-str
   "A failure's schedule as thread names, run-length encoded."
