@@ -9,7 +9,9 @@
 # the oracle reach no proof). So formal/ and the CI definition that runs it determine the
 # outcome. The oracle loads the engine (../src) and is never skipped.
 #
-# When the reference cannot be fetched or the merge base is unknown, the job runs.
+# The reference is refs/remotes/origin/engine-v2, fetched by the prepare job (which has the
+# checkout's credentials) into the workspace. When it is missing or there is no merge base, the
+# job runs.
 set -uo pipefail
 
 case "${CIRCLE_BRANCH:-}" in
@@ -17,11 +19,11 @@ case "${CIRCLE_BRANCH:-}" in
 esac
 [[ -n "${CIRCLE_TAG:-}" ]] && exit 0
 
-if ! git fetch -q --no-tags https://github.com/replikativ/spindel.git engine-v2; then
-  echo "engine-v2 not fetched; running the formal checks."
+if ! git rev-parse -q --verify refs/remotes/origin/engine-v2 >/dev/null; then
+  echo "No origin/engine-v2 in the workspace; running the formal checks."
   exit 0
 fi
-if ! base=$(git merge-base HEAD FETCH_HEAD); then
+if ! base=$(git merge-base HEAD refs/remotes/origin/engine-v2); then
   echo "No merge base with engine-v2; running the formal checks."
   exit 0
 fi

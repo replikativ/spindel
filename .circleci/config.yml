@@ -40,6 +40,11 @@ jobs:
             clojure -P -T:build
             clojure -P -M:cljs
             (cd formal && clojure -P -M:test:oracle)
+      - run:
+          # The reference for .circleci/skip-unchanged-formal.sh, kept in the workspace: the
+          # later jobs have no checkout credentials.
+          name: Fetch engine-v2 for the formal path filter
+          command: timeout 5m git fetch --no-tags origin +refs/heads/engine-v2:refs/remotes/origin/engine-v2 || true
       - save_cache:
           key: spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
           paths:
