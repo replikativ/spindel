@@ -5,6 +5,7 @@
   (:require #?(:clj [clojure.test :as ct])
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw #?@(:clj [:refer [acount anth aput!]])])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [acount anth aput!]])))
@@ -843,3 +844,10 @@
          (let [now (size)]
            (when-not (or (= now prev) (>= n 19))
              (recur (inc n) now)))))))
+
+(defn rows-left
+  "Rows `w` still registers besides its root scope (`census`
+   `:rows-by-kind`), or nil without a row registry (`:verify-rows?`)."
+  [w]
+  (when-let [m (:rows-by-kind (diag/census w))]
+    (dec (reduce + 0 (vals m)))))

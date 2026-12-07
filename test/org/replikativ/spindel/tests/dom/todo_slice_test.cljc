@@ -101,10 +101,10 @@
 
 (defn- step!
   "Settles, then checks that the committed vdom is the root's value."
-  [env root state]
+  [env root mount]
   (fx/settle! env)
   (let [v (fx/read! env root)]
-    (is (identical? v (render/committed state)) "the step's commit is the root's value")
+    (is (identical? v (render/committed mount)) "the step's commit is the root's value")
     v))
 
 #?(:clj
@@ -119,7 +119,7 @@
 
 (defn- new-run
   "Runs every step; returns {:steps [{:step :ops :ssr :runs :item-runs}] ...}
-   with the control object, the census after unmount and the leftovers."
+   with the mount, the census after unmount and the leftovers."
   [env]
   (let [log (:log (:mock env))
         todos (core/signal [])
@@ -128,11 +128,10 @@
         item-runs (atom {})
         root (atom (app todos mode runs item-runs))
         ctl (fx/render! env @root)
-        state (:state ctl)
         record (fn [step]
                  {:step step
                   :ops (take-ops! log)
-                  :ssr (ssr/render-to-string (step! env @root state))
+                  :ssr (ssr/render-to-string (step! env @root ctl))
                   :runs @runs
                   :item-runs @item-runs})
         recorded (loop [out [(record :s0)] vs {:todos [] :mode :all} [[step [k f]] & more] steps]
@@ -150,7 +149,7 @@
        :sources [todos mode]                ; the host holds them through the census
        :census #?(:clj (census env) :cljs nil)
        :idle? (fx/idle! env)
-       :leftovers (fx/leftovers env state)
+       :leftovers (fx/leftovers env ctl)
        :violations (fx/violations)})))
 
 ;; ---------------------------------------------------------------------------
@@ -213,10 +212,10 @@
               (is (zero? (get c rw/T-COMP 0)) (str "computations " c))
               (is (= 2 (get c rw/T-SOURCE 0)) "todos and mode, held by the host")))
          (is (true? (:idle? run))))
-       (testing "A5 host state, the control object kept"
-         (let [state (:state (:ctl run))]
-           (is (= :unmounted (render/phase state)))
-           (is (nil? (render/committed state)))
+       (testing "A5 host state, the mount kept"
+         (let [ctl (:ctl run)]
+           (is (= :unmounted (render/phase ctl)))
+           (is (nil? (render/committed ctl)))
            (is (= [:clear-container] (mapv :op (:s8-ops run))) "s8: the unmount clears the container")
            (is (empty? (:leftovers run)) (str (:leftovers run)))
            (is (= [] (:violations run)))))

@@ -27,30 +27,30 @@
                     (let [m (mock/make-mock)
                           xs (core/signal (items 100))
                           root (spin (el/ul (ifor-each :id (track xs) (fn [x] (el/li (:v x))))))
-                          {:keys [state unmount!]} (render/render! :container root (:discharge m))]
-                      (swap! (:cleanups env) conj unmount!)
-                      (is (= 0 (render/revision state)) "100 items do not fit 8 units: no commit yet")
-                      (fx/on-revision env state 1
+                          ctl (render/render! :container root (:discharge m))]
+                      (swap! (:cleanups env) conj #(render/unmount! ctl))
+                      (is (= 0 (render/revision ctl)) "100 items do not fit 8 units: no commit yet")
+                      (fx/on-revision env ctl 1
                                       (fn [x]
                                         (is (= :ok x))
                                         (fx/after-turns env
                                                         (fn []
                                                           (is (= 100 (count (lis m))) "the whole list is committed")
                                                           (core/write! xs (vec (reverse (items 100))))
-                                                          (is (= 1 (render/revision state)) "the reversal does not fit either")
-                                                          (fx/on-revision env state 2
+                                                          (is (= 1 (render/revision ctl)) "the reversal does not fit either")
+                                                          (fx/on-revision env ctl 2
                                                                           (fn [x]
                                                                             (is (= :ok x))
                                                                             (fx/after-turns env
                                                                                             (fn []
                                                                                               (is (= [:li {} "item 99"] (first (mock/dom (:discharge m) (first (mock/children (:discharge m) :container))))))
                                                                                               (is (= 100 (count (lis m))))
-                                                                                              (is (= 2 (render/revision state)) "one commit for the write")
-                                                                                              (is (empty? (:waiters @(:rev @state))) "no waiter left")
+                                                                                              (is (= 2 (render/revision ctl)) "one commit for the write")
+                                                                                              (is (empty? (:waiters @(:rev @(.-state ctl)))) "no waiter left")
                                                                                               (is (fx/idle! env) "nothing stranded: the world is idle")
-                                                                                              (unmount!)
+                                                                                              (render/unmount! ctl)
                                                                                               #?(:clj ((:settle! env)))
-                                                                                              (is (= :unmounted (render/phase state)))
+                                                                                              (is (= :unmounted (render/phase ctl)))
                                                                                               (done)))))))))))))
 
 #?(:cljs

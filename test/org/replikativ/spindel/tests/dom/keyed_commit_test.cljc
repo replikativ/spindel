@@ -50,12 +50,12 @@
                         (el/div (keyed :frag-b xs (mapv li xs))
                                 (when (zero? s)
                                   (el/p {:ref (fn [el] (swap! log conj [:tail (some? el)]))} "tail")))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (fx/write! env step 1)
        (is (= [[:div {} [:li {} "A"] [:li {} "B"]]] (dom env)) "the tail is gone from the DOM")
        (is (= [[:tail true] [:tail false]] @log))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest a-replaced-item-under-a-surviving-key-is-a-new-subtree
   (fx/each-world
@@ -69,14 +69,14 @@
                                 [(if b
                                    (el/div {:key "k"} (el/p {:ref r} "p"))
                                    (el/span {:key "k"} "s"))]))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (fx/write! env big true)
        (is (= [[:section {} [:div {} [:p {} "p"]]]] (dom env)) "the new subtree's children are created once")
        (is (= [[:p true]] @log) "its ref is set up once")
-       (is (= 1 (count (filter #(contains? % :ref) (vals (render/ledger state))))) "one ledger entry")
+       (is (= 1 (count (filter #(contains? % :ref) (vals (render/ledger ctl))))) "one ledger entry")
        (fx/unmount! env ctl)
        (is (= [[:p true] [:p false]] @log) "and claimed once")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest equal-looking-items-at-other-addresses-are-different
   (fx/each-world
@@ -89,10 +89,10 @@
                                 [(if b
                                    (el/span {:key "k" :ref (fn [el] (swap! log conj [:one (some? el)]))} "x")
                                    (el/span {:key "k" :ref (fn [el] (swap! log conj [:two (some? el)]))} "x"))]))))
-           {:keys [state] :as ctl} (fx/render! env root)
-           a1 (:addr (first (:children (render/committed state))))]
+           ctl (fx/render! env root)
+           a1 (:addr (first (:children (render/committed ctl))))]
        (fx/write! env branch false)
-       (let [a2 (:addr (first (:children (render/committed state))))]
+       (let [a2 (:addr (first (:children (render/committed ctl))))]
          (is (not= a1 a2) "two addresses")
          (is (some? (get @(:elements (:mock env)) a2)) "the new address has its element")
          (is (nil? (get @(:elements (:mock env)) a1))))
@@ -100,7 +100,7 @@
        (is (= [[:section {} [:span {} "x"]]] (dom env)))
        (is (empty? (fx/violations)) "no unbound address")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Whole fragments moving across slots (sol's confirmation pass, P1): a
@@ -123,29 +123,29 @@
    (fn [env]
      (let [order (core/signal ["F" "G"])
            log (atom [])
-           {:keys [state] :as ctl} (fx/render! env (fragments-root order log))]
+           ctl (fx/render! env (fragments-root order log))]
        (fx/write! env order ["G" "F"])
        (is (= [[:div {} [:li {} "G"] [:li {} "F"]]] (dom env)) "the DOM follows the slots")
        (is (= #{["F" true] ["G" true] ["F" false] ["G" false]} (set (take 4 @log))))
        (is (= [["F" true] ["G" true]] (take 2 @log)))
        (is (= 1 (count (filter #{["F" false]} @log))) "F's item is cleaned up once")
        (is (= 2 (count (filter #{["F" true]} @log))) "and set up once more")
-       (is (= 2 (count (render/ledger state))) "one ledger entry per item")
+       (is (= 2 (count (render/ledger ctl))) "one ledger entry per item")
        (fx/unmount! env ctl)
        (is (= (frequencies (map first @log)) {"F" 4 "G" 4}) "every setup claimed once")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest three-fragments-rotate
   (fx/each-world
    (fn [env]
      (let [order (core/signal ["F" "G" "H"])
            log (atom [])
-           {:keys [state] :as ctl} (fx/render! env (fragments-root order log))]
+           ctl (fx/render! env (fragments-root order log))]
        (fx/write! env order ["G" "H" "F"])
        (is (= [[:div {} [:li {} "G"] [:li {} "H"] [:li {} "F"]]] (dom env)))
        (fx/write! env order ["F" "G" "H"])
        (is (= [[:div {} [:li {} "F"] [:li {} "G"] [:li {} "H"]]] (dom env)))
-       (is (= 3 (count (render/ledger state))))
+       (is (= 3 (count (render/ledger ctl))))
        (fx/unmount! env ctl)
        (is (= (frequencies (map first @log)) {"F" 6 "G" 6 "H" 6}) "every setup claimed once")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

@@ -27,7 +27,8 @@
    the suite runs a bounded number of rounds."
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as core]
-            [org.replikativ.spindel.diagnostics :as diag])
+            [org.replikativ.spindel.diagnostics :as diag]
+            [org.replikativ.spindel.testing.verify :as verify])
   (:import [java.lang.management ManagementFactory]
            [java.util Random]))
 
@@ -248,9 +249,9 @@
   [seed roots sigs mirrors all-own deadline]
   (let [crossing (callback-crossing seed roots sigs mirrors deadline)
         worlds (into (vec roots) @all-own)
-        left (mapv (fn [w] [w (core/release-world! w)]) (rseq worlds))
+        _ (run! core/release-world! (rseq worlds))
         incomplete (count (remove #(true? (core/await-complete % 10000 false)) worlds))
-        rows (into {} (keep (fn [[w f]] (let [n (f)] (when (and n (pos? n)) [(core/world-id w) n])))) left)]
+        rows (into {} (keep (fn [w] (let [n (verify/rows-left w)] (when (and n (pos? n)) [(core/world-id w) n])))) worlds)]
     (reset! all-own nil)
     (when (or (seq crossing) (pos? incomplete) (seq rows))
       {:crossing crossing :incomplete incomplete :rows-left rows})))

@@ -30,7 +30,8 @@
 #?(:clj (set! *warn-on-reflection* true))
 
 (declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
-         deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
+         deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!
+         host-released?)
 #?(:clj (declare value))
 
 ;; ---------------------------------------------------------------------------
@@ -153,9 +154,17 @@
 ;; on this thread (B6: continuations close over no engine object; F1: rows
 ;; hold no pointer to a world, the world is the one being processed).
 
+;; named context slots (the others are numbered at their uses below)
+(def ^:private ^:const ctx-depth
+  "slot: the dispatch depth (`dispatching`)" 8)
+(def ^:private ^:const ctx-batches
+  "slot: the merge batches active on this thread (§3.1)" 9)
+(def ^:private ^:const ctx-installs
+  "slot: the table installations this thread is computing (§3.1)" 10)
+
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ^:no-doc ctx-cell (doto (object-array 8) (aset 2 0))))
+   :cljs (def ^:no-doc ctx-cell (doto (object-array 11) (aset 2 0) (aset ctx-depth 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -165,7 +174,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 8)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 11)] (aset c 2 (num 0)) (aset c ctx-depth (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -177,6 +186,12 @@
 ;; slot 6: [world run] pairs for slices interrupted by a watch or entry
 ;; into another world on this thread (D0)
 ;; slot 7: the depth-first await worklist on this thread, scoped to its world
+;; slot 8 (`ctx-depth`): the dispatch depth: how many engine-invoked user
+;; functions this thread is inside (`dispatching`, §5.0)
+;; slot 9 (`ctx-batches`): the merge batches active on this thread,
+;; [parent deferred] pairs, one per parent, the outermost (§3.1)
+;; slot 10 (`ctx-installs`): the table installations this thread is
+;; computing, [storage flag] pairs, innermost first (§3.1, `install!`)
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
   #?(:clj (let [c (.get ctx-tl)]
@@ -212,6 +227,16 @@
   (let [saved [prev (aget c 6)]]
     (remember-slice! c prev)
     saved))
+
+(defn ^:no-doc dispatching
+  "Calls `(f)`, user code the engine invokes, inside engine dispatch (§5.0):
+   the thread's dispatch depth is raised for the call and restored to its
+   previous value however it ends. Code that runs synchronously inside it
+   (a direct executor's task, a synchronous host call) inherits it."
+  [f]
+  (let [c (ctx) prev (aget c ctx-depth)]
+    (aset c ctx-depth (#?(:clj num :cljs identity) (inc (long prev))))
+    (try (f) (finally (aset c ctx-depth prev)))))
 
 (defn- processing-world*
   ;; Engine call sites only: the public `processing-world` stays an ordinary
@@ -545,6 +570,15 @@
 ;; clock read per unit cost 2-7% in the quickbench graphs.
 (def ^:private default-slice-ms #?(:clj nil :cljs 5))
 
+#?(:cljs
+   (defn- printable-world!
+     "A world prints as #world[id] (§3). Printed as the array it is, it would
+      walk its state, which reaches the world. The JVM prints the array as
+      an #object without its elements."
+     [w]
+     (specify! w IPrintWithWriter
+               (-pr-writer [this wr _] (-write wr (str "#world[" (aget this rw/ID) "]"))))))
+
 (defn- world*
   [{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
     :or {inline? true budget 4096 slice-ms default-slice-ms}}]
@@ -553,7 +587,7 @@
                                 (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor executor)))
             (throw (invalid-ex :executor "world: a CallerRunsPolicy executor would run submissions on the caller (H2)"))))
   (prohibit-initializer-reentry!)
-  (let [w (rw/new-row nil nil rw/W-SIZE)
+  (let [w #?(:clj (rw/new-row nil nil rw/W-SIZE) :cljs (printable-world! (rw/new-row nil nil rw/W-SIZE)))
         next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
                 :cljs (doto (long-array 1) (aset 0 1)))]
     (s! w rw/TYPE rw/T-WORLD)
@@ -1749,7 +1783,7 @@
     (mark-from! w c)
     (maybe-schedule! w c)))
 
-(declare public-link-value)
+(declare public-link-result)
 
 (defn- debtor-result
   "[value err?] of a settled debtor. A link's next position is delivered as
@@ -1759,7 +1793,7 @@
         (task? d) [(g d rw/K-RESULT) (boolean (g d rw/K-ERR))]
         (res? d) [(g d rw/Z-RESULT) (boolean (g d rw/Z-ERR))]
         (instance? Failure (g d rw/X-VALUE)) [(failure-err (g d rw/X-VALUE)) true]
-        (and (link? d) (pos? (gl d rw/VERSION))) [(public-link-value (g d rw/X-VALUE)) false]
+        (and (link? d) (pos? (gl d rw/VERSION))) (public-link-result (g d rw/X-VALUE))
         (g d rw/X-OPEN) [(g d rw/X-VALUE) false]
         ;; Z#53: a closed source keeps a signal's or cell's value and a
         ;; delivered deferred's; a mailbox, a semaphore or an undelivered
@@ -2891,6 +2925,13 @@
   (prohibit-initializer-reentry!)
   (when-let [refusal (finalizer-refusal)] (throw refusal)))
 
+(defn ^:no-doc refuse-in-finalizer!
+  "Throws the :finalizer refusal when this thread runs a lexical finalizer
+   (the domain check of a host operation on another world, made before
+   anything else)."
+  []
+  (when-let [refusal (finalizer-refusal)] (throw refusal)))
+
 (defn ^:no-doc guard-catch!
   "An ordinary catch outside a canceled run's finalizer may not resume
    the protected body. A catch executing inside the finalizer stays local."
@@ -3653,7 +3694,8 @@
              (-add-watch [this k f] (handle-watch! this k f) this)
              (-remove-watch [this k] (handle-unwatch! this k) this)
              (-notify-watches [_ _ _] nil)]))
-#?(:clj (doseq [v [#'->Handle]] (alter-meta! v assoc :no-doc true)))
+;; §3.1: `new-handle` is the only constructor; the factory is not kept
+#?(:clj (ns-unmap 'org.replikativ.spindel.impl.engine '->Handle))
 
 (defn ^:no-doc anchor-world
   "The world of handle `h`, or nil once it was released (T21)."
@@ -3900,26 +3942,63 @@
   [w x]
   (same-id? (rw/creator x) (g w rw/ID)))
 
+(defn- commit-admitted?
+  "§3.1: whether a handle of `w` may be made, or anything inserted into its
+   watch index: not once its metadata is closed, nor once it is released,
+   except in its own cleanup slice (Z#40). Both fields are written under
+   `w`'s gate and under the lifetime monitor (`mark-released!`,
+   `finish-metadata!`), so the decision holds for one `lt/locked` hold, and
+   for an item of `w`. Called under `lt/locked`."
+  [w]
+  (not (or (g w rw/W-META-CLOSED) (host-released? w))))
+
+(defn- require-commit-admission!
+  "`commit-admitted?`, else :org.replikativ.spindel.core/released. Called
+   under `lt/locked`."
+  [w]
+  (when-not (commit-admitted? w) (throw (released-ex))))
+
 (defn- attach-watch-token!
   "Signal and cell aliases share their world's capsule for watch callbacks.
-   It carries no allowance (the generation's carrier does)."
+   It carries no allowance (the generation's carrier does). Called under
+   `lt/locked`, in a hold that admitted `w` (`commit-admitted?`)."
   [w cell row]
   (when (watchable-source? row)
     (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell)))
 
 (defn- new-handle
-  "A fresh handle object for `w`, naming `row` (nil: bound later). Its slot
-   is set by the caller: a carrier, unbound, or nil (an inherited row)."
-  [w row]
-  (let [cell (object-array 4)
-        h (Handle. (g w rw/W-ANCHOR) cell row)]
-    (aset cell 0 row)
-    (attach-watch-token! w cell row)
-    ;; verify mode: a handle bound at creation records its binding (§4.4)
-    (when row
-      (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
-        (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
-    h))
+  "§3.1: the only constructor of a handle, of every row kind. In one
+   `lt/locked` hold it admits `w` (`commit-admitted?`), makes the handle of
+   `row` (nil: bound later), attaches its source capsule and runs
+   `(commit h)`, the caller's step that must hold with the decision (a
+   generation join, a registration and bind); `commit` runs no user code.
+   Refused, it returns `(refused)`, else fails
+   :org.replikativ.spindel.core/released. The handle's slot is set by the
+   caller: a carrier, unbound, or nil (an inherited row).
+
+   A capsule-free construction (no watchable row, and `commit` attaches no
+   capsule: `capsule-commit?` false) by a thread that holds `w`'s gate
+   skips the monitor: both fields the decision reads are written under the
+   gate as well, and nothing here runs user code, so the decision holds."
+  ([w row] (new-handle w row nil nil false))
+  ([w row commit] (new-handle w row commit nil false))
+  ([w row commit refused] (new-handle w row commit refused false))
+  ([w row commit refused capsule-commit?]
+   (let [make #(if-not (commit-admitted? w)
+                 (if refused (refused) (throw (released-ex)))
+                 (let [cell (object-array 4)
+                       h (Handle. (g w rw/W-ANCHOR) cell row)]
+                   (aset cell 0 row)
+                   (attach-watch-token! w cell row)
+                   ;; verify mode: a handle bound at creation records its binding (§4.4)
+                   (when row
+                     (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
+                       (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
+                   (when commit (commit h))
+                   h))]
+     (if (and (not capsule-commit?) (not (watchable-source? row)) (hs/held? (g w rw/W-LOCK)))
+       (make)
+       (lt/locked make)))))
 
 (defn- start-gen!
   "Inside an item of `w`: the generation of own row `x` that a new alias
@@ -3968,13 +4047,16 @@
   "An alias of row `x` in `w` (`in-world`, `resolve-ref`, a delivered
    position): joins a live generation of an own row without the gate, else
    is unbound until its first operation (A4); an inherited row's alias
-   carries nothing."
-  [w x]
-  (let [h (new-handle w x)]
-    (when (own-row? w x)
-      (aset ^objects (.-cell ^Handle h) 3
-            (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot)))
-    h))
+   carries nothing. Made by `new-handle`, the join in its hold; `refused`
+   as there."
+  ([w x] (alias! w x nil))
+  ([w x refused]
+   (new-handle w x
+               (fn [h]
+                 (when (own-row? w x)
+                   (aset ^objects (.-cell ^Handle h) 3
+                         (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot))))
+               refused)))
 
 (defn- acquire-alias!
   "A4, under `w`'s gate: the first operation of unbound alias `h` of own row
@@ -4027,9 +4109,11 @@
    :refused (`refuse-pending!`), and drops the entries. An entry registered
    before is published, or refused; one after sees the row, or the refusal.
    It references no handle cell (a ref must not retain the creation's
-   handle, whose carrier ends the generation)."
-  []
-  (doto (object-array 4) (aset 0 :pending)))
+   handle, whose carrier ends the generation). Slot 4 holds the creating
+   world's ID, fixed: a creation's lineage never depends on its world
+   being reachable (S5)."
+  [creator]
+  (doto (object-array 5) (aset 0 :pending) (aset 4 creator)))
 
 (defn- register-pending!
   "Registers `entry` in slot `i` of registry `reg` (2: a ref cell, 3: a
@@ -4163,16 +4247,20 @@
    while the item is queued). `reg`: the creation's `pending-registry`, a
    fresh one for the creation's own handle, the creation's for an alias."
   ([w] (top-handle w nil))
-  ([w kind] (top-handle w kind (pending-registry)))
-  ([w kind reg]
-   (let [h (new-handle w nil)
-         ^objects cell (.-cell ^Handle h)]
-     (aset cell 3 unbound-slot)
-     (aset cell 2 (cond-> {:pending reg} kind (assoc :kind kind)))
-     ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
-     (when-let [es (:handle-events (g w rw/W-FAMILY))]
-       (swap! es conj [:h-create (intern-handle! (g w rw/W-FAMILY) h)]))
-     h)))
+  ([w kind] (top-handle w kind (pending-registry (g w rw/ID))))
+  ([w kind reg] (top-handle w kind reg nil))
+  ([w kind reg commit]
+   ;; a caller's commit binds a published row with its capsule
+   (new-handle w nil
+               (fn [h]
+                 (let [^objects cell (.-cell ^Handle h)]
+                   (aset cell 3 unbound-slot)
+                   (aset cell 2 (cond-> {:pending reg} kind (assoc :kind kind)))
+                   ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
+                   (when-let [es (:handle-events (g w rw/W-FAMILY))]
+                     (swap! es conj [:h-create (intern-handle! (g w rw/W-FAMILY) h)]))
+                   (when commit (commit h))))
+               nil (some? commit))))
 
 (defn- handle-event!
   "Verify mode: appends `event` to family `fam`'s handle events."
@@ -4219,17 +4307,17 @@
   "An alias handle resolved from a pending ref (`resolve-ref`) receives the
    row when its creating item commits: the row, its source token in its
    world, and the creation's generation (S5: the counting boundary is the
-   binding; an alias released before it is not counted)."
-  [h row gen]
+   binding; an alias released before it is not counted). Called under
+   `lt/locked`: `w` is the alias's world when that hold admitted it (its
+   source capsule is attached), else nil."
+  [h row gen w]
   (let [^objects cell (.-cell ^Handle h)
         st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (handle-family h)))]
     ;; recorded through the family: the world may complete meanwhile and
     ;; let go of the anchor, but the stamp was taken (§4.4)
     (when st
       (handle-event! (handle-family h) [:h-bind (intern-handle! (handle-family h) h) st (rw/creator row) (id-of row)]))
-    ;; its world may be released meanwhile: a released world's handles reach
-    ;; no world (anchor) and take no source token
-    (when-let [w (anchor-world h)] (attach-watch-token! w cell row))
+    (when w (attach-watch-token! w cell row))
     (when gen
       (rw/locking-row cell
                       (when (identical? unbound-slot (aget cell 3))
@@ -4252,9 +4340,12 @@
         [st aliases] (publish-pending! (:pending (aget cell 2)) cell row (handle-family h))]
     (when st
       (handle-event! (handle-family h) [:h-bind (intern-handle! (handle-family h) h) st (rw/creator row) (id-of row)]))
-    (attach-watch-token! w cell row)
-    (doseq [a aliases]
-      (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))
+    ;; one decision for the creation's capsule and every alias bound with
+    ;; it (§3.1); they are all of `w` (S5)
+    (lt/locked #(let [aw (when (commit-admitted? w) w)]
+                  (when aw (attach-watch-token! w cell row))
+                  (doseq [a aliases]
+                    (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen aw)))))
     (when-not (rw/locking-row cell
                               (when (identical? unbound-slot (aget cell 3))
                                 (aset cell 3 c)
@@ -4291,6 +4382,15 @@
   [op a b]
   (when-not (same-family? a b)
     (throw (invalid-ex :lineage (str (name op) ": the world belongs to an unrelated family") {:op op}))))
+
+(defn ^:no-doc require-lineage!
+  "`w` is a world of `root`'s family, else :org.replikativ.spindel.core/invalid
+   (the wrong kind, or :lineage), checked before any family-local id of `w`
+   is used (`savepoint/next-seed!`)."
+  [op root w]
+  (require-world op w)
+  (require-family! op root w)
+  w)
 
 (defn- require-inherited!
   "Row `x`, reached through a handle or reference of family `family`, is
@@ -4459,9 +4559,11 @@
 (defn- public-position
   "B4: the public position for `w` of engine link handle `eh` (a stream's
    tail, a realized link's next pointer): a fresh alias each time, so
-   releasing one invalidates only that object; the engine keeps `eh`."
-  [w eh]
-  (if (instance? Handle eh) (alias! w (rw/origin (handle-row w eh))) eh))
+   releasing one invalidates only that object; the engine keeps `eh`.
+   `refused` as for `new-handle`."
+  ([w eh] (public-position w eh nil))
+  ([w eh refused]
+   (if (instance? Handle eh) (alias! w (rw/origin (handle-row w eh)) refused) eh)))
 
 ;; ---------------------------------------------------------------------------
 ;; The command decision (§4.4). `write!`, `post!`, `deliver!`, `append!`,
@@ -4598,13 +4700,18 @@
       (handle-event! (g w rw/W-FAMILY) [:h-unlogged (aget ^objects ev 0) (aget ^objects ev 1)])))
   nil)
 
-(defn- public-link-value
-  "A realized link's value as delivered in the processed world: its next
-   position is a public alias (B4)."
+(defn- public-link-result
+  "A realized link's [value err?] as delivered in the processed world: its
+   next position is a public alias (B4). Where the constructor refuses it
+   (§3.1), the error is the engine's release condition, as T21 delivers it."
   [v]
   (if (and (vector? v) (== 2 (count v)) (instance? Handle (nth v 1)))
-    (if-let [w (processing-world*)] (assoc v 1 (public-position w (nth v 1))) v)
-    v))
+    (if-let [w (processing-world*)]
+      (if-let [p (public-position w (nth v 1) (constantly nil))]
+        [(assoc v 1 p) false]
+        [(released-ex) true])
+      [v false])
+    [v false]))
 
 (defn- debtor-row [w id type size owner key at handles]
   (let [x (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) size)]
@@ -6077,7 +6184,7 @@
           (dotimes [i (acount cs)]
             (let [x (anth cs i)]
               (when (fn? x)
-                (try (x)
+                (try (dispatching x)
                      (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t))))))))))
 
 (defn- unlock-gate!
@@ -7572,17 +7679,27 @@
   []
   (when-let [c (processing-world*)] (hs/held? (g c rw/W-LOCK))))
 
-(defn- deliver-at-registration!
-  "Spec §5.0: a user callback or hook `f` (no arguments) that is due when
-   it is registered. On a thread holding a gate it is an after-gate action
-   of the innermost enclosing gate (an `EngineAfter` stays in the engine
-   lane), never run under that gate; otherwise it runs now, synchronously
-   on the registering thread. Every immediate delivery of a registration
-   goes through here."
+(defn ^:no-doc in-dispatch?
+  "Whether this thread is inside engine dispatch (§5.0): it holds a gate,
+   or runs user code the engine invoked (an after-gate action, a callback,
+   an op start, a cancel hook, a cleanup withdrawal, or code running
+   synchronously inside one). Such a thread is not a synchronous caller:
+   it must not wait for host progress."
+  []
+  (boolean (or (holding-gate?) (pos? (long (aget (ctx) ctx-depth))))))
+
+(defn ^:no-doc after-gate!
+  "Runs user code `f` (no arguments) outside any gate: on a thread holding
+   a gate it is an after-gate action of the innermost enclosing gate (an
+   `EngineAfter` stays in the engine lane), never run under that gate;
+   otherwise it runs now, synchronously on the calling thread, inside
+   engine dispatch (`dispatching`). Spec §5.0: every immediate delivery of
+   a registration (a user callback or hook due when it is registered) goes
+   through here."
   [f]
   (if (holding-gate?)
     (aadd! (g (processing-world*) rw/W-AFTER) f)
-    (f)))
+    (dispatching f)))
 
 (def ^:private census-row-kinds
   {rw/T-SCOPE :scope
@@ -7791,8 +7908,39 @@
 
 (defn ^:no-doc handle? [x] (instance? Handle x))
 
-(deftype ^:no-doc Ref [^objects cell family creator])
+;; Equality is fixed by the first row read (§3): a ref that found its row
+;; is bound and compares by family and origin row (fork aliases share the
+;; origin), with a hash of the family rank and origin row id taken at
+;; construction; a ref made before the row existed is pending and
+;; identity-only for life, even once its cell is filled, so its hash never
+;; changes. Retention does not depend on the mode: both hold their cell.
+(deftype ^:no-doc Ref [^objects cell family creator bound? #?(:clj ^long hc :cljs hc)]
+  #?@(:clj [Object
+            (equals [this o]
+                    (or (identical? this o)
+                        (and bound? (instance? Ref o) (.-bound? ^Ref o)
+                             (identical? family (.-family ^Ref o))
+                             (identical? (aget cell 0) (aget ^objects (.-cell ^Ref o) 0)))))
+            (hashCode [this] (if bound? (int hc) (System/identityHashCode this)))]
+      :cljs [IEquiv
+             (-equiv [this o]
+                     (or (identical? this o)
+                         (and bound? (instance? Ref o) (.-bound? ^Ref o)
+                              (identical? family (.-family ^Ref o))
+                              (identical? (aget cell 0) (aget (.-cell ^Ref o) 0)))))
+             IHash
+             (-hash [this] (if bound? hc (goog/getUid this)))]))
 #?(:clj (doseq [v [#'->Ref]] (alter-meta! v assoc :no-doc true)))
+
+(defn- bound-ref
+  "A bound ref of `row`'s origin in `family`."
+  [family row]
+  (let [o (rw/origin row)]
+    ;; combined without a vector or boxing: world-ref is a hot creation path
+    (Ref. (object-array [o]) family (rw/creator o) true
+          #?(:clj (long (clojure.lang.Util/hashCombine (clojure.lang.Util/hasheq (:rank family))
+                                                       (clojure.lang.Util/hasheq (g o rw/ID))))
+             :cljs (hash-combine (hash (:rank family)) (hash (g o rw/ID)))))))
 
 (defn- pending-creation
   "Verify mode: the creation record of unbound handle `h` (an alias carries
@@ -7806,23 +7954,30 @@
   "The world-neutral reference of admitted handle `h` (`world-ref`). Of an
    unbound handle, a pending ref [nil registry creation], registered with
    the creation's `pending-registry`, unless the row was published meanwhile.
-   A bound one names the creator's row (S1), not a fork's copy."
+   A bound one names the creator's row (S1), not a fork's copy. Its equality
+   is fixed by this call: bound, it equals every bound ref of the same row
+   (fork aliases included); pending, it equals only itself."
   [h]
   (try
-    (let [^objects cell (.-cell ^Handle h)
-          bound (aget cell 0)
-          reg (when-not bound (:pending (aget cell 2)))
-          ref-cell (when-not bound (object-array [nil reg (pending-creation h)]))
-          row (or bound (register-pending! reg 2 ref-cell))]
-      (if row
-        (Ref. (object-array [(rw/origin row)]) (handle-family h) (rw/creator row))
-        ;; the creating world's ID: a pending ref resolves only there (S5)
-        (Ref. ref-cell (handle-family h) (some-> (anchor-world h) id-of))))
+    (let [^objects cell (.-cell ^Handle h)]
+      (if-let [bound (aget cell 0)]
+        (bound-ref (handle-family h) bound)
+        ;; pending: it equals only itself, also when the row was published
+        ;; since the read (the registration returns it; the ref receives it
+        ;; here) or binds later; it resolves only in the creating world,
+        ;; whose ID it carries (S5)
+        (let [reg (:pending (aget cell 2))
+              ref-cell (object-array [nil reg (pending-creation h)])]
+          (when-let [row (register-pending! reg 2 ref-cell)]
+            (rw/locking-row reg (aset ref-cell 0 row)))
+          (Ref. ref-cell (handle-family h) (aget ^objects reg 4) false 0))))
     (finally (hs/fence! h))))
 
 (defn ^:no-doc world-ref
   "A world-neutral row reference. It is not an allowance (A4): it holds the
-   creator's row, never a generation's carrier."
+   creator's row, never a generation's carrier. Bound (the handle's row
+   exists), it equals every bound ref of that row, also through a fork's
+   alias; pending (its creation is queued), it equals only itself for life."
   [h]
   (require-handle :world-ref h)
   (handle-ref h))
@@ -7836,6 +7991,18 @@
   []
   (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
 
+(defn- require-creator!
+  "S5 lineage of a pending creation: only `creator`, the creating world,
+   will have its row. Else :org.replikativ.spindel.core/invalid :lineage."
+  [w creator]
+  (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil))))
+
+(defn- require-unrefused!
+  "A creation that T21 refused (registry `reg`) fails its derivatives as it
+   did: :org.replikativ.spindel.core/released."
+  [reg]
+  (when (= :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex))))
+
 (defn- pending-alias
   "S5: a handle in `w` of the row a pending creation will create (its item
    has not committed): `reg` is the creation's `pending-registry`,
@@ -7844,19 +8011,20 @@
    family exists already, so it can never inherit it (a fork's cut precedes
    the row's ID, an ancestor never inherits). There the alias is unbound,
    like the creation's own handle (H2), registered with the creation, and is
-   bound when the item commits (`bind-handle!`), or at once if it did. A
-   refused creation fails first, wherever: its world may be gone."
-  [w reg ^Creation creation creator]
-  (when (= :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex)))
-  (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil)))
-  (let [h (top-handle w nil reg)]
-    (when creation
-      (aset ^objects (.-cell ^Handle h) 2 {:pending reg :creation creation})
-      ;; verify mode: the alias names its creation (§4.4)
-      (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-handle! (g w rw/W-FAMILY) h) (.-hid creation)]))
-    (when-let [row (register-pending! reg 3 (hs/weak h))]
-      (bind-alias! h row (g row rw/HREF)))
-    h))
+   bound when the item commits (`bind-handle!`), or at once if it did. The
+   caller checked that `w` is the creating world (`require-creator!`). One
+   decision (`new-handle`'s) covers the alias, its registration and, the
+   creation published already, its bind and capsule; the registration
+   refuses a refused creation last."
+  [w reg ^Creation creation]
+  (top-handle w nil reg
+              (fn [h]
+                (when creation
+                  (aset ^objects (.-cell ^Handle h) 2 {:pending reg :creation creation})
+                  ;; verify mode: the alias names its creation (§4.4)
+                  (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-handle! (g w rw/W-FAMILY) h) (.-hid creation)]))
+                (when-let [row (register-pending! reg 3 (hs/weak h))]
+                  (bind-alias! h row (g row rw/HREF) w)))))
 
 (defn ^:no-doc resolve-ref
   "The handle of `r`'s row in `w` (default: the current world). The row must
@@ -7865,17 +8033,27 @@
    after the fork, does not resolve elsewhere. A ref to a row whose creating
    item has not committed yet (`world-ref` of an unbound handle) resolves
    only in the creating world, to a handle that is bound when the item
-   commits, as the creation's own handle is; elsewhere it fails lineage."
+   commits, as the creation's own handle is; elsewhere it fails lineage.
+   In a released world it fails :org.replikativ.spindel.core/released, as
+   a ref of a creation that T21 refused does. The order is fixed: family,
+   lineage, liveness, then the creation's refusal."
   ([r] (resolve-ref (current-world) r))
   ([w r]
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
    (let [cell (.-cell ^Ref r)
          x (ref-row cell)]
+     ;; family, and a bound ref's cut
      (require-inherited! w (.-family ^Ref r) x)
+     (when-not x (require-creator! w (.-creator ^Ref r)))
+     ;; liveness: a released world makes no alias and attaches no watch
+     ;; (its own finalizers excepted, Z#40); a fast path, decided by the
+     ;; constructor (`new-handle`)
+     (when (host-released? w) (throw (released-ex)))
      (if x
        (alias! w (rw/origin x))
-       (pending-alias w (aget ^objects cell 1) (aget ^objects cell 2) (.-creator ^Ref r))))))
+       (do (require-unrefused! (aget ^objects cell 1))
+           (pending-alias w (aget ^objects cell 1) (aget ^objects cell 2)))))))
 
 (defn- updater-abort!
   "Verify mode: a swap's updater threw after its probe accepted, so the
@@ -8023,34 +8201,76 @@
   (handle-swap! :swap-changed! h #(apply f % args) (fn [old n] (not= old n)) false))
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
-(defn- handle-watch-token [h w]
+(defn- install!
+  "§3.1 decision 2: replaces a table (watch callbacks, savepoint handlers)
+   without running user code under the lifetime monitor. Under it: `admit!`
+   (throws), `(locate)` the storage and read its table m0 (`read`). Outside
+   it: m1 = (f m0), where the keys' hash and equality run. Under it again:
+   `admit!`, and m1 is stored (`write!`) only if the storage still holds m0
+   itself (`identical?`, no key method). Else another installation
+   changed it meanwhile: from this thread (reentry from a key method or
+   callback) it fails :org.replikativ.spindel.core/invalid
+   :reentrant-watch; from another thread, which made progress, it
+   retries. The installations a thread is computing are its own (context
+   slot `ctx-installs`, never conveyed); a commit that changes the table's identity
+   marks those on the same storage."
+  [admit! locate read write! f]
+  (loop []
+    (let [[st m0] (lt/locked #(do (admit!) (let [st (locate)] [st (read st)])))
+          flag (volatile! false)
+          c (ctx)
+          outer (aget c ctx-installs)
+          m1 (do (aset c ctx-installs (cons [st flag] outer))
+                 (try (f m0) (finally (aset c ctx-installs outer))))]
+      (if (lt/locked #(do (admit!)
+                          (when (identical? (read st) m0) (write! st m1) true)))
+        (do (when-not (identical? m0 m1)
+              (doseq [[st' fl] outer] (when (identical? st' st) (vreset! fl true))))
+            m1)
+        (if @flag
+          (throw (invalid-ex :reentrant-watch "the table changed under its own installation, from this thread"))
+          (recur))))))
+
+(defn- callbacks-of [c] @(:callbacks c))
+(defn- set-callbacks! [c m] (vreset! (:callbacks c) m))
+
+(defn- handle-watch-at!
+  "In `w`'s item: `op` on the callbacks of the capsule of `h`'s row (nil:
+   read them), admitted at the commit point (`commit-admitted?`) with the
+   capsule's lookup or insertion (`install!`): an item admitted before T21
+   and processed after it is refused, so no callback and no capsule
+   reaches a torn-down index."
+  [h w op]
   (require-handle :watch w h)
-  (let [cell (.-cell ^Handle h) row (handle-row w h)]
+  (let [cell (.-cell ^Handle h) row (handle-row w h)
+        admit! #(require-commit-admission! w)
+        locate #(if (identical? w (anchor-world h))
+                  (aget ^objects cell 1)
+                  (let [owner (or (:foreign-owner (aget ^objects cell 2))
+                                  (let [o (lt/owner)]
+                                    (aset ^objects cell 2 (assoc (aget ^objects cell 2) :foreign-owner o)) o))]
+                    (lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) (g row rw/ID) owner)))]
     (when-not (watchable-source? row)
       (throw (invalid-ex :watch "watches are supported on signals and cells")))
-    (if (identical? w (anchor-world h))
-      (aget ^objects cell 1)
-      (let [owner (lt/locked
-                   #(or (:foreign-owner (aget ^objects cell 2))
-                        (let [o (lt/owner)]
-                          (aset ^objects cell 2 (assoc (aget ^objects cell 2) :foreign-owner o)) o)))]
-        (lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) (g row rw/ID) owner)))))
+    (if op
+      (install! admit! locate callbacks-of set-callbacks! op)
+      (lt/locked #(do (admit!) (callbacks-of (locate)))))))
 
-(defn- handle-watch-op! [h f]
+(defn- handle-watch-op! [h op]
   (try
     (require-handle :watch h)
     (admit-sync! :watch h)
     (let [w (world-of h)]
-      (host-call! w #(f (handle-watch-token h w))))
+      (host-call! w #(handle-watch-at! h w op)))
     (finally (hs/fence! h))))
 
 (defn- watch-registration [k f]
   (require-body!)
-  #(lt/add-watch! % k f))
+  #(assoc % k f))
 
 (defn- handle-watch! [h k f] (handle-watch-op! h (watch-registration k f)))
-(defn- handle-unwatch! [h k] (handle-watch-op! h #(lt/remove-watch! % k)))
-(defn- handle-watches [h] (handle-watch-op! h #(deref (:callbacks %))))
+(defn- handle-unwatch! [h k] (handle-watch-op! h #(dissoc % k)))
+(defn- handle-watches [h] (handle-watch-op! h nil))
 
 (defn- handle-claim!
   "(d v) delivers a deferred, (mb v) posts to a mailbox: the command's
@@ -8125,12 +8345,18 @@
     (when-not (identical? family (g w rw/W-FAMILY)) (throw (missing-state id)))
     w))
 
-(defn- atom-watch-op! [ref family id owner f]
+(defn- atom-watch-op!
+  "`op` on the atom's watch callbacks in the current world (nil: read them),
+   as a handle's watch (`handle-watch-at!`)."
+  [ref family id owner op]
   (try
-    (let [w (atom-world family id)]
-      (host-call! w #(if (contains? (g w rw/W-ATOMS) id)
-                       (f (lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) id owner))
-                       (throw (missing-state id)))))
+    (let [w (atom-world family id)
+          admit! #(do (require-commit-admission! w)
+                      (when-not (contains? (g w rw/W-ATOMS) id) (throw (missing-state id))))
+          locate #(lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) id owner)]
+      (host-call! w #(if op
+                       (install! admit! locate callbacks-of set-callbacks! op)
+                       (lt/locked (fn [] (admit!) (callbacks-of (locate)))))))
     (finally (hs/fence! ref))))
 
 (defn- atom-op!
@@ -8155,8 +8381,8 @@
        (deref [this] (atom-op! this family id (fn [v] [v v])))
        clojure.lang.IRef
        (addWatch [this k f] (atom-watch-op! this family id watch-owner (watch-registration k f)) this)
-       (removeWatch [this k] (atom-watch-op! this family id watch-owner #(lt/remove-watch! % k)) this)
-       (getWatches [this] (atom-watch-op! this family id watch-owner #(deref (:callbacks %))))
+       (removeWatch [this k] (atom-watch-op! this family id watch-owner #(dissoc % k)) this)
+       (getWatches [this] (atom-watch-op! this family id watch-owner nil))
        (getValidator [this] (hs/fence! this) nil)
        (setValidator [this _] (try (throw (invalid-ex :validator "atoms take no validator"))
                                    (finally (hs/fence! this))))
@@ -8183,7 +8409,7 @@
        IMeta (-meta [_] mta)
        IWatchable
        (-add-watch [this k f] (atom-watch-op! this family id watch-owner (watch-registration k f)) this)
-       (-remove-watch [this k] (atom-watch-op! this family id watch-owner #(lt/remove-watch! % k)) this)
+       (-remove-watch [this k] (atom-watch-op! this family id watch-owner #(dissoc % k)) this)
        (-notify-watches [_ _ _] nil)
        IReset (-reset! [this n] (atom-op! this family id (fn [_] [n n])))
        ISwap
@@ -8714,7 +8940,7 @@
   "Runs the cancel hook `f` of the op `c`: its pending count ends however
    the hook or its report ends."
   [^objects c f]
-  (try (f)
+  (try (dispatching f)
        (catch #?(:clj Throwable :cljs :default) t (report! "await-op cancel hook" t))
        (finally
          (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
@@ -8747,7 +8973,7 @@
                                (do (aset c 5 (#?(:clj num :cljs identity) (inc (long (aget c 5))))) true)
                                (do (aset c 4 (conj (aget c 4) f)) false)))]
     ;; counted pending (above) until it has run, also when deferred
-    (when now? (deliver-at-registration! #(op-run-hook! c f)))
+    (when now? (after-gate! #(op-run-hook! c f)))
     nil))
 
 (defn- op-cancel!
@@ -8801,11 +9027,11 @@
                                      #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
                                                (clojure.lang.Var/resetThreadBindingFrame frame)
                                                (try (push-thread-bindings {#'*op-ctl* c #'*world* w})
-                                                    (try (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))
+                                                    (try (dispatching #(op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true))))
                                                          (finally (pop-thread-bindings)))
                                                     (finally (clojure.lang.Var/resetThreadBindingFrame prev))))
                                         :cljs (binding [*op-ctl* c *world* w]
-                                                (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))))
+                                                (dispatching #(op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true))))))
                                      (catch #?(:clj Throwable :cljs :default) t (op-settle! c t true))
                                      (finally (rw/locking-row c (aset c 3 true)))))
                                  (finally (op-finish! c))))]
@@ -9230,7 +9456,7 @@
       ;; its world completed (and let go of its handles): every task in it
       ;; is. Delivered at registration, claimed as every delivery path is
       ;; (§4.3)
-      (do (deliver-at-registration! (sub-after live cb))
+      (do (after-gate! (sub-after live cb))
           (fn [] (hs/flag-set! live false) nil))
       (on-joined* w h live cb))))
 
@@ -9307,20 +9533,22 @@
 (defn ^:no-doc release-world!
   "T21: revokes the roots (observe callbacks and host waits receive
    :org.replikativ.spindel.core/released, pins are dropped), closes the root scope, and lets Rule R
-   reclaim the rest. Later host operations fail with :org.replikativ.spindel.core/released. Returns a
-   fn reporting the rows left (cleanup entries until they retire, L2)."
+   reclaim the rest. Later host operations fail with :org.replikativ.spindel.core/released. Returns
+   nil: completion is `on-complete`/`complete?`, rows left are
+   `diagnostics/census` (cleanup entries until they retire, L2)."
   [w]
   (require-world :release-world w)
   (refuse-frozen! w)
   ;; idempotent: releasing a released world does nothing (old discard). Not
   ;; an admission: a release racing another one finds it done under the gate
   (request-close! w nil)
-  ;; the root scope is the administrative allowance (I11a): not a row left
-  (fn [] (when-let [reg (g w rw/W-REG)] (dec (hs/msize reg)))))
+  nil)
 
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (invalid-ex :invariant "T21 requires a close request")))
-  (s! w rw/W-RELEASED true)
+  ;; under the lifetime monitor too: a handle constructor's decision holds
+  ;; for its hold (§3.1)
+  (lt/locked #(s! w rw/W-RELEASED true))
   ;; later host submissions are refused at their reservation, without
   ;; touching its count (`reserve!`)
   (hs/submit-release! (g w rw/W-SUBMITTING)))
@@ -9503,9 +9731,10 @@
                  (let [root (rv w (g w rw/W-ROOT))]
                    (and (zero? (hs/oset-count (g root rw/S-TASKS)))
                         (zero? (acount (g root rw/S-CHILDREN)))))))
-    (s! w rw/W-META-CLOSED true)
+    ;; closed and cleared in one hold of the lifetime monitor (§3.1)
+    (lt/locked #(do (s! w rw/W-META-CLOSED true)
+                    (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))))
     (s! w rw/W-ATOMS {})
-    (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))
     (lt/unregister-world! (g w rw/W-FAMILY) (g w rw/ID))))
 
 (defn ^:no-doc open-scope!
@@ -9633,20 +9862,24 @@
 
 (defn ^:no-doc in-world
   "A handle naming the same row as `h`, in world `w` (e.g. a fork). The row
-   resolves to `w`'s copy when `w` processes it."
+   resolves to `w`'s copy when `w` processes it. Checked in `resolve-ref`'s
+   order: family, lineage, liveness, then the creation's refusal."
   [w h]
   (require-world :in-world w)
   (require-handle :in-world w h)
   ;; under the cell monitor: a pending creation's row is set there by its
   ;; publication, after its generation is installed
   (let [^objects cell (.-cell ^Handle h)
-        x (rw/locking-row cell (aget cell 0))]
+        x (rw/locking-row cell (aget cell 0))
+        ;; registered with the creation directly, never through `h`
+        reg (when-not x (:pending (aget cell 2)))]
     (require-inherited! w (handle-family h) x)
+    (when reg (require-creator! w (aget ^objects reg 4)))
+    (when (host-released? w) (throw (released-ex)))
     (if x
       (alias! w (rw/origin x))
-      ;; registered with the creation directly, never through `h`
-      (pending-alias w (:pending (aget cell 2)) (pending-creation h)
-                     (some-> (anchor-world h) id-of)))))
+      (do (require-unrefused! reg)
+          (pending-alias w reg (pending-creation h))))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry
@@ -9675,7 +9908,7 @@
   "A copy of `source` for a derived world. Rule R's scratch and spare lists
    are the source's own: the copy starts without them."
   [source]
-  (let [copy (aclone ^objects source)]
+  (let [copy #?(:clj (aclone ^objects source) :cljs (printable-world! (aclone source)))]
     (when (g copy rw/W-RELEASED) (throw (released-ex)))
     (s! copy rw/W-PURPLE-SPARE nil)
     (s! copy rw/W-RQ-SPARE nil)
@@ -10020,7 +10253,7 @@
        (let [o (g w rw/W-OUTSTANDING)] (or (nil? o) (zero? (hs/oset-count o))))
        (not (work-pending? w))))
 
-(defn- refuse-merge [_ident _base _parent-value _child-value] :org.replikativ.spindel.core/refuse)
+(defn- refuse-merge [_ref _base _parent-value _child-value] :org.replikativ.spindel.core/refuse)
 
 ;; --- Two-world items (H2, B7) ------------------------------------------------
 ;; merge! and transfer! decide under the gates of two worlds of one family.
@@ -10102,6 +10335,12 @@
          (let [[tag x] @p] (if (= :org.replikativ.spindel.core/threw tag) (throw x) x))))
      :cljs (host-call-for! op lo f)))
 
+(defn- batch-of
+  "The merge batch active on this thread for `parent` (context slot `ctx-batches`):
+   [parent deferred], or nil (§3.1)."
+  [parent]
+  (some #(when (identical? parent (nth % 0)) %) (aget (ctx) ctx-batches)))
+
 (defn- merge-target-live?
   "B3: a merge adopts into a live parent: not released, not shut, no close
    requested (T21 may still be queued after a request in the same item), and
@@ -10116,8 +10355,8 @@
    sealed, quiescent (§9), born, live mergeable fork of `parent`; or a
    changed source is not an open signal the parent still holds; or the
    parent changed it since the fork and `resolve` refuses (C2): it gets
-   the parent-resolved identity, the base value, the parent's and the
-   child's value and returns the merged value or :org.replikativ.spindel.core/refuse. It runs under
+   a bound ref of the source's origin row (for `=` and lookup, not
+   `resolve-ref`), the base value, the parent's and the child's value and returns the merged value or :org.replikativ.spindel.core/refuse. It runs under
    both gates: pure, no world operation (B7); a throw is a refusal."
   [parent child resolve]
   (when (and (g child rw/W-MBASE)
@@ -10141,7 +10380,7 @@
                  (reduced nil)
                  (if (== base (gl px rw/VERSION))
                    (conj acc [ident (g cx rw/X-VALUE)])
-                   (let [v (try (resolve ident base-v (g px rw/X-VALUE) (g cx rw/X-VALUE))
+                   (let [v (try (resolve (bound-ref (g parent rw/W-FAMILY) ident) base-v (g px rw/X-VALUE) (g cx rw/X-VALUE))
                                 (catch #?(:clj Throwable :cljs :default) _ :org.replikativ.spindel.core/refuse))]
                      (if (= :org.replikativ.spindel.core/refuse v) (reduced nil) (conj acc [ident v])))))))))
        ;; in id order: the writes are items, and their order is part of the log
@@ -10154,8 +10393,11 @@
    must be sealed (`seal!`) and quiescent (§9: no unretired run, cleanup
    entry or outstanding resource). A source the parent also changed since
    the fork is a conflict: `(:resolve opts)`, called as
-   `(f ident base parent-value child-value)`, returns the merged value or
-   :org.replikativ.spindel.core/refuse (the default refuses every conflict). Refused, changing neither
+   `(f ref base parent-value child-value)`, returns the merged value or
+   :org.replikativ.spindel.core/refuse (the default refuses every conflict);
+   `ref` is a bound `world-ref` of the source (for `=` and map lookup;
+   `resolve-ref` and other world operations are unsupported in `f`), and a
+   throw refuses. Refused, changing neither
    world, on any refusal, or when `parent` is itself sealed. Sources created
    in the child are not merged. True when merged. The caller waits for the
    item (as `host-call!`, B7: not from a thread processing another world),
@@ -10185,21 +10427,39 @@
             false
             ;; the child's gate is held through the decision, the adoption
             ;; and the close request (B3): no unseal, write or admission of
-            ;; the child commits in between
-            (try
-              (if-let [es (merge-entries parent child resolve)]
-                ;; Settle the complete batch before a watch can release an alias (SF3).
-                (let [notes (mapv (fn [[basis v]]
-                                    (let [x (rv parent basis)
-                                          old (write-row! parent x v nil)]
-                                      [(g x rw/ID) (alias! parent (rw/origin x)) old v]))
-                                  es)]
-                  (request-close! child nil)
-                  (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
-                  true)
-                false)
-              ;; the child's queued work runs after the parent's gate (S4)
-              (finally (release-second-gate! child))))))))))
+            ;; the child commits in between. A close of the parent requested
+            ;; in the batch (a commit hook, a watch) is deferred past it: T21
+            ;; never runs between its writes and their aliases (§3.1)
+            ;; the outermost batch of this parent on this thread owns the
+            ;; deferral; a nested merge into the parent (a hook, a watch)
+            ;; reuses it, so T21 is dispatched once, as the outermost unwinds
+            ;; the slot's previous value is restored exactly (no lazy seq
+            ;; there: it would keep the parent reachable)
+            (let [c (ctx)
+                  outer (batch-of parent)
+                  batch (or outer [parent (volatile! false)])
+                  prev (aget c ctx-batches)]
+              (when-not outer (aset c ctx-batches (cons batch prev)))
+              (try
+                (do
+                  (if-let [es (merge-entries parent child resolve)]
+                    ;; Settle the complete batch before a watch can release an alias (SF3).
+                    (let [notes (mapv (fn [[basis v]]
+                                        (let [x (rv parent basis)
+                                              old (write-row! parent x v nil)]
+                                          [(g x rw/ID) (alias! parent (rw/origin x)) old v]))
+                                      es)]
+                      (request-close! child nil)
+                      (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
+                      true)
+                    false))
+                ;; the child's queued work runs after the parent's gate (S4)
+                (finally
+                  (try (release-second-gate! child)
+                       (finally
+                         (when-not outer
+                           (aset c ctx-batches prev)
+                           (when @(nth batch 1) (dispatch-after! parent #(release-world* parent))))))))))))))))
 
 (defn ^:no-doc seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -10304,7 +10564,7 @@
       (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
             ;; the engine's own subscriber (a close join) is engine work
             notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
-        (deliver-at-registration! notify)))
+        (after-gate! notify)))
     (close-withdrawal state live)))
 
 (defn ^:no-doc observe-close!
@@ -10351,7 +10611,12 @@
         [request first?] (if origin
                            (lt/with-ownership (g target rw/W-FAMILY) request!)
                            (request!))]
-    (when first? (dispatch-after! target #(release-world* target)))
+    (when first?
+      ;; inside an active merge batch of `target` on this thread, in its
+      ;; turn (not a nested turn of another world): deferred past the batch
+      (if-let [batch (when (identical? target (processing-world*)) (batch-of target))]
+        (vreset! (nth batch 1) true)
+        (dispatch-after! target #(release-world* target))))
     request))
 
 (defn ^:no-doc close-world!
@@ -10437,7 +10702,7 @@
   [register enqueue]
   (let [claim (clojure.core/atom {:registering true :enqueue enqueue})
         dispatch (fn [send result detach]
-                   (when detach (isolated! "cleanup withdrawal" detach))
+                   (when detach (isolated! "cleanup withdrawal" #(dispatching detach)))
                    (send result))
         settle (fn [result]
                  (let [[prior _] (swap-vals! claim
@@ -10717,19 +10982,49 @@
   [^objects cell ww]
   (or (aget cell 0) (hs/deref-weak ww)))
 
-(deftype ^:no-doc Publication [^objects cell ww family-id origin act site payload address state local]
+(deftype ^:no-doc Publication [^objects cell ww family-id rank origin act site payload address state local]
   ;; cell: [world (strong while pending) basis (nil once disposed)]
   ;; address: the occurrence's address, beside the payload (S1; nil when
-  ;; the effect gave none)
+  ;; the effect gave none). Opaque (§3): lookup answers :site, :payload,
+  ;; :address and :world only; the engine reads its fields
   #?@(:clj [clojure.lang.ILookup
             (valAt [this k] (.valAt this k nil))
-            (valAt [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
-                                  :address address :basis (aget cell 1) :state state :fork-local local nf))]
+            (valAt [_ k nf] (case k :world (pub-world cell ww) :site site :payload payload :address address nf))]
       :cljs [ILookup
              (-lookup [this k] (-lookup this k nil))
-             (-lookup [_ k nf] (case k :world (pub-world cell ww) :act act :site site :payload payload
-                                     :address address :basis (aget cell 1) :state state :fork-local local nf))]))
+             (-lookup [_ k nf] (case k :world (pub-world cell ww) :site site :payload payload :address address nf))]))
 #?(:clj (doseq [v [#'->Publication]] (alter-meta! v assoc :no-doc true)))
+
+(defn- require-publication [op pub]
+  (when-not (instance? Publication pub) (throw (wrong-kind op :publication (input-kind pub))))
+  pub)
+
+(defn- pub-state [^Publication pub] (.-state pub))
+(defn- pub-act [^Publication pub] (.-act pub))
+(defn- pub-basis [^Publication pub] (aget ^objects (.-cell pub) 1))
+(defn- pub-local? [^Publication pub] (.-local pub))
+
+(defn ^:no-doc publication-phase
+  "Library and test reader: :pending, :resumed, :consumed or :abandoned."
+  [pub]
+  @(pub-state (require-publication :publication-phase pub)))
+
+(defn ^:no-doc publication-basis
+  "Library and test reader: the frozen basis world, nil once disposed."
+  [pub]
+  (pub-basis (require-publication :publication-basis pub)))
+
+(defn ^:no-doc publication-act
+  "Test and oracle reader: the act id of the publication's savepoint."
+  [pub]
+  (pub-act (require-publication :publication-act pub)))
+
+(defn ^:no-doc publication-identity
+  "[family-rank origin-world-id act-id]: numbers fixed at publication,
+   naming it within its family (`trace/anchor-id`)."
+  [pub]
+  (let [^Publication p (require-publication :publication-identity pub)]
+    [(.-rank p) (.-origin p) (.-act p)]))
 
 (defn- publication-world
   "Choose the slice's world for a publication operation (Z#46), or the
@@ -10764,7 +11059,7 @@
         ;; weakly: the world may reach the publication (a handler storing it),
         ;; and a strong reference here would keep that cycle alive forever
         ww (hs/weak w)
-        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (id-of w) aid site payload address state local)]
+        p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (:rank (g w rw/W-FAMILY)) (id-of w) aid site payload address state local)]
     (hs/on-collect! p (fn []
                         (when (= :pending @state)
                           (when-let [w (hs/deref-weak ww)]
@@ -10776,13 +11071,14 @@
   "Merges `table` ({site handler}) into `w`'s savepoint handlers; a handler is
    called with the publication after the publishing commit (H3). `:default`
    matches every site without its own entry. Not a host item: it works on
-   any thread, also before a non-inline world runs. Concurrent updates
-   serialize under the lifetime monitor; a savepoint basis refuses it (S1,
-   frozen)."
+   any thread, also before a non-inline world runs. Installed as a watch
+   table is (`install!`): merged outside the lifetime monitor, stored under
+   it if no other installation completed meanwhile (another thread's:
+   retried). A savepoint basis refuses it (S1, frozen)."
   [w table]
   (require-world :install-handlers w)
   (refuse-frozen! w)
-  (lt/locked #(s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table)))
+  (install! (fn []) (constantly w) #(g % rw/W-SP-HANDLERS) #(s! %1 rw/W-SP-HANDLERS %2) #(merge % table))
   w)
 
 (defn ^:no-doc savepoint-effect!
@@ -10890,7 +11186,8 @@
    changes nothing (a refused log entry); it does not throw."
   [pub v]
   (require-body!)
-  (let [state (:state pub)
+  (require-publication :resume pub)
+  (let [state (pub-state pub)
         w (publication-world pub false)]
     (when (= :pending @state)
       (when w
@@ -10898,7 +11195,7 @@
         (admit-host-domain! w false)
         (ingress* w
                   #(when (= :pending @state)
-                     (let [zid (:act pub)]
+                     (let [zid (pub-act pub)]
                        (if-let [z (sp-res w zid)]
                          (do (reset! state :resumed)
                              (let-go-world! pub)
@@ -10928,8 +11225,9 @@
 (defn ^:no-doc abandon!
   "S7: cancels the run suspended at the publication with err :org.replikativ.spindel.core/abandoned."
   [pub]
+  (require-publication :abandon pub)
   (when-let [w (publication-world pub false)]
-    (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub)))
+    (abandon-act! w (pub-act pub) (pub-state pub) #(let-go-world! pub)))
   nil)
 
 (defn- require-instance-family! [basis owner]
@@ -10944,20 +11242,21 @@
 
 (defn- instantiate* [pub owner init-state]
   (require-body!)
-  (let [b (or (:basis pub)
+  (require-publication :instantiate pub)
+  (let [b (or (pub-basis pub)
               (throw (invalid-ex :disposed "instantiate: the publication is disposed")))
         selected (publication-world pub true)
         owner (or owner selected
                   (throw (invalid-ex :owner "instantiate: the publication's world is gone; name an owner")))]
     (require-world :instantiate owner)
     (require-instance-family! b owner)
-    (when (:fork-local pub)
+    (when (pub-local? pub)
       (throw (invalid-ex :fork-local "instantiate: the run is fork-local, every instance would retire it (Z#77)")))
      ;; Compute the initial state before allocating the instance, then set
      ;; it directly while the instance is still private.
     (let [initial (g b rw/W-STATE)
           st (if init-state (with-instance-initializer init-state initial) initial)
-          act (:act pub)]
+          act (pub-act pub)]
       (publish-instance! (instance-world* b act owner st nil) b act owner))))
 
 (defn ^:no-doc instantiate
@@ -10999,8 +11298,9 @@
   ([pub k opts]
    (let [{:keys [owner init-of]} (options :consume #{:owner :init-of} opts)]
      (require-body!)
+     (require-publication :consume pub)
      (let [w0 (publication-world pub false)]
-       (if (and (= :abandoned @(:state pub)) (:basis pub))
+       (if (and (= :abandoned @(pub-state pub)) (pub-basis pub))
          (let [owner (or owner w0 (throw (invalid-ex :owner "consume!: the publication's world is gone; name an owner")))]
            (mapv (fn [i] (instantiate* pub owner (when init-of (init-of i)))) (range k)))
          (consume-pending pub k owner init-of w0))))))
@@ -11010,19 +11310,19 @@
   [pub k owner init-of w0]
   (let [w (or w0 (throw (invalid-ex :consume "consume: the savepoint is not pending")))
         owner (require-world :consume (or owner w))
-        act (:act pub)
-        state (:state pub)]
+        act (pub-act pub)
+        state (pub-state pub)]
     (host-call!
      w
      (fn []
        (let [z (sp-res w act)
              run (when z (g z rw/OWNER))
-             basis (:basis pub)]
+             basis (pub-basis pub)]
          (cond
            (or (nil? z) (nil? basis) (not= :pending @state))
            (do (refuse! w [:consume act])
                (throw (invalid-ex :consume "consume: the savepoint is not pending")))
-           (:fork-local pub)
+           (pub-local? pub)
            (do (refuse! w [:consume act])
                (throw (invalid-ex :fork-local "consume: the run is fork-local, every instance would retire it (Z#77)")))
            (> (acount (g (peek-row w run) rw/R-RES)) 1)
@@ -11058,9 +11358,10 @@
    first (S7); then it drops its basis and its world. Instantiating it
    afterwards is refused."
   [pub]
+  (require-publication :dispose pub)
   (let [w (publication-world pub false)]
-    (when (and w (= :pending @(:state pub)))
-      (abandon-act! w (:act pub) (:state pub) #(let-go-world! pub))))
+    (when (and w (= :pending @(pub-state pub)))
+      (abandon-act! w (pub-act pub) (pub-state pub) #(let-go-world! pub))))
   (let [^objects cell (.-cell ^Publication pub)]
     (aset cell 0 nil)
     (aset cell 1 nil))

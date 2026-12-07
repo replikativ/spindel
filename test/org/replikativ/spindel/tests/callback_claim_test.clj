@@ -6,10 +6,9 @@
    result path of `host-call!`."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.combinators :as comb]
-            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.rows :as rw]))
 
 (defn- wait-until [f]
@@ -24,17 +23,14 @@
   ;; the call returns normally, the callback gets ::released exactly once
   (let [w (core/world)
         d (core/deferred w)
-        calls (atom [])
-        lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (let [withdraw (try (let [f (deref (future (core/value-async d (fn [v err?] (swap! calls conj [v err?])))) 2000 ::timeout)]
-                          (is (fn? f) "the call returned normally")
-                          (is (= 1 (queued w)))
-                          ;; T21 inline on the gate holder, ahead of the queued registration
-                          (core/release-world! w)
-                          f)
-                        (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
+        calls (atom [])]
+    (let [withdraw (with-held-gate [w :turn]
+                     (let [f (deref (future (core/value-async d (fn [v err?] (swap! calls conj [v err?])))) 2000 ::timeout)]
+                       (is (fn? f) "the call returned normally")
+                       (is (= 1 (queued w)))
+                       ;; T21 inline on the gate holder, ahead of the queued registration
+                       (core/release-world! w)
+                       f))]
       (is (wait-until #(seq @calls)))
       (Thread/sleep 20)
       (is (= 1 (count @calls)))
@@ -46,12 +42,11 @@
   ;; ::released and no callback is ever invoked
   (let [w (core/world)
         d (core/deferred w)
-        calls (atom 0)
-        lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (try (deref (future (core/release-world! w)) 2000 ::timeout)
-         (is (= 1 (queued w)) "the release is queued")
-         (finally (hs/unlock! lk)))
+        calls (atom 0)]
+    ;; no hand-off: this thread's own call drains the release
+    (with-held-gate [w :strand]
+      (deref (future (core/release-world! w)) 2000 ::timeout)
+      (is (= 1 (queued w)) "the release is queued"))
     ;; the gate is free and the release still queued (or just processed by a
     ;; drainer): either way this thread processes its own item after T21
     (let [r (try (core/value-async d (fn [_ _] (swap! calls inc))) :returned
@@ -100,15 +95,11 @@
   (let [w (core/world)
         d (core/deferred w)
         calls (atom 0)
-        lk (rw/g w rw/W-LOCK)
         withdraw (core/value-async d (fn [_ _] (swap! calls inc)))]
-    (hs/lock! lk)
-    (try
+    (with-held-gate [w :turn]
       ;; inline on the gate holder: the callback is queued, not yet run
       (is (true? (core/deliver! d 1)))
-      (withdraw)
-      (finally (hs/unlock! lk)))
-    (#'engine/process! w)
+      (withdraw))
     (Thread/sleep 50)
     (is (zero? @calls))
     (core/release-world! w)))
@@ -131,22 +122,19 @@
       (is (= [nil false] (core/host-call! w (fn [] [(core/host-call! w (fn [] nil))
                                                     (core/host-call! w (fn [] false))])))))
     (testing "the waiting path: another thread holds the gate"
-      (let [lk (rw/g w rw/W-LOCK)]
-        (hs/lock! lk)
-        (let [a (future (core/host-call! w (fn [] nil)))
-              b (future (core/host-call! w (fn [] false)))
-              c (future (thrown #(core/host-call! w (fn [] (throw (ex-info "x" {:k 1}))))))]
-          (is (wait-until #(= 3 (queued w))))
-          (hs/unlock! lk)
-          (#'engine/process! w)
-          (is (nil? (deref a 2000 ::timeout)))
-          (is (false? (deref b 2000 ::timeout)))
-          (is (= {:k 1} (ex-data (deref c 2000 ::timeout)))))))
+      (let [[a b c] (with-held-gate [w :turn]
+                      (let [a (future (core/host-call! w (fn [] nil)))
+                            b (future (core/host-call! w (fn [] false)))
+                            c (future (thrown #(core/host-call! w (fn [] (throw (ex-info "x" {:k 1}))))))]
+                        (is (wait-until #(= 3 (queued w))))
+                        [a b c]))]
+        (is (nil? (deref a 2000 ::timeout)))
+        (is (false? (deref b 2000 ::timeout)))
+        (is (= {:k 1} (ex-data (deref c 2000 ::timeout))))))
     (testing "own-item: a backlog this caller processes in its own turn"
-      (let [lk (rw/g w rw/W-LOCK)]
-        (hs/lock! lk)
-        (try (core/send-world! w (fn [] nil))
-             (finally (hs/unlock! lk)))
+      ;; no hand-off: the backlog is this caller's
+      (do
+        (with-held-gate [w :strand] (core/send-world! w (fn [] nil)))
         (is (false? (core/host-call! w (fn [] false))))
         (is (nil? (core/host-call! w (fn [] nil))))))
     (testing "a body that mutates and then throws: rethrown, the mutation committed"

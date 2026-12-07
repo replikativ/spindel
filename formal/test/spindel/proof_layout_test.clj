@@ -10,31 +10,24 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [spindel.proof.all]))
+            [spindel.proof.all]
+            [spindel.sources :as sources]))
 
 (defn- clj-files [root]
   (sort-by str (filter #(re-find #"\.cljc?$" (str %)) (file-seq (io/file root)))))
 
-(defn- ns-form [f]
-  (with-open [r (java.io.PushbackReader. (io/reader f))]
-    (binding [*read-eval* false] (read {:read-cond :allow} r))))
-
-(defn- ns-requires [form]
-  (set (for [clause form :when (and (seq? clause) (= :require (first clause)))
-             entry (rest clause)]
-         (if (vector? entry) (first entry) entry))))
-
 (defn- proof-ns? [sym] (str/starts-with? (name sym) "spindel.proof."))
 
-(defn- graph [roots]
-  (into {} (for [root roots, f (clj-files root)
-                 :let [form (ns-form f)] :when (and (seq? form) (= 'ns (first form)))]
-             [(second form) (ns-requires form)])))
+(defn- graph
+  "Namespace -> the namespaces it requires (`spindel.sources`: every source file under a root is
+  a namespace, or this throws; test/ may also hold generator scripts)."
+  [roots]
+  (update-vals (sources/namespaces roots #{"test"}) :requires))
 
 (deftest aggregator-requires-every-proof-namespace
-  (let [all (ns-requires (ns-form (io/file "proof/spindel/proof/all.clj")))
-        nses (set (keys (dissoc (graph ["proof"]) 'spindel.proof.all)))]
-    (is (= nses all))))
+  (let [g (graph ["proof"])
+        nses (set (keys (dissoc g 'spindel.proof.all)))]
+    (is (= nses (g 'spindel.proof.all)))))
 
 (deftest every-written-theorem-is-checked
   (let [names (for [f (clj-files "proof"), line (str/split-lines (slurp f))
@@ -46,8 +39,9 @@
 
 (deftest model-loads-no-proof
   (doseq [f (clj-files "src")]
-    (is (not (re-find #"\(a/(theorem|deftheorem) " (slurp f))) (str f " states a theorem"))
-    (is (not-any? proof-ns? (ns-requires (ns-form f))) (str f " requires a proof namespace"))))
+    (is (not (re-find #"\(a/(theorem|deftheorem) " (slurp f))) (str f " states a theorem")))
+  (doseq [[n reqs] (graph ["src"])]
+    (is (not-any? proof-ns? reqs) (str n " requires a proof namespace"))))
 
 (deftest oracle-loads-no-proof
   (let [g (graph ["src" "test"])

@@ -277,9 +277,9 @@
     (sp/start! s #(task (inc (sp/savepoint :choose nil))))
     (is (wait-until #(some? @pending)))
     (let [anchors (vec (repeatedly 5 #(sp/fork! @pending)))]
-      (is (= 5 (count (:worlds @(:lifecycle s)))))
+      (is (= 5 (count (:worlds @(.-lifecycle ^org.replikativ.spindel.savepoint.Session s)))))
       (run! sp/dispose! anchors)
-      (is (empty? (:worlds @(:lifecycle s))) "the session gives the anchors' worlds back")
+      (is (empty? (:worlds @(.-lifecycle ^org.replikativ.spindel.savepoint.Session s))) "the session gives the anchors' worlds back")
       (is (every? (comp not sp/pending?) anchors))
       (let [k (sp/fork! @pending)]
         (sp/resume! k 41)
@@ -466,7 +466,7 @@
   (let [rnd (java.util.Random. seed)
         bases (atom [])
         given (atom [])
-        weak-basis #(java.lang.ref.WeakReference. (:basis (::sp/pub %)))
+        weak-basis #(java.lang.ref.WeakReference. (engine/publication-basis (::sp/pub %)))
         take-n (fn [m] (vec (repeatedly m #(.poll ^java.util.concurrent.BlockingQueue (::parked s)
                                                   20 java.util.concurrent.TimeUnit/SECONDS))))]
     (sp/start! (::session s) #(task (loop [i 0 acc 0]
@@ -520,13 +520,13 @@
     (let [l (settle-live given)] (is (empty? l) (str "retained given-back worlds: " l)))
     ;; the session's fork counts go with their worlds: only the root's stays
     (let [rid (core/world-id root)
-          others #(count (remove (fn [[wid]] (= wid rid)) (keys @(:fork-indices s))))
+          others #(count (remove (fn [[wid]] (= wid rid)) (keys @(.-fork-indices ^org.replikativ.spindel.savepoint.Session s))))
           left (loop [i 0]
                  (System/gc)
                  (Thread/sleep 20)
                  (let [c (others)] (if (or (zero? c) (>= i 50)) c (recur (inc i)))))]
       (is (zero? left) (str left " fork counts of collected worlds are kept"))
-      (is (= 1 (count @(:fork-indices s))) "the root's copy count stays"))
+      (is (= 1 (count @(.-fork-indices ^org.replikativ.spindel.savepoint.Session s))) "the root's copy count stays"))
     (is (not (core/released? root)))
     ((sp/close-op s) identity identity)
     (core/release-world! root)))
@@ -578,7 +578,7 @@
           _ (sp/resume! x1 1)
           x2 (take!)
           w (:savepoint/world x2)
-          basis (:basis (::sp/pub x2))]
+          basis (engine/publication-basis (::sp/pub x2))]
       (sp/resume! x2 1)
       (sp/release-world! s w)
       [basis (java.lang.ref.WeakReference. w)])))

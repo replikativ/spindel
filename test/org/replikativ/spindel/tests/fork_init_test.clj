@@ -12,6 +12,7 @@
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.lifetime :as lt]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -143,7 +144,7 @@
                    s (task (core/savepoint :s 1))]
                (is (some #{(core/value t 2000 ::timeout)} @regs) "the effect's child")
                (is (wait-until #(= 1 (count @pubs))))
-               (is (some #{(core/world-id (:basis (first @pubs)))} @regs) "the basis")
+               (is (some #{(core/world-id (engine/publication-basis (first @pubs)))} @regs) "the basis")
                (core/abandon! (first @pubs))
                (is (= ::core/cancelled (:type (ex-data (try (core/value s 2000 ::timeout) (catch Exception e e))))))))))))))
 
@@ -193,15 +194,13 @@
 (deftest a-fork-queued-before-a-release-is-refused
   (checked
    (let [w (vworld)
-         lk (aget ^objects w rw/W-LOCK)
-         queued #(count (seq (aget ^objects w rw/W-INGRESS)))]
-     (hs/lock! lk)
-     (let [n (next-id w)
-           f (future (try (core/fork! w {:init-state (fn [s _] (assoc s :k 1))}) (catch Throwable t t)))]
-       (is (wait-until #(= 1 (queued))) "the fork is admitted and queued")
-       (core/release-world! w)               ; T21 first
-       (hs/unlock! lk)
-       (#'engine/process! w)
+         queued #(count (seq (aget ^objects w rw/W-INGRESS)))
+         n (next-id w)]
+     (let [f (with-held-gate [w :turn]
+               (let [f (future (try (core/fork! w {:init-state (fn [s _] (assoc s :k 1))}) (catch Throwable t t)))]
+                 (is (wait-until #(= 1 (queued))) "the fork is admitted and queued")
+                 (core/release-world! w)               ; T21 first
+                 f))]
        (let [r (deref f 2000 ::timeout)]
          (is (= ::core/released (:type (ex-data r))) "the fork is refused when its item runs")
          (is (= n (next-id w)) "no child id")
@@ -364,15 +363,17 @@
          seen (atom [])
          entered (promise)
          go (promise)]
-     (hs/lock! lk)
-     ;; under the held gate: created at once, runnable, not run
-     (core/with-world w
-       (task (swap! seen conj [(core/world-id (core/current-world)) (.isLocked lk)])))
-     (let [fork (future (core/fork! w {:init-state (fn [s _] (assoc s :k 1))}))
-           _ (is (wait-until #(= 1 (queued))) "the fork is queued")
-           next-item (future (core/host-call! w (fn [] (deliver entered true) (deref go 5000 nil))))
-           _ (is (wait-until #(= 2 (queued))) "and an item after it")
-           _ (hs/unlock! lk)
+     (let [[fork next-item]
+           ;; no hand-off: the drainer below is the test's
+           (with-held-gate [w :strand]
+             ;; under the held gate: created at once, runnable, not run
+             (core/with-world w
+               (task (swap! seen conj [(core/world-id (core/current-world)) (.isLocked lk)])))
+             (let [fork (future (core/fork! w {:init-state (fn [s _] (assoc s :k 1))}))
+                   _ (is (wait-until #(= 1 (queued))) "the fork is queued")
+                   next-item (future (core/host-call! w (fn [] (deliver entered true) (deref go 5000 nil))))]
+               (is (wait-until #(= 2 (queued))) "and an item after it")
+               [fork next-item]))
            drainer (future (#'engine/process! w))
            _ (is (deref entered 5000 false) "the drainer is inside the next item")
            c (deref fork 5000 ::timeout)
@@ -428,13 +429,12 @@
    (let [a (vworld)
          b (vworld {:executor namesake})
          ^java.util.concurrent.locks.ReentrantLock la (aget ^objects a rw/W-LOCK)
-         lb (aget ^objects b rw/W-LOCK)
          seen (atom [])]
-     ;; under b's held gate: created at once, runnable, not run
-     (hs/lock! lb)
-     (core/with-world b
-       (task (swap! seen conj [(core/world-id (core/current-world)) (.isLocked la)])))
-     (hs/unlock! lb)
+     ;; under b's held gate: created at once, runnable, not run; no hand-off,
+     ;; so the child inherits it runnable
+     (with-held-gate [b :strand]
+       (core/with-world b
+         (task (swap! seen conj [(core/world-id (core/current-world)) (.isLocked la)]))))
      (let [c (core/host-call! a (fn [] (core/fork! b)))
            cid (core/world-id c)]
        (is (wait-until #(some (fn [[id]] (= cid id)) @seen)))
@@ -457,7 +457,7 @@
                               (task (swap! seen conj (recorder)))))))
      (quiesce!)
      (let [p (first @pubs)
-           bid (core/world-id (:basis p))]
+           bid (core/world-id (engine/publication-basis p))]
        (is (member? w bid) "the basis is registered")
        (is (= [] (filterv #(= bid (first %)) @seen)) "no work runs in the basis")
        (testing "an instance of it runs the inherited work once activated"
@@ -500,13 +500,13 @@
          in-handler (atom nil)]
      (core/install-handlers! w {:s (fn [p]
                                      (swap! pubs conj p)
-                                     (reset! in-handler (refusal #(core/install-handlers! (:basis p) {:s (fn [_] :replaced)}))))})
+                                     (reset! in-handler (refusal #(core/install-handlers! (engine/publication-basis p) {:s (fn [_] :replaced)}))))})
      (core/host-call! w (fn []
                           (core/with-world w
                             (task (core/savepoint :s nil) :after)
                             (task (swap! seen conj (recorder))))))
      (let [p (first @pubs)
-           b (:basis p)
+           b (engine/publication-basis p)
            bid (core/world-id b)]
        (let [child (core/fork! w {:owner b})]
          (is (true? (core/await-complete child 2000 false)) "a frozen basis cannot accept a child")

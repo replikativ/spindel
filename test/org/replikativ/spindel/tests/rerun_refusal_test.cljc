@@ -9,7 +9,7 @@
                :cljs [cljs.test :refer-macros [deftest is]])
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin #?(:clj await)]]
-            #?(:clj [org.replikativ.spindel.impl.host :as hs])
+            #?(:clj [org.replikativ.spindel.testing.gate :refer [with-held-gate]])
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -66,18 +66,16 @@
      "A rerun of `c` admitted while `w`'s gate is held, then `shut` (:seal or
       :release) also while it is held, then processed: the caller's outcome."
      [w c shut]
-     (let [lk (rw/g w rw/W-LOCK)
-           queued #(count (seq (rw/g w rw/W-INGRESS)))]
-       (hs/lock! lk)
-       (let [sealing (when (= shut :seal) (future (core/seal! w)))
-             _ (when sealing (is (wait-until #(= 1 (queued)))))
-             rerun (future (refusal #(core/rerun! c)))
-             _ (is (wait-until #(= (if sealing 2 1) (queued))))]
-         (when (= shut :release) (core/release-world! w))
-         (hs/unlock! lk)
-         (#'engine/process! w)
-         (some-> sealing (deref 2000 ::timeout))
-         (deref rerun 2000 ::timeout)))))
+     (let [queued #(count (seq (rw/g w rw/W-INGRESS)))
+           [sealing rerun] (with-held-gate [w :turn]
+                             (let [sealing (when (= shut :seal) (future (core/seal! w)))
+                                   _ (when sealing (is (wait-until #(= 1 (queued)))))
+                                   rerun (future (refusal #(core/rerun! c)))
+                                   _ (is (wait-until #(= (if sealing 2 1) (queued))))]
+                               (when (= shut :release) (core/release-world! w))
+                               [sealing rerun]))]
+       (some-> sealing (deref 2000 ::timeout))
+       (deref rerun 2000 ::timeout))))
 
 #?(:clj
    (deftest a-rerun-queued-before-a-seal-or-release-is-refused-in-its-item
@@ -121,15 +119,13 @@
              _ (is (= 1 (core/value c)))
              id (id-of c)
              res (promise)
-             lk (rw/g w rw/W-LOCK)
              queued #(count (seq (rw/g w rw/W-INGRESS)))]
-         (hs/lock! lk)
-         (let [sealing (when (= shut :seal) (future (core/seal! w)))]
-           (when sealing (is (wait-until #(= 1 (queued)))))
-           (core/send-world! w #(deliver res [(refusal (fn [] (core/write! s 1))) (refusal (fn [] (core/rerun! c)))]))
-           (when (= shut :release) (core/release-world! w))
-           (hs/unlock! lk)
-           (#'engine/process! w)
+         (let [sealing (with-held-gate [w :turn]
+                         (let [sealing (when (= shut :seal) (future (core/seal! w)))]
+                           (when sealing (is (wait-until #(= 1 (queued)))))
+                           (core/send-world! w #(deliver res [(refusal (fn [] (core/write! s 1))) (refusal (fn [] (core/rerun! c)))]))
+                           (when (= shut :release) (core/release-world! w))
+                           sealing))]
            (some-> sealing (deref 2000 ::timeout)))
          (is (= (if (= shut :seal) [:sealed :sealed] [:released :released]) (deref res 2000 ::timeout)) (name shut))
          (is (empty? (reruns w id)) "refused before any item")
@@ -141,16 +137,14 @@
      ;; unbound one (its creating item still queued) is checked in the item,
      ;; a refused log entry, nothing thrown inside the gate
      (let [w (core/world {:verify? true})
-           lk (rw/g w rw/W-LOCK)
            queued #(count (seq (rw/g w rw/W-INGRESS)))]
-       (hs/lock! lk)
-       (let [sig @(future (core/signal w 3))
-             _ (is (wait-until #(= 1 (queued))))
-             rerun (future (try (core/rerun! sig) :returned
-                                (catch clojure.lang.ExceptionInfo e (ex-data e))))]
-         (is (wait-until #(= 2 (queued))))
-         (hs/unlock! lk)
-         (#'engine/process! w)
+       (let [[sig rerun] (with-held-gate [w :turn]
+                           (let [sig @(future (core/signal w 3))
+                                 _ (is (wait-until #(= 1 (queued))))
+                                 rerun (future (try (core/rerun! sig) :returned
+                                                    (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+                             (is (wait-until #(= 2 (queued))))
+                             [sig rerun]))]
          (is (= :returned (deref rerun 2000 ::timeout)))
          (is (= [false] (reruns w (id-of sig))))
          (is (= :rerun (:reason (try (core/rerun! sig) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))))

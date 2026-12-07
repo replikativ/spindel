@@ -9,7 +9,8 @@
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task spin track]]
-            [org.replikativ.spindel.impl.host :as host]))
+            [org.replikativ.spindel.impl.host :as host]
+            [org.replikativ.spindel.testing.verify :as verify]))
 
 #?(:clj (use-fixtures :each modes/both-modes))
 
@@ -129,7 +130,7 @@
               (is (= 1 @detached))
               (is @retired)))
           (core/release-world! target)
-          (let [census (core/release-world! w)]
+          (let [_ (core/release-world! w) census #(verify/rows-left w)]
             (flush! w)
             (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w))))))))))
 
@@ -225,7 +226,7 @@
             (is @joined)
             (is (= [:closing :closed] @events))))
         (core/release-world! target)
-        (let [census (core/release-world! w)]
+        (let [_ (core/release-world! w) census #(verify/rows-left w)]
           (flush! w)
           (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
@@ -249,7 +250,7 @@
             (is (= {0 1, 1 1} (frequencies @releases)))
             (stop)))
         (core/release-world! target)
-        (let [census (core/release-world! w)]
+        (let [_ (core/release-world! w) census #(verify/rows-left w)]
           (flush! w)
           (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w)))))))))
 
@@ -263,7 +264,7 @@
           (let [d (core/deferred)]
             (task (try (try (core/await d) (finally (throw inner)))
                        (finally (throw outer))))))
-        (let [census (core/release-world! w)]
+        (let [_ (core/release-world! w) census #(verify/rows-left w)]
           (flush! w)
           (is (= [inner outer]
                  (mapv :error (core/world-close-failures w))))
@@ -294,7 +295,7 @@
           (is (= 1 @starts))
           (is (= (repeat 2 (if settles-first? :ready failure)) @seen))
           (core/release-world! child)
-          (let [census (core/release-world! w)]
+          (let [_ (core/release-world! w) census #(verify/rows-left w)]
             (flush! w)
             (when (verify?) (is (zero? (census)) (pr-str (remaining-rows w))))))))))
 
@@ -829,16 +830,16 @@
                      :fork #(sp/fork! anchor)
                      :copy #(sp/copy! anchor 1))
               _ (when (= op :settled) (core/resume! pub :retry))
-              indexes @(:fork-indices session)
+              indexes @(.-fork-indices session)
               result (reply (run-finally caller call))]
           (flush! result some?)
           (cond
             (= op :settled) (is (= [:body false] @result))
             (#{:abandon :dispose} op)
             (if local?
-              (do (is (= [:body false] @result)) (is (= :abandoned @(:state pub))))
+              (do (is (= [:body false] @result)) (is (= :abandoned (engine/publication-phase pub))))
               (do (is (= :lineage (some-> @result first ex-data :reason)))
-                  (is (= :pending @(:state pub)))))
+                  (is (= :pending (engine/publication-phase pub)))))
             (= op :release)
             (let [handles (atom nil)]
               (is (= :lineage (some-> @result first ex-data :reason)))
@@ -847,9 +848,9 @@
               (is (= 1 @handles)))
             :else
             (do (is (= :finalizer (some-> @result first ex-data :reason)) (name op))
-                (is (= :pending @(:state pub)) (name op))
-                (is (= (vals indexes) (vals @(:fork-indices session))) (name op))
-                (is (nil? @(:task session)))
+                (is (= :pending (engine/publication-phase pub)) (name op))
+                (is (= (vals indexes) (vals @(.-fork-indices session))) (name op))
+                (is (nil? @(.-task session)))
                 (when instance (is (true? (sp/pending? instance))) (when (sp/pending? instance) (sp/abandon! instance)))))
           (core/resume! pub :retry)
           (flush! answer some?)
@@ -889,6 +890,60 @@
 (defn- finally-call [w f] (core/with-world w (task (try :body (finally (f))))))
 (deftest one-shot-effects-admitted-before-claim (check-one-shot-admission finally-call))
 (deftest watches-run-as-host-callbacks (check-watch-domain finally-call))
+
+(deftest watch-key-methods-run-outside-the-lifetime-monitor
+  ;; §3.1: a watch table is computed outside the lifetime monitor and
+  ;; installed under it only if the table is still the one read
+  ;; (identical?), its world still admitted. Nine watches first: the table
+  ;; is a hash map, so adding a key calls its hash.
+  (let [outcome #(try (%) :installed
+                      (catch #?(:clj Exception :cljs :default) e (or (:reason (ex-data e)) (:type (ex-data e)))))
+        key-with (fn [hash-fn]
+                   #?(:clj (reify Object (hashCode [_] (hash-fn) 7) (equals [this o] (identical? this o)))
+                      :cljs (reify IHash (-hash [_] (hash-fn) 7) IEquiv (-equiv [this o] (identical? this o)))))
+        rows (cond-> [["a key whose hash releases the watched world"
+                       (fn [w s _] #(core/release-world! w))
+                       ::core/released]
+                      ["a key whose hash removes and restores a watch: an equal table of another identity"
+                       (fn [_ s f0] (let [once (atom false)]
+                                      #(when (compare-and-set! once false true) (remove-watch s 0) (add-watch s 0 f0))))
+                       :reentrant-watch]
+                      ["a constant-hash key that installs a fresh watch under another key on every hash"
+                       ;; bounded, so the livelock this refuses terminates without the fix
+                       (fn [_ s _] (let [n (atom 0)] #(when (< (swap! n inc) 50) (add-watch s :other (fn [& _])))))
+                       :reentrant-watch]]
+               #?@(:clj [true (conj ["a key whose hash needs the lifetime monitor on another thread"
+                                     (fn [_ _ _]
+                                       (let [other (core/world)]
+                                         #(when (= ::timeout (deref (future (core/with-world other (core/signal 1))) 2000 ::timeout))
+                                            (throw (ex-info "waited for the lifetime monitor" {:reason :waited})))))
+                                     :installed])]))]
+    (doseq [[what hash-fn expected] rows]
+      (let [w (core/world)
+            s (core/with-world w (core/signal 0))
+            f0 (fn [& _])
+            _ (doseq [i (range 9)] (add-watch s i f0))
+            calls (atom 0)
+            h (hash-fn w s f0)
+            k (key-with #(do (swap! calls inc) (h)))]
+        (is (= expected (outcome #(add-watch s k (fn [& _])))) what)
+        (is (= 1 @calls) (str what ": hashed once"))
+        (core/release-world! w)))
+    ;; the installations a thread computes are its own, never conveyed, and
+    ;; only a commit that changes a table's identity marks them
+    #?(:clj
+       (doseq [[what nested]
+               [["a future installing another handler, awaited by the key's hash: retried"
+                 (fn [w h] @(future (engine/install-handlers! w {:other h})))]
+                ["an empty nested install, then another thread's: retried"
+                 (fn [w h] (engine/install-handlers! w {}) @(future (engine/install-handlers! w {:other h})))]]]
+         (let [w (core/world) h (fn [_])
+               _ (engine/install-handlers! w (zipmap (range 9) (repeat h)))
+               once (atom false)
+               k (key-with #(when (compare-and-set! once false true) (nested w h)))]
+           (is (= :installed (outcome #(engine/install-handlers! w {k h}))) what)
+           (is (every? #(contains? (rows/g w rows/W-SP-HANDLERS) %) [k :other]) what)
+           (core/release-world! w))))))
 
 (deftest refused-region-releases-acquisitions
   (let [w (core/world {:slice-ms 0}) seen (atom []) d (core/deferred w)
@@ -1067,8 +1122,8 @@
         (flush! publication some?)
         (core/release-world! w)
         (flush! w)
-        (is (= :abandoned @(:state @publication)))
+        (is (= :abandoned (engine/publication-phase @publication)))
         (is (not (released-call? #(core/abandon! @publication))))
         (flush! w)
-        (is (= :abandoned @(:state @publication)))
+        (is (= :abandoned (engine/publication-phase @publication)))
         (host/fence! t)))))

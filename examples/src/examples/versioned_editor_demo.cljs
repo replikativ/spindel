@@ -1080,6 +1080,6 @@
       (reset! cleanup (fn []
                         (remove-watch model ::render)
                         (reset! pending? false)
-                        ((:unmount! ctl))
+                        (render/unmount! ctl)
                         (reset! model initial-model)
                         (core/release-world! world))))))

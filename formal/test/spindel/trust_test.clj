@@ -23,16 +23,8 @@
 
 (def headlines '[inv-empty inv-step reach-inv reach-d0 reach-i4 reach-l1 sys-reach-inv sys-reach-rinv mv-refinement])
 
-(def init-axiom-users
-  "The only constants of the whole environment that refer to an axiom other than Lean's standard
-  ones: three unsafe implementation details of Lean's own Init (`lcProof`). No model constant does,
-  and nothing refers to `sorryAx`."
-  {"lcProof" ["_private.Init.Data.Array.Basic.0.Array.foldlMUnsafe.fold"
-              "_private.Init.Data.Array.Basic.0.Array.foldrMUnsafe.fold"
-              "unsafeCast._proof_1"]})
-
 (deftest environment-axioms
-  (is (= init-axiom-users (trust/axiom-users))))
+  (is (= trust/init-axiom-users (trust/axiom-users))))
 
 (def axioms-used
   "The standard axioms each headline's closure uses (checked so that a change shows)."

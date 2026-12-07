@@ -26,7 +26,8 @@
         (case how :world (core/release-world! w) :handle (core/release! b))
         (is (empty? @div) "while the worker has not joined")
         (deliver go true)
-        (let [left (core/release-world! w)
+        (let [_ (core/release-world! w)
+              left #(verify/rows-left w)
               deadline (+ (System/nanoTime) 5000000000)]
           (while (and (pos? (left)) (< (System/nanoTime) deadline)) (Thread/sleep 5))
           (is (zero? (left)) "nothing is left once the worker joined")

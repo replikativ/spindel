@@ -59,7 +59,7 @@ Create a fork with `{:mergeable? true}` to retain a basis for merging inherited 
 ;; => [{:base 3, :value 5} true 5]
 ```
 
-If the parent also wrote an inherited signal, `merge!` refuses the conflict by default. Provide `{:resolve f}` to decide conflicts. The resolver receives `[ident base parent-value child-value]` and returns the replacement value or `:org.replikativ.spindel.core/refuse`. A refused merge returns false and applies none of the writes. A successful merge writes the accepted signal values into the parent and requests the child's release. Child-created sources and application world state stay outside the merge.
+If the parent also wrote an inherited signal, `merge!` refuses the conflict by default. Provide `{:resolve f}` to decide conflicts. The resolver receives `[ref base parent-value child-value]` and returns the replacement value or `:org.replikativ.spindel.core/refuse`; a throw also refuses. `ref` is the source as a bound `world-ref`: it is `=` to `(world-ref h)` for any handle of that source, so use it to identify the source (compare or look it up in a map). The resolver must be pure: calling `resolve-ref` or another world operation from it is unsupported. A refused merge returns false and applies none of the writes. A successful merge writes the accepted signal values into the parent and requests the child's release. Child-created sources and application world state stay outside the merge.
 
 ## Own and close a fork
 

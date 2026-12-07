@@ -3,6 +3,8 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -312,7 +314,149 @@
      (let [child (core/fork! w) cx (core/resolve-ref child r)]
        (core/write! cx :child)
        (is (= :child (core/value cx)))
-       (is (= :root (core/value x)))))))
+       (is (= :root (core/value x)))
+       (testing "family first, then liveness: a completed world makes no alias (§3)"
+         (core/release-world! child)
+         (is (true? (core/await-complete child 5000 ::timeout)))
+         (is (= ::core/released (:type (try (core/resolve-ref child r) nil (catch Exception e (ex-data e))))))
+         (is (= :lineage (:reason (try (core/resolve-ref child (core/world-ref (core/signal other 1))) nil
+                                       (catch Exception e (ex-data e)))))))
+       (testing "commit-point admission: a check passed before T21's teardown is decided again where the operation commits"
+         (let [queued (fn [opts]
+                        (let [q (atom clojure.lang.PersistentQueue/EMPTY)
+                              ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))]
+                          [(core/world (merge {:inline? false :executor ex} opts))
+                           #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
+                           q]))
+               outcome (fn [op] (try (op) :admitted (catch Exception e (or (:reason (ex-data e)) (:type (ex-data e))))))
+               ;; f's item is queued behind the release before the turn runs
+               queued-behind! (fn [q n pump!]
+                                (loop [i 0] (when (and (< i 500) (= n (count @q))) (Thread/sleep 5) (recur (inc i))))
+                                (pump!))
+               closed! (fn [c] (loop [n 0]
+                                 (when (and (< n 500) (not (aget ^objects c rw/W-META-CLOSED)))
+                                   (Thread/sleep 5) (recur (inc n)))))
+               ;; op runs on another thread and pauses in var v (before or
+               ;; after its original); teardown! runs; the op resumes
+               paused (fn [v after? op teardown!]
+                        (let [p (promise) go (promise) orig @v
+                              pause #(do (deliver p true) (deref go 5000 nil))]
+                          (with-redefs-fn {v (fn [& args]
+                                               (if after?
+                                                 (let [x (apply orig args)] (pause) x)
+                                                 (do (pause) (apply orig args))))}
+                            #(let [f (future (outcome op))]
+                               (deref p 5000 nil)
+                               (teardown!)
+                               (deliver go true)
+                               (deref f 5000 ::timeout)))))
+               rows [["a bound resolve-ref, paused after its liveness check"
+                      (fn []
+                        (let [late (core/fork! w)]
+                          [late (paused #'engine/alias! false #(core/resolve-ref late r)
+                                        #(do (core/release-world! late)
+                                             (core/await-complete late 5000 ::timeout)
+                                             (closed! late)))]))]
+                     ["a pending resolve-ref whose creation publishes during the pause"
+                      (fn []
+                        (let [[c pump!] (queued {})
+                              s (core/with-world c (core/signal 0))
+                              pr (core/world-ref s)]
+                          [c (paused #'engine/pending-alias false #(core/resolve-ref c pr)
+                                     #(do (pump!) (core/release! s) (core/release-world! c) (pump!)))]))]
+                     ["an in-world paused after its registry check, while its creation is refused"
+                      (fn []
+                        (let [[c pump!] (queued {})
+                              _ (core/release-world! c)
+                              h (core/with-world c (core/signal 0))]
+                          [c (paused #'engine/require-unrefused! true #(core/in-world c h) pump!)]))]
+                     ["an add-watch queued through a surviving alias before T21, run after the teardown"
+                      (fn []
+                        (let [[c pump! q] (queued {:budget 1})
+                              s (core/with-world c (core/signal 0))
+                              _ (pump!)
+                              a (core/resolve-ref c (core/world-ref s))
+                              _ (core/release! s)
+                              _ (core/release-world! c)
+                              n (count @q)
+                              f (future (outcome #(add-watch a :k (fn [& _]))))]
+                          (queued-behind! q n pump!)
+                          [c (deref f 5000 ::timeout)]))]
+                     ["a position queued behind a release"
+                      (fn []
+                        (let [[c pump! q] (queued {})
+                              st (core/with-world c (core/stream))
+                              _ (pump!)
+                              _ (core/release-world! c)
+                              n (count @q)
+                              f (future (outcome #(core/position st)))]
+                          (queued-behind! q n pump!)
+                          [c (deref f 5000 ::timeout)]))]
+                     ["a diff queued behind a release of a fork that changed an inherited signal"
+                      (fn []
+                        (let [[c pump! q] (queued {})
+                              s (core/with-world c (core/signal 1))
+                              _ (pump!)
+                              fk (future (core/fork! c {:mergeable? true}))
+                              _ (loop [i 0] (when (and (< i 500) (not (realized? fk))) (pump!) (Thread/sleep 5) (recur (inc i))))
+                              child @fk
+                              _ (core/write! (core/in-world child s) 2)
+                              _ (pump!)
+                              _ (core/release-world! child)
+                              n (count @q)
+                              f (future (outcome #(core/diff child)))]
+                          (queued-behind! q n pump!)
+                          [child (deref f 5000 ::timeout)]))]
+                     ;; gate-held, capsule-free construction skips the
+                     ;; lifetime monitor (§3.1): a link delivered in an item
+                     ;; of the released world still carries the release
+                     ["a link delivery in an item holding the released world's gate"
+                      (fn []
+                        (let [c (core/world)
+                              st (core/with-world c (core/stream))
+                              p (core/position st)
+                              _ (core/append! st :x)
+                              v (core/host-call! c #(rw/g (engine/row-of p) rw/X-VALUE))
+                              _ (core/release-world! c)
+                              out (promise)]
+                          (#'engine/internal! c #(deliver out [(hs/held? (rw/g c rw/W-LOCK)) (#'engine/public-link-result v)]))
+                          (let [[held [x err?]] (deref out 5000 nil)]
+                            [c (if (and held err? (= ::core/released (:type (ex-data x)))) ::core/released [held x err?])])))]
+                     ;; the pending ref's creation publishes inside the
+                     ;; registration; T21 runs on another thread while the
+                     ;; alias's commit is paused: refused, or made with its
+                     ;; capsule (T21 waits for the decision), never without
+                     ["a pending resolve-ref whose creation publishes at its registration, T21 racing its commit"
+                      (fn []
+                        (let [[c pump! _] (queued {})
+                              s (core/with-world c (core/signal 0))
+                              pr (core/world-ref s)
+                              paused (promise) go (promise)
+                              reg @#'engine/register-pending!]
+                          (with-redefs-fn {#'engine/register-pending!
+                                           (fn [rg i e]
+                                             (if (= i 3)
+                                               (do (pump!) (let [v (reg rg i e)] (deliver paused true) (deref go 5000 nil) v))
+                                               (reg rg i e)))}
+                            #(let [f (future (try (let [h (core/resolve-ref c pr)]
+                                                    (if (some? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 1))
+                                                      :with-capsule :without-capsule))
+                                                  (catch Exception e (:type (ex-data e)))))]
+                               (deref paused 5000 nil)
+                               (core/release-world! c)
+                               (let [t21 (future (pump!))]
+                                 (loop [i 0] (when (and (< i 60) (not (aget ^objects c rw/W-RELEASED))) (Thread/sleep 5) (recur (inc i))))
+                                 (deliver go true)
+                                 (let [r (deref f 5000 ::timeout)]
+                                   (deref t21 5000 nil)
+                                   [c (if (#{::core/released :with-capsule} r) :consistent r)]))))))
+                      :consistent]]]
+           (doseq [[what run expected] rows]
+             (let [[c result] (run)]
+               (testing what
+                 (is (true? (aget ^objects c rw/W-META-CLOSED)) "torn down")
+                 (is (= (or expected ::core/released) result))
+                 (is (= 0 (hs/msize (aget ^objects c rw/W-WATCHES))) "no capsule in the torn-down index"))))))))))
 
 (deftest world-neutral-refs-resolve-only-within-the-lineage
   (checked

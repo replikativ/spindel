@@ -10,6 +10,8 @@
          :extra-deps {io.github.cognitect-labs/test-runner {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
          :jvm-opts ["-Xmx1g" "-Xss16m"]
          :main-opts ["-m" "cognitect.test-runner"]}
+  ;; with :test, the split CI entry points (spindel.ci): `-M:test:ci proofs 1`, `-M:test:ci tests ARGS`
+  :ci {:main-opts ["-m" "spindel.ci"]}
   :oracle {:extra-paths ["test" "../test"]
            :extra-deps {org.replikativ/spindel {:local/root ".."}}
            :jvm-opts ["-Xmx1g" "-Xss16m" "-Dspindel.check-writes=true"]

@@ -9,7 +9,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task await]]
-            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -27,14 +27,11 @@
    enqueue `n` items; then releases it and drains. Returns the producers'
    results (each a future or a value)."
   [w n submit]
-  (let [lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (let [r (try (let [r (submit)]
-                   (is (wait-until #(= n (queued w))) "the items are queued")
-                   r)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
-      (mapv #(if (future? %) (deref % 2000 ::timeout) %) r))))
+  (let [r (with-held-gate [w :turn]
+            (let [r (submit)]
+              (is (wait-until #(= n (queued w))) "the items are queued")
+              r))]
+    (mapv #(if (future? %) (deref % 2000 ::timeout) %) r)))
 
 (defn- entries
   "The journal entries of `w` for command `tag`, refused-local ones included,
@@ -215,16 +212,13 @@
       (is (= [[false :kind]] (map (juxt first second) (entries w :deliver))))
       (core/release-world! w)))
   (testing "still unbound under the gate: queued behind the creation (§5.0), decided there: :kind"
-    (let [w (vworld)
-          lk (rw/g w rw/W-LOCK)]
-      (hs/lock! lk)
-      (let [h (try (let [h (deref (future (core/signal w 0)))]
-                     (is (= 1 (queued w)))
-                     (is (nil? (core/deliver! h 1)) "the held-gate call does not run inline: queued, nil")
-                     (is (= 2 (queued w)) "behind the creation")
-                     h)
-                   (finally (hs/unlock! lk)))]
-        (#'engine/process! w)
+    (let [w (vworld)]
+      (let [h (with-held-gate [w :turn]
+                (let [h (deref (future (core/signal w 0)))]
+                  (is (= 1 (queued w)))
+                  (is (nil? (core/deliver! h 1)) "the held-gate call does not run inline: queued, nil")
+                  (is (= 2 (queued w)) "behind the creation")
+                  h))]
         (is (= [[false :kind]] (map (juxt first second) (entries w :deliver))) "decided on the bound row")
         (is (= [::core/invalid :deliver] (refusal-of #(core/deliver! h 1))) "bound now: refused at the call"))
       (core/release-world! w))))
@@ -373,13 +367,10 @@
         (is (= 0 (core/value s2)))
         (core/release-world! w)))
     (testing "unbound under the gate: queued behind the creation (§5.0), reset! returns the value"
-      (let [lk (rw/g w rw/W-LOCK)]
-        (hs/lock! lk)
-        (let [[h r] (try (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
-                           (is (= 1 (queued w)))
-                           [h (try (reset! h 1) (catch clojure.lang.ExceptionInfo e (ex-data e)))])
-                         (finally (hs/unlock! lk)))]
-          (#'engine/process! w)
-          (is (= 1 r))
-          (is (= 1 (core/value h)) "committed after the creation"))))
+      (let [[h r] (with-held-gate [w :turn]
+                    (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
+                      (is (= 1 (queued w)))
+                      [h (try (reset! h 1) (catch clojure.lang.ExceptionInfo e (ex-data e)))]))]
+        (is (= 1 r))
+        (is (= 1 (core/value h)) "committed after the creation")))
     (core/release-world! w)))

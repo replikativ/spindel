@@ -7,10 +7,10 @@
    count and nothing to normalize."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.testing.verify :as verify]))
 
 (def ^:dynamic *divergences* nil)
@@ -35,9 +35,7 @@
   "`(f)` holding `w`'s gate without a turn (a host item would be a fork's first
    turn and drain it)."
   [^objects w f]
-  (let [lk (aget w rw/W-LOCK)]
-    (hs/lock! lk)
-    (try (f) (finally (hs/unlock! lk) (#'engine/handoff! w)))))
+  (with-held-gate [w] (f)))
 
 (defn- counts [^objects w]
   (under-gate w (fn [] {:owned (into {} (map (fn [[sid [_ n]]] [sid n])) (aget w rw/W-OWNED-N))
