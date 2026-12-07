@@ -7010,9 +7010,11 @@
   "A bound ref of `row`'s origin in `family`."
   [family row]
   (let [o (rw/origin row)]
-    ;; combined without a vector: world-ref is a hot creation path
+    ;; combined without a vector or boxing: world-ref is a hot creation path
     (Ref. (object-array [o]) family (rw/creator o) true
-          (hash-combine (hash (:rank family)) (hash (g o rw/ID))))))
+          #?(:clj (long (clojure.lang.Util/hashCombine (clojure.lang.Util/hasheq (:rank family))
+                                                       (clojure.lang.Util/hasheq (g o rw/ID))))
+             :cljs (hash-combine (hash (:rank family)) (hash (g o rw/ID)))))))
 
 (defn ^:no-doc world-ref
   "A world-neutral row reference. It is not an allowance (A4): it holds the
