@@ -1173,6 +1173,21 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     issued from inside an item, callback or slice of `W`, its function runs
     later as an ingress item of `W`, never in the current one (the DOM
     mount's flush relies on this).
+- **Effective world.** An operation that does not name its world acts in
+  `current-world`: the slice's world inside a body, else the bound
+  `*world*`, else the world whose gate the thread holds (a host item or a
+  callback). This covers `signal`, `mailbox`, `semaphore`, `deferred`,
+  `stream` (whose one-argument form takes a world or the options, decided
+  by `world?`), `spin`, `task`, the host path of `aseq` and of `(sequence
+  nil)`, `atom`, `pub`, and the origin of `close-world!`. A creation is an
+  item of the selected world (H1), never a synchronous call into it, so a
+  callback under one world's gate can create in another. One exception
+  remains: `pub` reads its control stream's position synchronously, so
+  under a bound world other than the processed one it is refused (B7)
+  until the router redesign. The refusal of a missing or wrong world and
+  the B7 refusal of a synchronous call name the target (else the bound)
+  world's id as `:world` and, when it differs, the processed world's id as
+  `:processing`.
 - **H2 – bounded combining.** After enqueueing, the host thread
   *tries* to take the gate.
   - **It wins:** it processes work from the head of the queue, at most a
