@@ -782,11 +782,12 @@
                               (:log (spec k))))]
     (doseq [[k {:keys [res]}] fam]
       (is (= [0 0 {}] ((juxt :n-divergences :resyncs :skipped) res)) (str (name k) ": no divergence, no re-sync")))
-    (is (= {:refused-local 2 :cas-stale 1} (get-in fam [:root :res :diagnostics])) "a CAS miss: a diagnostic, no re-sync")
+    (is (= {:refused-local 1 :cas-stale 1} (get-in fam [:root :res :diagnostics])) "a CAS miss: a diagnostic, no re-sync")
     (is (= {:refused-local 1} (get-in fam [:right :res :diagnostics])))
     (is (= [[:deliver :final] [:close :closed] [:append :closed] [:release :over-release] [:deliver :kind]
-            [:refused-local :released-handle] [:refused-local :unbound]]
-           (refused :root)))
+            [:refused-local :released-handle]]
+           (refused :root))
+        "the gate holder's deliver! on a pending deferred was queued behind the creation (§5.0) and committed")
     (is (= [[:refused-local :lineage]] (refused :right)))
     (is (= [[:refused-local :lineage]] (refused :inst)) "a resumed write of a row made after the instance's cut")
     (is (= [[:create-source-top nil] [:refused-local :unbound]] (refused :third)))
@@ -836,8 +837,9 @@
         flip? #(and (= :h-release (first %)) (= rhid (second %)))
         committed (idx root #(and (:probe %) (= :write (first (:item %)))))
         [phid ps] (:probe (root committed))
-        unbound (local root :unbound)
-        [_ _ _ _ us] (:item (root unbound))
+        child (vec (:log (:child spec)))
+        unbound (local child :unbound)
+        [_ _ _ uhid us] (:item (child unbound))
         lineage (local right :lineage)
         third (vec (:log (:third spec)))
         refused-unbound (local third :unbound)
@@ -858,12 +860,11 @@
       (is (= :binding (event (with :root (update-in root [committed :probe 2 0] inc)))) "a changed creator")
       (is (= :binding (event (with :root (update-in root [committed :probe 2 1] inc)))) "a changed row"))
     (testing "forged :unbound evidence"
-      (is (= :unbound-creation (event (with :root (assoc-in root [unbound :item 5 0] unused)))) "an unknown creation")
-      (is (= :unbound-pending (event spec (map #(if (and (= :h-bind (first %)) (= (first (nth (:item (root unbound)) 5)) (second %)))
-                                                  (assoc % 2 (dec us)) %)
+      (is (= :unbound-creation (event (with :child (assoc-in child [unbound :item 5 0] unused)))) "an unknown creation")
+      (is (= :unbound-pending (event spec (map #(if (and (= :h-bind (first %)) (= uhid (second %))) (assoc % 2 (dec us)) %)
                                                handle-events)))
           "bound before the refusal")
-      (is (= :unbound-refused (event (with :root (assoc-in root [unbound :item 5 1] :refused)))) "a forged refused creation")
+      (is (= :unbound-refused (event (with :child (assoc-in child [unbound :item 5 1] :refused)))) "a forged refused creation")
       (is (= :unbound-pending (event (with :third (assoc-in third [refused-unbound :item 5 1] :pending))))
           "a refused creation relabeled :pending")
       (is (= :unbound-refused (event spec (map #(if (= :h-refused (first %)) (assoc % 2 (inc (nth (:item (third refused-unbound)) 4))) %)

@@ -1207,6 +1207,22 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     issued from inside an item, callback or slice of `W`, its function runs
     later as an ingress item of `W`, never in the current one (the DOM
     mount's flush relies on this).
+  - **Unbound handles.** A creation's handle is unbound only while its
+    item is queued in its home world's ingress or being processed: a
+    top-level creation runs its item before it returns or appends it at the
+    call; only the drain is deferred. Nothing on such a handle runs inline.
+    A host operation on it (`value-async`, `observe!`, `pin!`, `unpin!`,
+    the commands, `rerun!`, `cancel-task!`, `detach-to!`) from a holder of
+    the home world's gate (an item or a callback) is appended to that
+    world's ingress, behind the creation, and returns what it returns
+    without inline turns (H2); from any other thread it already queues
+    behind the creation. A running body or slice that operates on one
+    (`await`, `await-all`, `await-any`, `track`, `take!`, or a host
+    operation) is refused `::invalid` with reason `:unbound` at the call,
+    before anything is allocated: the creating item cannot run before the
+    slice yields. Synchronous reads are unchanged (B7 under a gate).
+    A handle whose creation was refused stays unbound for good and its
+    operations fail as §4.4 says.
 - **Effective world.** An operation that does not name its world acts in
   `current-world`: the slice's world inside a body, else the bound
   `*world*`, else the world whose gate the thread holds (a host item or a

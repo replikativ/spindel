@@ -10,7 +10,8 @@
 ;;   deliver! queued, then release! of its handle        refused-local :released-handle
 ;;   write! whose handle is released just after the probe's snapshot (forced inside the item): committed, its
 ;;     probe stamp below the flip's
-;;   deliver! on a handle whose creation is still queued, run by the gate holder: refused-local :unbound :pending
+;;   deliver! on a deferred whose creation is still queued, by the gate holder: queued behind the creation
+;;     (§5.0, nothing on an unbound handle runs inline), committed after it
 ;;   swap! whose updater throws after the probe accepted: no commit, no refusal, `[:h-abort hid s]`
 ;;   compare-and-set! that misses: no change, the diagnostic `[:cas-stale s v]` with its probe (§2.5)
 ;;   a task parks at a savepoint; a signal `late` is created after; the instance resumes the task, which
@@ -84,9 +85,10 @@
           #(swap! out assoc :after-snapshot (core/write! keep-s 1))))
       (let [lk (rw/g r rw/W-LOCK)]
         (hs/lock! lk)
-        (try (let [h (deref (future (core/signal r 0)))]
+        (try (let [h (deref (future (core/deferred r)))]
                (assert (= 1 (queued r)))
-               (swap! out assoc :unbound (core/deliver! h 1)))
+               (swap! out assoc :queued-unbound (core/deliver! h 1))
+               (assert (= 2 (queued r))))
              (finally (hs/unlock! lk)))
         (#'impl/process! r))
       (swap! out assoc :lineage (core/value (core/with-world right (task (core/write! sl 1))) 2000 ::timeout))

@@ -25,7 +25,7 @@
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
             #?(:clj [org.replikativ.spindel.impl.cps :as ms]))
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]]
-                            [org.replikativ.spindel.impl.engine :refer [gated commit! receipt-commit! rv ingress-body]])))
+                            [org.replikativ.spindel.impl.engine :refer [gated hgate commit! receipt-commit! rv ingress-body]])))
 
 #?(:clj (set! *warn-on-reflection* true))
 
@@ -697,6 +697,16 @@
       processed per H2. Returns the body's value when it ran before return."
      [w & body]
      `(host! ~w (fn [] ~@body))))
+
+(declare handle-op!)
+
+#?(:clj
+   (defmacro ^:no-doc hgate
+     "`gated` for operation `op` on handle `h` (§5.0, `handle-op!`): on a
+      handle whose creating item has not run, nothing runs inline. `op` nil:
+      a withdrawal, never refused."
+     [op h w & body]
+     `(handle-op! ~op ~h ~w (fn [] ~@body))))
 
 (defn- lexical-parts
   "The engine-owned fields of the engine's lexical failure wrapper `x`:
@@ -3484,7 +3494,7 @@
                 (finish-parked-demand! w r a k ek))))))
     (unwind! ek)))
 
-(declare consume-effect!)
+(declare consume-effect! refuse-unbound-in-body!)
 
 (defn- consuming?
   "A mailbox or a semaphore: read only by its consuming operation (Z#54)."
@@ -3498,7 +3508,8 @@
   "T6 with mode `one`; on a mailbox it is `take` (Z#54)."
   [h k ek]
   (let [w (processing-world*)
-        d (row-view-of w (require-handle :await h))]
+        _ (refuse-unbound-in-body! :await (require-handle :await h))
+        d (row-view-of w h)]
     (if (running-finalizer?)
       (let [r (processing-run*)
             before (when (logging? w) (await-state w r))
@@ -3519,7 +3530,7 @@
   (let [ds (vec ds)
         w (processing-world*)
         op (if (= mode :any) :await-any :await-all)]
-    (doseq [h ds] (require-handle op h))
+    (doseq [h ds] (require-handle op h) (refuse-unbound-in-body! op h))
     (if-let [refusal (or (when (and (= mode :any) (empty? ds))
                            (invalid-ex :await-any "await-any needs at least one input" {:expected :non-empty}))
                          (finalizer-refusal))]
@@ -4068,6 +4079,40 @@
     (aget cell 0)
     (rw/locking-row (aget cell 1) (aget cell 0))))
 
+(defn- pending-unbound?
+  "§5.0: whether `h` is a handle whose creating item has not run yet: no
+   row, and its creation's registry still :pending. Such an item is queued
+   in its home world's ingress, or being processed there. A refused
+   creation's handle is not pending (it stays unbound for good). Read under
+   the registry's monitor; under the home gate it cannot change, since only
+   the creating item, run under that gate, moves it."
+  [h]
+  (and (instance? Handle h)
+       (let [^objects cell (.-cell ^Handle h)]
+         (and (nil? (aget cell 0))
+              (let [m (aget cell 2)]
+                (when (map? m)
+                  (when-let [reg (:pending m)]
+                    (rw/locking-row reg (= :pending (aget ^objects reg 0))))))))))
+
+(defn- unbound-ex [op]
+  (invalid-ex :unbound (str (name op) ": the handle's creating item has not run yet") {:op op}))
+
+(defn- read-view
+  "§5.0: the operand of a synchronous read, inside its item. A handle whose
+   creating item has not run reaches it only inline (under the home gate,
+   or in a body): refused :unbound."
+  [op w h]
+  (when (pending-unbound? h) (throw (unbound-ex op)))
+  (row-view-of w h))
+
+(defn- refuse-unbound-in-body!
+  "§5.0: a running body or slice does not operate on a handle whose
+   creating item has not run (it cannot run before the slice yields):
+   refused at the call, before anything is allocated."
+  [op h]
+  (when (and (processing-run*) (pending-unbound? h)) (throw (unbound-ex op))))
+
 (defn- top-handle
   "A handle returned before its creating item commits (H1). `kind`, when
    known, is the kind of the row the item creates (`handle-kind` reports it
@@ -4355,7 +4400,7 @@
    writing. A handle of another world must name a row this world
    inherited; a row Rule R removed is refused before it is copied
    (`unremoved-row`)."
-  ([op h] (row-of (require-handle op h)))
+  ([op h] (let [h (require-handle op h)] (refuse-unbound-in-body! op h) (row-of h)))
   ([h] (let [w (processing-world*)
              x (handle-row w h)]
          (if (and w x)
@@ -6376,6 +6421,26 @@
   (admit-host-domain! w false)
   (ingress* w f true))
 
+(defn- handle-op!
+  "§5.0: the host item `f` of world `w` for operation `op` on handle `h`.
+   Nothing on a handle whose creating item has not run (`pending-unbound?`)
+   runs inline: a running body or slice is refused :unbound (`op` nil, a
+   withdrawal: never refused), and a holder of `w`'s gate (an item or a
+   callback) appends `f` to `w`'s ingress, behind the creation, and gets
+   nil, as a caller without inline turns does. Any other caller takes
+   `host!`, whose items already queue behind a queued creation."
+  [op h w f]
+  (if (pending-unbound? h)
+    (cond (and op (processing-run*)) (throw (unbound-ex op))
+          (hs/held? (g w rw/W-LOCK))
+          (do (require-world :host w)
+              (admit-host-domain! w false)
+              (admit-world! w)
+              (hs/mpsc-add! (ingress w) f)
+              nil)
+          :else (host! w f))
+    (host! w f)))
+
 (defn- internal!
   "A completion of an outstanding resource: not an admission, so it is
    accepted after release and joins (T21, L2)."
@@ -6616,7 +6681,7 @@
    world shut), nil queued and not decided during this call."
   [h v]
   (admit-change! (command-world :post h))
-  (gated (world-of h) (post-item! (processing-world*) h v)))
+  (hgate :post h (world-of h) (post-item! (processing-world*) h v)))
 
 (defn ^:no-doc semaphore
   "T1 at top level: a counting semaphore with `n` permits (§4.3), a
@@ -6637,7 +6702,7 @@
    not decided during this call."
   [h]
   (admit-change! (command-world :release h))
-  (gated (world-of h)
+  (hgate :release h (world-of h)
          (let [w (processing-world*)
                ev (command-evidence w)
                o (or (shut-reason w true) (probe w h :release ev))]
@@ -6661,7 +6726,7 @@
   [h]
   (admit-kind! h :permits)
   (let [w (world-of h)]
-    (host-call! w #(g (require-row-kind :permits (row-view-of w h)) rw/X-VALUE))))
+    (host-call! w #(g (require-row-kind :permits (read-view :permits w h)) rw/X-VALUE))))
 
 (defn ^:no-doc deferred
   "T1 at top level: a deferred, delivered once (§4.3), in `w` (default
@@ -6692,7 +6757,7 @@
    during this call."
   [h v]
   (admit-change! (command-world :deliver h))
-  (gated (world-of h) (deliver-item! (processing-world*) h v)))
+  (hgate :deliver h (world-of h) (deliver-item! (processing-world*) h v)))
 
 ;; ---------------------------------------------------------------------------
 ;; Async sequences (C0, .internal/c-async-seq-design.md): a sequence is a
@@ -6985,7 +7050,7 @@
    queued and not decided during this call."
   [h v]
   (admit-change! (command-world :append h))
-  (gated (world-of h)
+  (hgate :append h (world-of h)
          (let [w (processing-world*)
                ev (command-evidence w)
                o (or (shut-reason w false) (probe w h :append ev))]
@@ -7013,7 +7078,7 @@
   ([h] (close! h nil))
   ([h err]
    (admit-change! (command-world :close h))
-   (gated (world-of h)
+   (hgate :close h (world-of h)
           (let [w (processing-world*)
                 ev (command-evidence w)
                 o (or (shut-reason w true) (probe w h :close ev))
@@ -7034,7 +7099,7 @@
   [h]
   (admit-kind! h :position)
   (let [w (world-of h)]
-    (host-call! w #(let [x (row-view-of w h)]
+    (host-call! w #(let [x (read-view :position w h)]
                      (when-not (stream? x) (throw (invalid-ex :position "position is for streams")))
                      (public-position w (g x rw/X-VALUE))))))
 
@@ -7044,7 +7109,7 @@
   [h]
   (admit-kind! h :ready?)
   (let [w (world-of h)]
-    (host-call! w #(let [x (row-view-of w h)]
+    (host-call! w #(let [x (read-view :ready? w h)]
                      (when-not (link? x) (throw (invalid-ex :ready? "ready? is for positions")))
                      (pos? (gl x rw/VERSION))))))
 
@@ -7168,7 +7233,7 @@
    decided during this call, nil queued."
   [h v ds]
   (admit-change! (command-world :write h))
-  (gated (world-of h)
+  (hgate :write h (world-of h)
          (let [w (processing-world*)
                ev (command-evidence w)]
            (write-decided w h (or (shut-reason w true) (probe w h :write ev)) ev v ds))))
@@ -7213,7 +7278,7 @@
   (let [w (command-world :rerun h)]
     (admit-change! w)
     (admit-world! w)
-    (gated w
+    (hgate :rerun h w
            (let [w (processing-world*)
                  ev (command-evidence w)
                  o (or (shut-reason w false) (probe w h :rerun ev))]
@@ -7291,7 +7356,7 @@
     (when (and (g w rw/W-UNBORN) (not (g w rw/W-RELEASED))) (throw (unborn-ex)))
     (admit-change! w)
     (try
-      (gated w
+      (hgate :observe h w
              (case (shut-roots! w m)
                :refused nil
                :revoked (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
@@ -7315,7 +7380,7 @@
       (hs/flag-set! live false)
       (withdraw!
        (fn []
-         (gated w
+         (hgate nil h w
                 (when-let [e @ev]
                   (when (linked? w e)
                     (unlink! w e)
@@ -7329,7 +7394,7 @@
   (when-not (g (world-of h) rw/W-RELEASED) (require-body!))
   (let [m (calling-frame)]
     (try
-      (gated (world-of h)
+      (hgate :pin h (world-of h)
              (when-not (or (shut-roots! (processing-world*) m)
                            (when-not (kind-ok? (row-of h) :pin)
                              (refuse! (processing-world*) [:pin (g (row-of h) rw/ID)])
@@ -7346,7 +7411,7 @@
 
 (defn ^:no-doc unpin! [h]
   (require-handle :unpin h)
-  (gated (world-of h)
+  (hgate :unpin h (world-of h)
          (let [x (row-of h) w (processing-world*)
                pins (g w rw/W-PINS)
                n (long (or (second (hs/mget pins (id-of x))) 0))]
@@ -7414,7 +7479,7 @@
   "T14 from the host on a task."
   [h]
   (admit-kind! h :cancel-task)
-  (gated (world-of h)
+  (hgate :cancel-task h (world-of h)
          (let [k (require-row-kind :cancel-task (row-of h)) w (processing-world*)]
            (if-let [r (let [r (rv w (g k rw/K-RUN))] (when (and r (not (g r rw/R-SLICE))) r))]
              (do (cancel! w r :org.replikativ.spindel.core/cancelled)
@@ -7426,7 +7491,7 @@
   "Whether the task of handle `h` is fork-local (Z#77; `task-with`)."
   [h]
   (admit-kind! h :fork-local?)
-  (let [w (world-of h)] (host-call! w #(boolean (g (require-row-kind :fork-local? (row-view-of w h)) rw/K-LOCAL)))))
+  (let [w (world-of h)] (host-call! w #(boolean (g (require-row-kind :fork-local? (read-view :fork-local? w h)) rw/K-LOCAL)))))
 
 (defn- holding-gate?
   "This thread is processing a world (a slice, a host item or a callback)."
@@ -8029,7 +8094,7 @@
         cb (claimed live cb true)]
     (when-not (g w rw/W-RELEASED) (require-body!))
     (try
-      (gated w
+      (hgate :value-async h w
              (cond
                ;; T21 first, before the operand is resolved (a released
                ;; unborn instance, a handle released meanwhile): no new host
@@ -8075,7 +8140,7 @@
       (hs/flag-set! live false)
       (withdraw!
        (fn []
-         (gated w
+         (hgate nil h w
                 (when-let [e @ev]
                   (when (linked? w e)
                     (unlink! w e)
@@ -9348,7 +9413,7 @@
     ;; is then the refused command (:released, no cleanup exception)
     (when-not (g w rw/W-RELEASED) (require-body!))
     (admit-change! w)
-    (gated w
+    (hgate :detach h w
            (let [w (processing-world*)
                  ev (command-evidence w)
                  o (or (shut-reason w false) (probe w h :detach ev))
