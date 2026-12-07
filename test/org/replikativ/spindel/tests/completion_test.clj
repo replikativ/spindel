@@ -11,6 +11,7 @@
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (use-fixtures :each modes/both-modes)
@@ -318,21 +319,23 @@
     (checked
      (let [w (vworld)
            s (core/with-world w (core/signal 1))
-           lk (aget ^objects w rw/W-LOCK)
-           got (promise)]
-       (hs/lock! lk)
-       (let [queued (future (case op
-                              :observe (core/observe! s (fn [v err?] (deliver got [(= ::core/released (:type (ex-data v))) err?])))
-                              :pin (core/pin! s)))]
-         (is (wait-until #(not (hs/mpsc-empty? (aget ^objects w rw/W-INGRESS)))) "admitted and queued behind the gate")
-         (core/release-world! w)                  ; T21 first, under the held gate
-         (hs/unlock! lk)
-         (deref queued 2000 ::timeout)
-         (is (nil? (try (#'engine/process! w) nil (catch Throwable t t))) (str op ": the drainer gets no refusal"))
-         (when (= op :observe)
-           (is (= [true true] (deref got 2000 ::timeout)) "the observer receives ::released"))
-         (is (not-any? #(#{:observe :pin} (first (:item %))) (verify/log w)) "no root item")
-         (is (true? (core/await-complete w 2000 ::timeout))))))))
+           got (promise)
+           queued (promise)]
+       ;; the turn after the release is this thread's: it is the drainer
+       (is (nil? (try (with-held-gate [w :turn]
+                        (deliver queued (future (case op
+                                                  :observe (core/observe! s (fn [v err?] (deliver got [(= ::core/released (:type (ex-data v))) err?])))
+                                                  :pin (core/pin! s))))
+                        (is (wait-until #(not (hs/mpsc-empty? (aget ^objects w rw/W-INGRESS)))) "admitted and queued behind the gate")
+                        (core/release-world! w))  ; T21 first, under the held gate
+                      nil
+                      (catch Throwable t t)))
+           (str op ": the drainer gets no refusal"))
+       (do (deref @queued 2000 ::timeout)
+           (when (= op :observe)
+             (is (= [true true] (deref got 2000 ::timeout)) "the observer receives ::released"))
+           (is (not-any? #(#{:observe :pin} (first (:item %))) (verify/log w)) "no root item")
+           (is (true? (core/await-complete w 2000 ::timeout))))))))
 
 ;; T21/Z#68: an observe or pin admitted before T21 and processed after it by
 ;; its caller's own thread, in a turn (behind another queued item), still

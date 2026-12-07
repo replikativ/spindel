@@ -6,7 +6,8 @@
             [org.replikativ.spindel.core :as core :refer [task await]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.lifetime :as lt]))
+            [org.replikativ.spindel.impl.lifetime :as lt]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]))
 
 (defn- controlled [f]
   (let [refs (atom []) cleaners (atom []) queue (atom clojure.lang.PersistentQueue/EMPTY)
@@ -69,9 +70,7 @@
    (fn [{:keys [collect! step! drain! queue]}]
      (let [w (core/world) a (core/with-world w (core/atom 1))
            held (promise) release (promise)
-           worker (future (let [lk (aget ^objects w rw/W-LOCK)]
-                            (hs/try-lock! lk) (deliver held true)
-                            @release (hs/unlock! lk)))]
+           worker (future (with-held-gate [w] (deliver held true) @release))]
        (is (= true (deref held 2000 false)))
        (collect! a) (step!)
        (is (= 1 (count @queue)))

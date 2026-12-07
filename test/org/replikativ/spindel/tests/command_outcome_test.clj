@@ -9,7 +9,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task await]]
-            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -27,14 +27,11 @@
    enqueue `n` items; then releases it and drains. Returns the producers'
    results (each a future or a value)."
   [w n submit]
-  (let [lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (let [r (try (let [r (submit)]
-                   (is (wait-until #(= n (queued w))) "the items are queued")
-                   r)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
-      (mapv #(if (future? %) (deref % 2000 ::timeout) %) r))))
+  (let [r (with-held-gate [w :turn]
+            (let [r (submit)]
+              (is (wait-until #(= n (queued w))) "the items are queued")
+              r))]
+    (mapv #(if (future? %) (deref % 2000 ::timeout) %) r)))
 
 (defn- entries
   "The journal entries of `w` for command `tag`, refused-local ones included,
@@ -215,15 +212,12 @@
       (is (= [[false :kind]] (map (juxt first second) (entries w :deliver))))
       (core/release-world! w)))
   (testing "still unbound at the decision (a held-gate command runs first): :unbound"
-    (let [w (vworld)
-          lk (rw/g w rw/W-LOCK)]
-      (hs/lock! lk)
-      (let [h (try (let [h (deref (future (core/signal w 0)))]
-                     (is (= 1 (queued w)))
-                     (is (false? (core/deliver! h 1)) "the held-gate call decides inline: false")
-                     h)
-                   (finally (hs/unlock! lk)))]
-        (#'engine/process! w)
+    (let [w (vworld)]
+      (let [h (with-held-gate [w :turn]
+                (let [h (deref (future (core/signal w 0)))]
+                  (is (= 1 (queued w)))
+                  (is (false? (core/deliver! h 1)) "the held-gate call decides inline: false")
+                  h))]
         (let [[[accepted reason [_ _ _ _ _ [creation state]]]] (entries w :deliver)]
           (is (= [false :unbound :pending] [accepted reason state]))
           (is (some #(and (= :h-bind (first %)) (= creation (second %))) (verify/handle-events w))
@@ -375,13 +369,10 @@
         (is (= 0 (core/value s2)))
         (core/release-world! w)))
     (testing "decided inline while unbound: :unbound with its evidence"
-      (let [lk (rw/g w rw/W-LOCK)]
-        (hs/lock! lk)
-        (let [r (try (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
-                       (is (= 1 (queued w)))
-                       (try (reset! h 1) :returned (catch clojure.lang.ExceptionInfo e (ex-data e))))
-                     (finally (hs/unlock! lk)))]
-          (#'engine/process! w)
-          (is (= [::core/invalid :unbound :write] ((juxt :type :reason :op) r)))
-          (is (vector? (:evidence r)) "verify mode: the probe's evidence"))))
+      (let [r (with-held-gate [w :turn]
+                (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
+                  (is (= 1 (queued w)))
+                  (try (reset! h 1) :returned (catch clojure.lang.ExceptionInfo e (ex-data e)))))]
+        (is (= [::core/invalid :unbound :write] ((juxt :type :reason :op) r)))
+        (is (vector? (:evidence r)) "verify mode: the probe's evidence")))
     (core/release-world! w)))
