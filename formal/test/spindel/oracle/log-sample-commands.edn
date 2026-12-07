@@ -879,6 +879,7 @@
       :acts {},
       :edges {},
       :cleanup {}}}
+    {:item [:cas-stale 9 0], :probe [10 28 [1 9]]}
     {:item [:spawn-top 2 9 19 [10]],
      :accepted true,
      :proj
@@ -2843,7 +2844,7 @@
       :edges {},
       :cleanup {}}}
     {:item
-     [:refused-local [:write 26 4] :lineage 16 31 [1 1 1 26 [[1 25]]]],
+     [:refused-local [:write 26 4] :lineage 16 32 [1 1 1 26 [[1 25]]]],
      :accepted false,
      :reason :lineage}
     {:item [:complete 20 1 8 0 :none],
@@ -3034,7 +3035,7 @@
       :cleanup {}}}],
    :kind :instance,
    :from :root,
-   :at 22,
+   :at 23,
    :engine-id 28},
   :third
   {:log
@@ -4365,7 +4366,7 @@
       :acts {},
       :edges {},
       :cleanup {32 {:rows []}}}}
-    {:item [:refused-local [:write 0 4] :unbound 20 35 [20 :refused]],
+    {:item [:refused-local [:write 0 4] :unbound 20 36 [20 :refused]],
      :accepted false,
      :reason :unbound}
     {:item [:finalizer-exit 32 1 1 0 :cancelled 20 true true 5],
@@ -4414,7 +4415,7 @@
      [[:reserve 1 10 1 :local 6]
       [:reserve 1 12 2 :local 7]
       [:reserve 1 28 3 :foreign nil]
-      [:reserve 1 30 4 :local 25]
+      [:reserve 1 30 4 :local 26]
       [:request 30]]}
     {:item [:slice-exit 32],
      :accepted true,
@@ -4478,7 +4479,7 @@
       :cleanup {}}}],
    :kind :fork-host,
    :from :root,
-   :at 25,
+   :at 26,
    :engine-id 30},
   :child
   {:log
@@ -5690,7 +5691,7 @@
       :acts {},
       :edges {},
       :cleanup {}},
-     :probe [21 39 [37 38]]}
+     :probe [21 40 [37 38]]}
     {:item [:schedule 40],
      :accepted true,
      :proj
@@ -5827,7 +5828,7 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:refused-local [:write 0 4] :unbound 24 40 [23 :pending]],
+    {:item [:refused-local [:write 0 4] :unbound 24 41 [23 :pending]],
      :accepted false,
      :reason :unbound}
     {:item [:complete 40 1 24 0 :none],
@@ -5953,7 +5954,7 @@
       :cleanup {}}}],
    :kind :fork-host,
    :from :root,
-   :at 26,
+   :at 27,
    :engine-id 37}},
  :handle-events
  [[:h-family 1]
@@ -5997,33 +5998,34 @@
   [:h-probe 11 26]
   [:h-probe 10 27]
   [:h-abort 10 27]
+  [:h-probe 10 28]
   [:h-create 15]
-  [:h-bind 15 28 1 19]
+  [:h-bind 15 29 1 19]
   [:h-fork 25 [[1 25]]]
   [:h-create 16]
-  [:h-bind 16 29 1 26]
+  [:h-bind 16 30 1 26]
   [:h-create 17]
-  [:h-bind 17 30 1 27]
+  [:h-bind 17 31 1 27]
   [:h-fork 28 [[1 25]]]
-  [:h-probe 16 31]
-  [:h-bind 18 32 1 19]
+  [:h-probe 16 32]
+  [:h-bind 18 33 1 19]
   [:h-fork 30 [[1 30]]]
   [:h-create 19]
-  [:h-bind 19 33 30 31]
+  [:h-bind 19 34 30 31]
   [:h-create 20]
-  [:h-refused 20 34]
-  [:h-probe 20 35]
+  [:h-refused 20 35]
+  [:h-probe 20 36]
   [:h-fork 37 [[1 37]]]
   [:h-create 21]
-  [:h-bind 21 36 37 38]
+  [:h-bind 21 37 37 38]
   [:h-create 22]
-  [:h-bind 22 37 37 39]
+  [:h-bind 22 38 37 39]
   [:h-create 23]
   [:h-create 24]
   [:h-alias 24 23]
-  [:h-bind 23 38 1 44]
-  [:h-probe 21 39]
-  [:h-probe 24 40]
-  [:h-bind 24 41 1 44]
+  [:h-bind 23 39 1 44]
+  [:h-probe 21 40]
+  [:h-probe 24 41]
+  [:h-bind 24 42 1 44]
   [:h-create 25]
-  [:h-bind 25 42 1 45]]}
+  [:h-bind 25 43 1 45]]}

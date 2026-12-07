@@ -782,7 +782,7 @@
                               (:log (spec k))))]
     (doseq [[k {:keys [res]}] fam]
       (is (= [0 0 {}] ((juxt :n-divergences :resyncs :skipped) res)) (str (name k) ": no divergence, no re-sync")))
-    (is (= {:refused-local 2} (get-in fam [:root :res :diagnostics])))
+    (is (= {:refused-local 2 :cas-stale 1} (get-in fam [:root :res :diagnostics])) "a CAS miss: a diagnostic, no re-sync")
     (is (= {:refused-local 1} (get-in fam [:right :res :diagnostics])))
     (is (= [[:deliver :final] [:close :closed] [:append :closed] [:release :over-release] [:deliver :kind]
             [:refused-local :released-handle] [:refused-local :unbound]]

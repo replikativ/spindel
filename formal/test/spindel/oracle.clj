@@ -758,6 +758,9 @@
       ;; §4.4: a command refused for a handle-local reason (released handle, unbound, lineage) is a projected
       ;; diagnostic: no model item, no re-sync; `check-handle-evidence` checks its stamped evidence
       (= tag :refused-local) {:diagnostic tag}
+      ;; §2.5: a conditional write whose comparison failed changed nothing; `[:cas-stale s v]` (the row, the version
+      ;; the comparison read) is a projected diagnostic, neither accepted nor refused: no model item, no re-sync
+      (= tag :cas-stale) {:diagnostic tag}
       :else {:skip tag})))
 
 ;; The `(fork)` effect, child side (notes/LAYER2.md L3): the forking run's copy is parked at the
@@ -1647,6 +1650,8 @@
 ;; and the evidence sits in the journals:
 ;;   :probe [hid s binding]          an accepted command (binding [creator row]), or a row or own-state refusal
 ;;                                   after its probe (binding nil for :kind and :removed)
+;;   [:cas-stale row version] with :probe           a conditional write's failed comparison (§2.5, no change; replay
+;;                                                   skips it without re-syncing)
 ;;   [:refused-local item reason hid s evidence]     a handle-local refusal (replay skips it without re-syncing):
 ;;     :released-handle  -                           a flip of hid came first
 ;;     :unbound          [creation state]            at the probe's stamp: :pending, hid not bound, its creation not refused;
@@ -1702,7 +1707,8 @@
                           (nil? binding) (fail {:event :binding-missing})
                           (nil? b) (fail {:event :binding-unrecorded :hid hid :stamp s})
                           (not= binding [bc brow]) (fail {:event :binding :binding binding :recorded b})
-                          (and accepted (not= brow (second item))) (fail {:event :binding-row :binding binding}))))))
+                          (and (or accepted (= :cas-stale (first item))) (not= brow (second item)))
+                          (fail {:event :binding-row :binding binding}))))))
 
               (= :refused-local (first item))
               (let [[_ it reason hid s evidence] item

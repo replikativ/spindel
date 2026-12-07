@@ -7,8 +7,7 @@
    run is cancelled (§3.3); a loser demanded elsewhere keeps running. Tasks
    passed in are observed, never cancelled."
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.impl.engine :as engine :refer [spin task await await-all await-any]]
-            [org.replikativ.spindel.incremental.interval :as iv])
+  (:require [org.replikativ.spindel.impl.engine :as engine :refer [spin task await await-all await-any]])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [spin task]])))
 
 (defn ^:no-doc parallel
@@ -159,11 +158,17 @@
 ;; Signal updates (swap-await!)
 
 (defn ^:no-doc swap-await!
-  "A task that sets `sig` to `(await (apply f current args))`, where `f`
-   returns an awaitable; a write landing meanwhile re-runs `f` against the
-   new value (compare-and-set retry)."
+  "A task that sets signal or cell `sig` to `(await (apply f current
+   args))`, where `f` returns an awaitable, and returns the new value. It
+   snapshots the value and version of `sig` in its own world (a wrong kind
+   or a closed source fails it before `f` runs), awaits `f`, and writes only
+   when the version is unchanged: a write landing meanwhile in its world
+   reruns `f` against the new value. A refused write (the source closed
+   during the await, or the world was sealed or released) fails the task
+   with its condition and does not rerun `f`. In a fork, each copy of the
+   task compares against its own world's version."
   [sig f & args]
   (task (loop []
-          (let [cur (iv/get-new (engine/track sig))
+          (let [[cur version] (engine/source-snapshot sig)
                 new (await (apply f cur args))]
-            (if (compare-and-set! sig cur new) new (recur))))))
+            (if (= :committed (engine/write-if-version! sig version new)) new (recur))))))

@@ -864,6 +864,29 @@ updater left it (an updater that sealed or released the world refuses the
 write). An updater that throws aborts the command: no commit, no refusal.
 `compare-and-set!` returns false on any refusal.
 
+**Conditional writes.** JVM `compare-and-set!` and `swap-await!`'s
+versioned write are one host item each: the probe and refusal order below,
+the open check, then a comparison on the probe's read-only view of the
+validated row (`identical?` to the expected value; equal to the
+snapshot's version), which acquires no alias and makes no copy-on-write
+image, and T2 on the validated row only on success. A failed comparison
+changes no version, deltas, observers or watches. It is journaled as the
+projected diagnostic `[:cas-stale s v]`, the row and the version the
+comparison read, with the probe's fields: neither accepted nor refused,
+skipped by replay without re-syncing. A refusal follows the two replay
+classes below. `compare-and-set!` keeps Clojure's identity semantics and
+returns true only when it committed: a seal landing between its admission
+and its decision gives false although the expected object still matches.
+CLJS handles implement no `compare-and-set!`. `swap-await!` reads a
+`[value version]` snapshot of its source inline in its task's slice (no
+effect, dependency edge or reply cell), after the kind check at the call
+and `swap!`'s preflight under the gate (the probe and the open check), so
+`f` never runs on a wrong kind or a closed source. It awaits `f`, then
+writes if the version is unchanged: a stale attempt reruns `f`, a refusal
+(a close during the await: `::closed`) fails the task with its condition
+and never reruns `f`. A task copied into a fork compares against the
+fork's version.
+
 *The probe.* The item examines its operand once, without side effects: no
 alias, no copy, no throw. It reads the cell's row pointer and released slot
 together under the cell's monitor (the monitor `release!` takes for its
@@ -1039,7 +1062,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   engine: it checks only this shape. Supplying them promises the shape
   premise below: `(reduce apply-delta old ops)` yields `new` itself, up to
   the collection types later deltas address, not merely a value `=` to
-  `new`. An invalid result leaves value, version and log intact. The
+  `new`. `swap-deltas!` and `swap-changed!` run `swap!`'s preflight
+  (§4.3) before the updater: on a closed source they throw `::closed` and
+  the updater never runs; a write refused after it throws its condition.
+  An invalid result leaves the outer write's value, version and log
+  intact; writes the updater made itself stay committed. The
   updater runs inline in the world; if it writes the same source itself,
   its operations describe a value the update does not replace, so the
   update records unknown deltas (and, as `swap!`, replaces the nested
