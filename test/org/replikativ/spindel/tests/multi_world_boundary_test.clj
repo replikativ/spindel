@@ -23,6 +23,7 @@
             [org.replikativ.spindel.core :as core :refer [task await-op]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify])
   (:import [java.util.concurrent CyclicBarrier TimeUnit TimeoutException]
@@ -146,15 +147,14 @@
   "Starts `f` (a host-call! client of `w`) while this thread holds w's gate,
    so the caller enqueues its item and waits; then releases the gate without
    a handoff. The item stays queued until the next turn of `w`: the state an
-   asynchronous drainer leaves while it has not started yet."
+   asynchronous drainer leaves while it has not started yet. The nested turns
+   below drain it."
   [w f]
-  (let [lk (aget ^objects w rw/W-LOCK)]
-    (hs/lock! lk)
+  (with-held-gate [w :strand]
     (let [r (daemon f)]
       (loop [n 0]
         (when (and (hs/mpsc-empty? (aget ^objects w rw/W-INGRESS)) (< n 400))
           (Thread/sleep 5) (recur (inc n))))
-      (hs/unlock! lk)
       r)))
 
 (deftest merges-in-nested-turns-acquire-gates-in-one-order

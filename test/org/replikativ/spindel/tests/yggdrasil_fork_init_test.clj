@@ -9,6 +9,7 @@
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.tests.ygg-support :as s :refer [dh-system done! with-stores]]
             [org.replikativ.spindel.yggdrasil :as ygg]))
 
@@ -31,7 +32,6 @@
                    (.add parked r))))
           w (core/world {:executor ex :inline? false})
           kb (dh-system "kb")
-          gate (rw/g w rw/W-LOCK)
           seen (atom [])
           queued #(count (seq (aget ^objects w rw/W-INGRESS)))]
       (ygg/register! w kb {})
@@ -39,23 +39,24 @@
       (with-redefs [hs/metadata-later! (fn ([f] (on-thread "test-maintenance" f))
                                          ([f _] (on-thread "test-maintenance" f)))]
         ;; register! can return while its drainer still owns the gate.
-        ;; Hold the gate until the task and fork are both in ingress.
-        (hs/lock! gate)
-        (let [fut (try
-                    (reset! mode :park)
-                    (let [spawn (future
-                                  (core/with-world w
-                                    (task (let [cw (core/current-world)]
-                                            (swap! seen conj [(core/world-id cw) (core/world-state cw)
-                                                              (.getName (Thread/currentThread))])))))]
-                      (is (core/handle? (deref spawn 5000 ::timeout)) "the task's creation is queued"))
-                    (let [fork (future (ygg/fork! w {:init-state (fn [st {:keys [world-id]}]
-                                                                   (assoc st ::k world-id))}))]
-                      (is (wait-until #(= 2 (queued))) "the task's creation and the fork are queued")
-                      fork)
-                    (finally
-                      (reset! mode :inline)
-                      (hs/unlock! gate)))]
+        ;; Hold the gate until the task and fork are both in ingress. A
+        ;; drainer scheduled before the hold can run during it and lose the
+        ;; gate: the release hands off, or the queued fork is stranded.
+        (let [fut (with-held-gate [w]
+                    (try
+                      (reset! mode :park)
+                      (let [spawn (future
+                                    (core/with-world w
+                                      (task (let [cw (core/current-world)]
+                                              (swap! seen conj [(core/world-id cw) (core/world-state cw)
+                                                                (.getName (Thread/currentThread))])))))]
+                        (is (core/handle? (deref spawn 5000 ::timeout)) "the task's creation is queued"))
+                      (let [fork (future (ygg/fork! w {:init-state (fn [st {:keys [world-id]}]
+                                                                     (assoc st ::k world-id))}))]
+                        (is (wait-until #(= 2 (queued))) "the task's creation and the fork are queued")
+                        fork)
+                      ;; the release's drainer starts a thread, never parks
+                      (finally (reset! mode :inline))))]
           (loop [] (when-let [r (.poll parked)] (.run ^Runnable r) (recur)))
           (let [f (deref fut 5000 ::timeout)
                 c (:world f)

@@ -6,7 +6,7 @@
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task await]]
             [org.replikativ.spindel.combinators :as comb]
-            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]))
 
@@ -32,12 +32,11 @@
 (deftest t21-routes-before-the-operand-of-value-async
   (testing "the calling thread processes its own item behind the release: it throws"
     (let [[w i h] (instance)
-          lk (rw/g i rw/W-LOCK)
           calls (atom 0)]
-      (hs/lock! lk)
-      (try (future (core/release-world! i))
-           (is (wait-until #(= 1 (queued i))) "the release is queued")
-           (finally (hs/unlock! lk)))
+      ;; no hand-off: the release stays queued for this thread's own turn
+      (with-held-gate [i :strand]
+        (future (core/release-world! i))
+        (is (wait-until #(= 1 (queued i))) "the release is queued"))
       (is (= ::core/released (try (core/value-async h (fn [_ _] (swap! calls inc))) :returned
                                   (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
       (Thread/sleep 30)
@@ -45,31 +44,25 @@
       (core/release-world! w)))
   (testing "another drainer decides: value-async's callback and demand!'s :on-error get ::released"
     (let [[w i h] (instance)
-          lk (rw/g i rw/W-LOCK)
           got (promise) err (promise)]
-      (hs/lock! lk)
-      (try (future (core/release-world! i))
-           (is (wait-until #(= 1 (queued i))))
-           (is (fn? (deref (future (core/value-async h (fn [v _] (deliver got v)))) 2000 ::timeout)))
-           (deref (future (comb/demand! h {:on-error #(deliver err %)})) 2000 ::timeout)
-           (is (wait-until #(= 3 (queued i))))
-           (finally (hs/unlock! lk)))
-      (#'engine/process! i)
+      (with-held-gate [i :turn]
+        (future (core/release-world! i))
+        (is (wait-until #(= 1 (queued i))))
+        (is (fn? (deref (future (core/value-async h (fn [v _] (deliver got v)))) 2000 ::timeout)))
+        (deref (future (comb/demand! h {:on-error #(deliver err %)})) 2000 ::timeout)
+        (is (wait-until #(= 3 (queued i)))))
       (is (released? (deref got 2000 nil)))
       (is (released? (deref err 2000 nil)))
       (core/release-world! w)))
   (testing "a registration behind T21 whose handle is released before its item"
     (let [[w i h] (instance)
-          lk (rw/g i rw/W-LOCK)
           got (promise)]
-      (hs/lock! lk)
-      (try (future (core/release-world! i))
-           (is (wait-until #(= 1 (queued i))))
-           (deref (future (core/value-async h (fn [v _] (deliver got v)))) 2000 ::timeout)
-           (is (wait-until #(= 2 (queued i))))
-           (core/release! h)
-           (finally (hs/unlock! lk)))
-      (#'engine/process! i)
+      (with-held-gate [i :turn]
+        (future (core/release-world! i))
+        (is (wait-until #(= 1 (queued i))))
+        (deref (future (core/value-async h (fn [v _] (deliver got v)))) 2000 ::timeout)
+        (is (wait-until #(= 2 (queued i))))
+        (core/release! h))
       (is (released? (deref got 2000 nil)))
       (core/release-world! w))))
 
@@ -124,15 +117,13 @@
       (is (true? (core/sealed? i)))
       (core/release-world! w)))
   (testing "... and in the item when the seal landed while it was queued"
-    (let [[w i] (instance)
-          lk (rw/g i rw/W-LOCK)]
-      (hs/lock! lk)
-      (let [sealing (future (core/seal! i))
-            _ (is (wait-until #(= 1 (queued i))))
-            r (future (core/activate! i 1))]
-        (is (wait-until #(= 2 (queued i))))
-        (hs/unlock! lk)
-        (#'engine/process! i)
+    (let [[w i] (instance)]
+      (let [[sealing r] (with-held-gate [i :turn]
+                          (let [sealing (future (core/seal! i))
+                                _ (is (wait-until #(= 1 (queued i))))
+                                r (future (core/activate! i 1))]
+                            (is (wait-until #(= 2 (queued i))))
+                            [sealing r]))]
         (deref sealing 2000 nil)
         (is (nil? (deref r 2000 ::timeout)))
         (is (= [false :sealed] ((juxt :accepted :reason) (last (verify/log i)))))
@@ -203,16 +194,13 @@
   ;; JVM swap! returns the new value, so it waits for its decision and throws
   ;; a refusal another drainer decided; the refusal is journaled once
   (let [w (core/world {:verify? true})
-        s (core/signal w 0)
-        lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (let [r (try (future (core/seal! w))
-                 (assert (wait-until #(= 1 (queued w))))
-                 (let [r (future (outcome #(swap! s inc)))]
-                   (is (wait-until #(= 2 (queued w))) "the swap is queued behind the seal")
-                   r)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
+        s (core/signal w 0)]
+    (let [r (with-held-gate [w :turn]
+              (future (core/seal! w))
+              (assert (wait-until #(= 1 (queued w))))
+              (let [r (future (outcome #(swap! s inc)))]
+                (is (wait-until #(= 2 (queued w))) "the swap is queued behind the seal")
+                r))]
       (is (= [::core/sealed nil] (deref r 2000 ::timeout)))
       (is (= [[false :sealed]] (entries w :write)) "one journaled refusal")
       (is (= 0 (core/value s))))
@@ -222,17 +210,14 @@
   ;; release, then a task creation (refused: its handle stays unbound), then
   ;; the join, all queued: the join meets a complete world and delivers
   (let [w (core/world)
-        lk (rw/g w rw/W-LOCK)
         called (promise)]
-    (hs/lock! lk)
-    (try (future (core/release-world! w))
-         (assert (wait-until #(= 1 (queued w))))
-         (let [h (deref (future (core/with-world w (task 1))) 2000 ::timeout)]
-           (assert (wait-until #(= 2 (queued w))))
-           (is (fn? (deref (future (core/on-joined h #(deliver called true))) 2000 ::timeout)))
-           (is (wait-until #(= 3 (queued w)))))
-         (finally (hs/unlock! lk)))
-    (#'engine/process! w)
+    (with-held-gate [w :turn]
+      (future (core/release-world! w))
+      (assert (wait-until #(= 1 (queued w))))
+      (let [h (deref (future (core/with-world w (task 1))) 2000 ::timeout)]
+        (assert (wait-until #(= 2 (queued w))))
+        (is (fn? (deref (future (core/on-joined h #(deliver called true))) 2000 ::timeout)))
+        (is (wait-until #(= 3 (queued w))))))
     (is (true? (deref called 2000 ::timeout)))))
 
 ;; ---------------------------------------------------------------------------
@@ -285,12 +270,10 @@
         (is (= lineage (outcome #(core/in-world b h))) (label :in-world :signal))
         (is (= lineage (outcome #(core/with-world b (engine/handle-kind h)))) (label :handle-kind-in :signal))))
     ;; within its family the operation's own target decides
-    (let [pending (let [lk (rw/g a rw/W-LOCK)]
-                    (hs/lock! lk)
-                    (try (let [h (deref (future (core/signal a 0)) 2000 ::timeout)]
-                           (assert (wait-until #(= 1 (queued a))))
-                           (core/value (core/with-world b (task (outcome #(core/handle? (core/in-world a h))))) 2000 ::timeout))
-                         (finally (hs/unlock! lk) (#'engine/process! a))))
+    (let [pending (with-held-gate [a :turn]
+                    (let [h (deref (future (core/signal a 0)) 2000 ::timeout)]
+                      (assert (wait-until #(= 1 (queued a))))
+                      (core/value (core/with-world b (task (outcome #(core/handle? (core/in-world a h))))) 2000 ::timeout)))
           after-completion (let [c (core/world)
                                  h (doto (core/signal c 0) core/release!)]
                              (core/release-world! c)
@@ -313,7 +296,6 @@
   (let [w (core/world {:verify? true})
         s (core/signal w 0)
         ^objects cell (.-cell ^org.replikativ.spindel.impl.engine.Handle s)
-        lk (rw/g w rw/W-LOCK)
         paused (promise) resume (promise)
         releaser (atom nil)
         anchor-world @#'engine/anchor-world
@@ -326,9 +308,9 @@
     (with-redefs-fn {#'engine/anchor-world (fn [h] (pause h) (anchor-world h))
                      #'engine/intern-handle! (fn [fam x] (pause x) (intern-handle! fam x))}
       (fn []
-        (hs/lock! lk)
-        (let [write (try (let [f (future (core/write! s 1))] (assert (wait-until #(= 1 (queued w)))) f)
-                         (finally (hs/unlock! lk)))
+        ;; no hand-off: the write is processed below, while release! is paused
+        (let [write (with-held-gate [w :strand]
+                      (let [f (future (core/write! s 1))] (assert (wait-until #(= 1 (queued w)))) f))
               release (future (reset! releaser (Thread/currentThread)) (core/release! s))]
           (is (true? (deref paused 2000 false)) "release! flipped the slot and paused")
           (#'engine/process! w)
