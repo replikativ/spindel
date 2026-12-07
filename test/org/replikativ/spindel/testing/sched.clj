@@ -54,6 +54,7 @@
    :choose choose                       ; (fn [run enabled cur k] -> thread)
    :labels labels                       ; active yield labels (nil: all)
    :threads (volatile! [])              ; managed threads in creation order
+   :reg (Object.)                       ; registration vs abort (spawn!, abort!)
    :phase (volatile! :setup)
    :ctx (volatile! nil)
    :results (volatile! {})              ; main thread index -> [:ok v] | [:threw t]
@@ -129,7 +130,10 @@
   "The thread to run next, called by the running thread `me` at a yield
    point (or as it ends); nil when none can run."
   [run me]
-  (let [en (filterv enabled? @(:threads run))]
+  (let [en (or (not-empty (filterv enabled? @(:threads run)))
+               ;; none: once more, for a wakeup (an unmanaged interrupt)
+               ;; that landed during the scan
+               (filterv enabled? @(:threads run)))]
     ;; the setup ended and nothing of it can run on (work it left waiting,
     ;; such as an offload or a timer, races the main threads)
     (if (and (empty? en) (= :setup @(:phase run)) (= :done (:status (st (first @(:threads run))))))
@@ -233,15 +237,18 @@
   "A yield point labelled `label` of the calling thread (a no-op on an
    unmanaged thread). `block`: nil, or a fn that is true once this thread
    may continue (it is not runnable before). `idle?`: an idle worker's
-   wait, which does not count as a deadlock."
-  ([label] (yield! label nil false))
-  ([label block idle?]
+   wait, which does not count as a deadlock. `release?`: the point before
+   a release (an unlock, a reservation's end), which an abandoned run never
+   unwinds at, so its cleanup completes."
+  ([label] (yield! label nil false false))
+  ([label block idle?] (yield! label block idle? false))
+  ([label block idle? release?]
    (when-let [m (current)]
      (let [run (run-of m) me (me-of m)]
        (cond
          ;; an abandoned run (ended, timed out or livelocked) unwinds its
-         ;; threads at their next yield point
-         (aborted? run) (throw abort-error)
+         ;; threads at their next acquire or wait yield point
+         (aborted? run) (when-not release? (throw abort-error))
          ;; never switch inside a registered JVM monitor
          (holding-monitor? run)
          (when (and block (not (block)))
@@ -254,7 +261,12 @@
                                 :where (when (and block (not idle?) (not (block))) (where))})
              (switch! run me)
              (vreset! (:st me) {:status :running :label label})
-             (when (aborted? run) (throw abort-error))))))))
+             (when (and (aborted? run) (not release?)) (throw abort-error))))))))
+
+(defn- yield-release!
+  "The yield point before a release: never unwinds an abandoned run."
+  [label]
+  (yield! label nil false true))
 
 (defn- finish!
   "Thread `me` ends."
@@ -267,9 +279,13 @@
 
 (defn- spawn!
   "A managed thread running `(f)`, runnable from now on (it starts when the
-   scheduler picks it). Returns it, or nil in an aborted run."
+   scheduler picks it). Returns it, or nil in an aborted run. Registered and
+   started under the run's registration lock, which `abort!` sets the abort
+   under: a thread is either refused or registered before the abort, and
+   then woken by it."
   [run nm f daemon?]
-  (when-not (aborted? run)
+  (locking (:reg run)
+   (when-not (aborted? run)
     (let [t {:idx (count @(:threads run)) :name nm :sem (Semaphore. 0)
              :st (volatile! {:status :ready :label :start}) :daemon? daemon?
              ;; an interrupt sent to this thread and recorded by `park!`,
@@ -291,7 +307,7 @@
       (vreset! (:th t) th)
       (vswap! (:threads run) conj (assoc t :thread th))
       (.start th)
-      t)))
+      t))))
 
 ;; ---------------------------------------------------------------------------
 ;; Managed primitives
@@ -305,7 +321,7 @@
     (proxy [ReentrantLock] []
       (lock [] (.lock inner))
       (tryLock ([] (.tryLock inner)) ([n u] (.tryLock inner n u)))
-      (unlock [] (yield! :unlock!) (.unlock inner))
+      (unlock [] (try (yield-release! :unlock!) (finally (.unlock inner))))
       (isHeldByCurrentThread [] (.isHeldByCurrentThread inner))
       (isLocked [] (.isLocked inner))
       (getHoldCount [] (.getHoldCount inner))
@@ -341,7 +357,7 @@
         (yield! acq #(not (.isLocked l)) false)
         (when-not (.tryLock l) (recur))))
     (try (f)
-         (finally (yield! rel) (.unlock l)))))
+         (finally (try (yield-release! rel) (finally (.unlock l)))))))
 
 (deftype ^:no-doc ManagedAtom [^clojure.lang.Atom a labels]
   ;; labels: {op label}; a yield point before every operation
@@ -475,6 +491,10 @@
 ;; ---------------------------------------------------------------------------
 ;; Instrumentation (installed for an exploration)
 
+(def ^:private release-hs
+  "Of those, the releases: an abandoned run still performs them."
+  #{'submit-leave!})
+
 (def ^:private yielding-hs
   "Host primitives with a yield point before them."
   ['try-lock! 'flag-cas! 'flag-set! 'flag? 'kids-add! 'kids-count
@@ -527,7 +547,9 @@
      (into {} (for [s yielding-hs]
                 (let [f (orig s) l (keyword s)]
                   [(ns-resolve 'org.replikativ.spindel.impl.host s)
-                   (fn [& args] (yield! l) (apply f args))])))
+                   (if (release-hs s)
+                     (fn [& args] (yield-release! l) (apply f args))
+                     (fn [& args] (yield! l) (apply f args)))])))
      (into {} (for [s yielding-engine]
                 (let [v (ns-resolve 'org.replikativ.spindel.impl.engine s) f @v l (keyword s)]
                   [v (fn [& args] (yield! l) (apply f args))])))
@@ -544,7 +566,7 @@
                            (when before? (event! [:cancel-before-start :offload]))
                            r))
       ;; the worker retires and clears the controller's interrupt
-      #'hs/ctl-finish! (fn [ctl] (yield! :ctl-finish!)
+      #'hs/ctl-finish! (fn [ctl] (yield-release! :ctl-finish!)
                          (let [r (ctl-finish0 ctl)]
                            (when-let [m (current)] (vreset! (:intr (me-of m)) false))
                            r))
@@ -622,17 +644,11 @@
 
 (defonce ^:private instrumentation-lock (ReentrantLock.))
 
-(defonce ^:private stop (volatile! false))
-
 (defn- stop?
-  "A stop was requested, or the exploration's deadline passed."
-  [deadline-ms]
-  (or @stop (and deadline-ms (> (System/currentTimeMillis) deadline-ms))))
-
-(defn request-stop!
-  "Asks the running exploration to stop after its current run."
-  []
-  (vreset! stop true))
+  "The exploration (opts `stop`, its own token, and `deadline-ms`) was asked
+   to stop, or its deadline passed."
+  [{:keys [stop deadline-ms]}]
+  (or (some-> stop deref) (and deadline-ms (> (System/currentTimeMillis) deadline-ms))))
 
 (defn with-instrumentation
   "Calls `(f)` with the yield points and managed primitives installed, over
@@ -643,8 +659,7 @@
   ([f] (with-instrumentation nil f))
   ([redefs f]
    (.lock ^ReentrantLock instrumentation-lock)
-   (try (vreset! stop false)
-        (with-redefs-fn (if redefs (redefs) {}) #(with-redefs-fn (instrumentation) f))
+   (try (with-redefs-fn (if redefs (redefs) {}) #(with-redefs-fn (instrumentation) f))
         (finally (.unlock ^ReentrantLock instrumentation-lock)))))
 
 (def ^:private lt-monitor
@@ -654,8 +669,11 @@
 ;; ---------------------------------------------------------------------------
 ;; One run
 
-(defn- abort! [run]
-  (vreset! (:aborted run) true)
+(defn- abort!
+  "Abandons `run`: no thread registers after this; every registered one is
+   woken, unwinds at its next acquire or wait yield point, and is joined."
+  [run]
+  (locking (:reg run) (vreset! (:aborted run) true))
   (doseq [t @(:threads run)] (.release ^Semaphore (:sem t) 4) (LockSupport/unpark (:thread t)))
   (doseq [t @(:threads run)]
     (.join ^Thread (:thread t) 2000))
@@ -679,7 +697,7 @@
    steps is :livelock; one still running when the exploration is stopped
    or its deadline `deadline-ms` passes is :timeout. Each is abandoned:
    its threads unwind at their next yield point and are joined."
-  [scenario choose {:keys [labels stall-ms max-steps deadline-ms] :or {stall-ms 10000 max-steps 200000}}]
+  [scenario choose {:keys [labels stall-ms max-steps] :or {stall-ms 10000 max-steps 200000} :as opts}]
   (let [run (new-run scenario choose labels)
         setup (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false)]
     (vswap! (:monitors run) conj lt-monitor)
@@ -690,7 +708,7 @@
                       now (System/currentTimeMillis)]
                   (cond o o
                         (> (long steps) (long max-steps)) {:outcome :livelock :steps steps}
-                        (stop? deadline-ms) {:outcome :timeout :steps steps}
+                        (stop? opts) {:outcome :timeout :steps steps}
                         (not= steps last-steps) (recur steps now)
                         (> (- now since) stall-ms)
                         {:outcome :stuck :stacks (stacks run)}
@@ -813,7 +831,7 @@
                   (cond (neg? i) nil (alt i) i :else (recur (dec i))))]
           (cond
             (nil? i) {:runs (inc runs) :exhausted? true :counts counts}
-            (or (>= (inc runs) max-runs) (stop? deadline-ms))
+            (or (>= (inc runs) max-runs) (stop? opts))
             {:runs (inc runs) :exhausted? false :counts counts}
             :else
             (let [a (alt i)
@@ -828,7 +846,7 @@
   [scenario {:keys [n d seed deadline-ms] :or {n 1000 d 3 seed 1} :as opts}]
   (let [rnd (Random. (long seed))]
     (loop [i 0 counts {} k (max 1 (count (:choices (run-once scenario (replay-chooser []) opts))))]
-      (if (or (= i n) (stop? deadline-ms))
+      (if (or (= i n) (stop? opts))
         {:runs i :counts counts :complete? (= i n)}
         (let [r (run-once scenario (pct-chooser rnd d k) opts)
               counts (merge-with + counts (:counts r))]

@@ -66,24 +66,26 @@
   "DFS up to `bound` preemptions (or deviations, for a scenario with
    `:mode :delay`), then `pct-runs` PCT runs, with a hard deadline.
    `redefs`: a fn returning an injected defect's redefinitions, called,
-   installed and removed with the instrumentation, under its lock. A run
-   still going at the deadline is abandoned. {:dfs r :pct r :failure f}."
+   installed and removed with the instrumentation, under its lock. Its own
+   deadline and stop token: a run still going when either fires is
+   abandoned; another exploration is unaffected. {:dfs r :pct r :failure f}."
   [sc {:keys [bound pct-runs seed minutes redefs] :or {minutes 10}}]
-  (let [deadline (+ (System/currentTimeMillis) (* minutes 60000))
+  (let [deadline (+ (System/currentTimeMillis) (long (* minutes 60000)))
+        stop (volatile! false)
         work (future
                (sched/with-instrumentation
                  redefs
                  (fn []
-                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline})]
+                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline :stop stop})]
                      (if (:failure d)
                        {:dfs d :failure (:failure d)}
-                       (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline})]
+                       (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline :stop stop})]
                          {:dfs d :pct p :failure (:failure p)}))))))]
-    (or (deref work (+ (* minutes 60000) 60000) nil)
-        ;; the exploration stops after its current run (a run ends at its
-        ;; watchdog at the latest); its redefinitions are gone before this
-        ;; returns
-        (do (sched/request-stop!)
+    (or (deref work (+ (long (* minutes 60000)) 60000) nil)
+        ;; this exploration only (it may still wait for the lock): its
+        ;; current run is abandoned, and its redefinitions are gone before
+        ;; this returns
+        (do (vreset! stop true)
             (deref work)
             {:failure {:violations [[:explorer-timeout]]}}))))
 
@@ -762,6 +764,13 @@
                     (@#'engine/isolated! "after-gate requeue" (.-f ^org.replikativ.spindel.impl.engine.EngineAfter x))
                     :else (@#'engine/isolated! "handoff" #(@#'engine/handoff! x)))))))))
 
+(defn- live-sched-threads
+  "Live managed threads (named sched-*): none once an exploration returns."
+  []
+  (->> (keys (Thread/getAllStackTraces))
+       (filter #(.startsWith (.getName ^Thread %) "sched-"))
+       (mapv #(.getName ^Thread %))))
+
 (defn- explore-with [redefs sc]
   (explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3 :redefs redefs}))
 
@@ -847,6 +856,42 @@
       (on-joined0 h (fn [] (.execute ^java.util.concurrent.Executor (aget ^objects x rw/W-EXEC) cb)))
       (on-joined0 h cb))))
 
+;; ---------------------------------------------------------------------------
+;; Abandoned runs
+
+(deftest abort-refuses-late-registration
+  ;; a thread is either registered before the abort (and woken by it) or
+  ;; refused: none is left parked
+  (let [new-run @#'sched/new-run spawn! @#'sched/spawn! abort! @#'sched/abort!]
+    (dotimes [i 300]
+      (let [run (new-run {} nil nil)
+            spawner (future (loop [k 0] (when (and (< k 40) (spawn! run (str "reg-" k) (fn []) true)) (recur (inc k)))))]
+        (dotimes [_ (mod i 7)] (Thread/onSpinWait))
+        (abort! run)
+        (deref spawner)
+        (is (= [] @(:violations run)) (str "iteration " i))))
+    (is (empty? (live-sched-threads)) (pr-str (live-sched-threads)))))
+
+(deftest abort-performs-releases
+  ;; a run abandoned while it holds a gate and a managed mutex still
+  ;; releases both on its way out
+  (let [held (atom nil)
+        r (sched/run-once
+           {:setup (fn [] {:g (@#'sched/managed-lock) :o (Object.)})
+            :threads [(fn [{:keys [^java.util.concurrent.locks.ReentrantLock g o]}]
+                        (let [run (#'sched/run-of (#'sched/current))]
+                          (reset! held [g run o])
+                          (.lock g)
+                          (try (@#'sched/with-mutex run o [:m-lock :m-unlock]
+                                (fn [] (loop [] (sched/yield! :spin) (recur))))
+                               (finally (.unlock g)))))]}
+           (sched/replay-chooser []) {:max-steps 500})
+        [^java.util.concurrent.locks.ReentrantLock g run o] @held]
+    (is (= :livelock (:outcome r)))
+    (is (not (.isLocked g)))
+    (is (not (.isLocked ^java.util.concurrent.locks.ReentrantLock (.get ^java.util.IdentityHashMap (:mutexes run) o))))
+    (is (empty? (live-sched-threads)) (pr-str (live-sched-threads)))))
+
 (deftest injected-defects-are-found
   (testing "run-after! runs the action lane before the engine lane"
     (let [v (found-with {#'engine/run-after! actions-first-run-after} (scenarios :lanes))]
@@ -889,12 +934,15 @@
                         (scenarios :release))]
       (is (= :live-submission-refused (first v)) (pr-str (show v)))))
   (testing "a refused submission retrying its reservation forever (livelock): reported, not hung"
-    (let [v (found-with {#'engine/reserve!
-                         (fn [w]
-                           (loop [] (when-not (hs/submit-enter! (aget ^objects w rw/W-SUBMITTING)) (recur)))
-                           (@#'engine/admit-world! w))}
-                        (scenarios :release))]
-      (is (#{:livelock :timeout} (:outcome v)) (pr-str (show v)))))
+    (let [vs (:violations (:failure (explore-with
+                                     (fn [] {#'engine/reserve!
+                                             (fn [w]
+                                               (loop [] (when-not (hs/submit-enter! (aget ^objects w rw/W-SUBMITTING)) (recur)))
+                                               (@#'engine/admit-world! w))})
+                                     (scenarios :release))))]
+      ;; the livelock alone: the run's threads all unwound and were joined
+      (is (= [:livelock] (mapv #(if (map? %) (:outcome %) (first %)) vs)) (pr-str (map show vs)))
+      (is (empty? (live-sched-threads)) (pr-str (live-sched-threads)))))
   (testing "completion callbacks delivered before close observers"
     (let [v (found-with (let [publish0 @#'engine/publish-close-outcome!
                               notify-completion! @#'engine/notify-completion!]
