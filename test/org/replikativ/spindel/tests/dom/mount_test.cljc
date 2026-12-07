@@ -4,7 +4,7 @@
    observation is withdrawn, and `on-revision` registrations end once or
    are withdrawn."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
-               :cljs [cljs.test :refer-macros [deftest is testing]])
+               :cljs [cljs.test :refer-macros [deftest is testing async]])
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.incremental.interval :as iv]
@@ -60,21 +60,22 @@
        (is (empty? (dom env)) "nothing is mounted")))))
 
 (defn- refused-registration
-  "A render from p's run into fork c, its registration queued behind
-   `(refuse! c)`: the refusal stops the mount and drops the alias."
-  [refuse!]
+  "A render of `(root!)` from p's run into fork c, its registration queued
+   behind `(refuse! c)`: the refusal stops the mount and drops the alias
+   and the withdrawal."
+  [refuse! root!]
   (fx/async-world
    {}
    (fn [env done]
      (let [p (:w env)
-           root (spin (el/div "x"))
+           root (root!)
            c (core/fork! p)
            m (fx/read! env (core/task
                             (core/send-world! c #(refuse! c))
                             (render/render! :container root (:discharge (mock/make-mock)) {:world c})))
            check (fn []
-                   (is (= [:stopped nil] [(render/phase m) (:root @(.-state m))])
-                       "stopped, and the alias is dropped")
+                   (is (= [:stopped nil nil] ((juxt render/phase (comp :root deref #(.-state %)) (comp :unobserve deref #(.-state %))) m))
+                       "stopped, and the alias and the withdrawal are dropped")
                    (when (core/sealed? c) (core/unseal! c))
                    (render/unmount! m)
                    (core/release-world! c)
@@ -87,8 +88,11 @@
                      (js/setTimeout #(step (inc n)) 0)))
                  0))))))
 
-(deftest a-registration-behind-a-seal-stops-the-mount (refused-registration core/seal!))
-(deftest a-registration-behind-a-release-stops-the-mount (refused-registration core/release-world!))
+(def ^:private a-div #(spin (el/div "x")))
+(deftest a-registration-behind-a-seal-stops-the-mount (refused-registration core/seal! a-div))
+(deftest a-registration-behind-a-release-stops-the-mount (refused-registration core/release-world! a-div))
+;; another world's run cannot read the root's kind for c: the registration does
+(deftest a-stream-root-registered-from-another-world-stops-the-mount (refused-registration (fn [_]) core/stream))
 
 (deftest a-failing-teardown-settles-the-waiters
   (fx/each-world
@@ -121,6 +125,7 @@
        (is (nil? (withdraw-committed)) "withdrawing again does nothing")
        (fx/write! env s 2)
        (withdraw-pending)
+       (is (= "#mount[mounted]" (pr-str m)) "prints its phase only")
        (fx/unmount! env m)
        (fx/unmount! env m)
        (render/on-revision m 1 (note :after-teardown))
@@ -202,31 +207,26 @@
                      (count (filter #(= :clear-container (:op %)) @log)))))))))
 
 #?(:clj
-   (deftest a-registration-the-world-refuses-keeps-nothing
-     ;; registered by a queued host item of a non-inline world: the refusal
-     ;; stops the mount, which keeps neither the alias nor the world
-     (doseq [[label root!] [[:stream-of-a-pending-ref
-                             (fn [c q] (let [s (core/with-world c (core/stream))]
-                                         (core/resolve-ref c (core/world-ref s))))]
-                            [:row-retired-before-resolve
-                             (fn [c q] (let [s (core/with-world c (core/signal (el/div "x")))]
-                                         (fx/pump! q)
-                                         (let [r (core/world-ref s)]
-                                           (core/release! s)
-                                           (fx/pump! q)
-                                           (core/resolve-ref c r))))]]]
-       (testing label
-         (let [[ex q] (fx/manual-executor)
-               c (core/world {:inline? false :executor ex})
-               m (render/render! :container (root! c q) (:discharge (mock/make-mock)) {:world c})
-               r (weak m :world)]
-           (fx/pump! q)
-           (is (= [:stopped nil nil] [(render/phase m) (:root @(.-state m)) (:unobserve @(.-state m))]))
-           (core/release-world! c)
-           (fx/pump! q)
-           (is (core/complete? c))
-           (is (collected? r) "the completed world is collectable while the mount is held")
-           (java.lang.ref.Reference/reachabilityFence m))))))
+   (deftest a-registration-of-a-retired-row-keeps-nothing
+     ;; a world-ref resolved after Rule R retired its row, registered by a
+     ;; queued host item of a non-inline world: the refusal stops the mount,
+     ;; which keeps neither the alias nor the world
+     (let [[ex q] (fx/manual-executor)
+           c (core/world {:inline? false :executor ex})
+           s (core/with-world c (core/signal (el/div "x")))
+           _ (fx/pump! q)
+           ref (core/world-ref s)
+           _ (core/release! s)
+           _ (fx/pump! q)
+           m (render/render! :container (core/resolve-ref c ref) (:discharge (mock/make-mock)) {:world c})
+           r (weak m :world)]
+       (fx/pump! q)
+       (is (= [:stopped nil nil] [(render/phase m) (:root @(.-state m)) (:unobserve @(.-state m))]))
+       (core/release-world! c)
+       (fx/pump! q)
+       (is (core/complete? c))
+       (is (collected? r) "the completed world is collectable while the mount is held")
+       (java.lang.ref.Reference/reachabilityFence m))))
 
 #?(:clj
    (deftest teardown-runs-user-code-holding-no-lock
@@ -259,3 +259,31 @@
            (is (= :done (deref (future (run! c m)) fx/wait-ms :stuck)))
            (is (some? (deref ran fx/wait-ms nil)) "the cleanup ran to its end")
            (is (= :unmounted (render/phase m))))))))
+
+#?(:cljs
+   (deftest a-request-refused-with-not-synchronous-leaves-the-mount-unchanged
+     ;; a world that is not inline cannot run the request at once: host-call!
+     ;; refuses before submission, so nothing runs later either
+     (async done*
+            (let [done (fx/guard-done done*)
+                  w (core/world {:inline? false})
+                  mk (mock/make-mock)
+                  m (render/render! :container (core/with-world w (spin (el/div "x"))) (:discharge mk) {:world w})
+                  shown #(mock/dom (:discharge mk) :container)]
+              ((fn step [n]
+                 (if (or (= :mounted (render/phase m)) (= n 100))
+                   (do
+                     (doseq [request! [render/unmount! render/stop!]]
+                       (is (= :not-synchronous (try (request! m) nil (catch :default e (:reason (ex-data e)))))))
+                     (js/setTimeout
+                      (fn []
+                        (is (= [:mounted [[:div {} "x"]]] [(render/phase m) (shown)]) "the mount is unchanged")
+                        ;; once the world completed, unmount! runs on the caller
+                        (core/on-complete w (fn []
+                                              (render/unmount! m)
+                                              (is (= :unmounted (render/phase m)))
+                                              (done)))
+                        (core/release-world! w))
+                      0))
+                   (js/setTimeout #(step (inc n)) 0)))
+               0)))))

@@ -171,8 +171,16 @@
 ;; ---------------------------------------------------------------------------
 ;; Reading a mount (tests, tooling)
 
-(deftype Mount [state])
+(defn- mount-tag
+  "A mount's printed form: its phase only, never its root, world or state."
+  [state]
+  (str "#mount[" (name (:phase @state)) "]"))
+
+(deftype Mount [state]
+  #?@(:cljs [IPrintWithWriter
+             (-pr-writer [_ w _] (-write w (mount-tag state)))]))
 #?(:clj (alter-meta! #'->Mount assoc :no-doc true))
+#?(:clj (defmethod print-method Mount [^Mount m ^java.io.Writer w] (.write w ^String (mount-tag (.-state m)))))
 
 (defn- state-of [mount] (.-state ^Mount mount))
 
