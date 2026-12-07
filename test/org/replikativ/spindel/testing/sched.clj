@@ -541,7 +541,7 @@
    'submit-leave! 'submit-retry-due? 'submit-consume!
    'submit-release! 'submit-close! 'submit-reopen!
    'kid-accept! 'kid-move! 'kid-token 'kid-finish! 'unschedule!
-   'execute-surely! 'execute-or! 'execute!
+   'execute-surely! 'execute!
    'ctl-start!])
 
 (def ^:private yielding-engine
@@ -579,6 +579,7 @@
         ctl-cancel0 hs/ctl-cancel!
         ctl-finish0 hs/ctl-finish!
         op-cancel0 @#'engine/op-cancel!
+        execute-or0 hs/execute-or!
         hold0 hs/submit-hold!
         report0 engine/report!
         close-lock0 @#'engine/with-close-lock
@@ -597,6 +598,18 @@
       #'hs/submit-enter! (fn [a] (yield! :submit-enter!) (let [r (enter0 a)] (yield! :submit-enter!-after) r))
       #'hs/submit-hold! (fn [a] (yield! :submit-hold!) (let [r (hold0 a)] (yield! :submit-hold!-after) r))
 ;; cancellations, recorded: a start refused by cancellation (:cancel-before-start)
+      ;; each submission's two sides (the queued work, the refusal path)
+      ;; record their entry, before any guard of their own: events
+      ;; [:submit id], then [:entry id :run|:reject] per entry
+      #'hs/execute-or! (fn [ex on-reject f]
+                         (yield! :execute-or!)
+                         (if-let [m (current)]
+                           (let [id (.merge ^java.util.HashMap (:counts (run-of m)) :execute-or!-submissions 1 +)]
+                             (event! [:submit id])
+                             (execute-or0 ex
+                                          (fn [t] (event! [:entry id :reject]) (on-reject t))
+                                          (fn [] (event! [:entry id :run]) (f))))
+                           (execute-or0 ex on-reject f)))
       ;; the cancellation wins when the controller is still :new: read
       ;; before the call (no other thread runs in between), not from it
       #'hs/ctl-cancel! (fn [ctl] (yield! :ctl-cancel!)

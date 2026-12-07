@@ -540,7 +540,9 @@
    copy of a resource's start and the submitter's refusal path both reach
    the claim. t1 creates a task of A whose start (:offload or :await-op)
    records itself and waits for go, then reads its value; t2 delivers go.
-   Exactly one side runs: the start (the value is 42, the function ran
+   Exactly one side runs: each submission's sides are entered once in
+   all (recorded by the harness at entry, before any guard of their own),
+   and the outcome agrees: the start (the value is 42, the function ran
    once) or the refusal (the task fails with the executor's refusal, the
    function never ran). Both outcomes are reached."
   [kind]
@@ -559,9 +561,16 @@
                  r))
              (fn [{:keys [go]}] (deliver go true) nil)]
    :requires-counts #{[:event :value] [:event :rejected]}
-   :check (fn [{:keys [started]} res]
-            (let [n @started]
-              (cond-> []
+   :check (fn [{:keys [started events]} res]
+            (let [n @started
+                  entries (reduce (fn [m [k id side]]
+                                    (case k
+                                      :submit (update m id #(or % []))
+                                      :entry (update m id (fnil conj []) side)
+                                      m))
+                                  (sorted-map) events)]
+              (cond-> (vec (for [[id sides] entries :when (not= 1 (count sides))]
+                             [:entries id sides]))
                 (< 1 n) (conj [:function-runs n])
                 (and (= [:ok [:rejected]] (res 0)) (pos? n)) (conj [:rejected-after-run n])
                 (and (= [:ok [:value 42]] (res 0)) (not= 1 n)) (conj [:value-without-run n])
@@ -1054,8 +1063,17 @@
                                   (catch Throwable t (on-reject t))))
                            nil)}
                         (scenarios :claim-race-await-op))]
-      ;; both sides settle the op: the waiting value never returns
-      (is (= :deadlock (:outcome v)) (pr-str (show v)))))
+      ;; the refusal first, then the queued copy enters as well
+      (is (= [:entries 1 [:reject :run]] v) (pr-str (show v))))
+    (let [v (found-with {#'hs/execute-or!
+                         (fn [ex on-reject f]
+                           (let [claim (hs/flag false)
+                                 run (fn [] (when (hs/flag-cas! claim false true) (f)))]
+                             (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
+                                  (catch Throwable t (on-reject t))))
+                           nil)}
+                        (scenarios :claim-race-offload))]
+      (is (= [:entries 1 [:reject :run]] v) (pr-str (show v)))))
   (testing "completion callbacks delivered before close observers"
     (let [v (found-with (let [publish0 @#'engine/publish-close-outcome!
                               notify-completion! @#'engine/notify-completion!]
