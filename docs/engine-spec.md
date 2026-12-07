@@ -1378,7 +1378,7 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       alias whose kind is not known yet; `dom.router/start!`) or a
       **constructing composite** (the sequence functions, `parallel`,
       `race`, `timeout`, `attempt`, `absolve`, `accumulate`, `swap-await!`,
-      the rate operators, `pub`, `sub`) needs the creating item now: a
+      `pub`, `sub`) needs the creating item now: a
       thread holding any gate is refused B7 (`::invalid :host-call`); a
       free thread waits, on the JVM, for a host item of the home queued
       behind the creation (work that waits so is subject to the capacity
@@ -3185,7 +3185,8 @@ and re-entry. The current rules appear with the operation they govern.
 | `race`, `timeout` | eager one-shot task over `await(any)`. The first completion wins, including an error. Already-ready ties use input order. Losing computations lose this race's demand. Shared input tasks keep their owner. Create the race inside the task or scope whose cancellation should cancel it. |
 | explicit reactive selection | `spin (await-any ...)`; computation dependency semantics |
 | `signal`, `atom`, `deferred`, `mailbox`, `semaphore` | sources (§4.3) |
-| `mult`, `debounce`, `throttle` | library tasks over mailboxes and timers |
+| `mult` | none: a position is already a tap, and every reader holding it sees every element |
+| `debounce`, `throttle` | not in 0.2 |
 | `pub`, `sub` | a router row with a close obligation (§4.3) |
 | `rerun!`, `trace/update`, `what-if`, `mark-dirty!` | writes to rerun sources (§4.1) |
 | `spindel.blocking` | `offload` |
