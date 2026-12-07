@@ -190,17 +190,22 @@
 
 (declare finish-close! notify-close!)
 
-(defn- with-admission [s op f]
-  (engine/require-body!)
-  (let [state (.-lifecycle ^Session s)
-        [before _] (swap-vals! state #(if (= :open (:phase %)) (update % :admitted inc) %))]
+(defn- admit!
+  "Admits one operation `op` of open session `s`, else ::session-closing."
+  [s op]
+  (let [[before _] (swap-vals! (.-lifecycle ^Session s) #(if (= :open (:phase %)) (update % :admitted inc) %))]
     (when-not (= :open (:phase before))
       (throw (ex-info (str "Cannot " (name op) " in a closing session")
-                      {:type ::session-closing :operation op})))
-    (try (f)
-         (finally
-           (when (= :closing (:phase (swap! state update :admitted dec)))
-             (finish-close! s))))))
+                      {:type ::session-closing :operation op})))))
+
+(defn- leave! [s]
+  (when (= :closing (:phase (swap! (.-lifecycle ^Session s) update :admitted dec)))
+    (finish-close! s)))
+
+(defn- with-admission [s op f]
+  (engine/require-body!)
+  (admit! s op)
+  (try (f) (finally (leave! s))))
 
 (defn- request-release! [s w]
   (let [state (.-lifecycle ^Session s)]
@@ -487,21 +492,25 @@
 
 #?(:clj
    (defn- exact-biginteger? [x]
-     (or (nil? x) (identical? java.math.BigInteger (class x)))))
+     (identical? java.math.BigInteger (class x))))
 
 #?(:clj
    (defn- inert-number
      "A known immutable number by its exact class, rebuilt canonical, else
       refused: a subclass, also one inside a BigInt, Ratio or BigDecimal,
-      could capture a world."
+      could capture a world; NaN has no stable identity as a count's key."
      [x]
      (let [c (class x)]
        (cond
-         (or (identical? Long c) (identical? Double c)) x
+         (identical? Long c) x
+         ;; NaN equals nothing, not even itself: no stable count
+         (or (identical? Double c) (identical? Float c))
+         (if (Double/isNaN (double x)) (throw (seed-key-ex)) (double x))
          (or (identical? Integer c) (identical? Short c) (identical? Byte c)) (long x)
-         (identical? Float c) (double x)
+         ;; a BigInt within the long range has no backing integer
          (identical? clojure.lang.BigInt c)
-         (if (exact-biginteger? (.-bipart ^clojure.lang.BigInt x)) x (throw (seed-key-ex)))
+         (let [b (.-bipart ^clojure.lang.BigInt x)]
+           (if (or (nil? b) (exact-biginteger? b)) x (throw (seed-key-ex))))
          (identical? java.math.BigInteger c) (bigint x)
          (identical? java.math.BigDecimal c)
          (if (exact-biginteger? (.unscaledValue ^java.math.BigDecimal x)) x (throw (seed-key-ex)))
@@ -522,10 +531,14 @@
   (let [c #?(:clj (class k) :cljs (type k))]
     (cond
       (nil? k) nil
-      (or (keyword? k) (string? k) (boolean? k)) k
-      (symbol? k) (symbol (namespace k) (name k))
+      ;; exact types: on CLJS a subclass of Keyword or Symbol passes
+      ;; keyword?/symbol? and could carry a world; strings and booleans
+      ;; are primitives there (typeof)
+      (identical? c #?(:clj clojure.lang.Keyword :cljs Keyword)) (keyword (namespace k) (name k))
+      (identical? c #?(:clj clojure.lang.Symbol :cljs Symbol)) (symbol (namespace k) (name k))
+      (or (string? k) (boolean? k)) k
       #?@(:clj [(instance? Number k) (inert-number k)]
-          :cljs [(number? k) k])
+          :cljs [(number? k) (if (js/isNaN k) (throw (seed-key-ex)) k)])
       (or (identical? c #?(:clj clojure.lang.PersistentVector :cljs PersistentVector))
           (identical? c #?(:clj clojure.lang.MapEntry :cljs MapEntry)))
       (into [] (map inert-key) k)
@@ -539,6 +552,13 @@
       (into #{} (map inert-key) k)
       :else (throw (seed-key-ex)))))
 
+(defn- seed-counts-collector
+  "The collection action of world `id`'s seed counts: it holds the counts
+   and the id only (a closure nested in a call would share its context, on
+   V8 with the world)."
+  [counts id]
+  (fn [] (swap! counts dissoc id)))
+
 (defn next-seed!
   "A seed for the next use of `key` in world `w` of session `s`:
    `(derive-seed (seed w) key n)`, `n` = 0, 1, 2, ... counted per world and
@@ -549,26 +569,29 @@
    finalizer.
 
    `key` is keywords, symbols, strings, booleans, nil and immutable numbers
-   (by exact class) nested in Clojure's vectors, lists, maps and sets,
-   else ::invalid :seed-key. It is rebuilt without metadata before it is
+   (by exact class, NaN excluded) nested in Clojure's vectors, lists, maps
+   and sets, else ::invalid :seed-key. Refusals come in that order:
+   lineage, the session's phase, the read's admission, the key. It is rebuilt without metadata before it is
    hashed or stored, and integers of other widths count as the long (and a
    float as the double) of their value. The counts are kept apart from the
    session's own instance seeds and dropped when `w` is collected; they
    retain neither `w` nor anything the key carried."
   [s w key]
-  (engine/require-body!)
+  ;; §3 order: lineage, the session's phase, the synchronous read's
+  ;; admission (finalizer and body, then B7 in `seed`), the key
   (engine/require-lineage! :next-seed (.-root ^Session s) w)
-  (with-admission
-    s :next-seed
-    (fn []
-      (let [k (inert-key key)]
-        (when-let [base (seed w)]
-          (let [id (engine/world-id w)
-                counts (.-seed-counts ^Session s)
-                [before after] (swap-vals! counts update-in [id k] (fnil inc 0))]
-            ;; one callback per world, holding the counts and the id only
-            (when-not (contains? before id) (hs/on-collect! w #(swap! counts dissoc id)))
-            (derive-seed base k (dec (get-in after [id k])))))))))
+  (admit! s :next-seed)
+  (try
+    (engine/require-body!)
+    (let [base (seed w)
+          k (inert-key key)]
+      (when base
+        (let [id (engine/world-id w)
+              counts (.-seed-counts ^Session s)
+              [before after] (swap-vals! counts update-in [id k] (fnil inc 0))]
+          (when-not (contains? before id) (hs/on-collect! w (seed-counts-collector counts id)))
+          (derive-seed base k (dec (get-in after [id k]))))))
+    (finally (leave! s))))
 
 (defn- instance-sp
   "`sp` as its instance `w` sees it: forking it again derives from `w`'s

@@ -10,7 +10,7 @@
     (core/with-world w
       (let [a (core/atom 0) seen (atom [])]
         (core/host-call! w #(core/with-world nil
-                            (add-watch a :k (fn [_ _ o n] (swap! seen conj [o n])))))
+                              (add-watch a :k (fn [_ _ o n] (swap! seen conj [o n])))))
         (swap! a inc)
         (assert (= [[0 1]] @seen))
         (remove-watch a :k)

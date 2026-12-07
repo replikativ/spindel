@@ -71,6 +71,35 @@
          (finally ((sp/close-op session) identity identity)
                   (core/release-world! child)))))))
 
+#?(:cljs
+   (defn- keyword-subclass
+     "An instance of a JavaScript subclass of Keyword, carrying `w`."
+     [w]
+     (let [ctor (fn [])]
+       (set! (.-prototype ctor) (js/Object.create (.-prototype Keyword)))
+       (set! (.. ctor -prototype -constructor) ctor)
+       (doto (js/Object.assign (new ctor) (keyword "k"))
+         (aset "world" w)))))
+
+(deftest next-seed-keys-on-both-hosts
+  ;; §3 key domain: NaN has no stable count (it equals nothing); a CLJS
+  ;; Keyword subclass passes keyword? and could carry a world
+  (in-fresh-world
+   (fn [w]
+     (let [s (sp/open! w {:seed 1})
+           refused #(try (sp/next-seed! s w %) nil (catch #?(:clj Exception :cljs :default) e (:reason (ex-data e))))]
+       (try
+         (doseq [[label k] [["NaN" ##NaN]
+                            ["NaN nested" [:k ##NaN]]
+                            #?@(:cljs [["a Keyword subclass" (keyword-subclass w)]])]]
+           (is (= :seed-key (refused k)) label))
+         (is (empty? @(.-seed-counts s)) "nothing counted")
+         #?(:cljs (let [k (doto (keyword "x") (aset "world" w))]
+                    (sp/next-seed! s w k)
+                    (is (nil? (aget (some #(when (= :x %) %) (keys (get @(.-seed-counts s) (core/world-id w)))) "world"))
+                        "the stored keyword is rebuilt")))
+         (finally ((sp/close-op s) identity identity)))))))
+
 #?(:clj
    (defn- queued-world
      "A world whose items run only when `drain!` is called."

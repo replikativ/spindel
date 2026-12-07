@@ -161,6 +161,8 @@
                          ["a BigInteger subclass" sub]
                          ["a BigInt wrapping one" (clojure.lang.BigInt/fromBigInteger sub)]
                          ["a Ratio wrapping one" (clojure.lang.Ratio. sub java.math.BigInteger/TWO)]
+                         ["a Ratio with a missing part" (clojure.lang.Ratio. nil java.math.BigInteger/ONE)]
+                         ["a float NaN" Float/NaN]
                          ["a Java collection" (java.util.ArrayList. [1])]]]
         (is (= :seed-key (reason #(sp/next-seed! s w [:k k]))) label))
       (is (empty? (seed-counts s)) "a refused key consumes nothing")
@@ -168,13 +170,38 @@
         (let [bd (java.math.BigDecimal. ^java.math.BigInteger sub)]
           (is (identical? java.math.BigInteger (class (.unscaledValue bd))))
           (is (= (sp/derive-seed 5 bd 0) (sp/next-seed! s w bd)))))
-      (testing "a foreign world, then a closing session"
-        (let [other (core/world)]
-          (is (= :lineage (reason #(sp/next-seed! s other ::k))))
-          (core/release-world! other))
-        (close! s)
-        (is (= ::sp/session-closing
-               (:type (ex-data (try (sp/next-seed! s w ::k) nil (catch clojure.lang.ExceptionInfo e e)))))))
+      (testing "refusal order (§3): lineage, the session's phase, the read's admission, the key"
+        (let [other (core/world)
+              sib (core/fork! w)
+              refusal (fn [f] (let [e (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+                                [(:type e) (:reason e)]))
+              in-body (fn [x f] (let [out (promise)]
+                                  (core/with-world x (task (deliver out (refusal f))))
+                                  (deref out 5000 ::timeout)))
+              in-finally (fn [x f] (let [out (promise)]
+                                     (core/with-world x (task (try :body (finally (deliver out (refusal f))))))
+                                     (deref out 5000 ::timeout)))
+              bad [:k (Object.)]
+              rows [[:open "a foreign world in a finalizer" #(in-finally w (fn [] (sp/next-seed! s other ::k)))
+                     [::core/invalid :lineage]]
+                    [:open "a foreign world with a bad key" #(refusal (fn [] (sp/next-seed! s other bad)))
+                     [::core/invalid :lineage]]
+                    [:open "a bad key under a sibling's gate" #(in-body sib (fn [] (sp/next-seed! s w bad)))
+                     [::core/invalid :host-call]]
+                    [:open "a bad key in a finalizer" #(in-finally w (fn [] (sp/next-seed! s w bad)))
+                     [::core/invalid :finalizer]]
+                    [:closing "a foreign world, closing" #(refusal (fn [] (sp/next-seed! s other ::k)))
+                     [::core/invalid :lineage]]
+                    [:closing "closing, in a finalizer" #(in-finally w (fn [] (sp/next-seed! s w ::k)))
+                     [::sp/session-closing nil]]
+                    [:closing "closing, a bad key" #(refusal (fn [] (sp/next-seed! s w bad)))
+                     [::sp/session-closing nil]]]]
+          (doseq [stage [:open :closing]]
+            (when (= :closing stage) (close! s))
+            (doseq [[st label f expected] rows :when (= st stage)]
+              (is (= expected (f)) label)))
+          (core/release-world! sib)
+          (core/release-world! other)))
       (finally (core/release-world! w)))))
 
 ;; ---------------------------------------------------------------------------

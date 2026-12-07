@@ -7633,7 +7633,8 @@
    after the fork, does not resolve elsewhere. A ref to a row whose creating
    item has not committed yet (`world-ref` of an unbound handle) resolves
    only in the creating world, to a handle that is bound when the item
-   commits, as the creation's own handle is; elsewhere it fails lineage."
+   commits, as the creation's own handle is; elsewhere it fails lineage.
+   In a released world it fails :org.replikativ.spindel.core/released."
   ([r] (resolve-ref (current-world) r))
   ([w r]
    (require-world :resolve-ref w)
@@ -7641,6 +7642,9 @@
    (let [cell (.-cell ^Ref r)
          x (aget ^objects cell 0)]
      (require-inherited! w (.-family ^Ref r) x)
+     ;; family, then liveness: a released world makes no alias and attaches
+     ;; no watch (its own finalizers excepted, Z#40)
+     (when (host-released? w) (throw (released-ex)))
      (if x
        (alias! w (rw/origin x))
        (pending-alias w cell (.-creator ^Ref r))))))

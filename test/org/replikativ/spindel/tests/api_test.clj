@@ -312,7 +312,13 @@
      (let [child (core/fork! w) cx (core/resolve-ref child r)]
        (core/write! cx :child)
        (is (= :child (core/value cx)))
-       (is (= :root (core/value x)))))))
+       (is (= :root (core/value x)))
+       (testing "family first, then liveness: a completed world makes no alias (§3)"
+         (core/release-world! child)
+         (is (true? (core/await-complete child 5000 ::timeout)))
+         (is (= ::core/released (:type (try (core/resolve-ref child r) nil (catch Exception e (ex-data e))))))
+         (is (= :lineage (:reason (try (core/resolve-ref child (core/world-ref (core/signal other 1))) nil
+                                       (catch Exception e (ex-data e)))))))))))
 
 (deftest world-neutral-refs-resolve-only-within-the-lineage
   (checked
