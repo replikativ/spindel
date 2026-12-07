@@ -7630,7 +7630,7 @@
    bound when the item commits (`bind-handle!`), or at once if it did. A
    refused creation fails first, wherever: its world may be gone."
   [w reg ^Creation creation creator]
-  (when (identical? :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex)))
+  (when (= :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex)))
   (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil)))
   (let [h (top-handle w nil reg)]
     (when creation

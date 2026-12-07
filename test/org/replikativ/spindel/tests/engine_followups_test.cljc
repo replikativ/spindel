@@ -159,6 +159,28 @@
             (is (= [true] (mapv :accepted (drops))) (name end))
             (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
 
+(deftest a-refused-creation-refuses-a-ref-resolved-in-the-parent
+  ;; S5 and T21: a ref to a signal queued in a child behind the child's
+  ;; release. T21 refuses the creation in its item, so resolving the ref
+  ;; anywhere, also in the parent (outside the creation's world), fails as
+  ;; the creation did, not :lineage
+  (with-turns
+    (fn [flush!]
+      (let [p (v/world {:inline? false})
+            child (atom nil)]
+        (engine/host! p #(reset! child (v/fork! p)))
+        (flush!)
+        (let [c @child
+              _ (v/release-world! c)
+              h (v/with-world c (v/signal 0))
+              r (v/world-ref h)
+              refusal #(:type (ex-data (try (%) nil (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e e))))]
+          (flush!)
+          (is (= [::v/released ::v/released ::v/released]
+                 (map refusal [#(v/resolve-ref p r) #(v/resolve-ref c r) #(v/world-ref h)])))
+          (v/release-world! p)
+          (flush!))))))
+
 #?(:clj
    (defn check-pending-release [run]
      (doseq [[kind create] [[:source v/deferred]
