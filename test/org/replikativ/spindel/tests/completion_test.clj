@@ -297,14 +297,16 @@
                           (finally
                             (swap! seen conj (attempt :observe #(core/observe! c2 (fn [_ _]))))
                             (swap! seen conj (attempt :pin #(core/pin! c2)))
-                            (core/value-async c2 (fn [v err?] (swap! seen conj [:value-async (if err? (= ::core/released (:type (ex-data v))) v)])))
+                            ;; §4.3: the calling thread observes the release during the
+                            ;; call: it throws, as observe! does, and no callback runs
+                            (swap! seen conj (attempt :value-async #(core/value-async c2 (fn [v _] (swap! seen conj [:callback v])))))
                             (swap! seen conj (attempt :write #(core/write! s 5))))))
              _ (core/observe! c (fn [_ _]))]
          (core/value (core/signal 0) 200 nil)
          (core/release-world! w)
          (is (true? (core/await-complete w 2000 ::timeout)))
          (is (wait-until #(= 4 (count @seen))))
-         (is (= #{[:observe :released] [:pin :released] [:value-async true] [:write :accepted]} (set @seen)))
+         (is (= #{[:observe :released] [:pin :released] [:value-async :released] [:write :accepted]} (set @seen)))
          (is (zero? @runs) "the computation never ran"))))))
 
 (deftest a-root-queued-before-release-is-revoked-not-thrown

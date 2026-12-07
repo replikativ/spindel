@@ -39,7 +39,7 @@
   (let [d (core/deferred) reader (task (await d))
         delivery (future (core/deliver! d :async-delivered))]
     (is (= :async-delivered (core/value reader 5000 ::timeout)))
-    (is (= :async-delivered (deref delivery 5000 ::timeout)))))
+    (is (contains? #{true nil} (deref delivery 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-deferred-concurrent-delivery-has-one-winner
   (let [executor (java.util.concurrent.Executors/newFixedThreadPool 16)]
@@ -56,7 +56,13 @@
           (is (.await ready 2 java.util.concurrent.TimeUnit/SECONDS) (str "barrier " attempt))
           (.countDown start)
           (let [results (mapv #(.get ^java.util.concurrent.Future % 2 java.util.concurrent.TimeUnit/SECONDS) jobs)]
-            (is (= 1 (count (filter true? results))) (str "winner " attempt))
-            (is (= (.indexOf results true) (core/value d))))))
+            ;; §4.4: one delivery commits; its caller sees true, or nil when
+            ;; another drainer decided its item. No caller sees a second true
+            (is (<= (count (filter true? results)) 1) (str "winner " attempt))
+            (is (every? #(contains? #{true false nil} %) results))
+            (let [v (core/value d)]
+              (is (contains? (set (range 16)) v))
+              (is (contains? #{true nil} (nth results v)) "the delivered value is the winner's")
+              (when (some true? results) (is (= (.indexOf results true) v)))))))
       (finally (.shutdownNow executor)
                (.awaitTermination executor 2 java.util.concurrent.TimeUnit/SECONDS)))))
