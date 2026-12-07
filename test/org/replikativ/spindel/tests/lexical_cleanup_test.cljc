@@ -928,7 +928,22 @@
             k (key-with #(do (swap! calls inc) (h)))]
         (is (= expected (outcome #(add-watch s k (fn [& _])))) what)
         (is (= 1 @calls) (str what ": hashed once"))
-        (core/release-world! w)))))
+        (core/release-world! w)))
+    ;; the installations a thread computes are its own, never conveyed, and
+    ;; only a commit that changes a table's identity marks them
+    #?(:clj
+       (doseq [[what nested]
+               [["a future installing another handler, awaited by the key's hash: retried"
+                 (fn [w h] @(future (engine/install-handlers! w {:other h})))]
+                ["an empty nested install, then another thread's: retried"
+                 (fn [w h] (engine/install-handlers! w {}) @(future (engine/install-handlers! w {:other h})))]]]
+         (let [w (core/world) h (fn [_])
+               _ (engine/install-handlers! w (zipmap (range 9) (repeat h)))
+               once (atom false)
+               k (key-with #(when (compare-and-set! once false true) (nested w h)))]
+           (is (= :installed (outcome #(engine/install-handlers! w {k h}))) what)
+           (is (every? #(contains? (rows/g w rows/W-SP-HANDLERS) %) [k :other]) what)
+           (core/release-world! w))))))
 
 (deftest refused-region-releases-acquisitions
   (let [w (core/world {:slice-ms 0}) seen (atom []) d (core/deferred w)

@@ -156,7 +156,7 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ^:no-doc ctx-cell (doto (object-array 8) (aset 2 0))))
+   :cljs (def ^:no-doc ctx-cell (doto (object-array 10) (aset 2 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -166,7 +166,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 8)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 10)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -178,6 +178,10 @@
 ;; slot 6: [world run] pairs for slices interrupted by a watch or entry
 ;; into another world on this thread (D0)
 ;; slot 7: the depth-first await worklist on this thread, scoped to its world
+;; slot 8: the merge batches active on this thread, [parent deferred] pairs,
+;; one per parent, the outermost (§3.1)
+;; slot 9: the table installations this thread is computing, [storage flag]
+;; pairs, innermost first (§3.1, `install!`)
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
   #?(:clj (let [c (.get ctx-tl)]
@@ -3932,23 +3936,31 @@
    generation join, a registration and bind); `commit` runs no user code.
    Refused, it returns `(refused)`, else fails
    :org.replikativ.spindel.core/released. The handle's slot is set by the
-   caller: a carrier, unbound, or nil (an inherited row)."
-  ([w row] (new-handle w row nil nil))
-  ([w row commit] (new-handle w row commit nil))
-  ([w row commit refused]
-   (lt/locked
-    #(if-not (commit-admitted? w)
-       (if refused (refused) (throw (released-ex)))
-       (let [cell (object-array 4)
-             h (Handle. (g w rw/W-ANCHOR) cell row)]
-         (aset cell 0 row)
-         (attach-watch-token! w cell row)
-         ;; verify mode: a handle bound at creation records its binding (§4.4)
-         (when row
-           (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
-             (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
-         (when commit (commit h))
-         h)))))
+   caller: a carrier, unbound, or nil (an inherited row).
+
+   A capsule-free construction (no watchable row, and `commit` attaches no
+   capsule: `capsule-commit?` false) by a thread that holds `w`'s gate
+   skips the monitor: both fields the decision reads are written under the
+   gate as well, and nothing here runs user code, so the decision holds."
+  ([w row] (new-handle w row nil nil false))
+  ([w row commit] (new-handle w row commit nil false))
+  ([w row commit refused] (new-handle w row commit refused false))
+  ([w row commit refused capsule-commit?]
+   (let [make #(if-not (commit-admitted? w)
+                 (if refused (refused) (throw (released-ex)))
+                 (let [cell (object-array 4)
+                       h (Handle. (g w rw/W-ANCHOR) cell row)]
+                   (aset cell 0 row)
+                   (attach-watch-token! w cell row)
+                   ;; verify mode: a handle bound at creation records its binding (§4.4)
+                   (when row
+                     (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
+                       (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
+                   (when commit (commit h))
+                   h))]
+     (if (and (not capsule-commit?) (not (watchable-source? row)) (hs/held? (g w rw/W-LOCK)))
+       (make)
+       (lt/locked make)))))
 
 (defn- start-gen!
   "Inside an item of `w`: the generation of own row `x` that a new alias
@@ -4122,6 +4134,7 @@
   ([w kind] (top-handle w kind (pending-registry (g w rw/ID))))
   ([w kind reg] (top-handle w kind reg nil))
   ([w kind reg commit]
+   ;; a caller's commit binds a published row with its capsule
    (new-handle w nil
                (fn [h]
                  (let [^objects cell (.-cell ^Handle h)]
@@ -4130,7 +4143,8 @@
                    ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
                    (when-let [es (:handle-events (g w rw/W-FAMILY))]
                      (swap! es conj [:h-create (intern-handle! (g w rw/W-FAMILY) h)]))
-                   (when commit (commit h)))))))
+                   (when commit (commit h))))
+               nil (some? commit))))
 
 (defn- handle-event!
   "Verify mode: appends `event` to family `fam`'s handle events."
@@ -7959,12 +7973,6 @@
   (handle-swap! :swap-changed! h #(apply f % args) (fn [old n] (not= old n)) false))
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
-(def ^:private ^:dynamic *installs*
-  "The installations (`install!`) this thread is computing a table for,
-   innermost first: [storage flag] pairs. A nested installation that
-   completes on the same storage sets the flag."
-  nil)
-
 (defn- install!
   "§3.1 decision 2: replaces a table (watch callbacks, savepoint handlers)
    without running user code under the lifetime monitor. Under it: `admit!`
@@ -7972,18 +7980,24 @@
    it: m1 = (f m0), where the keys' hash and equality run. Under it again:
    `admit!`, and m1 is stored (`write!`) only if the storage still holds m0
    itself (`identical?`, no key method). Else another installation
-   completed meanwhile: from this thread (reentry from a key method or
+   changed it meanwhile: from this thread (reentry from a key method or
    callback) it fails :org.replikativ.spindel.core/invalid
    :reentrant-watch; from another thread, which made progress, it
-   retries."
+   retries. The installations a thread is computing are its own (context
+   slot 9, never conveyed); a commit that changes the table's identity
+   marks those on the same storage."
   [admit! locate read write! f]
   (loop []
     (let [[st m0] (lt/locked #(do (admit!) (let [st (locate)] [st (read st)])))
           flag (volatile! false)
-          m1 (binding [*installs* (cons [st flag] *installs*)] (f m0))]
+          c (ctx)
+          outer (aget c 9)
+          m1 (do (aset c 9 (cons [st flag] outer))
+                 (try (f m0) (finally (aset c 9 outer))))]
       (if (lt/locked #(do (admit!)
                           (when (identical? (read st) m0) (write! st m1) true)))
-        (do (doseq [[st' fl] *installs*] (when (identical? st' st) (vreset! fl true)))
+        (do (when-not (identical? m0 m1)
+              (doseq [[st' fl] outer] (when (identical? st' st) (vreset! fl true))))
             m1)
         (if @flag
           (throw (invalid-ex :reentrant-watch "the table changed under its own installation, from this thread"))
@@ -10052,11 +10066,11 @@
          (let [[tag x] @p] (if (= :org.replikativ.spindel.core/threw tag) (throw x) x))))
      :cljs (host-call-for! op lo f)))
 
-(def ^:private ^:dynamic *batch*
-  "A checked merge batch on this thread: [parent deferred]. A close of the
-   parent requested inside it sets `deferred`; the merge dispatches T21
-   after the batch (§3.1)."
-  nil)
+(defn- batch-of
+  "The merge batch active on this thread for `parent` (context slot 8):
+   [parent deferred], or nil (§3.1)."
+  [parent]
+  (some #(when (identical? parent (nth % 0)) %) (aget (ctx) 8)))
 
 (defn- merge-target-live?
   "B3: a merge adopts into a live parent: not released, not shut, no close
@@ -10147,9 +10161,15 @@
             ;; the child commits in between. A close of the parent requested
             ;; in the batch (a commit hook, a watch) is deferred past it: T21
             ;; never runs between its writes and their aliases (§3.1)
-            (let [deferred (volatile! false)]
+            ;; the outermost batch of this parent on this thread owns the
+            ;; deferral; a nested merge into the parent (a hook, a watch)
+            ;; reuses it, so T21 is dispatched once, as the outermost unwinds
+            (let [c (ctx)
+                  outer (batch-of parent)
+                  batch (or outer [parent (volatile! false)])]
+              (when-not outer (aset c 8 (cons batch (aget c 8))))
               (try
-                (binding [*batch* [parent deferred]]
+                (do
                   (if-let [es (merge-entries parent child resolve)]
                     ;; Settle the complete batch before a watch can release an alias (SF3).
                     (let [notes (mapv (fn [[basis v]]
@@ -10164,7 +10184,10 @@
                 ;; the child's queued work runs after the parent's gate (S4)
                 (finally
                   (try (release-second-gate! child)
-                       (finally (when @deferred (dispatch-after! parent #(release-world* parent)))))))))))))))
+                       (finally
+                         (when-not outer
+                           (aset c 8 (remove #(identical? % batch) (aget c 8)))
+                           (when @(nth batch 1) (dispatch-after! parent #(release-world* parent))))))))))))))))
 
 (defn ^:no-doc seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -10317,8 +10340,10 @@
                            (lt/with-ownership (g target rw/W-FAMILY) request!)
                            (request!))]
     (when first?
-      (if (and *batch* (identical? target (nth *batch* 0)))
-        (vreset! (nth *batch* 1) true)
+      ;; inside an active merge batch of `target` on this thread, in its
+      ;; turn (not a nested turn of another world): deferred past the batch
+      (if-let [batch (when (identical? target (processing-world*)) (batch-of target))]
+        (vreset! (nth batch 1) true)
         (dispatch-after! target #(release-world* target))))
     request))
 

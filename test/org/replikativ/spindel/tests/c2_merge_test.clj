@@ -138,33 +138,60 @@
          "a throw is a refusal"))))
 
 (deftest a-release-requested-in-a-merge-batch-runs-after-it
-  ;; §3.1: the parent's commit hook releases it on the first merge write.
-  ;; T21 is deferred past the batch: both writes commit with their aliases
-  ;; (the watches see a live parent), then the release
-  (binding [*divergences* (atom [])]
-    (let [check (verify/checking-hook *divergences*)
-          seen (atom []) armed (atom false) parent (atom nil)
-          w (core/world {:verify? true
-                         :hook (fn [w item]
-                                 (check w item)
-                                 (when (identical? w @parent)
-                                   (swap! seen conj (first item))
-                                   (when (compare-and-set! armed true false) (core/release-world! w))))})
-          _ (reset! parent w)
-          [a b] (core/with-world w [(core/signal 0) (core/signal 0)])
-          notes (atom [])
-          _ (doseq [x [a b]] (add-watch x :n (fn [_ _ _ n] (swap! notes conj [n (rw/g w rw/W-RELEASED)]))))
-          child (core/fork! w {:mergeable? true})]
-      (core/write! (core/in-world child a) 1)
-      (core/write! (core/in-world child b) 2)
+  ;; §3.1: T21 never runs inside a checked merge batch. A close of the
+  ;; parent requested in the batch, on this thread and in the parent's turn,
+  ;; is deferred to the outermost batch of that parent, which dispatches it
+  ;; once as it unwinds; any other request takes the ordinary route
+  (doseq [[what nested?]
+          [["the parent's hook releases it on the first of two merge writes" false]
+           ["a hook merges a second fork into the parent on the first outer write; a watch of that inner write releases the parent" true]]]
+    (binding [*divergences* (atom [])]
+      (let [check (verify/checking-hook *divergences*)
+            seen (atom []) armed (atom false) parent (atom nil) inner (atom nil) second (atom nil)
+            w (core/world {:verify? true
+                           :hook (fn [w item]
+                                   (check w item)
+                                   (when (identical? w @parent)
+                                     (swap! seen conj (first item))
+                                     (when (compare-and-set! armed true false)
+                                       (if nested?
+                                         (reset! inner (core/merge! w @second))
+                                         (core/release-world! w)))))})
+            _ (reset! parent w)
+            [a b c] (core/with-world w [(core/signal 0) (core/signal 0) (core/signal 0)])
+            notes (atom [])
+            _ (doseq [x [a b]] (add-watch x :n (fn [_ _ _ n] (swap! notes conj [n (rw/g w rw/W-RELEASED)]))))
+            _ (add-watch c :release (fn [_ _ _ _] (core/release-world! w)))
+            child (core/fork! w {:mergeable? true})
+            fork2 (core/fork! w {:mergeable? true})]
+        (reset! second fork2)
+        (core/write! (core/in-world child a) 1)
+        (core/write! (core/in-world child b) 2)
+        (core/write! (core/in-world fork2 c) 3)
+        (core/seal! child)
+        (core/seal! fork2)
+        (reset! seen [])
+        (reset! armed true)
+        (testing what
+          (is (true? (core/merge! w child)))
+          (when nested? (is (true? @inner) "the inner merge"))
+          (is (= [[1 false] [2 false]] @notes) "both outer writes notified, with their aliases, before T21")
+          (is (= (if nested? [:write :write :write :release-world] [:write :write :release-world]) @seen))
+          (is (true? (rw/g w rw/W-RELEASED)))
+          (is (empty? @*divergences*))))))
+  (testing "a future releasing the parent after merge! returned (conveyed bindings carry no batch)"
+    (let [w (vworld)
+          s (core/signal w 0)
+          child (core/fork! w {:mergeable? true})
+          returned (promise)
+          started (atom nil)]
+      (add-watch s :n (fn [& _] (compare-and-set! started nil (future (deref returned 5000 nil) (core/release-world! w)))))
+      (core/write! (core/in-world child s) 1)
       (core/seal! child)
-      (reset! seen [])
-      (reset! armed true)
       (is (true? (core/merge! w child)))
-      (is (= [[1 false] [2 false]] @notes) "both writes notified, with their aliases, before T21")
-      (is (= [:write :write :release-world] @seen))
-      (is (true? (rw/g w rw/W-RELEASED)))
-      (is (empty? @*divergences*)))))
+      (deliver returned true)
+      (deref @started 5000 nil)
+      (is (true? (core/await-complete w 5000 ::timeout)) "T21 dispatched"))))
 
 (deftest transfer-moves-a-forks-ownership
   (checked

@@ -339,10 +339,10 @@
    as host code (`off-world`). `hs0` is `w`'s handler table while it was
    alive. A world released before it ends, or before its end is watched,
    ends abandoned with ::released (an instance released while unborn too:
-   the engine refuses its observe with ::released, T21)."
+   the engine refuses its observe, or the task's handle in `w`, with
+   ::released, T21 and §3.1)."
   [s task w hs0]
-  (let [t (engine/in-world w task)
-        done (atom false)
+  (let [done (atom false)
         f (off-world (fn [[v err?]]
                        (when (compare-and-set! done false true)
                          (dispatch-terminal! s w hs0
@@ -350,7 +350,7 @@
                                                    (or (hs/condition? v :cancelled) (hs/condition? v :released)) abandoned-site
                                                    :else error-site)
                                              v))))]
-    (try (engine/observe! t (fn [v err?] (f [v err?])))
+    (try (engine/observe! (engine/in-world w task) (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
            (if (hs/condition? e :released) (complete-now #(f [e true])) (throw e))))))
 

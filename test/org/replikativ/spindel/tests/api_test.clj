@@ -407,6 +407,21 @@
                               f (future (outcome #(core/diff child)))]
                           (queued-behind! q n pump!)
                           [child (deref f 5000 ::timeout)]))]
+                     ;; gate-held, capsule-free construction skips the
+                     ;; lifetime monitor (§3.1): a link delivered in an item
+                     ;; of the released world still carries the release
+                     ["a link delivery in an item holding the released world's gate"
+                      (fn []
+                        (let [c (core/world)
+                              st (core/with-world c (core/stream))
+                              p (core/position st)
+                              _ (core/append! st :x)
+                              v (core/host-call! c #(rw/g (engine/row-of p) rw/X-VALUE))
+                              _ (core/release-world! c)
+                              out (promise)]
+                          (#'engine/internal! c #(deliver out [(hs/held? (rw/g c rw/W-LOCK)) (#'engine/public-link-result v)]))
+                          (let [[held [x err?]] (deref out 5000 nil)]
+                            [c (if (and held err? (= ::core/released (:type (ex-data x)))) ::core/released [held x err?])])))]
                      ;; the pending ref's creation publishes inside the
                      ;; registration; T21 runs on another thread while the
                      ;; alias's commit is paused: refused, or made with its
