@@ -436,24 +436,28 @@
           (is (.await processed 5 TimeUnit/SECONDS))
           (is (every? #(= :discarded (st %)) forks))
           (is (every? ygg/fork-handle? forks))
-          (is (not-any? (deref @#'ygg/holders) holder-keys))
-          (is (not-any? (deref @#'ygg/settlements) fork-ids))))))
+          ;; a holder is dropped once its obligations settle, which can
+          ;; finish on a lifecycle thread after world-completed! returned
+          (is (eventually #(not-any? (deref @#'ygg/holders) holder-keys)))
+          (is (eventually #(not-any? (deref @#'ygg/settlements) fork-ids)))))))
   (doseq [mode [:refuses :queues-then-throws]]
     (testing (str "the layer's executor " (name mode) ": the holder is dropped, its cleanup runs once")
       (with-stores
         (let [w (root [(dh-system "kb")])
               hk (core/get-in-world w [::ygg/holder])
               completed! @#'ygg/world-completed!
-              runs (atom 0)]
+              runs (atom 0)
+              queued-ran (promise)]
           (ygg/set-executor! (fn [f]
-                               (when (= mode :queues-then-throws) (future (Thread/sleep 50) (f)))
+                               (when (= mode :queues-then-throws) (future (try (f) (finally (deliver queued-ran true)))))
                                (throw (java.util.concurrent.RejectedExecutionException. "shut down"))))
           (try
             (with-redefs-fn {#'ygg/world-completed! (fn [k] (when (= k hk) (swap! runs inc)) (completed! k))}
               (fn []
                 (done! w)
                 (is (eventually #(not (contains? @@#'ygg/holders hk))) "the holder is dropped")
-                (Thread/sleep 200)
+                (when (= mode :queues-then-throws)
+                  (is (deref queued-ran 5000 false) "the queued copy ran too"))
                 (is (= 1 @runs) "world-completed! ran once")))
             (finally (ygg/set-executor! (fn [f] (future-call f) nil)))))))))
 
