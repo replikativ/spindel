@@ -460,14 +460,16 @@
    is still :committing, so a request a cleanup makes is held."
   [m e rendered]
   (log/error :render/commit-failed {:error e})
-  (let [addrs (keys (:ledger @m))]
-    (cleanup-pass! m nil)
-    (let [{:keys [discharge container store current-vdom]} @m]
-      (doseq [a (concat (commit/tree-addrs current-vdom) (keys @rendered) addrs)]
-        (disch/remove-element! discharge a))
-      (clear-container! discharge container)
-      (cache/reset-store! store)))
-  (swap! m assoc :ledger {} :current {} :deferred [] :current-vdom nil :error e))
+  (try
+    (let [addrs (keys (:ledger @m))]
+      (cleanup-pass! m nil)
+      (let [{:keys [discharge container store current-vdom]} @m]
+        (doseq [a (concat (commit/tree-addrs current-vdom) (keys @rendered) addrs)]
+          (disch/remove-element! discharge a))
+        (clear-container! discharge container)
+        (cache/reset-store! store)))
+    (finally
+      (swap! m assoc :ledger {} :current {} :deferred [] :current-vdom nil :error e))))
 
 (defn- walk-hooks
   "The discharge hooks of one commit: a created element is collected for
@@ -551,29 +553,32 @@
           (defer-flush! m))))))
 
 (defn- commit!
-  "Commits `v`, after `flush-step` claimed :busy (and :committing)."
+  "Commits `v`, after `flush-step` claimed :busy (and :committing). The
+   whole claimed step, failure recovery and overlay work included, ends in
+   one unconditional epilogue (`finish!`) that ends the claim and takes the
+   request slot, also when the recovery or the effects throw."
   [m v initial?]
   (let [rendered (atom {})
-        ctx (volatile! {:created [] :visits []})]
-    (if (try
-          (binding [disch/*rendered-addrs* rendered
-                    disch/*mount-hooks* (walk-hooks m ctx)
-                    commit/*leave* (leave-hook m ctx)]
-            (when-let [dead (if initial? (mount-initial! m v) (mount-update! m v))]
-              (swap! m update :current #(apply dissoc % dead))))
-          true
-          (catch #?(:clj Throwable :cljs :default) e
-            (fail! m e rendered)
-            false))
-      (do (swap! m assoc :current-vdom v :error nil)
-          #?(:cljs (clear-overlay! (:container @m)))
-          ;; nothing may skip the finalization: the request slot is taken
-          ;; even if effect or acknowledgement code throws past its isolation
-          (try (run-effects! m @ctx)
-               (bump-rev! (:rev @m) :revision)
-               (finally (finish! m true))))
-      (do #?(:cljs (show-overlay! (:container @m) (:error @m)))
-          (finish! m false)))))
+        ctx (volatile! {:created [] :visits []})
+        ok? (volatile! false)]
+    (try
+      (if (try
+            (binding [disch/*rendered-addrs* rendered
+                      disch/*mount-hooks* (walk-hooks m ctx)
+                      commit/*leave* (leave-hook m ctx)]
+              (when-let [dead (if initial? (mount-initial! m v) (mount-update! m v))]
+                (swap! m update :current #(apply dissoc % dead))))
+            true
+            (catch #?(:clj Throwable :cljs :default) e
+              (fail! m e rendered)
+              false))
+        (do (vreset! ok? true)
+            (swap! m assoc :current-vdom v :error nil)
+            #?(:cljs (clear-overlay! (:container @m)))
+            (run-effects! m @ctx)
+            (bump-rev! (:rev @m) :revision))
+        #?(:cljs (show-overlay! (:container @m) (:error @m))))
+      (finally (finish! m @ok?)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Controlled-input restore, the synchronous subset (addendum §3.8.10)
@@ -782,10 +787,13 @@
    world, otherwise the synchronous rule of `host-call!` (the JVM caller
    waits; CLJS refuses with :not-synchronous when the item does not run at
    once). A world that takes no host item (released, or complete) has its
-   mount stopped or stopping, so the request runs on the caller's thread."
+   mount stopped or stopping, so the request runs on the caller's thread.
+   The item checks the release again when it runs: one queued before the
+   release and run after it refuses, so its request runs on the caller's
+   thread too, never under the gate after the release."
   [m f]
   (if-let [w (world m)]
-    (try (engine/host-call! w f)
+    (try (engine/host-call! w #(if (engine/released? w) (throw (engine/released-ex)) (f)))
          (catch #?(:clj Throwable :cljs :default) t
            (if (released? t) (f) (throw t))))
     (f))

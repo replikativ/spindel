@@ -110,6 +110,24 @@
               [(render/phase m) @seen]))
        (fx/violations)))))
 
+(deftest a-failed-commit-whose-recovery-throws-takes-the-parked-unmount
+  ;; the walk throws, a cleanup of the failure pass parks an unmount, then
+  ;; the recovery's clear-container! throws: the epilogue still takes it
+  (fx/each-world
+   (fn [env]
+     (let [s (core/signal 1)
+           mount (atom nil)
+           m (fx/render! env (spin (if (= 1 (iv/get-new (track s)))
+                                     (el/div {:ref (fn [el] (when el #(render/unmount! @mount)))} "a")
+                                     (el/p "b"))))
+           d (:discharge (:mock env))]
+       (reset! mount m)
+       (mock/fail-when! d (constantly true))
+       (try (fx/write! env s 2) (catch #?(:clj Exception :cljs :default) _))
+       (mock/fail-when! d nil)
+       (is (= [:unmounted nil false] ((juxt render/phase (comp :root deref #(.-state %)) (comp :busy deref #(.-state %))) m)))
+       (fx/violations)))))
+
 (deftest on-revision-ends-once-or-is-withdrawn
   (fx/each-world
    (fn [env]
@@ -287,3 +305,43 @@
                       0))
                    (js/setTimeout #(step (inc n)) 0)))
                0)))))
+
+#?(:clj
+   (deftest a-request-after-release-runs-its-cleanups-outside-the-gate
+     ;; the cleanup joins a worker taking a census of the world: it must not
+     ;; run under the world's gate
+     (doseq [[label end!]
+             [[:host-call-queued-before-release
+               ;; the unmount!'s item is queued behind the release's
+               (fn [c m _]
+                 (let [gate (promise) entered (promise)
+                       busy (future (core/host-call! c (fn [] (deliver entered true) @gate)))]
+                   @entered
+                   (let [released (future (core/release-world! c))]
+                     (Thread/sleep 50)
+                     (let [unmounted (future (render/unmount! m))]
+                       (Thread/sleep 50)
+                       (deliver gate true)
+                       (run! #(deref % fx/wait-ms nil) [busy released unmounted])))))]]]
+       (testing label
+         (let [c (core/world {:inline? false})
+               mp (promise)
+               seen (promise)
+               cleanup (fn [] (deliver seen [(some? (core/processing-world))
+                                             (deref (future (diag/census c) :census) 2000 :stuck)]))
+               s (core/with-world c (core/signal 1))
+               root (core/with-world c
+                      (spin (if (= 1 (iv/get-new (track s)))
+                              (el/div {:ref (fn [el] (when el cleanup))} "a")
+                              (el/p {:ref (fn [el]
+                                            (when el
+                                              (core/release-world! c)
+                                              (deref (future (render/unmount! @mp)) fx/wait-ms nil)
+                                              cleanup))}
+                                    "b"))))
+               m (render/render! :container root (:discharge (mock/make-mock)) {:world c})]
+           (deliver mp m)
+           (render/await-revision m 1 fx/wait-ms)
+           (is (not= :stuck (deref (future (end! c m s) :done) fx/wait-ms :stuck)))
+           (is (= [false :census] (deref seen fx/wait-ms nil)) "the cleanup ran outside the gate")
+           (is (= ::render/unmounted (render/await-revision m 99 fx/wait-ms)) "torn down"))))))
