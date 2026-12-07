@@ -7349,13 +7349,13 @@
   []
   (when-let [c (processing-world*)] (hs/held? (g c rw/W-LOCK))))
 
-(defn- deliver-at-registration!
-  "Spec §5.0: a user callback or hook `f` (no arguments) that is due when
-   it is registered. On a thread holding a gate it is an after-gate action
-   of the innermost enclosing gate (an `EngineAfter` stays in the engine
-   lane), never run under that gate; otherwise it runs now, synchronously
-   on the registering thread. Every immediate delivery of a registration
-   goes through here."
+(defn ^:no-doc after-gate!
+  "Runs user code `f` (no arguments) outside any gate: on a thread holding
+   a gate it is an after-gate action of the innermost enclosing gate (an
+   `EngineAfter` stays in the engine lane), never run under that gate;
+   otherwise it runs now, synchronously on the calling thread. Spec §5.0:
+   every immediate delivery of a registration (a user callback or hook due
+   when it is registered) goes through here."
   [f]
   (if (holding-gate?)
     (aadd! (g (processing-world*) rw/W-AFTER) f)
@@ -8379,7 +8379,7 @@
                                (do (aset c 5 (#?(:clj num :cljs identity) (inc (long (aget c 5))))) true)
                                (do (aset c 4 (conj (aget c 4) f)) false)))]
     ;; counted pending (above) until it has run, also when deferred
-    (when now? (deliver-at-registration! #(op-run-hook! c f)))
+    (when now? (after-gate! #(op-run-hook! c f)))
     nil))
 
 (defn- op-cancel!
@@ -8860,7 +8860,7 @@
       ;; its world completed (and let go of its handles): every task in it
       ;; is. Delivered at registration, claimed as every delivery path is
       ;; (§4.3)
-      (do (deliver-at-registration! (sub-after live cb))
+      (do (after-gate! (sub-after live cb))
           (fn [] (hs/flag-set! live false) nil))
       (on-joined* w h live cb))))
 
@@ -9910,7 +9910,7 @@
       (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
             ;; the engine's own subscriber (a close join) is engine work
             notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
-        (deliver-at-registration! notify)))
+        (after-gate! notify)))
     (close-withdrawal state live)))
 
 (defn ^:no-doc observe-close!

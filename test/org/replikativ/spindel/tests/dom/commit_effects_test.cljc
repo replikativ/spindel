@@ -510,17 +510,16 @@
                         (execute [_ _] (throw (java.util.concurrent.RejectedExecutionException. "shut down"))))]
          (with-redefs [hs/executor (constantly refusing)]
            (core/with-world w
-             (let [{:keys [state unmount!]}
-                   (render/render! :container
-                                   (spin (el/div {:on-commit-deferred (fn [_] (swap! ran inc) nil)} (str (track x))))
-                                   (without-mount-host (:discharge m)))]
+             (let [ctl (render/render! :container
+                                       (spin (el/div {:on-commit-deferred (fn [_] (swap! ran inc) nil)} (str (track x))))
+                                       (without-mount-host (:discharge m)))]
                (try
-                 (is (= :ok (render/await-deferred state 1 30000)) "the deferred flush ended")
-                 (is (= 1 (render/revision state)) "the commit bumped its revision")
+                 (is (= :ok (render/await-deferred ctl 1 30000)) "the deferred flush ended")
+                 (is (= 1 (render/revision ctl)) "the commit bumped its revision")
                  (core/write! x 1)
-                 (is (= :ok (render/await-revision state 2 30000)) "a later commit is not wedged")
-                 (is (= [1 false] [@ran (:defer-posted? @state)]))
-                 (finally (unmount!))))))))))
+                 (is (= :ok (render/await-revision ctl 2 30000)) "a later commit is not wedged")
+                 (is (= [1 false] [@ran (:defer-posted? @(.-state ctl))]))
+                 (finally (render/unmount! ctl))))))))))
 
 (deftest ce17-requests-from-cleanups-and-throwing-setups
   (fx/each-world

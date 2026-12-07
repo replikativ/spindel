@@ -14,9 +14,11 @@
   (released, or complete), a stop or teardown runs on the caller's thread.
   Each transition is claimed by one swap of the mount's state, and its
   user code runs after the claim with no lock held: a commit or deferred
-  flush claims :busy, a stop :stopped, a teardown :tearing-down. A stop or
-  unmount asked for while the mount is :busy is held in the request slot
-  and run when the user code returns; a teardown runs once, by whichever
+  flush claims :busy, a stop :stopped, a teardown :tearing-down. Each
+  claimed step ends in one unconditional epilogue that ends :busy and
+  takes the request slot. A stop or unmount asked for while the mount is
+  :busy is held there, claimed by the epilogue and run after the gate (an
+  after-gate action, never under it); a teardown runs once, by whichever
   caller claims it, and every other request returns at once. A mount's
   host state, never world state:
 
@@ -398,15 +400,24 @@
     (= :stopped (:phase s)) [s nil]
     :else [(assoc s :phase :stopped :next nil) :stop]))
 
+(defn- run-claim! [m claim]
+  (case claim
+    :teardown (teardown! m)
+    :stop (unobserve! m)
+    nil))
+
 (defn- transition!
   "Applies `step` (state -> [state' claim], pure) to mount `m` in one swap,
-   then runs the claim it made there, with no lock held."
-  [m step]
-  (let [[old _] (swap-vals! m (comp first step))]
-    (case (second (step old))
-      :teardown (teardown! m)
-      :stop (unobserve! m)
-      nil)))
+   then runs the claim it made there, with no lock held: at once, or with
+   `after-gate?` outside any gate this thread holds (`engine/after-gate!`)."
+  ([m step] (transition! m step false))
+  ([m step after-gate?]
+   (let [[old _] (swap-vals! m (comp first step))
+         claim (second (step old))]
+     (when claim
+       (if after-gate?
+         (engine/after-gate! #(run-claim! m claim))
+         (run-claim! m claim))))))
 
 (defn- request! [m kind] (transition! m #(request-step % kind)))
 
@@ -423,7 +434,7 @@
 (defn- finish!
   "The end of a commit: takes the request slot."
   [m ok?]
-  (transition! m #(end-busy-step % (if ok? :mounted :failed))))
+  (transition! m #(end-busy-step % (if ok? :mounted :failed)) true))
 
 #?(:cljs
    (defn- show-overlay!
@@ -708,7 +719,7 @@
   "The deferred flush's epilogue, run unconditionally: takes the request
    slot, so no request is left behind."
   [m]
-  (transition! m #(end-busy-step % nil)))
+  (transition! m #(end-busy-step % nil) true))
 
 (defn- flush-deferred!
   "The mount's deferred flush, a host item of its world: runs the queued
@@ -800,25 +811,37 @@
     (f))
   nil)
 
+(defn- request-from-host!
+  "A stop or unmount from `stop!`/`unmount!`. One that can no longer do
+   anything (after a teardown was claimed; a stop once stopped) returns at
+   once, without an item: a cleanup of the teardown, which runs after the
+   gate, may ask for it."
+  [m kind]
+  (let [phase (:phase @m)]
+    (when-not (or (contains? #{:tearing-down :unmounted} phase)
+                  (and (= kind :stop) (= :stopped phase)))
+      (in-world! m #(request! m kind)))))
+
 (defn stop!
   "Ends the mount's updates and keeps its DOM. Runs under the world's gate;
-   asked for while the mount runs user code (a ref, a cleanup), it waits
-   until that code returns. Synchronous, as `host-call!`: when it returns
-   (nil), the stop has run; the JVM caller waits, and on CLJS a world that
-   cannot run it at once refuses with :not-synchronous."
+   asked for while the mount runs user code (a ref, a cleanup), it is held
+   until that code returns and then runs after the gate. Synchronous, as
+   `host-call!`: when it returns (nil), the stop has run or is held; the
+   JVM caller waits, and on CLJS a world that cannot run it at once refuses
+   with :not-synchronous."
   [mount]
-  (let [m (state-of mount)] (in-world! m #(request! m :stop))))
+  (request-from-host! (state-of mount) :stop))
 
 (defn unmount!
   "Tears the mount down: its cleanups run and the container is cleared.
    Runs under the world's gate; asked for while the mount runs user code,
-   it waits until that code returns. Synchronous, as `host-call!`: when it
-   returns (nil), the teardown is complete, held until the user code
-   running it returns, or (once the world takes no host item) running on
-   the thread that claimed it first; the JVM caller waits, and on CLJS a
-   world that cannot run it at once refuses with :not-synchronous."
+   it is held until that code returns and then runs after the gate.
+   Synchronous, as `host-call!`: when it returns (nil), the teardown is
+   complete, held, or (once the world takes no host item) running on the
+   thread that claimed it first; the JVM caller waits, and on CLJS a world
+   that cannot run it at once refuses with :not-synchronous."
   [mount]
-  (let [m (state-of mount)] (in-world! m #(request! m :unmount))))
+  (request-from-host! (state-of mount) :unmount))
 
 (defn- stream-refusal []
   (engine/invalid-ex :render! "render! renders a computation or source: a stream is read through its positions"

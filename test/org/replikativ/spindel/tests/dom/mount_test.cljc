@@ -310,8 +310,13 @@
    (deftest a-request-after-release-runs-its-cleanups-outside-the-gate
      ;; the cleanup joins a worker taking a census of the world: it must not
      ;; run under the world's gate
-     (doseq [[label end!]
-             [[:host-call-queued-before-release
+     (doseq [[label first-cleanup? end!]
+             [[:inline-release-then-host-unmount false
+               ;; a ref of the next commit releases c inline and a host
+               ;; unmount! parks behind the commit
+               (fn [c m s]
+                 (core/with-world c (core/write! s 2)))]
+              [:host-call-queued-before-release true
                ;; the unmount!'s item is queued behind the release's
                (fn [c m _]
                  (let [gate (promise) entered (promise)
@@ -332,7 +337,9 @@
                s (core/with-world c (core/signal 1))
                root (core/with-world c
                       (spin (if (= 1 (iv/get-new (track s)))
-                              (el/div {:ref (fn [el] (when el cleanup))} "a")
+                              ;; the first commit's ref cleanup would run under the gate
+                              ;; when the second commit removes it: only one row tears it down
+                              (el/div {:ref (fn [el] (when (and el first-cleanup?) cleanup))} "a")
                               (el/p {:ref (fn [el]
                                             (when el
                                               (core/release-world! c)
