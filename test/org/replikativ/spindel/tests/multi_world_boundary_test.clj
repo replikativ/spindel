@@ -1228,17 +1228,25 @@
         (reset! returned true)
         (is (= [false (Thread/currentThread) false] (deref seen 30000 ::none)))))
     (testing "on-cancel! on a cancelled op, from an item the start reached inline"
+      ;; the hook throws and so does the op's *err*: its pending count ends
       (let [a (core/world) b (core/world)
             started (promise) go (promise) hook (promise)
-            t (core/with-world a (task (await-op (fn [res _]
-                                                   (deliver started true)
-                                                   @go
-                                                   (core/host-call! b (fn []
-                                                                        (core/on-cancel! (fn []
-                                                                                           (Thread/sleep 100)
-                                                                                           (deliver hook (boolean (holding-gate?)))))
-                                                                        nil))
-                                                   (res :x)))))]
+            err (proxy [java.io.Writer] []
+                  (write ([_] (throw (java.io.IOException. "closed")))
+                    ([_ _ _] (throw (java.io.IOException. "closed"))))
+                  (flush [] (throw (java.io.IOException. "closed")))
+                  (close [] nil))
+            t (binding [*err* err]
+                (core/with-world a (task (await-op (fn [res _]
+                                                     (deliver started true)
+                                                     @go
+                                                     (core/host-call! b (fn []
+                                                                          (core/on-cancel! (fn []
+                                                                                             (Thread/sleep 100)
+                                                                                             (deliver hook (boolean (holding-gate?)))
+                                                                                             (throw (ex-info "hook" {}))))
+                                                                          nil))
+                                                     (res :x))))))]
         (try
           (is (deref started 30000 false))
           (core/cancel-task! t)

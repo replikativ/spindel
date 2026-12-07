@@ -7908,12 +7908,15 @@
                               (when (and res (== rw/Z-ARMED (gl z rw/Z-PHASE))) (resource-fire! w z res))
                               (resource-ack! w z)))))))
 
-(defn- op-run-hook! [^objects c f]
-  (try (f) (catch #?(:clj Throwable :cljs :default) t
-             #?(:clj (binding [*out* *err*] (println "await-op cancel hook failed:" t))
-                :cljs (js/console.error "await-op cancel hook failed:" t))))
-  (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
-  (op-finish! c))
+(defn- op-run-hook!
+  "Runs the cancel hook `f` of the op `c`: its pending count ends however
+   the hook or its report ends."
+  [^objects c f]
+  (try (f)
+       (catch #?(:clj Throwable :cljs :default) t (report! "await-op cancel hook" t))
+       (finally
+         (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
+         (op-finish! c))))
 
 (defn- op-settle!
   "resolve/reject: the first result fires the resource (dropped after
@@ -7983,21 +7986,23 @@
                (fn [w z]
                  (let [ex (g w rw/W-EXEC)
                        c (object-array [:new false nil false [] 0 false (boolean (:detach? opts)) w z ex nil])
+                       ;; the start's accounting ends however the start ends
                        start (fn []
-                               (when (rw/locking-row c (when (= :new (aget c 0)) (aset c 0 :started) true))
-                                 (try
-                                   ;; B10: the run's bindings, plus the originating world
-                                   #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
-                                             (clojure.lang.Var/resetThreadBindingFrame frame)
-                                             (try (push-thread-bindings {#'*op-ctl* c #'*world* w})
-                                                  (try (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))
-                                                       (finally (pop-thread-bindings)))
-                                                  (finally (clojure.lang.Var/resetThreadBindingFrame prev))))
-                                      :cljs (binding [*op-ctl* c *world* w]
-                                              (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))))
-                                   (catch #?(:clj Throwable :cljs :default) t (op-settle! c t true))
-                                   (finally (rw/locking-row c (aset c 3 true)))))
-                               (op-finish! c))]
+                               (try
+                                 (when (rw/locking-row c (when (= :new (aget c 0)) (aset c 0 :started) true))
+                                   (try
+                                     ;; B10: the run's bindings, plus the originating world
+                                     #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
+                                               (clojure.lang.Var/resetThreadBindingFrame frame)
+                                               (try (push-thread-bindings {#'*op-ctl* c #'*world* w})
+                                                    (try (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))
+                                                         (finally (pop-thread-bindings)))
+                                                    (finally (clojure.lang.Var/resetThreadBindingFrame prev))))
+                                        :cljs (binding [*op-ctl* c *world* w]
+                                                (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))))
+                                     (catch #?(:clj Throwable :cljs :default) t (op-settle! c t true))
+                                     (finally (rw/locking-row c (aset c 3 true)))))
+                                 (finally (op-finish! c))))]
                    (set-ctl! w z {:op c})
                    (aadd! (g w rw/W-AFTER)
                           #(hs/execute-or! ex
