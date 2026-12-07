@@ -15,7 +15,7 @@ Execution contexts, `*execution-context*` and the runtime protocols are gone.
 The contract is in [docs/api-reference.md](docs/api-reference.md); the rules
 behind it are in [docs/engine-spec.md](docs/engine-spec.md).
 
-<!-- Entries for PR 10(b) (pub/sub router) and any later units are added here when they land. -->
+<!-- Entries for later units are added here when they land. -->
 
 ### Upgrading from 0.1.x
 
@@ -72,8 +72,16 @@ one-argument forms are transducers, composed with `sp/comp`.
 number of readers can read one position. `mult`, `tap`, `untap`,
 `start-mult!`, `unsub`, `start-pub!`, `partitioned`, `tap-partition`,
 `tap-all` and the buffers (`fixed-buffer`, `dropping-buffer`,
-`sliding-buffer`) are gone. `sp/pub` and `sp/sub` route a source into one
-stream per topic.
+`sliding-buffer`) are gone. `(sp/pub src topic-fn)` (option `:multi?`)
+routes a source position, or `nil` for an empty source, into one stream per
+topic and returns an opaque router. `(sp/sub router topic)` returns a reply,
+a deferred that only the router settles: await it in a body to get a
+position at the topic's tail. A subscription is that position plus the task
+reading it, so cancelling the task replaces `unsub`. When the source ends,
+the topic streams end; when the source fails, `topic-fn` throws, or the
+router is cancelled (its owner closes, the world is released), they fail with
+that error, and every pending `sub` is settled with the outcome. A fork
+serves `sub` from its own copy of an inherited router.
 
 **Incremental.** `deltaable-vector`, `deltaable-map` and `deltaable-set` move
 from `sp` to `incremental.deltaable`. `imap`, `ifilter`, `ireduce` and
@@ -145,7 +153,7 @@ the 0.2 API promise.
 ### Changes during the 0.2 pre-release
 
 For projects that tracked the pre-release branch: the API cut and the
-concurrency fixes merged in #444–#464.
+concurrency fixes merged in #444–#466.
 
 #### Breaking
 
@@ -213,6 +221,14 @@ concurrency fixes merged in #444–#464.
   kinds at the call: `swap-await!` on a semaphore throws instead of returning
   a failing task. `owned-task?` of another family's task throws `:lineage`.
 
+- **Pub/sub** (#466). `pub` returns an opaque `Router` instead of the map
+  `{:ctl … :router …}`; pass it to `sub` as before. `pub` accepts only `nil`
+  (an empty source) or a position, and a function as `topic-fn`
+  (`::sp/invalid :pub` otherwise): wrap a collection with `sp/from-coll`. A
+  `sub` reply is read-only: `deliver!` on it is refused with
+  `::sp/invalid :reply`. `sub` in a lexical finally clause is refused
+  (`:finalizer`).
+
 #### New
 
 - `(sp/detach! h)` (#445).
@@ -257,6 +273,33 @@ concurrency fixes merged in #444–#464.
     staleness (#459).
 - **Mounts.** `stop!` and `unmount!` run outside any gate, and a caller
   outside engine dispatch returns once the request has run (#457).
+- **Routers** (#466).
+  - A router's close obligation runs exactly once per world copy, in the step
+    that ends its worker: the source's end, a source error or `topic-fn`
+    throw, cancellation, its scope's close, a fork-local owner retired in a
+    fork, or the world's release. It closes the topic streams with the
+    outcome and gives each pending `sub` reply the outcome; at the world's
+    release the pending replies are not given aliases (they read
+    `::sp/released`).
+  - `pub` in a computation body makes a fresh router on every run, and the
+    run's invalidation cancels the old router's worker.
+  - A fork copies its routers: a `sub` on an inherited router is served by
+    the fork's own copy, and a live fork keeps serving after its parent is
+    released.
+  - In a savepoint instance that has not been activated, a router's
+    obligation waits: activation runs it (`:cancelled`) before the savepoint
+    fires, and a discard runs none and reclaims the instance's routers.
+  - On a sealed or released world, `pub` and `sub` are refused at the call
+    (`::sp/sealed`, `::sp/released`). One already queued when a seal lands
+    makes a router that has failed with `::sp/sealed` (`pub`) or a reply
+    settled with `::sp/sealed` (`sub`); one queued behind a release is
+    refused.
+  - A `sub` made by a topic's key method (`hash`/`equals`) on the router
+    serving it is admitted; the serve fails with
+    `::sp/invalid :reentrant-sub`, which fails the router and settles that
+    `sub` with the same error.
+  - `pub` under a bound `*world*` other than the processed world now creates
+    in the bound world instead of being refused (B7).
 
 #### Fixed
 
@@ -305,6 +348,10 @@ concurrency fixes merged in #444–#464.
 - Operations on a handle whose creation was queued failed with a
   NullPointerException or a wrong-kind error (#464).
 
+- A pub source error ended the subscribers' streams cleanly instead of
+  failing them, and a `sub` accepted before the router started or after it
+  died was never settled (#466).
+
 #### Internal and CI
 
 - Multi-family oracle and multi-world stress tests (#444).
@@ -313,3 +360,5 @@ concurrency fixes merged in #444–#464.
   (#459).
 - CI splits the formal job and uses a proof cache (#460).
 - Test fixes for idle-cache retention (#461) and gate holds (#463).
+- Router items in the formal model, the oracle and its recorded samples; a
+  recorded log states its projection format (#466).
