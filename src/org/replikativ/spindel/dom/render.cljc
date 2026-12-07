@@ -12,15 +12,13 @@
   The flush, the commit and the deferred flush run under the world's
   gate. Each transition is claimed by one swap of the mount's state, and
   its user code runs after the claim with no lock held: a commit or
-  deferred flush claims :busy, a stop :stopped, a teardown :tearing-down.
-  Each claimed step ends in one unconditional epilogue that ends :busy and
-  takes the request slot. A stop or unmount is claimed under the gate (or,
-  once the world takes no host item, on the caller's thread) and runs
-  outside any gate: on the thread of a caller that holds none, otherwise
-  after the gate (`engine/after-gate!`). One asked for while the mount is
-  :busy is held in the request slot and claimed by the epilogue. A
-  teardown runs once, by whichever caller claims it. A mount's host
-  state, never world state:
+  deferred flush claims :busy and ends in one unconditional epilogue that
+  ends it. A stop is the obligation W (withdraw the observation), an
+  unmount W and T (the teardown, after W). A claim creates them (one swap;
+  a second request of the same kind is a duplicate), parked while the
+  mount is :busy and made runnable by the epilogue. Each runs once,
+  outside any gate (`engine/after-gate!`), inside engine dispatch. A
+  mount's host state, never world state:
 
   - :anchor   the world's anchor: it reaches the world until the world
               completes, so a retained mount keeps no completed world
@@ -28,8 +26,9 @@
               withdrawn
   - :phase    :pending :committing :mounted :failed :stopped
               :tearing-down :unmounted
-  - :request  nil, :stop or :unmount, asked for while the mount runs user
-              code (:busy); taken when that code returns
+  - :obs      {:W {:st} :T {:st :tk}}: the claimed obligations, each
+              :parked :after-W (T) :queued :running or :done; :tk is the
+              ticket of the caller waiting for T's outcome
   - :ledger   addr -> {kind {:cleanup c :seq n}}: the successful setups
               whose cleanup has not yet been claimed. A claim dissocs the
               entry, then calls the cleanup, so none runs twice
@@ -40,8 +39,8 @@
               is still queued
   - :deferred the queued deferred setups [{:addr :f :el}], in enqueue order
   - :next :posted?  the stored delivery and whether a flush is posted
-  - :withdrawn :torn-down  (JVM) promises delivered once the withdrawal
-              and the teardown have run, also when they throw; nil on CLJS
+  - :w-done :t-done  (JVM) promises delivered once W and T are done, also
+              when they throw; nil on CLJS
   - :rev      an atom {:revision n :deferred n :waiters [...]}: the
               committed render revision, bumped once per commit, the count
               of deferred flushes, and their waiters
@@ -259,15 +258,16 @@
   (aget ^objects (:anchor @m) 0))
 
 (defn- run-user!
-  "Calls `(f)`, user code of the mount, under `core/with-world` of the
-   mount's world. A throw is reported (:dom/effect-error) and recorded
-   under test collection. Returns [true value] or [false nil]."
-  [m addr kind f]
-  (try [true (engine/with-world (world m) (f))]
-       (catch #?(:clj Throwable :cljs :default) t
-         (log/error :dom/effect-error {:addr addr :kind kind :error t})
-         (disch/record-violation! :effect-error {:addr addr :kind kind :error t})
-         [false nil])))
+  "Calls `(f)`, user code of the mount, under `core/with-world` of `w`
+   (the mount's world by default). A throw is reported (:dom/effect-error)
+   and recorded under test collection. Returns [true value] or [false nil]."
+  ([m addr kind f] (run-user! m addr kind f (world m)))
+  ([_m addr kind f w]
+   (try [true (engine/with-world w (f))]
+        (catch #?(:clj Throwable :cljs :default) t
+          (log/error :dom/effect-error {:addr addr :kind kind :error t})
+          (disch/record-violation! :effect-error {:addr addr :kind kind :error t})
+          [false nil]))))
 
 ;; ---------------------------------------------------------------------------
 ;; The ledger
@@ -278,26 +278,27 @@
 
 (defn- claim!
   "Claims the ledger entry of `addr` `kind`, if it is still there: dissocs
-   it, then calls its cleanup."
-  [m addr kind]
+   it, then calls its cleanup in world `w`."
+  [m addr kind w]
   (let [[old _] (swap-vals! m (fn [s]
                                 (let [es (dissoc (get-in s [:ledger addr]) kind)]
                                   (if (empty? es)
                                     (update s :ledger dissoc addr)
                                     (assoc-in s [:ledger addr] es)))))]
     (when-let [{:keys [cleanup]} (get-in old [:ledger addr kind])]
-      (when cleanup (run-user! m addr kind cleanup)))))
+      (when cleanup (run-user! m addr kind cleanup w)))))
 
 (defn- cleanup-pass!
   "One cleanup pass: claims the ledger entries of `addrs` (all when nil),
-   newest first."
-  [m addrs]
-  (let [l (:ledger @m)
-        es (for [[a kinds] (if addrs (select-keys l addrs) l)
-                 [k {:keys [seq]}] kinds]
-             [a k seq])]
-    (doseq [[a k] (sort-by #(nth % 2) > es)]
-      (claim! m a k))))
+   newest first, each cleanup run in world `w` (the mount's by default)."
+  ([m addrs] (cleanup-pass! m addrs (world m)))
+  ([m addrs w]
+   (let [l (:ledger @m)
+         es (for [[a kinds] (if addrs (select-keys l addrs) l)
+                  [k {:keys [seq]}] kinds]
+              [a k seq])]
+     (doseq [[a k] (sort-by #(nth % 2) > es)]
+       (claim! m a k w)))))
 
 (defn- setup!
   "Runs setup `f` of `addr` `kind` on `el` and registers its cleanup if it
@@ -309,7 +310,11 @@
                                    (= kind :ref) #(f nil)
                                    :else nil)))))
 
-(defn- unmount-requested? [m] (= :unmount (:request @m)))
+(defn- unmount-requested?
+  "Whether an unmount is claimed (T exists, maybe parked): the setups after
+   the running one are skipped."
+  [m]
+  (some? (get-in @m [:obs :T])))
 
 (defn- removal-pass!
   "The cleanup pass of a removed subtree with addresses `addrs`, run while
@@ -365,93 +370,153 @@
   [m]
   (let [[old _] (swap-vals! m assoc :unobserved? true :unobserve nil :root nil)]
     (when-not (:unobserved? old)
-      (try (when-let [u (:unobserve old)] (u))
-           (finally #?(:clj (deliver (:withdrawn old) true)))))))
+      (when-let [u (:unobserve old)] (u)))))
 
-(defn- teardown!
-  "Unmounts (§3.5), after `request-step` claimed it: the phase is
-   :tearing-down before any user code runs, so a cleanup that asks for a
-   stop or unmount finds nothing to do. The waiters are settled with
-   ::unmounted also when the discharge throws."
-  [m]
-  #?(:clj (swap! m assoc :teardown-thread (Thread/currentThread)))
-  (try
-    (unobserve! m)
-    (let [addrs (keys (:ledger @m))]
-      (cleanup-pass! m nil)
-      (let [{:keys [discharge container store current-vdom]} @m]
-        (doseq [a (into (commit/tree-addrs current-vdom) addrs)]
-          (disch/remove-element! discharge a))
-        (clear-container! discharge container)
-        (cache/reset-store! store)))
-    (finally
-      (swap! m assoc :ledger {} :current {} :current-vdom nil)
-      (try (close-rev! (:rev @m))
-           (finally
-             (swap! m assoc :phase :unmounted)
-             #?(:clj (deliver (:torn-down @m) true)))))))
+;; A stop or unmount is one or two obligations of the mount (:obs): W, the
+;; withdrawal of the observation, and T, the teardown, which runs after W.
+;; Each is :parked (claimed while the mount is :busy), :after-W (T only),
+;; :queued, :running or :done. Whoever makes one :queued dispatches it
+;; through `engine/after-gate!`: as an after-gate action under a gate, at
+;; once elsewhere. A run is a CAS :queued -> :running, so each runs once.
 
-(defn- request-step
-  "The transition a stop or unmount request (§3.5, addendum §3.8.4) makes
-   of mount state `s`: [s' claim]. Nothing after a teardown was claimed;
-   held in the request slot while the mount is :busy (:unmount replaces a
-   held :stop, never the reverse); otherwise the claim :teardown, or :stop
-   unless stopped."
-  [s kind]
-  (cond
-    (contains? #{:tearing-down :unmounted} (:phase s)) [s nil]
-    (:busy s) [(update s :request #(if (= % :unmount) :unmount kind)) nil]
-    (= kind :unmount) [(assoc s :phase :tearing-down :next nil :request nil
-                              :deferred [] :restore-pending [])
-                       :teardown]
-    (= :stopped (:phase s)) [s nil]
-    :else [(assoc s :phase :stopped :next nil) :stop]))
+(defn- slot-of [kind] (if (= kind :unmount) :T :W))
 
-(defn- run-claim! [m claim]
-  (case claim
-    :teardown (teardown! m)
-    :stop (unobserve! m)
-    nil))
+(defn- t-state
+  "The state of a T that may run: :queued once W is done, else :after-W."
+  [s]
+  (if (= :done (get-in s [:obs :W :st])) :queued :after-W))
 
-(defn- transition!
-  "Applies `step` (state -> [state' claim], pure) to mount `m` in one swap,
-   then runs the claim it made there, with no lock held: at once, or with
-   `after-gate?` outside any gate this thread holds (`engine/after-gate!`)."
-  ([m step] (transition! m step false))
-  ([m step after-gate?]
-   (let [[old _] (swap-vals! m (comp first step))
-         claim (second (step old))]
-     (when claim
-       (if after-gate?
-         (engine/after-gate! #(run-claim! m claim))
-         (run-claim! m claim))))))
+(defn- obligation-phase
+  "The phase the obligations of mount state `s` give, nil without any."
+  [s]
+  (cond (get-in s [:obs :T]) :tearing-down
+        (get-in s [:obs :W]) :stopped))
 
-(defn- request!
-  "A stop or unmount the mount asks for itself (a revocation, a refused
-   registration), under the gate: claimed now, run after the gate."
-  [m kind]
-  (transition! m #(request-step % kind) true))
+(defn- ended?
+  "Whether the mount takes no more deliveries: a stop or unmount is claimed."
+  [s]
+  (some? (get-in s [:obs :W])))
 
-(defn- claim-request!
-  "Claims a stop or unmount (`request-step`): the claim to run, or nil."
-  [m kind]
-  (let [[old _] (swap-vals! m (comp first #(request-step % kind)))]
-    (second (request-step old kind))))
+(declare run-obligation!)
+
+(defn- dispatch! [m slot] (engine/after-gate! #(run-obligation! m slot)))
+
+(defn- claim-step
+  "R1, the claim of a stop or unmount in mount state `s`: [s' runnable].
+   A duplicate (its obligation exists) changes nothing. An unmount also
+   claims W when it is absent. While the mount is :busy the new
+   obligations are :parked; otherwise W is :queued and T is `t-state`.
+   `tk` is the claimant's ticket (T's outcome), nil for a caller that does
+   not wait."
+  [s kind tk]
+  (if (get-in s [:obs (slot-of kind)])
+    [s nil]
+    (let [busy (:busy s)
+          t? (= kind :unmount)
+          new-w? (nil? (get-in s [:obs :W]))
+          s (cond-> s new-w? (assoc-in [:obs :W] {:st (if busy :parked :queued)}))
+          s (cond-> s t? (assoc-in [:obs :T] {:st (if busy :parked (t-state s)) :tk tk}))
+          s (cond-> (assoc s :next nil)
+              t? (assoc :deferred [] :restore-pending [])
+              (not busy) (assoc :phase (obligation-phase s)))]
+      [s (cond-> []
+           (and new-w? (= :queued (get-in s [:obs :W :st]))) (conj :W)
+           (and t? (= :queued (get-in s [:obs :T :st]))) (conj :T))])))
+
+(defn- claim-obligation!
+  "Claims a stop or unmount (`claim-step`) and dispatches what it made
+   runnable."
+  [m kind tk]
+  (let [[old _] (swap-vals! m #(first (claim-step % kind tk)))]
+    (doseq [slot (second (claim-step old kind tk))] (dispatch! m slot))))
 
 (defn- end-busy-step
-  "The end of the mount's user code: clears :busy and takes the request
-   slot; without a request the phase becomes `phase` (when given)."
+  "The end of the mount's user code: clears :busy and makes its parked
+   obligations runnable; without any the phase becomes `phase` (when
+   given). [s' runnable]."
   [s phase]
-  (let [r (:request s)
-        s (assoc s :busy false :request nil)]
-    (if r
-      (request-step s r)
-      [(cond-> s phase (assoc :phase phase)) nil])))
+  (let [s (assoc s :busy false)
+        w? (= :parked (get-in s [:obs :W :st]))
+        t? (= :parked (get-in s [:obs :T :st]))
+        s (cond-> s w? (assoc-in [:obs :W :st] :queued))
+        s (cond-> s t? (assoc-in [:obs :T :st] (t-state s)))
+        op (obligation-phase s)
+        s (cond op (assoc s :phase op) phase (assoc s :phase phase) :else s)]
+    [s (cond-> []
+         w? (conj :W)
+         (and t? (= :queued (get-in s [:obs :T :st]))) (conj :T))]))
+
+(defn- end-busy!
+  "The busy epilogue, run in `finally`: dispatches the parked obligations."
+  [m phase]
+  (let [[old _] (swap-vals! m #(first (end-busy-step % phase)))]
+    (doseq [slot (second (end-busy-step old phase))] (dispatch! m slot))))
 
 (defn- finish!
-  "The end of a commit: takes the request slot."
+  "The end of a commit: the busy epilogue."
   [m ok?]
-  (transition! m #(end-busy-step % (if ok? :mounted :failed)) true))
+  (end-busy! m (if ok? :mounted :failed)))
+
+(defn- run-w!
+  "W: withdraws the observation. Its `finally` marks W done, then makes an
+   :after-W T runnable, exactly once."
+  [m]
+  (try (unobserve! m)
+       (finally
+         (let [[old _] (swap-vals! m (fn [s]
+                                       (cond-> (assoc-in s [:obs :W :st] :done)
+                                         (= :after-W (get-in s [:obs :T :st]))
+                                         (assoc-in [:obs :T :st] :queued))))]
+           #?(:clj (deliver (:w-done old) true))
+           (when (= :after-W (get-in old [:obs :T :st])) (dispatch! m :T))))))
+
+(defn- publish!
+  "R5: T's throw goes to its claimant while the claimant still waits (its
+   ticket :waiting -> [::handed ex], before T is done), else it is
+   reported."
+  [m ex]
+  (when ex
+    (let [tk (get-in @m [:obs :T :tk])]
+      (when-not (and tk (compare-and-set! tk :waiting [::handed ex]))
+        (log/error :render/teardown-failed {:error ex})))))
+
+(defn- run-t!
+  "T, the teardown (§3.5): the cleanups, all in the world captured once at
+   its start (also when the world completes meanwhile), then the
+   discharge. A discharge that throws may leave the DOM attached. The
+   mount is then :unmounted and its waiters settled with ::unmounted; the
+   throw is published before T is done."
+  [m]
+  (let [w (world m)
+        ex (volatile! nil)]
+    (try
+      (let [addrs (keys (:ledger @m))]
+        (cleanup-pass! m nil w)
+        (try
+          (let [{:keys [discharge container store current-vdom]} @m]
+            (doseq [a (into (commit/tree-addrs current-vdom) addrs)]
+              (disch/remove-element! discharge a))
+            (clear-container! discharge container)
+            (cache/reset-store! store))
+          (catch #?(:clj Throwable :cljs :default) t (vreset! ex t))))
+      (finally
+        (swap! m assoc :ledger {} :current {} :current-vdom nil :deferred [] :restore-pending [])
+        (try (close-rev! (:rev @m))
+             (finally
+               (swap! m (fn [s] (-> s (assoc :phase :unmounted) (assoc-in [:obs :T :st] :done))))
+               (publish! m @ex)
+               #?(:clj (deliver (:t-done @m) true))))))))
+
+(defn- run-obligation!
+  "R3: runs obligation `slot` if it is :queued, claimed by one CAS to
+   :running, inside engine dispatch."
+  [m slot]
+  (engine/dispatching
+   (fn []
+     (let [queued? #(= :queued (get-in % [:obs slot :st]))
+           [old _] (swap-vals! m #(if (queued? %) (assoc-in % [:obs slot :st] :running) %))]
+       (when (queued? old)
+         (if (= slot :W) (run-w! m) (run-t! m)))))))
 
 #?(:cljs
    (defn- show-overlay!
@@ -560,7 +625,7 @@
     (swap! m update :deferred (fn [q] (filterv #(not (rerun-set [(:addr %) :on-commit-deferred])) q)))
     (let [l (:ledger @m)]
       (doseq [[a k] (sort-by #(get-in l (conj % :seq)) > (filter #(get-in l %) rerun))]
-        (claim! m a k)))
+        (claim! m a k (world m))))
     ;; 3. the refs of the created elements, in creation order
     (doseq [[vnode el] created
             :let [f (:ref vnode)]
@@ -733,16 +798,17 @@
 ;; The deferred flush (addendum §3.8.2-§3.8.4)
 
 (defn- finish-deferred!
-  "The deferred flush's epilogue, run unconditionally: takes the request
-   slot, so no request is left behind."
+  "The deferred flush's epilogue, run unconditionally: the busy epilogue,
+   so no parked stop or unmount is left behind."
   [m]
-  (transition! m #(end-busy-step % nil) true))
+  (end-busy! m nil))
 
 (defn- flush-deferred!
   "The mount's deferred flush, a host item of its world: runs the queued
    deferred setups in enqueue order. After :stop! it still runs (its frame
-   is on screen); after a teardown the queue is empty. A request a setup
-   makes is held until that setup returns; an unmount stops the rest."
+   is on screen); after a teardown the queue is empty. A stop or unmount a
+   setup asks for is parked until the flush ends; an unmount stops the
+   rest."
   [m]
   (let [runs? (fn [s] (and (not (:busy s)) (contains? #{:mounted :stopped} (:phase s))))
         [old _] (swap-vals! m (fn [s] (cond-> (assoc s :defer-posted? false) (runs? s) (assoc :busy true))))]
@@ -771,7 +837,7 @@
   [s]
   (let [[v err?] (:next s)
         s' (assoc s :posted? false :next nil)]
-    (if (and (not err?) (some? v) (not (ignores? (:phase s))))
+    (if (and (not err?) (some? v) (not (ignores? (:phase s))) (not (ended? s)))
       [(assoc s' :phase :committing :busy true) :commit]
       [s' nil])))
 
@@ -784,7 +850,7 @@
     (cond
       (second (flush-step old))
       (engine/with-world (world m) (commit! m v (contains? #{:pending :failed} (:phase old))))
-      (and err? (not (ignores? (:phase old))))
+      (and err? (not (ignores? (:phase old))) (not (ended? old)))
       (engine/with-world (world m) (show-error! m v)))
     (restore-pending! m)))
 
@@ -800,8 +866,8 @@
    its root."
   [m v err?]
   (cond
-    (and err? (revoked? v)) (do (swap! m assoc :next nil) (request! m :stop))
-    (ignores? (:phase @m)) nil
+    (and err? (revoked? v)) (do (swap! m assoc :next nil) (claim-obligation! m :stop nil))
+    (let [s @m] (or (ignores? (:phase s)) (ended? s))) nil
     :else
     (let [[old _] (swap-vals! m assoc :next [v err?] :posted? true)]
       (when-not (:posted? old)
@@ -809,77 +875,117 @@
              (catch #?(:clj Throwable :cljs :default) t
                (when-not (released? t) (log/error :render/flush-refused {:error t}))
                (swap! m assoc :next nil :posted? false)
-               (request! m :stop)))))))
+               (claim-obligation! m :stop nil)))))))
 
-(defn- in-world!
-  "Runs `(f)` as a host item of the mount's world: at once inside the
-   world, otherwise the synchronous rule of `host-call!` (the JVM caller
-   waits; CLJS refuses with :not-synchronous when the item does not run at
-   once). A world that takes no host item (released, or complete) has its
-   mount stopped or stopping, so the request runs on the caller's thread.
-   The item checks the release again when it runs: one queued before the
-   release and run after it refuses, so its request runs on the caller's
-   thread too, never under the gate after the release."
-  [m f]
-  (if-let [w (world m)]
-    (try (engine/host-call! w #(if (engine/released? w) (throw (engine/released-ex)) (f)))
+(defn- admission-refused?
+  "Whether `t` is a world's refusal to admit a host item: released, or a
+   frozen savepoint basis."
+  [t]
+  (or (released? t) (hs/condition? t :frozen)))
+
+(defn- await-done!
+  "JVM: waits until obligation `slot` is done. CLJS never waits."
+  [m slot]
+  #?(:clj (deref (if (= slot :T) (:t-done @m) (:w-done @m)))
+     :cljs nil))
+
+(defn- retire!
+  "A free caller leaves with throw `t` before its request completed: its
+   ticket :waiting -> :gone, so T reports a later throw. A ticket already
+   handed T's throw: that throw is the caller's."
+  [tk t]
+  (let [[old _] (swap-vals! tk #(if (= :waiting %) :gone %))]
+    (if (vector? old)
+      (do #?(:clj (when (instance? InterruptedException t) (.interrupt (Thread/currentThread))))
+          (throw (second old)))
+      (throw t))))
+
+(defn- call-claim!
+  "R4.4, a free caller (no gate, not in engine dispatch): claims in a host
+   item of `w` (`host-call!`), then waits until its obligation is done and
+   rethrows a throw T handed it. A world that admits no item (released,
+   complete: `w` nil) has the caller claim directly, so the runs happen on
+   its own stack (`after-gate!` at once)."
+  [m w kind]
+  (let [tk (atom :waiting)
+        slot (slot-of kind)]
+    (try
+      (if (nil? w)
+        (claim-obligation! m kind tk)
+        (try (engine/host-call! w #(claim-obligation! m kind tk))
+             (catch #?(:clj Throwable :cljs :default) t
+               (if (admission-refused? t) (claim-obligation! m kind tk) (throw t)))))
+      (await-done! m slot)
+      (catch #?(:clj Throwable :cljs :default) t (retire! tk t)))
+    (let [o @tk]
+      (when (vector? o) (reset! tk :taken) (throw (second o))))))
+
+(defn- send-claim!
+  "R4.3, a caller in engine dispatch: claims in an item sent to `w`
+   (`send-world!`) and returns at once. A world that admits no item
+   (released, complete: `w` nil) has it claim directly, its runs after
+   the gate it holds. Any other throw (a handoff after the enqueue)
+   propagates; the admitted item keeps the claim."
+  [m w kind]
+  (if (nil? w)
+    (claim-obligation! m kind nil)
+    (try (engine/send-world! w #(claim-obligation! m kind nil))
          (catch #?(:clj Throwable :cljs :default) t
-           (if (released? t) (f) (throw t))))
-    (f)))
-
-(defn- await-request!
-  "JVM: a caller that holds no gate, other than the teardown's own thread,
-   returns once the request has run: after the withdrawal (stop) or the
-   teardown (unmount), also when another caller runs it or it was held.
-   On CLJS only a reentrant caller can see a stop or teardown in flight."
-  [m kind]
-  #?(:clj (let [s @m]
-            (when-not (or (engine/processing-world)
-                          (identical? (:teardown-thread s) (Thread/currentThread)))
-              (deref (if (= kind :unmount) (:torn-down s) (:withdrawn s)))))
-     :cljs nil)
-  nil)
+           (if (admission-refused? t) (claim-obligation! m kind nil) (throw t))))))
 
 (defn- request-from-host!
-  "A stop or unmount from `stop!`/`unmount!`: claimed in the world's item,
-   then run outside any gate (`engine/after-gate!`: at once on a caller
-   that holds none). One that can no longer do anything (after a teardown
-   was claimed; a stop once stopped) takes no item: a cleanup of the
-   teardown may ask for it."
+  "A stop or unmount from `stop!`/`unmount!`, routed by the innermost
+   world this thread processes (R4)."
   [m kind]
-  (let [phase (:phase @m)]
-    (when-not (or (contains? #{:tearing-down :unmounted} phase)
-                  (and (= kind :stop) (= :stopped phase)))
-      (when-let [claim (in-world! m #(claim-request! m kind))]
-        (engine/after-gate! #(run-claim! m claim)))))
-  (await-request! m kind))
+  (let [w (world m)]
+    (if (and w (identical? w (engine/processing-world)))
+      ;; 1. inside the mount's world (its finalizer too): claim here, the
+      ;; runs follow its gate
+      (claim-obligation! m kind nil)
+      (do
+        ;; 2. a finalizer of another world: refused before any claim
+        (engine/refuse-in-finalizer!)
+        (cond
+          ;; a duplicate: its obligation exists
+          (get-in @m [:obs (slot-of kind)])
+          (when-not (engine/in-dispatch?) (await-done! m (slot-of kind)))
+          ;; 3. in engine dispatch: never waits
+          (engine/in-dispatch?) (send-claim! m w kind)
+          ;; 4. a free caller
+          :else (call-claim! m w kind)))))
+  nil)
 
 (defn stop!
-  "Ends the mount's updates and keeps its DOM: withdraws its observation.
-   Claimed under the world's gate, as `host-call!` (the JVM caller waits;
-   on CLJS a world that cannot run it at once refuses with
-   :not-synchronous), and run outside any gate. Asked for while the mount
-   runs user code (a ref, a cleanup), it is held until that code returns.
-   A caller that holds no gate returns (nil) once the withdrawal has run,
-   also when another caller's stop or teardown runs it or it was held. A
-   caller that holds a gate (user code of a world: a ref, a callback)
-   returns at once; its stop runs after that gate. On CLJS only such a
-   caller can see a stop in flight."
+  "Ends the mount's updates and keeps its DOM: withdraws its observation,
+   outside any gate. Asked for while the mount runs user code (a ref, a
+   cleanup), it runs when that code returns. Returns nil.
+
+   A caller that is not in engine dispatch, also one with only `with-world`
+   bound, returns once the withdrawal has run, also when another caller's
+   stop or unmount ran it: the JVM caller waits; on CLJS a world that
+   cannot run the request at once refuses with
+   :org.replikativ.spindel.core/invalid :not-synchronous. A caller in
+   engine dispatch (inside a world, a callback, a cleanup, an op start)
+   returns at once; the stop runs later. A finalizer of another world's
+   run is refused with :org.replikativ.spindel.core/invalid :finalizer."
   [mount]
   (request-from-host! (state-of mount) :stop))
 
 (defn unmount!
-  "Tears the mount down: its cleanups run and the container is cleared.
-   Claimed under the world's gate, as `host-call!` (the JVM caller waits;
-   on CLJS a world that cannot run it at once refuses with
-   :not-synchronous), and run once, outside any gate, by the caller that
-   claims it. Asked for while the mount runs user code, it is held until
-   that code returns. A caller that holds no gate returns (nil) once the
-   teardown is complete, also when another caller runs it or it was held;
-   a throw of the teardown reaches the caller that ran it. A caller that
-   holds a gate (user code of a world), or a cleanup of the teardown
-   itself, returns at once; its teardown runs after that gate. On CLJS only
-   such a caller can see a teardown in flight."
+  "Tears the mount down: withdraws its observation, then runs its cleanups
+   and clears the container, once, outside any gate. Asked for while the
+   mount runs user code, it runs when that code returns. Returns nil.
+
+   A caller that is not in engine dispatch, also one with only `with-world`
+   bound, returns once the teardown is complete, also when another caller
+   asked for it, and the discharge's throw reaches the caller whose request
+   started the teardown while it waits (otherwise it is logged). The JVM
+   caller waits; on CLJS a world that cannot run the request at once
+   refuses with :org.replikativ.spindel.core/invalid :not-synchronous. A
+   caller in engine dispatch (inside a world, a callback, a cleanup of
+   the teardown itself, an op start) returns at once; the teardown runs
+   later. A finalizer of another world's run is refused with
+   :org.replikativ.spindel.core/invalid :finalizer."
   [mount]
   (request-from-host! (state-of mount) :unmount))
 
@@ -914,7 +1020,7 @@
         (when (:unobserved? old) (u)))
       (catch #?(:clj Throwable :cljs :default) t
         (when-not (revoked? t) (log/error :render/observe-refused {:error t}))
-        (request! m :stop)))))
+        (claim-obligation! m :stop nil)))))
 
 (defn render!
   "Renders root handle `h` (a computation or source whose value is a vnode)
@@ -949,9 +1055,9 @@
          _ (when (= :stream (known-kind w h)) (throw (stream-refusal)))
          a (engine/in-world w h)
          m (atom {:anchor (aget ^objects w rw/W-ANCHOR)
-                  :withdrawn #?(:clj (promise) :cljs nil) :torn-down #?(:clj (promise) :cljs nil)
+                  :w-done #?(:clj (promise) :cljs nil) :t-done #?(:clj (promise) :cljs nil)
                   :root a :container container
-                  :phase :pending :request nil :busy false
+                  :phase :pending :obs nil :busy false
                   :current-vdom nil :store (cache/new-store)
                   :ledger {} :current {} :deferred [] :seq 0
                   :next nil :posted? false :restore-pending []

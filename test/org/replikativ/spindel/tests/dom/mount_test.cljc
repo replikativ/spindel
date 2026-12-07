@@ -5,7 +5,7 @@
    are withdrawn."
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing async]])
-            [org.replikativ.spindel.core :as core :refer [spin track]]
+            [org.replikativ.spindel.core :as core :refer [spin track #?(:clj offload)]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.dom.elements :as el]
@@ -225,26 +225,109 @@
                      (count (filter #(= :clear-container (:op %)) @log)))))))))
 
 #?(:clj
-   (deftest a-registration-of-a-retired-row-keeps-nothing
-     ;; a world-ref resolved after Rule R retired its row, registered by a
-     ;; queued host item of a non-inline world: the refusal stops the mount,
-     ;; which keeps neither the alias nor the world
-     (let [[ex q] (fx/manual-executor)
-           c (core/world {:inline? false :executor ex})
-           s (core/with-world c (core/signal (el/div "x")))
-           _ (fx/pump! q)
-           ref (core/world-ref s)
-           _ (core/release! s)
-           _ (fx/pump! q)
-           m (render/render! :container (core/resolve-ref c ref) (:discharge (mock/make-mock)) {:world c})
-           r (weak m :world)]
-       (fx/pump! q)
-       (is (= [:stopped nil nil] [(render/phase m) (:root @(.-state m)) (:unobserve @(.-state m))]))
-       (core/release-world! c)
-       (fx/pump! q)
-       (is (core/complete? c))
-       (is (collected? r) "the completed world is collectable while the mount is held")
-       (java.lang.ref.Reference/reachabilityFence m))))
+   (deftest a-refused-registration-of-a-resolved-ref-keeps-nothing
+     ;; a world-ref resolved to an alias whose kind render! cannot know,
+     ;; registered by a queued host item of a non-inline world: the refusal
+     ;; stops the mount, which keeps neither the alias nor the world
+     (doseq [[label root!] [[:row-retired-before-resolve
+                             (fn [c q] (let [s (core/with-world c (core/signal (el/div "x")))]
+                                         (fx/pump! q)
+                                         (let [ref (core/world-ref s)]
+                                           (core/release! s)
+                                           (fx/pump! q)
+                                           (core/resolve-ref c ref))))]
+                            [:stream-of-a-pending-ref
+                             (fn [c _] (let [s (core/with-world c (core/stream))]
+                                         (core/resolve-ref c (core/world-ref s))))]]]
+       (testing label
+         (let [[ex q] (fx/manual-executor)
+               c (core/world {:inline? false :executor ex})
+               m (render/render! :container (root! c q) (:discharge (mock/make-mock)) {:world c})
+               r (weak m :world)]
+           (fx/pump! q)
+           (is (= [:stopped nil nil] [(render/phase m) (:root @(.-state m)) (:unobserve @(.-state m))]))
+           (core/release-world! c)
+           (fx/pump! q)
+           (is (core/complete? c))
+           (is (collected? r) "the completed world is collectable while the mount is held")
+           (java.lang.ref.Reference/reachabilityFence m))))))
+
+(defn- finalizer-request
+  "Calls `(request! m)` in a finalizer of a task of world `w`: :returned,
+   or the reason of its refusal."
+  [env w request! m]
+  (let [seen (atom ::none)]
+    (fx/read! env (core/with-world w
+                    (core/task (try 1
+                                    (finally
+                                      (reset! seen (try (request! m) :returned
+                                                        (catch #?(:clj Exception :cljs :default) e
+                                                          (:reason (ex-data e))))))))))
+    @seen))
+
+(defn- other-world [] (core/world #?(:clj {} :cljs {:slice-ms 0})))
+
+(deftest a-request-is-routed-by-its-caller
+  ;; R4: inside the mount's world it is claimed there and runs after the
+  ;; gate; a finalizer of another world is refused before any claim; a
+  ;; free caller, also one with only with-world bound, waits; a caller in
+  ;; engine dispatch never waits (a direct :pool runs the offload fn
+  ;; inline, in dispatch: waiting there would stop the world's executor)
+  (fx/each-world
+   (fn [env]
+     (doseq [[label run! expected]
+             (cond-> [[:free-with-world-bound
+                       (fn [m] (fx/call! env #(core/with-world (:w env) (render/unmount! m) (render/phase m))))
+                       [:unmounted :unmounted]]
+                      [:own-finalizer
+                       (fn [m] (finalizer-request env (:w env) render/unmount! m))
+                       [:returned :unmounted]]
+                      [:another-worlds-finalizer
+                       (fn [m] (let [o (other-world)]
+                                 (try (finalizer-request env o render/unmount! m)
+                                      (finally (core/release-world! o)))))
+                       [:finalizer :mounted]]]
+               #?@(:clj [true (conj [:direct-pool-offload
+                                     (fn [m] (let [inline (reify java.util.concurrent.Executor (execute [_ r] (.run ^Runnable r)))]
+                                               (fx/read! env (core/task (offload (fn [] (render/unmount! m) :returned) {:pool inline})))))
+                                     [:returned :unmounted]]
+                                    [:another-worlds-finalizer-after-completion
+                                     (fn [m] (complete! (aget ^objects (:anchor @(.-state m)) 0))
+                                       (let [o (other-world)]
+                                         (try (finalizer-request env o render/unmount! m)
+                                              (finally (core/release-world! o)))))
+                                     [:finalizer :stopped]])]))]
+       (testing label
+         (let [w (if (= label :another-worlds-finalizer-after-completion) (core/world) (:w env))
+               m (core/with-world w (fx/render! env (spin (el/div "x"))))
+               r (run! m)]
+           (fx/settle! env)
+           (is (= expected [r (render/phase m)]))
+           (fx/unmount! env m)
+           (when-not (or (identical? w (:w env)) (core/complete? w)) (core/release-world! w))))))))
+
+#?(:clj
+   (deftest an-interrupted-caller-leaves-the-teardown-to-its-item
+     ;; R4.4: the waiting caller's ticket is retired, so the discharge's
+     ;; later throw is reported, never handed to a caller that left
+     (fx/with-world
+       {:inline? false :budget 8}
+       (fn [env]
+         (let [m (fx/render! env (spin (el/div "x")))
+               d (:discharge (:mock env))
+               ^java.util.concurrent.BlockingQueue q (:q env)
+               caught (promise)
+               t (Thread. #(deliver caught (try (render/unmount! m) :returned
+                                                (catch Throwable e (class e)))))]
+           (mock/fail-when! d #(= :clear-container (:op %)))
+           (.start t)
+           ;; the request's item is queued; nothing runs it before the pump
+           (loop [n 0] (when (and (.isEmpty q) (< n 2000)) (Thread/sleep 1) (recur (inc n))))
+           (.interrupt t)
+           (is (= InterruptedException (deref caught fx/wait-ms :stuck)))
+           (fx/settle! env)
+           (mock/fail-when! d nil)
+           (is (= :unmounted (render/phase m)) "the item claimed, and the teardown ran"))))))
 
 #?(:clj
    (deftest teardown-runs-user-code-holding-no-lock
@@ -296,11 +379,15 @@
                      (js/setTimeout
                       (fn []
                         (is (= [:mounted [[:div {} "x"]]] [(render/phase m) (shown)]) "the mount is unchanged")
-                        ;; once the world completed, unmount! runs on the caller
+                        ;; once the world completed, unmount! claims on the
+                        ;; caller; a callback is in engine dispatch, so the
+                        ;; teardown runs after it, never waited for
                         (core/on-complete w (fn []
                                               (render/unmount! m)
-                                              (is (= :unmounted (render/phase m)))
-                                              (done)))
+                                              (js/setTimeout (fn []
+                                                               (is (= :unmounted (render/phase m)))
+                                                               (done))
+                                                             0)))
                         (core/release-world! w))
                       0))
                    (js/setTimeout #(step (inc n)) 0)))
