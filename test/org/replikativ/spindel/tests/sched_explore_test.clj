@@ -833,7 +833,6 @@
   [redefs sc]
   `(first (:violations (:failure (explore-with (fn [] ~redefs) ~sc)))))
 
-
 (defn- split-announce
   "Defect (r12): the announcement as a read, then a plain write; a
    registration between the two is lost."
@@ -938,7 +937,7 @@
                           (reset! held [g run o])
                           (.lock g)
                           (try (@#'sched/with-mutex run o [:m-lock :m-unlock]
-                                (fn [] (loop [] (sched/yield! :spin) (recur))))
+                                                    (fn [] (loop [] (sched/yield! :spin) (recur))))
                                (finally (.unlock g)))))]}
            (sched/replay-chooser []) {:max-steps 500})
         [^java.util.concurrent.locks.ReentrantLock g run o] @held]

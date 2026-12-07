@@ -320,31 +320,31 @@
    then woken by it."
   [run nm f daemon?]
   (locking (:reg run)
-   (when-not (aborted? run)
-    (let [t {:idx (count @(:threads run)) :name nm :sem (Semaphore. 0)
-             :st (volatile! {:status :ready :label :start}) :daemon? daemon?
+    (when-not (aborted? run)
+      (let [t {:idx (count @(:threads run)) :name nm :sem (Semaphore. 0)
+               :st (volatile! {:status :ready :label :start}) :daemon? daemon?
              ;; an interrupt sent to this thread and recorded by `park!`,
              ;; not yet observed by a managed wait
-             :intr (volatile! false)
-             :th (volatile! nil)
+               :intr (volatile! false)
+               :th (volatile! nil)
              ;; deferred steps once the run is abandoned (`unwind?`)
-             :grace (volatile! 0)}
-          th (Thread. ^Runnable
-                      (fn []
-                        (.set tl (object-array [run t]))
-                        (park! t)
-                        (try
-                          (when-not (aborted? run) (f))
-                          (catch Throwable e
-                            (when-not (or (identical? e abort-error) (aborted? run))
-                              (vswap! (:violations run) conj [:thread-threw nm e])))
-                          (finally (finish! run t))))
-                      (str "sched-" nm))]
-      (.setDaemon th true)
-      (vreset! (:th t) th)
-      (vswap! (:threads run) conj (assoc t :thread th))
-      (.start th)
-      t))))
+               :grace (volatile! 0)}
+            th (Thread. ^Runnable
+                (fn []
+                  (.set tl (object-array [run t]))
+                  (park! t)
+                  (try
+                    (when-not (aborted? run) (f))
+                    (catch Throwable e
+                      (when-not (or (identical? e abort-error) (aborted? run))
+                        (vswap! (:violations run) conj [:thread-threw nm e])))
+                    (finally (finish! run t))))
+                        (str "sched-" nm))]
+        (.setDaemon th true)
+        (vreset! (:th t) th)
+        (vswap! (:threads run) conj (assoc t :thread th))
+        (.start th)
+        t))))
 
 ;; ---------------------------------------------------------------------------
 ;; Managed primitives
@@ -796,47 +796,47 @@
                       (vreset! torn true)
                       (try (abort! run)
                            (finally (vreset! taint (taint! run label @outcome))))))]
-   (try
-    (vswap! (:monitors run) conj lt-monitor)
-    (wake! (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false))
-    (let [res (loop [last-steps -1 since (System/currentTimeMillis)]
-                (let [o (deref (:outcome run) 200 nil)
-                      steps @(:steps run)
-                      now (System/currentTimeMillis)]
-                  (cond o o
-                        (> (long steps) (long max-steps)) {:outcome :livelock :steps steps}
-                        (stop? opts) {:outcome :timeout :steps steps}
-                        (not= steps last-steps) (recur steps now)
-                        (> (- now since) stall-ms)
-                        {:outcome :stuck :stacks (stacks run)}
-                        :else (recur last-steps since))))
-          stuck-stacks (:stacks res)]
-      (vreset! outcome (:outcome res))
-      (teardown!)
-      (let [taint @taint
-            results @(:results run)
-            checked (when (= :complete (:outcome res))
-                      (try (seq ((:check scenario (constantly nil))
-                                 (let [c @(:ctx run)] (if (map? c) (assoc c :events @(:events run)) c))
-                                 results))
-                           (catch Throwable t [[:check-threw t]])))
-            threw (for [[i [tag t]] results :when (= :threw tag)
-                        :when (not ((:allowed-throw scenario (constantly false)) t))]
-                    [:main-threw i t])
-            vs (vec (concat (when (#{:deadlock :setup-deadlock :stuck :livelock :timeout} (:outcome res))
-                              [(dissoc res :stacks)])
-                            @(:violations run) taint threw checked))]
-        (cond-> {:outcome (:outcome res)
-                 :violations vs
-                 :schedule (mapv :c @(:choices run))
-                 :choices @(:choices run)
-                 :names (into {} (map (juxt :idx :name)) @(:threads run))
-                 :trace @(:trace run)
-                 :reports @(:reports run)
-                 :counts (into {} (:counts run))
-                 :steps @(:steps run)}
-          stuck-stacks (assoc :stacks stuck-stacks))))
-    (finally (teardown!)))))
+    (try
+      (vswap! (:monitors run) conj lt-monitor)
+      (wake! (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false))
+      (let [res (loop [last-steps -1 since (System/currentTimeMillis)]
+                  (let [o (deref (:outcome run) 200 nil)
+                        steps @(:steps run)
+                        now (System/currentTimeMillis)]
+                    (cond o o
+                          (> (long steps) (long max-steps)) {:outcome :livelock :steps steps}
+                          (stop? opts) {:outcome :timeout :steps steps}
+                          (not= steps last-steps) (recur steps now)
+                          (> (- now since) stall-ms)
+                          {:outcome :stuck :stacks (stacks run)}
+                          :else (recur last-steps since))))
+            stuck-stacks (:stacks res)]
+        (vreset! outcome (:outcome res))
+        (teardown!)
+        (let [taint @taint
+              results @(:results run)
+              checked (when (= :complete (:outcome res))
+                        (try (seq ((:check scenario (constantly nil))
+                                   (let [c @(:ctx run)] (if (map? c) (assoc c :events @(:events run)) c))
+                                   results))
+                             (catch Throwable t [[:check-threw t]])))
+              threw (for [[i [tag t]] results :when (= :threw tag)
+                          :when (not ((:allowed-throw scenario (constantly false)) t))]
+                      [:main-threw i t])
+              vs (vec (concat (when (#{:deadlock :setup-deadlock :stuck :livelock :timeout} (:outcome res))
+                                [(dissoc res :stacks)])
+                              @(:violations run) taint threw checked))]
+          (cond-> {:outcome (:outcome res)
+                   :violations vs
+                   :schedule (mapv :c @(:choices run))
+                   :choices @(:choices run)
+                   :names (into {} (map (juxt :idx :name)) @(:threads run))
+                   :trace @(:trace run)
+                   :reports @(:reports run)
+                   :counts (into {} (:counts run))
+                   :steps @(:steps run)}
+            stuck-stacks (assoc :stacks stuck-stacks))))
+      (finally (teardown!)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Strategies
