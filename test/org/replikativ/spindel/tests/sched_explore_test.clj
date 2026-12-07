@@ -244,6 +244,70 @@
               (conj [:host (res 1) :runs @outer])
               (not= @outer @ran) (conj [:nested-runs @ran :outer @outer])))})
 
+(defn late-registration-scenario
+  "User callbacks delivered at once at registration (the event already
+   happened), registered inside an item of a world X: each must run after
+   X's gate, never under it, since each waits for an item it queues in X.
+   - on-cancel!: an await-op start in A waits until it is cancelled (an
+     early hook tells it), then registers a late hook from an item of B1
+     (`host-call!` B1 from the start);
+   - on-joined of a task whose world completed (its anchor cleared),
+     registered from an item of B2;
+   - observe-close! of a close whose report is published, registered from
+     an item of B3.
+   t1 releases A (cancelling the op) and awaits its completion; t2 and t3
+   register the on-joined and observe-close! callbacks. No deadlock; each
+   callback runs once, with `holding-gate?` nil, and gets its item."
+  [workers]
+  {:mode :delay
+   :setup (fn []
+            (let [seen (atom [])
+                  holding-gate? @#'engine/holding-gate?
+                  late (fn [path x]
+                         (fn [& _]
+                           (swap! seen conj [path :gate (holding-gate?)])
+                           (let [p (promise)]
+                             (engine/send-world! x #(deliver p true))
+                             (deref p))
+                           (swap! seen conj [path :done])))
+                  [b1 b2 b3] (repeatedly 3 #(world workers))
+                  ;; a task of a world that completed: its anchor is cleared
+                  w (world workers)
+                  h (core/with-world w (core/task 1))
+                  _ (engine/await-joined h)
+                  _ (engine/release-world! w)
+                  _ (engine/await-complete w)
+                  ;; a close whose report is published
+                  o (world workers)
+                  c (engine/fork! o)
+                  op (engine/close-world! o c)
+                  _ (engine/await-complete c)
+                  ;; an await-op whose start waits until cancelled, then
+                  ;; registers a late hook from an item of B1
+                  a (world workers)
+                  t (core/with-world a
+                      (core/task
+                       (core/await-op
+                        (fn [_resolve reject]
+                          (let [cancelled (promise)]
+                            (engine/on-cancel! #(deliver cancelled true))
+                            (deref cancelled)
+                            (engine/host-call! b1 (fn [] (engine/on-cancel! (late :on-cancel b1)) nil))
+                            (reject (ex-info "cancelled" {})))))))]
+              {:a a :t t :b2 b2 :b3 b3 :h h :op op :seen seen :late late}))
+   :threads [(fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))
+             (fn [{:keys [b2 h late]}] (engine/host! b2 (fn [] (core/on-joined h (late :on-joined b2)) nil)) nil)
+             (fn [{:keys [b3 op late]}] (engine/host! b3 (fn [] (engine/observe-close! op (late :observe-close b3)) nil)) nil)]
+   :check (fn [{:keys [seen]} res]
+            (let [s @seen]
+              (cond-> []
+                (not= [:ok true] (res 0)) (conj [:await-complete (res 0)])
+                :always
+                (into (for [path [:on-cancel :on-joined :observe-close]
+                            :let [mine (filter #(= path (first %)) s)]
+                            :when (not= [[path :gate nil] [path :done]] (vec mine))]
+                        [:late-callback path (vec mine)])))))})
+
 (defn lanes-scenario
   "After-gate lanes: an item of A queues a send to B (engine lane: B's
    handoff) and a user callback (action lane) that waits for B's item. The
@@ -440,6 +504,7 @@
    :release-rejecting (release-scenario :reject [:host :send])
    :two (two-world-scenario nil)
    :two-1w (two-world-scenario 1)
+   :late-registration (late-registration-scenario nil)
    :lanes (lanes-scenario nil)
    :lanes-1w (lanes-scenario 1)
    :release-queue-then-throw (assoc (release-scenario :queue-then-throw [:host :send]) :mode :delay)
@@ -495,6 +560,7 @@
 (defclean :release-rejecting)
 (defclean :two)
 (defclean :two-1w)
+(defclean :late-registration)
 (defclean :lanes)
 (defclean :lanes-1w)
 (defclean :release-queue-then-throw)
