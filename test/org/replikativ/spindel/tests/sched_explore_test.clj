@@ -853,7 +853,9 @@
    the registering world's executor instead of its unlock batch."
   [on-joined0]
   (fn [h cb]
-    (if-let [x (and (@#'engine/let-go-handle? h) (engine/processing-world))]
+    ;; the handle of a completed world (its anchor cleared), registered
+    ;; inside a world's item
+    (if-let [x (and (nil? (engine/anchor-world h)) (engine/processing-world))]
       (on-joined0 h (fn [] (.execute ^java.util.concurrent.Executor (aget ^objects x rw/W-EXEC) cb)))
       (on-joined0 h cb))))
 

@@ -159,7 +159,7 @@
              t (task [(await d) (core/take! mb)])]
          (is (true? (d :first)) "the first delivery wins")
          (is (false? (d :second)) "later ones do not")
-         (is (nil? (mb :msg)))
+         (is (true? (mb :msg)) "a post's status")
          (is (= [:ok [:first :msg]] (outcome t))))))))
 
 (deftest semaphores-have-a-maximum
@@ -170,8 +170,8 @@
        (let [s (core/semaphore 1)]
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
          (core/release-permit! s)
-         (is (= :over-release (:reason (try (core/release-permit! s) nil (catch Exception e (ex-data e)))))
-             "a release at the maximum is refused and throws")
+         (is (false? (core/release-permit! s)) "a release at the maximum is refused (Q9)")
+         (is (= [:release :over-release] ((juxt (comp first :item) :reason) (last (verify/log w)))))
          (is (= 1 (core/permits s)))
          (is (= [:ok :acquired] (outcome (task (core/acquire! s)))))
          (is (= :pending (core/value (task (core/acquire! s)) 100 :pending))

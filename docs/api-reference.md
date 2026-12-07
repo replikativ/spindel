@@ -16,7 +16,7 @@ It covers worlds, reactive computation and suspension, sequences, combinators an
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
-| `release-world!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. |
+| `release-world!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. An `on-complete` callback runs after the gate on the unlocking thread; it must not wait for a host thread to make progress, but may wait for engine progress (engine spec §5.0, callback threads). |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
@@ -30,12 +30,14 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `task`, `task-with`, `with-scope` | Start an eager one-shot task, optionally with options, or give child tasks a lexical lifetime. |
 | `cancel-task!`, `on-joined`, `await-joined` | Request task cancellation or wait for retirement. `await-joined` is JVM host-only. |
 | `signal`, `write!`, `swap-deltas!` | Create a source, replace its value, or update it with explicit deltas. |
-| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks and is JVM host-only. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. |
+| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks and is JVM host-only. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. Their callbacks run under the world's gate and must not block (engine spec §5.0, callback threads). |
 | `pin!`, `unpin!`, `release!` | Add or remove explicit retention for a row, or release a handle. |
 | `deferred`, `deliver!` | Settle a one-shot result that a body can await. |
 | `mailbox`, `post!`, `take!` | Post and consume messages. `take!` is a body effect. |
 | `semaphore`, `release-permit!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
+
+`write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`, `release-permit!`, `detach!` and `activate!` are commands. Admission errors (a released handle or world, a sealed world, the wrong kind on a bound handle, a handle of another family: `::sp/invalid :lineage`) throw at the call; nothing was submitted. Otherwise the call returns its status: `true` committed during the call, `false` refused during the call with no state change (a second `deliver!`, a release at the maximum, an append to a closed stream, a handle released or of another world's lineage by the time the item ran), `nil` submitted but decided later or by another thread. Never resubmit on `nil`; to learn the outcome, issue the command from an item of the target world (`send-world!` or, on the JVM, `host-call!`), where it decides inline. Invoking a deferred or mailbox returns `deliver!`'s or `post!`'s status. `reset!` and `swap!` on a signal or cell cannot return a status: they return the value, and a refusal decided during the call throws its condition (`::sp/released`, `::sp/sealed`, `::sp/closed`, or `::sp/invalid` with `:reason` `:lineage`, `:unbound`, `:removed` or `:kind`, the operation as `:op`, the row as `:row` and, with verification on, the probe's `:evidence`). A queued `reset!` returns the value and is decided as `write!` is (a refused journal entry, no throw). On the JVM `swap!` returns the new value, so it waits for its decision and throws any refusal, whether decided during the call or by another thread while it waits (journaled once). The updater runs only after the probe accepted and the source is open; the write is then decided against the world as the updater left it, so an updater that seals the world gets `::sp/sealed`. `compare-and-set!` returns false on any refusal. A bare `swap!` on CLJS needs a synchronous answer: on a world that is not inline it throws `::sp/invalid :not-synchronous` and never applies. See [engine spec §4.3](engine-spec.md#43-source-kinds-and-host-operations).
 
 See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](effects.md) and [Atoms](atoms.md).
 
@@ -121,7 +123,7 @@ Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the mes
 |---|---|---|
 | `::sp/cancelled` | A run, task or demand was cancelled. `cancelled?` is true for every reason. | `:reason`: `::sp/cancelled`, `::sp/abandoned` (savepoint `abandon!`/`dispose!`), or an application's own |
 | `::sp/closed` | The source is closed. | — |
-| `::sp/released` | The world, or the handle, is released. | — (`fork!`'s unpublished child adds `:child`) |
+| `::sp/released` | The world, or the handle, is released. A handle is checked for release only after its family: every operation on a handle of another family than the world it acts on fails `::sp/invalid :lineage`, released or not. | — (`fork!`'s unpublished child adds `:child`) |
 | `::sp/sealed` | A host change or admission to a sealed world. | — |
 | `::sp/forked` | The resource or wait has no counterpart in this fork. | `:fork-local?`: `true` only for a wait on a task retired as fork-local |
 | `::sp/unborn` | A host operation on an instance before `activate!`. | — |
@@ -131,7 +133,7 @@ Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the mes
 
 `savepoint` session refusals have `:type` `::savepoint/not-pending`, `::savepoint/session-closing`, `::savepoint/session-exists` or `::savepoint/already-started` and an `:operation`; `trace` has `::trace/duplicate-address` and `::trace/no-anchor` with an `:address`.
 
-The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :over-release :invariant :stream-id :partition-size :window`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
+The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :unbound :removed :kind :invariant :stream-id :partition-size :window`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
 
 ## Library namespaces
 

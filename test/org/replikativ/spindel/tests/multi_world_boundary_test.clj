@@ -20,7 +20,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.impl.engine :as engine]
-            [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.core :as core :refer [task await-op]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -86,7 +86,8 @@
           left (core/fork! r)
           s (core/with-world left (core/signal 0))
           right (core/fork! r)]
-      (is (= :lineage (in-body right (core/write! s 1))) "control: writes check lineage")
+      (is (false? (core/value (core/with-world right (task (core/write! s 1))) 3000 ::timeout))
+          "control: writes check lineage (a command refused in its item, §4.4)")
       (is (= :lineage (in-body right (add-watch s ::k (fn [& _])))))
       (is (= :lineage (in-body right (remove-watch s ::k)))))))
 
@@ -509,7 +510,9 @@
             s (core/with-world r (core/signal 0))
             c (core/fork! r {:owner r})
             hc (core/in-world c s)]
-        (is (= 1 (release-after-admission c #(core/write! hc 1))))
+        ;; the command's status (§4.4): refused during the call when the
+        ;; caller ran the item, undecided (nil) when another drainer did
+        (is (= (if inline? false nil) (release-after-admission c #(core/write! hc 1))))
         (is (= [[:write (row-id s)]] (mapv #(vec (take 2 (:item %))) (refused-entries c :write))))
         (is (= 0 (core/value s 1000 ::timeout)))))))
 
@@ -606,7 +609,8 @@
       (reset! s-call (future (reset! s-thread (Thread/currentThread)) (core/write! hc 1)))
       (is (deref s-admitted 5000 false) "S passed admission")
       (core/release-world! c)
-      (is (= 1 (deref @s-call 5000 ::timeout)))
+      ;; the write's status (§4.4): never committed (refused in its item)
+      (is (contains? #{false nil} (deref @s-call 5000 ::timeout)))
       (do
         (is (not @close-armed) "the close was forced")
         ;; the next turn drains S's item and tries again
@@ -1096,6 +1100,198 @@
         (is (true? @hooked) "the late registration ran right after the announcement")
         (is (true? (deref observer-saw 10000 ::none)) "the observer saw the late callback delivered")
         (is (true? (deref late 5000 false)))))))
+
+(deftest an-owner-s-completion-is-announced-after-its-owned-worlds
+  ;; A owns a born child C. A is released on one thread; C's publisher
+  ;; pauses right after it acknowledged A, while another drainer completes
+  ;; A. A waiter of A that returns sees C complete: an owner's completion
+  ;; is announced only after its owned worlds' (structured completion).
+  (let [a (core/world)
+        c (core/fork! a {:owner a})
+        orig-publish @#'engine/publish-close-outcome!
+        orig-kid-done @#'engine/kid-done!
+        c-publisher (atom nil)
+        paused (promise) go (promise)]
+    (with-redefs [engine/publish-close-outcome! (fn [state report owner-token w]
+                                                  (when (identical? w c) (reset! c-publisher (Thread/currentThread)))
+                                                  (orig-publish state report owner-token w))
+                  engine/kid-done! (fn [t reason async?]
+                                     (let [r (orig-kid-done t reason async?)]
+                                       (when (identical? (Thread/currentThread) @c-publisher)
+                                         (reset! c-publisher nil)
+                                         (deliver paused true)
+                                         ;; held until the test releases it
+                                         @go)
+                                       r))]
+      (try
+        (let [releasing (future (core/release-world! a))
+              waiter (future (let [r (core/await-complete a 30000 ::timeout)]
+                               [r (core/complete? c)]))]
+          (is (deref paused 30000 false) "C's publisher paused right after acknowledging A")
+          (is (= [true true] (deref waiter 30000 ::hung)) "A announced: C is complete")
+          (deliver go true)
+          (deref releasing 30000 nil)
+          (is (core/complete? c)))
+        (finally (deliver go true))))))
+
+(deftest a-callback-may-wait-for-engine-progress-on-a-blocked-submitter
+  ;; The callback-threads contract (spec §5.0), allowed case: t1 is inside
+  ;; a blocking value on A when t2's host item on A queues behind it; that
+  ;; item's after-gate action runs on t1, which combined inline, and waits
+  ;; there for engine progress: a host-call! reply of B, whose gate is held
+  ;; until t1 waits for that reply, and the completion of D, released only
+  ;; once the wait is registered. Both arrive, and t1's value returns.
+  (let [a (core/world)
+        b (core/world)
+        d (core/world)
+        s (core/with-world a (core/signal 1))
+        op (closed-operation)
+        b-held (promise) b-go (promise)
+        orig-result @#'engine/debtor-result
+        armed (atom false)
+        t1 (promise)
+        cb-result (promise)
+        ;; one consistent snapshot: t1 parked in host-call!'s reply wait (the
+        ;; promise deref host-call-for! makes), state and stack from one
+        ;; ThreadInfo
+        in-reply-wait? (fn []
+                         (when-let [ti (.getThreadInfo (java.lang.management.ManagementFactory/getThreadMXBean)
+                                                       (.getId ^Thread @t1) 64)]
+                           (let [st (.getStackTrace ti)
+                                 i (first (keep-indexed (fn [i ^StackTraceElement f]
+                                                          (when (re-find #"host_call_for_BANG_" (.getClassName f)) i))
+                                                        st))]
+                             (and (#{Thread$State/WAITING Thread$State/TIMED_WAITING} (.getThreadState ti))
+                                  i (pos? i)
+                                  (= "clojure.core$deref" (.getClassName ^StackTraceElement (aget st (dec i))))))))]
+    (try
+      (future (engine/host! b (fn [] (deliver b-held true) @b-go nil)))
+      (is (deref b-held 30000 false) "B's gate is held")
+      (with-redefs [engine/debtor-result
+                    (fn [x]
+                      (when (compare-and-set! armed true false)
+                        (future (engine/host! a (fn []
+                                                  (core/observe-close!
+                                                   op (fn [_]
+                                                        (deliver cb-result
+                                                                 [(identical? (Thread/currentThread) @t1)
+                                                                  (core/host-call! b (fn [] :b-reply))
+                                                                  (core/await-complete d 30000 ::timeout)])))
+                                                  nil)))
+                        (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS))))))
+                      (orig-result x))]
+        (reset! armed true)
+        (let [v (future (deliver t1 (Thread/currentThread)) (core/value s 30000 ::timeout))]
+          (is (within-5s in-reply-wait?) "the action waits for B's reply on t1")
+          (deliver b-go true)
+          (is (within-5s #(seq @(aget ^objects d (int rw/W-COMPLETE-SUBS))))
+              "the action's await-complete of D is registered")
+          (core/release-world! d)
+          (is (= 1 (deref v 30000 ::hung)) "t1's value returned")
+          (is (= [true :b-reply true] (deref cb-result 30000 ::none))
+              "the action ran on t1 and got its engine progress")))
+      (finally (deliver b-go true)))))
+
+(deftest a-registration-delivered-at-once-never-runs-under-a-gate
+  ;; Spec §5.0: a registration whose event is past (on-joined of a task
+  ;; whose world completed, observe-close! of a published report, on-cancel!
+  ;; on a cancelled op) is delivered at registration: inside a gate as an
+  ;; after-gate action of that gate, outside any gate synchronously. Every
+  ;; gate release takes its batch, also a merge's second gate.
+  (let [holding-gate? @#'engine/holding-gate?
+        w (core/world)
+        h (core/with-world w (task 1))
+        _ (is (true? (core/await-joined h 30000 ::timeout)))
+        _ (core/release-world! w)
+        _ (is (true? (core/await-complete w 30000 ::timeout)))
+        op (closed-operation)
+        x (core/world)
+        late (fn [register!]
+               (let [in-item (promise) outside (atom nil)]
+                 (engine/host! x (fn [] (register! #(deliver in-item (boolean (holding-gate?)))) nil))
+                 (register! #(reset! outside (Thread/currentThread)))
+                 [(deref in-item 30000 ::none) (identical? (Thread/currentThread) @outside)]))]
+    (is (= [false true] (late #(core/on-joined h %))) "on-joined")
+    (is (= [false true] (late (fn [cb] (core/observe-close! op (fn [_] (cb)))))) "observe-close!")
+    (testing "observe-close! from an item of the child under a merge's second gate"
+      ;; the parent's merge watch enters the child: the observer is in the
+      ;; child's batch, taken at its gate's release and run by the merge's
+      ;; caller after the parent's gate, before merge! returns
+      (let [parent (core/world)
+            s (core/with-world parent (core/signal :old))
+            child (core/fork! parent {:mergeable? true})
+            seen (promise) returned (atom false)]
+        (core/write! (core/in-world child s) :new)
+        (core/seal! child)
+        (add-watch s ::merge
+                   (fn [_ _ _ _]
+                     (engine/host! child #(core/observe-close!
+                                           op (fn [_] (deliver seen [(boolean (holding-gate?))
+                                                                     (Thread/currentThread) @returned]))))))
+        (is (true? (core/merge! parent child)))
+        (reset! returned true)
+        (is (= [false (Thread/currentThread) false] (deref seen 30000 ::none)))))
+    (testing "on-cancel! on a cancelled op, from an item the start reached inline"
+      ;; the hook throws and so does the op's *err*: its pending count ends
+      (let [a (core/world) b (core/world)
+            started (promise) go (promise) hook (promise)
+            err (proxy [java.io.Writer] []
+                  (write ([_] (throw (java.io.IOException. "closed")))
+                    ([_ _ _] (throw (java.io.IOException. "closed"))))
+                  (flush [] (throw (java.io.IOException. "closed")))
+                  (close [] nil))
+            t (binding [*err* err]
+                (core/with-world a (task (await-op (fn [res _]
+                                                     (deliver started true)
+                                                     @go
+                                                     (core/host-call! b (fn []
+                                                                          (core/on-cancel! (fn []
+                                                                                             (Thread/sleep 100)
+                                                                                             (deliver hook (boolean (holding-gate?)))
+                                                                                             (throw (ex-info "hook" {}))))
+                                                                          nil))
+                                                     (res :x))))))]
+        (try
+          (is (deref started 30000 false))
+          (core/cancel-task! t)
+          (deliver go true)
+          (core/release-world! a)
+          (is (true? (core/await-complete a 30000 ::timeout)))
+          (is (realized? hook) "A's completion waited for the deferred hook")
+          (is (false? (deref hook 30000 ::none)) "the hook ran after B's gate")
+          (finally (deliver go true)))))
+    (testing "a cancel hook whose submission is queued and then throws runs once"
+      ;; the executor accepts the start, queues the first hook and throws
+      ;; IllegalStateException, then accepts the second: each hook runs once
+      ;; (the fallback or the queued run, never both) and the op joins
+      (let [armed (atom true) queued-ran (promise)
+            ex (reify java.util.concurrent.Executor
+                 (execute [_ r]
+                   (if (and (some #(re-find #"op_cancel" (.getClassName ^StackTraceElement %))
+                                  (.getStackTrace (Thread/currentThread)))
+                            (compare-and-set! armed true false))
+                     (do (Thread/startVirtualThread
+                          (fn [] (Thread/sleep 50) (try (.run ^Runnable r) (finally (deliver queued-ran true)))))
+                         (throw (IllegalStateException. "queued, then threw")))
+                     (Thread/startVirtualThread ^Runnable r))))
+            a (core/world {:executor ex})
+            runs [(atom 0) (atom 0)]
+            started (promise) go (promise)
+            t (core/with-world a (task (await-op (fn [res _]
+                                                   (core/on-cancel! #(swap! (runs 0) inc))
+                                                   (core/on-cancel! #(swap! (runs 1) inc))
+                                                   (deliver started true)
+                                                   @go
+                                                   (res :x)))))]
+        (try
+          (is (deref started 30000 false))
+          (core/cancel-task! t)
+          (deliver go true)
+          (core/release-world! a)
+          (is (true? (core/await-complete a 30000 ::timeout)))
+          (is (deref queued-ran 30000 false))
+          (is (= [false 1 1] [@armed @(runs 0) @(runs 1)]))
+          (finally (deliver go true)))))))
 
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every
