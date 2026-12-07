@@ -64,12 +64,10 @@
        (run! #(deref % 1000 ::timeout) [op1 op2])
        (is (true? (core/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
-       ;; T21 first: the write's item decides world shut before it looks at
-       ;; the handle object `release!` invalidated meanwhile (A3), so it is
-       ;; an ordinary refusal with its journal entry (the API cut's command
-       ;; order: world shut, then the handle)
-       (is (= [[:release-world true] [:write false] [:spawn-top false] [:handle-drop false]]
-              (mapv (juxt (comp first :item) :accepted)
+       ;; §4.4: the world-shut check comes first, so the write (through the
+       ;; handle object `release!` invalidated meanwhile) is refused :released
+       (is (= [[:release-world true nil] [:write false :released] [:spawn-top false nil] [:handle-drop false nil]]
+              (mapv (juxt (comp first :item) :accepted :reason)
                     (drop-while #(not= :release-world (first (:item %))) (verify/log w)))))))))
 
 (deftest a-blocked-chain-deeper-than-64

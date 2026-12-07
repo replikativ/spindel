@@ -115,9 +115,13 @@
 
 (defn- on-rev!
   "Calls `(f :ok)` once `(kind @rev)` reaches `n`, at once when it has;
-   `(f ::unmounted)` when the mount is torn down first."
+   `(f ::unmounted)` when the mount is torn down first. Every delivery
+   path, the immediate ones too, claims the registration first (§4.3): at
+   most one invocation."
   [rev kind n f]
-  (let [[old _] (swap-vals! rev (fn [r]
+  (let [claim (atom false)
+        f (fn [x] (when (compare-and-set! claim false true) (f x)))
+        [old _] (swap-vals! rev (fn [r]
                                   (if (or (::closed r) (>= (get r kind 0) n))
                                     r
                                     (update r :waiters conj [kind n f]))))]
@@ -169,9 +173,12 @@
          (cache/store-empty? (:store s)))))
 
 (defn on-revision
-  "Calls `(cb :ok)` once the mount's render revision is at least `n` (at
-   once when it is), or `(cb ::unmounted)` when it is torn down first. The
-   callback runs on the thread that commits, under the world's gate."
+  "Calls `(cb :ok)` once the mount's render revision is at least `n`, or
+   `(cb ::unmounted)` when it is torn down first; exactly once (§4.3: one
+   claim). When the revision is already reached or the mount already torn
+   down, `cb` runs at once on the calling thread, before this returns.
+   Otherwise it runs later on the thread that commits the revision or the
+   teardown, under the world's gate."
   [state n cb]
   (on-rev! (:rev @state) :revision n cb))
 
