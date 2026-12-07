@@ -20,6 +20,15 @@
 
 (def standard-axioms #{"propext" "Quot.sound" "Classical.choice"})
 
+(def init-axiom-users
+  "The only constants of the whole environment that refer to an axiom other than Lean's standard
+  ones: three unsafe implementation details of Lean's own Init (`lcProof`). No model constant does,
+  and nothing refers to `sorryAx`. Checked by spindel.trust-test (every proof loaded) and
+  spindel.kernel-replay-test (the model and its kernel-replay certificates)."
+  {"lcProof" ["_private.Init.Data.Array.Basic.0.Array.foldlMUnsafe.fold"
+              "_private.Init.Data.Array.Basic.0.Array.foldrMUnsafe.fold"
+              "unsafeCast._proof_1"]})
+
 (defn env ^Env [] @a/ansatz-env)
 (defn lookup ^ConstantInfo [n] (.lookup (env) (Name/fromString (str n))))
 (defn cname [^ConstantInfo c] (str (.name c)))
