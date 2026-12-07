@@ -672,6 +672,9 @@
   (= (:world (sys-instantiate cells pubs p m owner m)) (:world (sys-instantiate cells2 pubs p m2 owner2 m2)))
   (simp only [instantiate-copy]))
 
+;; E4: an instance's unborn mark is read by no invariant
+(a/theorem inv-set-unborn [w :- World, b :- Bool] (= (inv (set-unborn w b)) (inv w)) (rfl))
+(a/theorem quiet-world-inv-set-unborn [w :- World, b :- Bool] (= (quiet-world-inv (set-unborn w b)) (quiet-world-inv w)) (rfl))
 (a/theorem sinv-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (sinv cells) (pinv pubs) (= (:live (pubs p)) true) (sinv (sys-instantiate cells pubs p m owner)))
   (intros hs hp hlp)
@@ -679,7 +682,7 @@
   (have hc (=> (= (:live (inst-cell (pubs p) owner)) true) (= (inv (:world (inst-cell (pubs p) owner))) true)))
   (intro hl)
   (simp only [inst-cell inst-world])
-  (exact (inv-derive-world _ _ (hp p hlp)))
+  (exact (inv-derive-world _ _ (Eq.trans (inv-set-unborn _ true) (hp p hlp))))
   (simp only [sys-instantiate])
   (exact (sinv-put cells m (inst-cell (pubs p) owner) hs hc)))
 
@@ -1612,8 +1615,14 @@
   (cases hr (:released (:basis (pubs p))))
   (case [false]
     (simp only [hr Bool.false_or] at hb)
-    (simp only [cq inst-cell inst-world (quiet-world-inv-derive-world _ _ hb) Bool.or_true]))
-  (case [true] (simp only [cq inst-cell inst-world (derive-world-released _ _ hr) hr Bool.true_and Bool.true_or])))
+    (simp only [cq inst-cell inst-world (quiet-world-inv-derive-world _ _ (Eq.trans (quiet-world-inv-set-unborn _ true) hb)) Bool.or_true]))
+  (case [true]
+    ;; an E4-released basis: the instance is unborn and released
+    (have hr1 (= (:released (set-unborn (:basis (pubs p)) true)) true)) (simp only [set-unborn hr])
+    (have e (= (inst-world (pubs p)) (set-unborn (:basis (pubs p)) true)))
+    (simp only [inst-world]) (exact (derive-world-released _ _ hr1))
+    (have r (= (:released (inst-world (pubs p))) true)) (rw [e]) (exact hr)
+    (simp only [cq inst-cell r Bool.and_self Bool.true_or])))
 (a/theorem qpinv-publish [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), k :- Nat, p :- Nat, st :- Nat, kont :- Nat, fresh :- Nat]
   (=> (sinv cells) (qsinv cells) (= (:live (cells k)) true) (qpinv pubs) (qpinv (pubs-publish cells pubs k p st kont fresh)))
   (intros hs hq hlk hp)

@@ -201,7 +201,7 @@
             well-formed-t-handle-new well-formed-t-post well-formed-t-release well-formed-t-finalize well-formed-t-open-scope well-formed-t-detach well-formed-t-finally-enter
             well-formed-t-finally-exit well-formed-t-finally-leave
             well-formed-t1-create-source well-formed-t1-create-source-top well-formed-t-create-link well-formed-t-create-link-top well-formed-t-link-demand well-formed-require-root-open
-            well-formed-t-own well-formed-t-owned-done well-formed-t-drain well-formed-t-reject well-formed-t27-rerun well-formed-inherit-raw])
+            well-formed-t-own well-formed-t-owned-done well-formed-t-drain well-formed-t-reject well-formed-t27-rerun well-formed-t-inherit])
 
 ;; ---- C0: a link's realization, an append, a stream close (marks-waiting: the realized link / closed stream is a source)
 (a/theorem current-members-link-realize-raw [xm :- (List Nat), hx :- (List Nat), w :- World, l :- Nat, tag :- Nat, v :- Nat, n :- Nat]
@@ -313,32 +313,22 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (nat-fold-pres2 h3ctx (current-members xm) (retire-one v) (h3ctx-retire-one v) (current-members-retire-one xm v) (local-order w) w hc h))))
+    (have c1 := (nat-fold-pres2 h3ctx (current-members xm) (retire-one v) (h3ctx-retire-one v) (current-members-retire-one xm v) (local-order w) w hc h))
+    (have p := (h3ctx-parts _ (nat-fold-pres h3ctx (retire-one v) (h3ctx-retire-one v) (local-order w) w hc)))
+    ;; §4.3: then the fork-local routers' obligations
+    (exact (current-members-oblig-locals xm (List.nil Nat) _ (And.left (And.right (And.right (And.right (And.right p))))) c1))))
 
-;; §4.3: the router obligations owed through T28 run in a fork's `inherit 0` and at an instance's activation
-(a/theorem current-members-inherit-owed [xm :- (List Nat), w :- World, z :- Nat]
-  (=> (= (marks-waiting (List.nil Nat) w) true) (= (current-members xm w) true) (= (current-members xm (inherit-owed w z)) true))
-  (intros hk h)
-  (cases hz (Nat.beq z 0))
-  (case [false] (simp only [inherit-owed hz]) (exact h))
-  (case [true] (simp only [inherit-owed hz]) (exact (current-members-oblig-locals xm (List.nil Nat) w hk h))))
-(a/theorem current-members-t-inherit [xm :- (List Nat), w :- World, z :- Nat]
-  (=> (= (marks-waiting (List.nil Nat) w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-inherit w z))) true))
-  (intros hk h)
-  (cases hr (:released w))
-  (case [false] (simp only [t-inherit hr accept])
-    (exact (current-members-inherit-owed xm _ z (marks-waiting-inherit-raw (List.nil Nat) w z hk) (current-members-inherit-raw xm w z h))))
-  (case [true] (simp only [t-inherit hr refuse]) (exact h)))
+;; S4: the router obligations owed while unborn run at the activation's fire
 (a/theorem current-members-t-resource-fire [xm :- (List Nat), w :- World, z :- Nat, tag :- Nat, v :- Nat]
   (=> (= (marks-waiting (List.nil Nat) w) true) (= (current-members xm w) true) (= (current-members xm (:world (t-resource-fire w z tag v))) true))
   (intros hk h)
   (cases hd (act-due w z))
   (case [false] (simp only [t-resource-fire hd]) (exact (current-members-t18-resource-fire xm w z tag v h)))
   (case [true]
-    (cases ha (:accepted (t18-resource-fire (oblig-locals w) z tag v)))
+    (cases ha (:accepted (t18-resource-fire (act-owed w) z tag v)))
     (case [false] (simp only [t-resource-fire hd ha refuse]) (exact h))
     (case [true] (simp only [t-resource-fire hd ha])
-      (exact (current-members-t18-resource-fire xm _ z tag v (current-members-oblig-locals xm (List.nil Nat) w hk h))))))
+      (exact (current-members-t18-resource-fire xm _ z tag v (current-members-act-owed xm (List.nil Nat) w hk h))))))
 
 (tree/restate! H3 '[well-formed-terminal-link well-formed-reply-rows well-formed-router-stream-rows well-formed-tick-if
                     well-formed-t-router-create well-formed-t-router-create-top well-formed-t-router-stage well-formed-t-router-ev])
@@ -548,7 +538,7 @@
   (case [retire-local v] (simp only [transition]) (exact (current-members-t28-retire-local xm w _ (h3ctx-intro w hga hgd hg7 hg10 hk hke) h)))
   (case [reject st x] (simp only [transition]) (exact (current-members-t-reject xm w _ _ h)))
   (case [rerun c] (simp only [transition]) (exact (current-members-t27-rerun xm w _ h)))
-  (case [inherit z] (simp only [transition]) (exact (current-members-t-inherit xm w _ hk h)))
+  (case [inherit z] (simp only [transition]) (exact (current-members-t-inherit xm w _ h)))
   (case [router-create st x] (simp only [transition]) (cases hc (create-in-scope-refused w st))
     (case [false] (simp only [hc]) (exact (current-members-require-root-open xm w _ _ h (current-members-t-router-create xm w st x h))))
     (case [true] (simp only [hc refuse]) (exact h)))

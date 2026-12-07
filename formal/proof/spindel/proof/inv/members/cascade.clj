@@ -1390,18 +1390,24 @@
   (intros hk h) (simp only [oblig-run])
   (exact (current-members-router-upd xm _ (:id x) (router-done-row tag)
            (current-members-oblig-replies xm hx _ x (marks-waiting-oblig-tails hx _ v w x hk) (current-members-oblig-tails xm hx _ v w x hk h)))))
+(a/theorem current-members-oblig-raise [xm :- (List Nat), hx :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-raise w x tag v)) true))
+  (intros hk h)
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (current-members-oblig-run xm hx w x tag v hk h)))
+  (case [true] (simp only [oblig-raise hu]) (exact h)))
 (a/theorem current-members-oblig-worker [xm :- (List Nat), hx :- (List Nat), w :- World, k :- Nat, tag :- Nat, v :- Nat]
   (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-worker w k tag v)) true))
   (intros hk h)
   (cases hf (router-of-worker k (:routers w)))
   (case [none] (simp only [oblig-worker hf]) (exact h))
-  (case [some x] (simp only [oblig-worker hf]) (exact (current-members-oblig-run xm hx w x tag v hk h))))
+  (case [some x] (simp only [oblig-worker hf]) (exact (current-members-oblig-raise xm hx w x tag v hk h))))
 (a/theorem current-members-oblig-done [xm :- (List Nat), hx :- (List Nat), w :- World, k :- Nat, res :- RunResult]
   (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-done w k res)) true))
   (intros hk h)
   (cases hf (router-of-worker k (:routers w)))
   (case [none] (simp only [oblig-done hf]) (exact h))
-  (case [some x] (simp only [oblig-done hf]) (exact (current-members-oblig-run xm hx w x _ _ hk h))))
+  (case [some x] (simp only [oblig-done hf]) (exact (current-members-oblig-raise xm hx w x _ _ hk h))))
 (a/theorem current-members-oblig-local [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat]
   (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-local w x)) true))
   (intros hk h)
@@ -1410,7 +1416,7 @@
   (case [some rx]
     (cases hl (local-worker w rx))
     (case [false] (simp only [oblig-local hf hl]) (exact h))
-    (case [true] (simp only [oblig-local hf hl]) (exact (current-members-oblig-run xm hx w rx rs-cancelled cancelled-code hk h)))))
+    (case [true] (simp only [oblig-local hf hl]) (exact (current-members-oblig-raise xm hx w rx rs-cancelled cancelled-code hk h)))))
 (a/theorem current-members-oblig-locals [xm :- (List Nat), hx :- (List Nat), w :- World]
   (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-locals w)) true))
   (intros hk h) (simp only [oblig-locals])
@@ -1422,6 +1428,14 @@
   (cases hf (router-running-of x (:routers w)))
   (case [none] (simp only [oblig-running hf]) (exact h))
   (case [some rx] (simp only [oblig-running hf]) (exact (current-members-oblig-run xm hx w rx rs-cancelled cancelled-code hk h))))
+(a/theorem current-members-act-owed [xm :- (List Nat), hx :- (List Nat), w :- World]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (act-owed w)) true))
+  (intros hk h) (simp only [act-owed])
+  ;; the unborn mark and the owed set are read by neither predicate
+  (have k0 (= (marks-waiting hx (set-owed (set-unborn w false) (List.nil Nat))) true)) (exact hk)
+  (have h0 (= (current-members xm (set-owed (set-unborn w false) (List.nil Nat))) true)) (exact h)
+  (exact (nat-fold-pres2 (marks-waiting hx) (current-members xm) oblig-running (marks-waiting-oblig-running hx) (current-members-oblig-running xm hx)
+           (:owed w) _ k0 h0)))
 (a/theorem current-members-oblig-sweep [xm :- (List Nat), hx :- (List Nat), w :- World]
   (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-sweep w)) true))
   (intros hk h) (simp only [oblig-sweep])

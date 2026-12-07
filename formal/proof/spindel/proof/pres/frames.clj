@@ -21,7 +21,7 @@
   hand-written `nil` cell or a hand-written frame lemma.
 
   Fields are named as in `World` (state.clj): scopes comps tasks runs sources edges acts res cleanup
-  pubs pins forks pending-act released next-id close-failures base routers winding ev."
+  pubs pins forks pending-act released next-id close-failures base routers winding ev unborn owed."
   (:require [ansatz.core :as a]
             [clojure.string :as str]
             [spindel.state :refer :all]
@@ -35,14 +35,14 @@
 
 (def world-fields
   '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id close-failures base
-    routers winding ev])
+    routers winding ev unborn owed])
 
 (def ^:private field-types
   '{scopes (List ScopeRow) comps (List CompRow) tasks (List TaskRow) runs (List RunRow)
     sources (List SourceRow) edges (List EdgeRow) acts (List ActRow) res (List ResRow)
     cleanup (List CleanupRow) pubs (List PubRow) pins (List Nat) forks (List ForkRow)
     pending-act Nat released Bool next-id Nat close-failures (List CloseFailure) base Nat
-    routers (List RouterRow) winding Bool ev (List RouterEv)})
+    routers (List RouterRow) winding Bool ev (List RouterEv) unborn Bool owed (List Nat)})
 
 (defn- setter [f] (symbol (str "set-" f)))
 (defn- proj [f x] (list (keyword f) x))
@@ -117,6 +117,8 @@
 (defwrites well-formed-set-base set-base [w :- World, v :- Nat] (set-base w v) [base])
 (defwrites well-formed-set-winding set-winding [w :- World, v :- Bool] (set-winding w v) [winding])
 (defwrites well-formed-set-ev set-ev [w :- World, v :- (List RouterEv)] (set-ev w v) [ev])
+(defwrites well-formed-set-unborn set-unborn [w :- World, v :- Bool] (set-unborn w v) [unborn])
+(defwrites well-formed-set-owed set-owed [w :- World, v :- (List Nat)] (set-owed w v) [owed])
 
 ;; edge edits that adjust the creditor's pending count: edges and computations
 (defwrites well-formed-mark-edge mark-edge [w :- World, x :- Nat] (mark-edge w x) [comps edges]

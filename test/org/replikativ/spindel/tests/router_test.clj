@@ -40,6 +40,18 @@
 (defn- routers [w] (rw/g w rw/W-ROUTERS))
 (defn- supplies [w] (keep #(when (:supply %) [(first (:item %)) (:supply %)]) (verify/log w)))
 (defn- gc! [] (dotimes [_ 4] (System/gc) (Thread/sleep 50)))
+(defn- collected?
+  "Whether `wr` is cleared within a bounded number of full collections, one
+   per try (never a single `System/gc`)."
+  [^java.lang.ref.WeakReference wr]
+  (loop [n 0]
+    (cond (nil? (.get wr)) true
+          (>= n 40) false
+          :else (do (System/gc) (Thread/sleep 25) (recur (inc n))))))
+(defn- collection-ran?
+  "Full collections ran: a fresh sentinel is cleared (bounded, as `collected?`)."
+  []
+  (collected? (java.lang.ref.WeakReference. (Object.))))
 
 (defn- queued-behind
   "Holds `w`'s gate on another thread, runs `(f)` (whose items queue), then
@@ -153,6 +165,79 @@
        (is (= 1 (count (:aliases (get s (rid p))))) "the pending reply settled with an alias of T"))
      (sp/release-world! i)
      (sp/release-world! w))))
+
+;; the reviewer's T14 trace: an ordinary task owns a running router with a
+;; pending reply and parks; a separate task takes a savepoint; an instance of
+;; it, and the owner's handle rebound into it
+(defn- unborn-instance-with-a-parked-owner [w]
+  (let [pubs (atom [])
+        bus (sp/with-world w (sp/stream))
+        holder (promise)
+        _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+        t (sp/with-world w (task (let [p (ps/pub (sp/position bus) :t)] (deliver holder p) (await (sp/deferred)))))
+        p (deref holder 5000 nil)]
+    (queued-behind w #(do (sp/with-world w (ps/sub p :a))
+                          (sp/with-world w (task (sp/savepoint :s nil)))))
+    (is (wait-until #(seq @pubs)))
+    (let [i (sp/instantiate (first @pubs))]
+      [p i (sp/in-world i t)])))
+
+(deftest a-host-cancel-in-an-unborn-instance-is-owed-to-its-activation
+  ;; T14 reaches the worker, which is not fork-local: the obligation is owed
+  ;; (W-OWED), and runs at the activation, its supply on the fire's entry
+  (checked
+   (let [w (vworld)
+         [p i t] (unborn-instance-with-a-parked-owner w)]
+     (sp/cancel-task! t)
+     (is (wait-until #(= [:cancel] (mapv (comp first :item) (verify/log i)))))
+     (is (= [(rid p)] (keys (rw/g i rw/W-OWED))) "owed")
+     (is (empty? (supplies i)) "nothing ran")
+     (sp/activate! i 1)
+     (is (wait-until #(seq (supplies i))))
+     (let [[[tag s]] (supplies i)]
+       (is (= :resource-fire tag) "the activation's own entry")
+       (is (= :cancelled (:tag (get s (rid p)))))
+       (is (= 1 (count (:aliases (get s (rid p))))) "the pending reply settled with an alias of T"))
+     (is (nil? (rw/g i rw/W-OWED)))
+     (sp/release-world! i)
+     (sp/release-world! w))))
+
+(deftest a-host-cancel-in-an-unborn-instance-is-dropped-at-its-discard
+  (checked
+   (let [w (vworld)
+         [p i t] (unborn-instance-with-a-parked-owner w)]
+     (sp/cancel-task! t)
+     (is (wait-until #(= [:cancel] (mapv (comp first :item) (verify/log i)))))
+     (is (= [(rid p)] (keys (rw/g i rw/W-OWED))) "owed")
+     (sp/release-world! i)
+     (is (true? (sp/await-complete i 3000 ::timeout)))
+     (is (= [:cancel :release-world] (mapv (comp first :item) (verify/log i))))
+     (is (empty? (supplies i)) "dropped: no settle, no alias, no supply")
+     (is (= :published (state p)))
+     (sp/release-world! w))))
+
+(deftest a-discarded-instance-reclaims-its-router-graph
+  ;; E4, physical reclamation: `pub` in an unborn instance (its worker
+  ;; queued, its run registered), then the discard; the host still holds the
+  ;; Router: what its topic function captured is collected, and a `sub` on it
+  ;; is refused
+  (let [pubs (atom [])
+        w (sp/world)
+        _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+        _ (sp/with-world w (task (sp/savepoint :s nil)))
+        _ (is (wait-until #(seq @pubs)))
+        i (sp/instantiate (first @pubs))
+        big (atom (byte-array (* 4 1024 1024)))
+        wr (java.lang.ref.WeakReference. @big)
+        p (let [b @big]
+            (sp/with-world i (ps/pub (sp/position (sp/with-world i (sp/stream))) (fn [_] (alength ^bytes b)))))]
+    (reset! big nil)
+    (is (= :published (state p)))
+    (sp/release-world! i)
+    (is (true? (sp/await-complete i 3000 ::timeout)))
+    (is (collected? wr) "the topic function's capture is collected")
+    (is (= [:threw ::sp/released nil] (outcome #(ps/sub p :a))) "refused, the Router held")
+    (sp/release-world! w)))
 
 ;; ---------------------------------------------------------------------------
 ;; Seal and release at the call and behind it
@@ -316,6 +401,28 @@
                                          (apply real args))]
       (let [d (sp/with-world w (ps/sub (let [p @box] p) :late))]
         (is (= [:ok []] (drain w (v d))))))
+    (is (wait-until #(do (gc!) (sp/host-call! w (fn [] nil)) (empty? (routers w)))))
+    (sp/release-world! w)))
+
+(deftest a-queued-sub-keeps-its-router-until-it-decides
+  ;; B1 on the queued path: the gate is held, so the admitted sub's item
+  ;; queues and holds the Router; the caller drops it and full collections
+  ;; run: T19 does not overtake the queued sub, which is served (a late T
+  ;; alias); decided, the Router goes
+  (let [w (sp/world) bus (sp/with-world w (sp/stream))
+        box (atom (sp/with-world w (ps/pub (sp/position bus) :t)))
+        _ (sp/close! bus)
+        _ (is (wait-until #(= :ended (some-> (get (routers w) (rid @box)) (rw/g rw/RT-STATE)))))
+        r (rid @box)
+        wr (java.lang.ref.WeakReference. @box)
+        d (queued-behind w #(let [d (sp/with-world w (ps/sub @box :late))]
+                              (reset! box nil)
+                              (is (collection-ran?))
+                              (is (some? (.get wr)) "the queued item holds the Router")
+                              (is (contains? (routers w) r) "R is still indexed")
+                              d))]
+    (is (= [:ok []] (drain w (v d))))
+    (is (collected? wr) "decided: nothing holds the Router")
     (is (wait-until #(do (gc!) (sp/host-call! w (fn [] nil)) (empty? (routers w)))))
     (sp/release-world! w)))
 

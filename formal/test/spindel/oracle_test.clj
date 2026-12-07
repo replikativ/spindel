@@ -377,8 +377,8 @@
         (is (= [13 0 0] ((juxt :checked :n-divergences :resyncs) r)) (str "instance " n))))))
 
 ;; C0 async sequences (engine 567b3d8, notes: spec §4.3 rows link/stream, §8.1 "Links and forks").
-;; A realized link's `:state` is the engine's interned [v next-handle] (pending deviation
-;; :link-state; the model keeps v in state and compares `:next`).
+;; A realized link projects its payload in `:state` ([:ok v] or [:err e]) and the next link in `:next`;
+;; both compare strictly.
 (defn- c0-family [p c]
   (let [pl (log p)
         cl (vec (filter :proj (log c)))
@@ -1944,8 +1944,7 @@
 
 (deftest router-samples-replay-strictly
   (doseq [[nm {:keys [spec]}] router-samples]
-    ;; strict but for C0's link state, as the generated router pool (the router's streams are links)
-    (let [fam (o/replay-family spec :strict? true :deviations {:link-state true} :logged-only? true)]
+    (let [fam (o/replay-family spec :strict? true :logged-only? true)]
       (doseq [[k {:keys [res]}] fam]
         (is (= [0 0] ((juxt :n-divergences :resyncs) res)) (str nm " " (name k) ": strict replay")))))
   (let [items (fn [nm k] (map (comp first :item) (:log (get-in router-samples [nm :spec k]))))
@@ -1960,4 +1959,9 @@
     (is (= [:retire-local :release-world] (items :unborn :inst)) "unborn: T28, then the discard")
     (is (empty? (supplied :unborn :inst)) "unborn: no supply")
     (is (= :retire-local (first (items :activate :inst))) "activate: T28 at the first gate entry")
-    (is (= [:resource-fire] (supplied :activate :inst)) "activate: the supply is on the activation")))
+    (is (= [:resource-fire] (supplied :activate :inst)) "activate: the supply is on the activation")
+    ;; a host cancel (T14) of a non-fork-local owner rebound into the unborn instance: owed, not run
+    (is (= [:cancel :release-world] (items :cancel-unborn :inst)) "cancel-unborn: T14, then the discard")
+    (is (empty? (supplied :cancel-unborn :inst)) "cancel-unborn: no supply")
+    (is (= :cancel (first (items :cancel-activate :inst))) "cancel-activate: T14 first")
+    (is (= [:resource-fire] (supplied :cancel-activate :inst)) "cancel-activate: the supply is on the activation")))

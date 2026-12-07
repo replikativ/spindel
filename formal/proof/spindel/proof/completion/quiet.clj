@@ -660,29 +660,16 @@
          (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) source-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
            (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) task-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
              (nat-fold-frame Bool (fn [v :- World] (:released v)) comp-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _))))))
-(tree/restate! GU '[well-formed-inherit-owed])
-;; a fork's owed router obligations (`inherit-owed`) keep a world unreleased
-(a/theorem inherit-owed-unreleased [w :- World, z :- Nat]
-  (=> (= (well-formed w) true) (= (:released w) false) (= (:released (inherit-owed w z)) false))
-  (intros hw hr)
-  (have u (= (unreleased (inherit-owed w z)) true))
-  (exact (unreleased-inherit-owed w z (unreleased-intro w hw (Eq.trans (congrArg Bool.not hr) (Eq.refl true)))))
-  (have r := (unreleased-rest-of _ u))
-  (cases hx (:released (inherit-owed w z)))
-  (case [false] (rfl))
-  (case [true] (simp [unreleased-rest hx] at r)))
 (a/theorem host-roots-revoked-t-inherit [w :- World, z :- Nat]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t-inherit w z))) true))
   (intro h)
   (cases hr (:released w))
   (case [false]
     (simp only [t-inherit hr accept])
-    (have wf := (well-formed-inherit-raw w z (host-roots-revoked-well-formed w h)))
-    (have e (= (:released (inherit-owed (inherit-raw w z) z)) false))
-    (exact (inherit-owed-unreleased _ z wf (Eq.trans (inherit-zero-rel w) hr)))
-    (have p (= (host-roots-revoked-pending-rest (inherit-owed (inherit-raw w z) z)) true))
+    (have e (= (:released (inherit-raw w z)) false)) (exact (Eq.trans (inherit-zero-rel w) hr))
+    (have p (= (host-roots-revoked-pending-rest (inherit-raw w z)) true))
     (simp only [host-roots-revoked-pending-rest e Bool.not_false Bool.true_or])
-    (exact (host-roots-revoked-intro _ (well-formed-inherit-owed _ z wf)
+    (exact (host-roots-revoked-intro _ (well-formed-inherit-raw w z (host-roots-revoked-well-formed w h))
              (host-roots-revoked-rest-open _ e p))))
   (case [true] (simp only [t-inherit hr refuse]) (exact h)))
 (a/theorem host-roots-revoked-t20-unpin [w :- World, x :- Nat]
@@ -1097,10 +1084,8 @@
   (cases hr (:released w))
   (case [false]
     (simp only [t-inherit hr accept])
-    (have wf := (well-formed-inherit-raw w z (routers-revoked-well-formed w h)))
-    (have e (= (world-released (inherit-owed (inherit-raw w z) z)) false))
-    (simp only [world-released]) (exact (inherit-owed-unreleased _ z wf (Eq.trans (inherit-zero-rel w) hr)))
-    (exact (routers-revoked-intro _ (well-formed-inherit-owed _ z wf) (routers-revoked-rest-open _ e))))
+    (have e (= (world-released (inherit-raw w z)) false)) (simp only [world-released]) (exact (Eq.trans (inherit-zero-rel w) hr))
+    (exact (routers-revoked-intro _ (well-formed-inherit-raw w z (routers-revoked-well-formed w h)) (routers-revoked-rest-open _ e))))
   (case [true] (simp only [t-inherit hr refuse]) (exact h)))
 
 ;; ---- T21: routers-winding from the zeroing to the sweep's end
@@ -1143,9 +1128,9 @@
 (a/theorem cancelled-stops [] (= (Nat.beq rs-cancelled rs-running) false) (rfl))
 (def ^:private oblig-tag-ctx '{well-formed-oblig-run [(= (Nat.beq tag rs-running) false)]})
 (def ^:private oblig-tag-pass
-  '{well-formed-oblig-done    {well-formed-oblig-run [(done-tag-stops x res)]}
+  '{well-formed-oblig-done    {well-formed-oblig-raise [(done-tag-stops x res)]}
     well-formed-debtor-side   {well-formed-oblig-worker [cancelled-stops]}
-    well-formed-oblig-local   {well-formed-oblig-run [cancelled-stops]}
+    well-formed-oblig-local   {well-formed-oblig-raise [cancelled-stops]}
     well-formed-oblig-running {well-formed-oblig-run [cancelled-stops]}})
 (tree/part! GRW
   :over '{well-formed-oblig-run routers-winding-oblig-run}

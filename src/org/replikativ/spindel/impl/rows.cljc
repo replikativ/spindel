@@ -281,7 +281,8 @@
 (def ^:no-doc ^:const W-SUPPLY 82)    ; verify mode: the router supplies of the transition being committed, never inherited
 (def ^:no-doc ^:const W-SUPPLY-HOLD 83) ; verify mode: nesting depth of an enclosing item (T21, T28) whose own entry takes the supply
 (def ^:no-doc ^:const W-OWED 84)    ; router id -> router: the close obligations raised while unborn (E4), run at activate! (S4), never inherited
-(def ^:no-doc ^:const W-SIZE 85)
+(def ^:no-doc ^:const W-RUNNING 85)  ; the IDs of the routers still :running (their obligation not run), ascending: T21's sweep, forked by value
+(def ^:no-doc ^:const W-SIZE 86)
 
 ;; Scope
 (def ^:no-doc ^:const S-PARENT 2)

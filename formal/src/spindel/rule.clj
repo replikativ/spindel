@@ -349,9 +349,19 @@
   (if (:winding w) w (oblig-replies-of (:t x) w (:pending x) (ev-of (:id x) (:ev w)))))
 (a/defn oblig-run [w :- World, x :- RouterRow, tag :- Nat, v :- Nat] World
   (router-upd (oblig-replies (oblig-tails (Bool.not (Nat.beq tag rs-ended)) v w x) x) (:id x) (router-done-row tag)))
+;; E4/S4: an unborn world executes no obligation. One raised there (T12, T14 and every cascade, T28) is owed:
+;; R stays running and its ID joins `owed` (ascending, once; the engine's W-OWED, whose registration leaves
+;; the scope: the model's subtree emptiness reads none), to run at the activation (spindel.engine `act-owed`)
+;; or be dropped at the discard (`release-unborn`). T21's sweep and the activation run theirs directly.
+(a/defn owe-ins [x :- Nat, xs :- (List Nat)] (List Nat)
+  (match xs nil (List.cons Nat x (List.nil Nat))
+         (cons h t) (if (Nat.beq x h) xs
+                        (if (Nat.blt x h) (List.cons Nat x xs) (List.cons Nat h (owe-ins x t))))))
+(a/defn oblig-raise [w :- World, x :- RouterRow, tag :- Nat, v :- Nat] World
+  (if (:unborn w) (set-owed w (owe-ins (:id x) (:owed w))) (oblig-run w x tag v)))
 ;; the obligation of the router whose registered worker is task k, if any
 (a/defn oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat] World
-  (match (router-of-worker k (:routers w)) none w (some x) (oblig-run w x tag v)))
+  (match (router-of-worker k (:routers w)) none w (some x) (oblig-raise w x tag v)))
 
 ;; T16's local part on a subtree: every scope in it is closed, every source it owns is closed
 (a/defn close-local [w :- World, sub :- (List Nat)] World

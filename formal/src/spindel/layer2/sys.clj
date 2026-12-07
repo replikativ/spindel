@@ -466,8 +466,9 @@
 ;; L7 (S3): instantiate. A new unborn cell m from the publication's basis; its pending
 ;; activation is the savepoint's resource.
 
-;; the instance's world: the basis, derived (`derive-world`), its pending activation the savepoint's resource (root 5)
-(a/defn inst-world [b :- Pub] World (derive-world (:basis b) (:res b)))
+;; the instance's world: the basis, unborn (E4: the engine's W-UNBORN, until the activation's fire clears it), derived
+;; (`derive-world`), its pending activation the savepoint's resource (root 5)
+(a/defn inst-world [b :- Pub] World (derive-world (set-unborn (:basis b) true) (:res b)))
 (a/defn inst-cell [b :- Pub, owner-world :- Nat] Cell
   (Cell.mk (inst-world b) true (:cell b) owner-world (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false true))
 
@@ -485,7 +486,7 @@
 ;; fire-ack, while the savepoint no longer retains its run either way; an unborn instance runs nothing, so it
 ;; has published nothing of its own (the own publications are empty since `inst-world`, or since its retirement's
 ;; `inherit` when it held fork-local runs: activation waits for `rpend` to clear). The fire of the pending savepoint
-;; runs the router obligations owed through T28 first (spindel.engine `t-resource-fire`: an unborn world executes none)
+;; clears `unborn` and runs the router obligations owed while unborn first (spindel.engine `t-resource-fire`, `act-owed`)
 (a/defn act-world [c :- Cell, v :- Nat] World (wake-all (inherit-world (fire-ack (:world c) (:pending c) res-ok v) 0) (:dormant c)))
 (a/defn act-cell [c :- Cell, v :- Nat] Cell
   (Cell.mk (act-world c v) (:live c) (:parent c) (:owner c)

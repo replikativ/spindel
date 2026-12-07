@@ -344,7 +344,7 @@
             (tbl-keep K act-id (:acts w)) (tbl-keep K resource-id (:res w))
             (:cleanup w) (tbl-keep K pub-id (:pubs w)) (:pins w) (tbl-keep K fork-id (:forks w))
             (:pending-act w) (:released w) (:next-id w) (:close-failures w) (:base w)
-            (tbl-filter (router-kept (:base w)) (:routers w)) (:winding w) (:ev w)))
+            (tbl-filter (router-kept (:base w)) (:routers w)) (:winding w) (:ev w) (:unborn w) (:owed w)))
 
 ;; live is computed once and shared by the keep set
 (a/defn rule-r-filter-with-live [w :- World, lv :- (List Nat)] World

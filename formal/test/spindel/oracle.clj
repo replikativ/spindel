@@ -132,8 +132,12 @@
      :sources (tbl (:sources w)
                    (fn [x] (let [k (kw-of source-kinds (:kind x))]
                              (cond-> {:owner (opt0 (:owner x)) :kind k
-                                      ;; a stream's state is its tail (projected as :tail; engine nil)
-                                      :state (when-not (= k :stream) (:state x))
+                                      ;; a stream's state is its tail (projected as :tail; engine nil); a link's, once
+                                      ;; realized, its payload apart from the next link's identity (`:next`): [:ok v] (v 0
+                                      ;; the end) or [:err e]; nil while unrealized
+                                      :state (cond (= k :stream) nil
+                                                   (= k :link) (when (pos? (:version x)) [(if (:fail x) :err :ok) (:state x)])
+                                                   :else (:state x))
                                       :version (:version x) :open (:open x) :handles (:handles x)}
                                ;; C0 links: the realizer (T14/T21 clear it at the realizer's cancel, as the
                                ;; engine's link-cancelled!; link-realize clears it), pull = a pull link
@@ -180,6 +184,9 @@
      :pins (into (sorted-map) (frequencies (:pins w)))
      :pending-activation (let [z (:pending-act w)]
                            (when (and (pos? z) (some-> (s/resource-find w z) rt/res-held)) z))
+     ;; E4/S4: an instance before its activation, and the router obligations it owes (W-UNBORN, W-OWED)
+     :unborn (boolean (:unborn w))
+     :owed (vec (:owed w))
      :released (:released w)
      :close-failures (mapv #(into {} %) (:close-failures w))
      :next-id (:next-id w)}
@@ -277,21 +284,23 @@
                                           :slice (boolean (:slice x)) :effect-index (:effect-index x)
                                           :finalizers (projected-regions x)
                                           :resources (vec (:resources x))})))
-            :sources (rows :sources (fn [id x] (with-new-fields s/map->SourceRow
+            :sources (rows :sources (fn [id x] (let [;; a realized link's payload [tag v] (`world->proj`)
+                                                     [tag v] (when (and (= :link (:kind x)) (vector? (:state x))) (:state x))
+                                                     st (if tag v (nil0 (:state x)))]
+                                                 (with-new-fields s/map->SourceRow
                                                 {:id id :owner (nil0 (:owner x)) :kind (code-of source-kinds (:kind x))
-                                                 :state (nil0 (:state x)) :version (:version x) :open (boolean (:open x))
+                                                 :state (nil0 st) :version (:version x) :open (boolean (:open x))
                                                  :handles (:handles x)}
                                                 {:queue (vec (:queue x))
                                                  ;; C0: a push link's `tail` is its stream (the stream whose tail it is,
-                                                 ;; when unrealized; 0 otherwise: nothing reads it then); `fail` is not
-                                                 ;; projected (the engine interns the failure box as the state)
+                                                 ;; when unrealized; 0 otherwise: nothing reads it then)
                                                  :rtask (nil0 (:rtask x)) :next (nil0 (:next x))
                                                  :tail (or (:tail x)
                                                            (when (= :link (:kind x))
                                                              (some (fn [[sid y]] (when (= id (:tail y)) sid)) (:sources p)))
                                                            0)
-                                                 :fail false
-                                                 :max (or (prev-max id) (nil0 (:state x)))})))
+                                                 :fail (= :err tag)
+                                                 :max (or (prev-max id) (if (number? st) st 0))}))))
             :edges (rows :edges
                          (fn [id e]
                            (let [[bv _] (:baseline e)
@@ -326,6 +335,8 @@
             :pins (vec (mapcat (fn [[x n]] (repeat n x)) (sort (:pins p))))
             :forks (rows :forks (fn [id x] (s/map->ForkRow {:id id :child (:child x) :owner (:owner x)})))
             :pending-act (nil0 (:pending-activation p))
+            :unborn (boolean (:unborn p))
+            :owed (vec (:owed p))
             :released (boolean (:released p))
             :close-failures (mapv cleanup/map->CloseFailure (:close-failures p))
             :next-id (:next-id p)
@@ -398,9 +409,9 @@
                   in `SourceRow.queue` (not projected by the engine)
   :wait-at        `:edges :at` of non-dep edges: spec §2 gives `at` a meaning for dep edges
                   only (re-entry point); the engine leaves 0, the model stores the site index
-  :link-state     `:sources :state` of a realized link (C0): the engine interns its value
-                  [v next-handle] (or the failure box) as one opaque value; the model keeps v
-                  in `state` and next in `:next` (compared), the error in `state` with `fail`
+  :link-state     `:sources :state` of a realized link (C0) in logs recorded before both sides projected its
+                  payload ([:ok v] or [:err e], apart from the next link's `:next`): the engine interned
+                  [v next-handle] (or the failure box) as one opaque value. Newly recorded logs need none
   :link-pull      `:sources :pull` of a realized link (C0): the engine keeps the realizer of a link
                   that a computation body created for as long as a handle holds the link (a lazy
                   sequence is a value: readers can still pull it), the model has no realizer
@@ -550,7 +561,8 @@
         {:table t :id nil :field t :engine (get e t) :model (get m t)})
       ;; §3.1 roots 6 and 5 (`world->proj`): compared when the engine projects them (samples recorded before
       ;; 2026-12-01 do not)
-      (for [t [:armed-pubs :pending-activation]
+      ;; E4/S4 `:unborn` and `:owed` (W-UNBORN, W-OWED), likewise
+      (for [t [:armed-pubs :pending-activation :unborn :owed]
             :when (and (contains? ep t) (not= (get ep t) (get mp t)))]
         {:table t :id nil :field t :engine (get ep t) :model (get mp t)})))))
 
@@ -1548,7 +1560,8 @@
                            (:world (fork-effect (cond-> (pw at) allocator-before (skip-to allocator-before))
                                                 (second item)))))
             z (if (= kind :instance) (peek (:item (nth (:log (spec parent)) at))) 0)
-            init (if (= kind :root) base (derive-world base z))
+            ;; an instance is unborn until its activation (layer 2's `inst-world`)
+            init (case kind :root base :instance (derive-world (assoc base :unborn true) z) (derive-world base z))
             world-id (ids k)
             res (replay log :strict? strict? :deviations deviations :world-id world-id :native-resources native-resources :family-births births :family-arms arms
                         :first-items (when-not (= kind :root) (first-commit-items base z)) :derived? (not= kind :root)

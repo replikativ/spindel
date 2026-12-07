@@ -308,12 +308,18 @@
   (=> (= (well-formed w) true) (= (well-formed (oblig-run w x tag v)) true))
   (intro h) (simp only [oblig-run])
   (exact (well-formed-router-upd _ (:id x) (router-done-row tag) (well-formed-oblig-replies _ x (well-formed-oblig-tails _ v w x h)))))
+(a/theorem well-formed-oblig-raise [w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-raise w x tag v)) true))
+  (intro h)
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (well-formed-oblig-run w x tag v h)))
+  (case [true] (simp only [oblig-raise hu]) (exact (well-formed-set-owed w _ h))))
 (a/theorem well-formed-oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (oblig-worker w k tag v)) true))
   (intro h)
   (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
   (simp only [oblig-worker hf]) (exact h)
-  (simp only [oblig-worker hf]) (exact (well-formed-oblig-run w x tag v h)))
+  (simp only [oblig-worker hf]) (exact (well-formed-oblig-raise w x tag v h)))
 
 (a/theorem well-formed-debtor-side [w :- World, r :- RunRow]
   (=> (= (well-formed w) true) (= (well-formed (debtor-side w r)) true))

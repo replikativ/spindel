@@ -177,7 +177,11 @@
   (pending-act Nat) (released Bool) (next-id Nat) (close-failures (List CloseFailure)) (base Nat)
   ;; §4.3 routers; `winding` = T21's wind-down is in progress (the obligation's phase :release); `ev`
   ;; = the identities of the aliases the obligations deliver, per router (evidence, Item.router-ev)
-  (routers (List RouterRow)) (winding Bool) (ev (List RouterEv)))
+  (routers (List RouterRow)) (winding Bool) (ev (List RouterEv))
+  ;; E4/S4: `unborn` = an instance before its activation (the engine's W-UNBORN; layer 2 sets it at
+  ;; `instantiate`, the activation clears it); `owed` = the routers whose close obligation was raised while
+  ;; unborn, ascending and without duplicates (W-OWED): run at the activation, dropped at the discard
+  (unborn Bool) (owed (List Nat)))
 
 ;; ---------------------------------------------------------------------------
 ;; Generic table operations
@@ -244,7 +248,7 @@
 
 (def ^:private world-fields
   '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks
-    pending-act released next-id close-failures base routers winding ev])
+    pending-act released next-id close-failures base routers winding ev unborn owed])
 
 (defmacro ^:private defsetter [field type]
   (let [w 'w, v 'v
@@ -272,6 +276,8 @@
 (defsetter routers (List RouterRow))
 (defsetter winding Bool)
 (defsetter ev (List RouterEv))
+(defsetter unborn Bool)
+(defsetter owed (List Nat))
 
 (defmacro ^:private deftable
   "Per-table wrappers: <p>-id row (the key projection, a named function because ansatz
@@ -328,7 +334,7 @@
   (World.mk (List.cons ScopeRow (ScopeRow.mk 2 0 scope-root true) (List.nil ScopeRow)) (List.nil CompRow) (List.nil TaskRow) (List.nil RunRow)
             (List.nil SourceRow) (List.nil EdgeRow) (List.nil ActRow) (List.nil ResRow)
             (List.nil CleanupRow) (List.nil PubRow) (List.nil Nat) (List.nil ForkRow)
-            0 false 3 (List.nil CloseFailure) 0 (List.nil RouterRow) false (List.nil RouterEv)))
+            0 false 3 (List.nil CloseFailure) 0 (List.nil RouterRow) false (List.nil RouterEv) false (List.nil Nat)))
 
 ;; fork = snapshot (§3.4): id x was inherited at the world's cut (x < base); a row is held by a handle
 ;; or, inherited, until T21 (`held b y h`: y the row's id, h its handle count)

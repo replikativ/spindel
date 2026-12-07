@@ -8182,6 +8182,7 @@
             t (router-t w x)
             aliases (when log? (volatile! []))]
         (s! x rw/RT-STATE tag)
+        (s! w rw/W-RUNNING (not-empty (disj (g w rw/W-RUNNING) (id-of x))))
         (close (g x rw/RT-CTL))
         (doseq [s (g x rw/RT-STREAMS)] (close s))
         (realize! w t (when fail? (Failure. o)))
@@ -8214,13 +8215,14 @@
 (defn- router-sweep!
   "§5, T21, the end of the wind-down: the obligation of every router still
    running, `:cancelled` in phase :release, in ascending router ID (the
-   model's `oblig-sweep`). On reachable states none is left: the
+   model's `oblig-sweep`; W-RUNNING, so no terminal router is visited).
+   On reachable states none is left: the
    wind-down cancelled every worker. Verify mode records one as a Rule R
    reference-check violation (`verify-checks` :sweep), so a regression
    shows instead of being repaired here."
   [w]
   (when-let [m (g w rw/W-ROUTERS)]
-    (doseq [rid (sort (keys m))]
+    (doseq [rid (g w rw/W-RUNNING)]
       (let [x0 (get m rid)]
         (when (= :running (some-> (pk w x0) (g rw/RT-STATE)))
           (when (some? (g w rw/W-REG))
@@ -8315,6 +8317,7 @@
     (s! x rw/RT-WORKER k)
     (s! x rw/RT-SCOPE scope)
     (when scope (s! scope rw/S-OBLIG (assoc (g scope rw/S-OBLIG) rid x)))
+    (s! w rw/W-RUNNING (conj (or (g w rw/W-RUNNING) (sorted-set)) rid))
     (ref-inc! x)                                           ; the obligation's edge
     (start-task! w k frame)
     (publish-router! w rt x t)
@@ -10242,6 +10245,25 @@
             (router-sweep! w)))
         (finally (s! w rw/W-PHASE prev))))))
 
+(defn- reclaim-discarded-routers!
+  "E4, physical reclamation (F3), no transition: nothing settles (no supply,
+   no alias, no state). A discarded unborn instance drops its run rows, its
+   scopes' obligation registrations (S-OBLIG) and its router index, and each
+   router it created lets go of the work: R of its T, worker and scope, T
+   of its owner scope. A `Router` the host still holds reaches no scope,
+   task or run of the discarded instance (a `sub` on it is refused
+   ::released at the call)."
+  [w]
+  (s! w rw/W-RUN-ROWS nil)
+  (doseq [x0 (vals (g w rw/W-ROUTERS))]
+    (when-let [x (pk w x0)]
+      (when-let [s (rv w (g x rw/RT-SCOPE))] (s! s rw/S-OBLIG nil))
+      (when (own-row? w x)
+        (when-let [t (router-t w x)] (s! t rw/OWNER nil))
+        (doseq [i [rw/RT-T rw/RT-WORKER rw/RT-SCOPE]] (s! x i nil)))))
+  (s! w rw/W-ROUTERS nil)
+  (s! w rw/W-RUNNING nil))
+
 (defn- release-world*
   "T21 inside `w`'s gate. Also the owner-close release of a fork (F2)."
   [w]
@@ -10253,7 +10275,7 @@
       ;; E4: an instance that never ran is discarded as if dropped: nothing
       ;; in it runs, its copied finalizers included. The router obligations
       ;; it owes are dropped, and none is executed (phase :discard): no
-      ;; supply, no alias.
+      ;; supply, no alias; its router graph is reclaimed physically.
       (let [item (do (s! w rw/W-OWED nil)
                      (s! w rw/W-PHASE :discard)
                      (rule-r! w)
@@ -10263,6 +10285,8 @@
         (s! w rw/W-WAITING-FINALIZERS nil)
         (s! w rw/W-INHERITED-WAITS false)
         (observe-commit! w item)
+        ;; after the item's observers (its projection is the model's E4 state)
+        (reclaim-discarded-routers! w)
         (finish-metadata! w) (maybe-finish-token! w)
         ;; E4 abandons host joins immediately. Existing child reservations
         ;; still acknowledge through ingress before publishing physical close.
@@ -10393,6 +10417,7 @@
                     (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))))
     (s! w rw/W-ATOMS {})
     (s! w rw/W-ROUTERS nil)
+    (s! w rw/W-RUNNING nil)
     (lt/unregister-world! (g w rw/W-FAMILY) (g w rw/ID))))
 
 (defn ^:no-doc open-scope!

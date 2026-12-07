@@ -1016,19 +1016,29 @@
   (have e1 := (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-end-link (nat-fold (oblig-close (Bool.not (Nat.beq tag rs-ended)) v) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x)) (:streams x)) (:t x) (Bool.not (Nat.beq tag rs-ended)) v)))
   (have e2 := (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-oblig-replies (end-link (nat-fold (oblig-close (Bool.not (Nat.beq tag rs-ended)) v) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x)) (:streams x)) (:t x) (Bool.not (Nat.beq tag rs-ended)) v) x)))
   (exact (Eq.trans e2 (Eq.trans e1 (Eq.trans e0 (i8-rks-oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x)))))))
+(a/theorem i8-closed-oblig-raise [x8s :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-raise w x tag v)) true))
+  (intro h)
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (i8-closed-oblig-run x8s w x tag v h)))
+  (case [true] (simp only [oblig-raise hu]) (exact h)))
+(a/theorem i8-rks-oblig-raise [w :- World, x :- RouterRow, tag :- Nat, v :- Nat] (= (run-keys (:runs (oblig-raise w x tag v))) (run-keys (:runs w)))
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (i8-rks-oblig-run w x tag v)))
+  (case [true] (simp only [oblig-raise hu])))
 (a/theorem i8-closed-oblig-worker [x8s :- (List Nat), w :- World, k :- Nat, tag :- Nat, v :- Nat]
   (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-worker w k tag v)) true))
   (intro h)
   (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
   (simp only [oblig-worker hf]) (exact h)
-  (simp only [oblig-worker hf]) (exact (i8-closed-oblig-run x8s w x tag v h)))
+  (simp only [oblig-worker hf]) (exact (i8-closed-oblig-raise x8s w x tag v h)))
 ;; the tree uses these hand proofs (a restated raw step reaches the obligation)
 (swap! (:renames G8) assoc 'well-formed-oblig-close 'i8-closed-oblig-close 'well-formed-oblig-run 'i8-closed-oblig-run
-       'well-formed-oblig-worker 'i8-closed-oblig-worker)
+       'well-formed-oblig-raise 'i8-closed-oblig-raise 'well-formed-oblig-worker 'i8-closed-oblig-worker)
 (a/theorem i8-rks-oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat] (= (run-keys (:runs (oblig-worker w k tag v))) (run-keys (:runs w)))
   (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
   (simp only [oblig-worker hf])
-  (simp only [oblig-worker hf]) (exact (i8-rks-oblig-run w x tag v)))
+  (simp only [oblig-worker hf]) (exact (i8-rks-oblig-raise w x tag v)))
 
 ;; the debtor side before the obligation keeps the view
 (a/theorem i8-closed-view-debtor-pre [w :- World, k :- Nat]
@@ -1478,6 +1488,13 @@
   (cases hf (router-running-of x (:routers w))) (case' [some rx]) (case' [none])
   (simp only [oblig-running hf]) (exact h)
   (simp only [oblig-running hf]) (exact (i8-closed-oblig-run x8s w rx _ _ h)))
+(a/theorem i8-closed-act-owed [x8s :- (List Nat), w :- World]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (act-owed w)) true))
+  (intro h) (simp only [act-owed])
+  ;; the unborn mark and the owed set are read by no part of I8
+  (have h0 (= (i8-closed x8s (set-owed (set-unborn w false) (List.nil Nat))) true)) (exact h)
+  (exact (nat-fold-pres (i8-closed x8s) oblig-running (i8-closed-oblig-running x8s) _ _ h0)))
+(swap! (:renames G8) assoc 'well-formed-oblig-running 'i8-closed-oblig-running 'well-formed-act-owed 'i8-closed-act-owed)
 (a/theorem i8-closed-oblig-sweep [x8s :- (List Nat), w :- World]
   (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-sweep w)) true))
   (intro h) (simp only [oblig-sweep])
@@ -2002,7 +2019,7 @@
   (simp only [oblig-local hf]) (exact h)
   (cases hl (local-worker w rx))
   (simp only [oblig-local hf hl]) (exact h)
-  (simp only [oblig-local hf hl]) (exact (i8-closed-oblig-run x8s w rx _ _ h)))
+  (simp only [oblig-local hf hl]) (exact (i8-closed-oblig-raise x8s w rx _ _ h)))
 (a/theorem i8-closed-oblig-locals [x8s :- (List Nat), w :- World]
   (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-locals w)) true))
   (intro h) (simp only [oblig-locals])
@@ -2014,7 +2031,7 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (nat-fold-pres2 acts-parked (i8-closed x8s) (retire-one v) (acts-parked-retire-one v) (i8-closed-retire-one x8s v) (local-order w) w hga h))))
+    (exact (i8-closed-oblig-locals x8s _ (nat-fold-pres2 acts-parked (i8-closed x8s) (retire-one v) (acts-parked-retire-one v) (i8-closed-retire-one x8s v) (local-order w) w hga h)))))
 
 ;; ---- the raw step
 

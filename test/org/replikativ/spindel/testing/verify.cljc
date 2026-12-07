@@ -616,6 +616,15 @@
                                       :state (cond (== kind rw/SRC-STREAM) nil
                                                    ;; a semaphore's state is its raw permit count (Z#62)
                                                    (== kind rw/SRC-SEMAPHORE) (f x rw/X-VALUE)
+                                                   ;; C0: a realized link's payload, apart from the next link's
+                                                   ;; identity (:next): [:ok v] (nil v the end) or [:err e]
+                                                   (== kind rw/SRC-LINK)
+                                                   (when (pos? (long (f x rw/VERSION)))
+                                                     (let [v (f x rw/X-VALUE)]
+                                                       (cond (vector? v) [:ok (intern! w (nth v 0))]
+                                                             (instance? #?(:clj org.replikativ.spindel.impl.engine.Failure :cljs engine/Failure) v)
+                                                             [:err (intern! w (.-err #?(:clj ^org.replikativ.spindel.impl.engine.Failure v :cljs v)))]
+                                                             :else [:ok (intern! w v)])))
                                                    :else (intern! w (f x rw/X-VALUE)))
                                       :version (f x rw/VERSION)
                                       :open (f x rw/X-OPEN) :handles (handles w x)}
@@ -672,6 +681,9 @@
      :armed-pubs (first (savepoint-root-ids w))
      :pins (into (sorted-map) (map (fn [[i [_ n]]] [i n])) (f w rw/W-PINS))
      :pending-activation (second (savepoint-root-ids w))
+     ;; E4/S4: an instance before its activation, and the router obligations it owes
+     :unborn (boolean (f w rw/W-UNBORN))
+     :owed (vec (keys (f w rw/W-OWED)))
      :close-failures (mapv #(update % :error (partial intern! w)) (core/world-close-failures w))
      :released (boolean (f w rw/W-RELEASED))
      :next-id #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))

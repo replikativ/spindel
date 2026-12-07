@@ -122,14 +122,14 @@
 
 (defn router-steps
   "The oracle's model steps on each family of the router samples (`log-sample-router.edn`), name -> [w it out]
-  over all its worlds, when every world replays strictly (but for C0's link state, as `oracle_test`'s
-  `router-samples-replay-strictly`) with no divergence and no re-sync; nil steps otherwise."
+  over all its worlds, when every world replays strictly (as `oracle_test`'s `router-samples-replay-strictly`)
+  with no divergence and no re-sync; nil steps otherwise."
   []
   (into (sorted-map)
         (for [[nm {:keys [spec]}] (:samples (o/read-log "test/spindel/oracle/log-sample-router.edn"))]
           (let [acc (atom [])
                 cs (fn [w it] (let [out (o/step-checked w it)] (swap! acc conj [w it out]) out))
-                fam (o/replay-family spec :strict? true :deviations {:link-state true} :logged-only? true :checked-step cs)]
+                fam (o/replay-family spec :strict? true :logged-only? true :checked-step cs)]
             [nm (when (every? (fn [[_ {:keys [res]}]] (and (zero? (:n-divergences res)) (zero? (:resyncs res)))) fam)
                   @acc)]))))
 

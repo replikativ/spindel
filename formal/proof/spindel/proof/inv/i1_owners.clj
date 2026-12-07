@@ -1031,9 +1031,9 @@
          well-formed-oblig-run         [(List.Mem x (:routers w))]}
   :pass '{well-formed-t1-create-nonstream   {well-formed-create-source-in-run [(tok-run-mem w st r ht)]}
           well-formed-t1-create-stream {well-formed-create-stream-in-run [(tok-run-mem w st r ht)]}
-          well-formed-oblig-worker     {well-formed-oblig-run [(router-of-worker-mem k (:routers w) x hf)]}
-          well-formed-oblig-done       {well-formed-oblig-run [(router-of-worker-mem k (:routers w) x hf)]}
-          well-formed-oblig-local      {well-formed-oblig-run [(tbl-find-mem RouterRow router-id x rx (:routers w) hf)]}
+          well-formed-oblig-worker     {well-formed-oblig-raise [(router-of-worker-mem k (:routers w) x hf)]}
+          well-formed-oblig-done       {well-formed-oblig-raise [(router-of-worker-mem k (:routers w) x hf)]}
+          well-formed-oblig-local      {well-formed-oblig-raise [(tbl-find-mem RouterRow router-id x rx (:routers w) hf)]}
           well-formed-oblig-running    {well-formed-oblig-run [(router-running-of-mem x (:routers w) rx hf)]}})
 (tree/restate! GSO '[well-formed-fire-edge])
 (a/theorem i1-detached-closed-serve-or [w :- World, x :- Nat, res :- RunResult, keep :- (=> SourceRow SourceRow),

@@ -1182,6 +1182,13 @@
 (a/theorem well-formed-set-ev [w :- World, v :- (List RouterEv)]
   (=> (= (well-formed w) true) (= (well-formed (set-ev w v)) true))
   (intro h) (exact h))
+;; E4/S4's unborn mark and owed obligations: no component reads them
+(a/theorem well-formed-set-unborn [w :- World, v :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (set-unborn w v)) true))
+  (intro h) (exact h))
+(a/theorem well-formed-set-owed [w :- World, v :- (List Nat)]
+  (=> (= (well-formed w) true) (= (well-formed (set-owed w v)) true))
+  (intro h) (exact h))
 
 (a/theorem well-formed-run-del [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (run-del w x)) true))

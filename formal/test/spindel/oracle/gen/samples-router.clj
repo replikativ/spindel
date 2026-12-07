@@ -12,6 +12,10 @@
 ;;          (no supply, no alias)
 ;; :activate the same trace, activated: the owed obligation runs on the activation's `[:resource-fire]` entry,
 ;;          `:cancelled` in phase :live, before the fire
+;; :cancel-unborn  an ordinary task owns a running router with a pending reply and parks; a separate task takes a
+;;          savepoint; the host cancels the owner's handle rebound into the unborn instance (T14 reaches the worker:
+;;          the obligation is owed), then the instance is discarded (E4: dropped, no supply)
+;; :cancel-activate the same, activated: the owed obligation runs on the activation's `[:resource-fire]` entry
 ;;
 ;; From the repository root (one -Xmx1g JVM):
 ;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-router.clj
@@ -150,6 +154,48 @@
   (settle)
   (prn :activate (mapv (comp first :item) (verify/log i)))
   (swap! out assoc :activate {:spec (instance-spec w i)}))
+
+;; :cancel-unborn and :cancel-activate (a host T14 in the unborn instance)
+(defn- parked-owner-instance
+  "A world whose ordinary task owns a running router with a pending reply and parks, a savepoint taken in a
+  separate task, an instance of it, and the owner's handle rebound into the instance: [w i t]."
+  []
+  (let [w (vworld acc) pubs (atom [])
+        bus (core/with-world w (core/stream))
+        holder (promise)
+        _ (core/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
+        t (core/with-world w (task (let [p (ps/pub (core/position bus) :t)] (deliver holder p) (await (core/deferred)))))
+        p (deref holder 5000 nil)
+        latch (promise) held (promise)
+        holder-f (future (with-held-gate [w] (deliver held true) @latch :ok))]
+    @held
+    (core/with-world w (ps/sub p :a))
+    (core/with-world w (task (core/savepoint :s nil)))
+    (deliver latch true) @holder-f
+    (loop [n 0] (when (and (empty? @pubs) (< n 300)) (Thread/sleep 10) (recur (inc n))))
+    (let [i (core/instantiate (first @pubs))]
+      [w i (core/in-world i t)])))
+
+(let [[w i t] (parked-owner-instance)]
+  (core/cancel-task! t)
+  (settle)
+  (core/release-world! i)
+  (settle)
+  (core/release-world! w)
+  (settle)
+  (prn :cancel-unborn (mapv (comp first :item) (verify/log i)))
+  (swap! out assoc :cancel-unborn {:spec (instance-spec w i)}))
+
+(let [[w i t] (parked-owner-instance)]
+  (core/cancel-task! t)
+  (settle)
+  (core/activate! i 1)
+  (settle)
+  (core/release-world! i)
+  (core/release-world! w)
+  (settle)
+  (prn :cancel-activate (mapv (comp first :item) (verify/log i)))
+  (swap! out assoc :cancel-activate {:spec (instance-spec w i)}))
 
 (spit path (with-out-str (clojure.pprint/pprint {:samples @out})))
 (prn :router-samples (into {} (for [[k {:keys [spec]}] @out]

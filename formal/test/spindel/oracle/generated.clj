@@ -93,9 +93,7 @@
                      (map-indexed vector log))))
          family)
    (let [model (binding [oracle/*legacy-absent* #{} oracle/*legacy-cut-handles* false]
-                 ;; strict, but for C0's link state (`oracle/pending-deviations`): the engine interns a realized
-                 ;; link's [v next] pair, the model keeps v (the router's streams are the first links generated)
-                 (oracle/replay-family family :strict? true :deviations {:link-state true}
+                 (oracle/replay-family family :strict? true
                                        :fail-fast? true :logged-only? true :i15? true
                                        :checked-step checked-step :close-events close-events))]
      (or
