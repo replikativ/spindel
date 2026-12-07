@@ -304,7 +304,8 @@
                             (deref cancelled)
                             (engine/host-call! b1 (fn [] (engine/on-cancel! (late :on-cancel b1)) nil))
                             (reject (ex-info "cancelled" {})))))))]
-              {:a a :t t :b2 b2 :b3 b3 :h h :op op :seen seen :late late}))
+              ;; everything is kept: a collected handle would change the run
+              {:a a :t t :b1 b1 :b2 b2 :b3 b3 :w w :h h :o o :c c :op op :seen seen :late late}))
    :threads [(fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))
              (fn [{:keys [b2 h late]}] (engine/host! b2 (fn [] (engine/on-joined h (late :on-joined b2)) nil)) nil)
              (fn [{:keys [b3 op late]}] (engine/host! b3 (fn [] (engine/observe-close! op (late :observe-close b3)) nil)) nil)]
@@ -350,7 +351,8 @@
                                              (engine/observe-close!
                                               op (fn [_] (swap! seen conj [:observer (Thread/currentThread) (holding-gate?)])))
                                              nil))))
-              {:a a :b b :seen seen}))
+              ;; everything is kept: a collected handle would change the run
+              {:a a :b b :s s :o o :c c :op op :seen seen}))
    :threads [(fn [{:keys [a b]}] (engine/merge! a b))]
    :check (fn [{:keys [seen]} res]
             (let [s @seen
@@ -408,11 +410,12 @@
   {:mode :delay
    :setup (fn [] (let [o (world workers) c (engine/fork! o) x (world workers) y (world workers)
                        res (atom nil) started (promise) y-ran (promise) seen (atom [])]
-                   (core/with-world c (core/task (core/await-op (fn [resolve _] (reset! res resolve) (deliver started true)))))
-                   (deref started)
-                   (engine/observe-close! (engine/close-world! o c)
-                                          (fn [_] (swap! seen conj [:observer (deref y-ran)])))
-                   {:c c :x x :y y :res res :y-ran y-ran :seen seen}))
+                   ;; everything is kept: a collected handle would change the run
+                   (let [t (core/with-world c (core/task (core/await-op (fn [resolve _] (reset! res resolve) (deliver started true)))))
+                         _ (deref started)
+                         op (engine/close-world! o c)]
+                     (engine/observe-close! op (fn [_] (swap! seen conj [:observer (deref y-ran)])))
+                     {:o o :c c :t t :op op :x x :y y :res res :y-ran y-ran :seen seen})))
    :threads [(fn [{:keys [x y res y-ran]}]
                (engine/host! x (fn [] (@res 1) (engine/send-world! y #(deliver y-ran true)) nil))
                nil)
