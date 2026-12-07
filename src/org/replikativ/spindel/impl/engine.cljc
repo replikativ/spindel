@@ -653,7 +653,7 @@
    (world* (options :world #{:budget :slice-ms :inline? :executor :verify-rows? :verify? :hook}
                     #{:executor} opts))))
 
-(declare handoff!)
+(declare handoff! unlock-gate!)
 
 (defn- atom-maintenance!
   "Metadata only: no ingress, dormant activation, engine drain or callbacks.
@@ -674,8 +674,7 @@
                                 (if (hs/deref-weak (first entry)) (assoc! m id entry) m))
                               (transient {}) (g w rw/W-ATOMS)))))
             (s! w rw/W-SWEEP-GEN generation))
-          (finally (hs/unlock! lk)))
-        (handoff! w))
+          (finally (unlock-gate! w lk))))
       ;; A busy gate cannot lose the pending request. The dedicated scheduler
       ;; is asynchronous even when the world's application executor is inline.
       (hs/metadata-later! #(atom-maintenance! w) 1))))
@@ -875,9 +874,8 @@
   [w c]
   (let [lk (g w rw/W-LOCK)]
     (if (hs/try-lock! lk)
-      (do (let [prev (enter-world! w)]
-            (try (prune-cell! w c) (finally (hs/unlock! lk) (leave-world! prev))))
-          (handoff! w))
+      (let [prev (enter-world! w)]
+        (try (prune-cell! w c) (finally (unlock-gate! w lk prev))))
       (hs/metadata-later! #(prune-later! w c) 1))))
 
 (defn- cell-ended!
@@ -3836,8 +3834,7 @@
                   ;; (or commit!/Rule R, which can execute unrelated graph work).
                   (when-let [log (g w rw/W-LOG)]
                     (aadd! log {:item [:handle-drop (id-of x)] :accepted true}))))))
-          (finally (hs/unlock! lk)))
-        (handoff! w)))))
+          (finally (unlock-gate! w lk)))))))
 
 (defn- gen-collected
   "The collection action of a generation's carrier: ends it, and applies its
@@ -5921,6 +5918,21 @@
                 (try (x)
                      (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t))))))))))
 
+(defn- unlock-gate!
+  "Every release of `w`'s gate `lk` goes through here (E3, H2), except the
+   second gate of a two-world item (`release-second-gate!`, the same batch
+   rule). Under the gate the after-gate batch is taken; the gate is released
+   and, with `prev`, the entry left (`leave-world!`). Then `w` is handed off
+   and the batch runs (`run-after!`), also when the handoff throws: on this
+   thread, or passed on to the innermost gate this thread still holds."
+  ([w lk] (unlock-gate! w lk false nil))
+  ([w lk prev] (unlock-gate! w lk true prev))
+  ([w lk entered? prev]
+   (let [cs (take-after! w)]
+     (hs/unlock! lk)
+     (when entered? (leave-world! prev))
+     (try (handoff! w) (finally (run-after! cs))))))
+
 ;; §2.4: private sentinel tags. A result is [ok-tag v] or [threw-tag t], so a
 ;; nil or false value, and a thrown nil or false, survive every result path;
 ;; `call-open` marks a call still waiting for its own item (identity, never
@@ -5960,16 +5972,11 @@
    released and the world handed off."
   [w lk]
   (let [prev (enter-world! w)]
+    ;; also on a throw: a drainer that lost the gate relies on the handoff,
+    ;; scheduled before after-gate work, which may block this thread (an
+    ;; offload or op start on a direct executor)
     (try (run-turn! w)
-         (finally (let [cs (take-after! w)]
-                    (hs/unlock! lk) (leave-world! prev)
-                    ;; the next drain is scheduled before after-gate work,
-                    ;; which may block this thread (an offload or op start on
-                    ;; a direct executor)
-                    (when cs (try (handoff! w) (finally (run-after! cs)))))
-                  ;; also on a throw: a drainer that lost the gate relies
-                  ;; on this handoff
-                  (handoff! w)))))
+         (finally (unlock-gate! w lk prev)))))
 
 (defn- process!
   "H2: try the gate; the winner runs a bounded turn, then hands off. The
@@ -6263,7 +6270,7 @@
       also when the enqueue throws."
      [w f lk]
      (let [w' (gensym "w") f' (gensym "f") lk' (gensym "lk") prev (gensym "prev")
-           v (gensym "v") l (gensym "l") cs (gensym "cs")]
+           v (gensym "v")]
        `(let [~w' ~w ~f' ~f ~lk' ~lk]
           (if (hs/mpsc-empty? (ingress ~w'))
             (let [~prev (enter-world! ~w')
@@ -6271,18 +6278,9 @@
                           (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
                             (turn-after-item! ~w')
                             ~v)
-                          (finally
-                            (let [~l (g ~w' rw/W-AFTER)]
-                              (if (zero? (acount ~l))
-                                (do (hs/unlock! ~lk') (leave-world! ~prev))
-                                (let [~cs (take-after! ~w')]
-                                  (hs/unlock! ~lk') (leave-world! ~prev)
-                                  ;; the next drain first: after-gate work may
-                                  ;; block this thread (process-held!)
-                                  (try (handoff! ~w') (finally (run-after! ~cs))))))
-                            ;; also when the item throws: a drainer that lost
-                            ;; the gate meanwhile relies on this handoff (H2)
-                            (handoff! ~w')))]
+                          ;; also when the item throws: a drainer that lost
+                          ;; the gate meanwhile relies on the handoff (H2)
+                          (finally (unlock-gate! ~w' ~lk' ~prev)))]
               ~v)
             (let [st# (volatile! call-open)]
               ;; the gate is released by the turn, also when the enqueue throws
@@ -7204,7 +7202,9 @@
    unobserve fn: after it returns no delivery starts; one already claimed
    may still finish (§4.3). A release this call observes on its own thread
    throws :org.replikativ.spindel.core/released; one decided by another
-   thread or after the return reaches `cb` as (cb e true)."
+   thread or after the return reaches `cb` as (cb e true). `cb` runs under
+   the gate, while the world is processing (H3): it must not block (B7;
+   spec §5.0, callback threads)."
   [h cb]
   (require-handle :observe h)
   (let [w (world-of h)
@@ -7359,6 +7359,18 @@
   []
   (when-let [c (processing-world*)] (hs/held? (g c rw/W-LOCK))))
 
+(defn- deliver-at-registration!
+  "Spec §5.0: a user callback or hook `f` (no arguments) that is due when
+   it is registered. On a thread holding a gate it is an after-gate action
+   of the innermost enclosing gate (an `EngineAfter` stays in the engine
+   lane), never run under that gate; otherwise it runs now, synchronously
+   on the registering thread. Every immediate delivery of a registration
+   goes through here."
+  [f]
+  (if (holding-gate?)
+    (aadd! (g (processing-world*) rw/W-AFTER) f)
+    (f)))
+
 (def ^:private census-row-kinds
   {rw/T-SCOPE :scope
    rw/T-COMP :computation
@@ -7429,9 +7441,7 @@
       (holding-gate?) (throw (invalid-ex :host-call "census while processing another world (B7)" {:op :census}))
       :else (do (hs/lock! lk)
                 (try (census-under-gate w)
-                     (finally
-                       (hs/unlock! lk)
-                       (handoff! w)))))))
+                     (finally (unlock-gate! w lk)))))))
 
 (defn- admit-host-domain! [w deferred?]
   (when (or deferred? (not (identical? w (processing-world*)))) (require-body!)))
@@ -7926,7 +7936,9 @@
    returns no delivery starts; one already claimed may still finish (§4.3).
    A release this call observes on its own thread throws
    :org.replikativ.spindel.core/released; one decided by another thread or
-   after the return reaches `cb` as (cb e true)."
+   after the return reaches `cb` as (cb e true). `cb` runs under the gate,
+   while the world is processing (H3): it must not block (B7; spec §5.0,
+   callback threads)."
   [h cb]
   (require-handle :value-async h)
   (let [w (world-of h)
@@ -8407,12 +8419,15 @@
                               (when (and res (== rw/Z-ARMED (gl z rw/Z-PHASE))) (resource-fire! w z res))
                               (resource-ack! w z)))))))
 
-(defn- op-run-hook! [^objects c f]
-  (try (f) (catch #?(:clj Throwable :cljs :default) t
-             #?(:clj (binding [*out* *err*] (println "await-op cancel hook failed:" t))
-                :cljs (js/console.error "await-op cancel hook failed:" t))))
-  (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
-  (op-finish! c))
+(defn- op-run-hook!
+  "Runs the cancel hook `f` of the op `c`: its pending count ends however
+   the hook or its report ends."
+  [^objects c f]
+  (try (f)
+       (catch #?(:clj Throwable :cljs :default) t (report! "await-op cancel hook" t))
+       (finally
+         (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
+         (op-finish! c))))
 
 (defn- op-settle!
   "resolve/reject: the first result fires the resource (dropped after
@@ -8428,15 +8443,20 @@
 
 (defn ^:no-doc on-cancel!
   "Inside an `await-op` op's start: registers `f` to run once when the op is
-   cancelled (at once if it already is). Hooks run on the executor, outside
-   every world, and the op's join waits for them."
+   cancelled. Hooks run on the executor, outside every world (on the
+   dispatching thread if submitting one throws), each once, and the op's
+   join waits for them. If the op is already cancelled, `f` is delivered at
+   registration (spec §5.0): registered under a gate (from an item the
+   start reached inline), it runs after that gate; otherwise synchronously
+   on the registering thread."
   [f]
   (let [^objects c (or *op-ctl* (throw (invalid-ex :on-cancel "on-cancel! outside an await-op start")))
         now? (rw/locking-row c
                              (if (aget c 1)
                                (do (aset c 5 (#?(:clj num :cljs identity) (inc (long (aget c 5))))) true)
                                (do (aset c 4 (conj (aget c 4) f)) false)))]
-    (when now? (op-run-hook! c f))
+    ;; counted pending (above) until it has run, also when deferred
+    (when now? (deliver-at-registration! #(op-run-hook! c f)))
     nil))
 
 (defn- op-cancel!
@@ -8463,7 +8483,11 @@
     (when (seq hooks)
       (let [ex (aget c 10)]
         (aadd! (g (processing-world*) rw/W-AFTER)
-               #(doseq [f hooks] (hs/execute-or! ex (fn [_] (op-run-hook! c f)) (fn [] (op-run-hook! c f)))))))
+               ;; each hook on its own: a failed submission runs that hook
+               ;; here (once), and never skips the others
+               #(doseq [f hooks]
+                  (isolated! "cancel hook submission"
+                             (fn [] (hs/execute-or! ex (fn [_] (op-run-hook! c f)) (fn [] (op-run-hook! c f)))))))))
     joined?))
 
 (defn ^:no-doc await-op-effect!
@@ -8477,21 +8501,23 @@
                (fn [w z]
                  (let [ex (g w rw/W-EXEC)
                        c (object-array [:new false nil false [] 0 false (boolean (:detach? opts)) w z ex nil])
+                       ;; the start's accounting ends however the start ends
                        start (fn []
-                               (when (rw/locking-row c (when (= :new (aget c 0)) (aset c 0 :started) true))
-                                 (try
-                                   ;; B10: the run's bindings, plus the originating world
-                                   #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
-                                             (clojure.lang.Var/resetThreadBindingFrame frame)
-                                             (try (push-thread-bindings {#'*op-ctl* c #'*world* w})
-                                                  (try (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))
-                                                       (finally (pop-thread-bindings)))
-                                                  (finally (clojure.lang.Var/resetThreadBindingFrame prev))))
-                                      :cljs (binding [*op-ctl* c *world* w]
-                                              (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))))
-                                   (catch #?(:clj Throwable :cljs :default) t (op-settle! c t true))
-                                   (finally (rw/locking-row c (aset c 3 true)))))
-                               (op-finish! c))]
+                               (try
+                                 (when (rw/locking-row c (when (= :new (aget c 0)) (aset c 0 :started) true))
+                                   (try
+                                     ;; B10: the run's bindings, plus the originating world
+                                     #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
+                                               (clojure.lang.Var/resetThreadBindingFrame frame)
+                                               (try (push-thread-bindings {#'*op-ctl* c #'*world* w})
+                                                    (try (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))
+                                                         (finally (pop-thread-bindings)))
+                                                    (finally (clojure.lang.Var/resetThreadBindingFrame prev))))
+                                        :cljs (binding [*op-ctl* c *world* w]
+                                                (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))))
+                                     (catch #?(:clj Throwable :cljs :default) t (op-settle! c t true))
+                                     (finally (rw/locking-row c (aset c 3 true)))))
+                                 (finally (op-finish! c))))]
                    (set-ctl! w z {:op c})
                    (aadd! (g w rw/W-AFTER)
                           #(hs/execute-or! ex
@@ -8585,29 +8611,30 @@
 (declare notify-close-observers!)
 
 (defn- publish-close-outcome!
-  "Engine lane: publishes the terminal report (later subscribers are told at
-   once), acknowledges the owner, whose turn is scheduled, never run on this
-   thread, and delivers the engine's own subscribers (`EngineAfter`: a
-   finalizer's close join through the built-in adapter, which enqueues and
-   hands off). Returns the public observers to notify
-   (`notify-close-observers!`, in the action lane: after the
-   acknowledgement, as a child subscriber may wait for that owner). Last,
-   after the report is out and the owner acknowledged, completion is
-   announced (H2, `announce-completion!`: read by the public `complete?`,
+  "Engine lane, in this order: publishes the terminal report (later
+   subscribers are told at once); delivers the engine's own close
+   subscribers (`EngineAfter`: a finalizer's close join through the
+   built-in adapter, which enqueues and hands off); announces completion
+   (H2, `announce-completion!`: read by the public `complete?`,
    await-complete's fast path and registrations), taking the completion
-   subscriptions in the same step; later ones are delivered at once by
-   their own gate. Engine waits taken are delivered here; the public
-   callbacks are returned too: [observers callbacks]."
+   subscriptions in the same step (later ones are delivered at once by
+   their own gate) and delivering the engine waits taken; then
+   acknowledges the owner, whose turn is scheduled, never run on this
+   thread. Announced before the acknowledgement: an owner's completion is
+   announced only after its owned worlds' (structured completion). Returns
+   the public observers and completion callbacks for the action lane:
+   [observers callbacks] (after the acknowledgement, as a child subscriber
+   may wait for that owner)."
   [state report owner-token w]
   (let [[pending _] (reset-vals! state {:outcome report})
         subs (:subscribers pending)
         engine? (fn [[_ cb]] (instance? EngineAfter cb))]
-    (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
     (notify-close-observers! (filter engine? subs) report)
     (let [taken (announce-completion! w)]
       (doseq [[live cb] taken]
         (when (and (engine? [live cb]) (hs/flag-cas! live true false))
           (isolated! "completion wait" cb)))
+      (when owner-token (isolated! "owner acknowledgement" #(kid-done! owner-token :done true)))
       [(into [] (remove engine?) subs) (into [] (remove engine?) taken)])))
 
 (defn- notify-completion!
@@ -8771,9 +8798,14 @@
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
    (released, all its runs retired, its owned worlds complete) and its
    terminal close is published (H2: completion is announced only by the
-   publication; a discarded unborn instance at its discard, E4); at once if
-   it is. Accepted after release. Returns a fn
-   that withdraws it."
+   publication; a discarded unborn instance at its discard, E4). If it
+   already is, `cb` is delivered through an item of `w`, after that item's
+   gate. Accepted after release. Returns a fn
+   that withdraws it. `cb` is an after-gate action: it runs on the
+   thread that unlocks the gate where it became due (a drainer, or a host
+   thread whose operation combined inline there, H1). It must not wait for
+   any host thread to make progress, since it may be running on that
+   thread; it may wait for engine progress (spec §5.0, callback threads)."
   [w cb]
   (require-body!)
   (require-world :on-complete w)
@@ -8860,8 +8892,8 @@
       (require-world :await-complete w)
       (if (announced? w)
         ;; completion is announced (in the engine lane by the terminal
-        ;; publication, after the report, the verify commit and the owner
-        ;; acknowledgement, or at an unborn instance's discard, E4; a
+        ;; publication, after the report and the verify commit, before the
+        ;; owner acknowledgement, or at an unborn instance's discard, E4; a
         ;; volatile read): no registration, no item, no drain needed (an
         ;; executor this thread occupies may be the one the drain would
         ;; need). W-COMPLETE is not enough: it is set under the gate before
@@ -8886,7 +8918,15 @@
    Computations created by the body join at world completion. At
    once if it is, or if its world is complete (a task that never runs again,
    as in an unborn instance, is abandoned with its world). Makes no row, edge
-   or handle; accepted after release. Returns a fn that withdraws it."
+   or handle; accepted after release. Returns a fn that withdraws it.
+   A task of a completed world whose handles were let go is joined at once:
+   called inside a gate, `cb` runs after that gate; outside any gate it
+   runs synchronously on the registering thread.
+   `cb` is an after-gate action: it runs on the
+   thread that unlocks the gate where it became due (a drainer, or a host
+   thread whose operation combined inline there, H1). It must not wait for
+   any host thread to make progress, since it may be running on that
+   thread; it may wait for engine progress (spec §5.0, callback threads)."
   [h cb]
   (require-body!)
   (admit-kind! h :join)
@@ -8895,8 +8935,9 @@
         w (if (and (processing-run*) (processing-world*)) (processing-world*) (anchor-world h))]
     (if (nil? w)
       ;; its world completed (and let go of its handles): every task in it
-      ;; is. Delivered at once, claimed as every delivery path is (§4.3)
-      (do (when (hs/flag-cas! live true false) (cb))
+      ;; is. Delivered at registration, claimed as every delivery path is
+      ;; (§4.3)
+      (do (deliver-at-registration! (sub-after live cb))
           (fn [] (hs/flag-set! live false) nil))
       (on-joined* w h live cb))))
 
@@ -9696,11 +9737,18 @@
     held?))
 
 (defn- release-second-gate!
-  "Releases the second gate `second-gate!` took."
+  "Releases the second gate `second-gate!` took, under the first gate, which
+   this thread still holds. As every gate release (`unlock-gate!`), `hi`'s
+   after-gate batch is taken under its gate; it is passed on to the first
+   gate, followed by `hi`'s handoff: its queued work runs after that gate
+   too (S4)."
   [hi]
-  (let [c (ctx) n (long (aget c 5))]
-    (aset c 5 (when (> n 1) #?(:clj (num (dec n)) :cljs (dec n)))))
-  (hs/unlock! (g hi rw/W-LOCK)))
+  (let [cs (take-after! hi)
+        c (ctx) n (long (aget c 5))]
+    (aset c 5 (when (> n 1) #?(:clj (num (dec n)) :cljs (dec n))))
+    (hs/unlock! (g hi rw/W-LOCK))
+    (run-after! cs)
+    (aadd! (g (processing-world*) rw/W-AFTER) hi)))
 
 (defn- two-world-call!
   "Runs `(f)` as an item of `lo`, the world first in the gate order of a
@@ -9833,10 +9881,8 @@
                   (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
                   true)
                 false)
-              (finally
-                (release-second-gate! child)
-                ;; the child's queued work runs after the parent's gate (S4)
-                (aadd! (g parent rw/W-AFTER) child))))))))))
+              ;; the child's queued work runs after the parent's gate (S4)
+              (finally (release-second-gate! child))))))))))
 
 (defn ^:no-doc seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -9941,11 +9987,20 @@
       (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
             ;; the engine's own subscriber (a close join) is engine work
             notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
-        (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) notify) (notify))))
+        (deliver-at-registration! notify)))
     (close-withdrawal state live)))
 
 (defn ^:no-doc observe-close!
-  "Call cb with the ordered report when the target completes. Returns a withdrawal."
+  "Call cb with the ordered report when the target completes. Returns a
+   withdrawal. Once the report is published, a later registration is
+   delivered at once: called inside a gate, `cb` runs after that gate, on
+   the thread that unlocks it (which need not have submitted to the
+   target); outside any gate it runs synchronously on the registering
+   thread. `cb` is an after-gate action: it runs on the
+   thread that unlocks the gate where it became due (a drainer, or a host
+   thread whose operation combined inline there, H1). It must not wait for
+   any host thread to make progress, since it may be running on that
+   thread; it may wait for engine progress (spec §5.0, callback threads)."
   [op cb]
   (require-body!)
   (when-not (and (instance? CleanupOperation op) (.-close-result ^CleanupOperation op))
@@ -10245,7 +10300,7 @@
                                      (aadd! (g lo rw/W-AFTER) new-owner)
                                      true))
                                  ;; the other world's queued work runs after lo's gate (S4)
-                                 (finally (release-second-gate! hi) (aadd! (g lo rw/W-AFTER) hi))))))
+                                 (finally (release-second-gate! hi))))))
                          true)
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e
