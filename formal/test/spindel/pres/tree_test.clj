@@ -81,7 +81,7 @@
 (deftest transition-is-cut-by-item
   ;; one lemma per item, each checked for well-formed; well-formed-transition dispatches to them, and a part that
   ;; passes into one transition gets that branch's lemma, not the dispatcher's
-  (is (= 52 (count (filter #(re-matches #"well-formed-transition-.+" (name %)) (:nodes @tree/tree)))))
+  (is (= 59 (count (filter #(re-matches #"well-formed-transition-.+" (name %)) (:nodes @tree/tree)))))
   (is (declared? 'well-formed-transition-complete))
   (doseq [B [c/GL c/G9]] (is (not (tree/variant? B 'well-formed-transition))))
   (is (tree/variant? c/GL 'well-formed-transition-complete))
@@ -94,7 +94,10 @@
   (let [B (part/mk-bundle 'tgate [] "tgate-" {})]
     (tree/part! B :gates '{well-formed-require-root-open hc0})
     (is (= '#{well-formed-require-root-open well-formed-transition-append well-formed-transition-create-link well-formed-transition-create-link-top
-              well-formed-transition-create-source well-formed-transition-create-source-top well-formed-transition-link-realize}
+              well-formed-transition-create-source well-formed-transition-create-source-top well-formed-transition-link-realize
+              ;; §4.3: the router items behind the root-open gate
+              well-formed-transition-router-create well-formed-transition-router-create-top well-formed-transition-router-sealed
+              well-formed-transition-router-serve well-formed-transition-router-sub}
            (set (filter #(tree/variant? B %) (:nodes @tree/tree)))))
     (doseq [x '[well-formed-require-root-open well-formed-transition-create-source]]
       (when-not (declared? (tree/pres-name B x)) (@#'tree/ev (tree/pres-form B x)))
