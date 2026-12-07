@@ -56,13 +56,29 @@
 (defn set-executor!
   "The executor that runs the layer's lifecycle work (cleanup and discards
    after a world completed): `(f thunk)` runs `thunk` on a host thread. The
-   engine's `on-complete` callbacks only hand work to it."
+   engine's `on-complete` callbacks only hand work to it. When `f` throws
+   (a refusing or shut-down pool), the work runs once on a fresh thread
+   (JVM) or as a macrotask (JS) instead."
   [f]
   (reset! executor f)
   nil)
 
-(defn- run-later! [thunk]
-  (@executor (fn [] (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil)))))
+(defn- run-later!
+  "Lifecycle work off the gate, once: handed to the layer's executor, or,
+   when handing it over throws, run on a fresh thread (JVM, through
+   `hs/execute-surely-or!`'s once-only claim and failure rule) or as a
+   macrotask (JS, the same claim). An executor that queued the work and
+   then threw never runs it twice. The work's own throw is dropped."
+  [thunk]
+  (let [work (fn [] (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil)))]
+    #?(:clj (hs/execute-surely! (reify java.util.concurrent.Executor
+                                  (execute [_ r] (@executor #(.run ^Runnable r))))
+                                work)
+       :cljs (let [claim (volatile! false)
+                   run (fn [] (when-not @claim (vreset! claim true) (work)))]
+               (try (@executor run)
+                    (catch :default _ (hs/macrotask! run)))))
+    nil))
 
 (defn- refusal [type msg data]
   (ex-info msg (assoc data :type type)))
@@ -107,7 +123,9 @@
 ;; ---------------------------------------------------------------------------
 ;; Holders and world completion
 
-(declare world-completed! finish-pending-cleanup! discard-internal!)
+(declare world-completed! discard-internal!)
+;; settlement (and its pending cleanup) is JVM-only
+#?(:clj (declare finish-pending-cleanup!))
 
 (defn- mint-holder!
   "A new holder entry for `w`, which becomes managed. Its completion is
@@ -183,7 +201,7 @@
   (doseq [rec (records-where :parent hk)]
     (try (parent-ended! rec :parent-ended)
          (catch #?(:clj Throwable :cljs :default) _ nil)))
-  (finish-pending-cleanup! hk)
+  #?(:clj (finish-pending-cleanup! hk))
   (maybe-drop-holder! hk))
 
 ;; ---------------------------------------------------------------------------
@@ -510,7 +528,7 @@
     (when finished?
       (signal-progress! (:parent r))
       (maybe-drop-holder! ch)
-      (finish-pending-cleanup! (:parent r))
+      #?(:clj (finish-pending-cleanup! (:parent r)))
       (maybe-drop-holder! (:parent r)))))
 
 (defn- leaf-settled! [rec]
@@ -812,9 +830,14 @@
                      (if-let [child (or @child-world
                                         (when (hs/condition? t :released) (:child (ex-data t))))]
                        (do (swap! rec assoc ::rollback-world child)
-                           (future
-                             (try (engine/on-complete child rollback!) (catch Throwable _ nil))
-                             (try (engine/release-world! child) (catch Throwable _ nil))))
+                           ;; off this thread on the agent pool with the
+                           ;; caller's bindings, as `future`; once on a fresh
+                           ;; thread if the pool refuses; on this host thread
+                           ;; when no thread starts and no queued copy runs
+                           (let [undo (bound-fn* (fn []
+                                                   (try (engine/on-complete child rollback!) (catch Throwable _ nil))
+                                                   (try (engine/release-world! child) (catch Throwable _ nil))))]
+                             (hs/execute-surely-or! clojure.lang.Agent/soloExecutor (fn [_] (undo)) undo)))
                        (try (rollback!) (catch Throwable _ nil)))
                      (throw t)))]
              (when ended (run-later! #(parent-ended! rec ended)))
@@ -1356,11 +1379,16 @@
                        (or (key @owner)
                            (do (swap! owner assoc key attempt) attempt)))]
          (when (identical? current attempt)
-           (future
-             (let [error (try (f) nil (catch Throwable t t))]
-               (locking claim-lock
-                 (swap! owner dissoc key)
-                 (deliver attempt error)))))
+           (let [settle! (fn [error]
+                           (locking claim-lock
+                             (swap! owner dissoc key)
+                             (deliver attempt error)))]
+             ;; on the agent pool with the caller's bindings, as `future`;
+             ;; once on a fresh thread if the pool refuses. If no thread
+             ;; starts and no queued copy runs, the attempt is cleared and
+             ;; settled with that error; a queued copy settles it itself
+             (hs/execute-surely-or! clojure.lang.Agent/soloExecutor settle!
+                                    (bound-fn* #(settle! (try (f) nil (catch Throwable t t)))))))
          (when-let [error (deref current (remaining-ms deadline) nil)]
            (throw error))))
 

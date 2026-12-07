@@ -42,13 +42,14 @@
 
 (defn off-world
   "`f` as a callback that runs as host code: called inside a world (a slice
-   or a callback under its gate), it runs `(f x)` later on the host executor,
-   where it may call into any world (B7); otherwise at once. CPS operations
-   of this layer and of `trace` deliver through it."
+   or a callback under its gate), it runs `(f x)` later on the host executor
+   (JVM: on a fresh thread if the executor refuses it, once), where it may
+   call into any world (B7); otherwise at once. CPS operations of this
+   layer and of `trace` deliver through it."
   [f]
   (fn [x]
     (if (engine/processing-world)
-      (hs/execute! (hs/executor) #(f x))
+      (hs/execute-surely! (hs/executor) #(f x))
       (f x))))
 
 (def any-site
