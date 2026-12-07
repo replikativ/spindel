@@ -1654,8 +1654,8 @@
 ;;                                                   skips it without re-syncing)
 ;;   [:refused-local item reason hid s evidence]     a handle-local refusal (replay skips it without re-syncing):
 ;;     :released-handle  -                           a flip of hid came first
-;;     :unbound          [creation state]            at the probe's stamp: :pending, hid not bound, its creation not refused;
-;;                                                   :refused, its creation's refusal stamped before it
+;;     :unbound          [creation :refused]         its creation's refusal stamped before the probe (§5.0: a
+;;                                                   probe never meets a pending creation; :pending is a violation)
 ;;     :lineage          [row-family world-family creator row cuts]   the row is outside the deciding world
 ;; Every probe is answered by exactly one entry, and every entry names a probe. Each claim is compared with the
 ;; records at the probe's stamp: the row a refusal names with the handle's binding, an :unbound refusal with its

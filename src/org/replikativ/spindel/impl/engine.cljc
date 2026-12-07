@@ -4270,21 +4270,20 @@
   [fam event]
   (swap! (:handle-events fam) conj event))
 
-(deftype ^:no-doc Creation [^long hid ^objects refused])
+(deftype ^:no-doc Creation [^long hid])
 #?(:clj (doseq [v [#'->Creation]] (alter-meta! v assoc :no-doc true)))
 
 (defn- creation!
-  "Verify mode: the identity and disposition (refused or not) of top handle
-   `h`'s creation, the command probe's :unbound evidence (§4.4): `refused`
-   holds the refusal's stamp once it was refused. It is kept apart from the
-   handle: a pending ref or alias that links it must not retain the
-   handle's cell, whose carrier ends the generation. Interned through the
-   handle's family, never its world (which a ref may outlive)."
+  "Verify mode: the identity of top handle `h`'s creation, the command
+   probe's :unbound evidence (§4.4). It is kept apart from the handle: a
+   pending ref or alias that links it must not retain the handle's cell,
+   whose carrier ends the generation. Interned through the handle's family,
+   never its world (which a ref may outlive)."
   [h]
   (let [^objects cell (.-cell ^Handle h)
         hid (intern-handle! (handle-family h) h)]
     (lt/locked #(or (:creation (aget cell 2))
-                    (let [c (Creation. hid (object-array 1))]
+                    (let [c (Creation. hid)]
                       (aset cell 2 (assoc (aget cell 2) :creation c))
                       c)))))
 
@@ -4296,15 +4295,9 @@
   [w h]
   (refuse-pending! (:pending (aget ^objects (.-cell ^Handle h) 2)))
   (when (logging? w)
-    (let [^Creation c (creation! h)
-          ;; the stamp and the mark together, under the record's monitor,
-          ;; which the probe's read takes too (`unbound-evidence`)
-          ^objects m (.-refused c)
-          st (rw/locking-row m
-                             (let [st (verify-stamp! (g w rw/W-FAMILY))]
-                               (aset m 0 (or st :refused))
-                               st))]
-      (when st (handle-event! (g w rw/W-FAMILY) [:h-refused (.-hid c) st])))))
+    (let [^Creation c (creation! h)]
+      (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
+        (handle-event! (g w rw/W-FAMILY) [:h-refused (.-hid c) st])))))
 
 (defn- bind-alias!
   "An alias handle resolved from a pending ref (`resolve-ref`) receives the
@@ -4585,16 +4578,13 @@
   (when (logging? w) (object-array 4)))
 
 (defn- unbound-evidence
-  "The creation that binds `h`: its handle's identity, and whether at the
-   probe's stamp `s` it was refused (:refused) or had not committed
-   (:pending). A refusal stamped after `s` is :pending: read under the
-   record's monitor, the refusal either precedes this read (its stamp is
-   compared) or takes its stamp after `s`."
-  [w ^Handle h s]
-  (let [^Creation c (or (:creation (aget ^objects (.-cell h) 2)) (creation! h))
-        ^objects m (.-refused c)
-        r (rw/locking-row m (aget m 0))]
-    [(.-hid c) (if (and r (or (not (number? r)) (nil? s) (< (long r) (long s)))) :refused :pending)]))
+  "The creation that binds `h`, refused: its handle's identity. A probe
+   meets an unbound handle only after T21 refused its creation, since a
+   command on a pending handle runs behind the creating item (§5.0); the
+   oracle checks that the refusal is stamped before the probe."
+  [^Handle h]
+  (let [^Creation c (or (:creation (aget ^objects (.-cell h) 2)) (creation! h))]
+    [(.-hid c) :refused]))
 
 (defn- lineage-evidence
   "Why row `x` of family `fam` is outside `w`'s lineage: the families'
@@ -4627,7 +4617,7 @@
       (handle-event! fam [:h-probe (aget ^objects ev 0) (aget ^objects ev 1)]))
     (cond
       (identical? released-slot x) :released-handle
-      (nil? x) (do (when ev (aset ^objects ev 2 (unbound-evidence w h (aget ^objects ev 1)))) :unbound)
+      (nil? x) (do (when ev (aset ^objects ev 2 (unbound-evidence h))) :unbound)
       :else
       (let [home? (identical? w (anchor-world h))]
         (if-not (or home? (and (identical? fam (g w rw/W-FAMILY)) (inherited? w x)))
