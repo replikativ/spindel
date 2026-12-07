@@ -408,11 +408,12 @@
    runs, also when the executor runs a queued `f` later. A throw after `f`
    has claimed the work is rethrown."
   [ex on-reject f]
-  #?(:clj (let [claim (java.util.concurrent.atomic.AtomicBoolean. false)
-                run (fn [] (when (.compareAndSet claim false true) (f)))]
+  ;; the claim through flag / flag-cas!: one claim primitive (§4.3)
+  #?(:clj (let [claim (flag false)
+                run (fn [] (when (flag-cas! claim false true) (f)))]
             (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
                  (catch Throwable t
-                   (if (.compareAndSet claim false true) (on-reject t) (throw t)))))
+                   (if (flag-cas! claim false true) (on-reject t) (throw t)))))
      :cljs (macrotask! f))
   nil)
 
@@ -441,13 +442,13 @@
    thrown); lost, a queued copy of `f` runs and owns its settlement, and
    nothing is reported."
   [ex on-fail f]
-  #?(:clj (let [claim (java.util.concurrent.atomic.AtomicBoolean. false)
-                run (fn [] (when (.compareAndSet claim false true) (f)))]
+  #?(:clj (let [claim (flag false)
+                run (fn [] (when (flag-cas! claim false true) (f)))]
             (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
                  (catch Throwable _
                    (try (fresh-thread! run)
                         (catch Throwable t
-                          (when (.compareAndSet claim false true)
+                          (when (flag-cas! claim false true)
                             (if on-fail (on-fail t) (throw t))))))))
      :cljs (macrotask! f))
   nil)

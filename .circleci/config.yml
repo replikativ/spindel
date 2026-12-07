@@ -145,6 +145,9 @@ jobs:
       - run:
           name: JVM tests with Rule R checked against the reference live set at every commit
           command: clojure -J-Dspindel.verify.rule-r=true -M:test
+      - run:
+          name: Scheduling explorer taint control, in a JVM of its own
+          command: clojure -X:test :nses '[org.replikativ.spindel.tests.sched-explore-test]' :includes '[:taint]'
 
   abi-cljs:
     executor: tools/clojurecli

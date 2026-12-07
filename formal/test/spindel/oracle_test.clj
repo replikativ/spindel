@@ -782,7 +782,7 @@
                               (:log (spec k))))]
     (doseq [[k {:keys [res]}] fam]
       (is (= [0 0 {}] ((juxt :n-divergences :resyncs :skipped) res)) (str (name k) ": no divergence, no re-sync")))
-    (is (= {:refused-local 2} (get-in fam [:root :res :diagnostics])))
+    (is (= {:refused-local 2 :cas-stale 1} (get-in fam [:root :res :diagnostics])) "a CAS miss: a diagnostic, no re-sync")
     (is (= {:refused-local 1} (get-in fam [:right :res :diagnostics])))
     (is (= [[:deliver :final] [:close :closed] [:append :closed] [:release :over-release] [:deliver :kind]
             [:refused-local :released-handle] [:refused-local :unbound]]
@@ -797,7 +797,15 @@
     (is (some #(and (= :h-fork (first %)) (= (:engine-id (:inst spec)) (second %))) handle-events)
         "the instance's cuts are recorded")
     (is (some :probe (:log (:root spec))) "accepted commands carry their probe fields")
-    (is (nil? (o/check-handle-evidence spec handle-events)))))
+    (is (nil? (o/check-handle-evidence spec handle-events)))
+    (testing "a stale diagnostic is checked as an accepted write: probe, binding and row"
+      (let [i (first (keep-indexed (fn [i e] (when (= :cas-stale (first (:item e))) i)) (:log (:root spec))))
+            mutate (fn [f] (o/check-handle-evidence (update-in spec [:root :log i] f) handle-events))]
+        (is (some? i))
+        (doseq [[label f event] [[:nil-binding #(assoc-in % [:probe 2] nil) :binding-missing]
+                                 [:other-row #(update-in % [:item 1] inc) :binding-row]
+                                 [:no-probe #(dissoc % :probe) :stale-without-probe]]]
+          (is (= event (:event (mutate f))) (name label)))))))
 
 (deftest an-alias-probed-before-its-own-binding-is-pending
   ;; :child writes through an alias of a pending ref while root's drainer has bound the creation's handle but
