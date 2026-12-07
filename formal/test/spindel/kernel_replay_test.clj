@@ -29,8 +29,12 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [spindel.oracle :as o]
-            [spindel.top]
-            [spindel.proof.all]))
+            [spindel.trust :as trust]
+            ;; the model constants the certificates use: World, Item and Outcome, world-step, inv
+            [spindel.state]
+            [spindel.step]
+            [spindel.engine]
+            [spindel.top]))
 
 (def max-chars 6000)
 
@@ -180,3 +184,26 @@
       (ev (forms 1))
       (is (thrown? Throwable (ev (forms 2))))
       (is (nil? (lookup 'kr-neg-step))))))
+
+(deftest certificates-rest-on-no-extra-axiom
+  (testing "the model and every certificate refer to no axiom but Lean's standard ones (and
+            Init's own `lcProof` users): no certificate holds a `sorry`"
+    (is (= trust/init-axiom-users (trust/axiom-users))))
+  (testing "NEGATIVE: a positive certificate whose `rfl` is replaced by `sorry` fails that check"
+    (let [[w it out] (:first-step @summary)
+          ev (fn [f] (binding [*ns* (the-ns 'spindel.kernel-replay-test)] (eval f)))
+          saved @a/ansatz-env]
+      (is (some? w))
+      (try
+        (ev `(a/defn ~'kr-sorry-w0 [] ~'World ~(enc "World" w)))
+        (ev `(a/defn ~'kr-sorry-w1 [] ~'World ~(enc "World" (:world out))))
+        (ev `(a/theorem ~'kr-sorry-step []
+               (~'= (~'world-step ~'kr-sorry-w0 ~(enc "Item" it)) (~'Outcome.mk ~'kr-sorry-w1 ~(if (:accepted out) 'true 'false)))
+               (~'sorry)))
+        (is (some? (lookup 'kr-sorry-step)))
+        (is (= ["kr-sorry-step"] (get (trust/axiom-users) "sorryAx")))
+        (is (not= trust/init-axiom-users (trust/axiom-users)))
+        ;; the environment is persistent: drop the sorried certificate again, so that nothing
+        ;; else in this JVM (spindel.trust-test in a full run) sees it
+        (finally (reset! a/ansatz-env saved)))
+      (is (nil? (lookup 'kr-sorry-step))))))

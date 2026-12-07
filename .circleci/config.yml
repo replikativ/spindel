@@ -18,7 +18,7 @@ commands:
           command: date -u +%Y-%m > /tmp/proof-cache-epoch
       - restore_cache:
           keys:
-            - formal-proof-cache-v1-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-
+            - formal-proof-cache-v2-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-
 
 jobs:
   prepare:
@@ -179,10 +179,11 @@ jobs:
 
   # The formal checks run as five parallel jobs. formal-proofs-1 and -2 kernel-check the model
   # and its proofs (formal/src, formal/proof), each namespace in one shard, its tactics run with
-  # no cache. formal and formal-replay run the formal tests (formal-replay: kernel-replay-test,
-  # formal: every other one) on the proofs loaded from the proof cache. formal-oracle runs the
-  # engine-log oracle. Together they check what `cd formal && clojure -M:test` and the oracle
-  # step checked in one job. See formal/test/spindel/ci.clj.
+  # no cache. formal runs every formal test but kernel-replay-test, on the proofs loaded from the
+  # proof cache; formal-replay runs kernel-replay-test, which loads only the model, with no cache.
+  # formal-oracle runs the engine-log oracle. Together they check what `cd formal && clojure
+  # -M:test` and the oracle step checked in one job. See formal/test/spindel/ci.clj.
+  # The release gate runs `cd formal && clojure -M:test` once with no proof cache.
   formal-proofs:
     executor: tools/clojurecli
     parameters:
@@ -212,22 +213,19 @@ jobs:
           name: Formal tests except kernel-replay-test, on the proofs from the proof cache
           command: cd formal && timeout 40m clojure -M:test:ci tests -r '^(?!spindel\.kernel-replay-test$).*-test$'
       - save_cache:
-          key: formal-proof-cache-v1-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-{{ .Revision }}
+          key: formal-proof-cache-v2-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-{{ .Revision }}
           paths:
             - /home/circleci/proof-cache
 
   formal-replay:
     executor: tools/clojurecli
-    environment:
-      ANSATZ_PROOF_CACHE: /home/circleci/proof-cache
     steps:
       - attach_workspace:
           at: /home/circleci/
       - skip-unchanged-formal
-      - restore-proof-cache
       - run:
-          name: Kernel-replay certificates (kernel-replay-test), on the proofs from the proof cache
-          command: cd formal && timeout 40m clojure -M:test:ci tests -n spindel.kernel-replay-test
+          name: Kernel-replay certificates (kernel-replay-test, on the model only, no proof cache)
+          command: cd formal && timeout 40m clojure -M:test -n spindel.kernel-replay-test
 
   formal-oracle:
     executor: tools/clojurecli

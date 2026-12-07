@@ -1,11 +1,14 @@
 (ns spindel.ci
   "Entry points for the formal checks, split across parallel CI jobs (.circleci/config.yml).
-  Together they check what `clojure -M:test` checks in one JVM.
+  With formal-replay (kernel-replay-test, run by cognitect.test-runner with no cache: it loads
+  only the model) they check what `clojure -M:test` checks in one JVM.
 
-  - `proofs N`: kernel-checks proof shard N (1 or 2) of the namespaces under src/ and proof/.
-    Shard 1 is `shard-1`, shard 2 every other one, so each namespace is in exactly one shard.
-    A shard loads the namespaces its own ones require first, from the proof cache when one is
-    set, then its own with no cache, so every tactic script runs in exactly one shard.
+  - `proofs N`: kernel-checks proof shard N (1 or 2) of the namespaces under src/ and proof/
+    (`spindel.sources`: every source file there is one, the aggregator spindel.proof.all
+    included). Shard 1 is `shard-1`, shard 2 every other one, so each namespace is in exactly
+    one shard. A shard loads the namespaces its own ones require first, from the proof cache
+    when one is set, then its own with no cache, so every tactic script runs in exactly one
+    shard. An own namespace loaded before its turn, or one that hits the cache, fails it.
   - `tests ARGS`: loads spindel.proof.all from the proof cache, then runs cognitect.test-runner
     with ARGS and no cache, so the tests' own theorems are proved as written.
 
@@ -14,8 +17,8 @@
   so the cache can never admit a theorem the kernel rejects. A stale entry is a miss, and the
   tactics run."
   (:require [ansatz.proof-cache :as pc]
-            [clojure.java.io :as io]
-            [cognitect.test-runner :as runner]))
+            [cognitect.test-runner :as runner]
+            [spindel.sources :as sources]))
 
 (def shard-1
   "The namespaces of proof shard 1, balanced by measured load time (2026-12-07): each shard
@@ -34,24 +37,11 @@
     spindel.proof.layer2.settlement spindel.proof.layer2.top spindel.proof.progress.casc
     spindel.proof.progress.measures spindel.proof.reach spindel.proof.retain spindel.proof.skip])
 
-(defn- ns-form [f]
-  (with-open [r (java.io.PushbackReader. (io/reader f))]
-    (binding [*read-eval* false] (read {:read-cond :allow :features #{:clj}} r))))
-
-(defn- ns-requires [form]
-  (set (for [clause form :when (and (seq? clause) (= :require (first clause)))
-             entry (rest clause)]
-         (if (vector? entry) (first entry) entry))))
-
 (defn- graph
-  "Namespace -> the namespaces it requires, for every namespace under src/ and proof/."
+  "Namespace -> the namespaces it requires, for every namespace under src/ and proof/ (the
+   aggregator spindel.proof.all included). Throws for a source file that is not a namespace."
   []
-  (into {} (for [root ["src" "proof"]
-                 f (file-seq (io/file root))
-                 :when (re-find #"\.cljc?$" (str f))
-                 :let [form (ns-form f)]
-                 :when (and (seq? form) (= 'ns (first form)))]
-             [(second form) (ns-requires form)])))
+  (update-vals (sources/namespaces ["src" "proof"]) :requires))
 
 (defn- load-order
   "The namespaces of `g` that `roots` reach, each after the ones it requires."
@@ -66,7 +56,7 @@
     @out))
 
 (defn- proofs [shard]
-  (let [g (dissoc (graph) 'spindel.proof.all)
+  (let [g (graph)
         missing (remove g shard-1)
         _ (when (seq missing) (throw (ex-info "shard-1 names namespaces that do not exist" {:missing missing})))
         own (case shard
@@ -78,6 +68,10 @@
     (doseq [n (load-order g own)]
       (if (own n)
         (let [hits (:hit @pc/stats 0)]
+          ;; loaded before its turn: something the parsed graph misses pulled it in, maybe
+          ;; from the cache
+          (when (contains? (loaded-libs) n)
+            (throw (ex-info "a namespace of this shard was loaded before its turn" {:ns n})))
           (binding [pc/*dir* nil] (require n))
           (when (not= hits (:hit @pc/stats 0))
             (throw (ex-info "a namespace of this shard used the proof cache" {:ns n}))))

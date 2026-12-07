@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Lets the formal jobs end early (as a success) when their checks cannot change their outcome:
-# on a branch other than engine-v2 or main, when formal/ and .circleci/ are unchanged since the
-# branch's merge base with engine-v2. Every push to engine-v2 or main runs them in full.
+# on a branch other than engine-v2 or main, when nothing that decides formal/'s checked-out
+# bytes or how CI runs it changed since the branch's merge base with engine-v2: formal/,
+# .circleci/, and the checkout inputs (.gitattributes at any level, which can change the bytes
+# a checkout writes, and .lfsconfig). Every push to engine-v2 or main runs them in full.
 #
 # Why that is sound: `clojure -M:test` in formal/ reads nothing outside formal/. Its classpath
 # is formal/{src,proof,test} plus the dependencies formal/deps.edn pins, and the tests read
@@ -14,8 +16,11 @@
 #           history may fetch objects, which needs the checkout's credentials.
 #   apply   (each formal job): halts the job when the marker is there.
 #
-# Without the marker (a fetch or merge-base failure, a trunk push) the formal checks run.
-set -uo pipefail
+# Without the marker (a trunk push, or any Git failure) the formal checks run. `decide` always
+# exits 0: a Git failure means the checks run, never a failed prepare job.
+set -u
+
+paths=(formal .circleci ':(glob)**/.gitattributes' ':(glob)**/.lfsconfig')
 
 marker=.formal-unchanged
 
@@ -35,12 +40,15 @@ case "${1:-}" in
       echo "No merge base with engine-v2: the formal checks run."
       exit 0
     fi
-    if timeout 5m git diff --quiet "$base" HEAD -- formal .circleci; then
-      echo "formal/ and .circleci/ are unchanged since ${base} (merge base with engine-v2)." | tee "$marker"
+    if timeout 5m git diff --quiet "$base" HEAD -- "${paths[@]}"; then
+      echo "formal/, .circleci/ and the checkout inputs are unchanged since ${base} (merge base with engine-v2)." > "$marker" &&
+        cat "$marker"
     else
-      echo "Changed since ${base} (merge base with engine-v2), the formal checks run:"
-      timeout 5m git diff --stat "$base" HEAD -- formal .circleci | tail -n 20
+      echo "Changed since ${base} (merge base with engine-v2), or not comparable: the formal checks run."
+      # diagnostic only
+      timeout 5m git diff --stat "$base" HEAD -- "${paths[@]}" 2>&1 | tail -n 20 || true
     fi
+    exit 0
     ;;
   apply)
     if [[ -f "$marker" ]]; then
