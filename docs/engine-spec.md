@@ -890,9 +890,11 @@ every handle has an identity, the flip and the snapshot take a stamp from
 one per-family counter inside the cell monitor, the flip records
 `[:h-release hid stamp]`, a binding records `[:h-bind hid stamp creator
 row]`, and an accepted command carries `:probe [hid stamp [creator row]]`
-on its entry. The oracle checks these in a separate pass: no commit after
-its handle's flip, a `:released-handle` refusal above a flip, an
-`:unbound` refusal before the binding, a `:lineage` refusal of a row the
+on its entry. The records belong to the handle's family, not its world,
+so one written by another thread after the world completed is kept. The
+oracle checks these in a separate pass: no commit after its handle's
+flip, a `:released-handle` refusal above a flip, an `:unbound` refusal
+before the binding, a `:lineage` refusal of a row the
 fork cuts do not inherit. The other reasons are ordinary refused items
 checked by the model.
 

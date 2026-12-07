@@ -265,3 +265,40 @@
         "a released handle of another family fails :lineage")
     (is (= [::core/released nil] (outcome #(d 1))) "in its own family the released cell decides")
     (core/release-world! a) (core/release-world! b)))
+
+(deftest a-release-flip-is-recorded-after-its-world-completed
+  ;; release! pauses after flipping the slot; the queued write is refused
+  ;; :released-handle and the world completes (letting go of the handles'
+  ;; anchor) before release! records the flip: it is recorded through the
+  ;; handle's family
+  (let [w (core/world {:verify? true})
+        s (core/signal w 0)
+        ^objects cell (.-cell ^org.replikativ.spindel.impl.engine.Handle s)
+        lk (rw/g w rw/W-LOCK)
+        paused (promise) resume (promise)
+        releaser (atom nil)
+        anchor-world @#'engine/anchor-world
+        intern-handle! @#'engine/intern-handle!
+        ;; the first call after the flip, on the releasing thread, waits
+        pause (fn [x] (when (and (identical? (Thread/currentThread) @releaser) (identical? x s)
+                                 (identical? @#'engine/released-slot (aget cell 3)) (not (realized? paused)))
+                        (deliver paused true)
+                        (deref resume 2000 nil)))]
+    (with-redefs-fn {#'engine/anchor-world (fn [h] (pause h) (anchor-world h))
+                     #'engine/intern-handle! (fn [fam x] (pause x) (intern-handle! fam x))}
+      (fn []
+        (hs/lock! lk)
+        (let [write (try (let [f (future (core/write! s 1))] (assert (wait-until #(= 1 (queued w)))) f)
+                         (finally (hs/unlock! lk)))
+              release (future (reset! releaser (Thread/currentThread)) (core/release! s))]
+          (is (true? (deref paused 2000 false)) "release! flipped the slot and paused")
+          (#'engine/process! w)
+          (is (nil? (deref write 2000 ::timeout)))
+          (core/release-world! w)
+          (is (wait-until #(nil? (anchor-world s))) "completion let go of the anchor")
+          (deliver resume true)
+          (deref release 2000 ::timeout)
+          (let [[_ _ reason hid st] (:item (first (filter #(= :refused-local (first (:item %))) (verify/log w))))]
+            (is (= :released-handle reason))
+            (is (some #(and (= [:h-release hid] (take 2 %)) (< (nth % 2) st)) (verify/handle-events w))
+                "the flip is recorded, stamped before the refusal's probe")))))))
