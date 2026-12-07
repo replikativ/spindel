@@ -4079,39 +4079,83 @@
     (aget cell 0)
     (rw/locking-row (aget cell 1) (aget cell 0))))
 
-(defn- pending-unbound?
-  "§5.0: whether `h` is a handle whose creating item has not run yet: no
-   row, and its creation's registry still :pending. Such an item is queued
-   in its home world's ingress, or being processed there. A refused
-   creation's handle is not pending (it stays unbound for good). Read under
-   the registry's monitor; under the home gate it cannot change, since only
-   the creating item, run under that gate, moves it."
+(defn- creation-state
+  "§5.0 (A): a handle's binding state from its own cell, never from the
+   registry alone: nil when bound (or not a handle), :pending while its
+   creating item has not bound this cell (queued, being processed, or
+   published but this alias not filled yet: the creating item is still
+   binding it), :refused when that creation was refused (T21, for
+   good). Read under the registry's monitor."
   [h]
-  (and (instance? Handle h)
-       (let [^objects cell (.-cell ^Handle h)]
-         (and (nil? (aget cell 0))
-              (let [m (aget cell 2)]
-                (when (map? m)
-                  (when-let [reg (:pending m)]
-                    (rw/locking-row reg (= :pending (aget ^objects reg 0))))))))))
+  (when (instance? Handle h)
+    (let [^objects cell (.-cell ^Handle h)]
+      (when (nil? (aget cell 0))
+        (let [m (aget cell 2)]
+          (when (map? m)
+            (when-let [reg (:pending m)]
+              (if (rw/locking-row reg (= :refused (aget ^objects reg 0))) :refused :pending))))))))
+
+(defn- pending-unbound?
+  "§5.0: `h` is a handle whose creating item has not bound it yet
+   (`creation-state` :pending). Under the home gate it cannot change, since
+   only the creating item, run under that gate, moves it."
+  [h]
+  (= :pending (creation-state h)))
 
 (defn- unbound-ex [op]
   (invalid-ex :unbound (str (name op) ": the handle's creating item has not run yet") {:op op}))
 
+(declare holding-gate?)
+
+(defn- b7-ex [op]
+  (invalid-ex :host-call (str (name op) ": the handle's creating item has not run yet; "
+                              "a thread processing a world may not wait for it (B7)")
+              {:op op}))
+
+(defn ^:no-doc admit-sync!
+  "§5.0, the synchronous class (a value decided now): on a refused creation
+   :org.replikativ.spindel.core/released; on a pending handle, a body is refused :unbound and a thread
+   holding any gate B7 (the answer needs the creating item, which it may not
+   wait for). A free caller proceeds: its host item queues behind the
+   creation (H1). Before any probe, updater, journal entry or allocation."
+  [op h]
+  (case (creation-state h)
+    nil nil
+    :refused (throw (released-ex))
+    :pending (cond (processing-run*) (throw (unbound-ex op))
+                   (holding-gate?) (throw (b7-ex op)))))
+
 (defn- read-view
-  "§5.0: the operand of a synchronous read, inside its item. A handle whose
-   creating item has not run reaches it only inline (under the home gate,
-   or in a body): refused :unbound."
-  [op w h]
-  (when (pending-unbound? h) (throw (unbound-ex op)))
+  "§5.0: the operand of a synchronous read, inside its item (`admit-sync!`
+   ran at the call): a creation refused meanwhile (T21 ran first) is
+   :org.replikativ.spindel.core/released."
+  [_op w h]
+  (when (= :refused (creation-state h)) (throw (released-ex)))
   (row-view-of w h))
 
 (defn- refuse-unbound-in-body!
   "§5.0: a running body or slice does not operate on a handle whose
    creating item has not run (it cannot run before the slice yields):
-   refused at the call, before anything is allocated."
+   refused :unbound at the call, before anything is allocated; a refused
+   creation's handle is :org.replikativ.spindel.core/released."
   [op h]
-  (when (and (processing-run*) (pending-unbound? h)) (throw (unbound-ex op))))
+  (when (processing-run*)
+    (case (creation-state h)
+      nil nil
+      :pending (throw (unbound-ex op))
+      :refused (throw (released-ex)))))
+
+(defn- refuse-refused!
+  "§5.0: an operation other than a command on a handle whose creation was
+   refused (T21) is :org.replikativ.spindel.core/released at the call."
+  [h]
+  (when (= :refused (creation-state h)) (throw (released-ex))))
+
+(defn- live-operand?
+  "§5.0, inside a queued item: its operand's creation was not refused and
+   its handle object not let go since the call."
+  [h]
+  (not (or (creation-state h) (released-handle? h))))
 
 (defn- top-handle
   "A handle returned before its creating item commits (H1). `kind`, when
@@ -6725,6 +6769,7 @@
   "The available permits of a semaphore (old @semaphore)."
   [h]
   (admit-kind! h :permits)
+  (admit-sync! :permits h)
   (let [w (world-of h)]
     (host-call! w #(g (require-row-kind :permits (read-view :permits w h)) rw/X-VALUE))))
 
@@ -7098,6 +7143,7 @@
    after (and, once the stream ends, the end)."
   [h]
   (admit-kind! h :position)
+  (admit-sync! :position h)
   (let [w (world-of h)]
     (host-call! w #(let [x (read-view :position w h)]
                      (when-not (stream? x) (throw (invalid-ex :position "position is for streams")))
@@ -7108,6 +7154,7 @@
    demands it."
   [h]
   (admit-kind! h :ready?)
+  (admit-sync! :ready? h)
   (let [w (world-of h)]
     (host-call! w #(let [x (read-view :ready? w h)]
                      (when-not (link? x) (throw (invalid-ex :ready? "ready? is for positions")))
@@ -7145,6 +7192,7 @@
   "The portable name [stream-id index] of position `h` (C3)."
   [h]
   (admit-kind! h :position-id)
+  (admit-sync! :position-id h)
   (let [w (world-of h)]
     (host-call! w #(let [[_ _ _ sid i] (g (require-row-kind :position-id (row-view-of w h)) rw/X-REALIZE)] [sid i]))))
 
@@ -7336,6 +7384,8 @@
       (do (vreset! m (released-ex)) :refused)
       :revoked)))
 
+(declare observe-in!)
+
 (defn ^:no-doc observe!
   "T8: `cb` receives (value err?) with its newest pending result. Returns an
    unobserve fn: after it returns no delivery starts; one already claimed
@@ -7346,8 +7396,15 @@
    spec §5.0, callback threads)."
   [h cb]
   (require-handle :observe h)
-  (let [w (world-of h)
-        ev (volatile! nil)
+  (refuse-refused! h)
+  (observe-in! (world-of h) h cb))
+
+(defn ^:no-doc observe-in!
+  "`observe!` addressed to world `w` explicitly (§5.0: `render!` registers
+   in its requested world, never in a slice's world through `world-of`).
+   `h` was admitted against `w` by the caller."
+  [w h cb]
+  (let [ev (volatile! nil)
         m (calling-frame)
         live (hs/flag true)
         cb (claimed live cb false)]
@@ -7361,6 +7418,11 @@
                :refused nil
                :revoked (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]])
                (cond
+                 ;; §5.0: refused or let go since the call
+                 (not (live-operand? h))
+                 (if (in-calling-frame? m)
+                   (vreset! m (released-ex))
+                   (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]]))
                  ;; C2: sealed meanwhile (admitted before the seal)
                  (host-sealed? w)
                  (aadd! (g w rw/W-CALLBACKS) [cb [(sealed-ex) true]])
@@ -7391,11 +7453,14 @@
   "T20: a row is a root while its pin count is positive (Z#16)."
   [h]
   (admit-kind! h :pin)
+  (refuse-refused! h)
   (when-not (g (world-of h) rw/W-RELEASED) (require-body!))
   (let [m (calling-frame)]
     (try
       (hgate :pin h (world-of h)
              (when-not (or (shut-roots! (processing-world*) m)
+                           ;; §5.0: refused or let go since the call: dropped
+                           (not (live-operand? h))
                            (when-not (kind-ok? (row-of h) :pin)
                              (refuse! (processing-world*) [:pin (g (row-of h) rw/ID)])
                              true))
@@ -7411,15 +7476,19 @@
 
 (defn ^:no-doc unpin! [h]
   (require-handle :unpin h)
+  (refuse-refused! h)
   (hgate :unpin h (world-of h)
-         (let [x (row-of h) w (processing-world*)
-               pins (g w rw/W-PINS)
-               n (long (or (second (hs/mget pins (id-of x))) 0))]
-           (if (zero? n)
-             (refuse! w [:unpin (g x rw/ID)])
-             (do (if (== n 1) (hs/mdel! pins (id-of x)) (hs/mput! pins (id-of x) [x (dec n)]))
-                 (ref-dec! w x)
-                 (commit! w [:unpin (g x rw/ID)])))))
+         ;; §5.0: a queued unpin whose operand was refused or let go meanwhile
+         ;; is a no-op
+         (when (live-operand? h)
+           (let [x (row-of h) w (processing-world*)
+                 pins (g w rw/W-PINS)
+                 n (long (or (second (hs/mget pins (id-of x))) 0))]
+             (if (zero? n)
+               (refuse! w [:unpin (g x rw/ID)])
+               (do (if (== n 1) (hs/mdel! pins (id-of x)) (hs/mput! pins (id-of x) [x (dec n)]))
+                   (ref-dec! w x)
+                   (commit! w [:unpin (g x rw/ID)]))))))
   h)
 
 (defn ^:no-doc release!
@@ -7479,18 +7548,23 @@
   "T14 from the host on a task."
   [h]
   (admit-kind! h :cancel-task)
+  (refuse-refused! h)
   (hgate :cancel-task h (world-of h)
-         (let [k (require-row-kind :cancel-task (row-of h)) w (processing-world*)]
-           (if-let [r (let [r (rv w (g k rw/K-RUN))] (when (and r (not (g r rw/R-SLICE))) r))]
-             (do (cancel! w r :org.replikativ.spindel.core/cancelled)
-                 (commit! w [:cancel (g r rw/ID)]))
-             (refuse! w [:cancel (g k rw/ID)]))))
+         ;; §5.0: a queued cancel whose operand was refused or let go
+         ;; meanwhile is a no-op
+         (when (live-operand? h)
+           (let [k (require-row-kind :cancel-task (row-of h)) w (processing-world*)]
+             (if-let [r (let [r (rv w (g k rw/K-RUN))] (when (and r (not (g r rw/R-SLICE))) r))]
+               (do (cancel! w r :org.replikativ.spindel.core/cancelled)
+                   (commit! w [:cancel (g r rw/ID)]))
+               (refuse! w [:cancel (g k rw/ID)])))))
   nil)
 
 (defn ^:no-doc fork-local?
   "Whether the task of handle `h` is fork-local (Z#77; `task-with`)."
   [h]
   (admit-kind! h :fork-local?)
+  (admit-sync! :fork-local? h)
   (let [w (world-of h)] (host-call! w #(boolean (g (require-row-kind :fork-local? (read-view :fork-local? w h)) rw/K-LOCAL)))))
 
 (defn- holding-gate?
@@ -7606,8 +7680,10 @@
               (ingress* w #(deliver p (try [ok-tag (f)] (catch Throwable t [threw-tag t]))) true)
               (tagged-result @p))
        :cljs (do
-               ;; §2.4: a world that cannot answer synchronously refuses
-               ;; before submission
+               ;; §5.0: T21 first (a released world is :org.replikativ.spindel.core/released, also
+               ;; when it is not inline); then §2.4: a world that cannot
+               ;; answer synchronously refuses before submission
+               (admit-world! w)
                (when-not (g w rw/W-INLINE) (throw (not-synchronous op)))
                ;; a one-shot open token: a turn that missed the wrapper
                ;; leaves it open, the caller closes it, and the wrapper,
@@ -7635,6 +7711,56 @@
   (host-call-for! :host-call w f))
 
 (declare current-world)
+
+;; ---------------------------------------------------------------------------
+;; §5.0 composites: the operand checks at a composite's public entry
+
+(defn ^:no-doc preflight-operands!
+  "§5.0, a constructing composite's user operands at its public entry,
+   before any coercion, tagging or allocation. Every handle among `xs` is
+   checked first (a handle of the family, not let go, its creation not
+   refused: :org.replikativ.spindel.core/released); a pending one is refused in a body (:unbound),
+   in a creation world `t` other than its home (:lineage) and on a thread
+   holding any gate (B7). A free caller then waits for each pending
+   creation: a no-op `host-call!` item of its home queues behind it (H1;
+   on CLJS :org.replikativ.spindel.core/released, or :not-synchronous for a world that is not inline
+   or a turn that misses the item, nothing allocated), and the decided
+   operand is checked again. Returns the operands' kinds (`handle-kind`,
+   nil for a value that is not a handle), resolved once all are bound."
+  ([op xs] (preflight-operands! op (current-world) xs))
+  ([op t xs]
+   (let [hs (filterv #(instance? Handle %) xs)
+         pending (filterv (fn [h]
+                            (require-handle op t h)
+                            (case (creation-state h)
+                              nil false
+                              :refused (throw (released-ex))
+                              :pending (cond (processing-run*) (throw (unbound-ex op))
+                                             (and t (not (identical? t (anchor-world h)))) (throw (lineage-ex nil))
+                                             (holding-gate?) (throw (b7-ex op))
+                                             :else true)))
+                          hs)]
+     (doseq [h pending]
+       (host-call! (or (anchor-world h) (throw (released-ex))) (fn [] nil))
+       (when (or (creation-state h) (released-handle? h)) (throw (released-ex))))
+     (mapv #(when (instance? Handle %) (handle-kind %)) xs))))
+
+(defn ^:no-doc admit-observation!
+  "§5.0, `render!` (a registration composite) at its entry, before any
+   aliasing or allocation: root `h` against the requested world `w` (a
+   handle of its family, not let go, its creation not refused: :org.replikativ.spindel.core/released;
+   pending: a body :unbound, `w` other than its home :lineage; bound: a row
+   `w` has, else :lineage), then `w`'s admission (released or shut). The
+   observation itself is registered in `w` (`observe-in!`)."
+  [op w h]
+  (require-handle op w h)
+  (case (creation-state h)
+    nil (handle-row w h)
+    :refused (throw (released-ex))
+    :pending (cond (processing-run*) (throw (unbound-ex op))
+                   (not (identical? w (anchor-world h))) (throw (lineage-ex nil))))
+  (admit-world! w)
+  h)
 
 (defn ^:no-doc send-world!
   "R5: enqueues `(f)` as a host item of `w` and returns nil. Usable from a
@@ -7770,7 +7896,7 @@
   ([h f] (handle-swap! h f (fn [_ n] n) false))
   ([h f ret deltas?] (handle-swap! :swap h f ret deltas?))
   ([op h f ret deltas?]
-   (host-call! (doto (command-world op h) admit-change!)
+   (host-call! (let [w (doto (command-world op h) admit-change!)] (admit-sync! op h) w)
                #(let [w (processing-world*)
                       ev (command-evidence w)
                       o (or (shut-reason w true) (probe w h op ev))]
@@ -7831,7 +7957,7 @@
    slice a seal does not refuse it, and after T21 the cleanup exception
    applies (Z#40). true committed, :stale, or a Refusal."
   [op h hit? v]
-  (host-call! (doto (command-world op h) admit-change!)
+  (host-call! (let [w (doto (command-world op h) admit-change!)] (admit-sync! op h) w)
               #(let [w (processing-world*)
                      ev (command-evidence w)
                      o (or (shut-reason w true) (probe w h op ev))]
@@ -7912,6 +8038,8 @@
 
 (defn- handle-watch-op! [h f]
   (try
+    (require-handle :watch h)
+    (admit-sync! :watch h)
     (let [w (world-of h)]
       (host-call! w #(f (handle-watch-token h w))))
     (finally (hs/fence! h))))
@@ -7933,8 +8061,19 @@
   (let [^objects cell (.-cell ^Handle h)
         x (aget cell 0)]
     (case (if x (row-kind x) (:kind (aget cell 2)))
-      (:deferred nil) (deliver! h v)
+      :deferred (deliver! h v)
       :mailbox (post! h v)
+      ;; §5.0: an alias of a pending ref, kind unknown: one command whose
+      ;; item dispatches on the bound row's kind (a body is refused first)
+      nil (do (refuse-unbound-in-body! :invoke h)
+              (admit-change! (command-world :deliver h))
+              (hgate :invoke h (world-of h)
+                     (case (when (live-operand? h) (row-kind (row-of h)))
+                       :mailbox (post-item! (processing-world*) h v)
+                       :deferred (deliver-item! (processing-world*) h v)
+                       ;; refused or let go meanwhile: the probe refuses it
+                       nil (deliver-item! (processing-world*) h v)
+                       (throw (invalid-ex :invoke "only deferreds and mailboxes are invokable")))))
       (throw (invalid-ex :invoke "only deferreds and mailboxes are invokable")))))
 
 (defn- check-state-value! [v]
@@ -8087,6 +8226,7 @@
    callback threads)."
   [h cb]
   (require-handle :value-async h)
+  (refuse-refused! h)
   (let [w (world-of h)
         ev (volatile! nil)
         m (calling-frame)
@@ -8102,6 +8242,11 @@
                ;; thread's own item refuses its caller, another thread's
                ;; delivers to the callback
                (g w rw/W-RELEASED)
+               (if (in-calling-frame? m)
+                 (vreset! m (released-ex))
+                 (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]]))
+               ;; §5.0: the handle object was let go after the call
+               (released-handle? h)
                (if (in-calling-frame? m)
                  (vreset! m (released-ex))
                  (aadd! (g w rw/W-CALLBACKS) [cb [(released-ex) true]]))
@@ -9076,6 +9221,8 @@
   [h cb]
   (require-body!)
   (admit-kind! h :join)
+  ;; §5.0: a body may not wait on a creation that cannot run before it yields
+  (when (and (processing-run*) (pending-unbound? h)) (throw (unbound-ex :join)))
   ;; the anchor is read once: completion may clear it at any time (JVM)
   (let [live (hs/flag true)
         w (if (and (processing-run*) (processing-world*)) (processing-world*) (anchor-world h))]
@@ -9087,33 +9234,52 @@
           (fn [] (hs/flag-set! live false) nil))
       (on-joined* w h live cb))))
 
+(defn- join-operand
+  "§5.0: what a join names, fixed at admission (a later `release!` of the
+   handle object does not affect it): [row nil] for a bound handle (its
+   row for `w`), [nil registry] for a pending or refused creation (its row
+   read in the item, after the publication)."
+  [w h]
+  (let [^objects cell (.-cell ^Handle h)]
+    (if (aget cell 0)
+      [(handle-row w h) nil]
+      [nil (:pending (aget cell 2))])))
+
 (defn- on-joined*
-  "Registers the join on `w`, the world `on-joined` captured (read once)."
+  "Registers the join on `w`, the world `on-joined` captured (read once).
+   On a pending handle a holder of `w`'s gate appends the item behind the
+   creation (§5.0)."
   [w h live cb]
-  (dispatch-after! w (fn []
-                       ;; a complete world answers before the operand is
-                       ;; resolved: every task in it is complete, the versions
-                       ;; it read may be gone (its MVCC token ended), and its
-                       ;; completion let go of the handles' anchors, so `h`
-                       ;; (unbound when its creation was refused) resolves to
-                       ;; nothing there
-                       (if (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED))
-                         (deliver-subs! w [[live cb]])
-                         ;; kind and lineage from the handle's own row (kinds
-                         ;; never change); a read-only view, no copy
-                         (let [x (handle-row w h)]
-                           (cond
-                             (not (and x (task? x))) nil   ; an unbound handle that named no task
-                             (g (peek-row w x) rw/K-COMPLETE) (deliver-subs! w [[live cb]])
-                             :else
-                             (let [m (or (g w rw/W-JOIN-SUBS) {})
-                                   id (g x rw/ID)
-                                   subs (get m id [])
-                                   ;; withdrawn entries are pruned as the list grows
-                                   subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
-                                          (filterv (comp hs/flag? first) subs)
-                                          subs)]
-                               (s! w rw/W-JOIN-SUBS (assoc m id (conj subs [live cb])))))))))
+  (let [[x0 ^objects reg] (join-operand w h)
+        item (fn []
+               ;; a complete world answers before the operand is
+               ;; resolved: every task in it is complete, the versions
+               ;; it read may be gone (its MVCC token ended), and its
+               ;; completion let go of the handles' anchors
+               (if (or (g w rw/W-COMPLETE) (g w rw/W-FINISHED))
+                 (deliver-subs! w [[live cb]])
+                 ;; kind and lineage from the row fixed at admission (kinds
+                 ;; never change); a read-only view, no copy
+                 (let [x (or x0 (when reg (rw/locking-row reg (when (= :published (aget reg 0)) (aget reg 1)))))]
+                   (cond
+                     ;; a refused creation (T21 ran, the world is not complete
+                     ;; yet): joined when the world completes (C1c)
+                     (nil? x) (let [m (or (g w rw/W-JOIN-SUBS) {})]
+                                (s! w rw/W-JOIN-SUBS (assoc m :refused (conj (get m :refused []) [live cb]))))
+                     (not (task? x)) nil
+                     (g (peek-row w x) rw/K-COMPLETE) (deliver-subs! w [[live cb]])
+                     :else
+                     (let [m (or (g w rw/W-JOIN-SUBS) {})
+                           id (g x rw/ID)
+                           subs (get m id [])
+                           ;; withdrawn entries are pruned as the list grows
+                           subs (if (and (>= (count subs) 16) (zero? (mod (count subs) 16)))
+                                  (filterv (comp hs/flag? first) subs)
+                                  subs)]
+                       (s! w rw/W-JOIN-SUBS (assoc m id (conj subs [live cb]))))))))]
+    (if (and (nil? x0) (pending-unbound? h) (hs/held? (g w rw/W-LOCK)))
+      (hs/mpsc-add! (ingress w) item)
+      (dispatch-after! w item)))
   (fn [] (hs/flag-set! live false) nil))
 
 #?(:clj
@@ -9390,6 +9556,7 @@
   [h]
   (let [w (processing-world*)
         r (processing-run*)]
+    (when (and r (handle? h)) (refuse-unbound-in-body! :owned-task? h))
     (boolean
      (when (and r (handle? h) (identical? w (anchor-world h))
                 (task? (peek-row w (g r rw/R-OF))))

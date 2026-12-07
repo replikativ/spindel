@@ -26,10 +26,13 @@
   ([src topic-fn] (pub src topic-fn {}))
   ([src topic-fn opts]
    (let [{:keys [multi?]} (engine/options :pub #{:multi?} opts)
-         ctl (engine/stream)
-         ;; the router starts where `pub` returns: a sub issued before its
-         ;; first slice is not missed
-         ctl-pos (engine/position ctl)
+         _ (engine/preflight-operands! :pub [src])
+         ;; §5.0: the control stream is made and its position read in one
+         ;; synchronous item of the creation world, so a turn that misses it
+         ;; commits nothing. The router starts where `pub` returns: a sub
+         ;; issued before its first slice is not missed
+         [ctl ctl-pos] (let [mk #(let [ctl (engine/stream)] [ctl (engine/position ctl)])]
+                         (if-let [w (engine/current-world)] (engine/host-call! w mk) (mk)))
          router (task
                  (loop [sp (tagged :src src) cp (tagged :ctl ctl-pos) topics {}]
                    (if (and (nil? sp) (nil? cp))
@@ -56,6 +59,14 @@
    the subscriber sees the elements routed after the router handled the
    subscription. In a body: `(await (sub p topic))`."
   [p topic]
+  (engine/preflight-operands! :sub [(:ctl p)])
+  ;; §5.0: same-world at entry. A reply made in another world than the
+  ;; router's could never be delivered (the router's deliver! is refused by
+  ;; lineage), so it is refused before anything is allocated
+  (let [w (engine/current-world) ctl (:ctl p)]
+    (when-let [home (when (and w (engine/handle? ctl)) (engine/anchor-world ctl))]
+      (when-not (identical? w home)
+        (throw (engine/invalid-ex :lineage "sub: the reply's world is not the router's" {:op :sub})))))
   (let [d (engine/deferred)]
     (engine/append! (:ctl p) [topic d])
     d))

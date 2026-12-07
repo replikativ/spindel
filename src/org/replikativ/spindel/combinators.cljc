@@ -14,8 +14,15 @@
   "A computation of the vector of the values of `hs`; fail-fast on the first
    error (Z#61); re-runs when any of them changes."
   [& hs]
+  (engine/preflight-operands! :parallel hs)
   (let [hs (vec hs)]
     (spin (await-all hs))))
+
+(defn- race*
+  "`race` over `hs`, unchecked: its operands were checked by a public entry
+   or made by the constructor (§5.0)."
+  [hs]
+  (task (await-any hs)))
 
 (defn ^:no-doc race
   "An eager, one-shot task of the first completion of `hs`, including errors.
@@ -24,8 +31,8 @@
    children are cancelled when their owner finishes. For reactive
    selection, use `(spin (await-any hs))`."
   [& hs]
-  (let [hs (vec hs)]
-    (task (await-any hs))))
+  (engine/preflight-operands! :race hs)
+  (race* (vec hs)))
 
 (defn ^:no-doc timer
   "A computation that settles with `value` after `ms` (lazy: the timer arms
@@ -39,7 +46,10 @@
    A timeout withdraws demand from a computation; it does not cancel a
    shared task passed as `h`."
   [h ms fallback]
-  (race h (timer ms fallback)))
+  (engine/preflight-operands! :timeout [h])
+  ;; the timer is made before the race task, in the same world: inline, or
+  ;; ahead of it in that world's item order (§5.0)
+  (race* [h (timer ms fallback)]))
 
 (defn ^:no-doc never
   "A deferred that is never delivered."
@@ -97,6 +107,7 @@
 (defn ^:no-doc debounce
   "A computation that waits `ms`, then delivers `source`'s value."
   [source ms]
+  (engine/preflight-operands! :debounce [source])
   (if (engine/handle? source)
     (spin (engine/sleep ms) (await source))
     (spin (engine/sleep ms) source)))
@@ -105,6 +116,7 @@
   "A computation that waits 1000/`max-hz` ms, then delivers
    `(merge-fn nil value)`."
   [source max-hz merge-fn]
+  (engine/preflight-operands! :throttle [source])
   (let [ms (/ 1000 max-hz)]
     (if (engine/handle? source)
       (spin (engine/sleep ms) (merge-fn nil (await source)))
@@ -121,6 +133,7 @@
   [source]
   ;; Only the current run can publish. A replaced run's late delivery
   ;; is discarded by the engine before its await continuation can run.
+  (engine/preflight-operands! :relieve [source])
   (if (engine/handle? source)
     (spin (await source))
     (spin source)))
@@ -135,6 +148,7 @@
    computation's whole life: it does not carry deltas through rate
    control, and a consumer recomputes from `:new`."
   [signal merge-fn]
+  (engine/preflight-operands! :accumulate [signal])
   (let [acc (engine/atom nil)]
     (spin (let [cur (engine/track signal)]
             (swap! acc merge-fn cur)))))
@@ -146,12 +160,14 @@
   "A computation that always succeeds with a zero-argument fn: it returns
    `h`'s value, or throws its error."
   [h]
+  (engine/preflight-operands! :attempt [h])
   (spin (try (let [v (await h)] (fn [] v))
              (catch #?(:clj Throwable :cljs :default) t (fn [] (throw t))))))
 
 (defn ^:no-doc absolve
   "Inverse of attempt: a computation of calling the fn `h` delivers."
   [h]
+  (engine/preflight-operands! :absolve [h])
   (spin ((await h))))
 
 ;; ---------------------------------------------------------------------------
@@ -170,6 +186,7 @@
    after a seal, as `write!` from the task would. In a fork, each copy of the
    task compares against its own world's version."
   [sig f & args]
+  (engine/preflight-operands! :swap-await! [sig])
   (task (loop []
           (let [[cur version] (engine/source-snapshot sig)
                 new (await (apply f cur args))]

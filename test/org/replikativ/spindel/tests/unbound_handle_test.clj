@@ -67,7 +67,9 @@
 (def ^:private unbound [:threw [:invalid :unbound]])
 (def ^:private b7 [:threw [:invalid :host-call]])
 
-;; [op make f host gate body], each an outcome after the change. Before it,
+;; [op make f host gate body], each an outcome after the change (§4.0.7 of
+;; the #464 design, r8: a synchronous value on a pending handle is B7 under
+;; any gate, :unbound in a body, and waits from a free thread). Before it,
 ;; at engine-v2 4073b439: under the home gate value-async, observe!, pin!
 ;; and unpin! threw a NullPointerException, the commands returned false (a
 ;; journaled :unbound refusal) and cancel-task! threw :cancel-task; in a
@@ -90,14 +92,24 @@
    [:append! sp/stream #(sp/append! % 7) [:ok nil] [:ok nil] unbound]
    [:close! sp/stream sp/close! [:ok nil] [:ok nil] unbound]
    [:cancel-task! mk-task sp/cancel-task! [:ok nil] [:ok nil] unbound]
-   ;; synchronous reads: a blocking read under a gate is B7; the others
-   ;; refuse :unbound where they would resolve inline
+   [:on-joined mk-task #(let [p (promise)] (sp/on-joined % (fn [] (deliver p :joined))) p)
+    [:delivers :joined] [:delivers :joined] unbound]
+   [:invoke-kindless #(sp/resolve-ref % (sp/world-ref (sp/mailbox %))) #(% 7) [:ok nil] [:ok nil] unbound]
+   ;; synchronous values: B7 under the gate (at a650ae31 :unbound, or a
+   ;; NullPointerException / wrong kind before it), :unbound in a body; a
+   ;; blocking read in a body keeps its B7
    [:value mk-spin #(sp/value % 5000 ::timeout) [:ok 42] b7 b7]
    [:deref #(sp/signal % 0) deref [:ok 0] b7 b7]
-   [:swap! #(sp/signal % 0) #(swap! % inc) [:ok 1] unbound unbound]
-   [:position sp/stream sp/position [:ok :handle] unbound unbound]
-   [:permits #(sp/semaphore % 1) sp/permits [:ok 1] unbound unbound]
-   [:fork-local? mk-task sp/fork-local? [:ok false] unbound unbound]])
+   [:swap! #(sp/signal % 0) #(swap! % inc) [:ok 1] b7 unbound]
+   [:swap-changed! #(sp/signal % 0) #(engine/swap-changed! % inc) [:ok true] b7 unbound]
+   [:swap-deltas! #(sp/signal % 0) #(engine/swap-deltas! % (fn [v] [(inc v) nil])) [:ok 1] b7 unbound]
+   [:compare-and-set! #(sp/signal % 0) #(.compareAndSet ^clojure.lang.IAtom % 0 1) [:ok true] b7 unbound]
+   [:add-watch #(sp/signal % 0) #(do (add-watch % ::k (fn [& _])) :returned) [:ok :returned] b7 unbound]
+   [:position sp/stream sp/position [:ok :handle] b7 unbound]
+   [:ready? #(sp/with-world % (sp/from-coll [1])) sp/ready? [:ok false] b7 unbound]
+   [:position-id #(sp/with-world % (sp/from-coll [1])) #(vector? (sp/position-id %)) [:ok true] b7 unbound]
+   [:permits #(sp/semaphore % 1) sp/permits [:ok 1] b7 unbound]
+   [:fork-local? mk-task sp/fork-local? [:ok false] b7 unbound]])
 
 (deftest every-operation-on-an-unbound-handle
   (doseq [[op mk f host gate body] table]

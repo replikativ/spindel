@@ -132,13 +132,11 @@
                 (str "n = " (pr-str n))))))
       (finally (sp/release-world! w)))))
 
-(defn- wrapper-made-in-a-run
-  "A task in a non-inline world returns the wrapper `sequence` makes, in its
-   slice, of a pending alias the host resolved while that slice held the
-   world: the wrapper, unread, and a weak reference to the world, released
-   and completed. Nothing else of the run is kept. A timeout on either side
-   fails the test instead of letting a stand-in (an empty sequence) pass."
-  []
+(deftest a-body-sequence-of-a-pending-alias-is-unbound
+  ;; §5.0: an alias of a pending reference has no kind until its creation
+  ;; binds it, and a body cannot wait for that creation (it runs only after
+  ;; the slice yields): refused :unbound at the call, nothing made. The
+  ;; wrapper position that used to defer the check is gone.
   (let [w (sp/world {:inline? false})
         entered (java.util.concurrent.CountDownLatch. 1)
         alias (promise)
@@ -146,36 +144,28 @@
                                     (let [a (deref alias 10000 ::timeout)]
                                       (when (= ::timeout a)
                                         (throw (ex-info "the host did not deliver the alias" {})))
-                                      (sp/sequence a))))]
+                                      (try (sp/sequence a) :made
+                                           (catch clojure.lang.ExceptionInfo e ((juxt :type :reason) (ex-data e)))))))]
     (try
       (is (.await entered 10000 java.util.concurrent.TimeUnit/MILLISECONDS) "the task holds the world")
       (let [p (sp/with-world w (sp/from-coll [1]))
             a (sp/resolve-ref w (sp/world-ref p))]
         (is (nil? (engine/handle-kind a)) "the alias is pending: its kind is unknown")
         (deliver alias a))
-      (let [wrapper (sp/value t 10000 ::timeout)]
-        (is (sp/handle? wrapper) (str "the task returned a wrapper, not " wrapper))
-        (sp/release-world! w)
-        (is (wait-until #(nil? (engine/anchor-world wrapper))) "its world completed")
-        [wrapper (java.lang.ref.WeakReference. w)])
+      (is (= [::sp/invalid :unbound] (sp/value t 10000 ::timeout)))
       (finally
         (deliver alias ::timeout)
         (sp/release-world! w)))))
-
-(deftest an-unread-wrapper-does-not-keep-its-world
-  (let [[wrapper weak-world] (wrapper-made-in-a-run)]
-    (is (sp/handle? wrapper))
-    (is (collected? weak-world) "the wrapper made in a run holds no world binding")
-    ;; the wrapper stays reachable through the collection check
-    (java.lang.ref.Reference/reachabilityFence wrapper)))
 
 (deftest a-home-completed-during-admission-reports-the-release
   ;; Facade review round 5: with no world selected, `sequence` of a pending
   ;; alias reads the alias's home twice: `handle-kind`, then the world of the
   ;; wrapper. A completion in between cleared the anchor, and the wrapper's
   ;; creation failed with an `::sp/invalid` `:aseq` refusal (`:actual :nil`) instead of
-  ;; the release error callers handle (spec H2, release). Forced: the world
-  ;; is released and completes right after `handle-kind` read its home.
+  ;; the release error callers handle (spec H2, release). Since #464 the
+  ;; second read is the home the free caller waits on (§5.0); a completed
+  ;; home is the release. Forced: the world is released and completes right
+  ;; after `handle-kind` read its home.
   (let [held (java.util.concurrent.LinkedBlockingQueue.)
         run-held! #(loop [] (when-let [t (.poll held)] (.run ^Runnable t) (recur)))
         ex (reify java.util.concurrent.Executor (execute [_ r] (.add held r)))

@@ -247,8 +247,13 @@
                     (reset! (:signal router)
                             (match-route (:routes router)
                                          (str js/window.location.pathname js/window.location.search))))
-           handler (fn [_] (route!))]
-       (route!)
+           handler (fn [_] (route!))
+           sig (:signal router)]
+       ;; §5.0: the initial write is decided in one synchronous item of the
+       ;; signal's home before the listener is installed; any refusal
+       ;; (released, not synchronous, B7, the write's own) installs nothing
+       (engine/admit-sync! :start! sig)
+       (engine/host-call! (or (engine/anchor-world sig) (throw (engine/released-ex))) route!)
        (.addEventListener js/window "popstate" handler)
        (fn stop! [] (.removeEventListener js/window "popstate" handler)))))
 

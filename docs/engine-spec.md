@@ -843,7 +843,9 @@ observed of it:
 
 A command issued while its thread holds the target world's gate runs
 inline, ahead of every queued item (including items that thread queued
-earlier), and always returns `true` or `false`. A caller that needs the
+earlier), and always returns `true` or `false`, unless its operand is
+pending (§5.0, unbound handles): it is then appended behind the creation
+and returns its queued value. A caller that needs the
 outcome chooses confirmation at submission: it submits the command once
 from an item of the target world (`send-world!`, addressing the handle with
 `in-world`), where it decides inline. `host-call!` gives the same on a JVM
@@ -1026,7 +1028,11 @@ once after the gate when the task completes, or when its world completes
 (including an abandoned unborn instance). The target world is read once at
 the call; its item answers a completed world before resolving the handle,
 so a join queued behind the world's release is delivered even when the
-task's creation was refused. The caller may withdraw.
+task's creation was refused. A join whose task creation was refused (T21
+ahead of the creating item), queued or called afterwards, is delivered at
+the world's completion; a join on a pending handle from a holder of the
+home world's gate is appended behind the creation (§5.0). The caller may
+withdraw.
 `await-joined` is the blocking JVM host form. These joins are admitted after
 release, allocate no engine row, edge, handle or id, and do not travel to
 the child at a fork.
@@ -1211,18 +1217,64 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     item is queued in its home world's ingress or being processed: a
     top-level creation runs its item before it returns or appends it at the
     call; only the drain is deferred. Nothing on such a handle runs inline.
-    A host operation on it (`value-async`, `observe!`, `pin!`, `unpin!`,
-    the commands, `rerun!`, `cancel-task!`, `detach-to!`) from a holder of
-    the home world's gate (an item or a callback) is appended to that
-    world's ingress, behind the creation, and returns what it returns
-    without inline turns (H2); from any other thread it already queues
-    behind the creation. A running body or slice that operates on one
-    (`await`, `await-all`, `await-any`, `track`, `take!`, or a host
-    operation) is refused `::invalid` with reason `:unbound` at the call,
-    before anything is allocated: the creating item cannot run before the
-    slice yields. Synchronous reads are unchanged (B7 under a gate).
-    A handle whose creation was refused stays unbound for good and its
-    operations fail as §4.4 says.
+    Its binding state is read from the handle's own cell: *bound* (a row),
+    *pending* (no row, the creation not refused; including an alias whose
+    registry is published but whose cell is not filled yet: its creating
+    item is still binding it), *refused* (the creation was refused, only by T21:
+    for good). Operations are checked in this order, before any probe,
+    journal entry or allocation: a handle, its family (`:lineage`), the
+    handle object not let go (`::released`), the creation not refused
+    (`::released`; a command keeps its probe path and is refused in its
+    item with the `:unbound` reason and the creation's `:refused`
+    evidence; `on-joined` joins at the world's completion), then, pending:
+    - a running body or slice is refused `::invalid` with reason
+      `:unbound` (the creating item cannot run before the slice yields),
+      except the blocking reads `value`, `deref` and `await-joined`, which
+      keep their B7;
+    - an operation whose world is not the handle's home (a creation or
+      composite in another world, an explicit-world derivation) is
+      `:lineage`: that world can never inherit the row;
+    - a **command** (`write!`, `reset!`, `deliver!`, `post!`,
+      `release-permit!`, `append!`, `close!`, an invocation, `rerun!`,
+      `cancel-task!`, `detach-to!`, `unpin!`) or a **callback
+      registration** (`value-async`, `observe!`, `pin!`, `on-joined`,
+      `render!`) from a holder of the home world's gate (an item or a
+      callback) is appended to that world's ingress, behind the creation,
+      and returns what it returns without inline turns (H2); from any other
+      thread it already queues behind the creation. An invocation of an
+      alias whose kind is not known yet is one command whose item delivers
+      or posts by the bound row's kind. A registration resolves its
+      operand once, in its item: refused or let go meanwhile, its callback
+      gets `::released` once (thrown instead to a caller whose own call
+      runs the item); a queued `pin!` is then dropped, `unpin!` and
+      `cancel-task!` do nothing;
+    - a **synchronous value** (`value`, `deref`, `position`, `ready?`,
+      `position-id`, `permits`, `fork-local?`, `swap!`, `swap-deltas!`,
+      `swap-changed!`, `compareAndSet`, the watches; unary `sequence` of an
+      alias whose kind is not known yet; `dom.router/start!`) or a
+      **constructing composite** (the sequence functions, `parallel`,
+      `race`, `timeout`, `attempt`, `absolve`, `accumulate`, `swap-await!`,
+      the rate operators, `pub`, `sub`) needs the creating item now: a
+      thread holding any gate is refused B7 (`::invalid :host-call`); a
+      free thread waits, on the JVM, for a host item of the home queued
+      behind the creation (work that waits so is subject to the capacity
+      contract below; an offload function must not), and on CLJS gets
+      `::released` for a released home, else `:not-synchronous` for a world
+      that is not inline or a turn that misses the item, nothing allocated.
+      A composite checks every user operand, then waits, then checks their
+      kinds, before it converts, tags or allocates anything; what it makes
+      itself (a timer, a tagged or lockstep position) is made in its world
+      ahead of the work that reads it, inline or earlier in that world's
+      item order. A collection given as one sequence source is data.
+    `render!` is a registration: its root is checked against the requested
+    world, and that world admitted, before anything is allocated, and its
+    observation is registered in that world. `start!` decides its initial
+    write in one item of the signal's home before it installs its
+    listener. `world-ref`, `in-world`, `resolve-ref`, `release!` and unary
+    `sequence` of a position (queued or not: the position itself) take a
+    pending handle without waiting. A queued item whose operand's creation
+    was refused, or whose handle was let go, before it ran is decided in
+    its item as above; no composite is ever queued on a pending operand.
 - **Effective world.** An operation that does not name its world acts in
   `current-world`: the slice's world inside a body, else the bound
   `*world*`, else the world whose gate the thread holds (a host item or a
@@ -1308,6 +1360,12 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
         callback, and a revoked pin is dropped. Neither revocation logs
         an item. A queued `value-async` delivers `::released` to
         its callback;
+      - a queued registration, `unpin!` or `cancel-task!` whose operand's
+        creation was refused, or whose handle object was let go, before
+        the item ran resolves it once in the item (§5.0): a registration's
+        callback gets `::released` once (thrown to a caller whose own call
+        runs the item), a pin is dropped, `unpin!` and `cancel-task!` do
+        nothing, and `on-joined` is delivered at the world's completion;
       - world-state operations (`swap-world!`, `assoc-in-world!`, ...) and
         the functions of bare `host!`/`host-call!`/`send-world!` items run.
       An opted-in caller reaches this case more often, because its items
@@ -1463,7 +1521,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       registers there) while it occupies one of that executor's workers,
       unless the executor has capacity for one drain beyond all such
       waiting work: the scheduled drain may need the very worker the
-      waiting work holds. A
+      waiting work holds. A free thread's wait for a pending handle's
+      creating item (§5.0) is such a wait. A
       single-worker executor (a one-thread fixed pool, a `ForkJoinPool` of
       parallelism 1) satisfies the executor contract above; with it, work
       that waits for its world strands the drain until the wait ends (a
@@ -1510,7 +1569,7 @@ the operation that submits work from the operation that performs it.
 |---|---|---|
 | `send-world! W f` | Submission places an item in `W`'s ingress. Its body runs when `W` processes that item (H1). | A normal return acknowledges submission. The body may still be pending. |
 | Host command (`write!`, `deliver!`, …, §4.3) | The command's item commits or is refused under the gate. Its decision is linearized at the probe's snapshot of the handle. | `true`: committed during the call; `false`: refused during the call, with no state change; `nil`: submitted, decided later or by another thread. A thread holding the target's gate decides inline. `nil` is never a reason to resubmit. |
-| `host-call! W f` | `f` runs as one item of `W`, inline when the caller holds or wins the gate. | `f`'s value, or its throw rethrown, `nil` and `false` included. On CLJS a world that is not inline, or a turn whose backlog misses the item, throws `:not-synchronous` and `f` never runs: the item is withdrawn before submission or skipped. |
+| `host-call! W f` | `f` runs as one item of `W`, inline when the caller holds or wins the gate. | `f`'s value, or its throw rethrown, `nil` and `false` included. On CLJS a released world throws `::released` first; then a world that is not inline, or a turn whose backlog misses the item, throws `:not-synchronous` and `f` never runs: the item is withdrawn before submission or skipped. |
 | Host `fork! W` | The fork takes one cut of the source world in its host item (§8.1). | The returned child's inherited view comes from that cut. Its later reads and writes use its own world. Ownership determines who closes it. |
 | `observe!` | T8 registers the edge in the debtor's world. H3 delivers pending results between items. | The caller receives a withdrawal function. A callback sees the newest pending result for its registration, so several commits can produce one delivery. |
 | Successful `merge!` | One parent item adopts the batch and requests the child's close while holding both gates (§9). | On `true`, every adopted write has committed. Synchronous parent watches run after the batch and the close request, even when a watch re-enters the engine. |

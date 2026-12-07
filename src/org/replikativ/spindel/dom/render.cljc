@@ -742,6 +742,9 @@
    (let [{:keys [world]} (engine/options :render! #{:world} opts)
          w (or world (engine/current-world)
                (throw (ex-info "render!: no world (use sp/with-world or pass :world)" {})))
+         ;; §5.0: the root against the requested world, and that world's
+         ;; admission, before anything is allocated
+         _ (engine/admit-observation! :render! w h)
          m (atom {:world w :root h :container container
                   :phase :pending :request nil :busy false
                   :current-vdom nil :store (cache/new-store)
@@ -749,7 +752,8 @@
                   :next nil :posted? false :restore-pending []
                   :rev (new-rev)})
          _ (swap! m assoc :discharge (mount-discharge discharge m))
-         u (engine/with-world w (engine/observe! h (fn [v err?] (deliver! m v err?))))
+         ;; registered in the requested world, never in a slice's world (§5.0)
+         u (engine/with-world w (engine/observe-in! w h (fn [v err?] (deliver! m v err?))))
          ;; the fn holds the root's row (through its edge): dropped once used
          [old _] (swap-vals! m #(if (:unobserved? %) % (assoc % :unobserve u)))]
      (when (:unobserved? old) (u))
