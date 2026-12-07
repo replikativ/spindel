@@ -112,6 +112,61 @@
         (flush!)
         (is (sp/released? b))
         (is (empty? (aget ^objects b rw/W-ATOMS)) "no state after the release's cleanup")
-        (is (= :org.replikativ.spindel.core/released
-               (try (sp/with-world b @x) :none
-                    (catch #?(:clj Exception :cljs :default) e (:type (ex-data e))))))))))
+        ;; CLJS: a world that is not inline answers no synchronous read
+        ;; (§2.4), released or not
+        #?(:clj (is (= :org.replikativ.spindel.core/released
+                       (try (sp/with-world b @x) :none
+                            (catch Exception e (:type (ex-data e)))))))))))
+
+(defn- refusal-data
+  "The diagnostic keys of what `f` throws, or :none."
+  [f]
+  (try (f) :none
+       (catch #?(:clj Exception :cljs :default) e
+         (select-keys (ex-data e) [:reason :op :world :processing]))))
+
+(deftest refusals-name-the-target-and-the-processed-world
+  ;; `:world` is the target (else the bound) world, `:processing` the world
+  ;; whose gate the thread holds, only when that differs (spec §5.0)
+  (let [a (sp/world {:slice-ms 0}) b (sp/fork! (sp/world {:slice-ms 0}))
+        ida (sp/world-id a) idb (sp/world-id b)]
+    (try
+      (doseq [[k f expected]
+              [[:host-call-into-another-world #(sp/host-call! b (constantly 1))
+                {:reason :host-call :world idb :processing ida}]
+               [:census-of-another-world #(engine/census* b)
+                {:reason :host-call :op :census :world idb :processing ida}]
+               [:nil-world #(sp/signal nil 1)
+                {:reason :signal :processing ida}]
+               [:nil-world-bound-to-the-processed-one #(sp/with-world a (sp/signal nil 1))
+                {:reason :signal :world ida}]
+               [:nil-world-bound-to-another #(sp/with-world b (sp/signal nil 1))
+                {:reason :signal :world idb :processing ida}]]]
+        (is (= expected (first (in-callback a #(refusal-data f)))) (str k)))
+      (is (= {:reason :signal} (refusal-data #(sp/signal nil 1))) "no world at all: neither key")
+      (finally (run! sp/release-world! [a b])))))
+
+(deftest an-immediate-swap-on-a-new-atom-applies-at-most-once
+  ;; The atom returns before its creation item ran. CLJS: a world that is not
+  ;; inline cannot answer synchronously, so the swap refuses before
+  ;; submission (§2.4) and its updater never runs, also after the creation
+  ;; item. JVM: the caller waits for the item, and the swap applies once.
+  (let [runs (atom 0)
+        inc! (fn [v] (swap! runs inc) (inc v))]
+    #?(:cljs (with-turns
+               (fn [flush!]
+                 (let [b (sp/world {:inline? false :slice-ms 0})
+                       x (sp/with-world b (sp/atom 0))]
+                   (is (= {:reason :not-synchronous} (select-keys (refusal-data #(sp/with-world b (swap! x inc!))) [:reason])))
+                   (flush!)
+                   (is (zero? @runs) "the refused updater never runs")
+                   (is (= [0] (mapv second (vals (aget b rw/W-ATOMS)))) "the atom keeps its initial value")
+                   (sp/release-world! b)
+                   (flush!))))
+       :clj (let [b (sp/world {:inline? false})
+                  x (sp/with-world b (sp/atom 0))]
+              (try
+                (is (= 1 (sp/with-world b (swap! x inc!))))
+                (is (= 1 @runs))
+                (is (= 1 (sp/with-world b @x)))
+                (finally (sp/release-world! b)))))))

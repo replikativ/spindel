@@ -3690,12 +3690,26 @@
         (world? x) :world
         :else (type x)))
 
-(defn- wrong-kind [op expected actual]
-  (invalid-ex op (str (name op) " expects " expected ", got " actual) {:expected expected :actual actual}))
+(defn- wrong-kind
+  ([op expected actual] (wrong-kind op expected actual nil))
+  ([op expected actual data]
+   (invalid-ex op (str (name op) " expects " expected ", got " actual)
+               (assoc data :expected expected :actual actual))))
+
+(defn- world-context
+  "Diagnostics of a refusal (spec §5.0, effective world): `:world`, the id
+   of the target world `w` (else of the bound `*world*`), and `:processing`,
+   the id of the world whose gate this thread holds, when that differs."
+  [w]
+  (let [w (cond (world? w) w (world? *world*) *world*)
+        pw (processing-world*)]
+    (cond-> {}
+      w (assoc :world (g w rw/ID))
+      (and pw (not (identical? pw w))) (assoc :processing (g pw rw/ID)))))
 
 (defn- require-world [op w]
   (prohibit-initializer-reentry!)
-  (when-not (world? w) (throw (wrong-kind op :world (input-kind w))))
+  (when-not (world? w) (throw (wrong-kind op :world (input-kind w) (world-context w))))
   w)
 
 (declare check-unreleased!)
@@ -7416,7 +7430,8 @@
   (let [lk (g w rw/W-LOCK)]
     (cond
       (and (identical? w (processing-world*)) (hs/held? lk)) (census-under-gate w)
-      (holding-gate?) (throw (invalid-ex :host-call "census while processing another world (B7)" {:op :census}))
+      (holding-gate?) (throw (invalid-ex :host-call "census while processing another world (B7)"
+                                         (assoc (world-context w) :op :census)))
       :else (do (hs/lock! lk)
                 (try (census-under-gate w)
                      (finally
@@ -7438,7 +7453,8 @@
   (cond
     (and (identical? w (processing-world*)) (hs/held? (g w rw/W-LOCK))) (f)
     (holding-gate?)
-    (throw (invalid-ex :host-call "host-call! while processing another world (B7): use send-world!"))
+    (throw (invalid-ex :host-call "host-call! while processing another world (B7): use send-world!"
+                       (world-context w)))
     :else
     ;; the reply is tagged (§2.4): a nil or false value or throw survives
     #?(:clj (let [p (promise)]

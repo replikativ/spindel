@@ -1184,7 +1184,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   callback under one world's gate can create in another. One exception
   remains: `pub` reads its control stream's position synchronously, so
   under a bound world other than the processed one it is refused (B7)
-  until the router redesign.
+  until the router redesign. The refusal of a missing or wrong world and
+  the B7 refusal of a synchronous call name the target (else the bound)
+  world's id as `:world` and, when it differs, the processed world's id as
+  `:processing`.
 - **H2 – bounded combining.** After enqueueing, the host thread
   *tries* to take the gate.
   - **It wins:** it processes work from the head of the queue, at most a
