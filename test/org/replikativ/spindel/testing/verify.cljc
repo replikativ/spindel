@@ -649,6 +649,17 @@
                (fn [z] {:owner (id (f z rw/OWNER)) :kind (f z rw/Z-KIND) :at (f z rw/AT)
                         :phase (condp == (long (f z rw/Z-PHASE))
                                  rw/Z-ARMED :armed rw/Z-FIRED :fired rw/Z-CANCELLING :cancelling)}))
+     ;; §4.3 routers: the registered fields until the transition, then state, T and allowances
+     :routers (tbl rw/T-ROUTER
+                   (fn [x] {:state (f x rw/RT-STATE)
+                            :ctl (id (f x rw/RT-CTL))
+                            :streams (mapv id (f x rw/RT-STREAMS))
+                            :pending (mapv id (f x rw/RT-PENDING))
+                            :t (some-> (f x rw/RT-T) router-t id)
+                            :worker (id (f x rw/RT-WORKER))
+                            :scope (id (f x rw/RT-SCOPE))
+                            :staged (when-let [[tag o] (f x rw/RT-STAGED)] [tag (intern! w o)])
+                            :handles (handles w x)}))
      :cleanup (into (sorted-map)
                     (keep (fn [r] (when (== rw/ACT-DONE (long (f r rw/R-ACT))) [(id r) {:rows []}])))
                     (get by rw/T-RUN))

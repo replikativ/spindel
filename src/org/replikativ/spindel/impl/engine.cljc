@@ -8101,18 +8101,16 @@
     x))
 
 (defn- fresh-alias!
-  "A fresh public alias of link `x` that holds its own allowance at once
-   (an own row's live generation, joined or started; an inherited row's
-   carries nothing), so it keeps `x` after R is gone."
+  "A fresh public alias of link `x` that holds its own allowance at once,
+   so it keeps `x` after R is gone: an own row's alias starts a generation
+   of its own (+1 handle, whatever generations live), so the count is a
+   function of the state; an inherited row's carries nothing."
   [w x]
   (if (own-row? w x)
     (let [h (new-handle w x)
-          c (or (when-let [g0 (g x rw/HREF)] (gen-join! g0))
-                (let [x (rv w x)]
-                  ;; a dead generation's T19 is already queued by whoever ended it
-                  (s! x rw/HANDLES (inc (gl x rw/HANDLES)))
-                  (new-gen! w x 1)))]
-      (aset ^objects (.-cell ^Handle h) 3 c)
+          x (rv w x)]
+      (s! x rw/HANDLES (inc (gl x rw/HANDLES)))
+      (aset ^objects (.-cell ^Handle h) 3 (new-gen! w x 1))
       h)
     (new-handle w (rw/origin x))))
 
@@ -8379,10 +8377,13 @@
 
 (defn ^:no-doc router-stage!
   "The worker's tagged outcome (§5 (a)): `[tag o]`, :ended or :failed, read
-   by its T12. After the transition it does nothing."
+   by its T12; one item [:router-stage R tag o]. After the transition it
+   does nothing."
   [tag o]
   (let [w (processing-world*)]
-    (when-let [x (worker-router w)] (s! x rw/RT-STAGED [tag o]))))
+    (when-let [x (worker-router w)]
+      (s! x rw/RT-STAGED [tag o])
+      (commit! w [:router-stage (id-of x) tag [:opaque o]]))))
 
 (defn- reply-row!
   "A reply: a deferred of the root scope that only its router settles (its
@@ -8395,8 +8396,9 @@
 (defn- router-sub-item!
   "§4.2 item 5, `sub`'s own decision in `w`: running, `[topic d]` is appended
    to the control stream and d enters the pending replies; terminal, d gets
-   a fresh alias of T. `bind` makes reply row d the caller's handle."
-  [w rid topic bind]
+   a fresh alias of T. `bind` makes reply row d the caller's handle. `st`
+   the subscribing run's ID, 0 on the host."
+  [w st rid topic bind]
   (let [x (router-of w rid)
         d (reply-row! w)]
     (if (= :running (g x rw/RT-STATE))
@@ -8405,12 +8407,12 @@
         (s! x rw/RT-PENDING (conj (g x rw/RT-PENDING) d))
         (ref-inc! d)
         (let [h (bind d)]
-          (commit! w [:router-sub rid (id-of d) [:enqueue [:opaque e]]])
+          (commit! w [:router-sub st rid (id-of d) [:enqueue [:opaque e]]])
           h))
       (let [a (fresh-alias! w (router-t w x))]
         (settle-reply! w d a)
         (let [h (bind d)]
-          (commit! w [:router-sub rid (id-of d) [:late [:opaque a]]])
+          (commit! w [:router-sub st rid (id-of d) [:late [:opaque a]]])
           h)))))
 
 (defn- router-sub-sealed!
@@ -8421,10 +8423,11 @@
         l (terminal-link! w)
         d (reply-row! w)]
     (realize! w l (Failure. o))
-    (settle-reply! w d (fresh-alias! w l))
-    (let [h (bind d)]
-      (commit! w [:router-sub rid (id-of d) [:sealed (id-of l) [:opaque o]]])
-      h)))
+    (let [a (fresh-alias! w l)]
+      (settle-reply! w d a)
+      (let [h (bind d)]
+        (commit! w [:router-sub 0 rid (id-of d) [:sealed (id-of l) [:opaque o] [:opaque a]]])
+        h))))
 
 (defn ^:no-doc router-sub!
   "`sub` (§4.2), a constructing composite on its `Router`. Checks at the
@@ -8466,7 +8469,7 @@
           ;; §3: R leaves W-ROUTERS only once no `Router` holds it
           (when-not (contains? (g e rw/W-ROUTERS) rid) (throw (released-ex)))
           (next-at! run)
-          (let [h (router-sub-item! e rid topic (fn [d] (s! d rw/HANDLES 0) (handle! e d)))]
+          (let [h (router-sub-item! e (g run rw/ID) rid topic (fn [d] (s! d rw/HANDLES 0) (handle! e d)))]
             (hs/fence! rt)
             h))
         (let [w (require-creation-world :sub e)
@@ -8478,9 +8481,9 @@
                              (do (cond
                                    (or (host-released? w) (not (contains? (g w rw/W-ROUTERS) rid)))
                                    (do (top-refused! w h)
-                                       (refuse! w [:router-sub rid 0 :refused]))
+                                       (refuse! w [:router-sub 0 rid 0 :refused]))
                                    (host-sealed? w) (router-sub-sealed! w rid (fn [d] (bind-handle! h d) h))
-                                   :else (router-sub-item! w rid topic (fn [d] (bind-handle! h d) h)))
+                                   :else (router-sub-item! w 0 rid topic (fn [d] (bind-handle! h d) h)))
                                  ;; the admitted item holds the `Router` until it has decided
                                  (hs/fence! rt))))
           (hs/fence! rt)
