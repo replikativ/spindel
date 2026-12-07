@@ -7497,14 +7497,15 @@
 (defn- item-view
   "§5.0: a queued read's operand, resolved once in its item and read-only
    (SF4): [row view], or nil when its creation was refused or its handle
-   object let go since the call."
+   object let go since the call, also while its alias acquires (A4) or its
+   row is viewed."
   [w h]
   (when (nil? (creation-state h))
-    (when-let [x (try (handle-row w h)
-                      (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
-                        (if (hs/condition? e :released) nil (throw e))))]
-      (admit-alias! w h x)
-      [x (unremoved-row w (peek-row w x))])))
+    (try (when-let [x (handle-row w h)]
+           (admit-alias! w h x)
+           [x (unremoved-row w (peek-row w x))])
+         (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
+           (if (hs/condition? e :released) nil (throw e))))))
 
 (defn- release-refusal!
   "§5.0: a registration's release refusal, decided in its item: thrown to a
@@ -9839,14 +9840,17 @@
 (defn ^:no-doc owned-task?
   "Whether `h` names a task in this world whose owner scope lies in the
    current task run's scope tree. False outside a task body, for borrowed
-   or detached tasks, and for other values. This is a snapshot of ownership."
+   or detached tasks, and for values that are not handles. A handle is
+   admitted first (§5.0): another family's is :lineage, a let-go one
+   :org.replikativ.spindel.core/released. This is a snapshot of ownership."
   [h]
   (let [w (processing-world*)
         r (processing-run*)]
-    ;; §5.0, synchronous: refused :org.replikativ.spindel.core/released, pending
-    ;; :unbound in a body, B7 under a gate, and a free caller waits
+    ;; §5.0, synchronous: the handle's family and object, then refused
+    ;; :org.replikativ.spindel.core/released, pending :unbound in a body, B7
+    ;; under a gate, and a free caller waits
     (when (instance? Handle h)
-      (admit-sync! :owned-task? h)
+      (admit-sync-operand! :owned-task? h)
       (when (pending-unbound? h) (await-creation! h)))
     (boolean
      (when (and r (handle? h) (identical? w (anchor-world h))

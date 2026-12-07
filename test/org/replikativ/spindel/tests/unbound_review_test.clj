@@ -122,6 +122,37 @@
         (is (= [[[:released nil] true]] @calls) "once, with the release")
         (sp/release-world! w)))))
 
+(deftest a-release-during-alias-acquisition-reaches-the-callback
+  ;; review r3: a pinned deferred whose last handle generation ended, a
+  ;; fresh alias of it from a saved ref, `value-async` on the alias, and the
+  ;; alias released while its item acquires it (A4, forced between the new
+  ;; generation and its install). At f3ee5486 the acquisition threw outside
+  ;; the item's release handling and the callback never ran
+  (let [w (sp/world {:inline? false})
+        d (sp/deferred w)
+        _ (sp/pin! d)
+        _ (wait-until #(zero? (queued w)))
+        r (sp/world-ref d)
+        _ (sp/release! d)
+        ;; the generation's end ran: the alias's acquisition starts a new one
+        _ (wait-until #(zero? (queued w)))
+        a (sp/resolve-ref w r)
+        calls (atom [])
+        released-during (atom nil)
+        orig @#'engine/start-gen!
+        start (fn [& args]
+                (let [c (apply orig args)]
+                  (when (compare-and-set! released-during nil :releasing)
+                    (reset! released-during (deref (future (sp/release! a) :released) 2000 :timeout)))
+                  c))]
+    (with-redefs-fn {#'engine/start-gen! start}
+      #(do (sp/value-async a (fn [v err?] (swap! calls conj [(outcome v) err?])))
+           (is (wait-until (fn [] (seq @calls))))))
+    (is (= :released @released-during) "the fixture: released during the acquisition")
+    (Thread/sleep 50)
+    (is (= [[[:released nil] true]] @calls) "once, with the release")
+    (sp/release-world! w)))
+
 ;; ---------------------------------------------------------------------------
 ;; 2. Withdrawn joins store nothing
 
@@ -172,7 +203,25 @@
           [h] (refused-in-cleanup c #(sp/with-world c (task 1)))]
       (is (= released (attempt #(sp/owned-task? h))))
       (ack)
-      (sp/release-world! p))))
+      (sp/release-world! p)))
+  ;; review r3: the handle's family and object are admitted first
+  (testing "a body on an unrelated family's pending task: :lineage (f3ee5486: :unbound)"
+    (let [w (sp/world {:inline? false})
+          b (sp/world)]
+      (with-held-gate [w :turn]
+        (let [h (deref (future (sp/with-world w (task 1))) 5000 nil)
+              t (sp/with-world b (task (attempt #(sp/owned-task? h))))]
+          (assert (pending? h))
+          (is (= [:threw [:invalid :lineage]] (sp/value t 5000 ::timeout)))))
+      (sp/release-world! b)
+      (sp/release-world! w)))
+  (testing "a free caller on a let-go bound task: released (f3ee5486: false)"
+    (let [w (sp/world)
+          h (sp/with-world w (task 1))]
+      (sp/value h 5000 ::timeout)
+      (sp/release! h)
+      (is (= released (attempt #(sp/owned-task? h))))
+      (sp/release-world! w))))
 
 (deftest queued-reads-resolve-the-refusal-in-their-items
   ;; [T21, creation, read], the world held in cleanup: the read's item finds
@@ -306,6 +355,22 @@
 
 ;; ---------------------------------------------------------------------------
 ;; 7. render!: observation admission before the mount
+
+(deftest render-throws-an-inline-registration-refusal-to-its-caller
+  ;; review r3: an inline world, a bound root, T21 queued, render! before
+  ;; the drain. Its turn runs T21, then the registration, whose observe! is
+  ;; refused: thrown to render!'s caller, still in the call (§5.0). At
+  ;; f3ee5486 render! returned a stopped mount
+  (let [w (sp/world)
+        root (sp/with-world w (spin (el/div "x")))
+        _ (sp/value root 5000 ::timeout)
+        m (mock/make-mock)]
+    (with-held-gate [w :strand]
+      (future (sp/release-world! w))
+      (assert (wait-until #(= 1 (queued w)))))
+    (is (= released (attempt #(render/render! :container root (:discharge m) {:world w}))))
+    (is (sp/released? w))
+    (is (empty? (mock/dom (:discharge m) :container)))))
 
 (deftest render-admits-its-target-for-an-observation-before-mounting
   (testing "a sealed world: sealed at the call, nothing mounted (59a94eaa: mounted, then stopped)"

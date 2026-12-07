@@ -132,12 +132,12 @@
                                                                                (:reason (ex-data e))))))))
             orig @#'impl/bind-alias!
             armed (atom true)]
-        (with-redefs-fn {#'impl/bind-alias! (fn [h row gen]
+        (with-redefs-fn {#'impl/bind-alias! (fn [h row gen w]
                                               (when (and @armed (identical? h @abox))
                                                 (reset! armed false)
                                                 @(future (core/deliver! go true))
                                                 (deref done 2000 nil))
-                                              (orig h row gen))}
+                                              (orig h row gen w))}
           #(held r 1 (fn [] (reset! abox (core/resolve-ref r (core/world-ref (deref (future (core/signal r 0))))))
                        [])))
         (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout))
