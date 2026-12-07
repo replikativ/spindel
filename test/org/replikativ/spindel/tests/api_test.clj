@@ -3,6 +3,8 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -318,7 +320,27 @@
          (is (true? (core/await-complete child 5000 ::timeout)))
          (is (= ::core/released (:type (try (core/resolve-ref child r) nil (catch Exception e (ex-data e))))))
          (is (= :lineage (:reason (try (core/resolve-ref child (core/world-ref (core/signal other 1))) nil
-                                       (catch Exception e (ex-data e)))))))))))
+                                       (catch Exception e (ex-data e)))))))
+       (testing "a resolve paused after its liveness check, while the world is released and its watch index torn down"
+         (let [late (core/fork! w)
+               paused (promise) resume (promise)
+               alias! @#'engine/alias!
+               watches #(hs/msize (aget ^objects late rw/W-WATCHES))
+               resolved (with-redefs-fn {#'engine/alias! (fn [& args] (deliver paused true) (deref resume 5000 nil)
+                                                           (apply alias! args))}
+                          #(let [f (future (try (core/resolve-ref late r) :resolved
+                                                (catch Exception e (:type (ex-data e)))))]
+                             (deref paused 5000 nil)
+                             (core/release-world! late)
+                             (is (true? (core/await-complete late 5000 ::timeout)))
+                             (loop [n 0]
+                               (when (and (< n 500) (not (aget ^objects late rw/W-META-CLOSED)))
+                                 (Thread/sleep 5) (recur (inc n))))
+                             (is (true? (aget ^objects late rw/W-META-CLOSED)) "torn down")
+                             (deliver resume true)
+                             (deref f 5000 ::timeout)))]
+           (is (= ::core/released resolved))
+           (is (= 0 (watches)) "no capsule in the torn-down index")))))))
 
 (deftest world-neutral-refs-resolve-only-within-the-lineage
   (checked

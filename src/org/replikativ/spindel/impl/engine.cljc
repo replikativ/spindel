@@ -30,7 +30,8 @@
 #?(:clj (set! *warn-on-reflection* true))
 
 (declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
-         deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!)
+         deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!
+         host-released?)
 #?(:clj (declare value))
 
 ;; ---------------------------------------------------------------------------
@@ -3900,24 +3901,33 @@
 
 (defn- attach-watch-token!
   "Signal and cell aliases share their world's capsule for watch callbacks.
-   It carries no allowance (the generation's carrier does)."
-  [w cell row]
-  (when (watchable-source? row)
-    (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell)))
+   It carries no allowance (the generation's carrier does). Under the lock
+   of T21's index teardown (`finish-metadata!` closes the metadata, then
+   clears the index under it): a torn-down index gets no capsule back. With
+   `admit?` (an alias `resolve-ref` admits), release is checked again under
+   that lock, its own finalizers excepted (Z#40)."
+  ([w cell row] (attach-watch-token! w cell row false))
+  ([w cell row admit?]
+   (when (or admit? (watchable-source? row))
+     (lt/locked #(do (when (and admit? (host-released? w)) (throw (released-ex)))
+                     (when (and (watchable-source? row) (not (g w rw/W-META-CLOSED)))
+                       (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell)))))))
 
 (defn- new-handle
   "A fresh handle object for `w`, naming `row` (nil: bound later). Its slot
-   is set by the caller: a carrier, unbound, or nil (an inherited row)."
-  [w row]
-  (let [cell (object-array 4)
-        h (Handle. (g w rw/W-ANCHOR) cell row)]
-    (aset cell 0 row)
-    (attach-watch-token! w cell row)
-    ;; verify mode: a handle bound at creation records its binding (§4.4)
-    (when row
-      (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
-        (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
-    h))
+   is set by the caller: a carrier, unbound, or nil (an inherited row).
+   `admit?`: see `attach-watch-token!`."
+  ([w row] (new-handle w row false))
+  ([w row admit?]
+   (let [cell (object-array 4)
+         h (Handle. (g w rw/W-ANCHOR) cell row)]
+     (aset cell 0 row)
+     (attach-watch-token! w cell row admit?)
+     ;; verify mode: a handle bound at creation records its binding (§4.4)
+     (when row
+       (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
+         (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
+     h)))
 
 (defn- start-gen!
   "Inside an item of `w`: the generation of own row `x` that a new alias
@@ -3966,13 +3976,14 @@
   "An alias of row `x` in `w` (`in-world`, `resolve-ref`, a delivered
    position): joins a live generation of an own row without the gate, else
    is unbound until its first operation (A4); an inherited row's alias
-   carries nothing."
-  [w x]
-  (let [h (new-handle w x)]
-    (when (own-row? w x)
-      (aset ^objects (.-cell ^Handle h) 3
-            (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot)))
-    h))
+   carries nothing. `admit?`: see `attach-watch-token!`."
+  ([w x] (alias! w x false))
+  ([w x admit?]
+   (let [h (new-handle w x admit?)]
+     (when (own-row? w x)
+       (aset ^objects (.-cell ^Handle h) 3
+             (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot)))
+     h)))
 
 (defn- acquire-alias!
   "A4, under `w`'s gate: the first operation of unbound alias `h` of own row
@@ -7701,6 +7712,18 @@
   []
   (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
 
+(defn- require-creator!
+  "S5 lineage of a pending creation: only `creator`, the creating world,
+   will have its row. Else :org.replikativ.spindel.core/invalid :lineage."
+  [w creator]
+  (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil))))
+
+(defn- require-unrefused!
+  "A creation that T21 refused (registry `reg`) fails its derivatives as it
+   did: :org.replikativ.spindel.core/released."
+  [reg]
+  (when (= :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex))))
+
 (defn- pending-alias
   "S5: a handle in `w` of the row a pending creation will create (its item
    has not committed): `reg` is the creation's `pending-registry`,
@@ -7709,11 +7732,10 @@
    family exists already, so it can never inherit it (a fork's cut precedes
    the row's ID, an ancestor never inherits). There the alias is unbound,
    like the creation's own handle (H2), registered with the creation, and is
-   bound when the item commits (`bind-handle!`), or at once if it did. A
-   refused creation fails first, wherever: its world may be gone."
-  [w reg ^Creation creation creator]
-  (when (= :refused (rw/locking-row reg (aget ^objects reg 0))) (throw (released-ex)))
-  (when-not (= creator (g w rw/ID)) (throw (lineage-ex nil)))
+   bound when the item commits (`bind-handle!`), or at once if it did. The
+   caller checked that `w` is the creating world (`require-creator!`) and
+   that the creation was not refused (`require-unrefused!`)."
+  [w reg ^Creation creation]
   (let [h (top-handle w nil reg)]
     (when creation
       (aset ^objects (.-cell ^Handle h) 2 {:pending reg :creation creation})
@@ -7731,20 +7753,28 @@
    item has not committed yet (`world-ref` of an unbound handle) resolves
    only in the creating world, to a handle that is bound when the item
    commits, as the creation's own handle is; elsewhere it fails lineage.
-   In a released world it fails :org.replikativ.spindel.core/released."
+   In a released world it fails :org.replikativ.spindel.core/released, as
+   a ref of a creation that T21 refused does. The order is fixed: family,
+   lineage, liveness, then the creation's refusal."
   ([r] (resolve-ref (current-world) r))
   ([w r]
    (require-world :resolve-ref w)
    (when-not (ref? r) (throw (wrong-kind :resolve-ref :ref (input-kind r))))
    (let [cell (.-cell ^Ref r)
          x (ref-row cell)]
+     ;; family, and a bound ref's cut
      (require-inherited! w (.-family ^Ref r) x)
-     ;; family, then liveness: a released world makes no alias and attaches
-     ;; no watch (its own finalizers excepted, Z#40)
+     (when-not x (require-creator! w (.-creator ^Ref r)))
+     ;; liveness: a released world makes no alias and attaches no watch
+     ;; (its own finalizers excepted, Z#40). Checked again under the lock of
+     ;; its index teardown with the watch attachment (`attach-watch-token!`);
+     ;; a pending alias is covered by its creation's registry, which T21
+     ;; refuses in this world
      (when (host-released? w) (throw (released-ex)))
      (if x
-       (alias! w (rw/origin x))
-       (pending-alias w (aget ^objects cell 1) (aget ^objects cell 2) (.-creator ^Ref r))))))
+       (alias! w (rw/origin x) true)
+       (do (require-unrefused! (aget ^objects cell 1))
+           (pending-alias w (aget ^objects cell 1) (aget ^objects cell 2)))))))
 
 (defn- updater-abort!
   "Verify mode: a swap's updater threw after its probe accepted, so the
@@ -9472,9 +9502,13 @@
     (require-inherited! w (handle-family h) x)
     (if x
       (alias! w (rw/origin x))
-      ;; registered with the creation directly, never through `h`
-      (pending-alias w (:pending (aget cell 2)) (pending-creation h)
-                     (some-> (anchor-world h) id-of)))))
+      ;; registered with the creation directly, never through `h`. A
+      ;; refused creation fails first: its world, which names the creator,
+      ;; may be gone
+      (let [reg (:pending (aget cell 2))]
+        (require-unrefused! reg)
+        (require-creator! w (some-> (anchor-world h) id-of))
+        (pending-alias w reg (pending-creation h))))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry

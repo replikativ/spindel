@@ -159,25 +159,33 @@
             (is (= [true] (mapv :accepted (drops))) (name end))
             (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
 
-(deftest a-refused-creation-refuses-a-ref-resolved-in-the-parent
-  ;; S5 and T21: a ref to a signal queued in a child behind the child's
-  ;; release. T21 refuses the creation in its item, so resolving the ref
-  ;; anywhere, also in the parent (outside the creation's world), fails as
-  ;; the creation did, not :lineage
+(deftest a-pending-ref-resolves-in-a-fixed-order
+  ;; S5 and T21: refs to signals queued behind their world's turn. The
+  ;; order is family, lineage (a pending ref's creator), liveness, then the
+  ;; creation's refusal: a released child refuses its queued creation in
+  ;; its item, which fails in the child as the creation did, while the
+  ;; parent and a completed sibling are not the creating world (:lineage)
   (with-turns
     (fn [flush!]
       (let [p (v/world {:inline? false})
-            child (atom nil)]
-        (engine/host! p #(reset! child (v/fork! p)))
+            kids (atom [])]
+        (engine/host! p #(reset! kids [(v/fork! p) (v/fork! p)]))
         (flush!)
-        (let [c @child
+        (let [[c live] @kids
               _ (v/release-world! c)
               h (v/with-world c (v/signal 0))
               r (v/world-ref h)
-              refusal #(:type (ex-data (try (%) nil (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e e))))]
+              failure #(let [d (ex-data (try (%) nil (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e e)))]
+                         (or (:reason d) (:type d)))]
           (flush!)
-          (is (= [::v/released ::v/released ::v/released]
-                 (map refusal [#(v/resolve-ref p r) #(v/resolve-ref c r) #(v/world-ref h)])))
+          ;; queued in the live sibling, not flushed: the ref stays pending
+          (let [from-live (v/world-ref (v/with-world live (v/signal 0)))]
+            (doseq [[what f expected] [["the parent" #(v/resolve-ref p r) :lineage]
+                                       ["the released creating world" #(v/resolve-ref c r) ::v/released]
+                                       ["a ref of the refused creation" #(v/world-ref h) ::v/released]
+                                       ["a live sibling's pending ref in the completed one"
+                                        #(v/resolve-ref c from-live) :lineage]]]
+              (is (= expected (failure f)) what)))
           (v/release-world! p)
           (flush!))))))
 
