@@ -37,7 +37,7 @@
   (:import [java.lang StackWalker StackWalker$StackFrame]
            [java.util ArrayDeque Random]
            [java.util.concurrent ConcurrentLinkedQueue Executor RejectedExecutionException Semaphore]
-           [java.util.concurrent.locks ReentrantLock]))
+           [java.util.concurrent.locks LockSupport ReentrantLock]))
 
 ;; ---------------------------------------------------------------------------
 ;; Runs and managed threads
@@ -166,20 +166,35 @@
 
 (defn- park!
   "`me` waits for its turn. An interrupt meanwhile is recorded as pending
-   (:intr, for managed waits) and its JVM flag set again once `me` runs."
+   (:intr) before its JVM flag is cleared, so `interrupted?` holds from the
+   moment it is sent, whenever this thread gets a CPU; the flag is set again
+   once `me` runs."
   [me]
-  (let [got (loop [got false]
-              (if (try (.acquire ^Semaphore (:sem me)) true
-                       (catch InterruptedException _ (vreset! (:intr me) true) false))
-                got
-                (recur true)))]
-    (when got (.interrupt (Thread/currentThread)))))
+  (loop [got false]
+    (if (.tryAcquire ^Semaphore (:sem me))
+      (when got (.interrupt (Thread/currentThread)))
+      (do (LockSupport/park)
+          (if (.isInterrupted (Thread/currentThread))
+            (do (vreset! (:intr me) true) (Thread/interrupted) (recur true))
+            (recur got))))))
+
+(defn- wake!
+  "Gives thread `t` its turn."
+  [t]
+  (.release ^Semaphore (:sem t))
+  (when-let [th @(:th t)] (LockSupport/unpark th)))
+
+(defn- interrupted?
+  "Whether an interrupt was sent to managed thread `t` and is not yet
+   observed: its JVM flag until `park!` records it, then :intr."
+  [t]
+  (or @(:intr t) (when-let [^Thread th @(:th t)] (.isInterrupted th))))
 
 (defn- hand-to!
   "`me` stops; `nxt` runs. Returns once `me` is chosen again (or the run is
    aborted)."
   [run me nxt]
-  (.release ^Semaphore (:sem nxt))
+  (wake! nxt)
   (when me (park! me)))
 
 (defn- switch!
@@ -250,10 +265,10 @@
   (when-not (aborted? run)
     (let [t {:idx (count @(:threads run)) :name nm :sem (Semaphore. 0)
              :st (volatile! {:status :ready :label :start}) :daemon? daemon?
-             ;; an interrupt sent to this thread and not yet observed by a
-             ;; managed wait (the JVM flag itself is consumed and restored
-             ;; by the semaphore wait, so other threads cannot read it)
-             :intr (volatile! false)}
+             ;; an interrupt sent to this thread and recorded by `park!`,
+             ;; not yet observed by a managed wait
+             :intr (volatile! false)
+             :th (volatile! nil)}
           th (Thread. ^Runnable
                       (fn []
                         (.set tl (object-array [run t]))
@@ -266,24 +281,13 @@
                           (finally (finish! run t))))
                       (str "sched-" nm))]
       (.setDaemon th true)
+      (vreset! (:th t) th)
       (vswap! (:threads run) conj (assoc t :thread th))
       (.start th)
       t)))
 
 ;; ---------------------------------------------------------------------------
 ;; Managed primitives
-
-(defn- await-interrupt!
-  "After a call that may have interrupted managed thread `th` (parked):
-   returns once `th` recorded the interrupt, or after 20 ms without one
-   (no interrupt was sent; only a defect pays this wait)."
-  [run ^Thread th]
-  (when-let [t (some #(when (identical? th (:thread %)) %) @(:threads run))]
-    (let [end (+ (System/nanoTime) 20000000)]
-      (loop []
-        (when-not (or @(:intr t) (> (System/nanoTime) end))
-          (Thread/onSpinWait)
-          (recur))))))
 
 (defn- managed-lock
   "A gate: a ReentrantLock whose operations go to an inner lock, with a
@@ -442,9 +446,12 @@
                    (spawn! run (fresh-name run "v") #(.run ^Runnable r) false))))))
 
 (defn event!
-  "Records an event of the current run (the check sees them as :events)."
+  "Records an event `[kind & data]` of the current run (the check sees
+   them as :events; counted as [:event kind])."
   [e]
-  (when-let [m (current)] (vswap! (:events (run-of m)) conj e))
+  (when-let [m (current)]
+    (vswap! (:events (run-of m)) conj e)
+    (.merge ^java.util.HashMap (:counts (run-of m)) [:event (first e)] 1 +))
   nil)
 
 (defn events
@@ -478,8 +485,9 @@
 (defn- promise-wait!
   "A managed wait for promise `x`: until delivered or interrupted."
   [m x]
-  (let [intr (:intr (me-of m))
-        ok? #(or (realized? x) @intr)]
+  (let [me (me-of m)
+        intr (:intr me)
+        ok? #(or (realized? x) (interrupted? me))]
     (when-not (ok?) (yield! :deref ok? false))
     ;; the interrupt is observed here (the deref throws on its JVM flag)
     (vreset! intr false)))
@@ -520,22 +528,25 @@
       #'hs/submit-enter! (fn [a] (yield! :submit-enter!) (let [r (enter0 a)] (yield! :submit-enter!-after) r))
       #'hs/submit-hold! (fn [a] (yield! :submit-hold!) (let [r (hold0 a)] (yield! :submit-hold!-after) r))
 ;; cancellations, recorded: a start refused by cancellation (:cancel-before-start)
+      ;; the cancellation wins when the controller is still :new: read
+      ;; before the call (no other thread runs in between), not from it
       #'hs/ctl-cancel! (fn [ctl] (yield! :ctl-cancel!)
                          (let [^objects c (:cell ctl)
-                               running (when (= :running (aget c 0)) (aget c 1))
+                               before? (= :new (aget c 0))
                                r (ctl-cancel0 ctl)]
-                           ;; a cancellation interrupts the running thread
-                           (when (and running (current)) (await-interrupt! (run-of (current)) running))
-                           (when r (event! [:cancel-before-start :offload]))
+                           (when before? (event! [:cancel-before-start :offload]))
                            r))
       ;; the worker retires and clears the controller's interrupt
       #'hs/ctl-finish! (fn [ctl] (yield! :ctl-finish!)
                          (let [r (ctl-finish0 ctl)]
                            (when-let [m (current)] (vreset! (:intr (me-of m)) false))
                            r))
+      ;; accepted (not cancelled yet, acknowledgement not claimed) while the
+      ;; start has not claimed the controller (:new): read before the call
       #'engine/op-cancel! (fn [^objects c] (yield! :op-cancel!)
-                            (let [r (op-cancel0 c)]
-                              (when (= :never (aget c 0)) (event! [:cancel-before-start :await-op]))
+                            (let [before? (and (= :new (aget c 0)) (not (aget c 1)) (not (aget c 6)))
+                                  r (op-cancel0 c)]
+                              (when before? (event! [:cancel-before-start :await-op]))
                               r))
       #'hs/lock (fn [] (if (current) (managed-lock) (lock0)))
       #'hs/mpsc (fn [] (if (current) (managed-queue) (mpsc0)))
@@ -612,13 +623,16 @@
   (vreset! stop true))
 
 (defn with-instrumentation
-  "Calls `(f)` with the yield points and managed primitives installed. One
-   at a time per JVM: a second caller waits."
-  [f]
-  (.lock ^ReentrantLock instrumentation-lock)
-  (try (vreset! stop false)
-       (with-redefs-fn (instrumentation) f)
-       (finally (.unlock ^ReentrantLock instrumentation-lock))))
+  "Calls `(f)` with the yield points and managed primitives installed, over
+   `redefs` (an injected defect: installed first, so the instrumentation
+   wraps it). One at a time per JVM: a second caller waits; both are
+   installed and removed under the same lock."
+  ([f] (with-instrumentation nil f))
+  ([redefs f]
+   (.lock ^ReentrantLock instrumentation-lock)
+   (try (vreset! stop false)
+        (with-redefs-fn (or redefs {}) #(with-redefs-fn (instrumentation) f))
+        (finally (.unlock ^ReentrantLock instrumentation-lock)))))
 
 (def ^:private lt-monitor
   ;; lifetime's registry monitor: no yield under it
@@ -629,7 +643,7 @@
 
 (defn- abort! [run]
   (vreset! (:aborted run) true)
-  (doseq [t @(:threads run)] (.release ^Semaphore (:sem t) 4))
+  (doseq [t @(:threads run)] (.release ^Semaphore (:sem t) 4) (LockSupport/unpark (:thread t)))
   (doseq [t @(:threads run)]
     (.join ^Thread (:thread t) 2000))
   (let [alive (filter #(.isAlive ^Thread (:thread %)) @(:threads run))]
@@ -651,7 +665,7 @@
   (let [run (new-run scenario choose labels)
         setup (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false)]
     (vswap! (:monitors run) conj lt-monitor)
-    (.release ^Semaphore (:sem setup))
+    (wake! setup)
     (let [res (loop [last-steps -1 since (System/currentTimeMillis)]
                 (let [o (deref (:outcome run) 200 nil)
                       steps @(:steps run)

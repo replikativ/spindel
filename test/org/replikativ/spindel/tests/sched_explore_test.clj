@@ -65,11 +65,13 @@
 (defn explore
   "DFS up to `bound` preemptions (or deviations, for a scenario with
    `:mode :delay`), then `pct-runs` PCT runs, with a hard deadline.
-   {:dfs r :pct r :failure f}."
-  [sc {:keys [bound pct-runs seed minutes] :or {minutes 10}}]
+   `redefs`: an injected defect, installed and removed with the
+   instrumentation, under its lock. {:dfs r :pct r :failure f}."
+  [sc {:keys [bound pct-runs seed minutes redefs] :or {minutes 10}}]
   (let [deadline (+ (System/currentTimeMillis) (* minutes 60000))
         work (future
                (sched/with-instrumentation
+                 redefs
                  (fn []
                    (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline})]
                      (if (:failure d)
@@ -77,10 +79,11 @@
                        (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline})]
                          {:dfs d :pct p :failure (:failure p)}))))))]
     (or (deref work (+ (* minutes 60000) 60000) nil)
-        ;; the exploration stops after its current run (and removes its
-        ;; redefinitions) before the next one starts
+        ;; the exploration stops after its current run (a run ends at its
+        ;; watchdog at the latest); its redefinitions are gone before this
+        ;; returns
         (do (sched/request-stop!)
-            (deref work 120000 nil)
+            (deref work)
             {:failure {:violations [[:explorer-timeout]]}}))))
 
 (defn- clean!
@@ -98,8 +101,11 @@
       ;; threads runnable, one of them here) explored at each
       (let [counts (merge-with + (:counts dfs) (:counts pct))
             missing (remove #(pos? (get counts [:choice %] 0))
-                            (concat (:requires sc) (when (>= bound 2) (:gate-requires sc))))]
-        (is (empty? missing) (str (name k) ": no choice point at " (vec missing)))))
+                            (concat (:requires sc) (when (>= bound 2) (:gate-requires sc))))
+            ;; outcomes the scenario is built to reach ([:event kind] counts)
+            unreached (remove #(pos? (get counts % 0)) (:requires-counts sc))]
+        (is (empty? missing) (str (name k) ": no choice point at " (vec missing)))
+        (is (empty? unreached) (str (name k) ": never reached " (vec unreached)))))
     (merge-with + (:counts dfs) (:counts pct))))
 
 ;; ---------------------------------------------------------------------------
@@ -257,15 +263,19 @@
      an item of B3.
    t1 releases A (cancelling the op) and awaits its completion; t2 and t3
    register the on-joined and observe-close! callbacks. No deadlock; each
-   callback runs once, with `holding-gate?` nil, and gets its item."
+   callback runs once, on the thread that ran the registering item (its
+   unlock batch: recorded inside the item), with `holding-gate?` nil, and
+   gets its item."
   [workers]
   {:mode :delay
    :setup (fn []
             (let [seen (atom [])
                   holding-gate? @#'engine/holding-gate?
                   late (fn [path x]
+                         ;; called inside the registering item
+                         (swap! seen conj [path :registering (Thread/currentThread)])
                          (fn [& _]
-                           (swap! seen conj [path :gate (holding-gate?)])
+                           (swap! seen conj [path :ran (Thread/currentThread) (holding-gate?)])
                            (let [p (promise)]
                              (engine/send-world! x #(deliver p true))
                              (deref p))
@@ -296,7 +306,7 @@
                             (reject (ex-info "cancelled" {})))))))]
               {:a a :t t :b2 b2 :b3 b3 :h h :op op :seen seen :late late}))
    :threads [(fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))
-             (fn [{:keys [b2 h late]}] (engine/host! b2 (fn [] (core/on-joined h (late :on-joined b2)) nil)) nil)
+             (fn [{:keys [b2 h late]}] (engine/host! b2 (fn [] (engine/on-joined h (late :on-joined b2)) nil)) nil)
              (fn [{:keys [b3 op late]}] (engine/host! b3 (fn [] (engine/observe-close! op (late :observe-close b3)) nil)) nil)]
    :check (fn [{:keys [seen]} res]
             (let [s @seen]
@@ -304,17 +314,20 @@
                 (not= [:ok true] (res 0)) (conj [:await-complete (res 0)])
                 :always
                 (into (for [path [:on-cancel :on-joined :observe-close]
-                            :let [mine (filter #(= path (first %)) s)]
-                            :when (not= [[path :gate nil] [path :done]] (vec mine))]
-                        [:late-callback path (vec mine)])))))})
+                            :let [mine (vec (filter #(= path (first %)) s))
+                                  [[_ _ reg] [_ _ th gate] done] mine]
+                            :when (not (and (= 3 (count mine))
+                                            (= [:registering :ran :done] (mapv second mine))
+                                            (identical? reg th) (nil? gate)))]
+                        [:late-callback path (mapv (fn [e] (mapv #(if (instance? Thread %) (.getName ^Thread %) %) e)) mine)])))))})
 
 (defn late-registration-merge-scenario
   "A late registration through merge's second-gate re-entry: during a merge
    (lo A, hi its fork B), A's watch calls `host!` on B (the held path, a
    nested entry of B), and that item registers `observe-close!` of a
    published report. The observer runs once, in the registering thread's
-   unlock batch: on that thread, after its gate (`holding-gate?` nil), not
-   later on a drainer."
+   unlock batch: on the thread that ran B's item (recorded inside it),
+   after its gate (`holding-gate?` nil), not later on a drainer."
   [workers]
   {:mode :delay
    :setup (fn []
@@ -331,8 +344,9 @@
               (engine/seal! b)
               (add-watch s ::late
                          (fn [& _]
-                           (swap! seen conj [:registering (Thread/currentThread)])
                            (engine/host! b (fn []
+                                             ;; the registering thread: inside B's item
+                                             (swap! seen conj [:registering (Thread/currentThread)])
                                              (engine/observe-close!
                                               op (fn [_] (swap! seen conj [:observer (Thread/currentThread) (holding-gate?)])))
                                              nil))))
@@ -349,6 +363,64 @@
                 (conj [:observer-not-on-registering-thread (.getName ^Thread (second (first obs)))])
                 (and (= 1 (count obs)) (some? (nth (first obs) 2)))
                 (conj [:observer-under-gate]))))})
+
+(defn close-admission-scenario
+  "Admission between a close request and T21 (§5.0: bare items are still
+   admitted). t1 runs an item of another world X that requests C's close
+   (`close-world!` from its owner O: the release is queued in C and C is
+   handed off only after X's gate, so T21 is held back while the item
+   runs), sends an item to C, tells t2, and waits until t2 has sent one
+   too. Both sends must be admitted and their items run exactly once (after
+   the release, before T21); C then completes."
+  [workers]
+  {:mode :delay
+   :setup (fn [] (let [o (world workers)]
+                   {:o o :c (engine/fork! o) :x (world workers) :requested (promise) :sent (promise) :runs (atom {})}))
+   :threads [(fn [{:keys [o c x requested sent runs]}]
+               (let [r (engine/host! x (fn []
+                                         (engine/close-world! o c)
+                                         (let [in (refused-or #(do (engine/send-world! c (fn [] (swap! runs update :in-item (fnil inc 0)))) :admitted))]
+                                           (deliver requested true)
+                                           (deref sent)
+                                           in)))]
+                 [r (engine/await-complete c)]))
+             (fn [{:keys [c requested sent runs]}]
+               (deref requested)
+               (let [r (refused-or #(do (engine/send-world! c (fn [] (swap! runs update :host (fnil inc 0)))) :admitted))]
+                 (deliver sent true)
+                 r))]
+   :check (fn [{:keys [runs]} res]
+            (cond-> []
+              (not= [:ok [:admitted true]] (res 0)) (conj [:in-item-send (res 0)])
+              (not= [:ok :admitted] (res 1)) (conj [:host-send (res 1)])
+              (not= {:in-item 1 :host 1} @runs) (conj [:item-runs @runs])))})
+
+(defn close-lane-scenario
+  "The close observers' lane in an unlock batch: an action, after the engine
+   lane. C holds an await-op that its start left unsettled; the setup closes
+   C (release: it waits for the op) and registers a close observer. t1's
+   item of X settles the op: C's terminal turn runs nested under X's gate,
+   so its batch (the publication, then the observer action) joins X's; the
+   item then sends to Y (Y's handoff: engine lane, later in that batch).
+   The observer waits for Y's item, which runs only once the whole engine
+   lane has. No deadlock; the observer runs once, after Y's item."
+  [workers]
+  {:mode :delay
+   :setup (fn [] (let [o (world workers) c (engine/fork! o) x (world workers) y (world workers)
+                       res (atom nil) started (promise) y-ran (promise) seen (atom [])]
+                   (core/with-world c (core/task (core/await-op (fn [resolve _] (reset! res resolve) (deliver started true)))))
+                   (deref started)
+                   (engine/observe-close! (engine/close-world! o c)
+                                          (fn [_] (swap! seen conj [:observer (deref y-ran)])))
+                   {:c c :x x :y y :res res :y-ran y-ran :seen seen}))
+   :threads [(fn [{:keys [x y res y-ran]}]
+               (engine/host! x (fn [] (@res 1) (engine/send-world! y #(deliver y-ran true)) nil))
+               nil)
+             (fn [{:keys [c]}] (engine/await-complete c))]
+   :check (fn [{:keys [seen]} res]
+            (cond-> []
+              (not= [:ok true] (res 1)) (conj [:await-complete (res 1)])
+              (not= [[:observer true]] @seen) (conj [:observer @seen])))})
 
 (defn lanes-scenario
   "After-gate lanes: an item of A queues a send to B (engine lane: B's
@@ -395,19 +467,22 @@
    - :await-op: the start records itself and resolves after go (:go), or
      registers an `on-cancel!` hook that rejects (:hook: only cancellation
      ends it).
-   No deadlock; A completes; a start refused by cancellation
-   (:cancel-before-start, recorded by the controller) never invokes the
-   function; it runs at most once; the value is 42 only after a run."
+   No deadlock; A completes; a start refused by cancellation never invokes
+   the function (:cancel-before-start: the cancel found the controller
+   unstarted, read before it ran; some schedule must reach it); it runs at
+   most once; the value is 42 only after a run."
   [workers kind exit]
   {:mode :delay
    :setup (fn [] {:a (world workers) :go (promise) :started (atom 0)})
    :threads (cond-> [(fn [{:keys [a go started]}]
                        (let [never (promise)
+                             entered! (fn []
+                                        (swap! started inc)
+                                        ;; checked at once: a run after a refused start may crash the engine
+                                        (when (some #(= :cancel-before-start (first %)) (sched/events))
+                                          (sched/violation! [:refused-start-ran (sched/events)])))
                              body (fn []
-                                    (swap! started inc)
-                                    ;; checked at once: a run after a refused start may crash the engine
-                                    (when (some #(= :cancel-before-start (first %)) (sched/events))
-                                      (sched/violation! [:refused-start-ran (sched/events)]))
+                                    (entered!)
                                     (case exit :go (deref go) :interrupt (deref never))
                                     42)]
                          (settled-or
@@ -420,11 +495,14 @@
                                             (fn [resolve reject]
                                               (case exit
                                                 :go (resolve (body))
-                                                :hook (do (swap! started inc)
+                                                :hook (do (entered!)
                                                           (engine/on-cancel! (fn [] (reject (ex-info "cancelled" {})))))))))))))))
                      (fn [{:keys [a]}] (engine/release-world! a) (engine/await-complete a))]
               (= :go exit) (conj (fn [{:keys [go]}] (deliver go true) nil)))
    :requires (case kind :offload #{:ctl-start! :ctl-cancel!} :await-op #{:op-cancel!})
+   ;; a cancellation that wins before the start (read from the controller
+   ;; before the cancel, not from what the cancel writes) is explored
+   :requires-counts #{[:event :cancel-before-start]}
    :check (fn [{:keys [started events]} res]
             (let [n @started]
               (cond-> []
@@ -547,6 +625,8 @@
    :two (two-world-scenario nil)
    :two-1w (two-world-scenario 1)
    :late-registration (late-registration-scenario nil)
+   :close-admission (close-admission-scenario nil)
+   :close-lane (close-lane-scenario nil)
    :late-registration-merge (late-registration-merge-scenario nil)
    :lanes (lanes-scenario nil)
    :lanes-1w (lanes-scenario 1)
@@ -604,6 +684,8 @@
 (defclean :two)
 (defclean :two-1w)
 (defclean :late-registration)
+(defclean :close-admission)
+(defclean :close-lane)
 (defclean :late-registration-merge)
 (defclean :lanes)
 (defclean :lanes-1w)
@@ -673,7 +755,7 @@
                     :else (@#'engine/isolated! "handoff" #(@#'engine/handoff! x)))))))))
 
 (defn- explore-with [redefs sc]
-  (with-redefs-fn redefs #(explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3})))
+  (explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3 :redefs redefs}))
 
 (defn- found
   "The first violation the exploration of `sc` under `redefs` finds."
@@ -711,6 +793,49 @@
         :running (do (aset c 2 true) false)
         false))))
 
+(defn- cancel-op-without-never
+  "Defect: op-cancel! accepts a cancellation before start without marking
+   the controller :never, so the start still claims it."
+  [^objects c]
+  (let [[hooks joined?]
+        (locking c
+          (if (or (aget c 1) (aget c 6))
+            [nil false]
+            (do (aset c 1 true)
+                (let [before? (= :new (aget c 0))
+                      hooks (aget c 4)]
+                  (aset c 4 [])
+                  (aset c 5 (num (+ (long (aget c 5)) (count hooks))))
+                  (if (or before? (aget c 7))
+                    (do (aset c 6 true) (aset c 8 nil) (aset c 9 nil) [hooks true])
+                    [hooks false])))))]
+    (when (seq hooks)
+      (let [ex (aget c 10) run-hook! @#'engine/op-run-hook!]
+        (.add ^java.util.ArrayList (aget ^objects (engine/processing-world) rw/W-AFTER)
+              #(doseq [f hooks] (hs/execute-or! ex (fn [_] (run-hook! c f)) (fn [] (run-hook! c f)))))))
+    joined?))
+
+(defn- observers-in-engine-lane
+  "Defect: the close observers' and completion callbacks' action of a
+   terminal turn (`maybe-complete!`) placed in the engine lane."
+  [run-after0]
+  (fn [^java.util.ArrayList cs]
+    (when cs
+      (dotimes [i (.size cs)]
+        (let [e (.get cs i)]
+          (when (and (fn? e) (re-find #"maybe_complete" (.getName (class e))))
+            (.set cs i (org.replikativ.spindel.impl.engine.EngineAfter. e))))))
+    (run-after0 cs)))
+
+(defn- joined-on-executor
+  "Defect: on-joined of a task whose world completed hands the callback to
+   the registering world's executor instead of its unlock batch."
+  [on-joined0]
+  (fn [h cb]
+    (if-let [x (and (@#'engine/let-go-handle? h) (engine/processing-world))]
+      (on-joined0 h (fn [] (.execute ^java.util.concurrent.Executor (aget ^objects x rw/W-EXEC) cb)))
+      (on-joined0 h cb))))
+
 (deftest injected-defects-are-found
   (testing "run-after! runs the action lane before the engine lane"
     (let [v (found {#'engine/run-after! actions-first-run-after} (scenarios :lanes))]
@@ -727,6 +852,22 @@
   (testing "a cancellation before start that leaves the start possible"
     (let [v (found {#'hs/ctl-cancel! cancel-without-claim} (scenarios :offload))]
       (is (= :refused-start-ran (first v)) (pr-str (show v)))))
+  (testing "an await-op cancellation before start that never marks the controller :never"
+    (let [v (found {#'engine/op-cancel! cancel-op-without-never} (scenarios :await-op))]
+      (is (= :refused-start-ran (first v)) (pr-str (show v)))))
+  (testing "send-world! refusing between the close request and T21"
+    (let [send0 engine/send-world!
+          v (found {#'engine/send-world!
+                    (fn [w f] (when (aget ^objects w rw/W-CLOSE) (throw (engine/released-ex))) (send0 w f))}
+                   (scenarios :close-admission))]
+      (is (= :in-item-send (first v)) (pr-str (show v)))))
+  (testing "close observers delivered in the engine lane"
+    (let [v (found {#'engine/run-after! (observers-in-engine-lane @#'engine/run-after!)} (scenarios :close-lane))]
+      (is (= :deadlock (:outcome v)) (pr-str (show v)))))
+  (testing "a late on-joined handed to the registering world's executor"
+    (let [v (found {#'engine/on-joined (joined-on-executor engine/on-joined)} (scenarios :late-registration))]
+      (is (= :late-callback (first v)) (pr-str (show v)))
+      (is (= :on-joined (second v)) (pr-str (show v)))))
   (testing "a release that never interrupts a running offload"
     (let [v (found {#'hs/ctl-cancel! cancel-without-interrupt} (scenarios :offload-interrupt))]
       (is (= :deadlock (:outcome v)) (pr-str (show v)))))
