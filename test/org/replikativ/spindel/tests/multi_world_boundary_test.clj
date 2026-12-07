@@ -1192,7 +1192,8 @@
   ;; Spec §5.0: a registration whose event is past (on-joined of a task
   ;; whose world completed, observe-close! of a published report, on-cancel!
   ;; on a cancelled op) is delivered at registration: inside a gate as an
-  ;; after-gate action of that gate, outside any gate synchronously.
+  ;; after-gate action of that gate, outside any gate synchronously. Every
+  ;; gate release takes its batch, also a merge's second gate.
   (let [holding-gate? @#'engine/holding-gate?
         w (core/world)
         h (core/with-world w (task 1))
@@ -1208,6 +1209,24 @@
                  [(deref in-item 30000 ::none) (identical? (Thread/currentThread) @outside)]))]
     (is (= [false true] (late #(core/on-joined h %))) "on-joined")
     (is (= [false true] (late (fn [cb] (core/observe-close! op (fn [_] (cb)))))) "observe-close!")
+    (testing "observe-close! from an item of the child under a merge's second gate"
+      ;; the parent's merge watch enters the child: the observer is in the
+      ;; child's batch, taken at its gate's release and run by the merge's
+      ;; caller after the parent's gate, before merge! returns
+      (let [parent (core/world)
+            s (core/with-world parent (core/signal :old))
+            child (core/fork! parent {:mergeable? true})
+            seen (promise) returned (atom false)]
+        (core/write! (core/in-world child s) :new)
+        (core/seal! child)
+        (add-watch s ::merge
+                   (fn [_ _ _ _]
+                     (engine/host! child #(core/observe-close!
+                                           op (fn [_] (deliver seen [(boolean (holding-gate?))
+                                                                     (Thread/currentThread) @returned]))))))
+        (is (true? (core/merge! parent child)))
+        (reset! returned true)
+        (is (= [false (Thread/currentThread) false] (deref seen 30000 ::none)))))
     (testing "on-cancel! on a cancelled op, from an item the start reached inline"
       (let [a (core/world) b (core/world)
             started (promise) go (promise) hook (promise)

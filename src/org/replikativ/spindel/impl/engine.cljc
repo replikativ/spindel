@@ -641,7 +641,7 @@
    (world* (options :world #{:budget :slice-ms :inline? :executor :verify-rows? :verify? :hook}
                     #{:executor} opts))))
 
-(declare handoff!)
+(declare handoff! unlock-gate!)
 
 (defn- atom-maintenance!
   "Metadata only: no ingress, dormant activation, engine drain or callbacks.
@@ -662,8 +662,7 @@
                                 (if (hs/deref-weak (first entry)) (assoc! m id entry) m))
                               (transient {}) (g w rw/W-ATOMS)))))
             (s! w rw/W-SWEEP-GEN generation))
-          (finally (hs/unlock! lk)))
-        (handoff! w))
+          (finally (unlock-gate! w lk))))
       ;; A busy gate cannot lose the pending request. The dedicated scheduler
       ;; is asynchronous even when the world's application executor is inline.
       (hs/metadata-later! #(atom-maintenance! w) 1))))
@@ -863,9 +862,8 @@
   [w c]
   (let [lk (g w rw/W-LOCK)]
     (if (hs/try-lock! lk)
-      (do (let [prev (enter-world! w)]
-            (try (prune-cell! w c) (finally (hs/unlock! lk) (leave-world! prev))))
-          (handoff! w))
+      (let [prev (enter-world! w)]
+        (try (prune-cell! w c) (finally (unlock-gate! w lk prev))))
       (hs/metadata-later! #(prune-later! w c) 1))))
 
 (defn- cell-ended!
@@ -3786,8 +3784,7 @@
                   ;; (or commit!/Rule R, which can execute unrelated graph work).
                   (when-let [log (g w rw/W-LOG)]
                     (aadd! log {:item [:handle-drop (id-of x)] :accepted true}))))))
-          (finally (hs/unlock! lk)))
-        (handoff! w)))))
+          (finally (unlock-gate! w lk)))))))
 
 (defn- gen-collected
   "The collection action of a generation's carrier: ends it, and applies its
@@ -5672,6 +5669,21 @@
                 (try (x)
                      (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t))))))))))
 
+(defn- unlock-gate!
+  "Every release of `w`'s gate `lk` goes through here (E3, H2), except the
+   second gate of a two-world item (`release-second-gate!`, the same batch
+   rule). Under the gate the after-gate batch is taken; the gate is released
+   and, with `prev`, the entry left (`leave-world!`). Then `w` is handed off
+   and the batch runs (`run-after!`), also when the handoff throws: on this
+   thread, or passed on to the innermost gate this thread still holds."
+  ([w lk] (unlock-gate! w lk false nil))
+  ([w lk prev] (unlock-gate! w lk true prev))
+  ([w lk entered? prev]
+   (let [cs (take-after! w)]
+     (hs/unlock! lk)
+     (when entered? (leave-world! prev))
+     (try (handoff! w) (finally (run-after! cs))))))
+
 (defn- own-item
   "H2 (Z#78): the caller's queued item `f`. Run on the calling thread while
    that call is open (`st` is :open), its value or throw is recorded for
@@ -5700,16 +5712,11 @@
    released and the world handed off."
   [w lk]
   (let [prev (enter-world! w)]
+    ;; also on a throw: a drainer that lost the gate relies on the handoff,
+    ;; scheduled before after-gate work, which may block this thread (an
+    ;; offload or op start on a direct executor)
     (try (run-turn! w)
-         (finally (let [cs (take-after! w)]
-                    (hs/unlock! lk) (leave-world! prev)
-                    ;; the next drain is scheduled before after-gate work,
-                    ;; which may block this thread (an offload or op start on
-                    ;; a direct executor)
-                    (when cs (try (handoff! w) (finally (run-after! cs)))))
-                  ;; also on a throw: a drainer that lost the gate relies
-                  ;; on this handoff
-                  (handoff! w)))))
+         (finally (unlock-gate! w lk prev)))))
 
 (defn- process!
   "H2: try the gate; the winner runs a bounded turn, then hands off. The
@@ -5993,7 +6000,7 @@
       also when the enqueue throws."
      [w f lk]
      (let [w' (gensym "w") f' (gensym "f") lk' (gensym "lk") prev (gensym "prev")
-           v (gensym "v") l (gensym "l") cs (gensym "cs")]
+           v (gensym "v")]
        `(let [~w' ~w ~f' ~f ~lk' ~lk]
           (if (hs/mpsc-empty? (ingress ~w'))
             (let [~prev (enter-world! ~w')
@@ -6001,18 +6008,9 @@
                           (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
                             (turn-after-item! ~w')
                             ~v)
-                          (finally
-                            (let [~l (g ~w' rw/W-AFTER)]
-                              (if (zero? (acount ~l))
-                                (do (hs/unlock! ~lk') (leave-world! ~prev))
-                                (let [~cs (take-after! ~w')]
-                                  (hs/unlock! ~lk') (leave-world! ~prev)
-                                  ;; the next drain first: after-gate work may
-                                  ;; block this thread (process-held!)
-                                  (try (handoff! ~w') (finally (run-after! ~cs))))))
-                            ;; also when the item throws: a drainer that lost
-                            ;; the gate meanwhile relies on this handoff (H2)
-                            (handoff! ~w')))]
+                          ;; also when the item throws: a drainer that lost
+                          ;; the gate meanwhile relies on the handoff (H2)
+                          (finally (unlock-gate! ~w' ~lk' ~prev)))]
               ~v)
             (let [st# (volatile! :open)]
               ;; the gate is released by the turn, also when the enqueue throws
@@ -7077,9 +7075,7 @@
       (holding-gate?) (throw (invalid-ex :host-call "census while processing another world (B7)" {:op :census}))
       :else (do (hs/lock! lk)
                 (try (census-under-gate w)
-                     (finally
-                       (hs/unlock! lk)
-                       (handoff! w)))))))
+                     (finally (unlock-gate! w lk)))))))
 
 (defn- admit-host-domain! [w deferred?]
   (when (or deferred? (not (identical? w (processing-world*)))) (require-body!)))
@@ -9188,11 +9184,18 @@
     held?))
 
 (defn- release-second-gate!
-  "Releases the second gate `second-gate!` took."
+  "Releases the second gate `second-gate!` took, under the first gate, which
+   this thread still holds. As every gate release (`unlock-gate!`), `hi`'s
+   after-gate batch is taken under its gate; it is passed on to the first
+   gate, followed by `hi`'s handoff: its queued work runs after that gate
+   too (S4)."
   [hi]
-  (let [c (ctx) n (long (aget c 5))]
-    (aset c 5 (when (> n 1) #?(:clj (num (dec n)) :cljs (dec n)))))
-  (hs/unlock! (g hi rw/W-LOCK)))
+  (let [cs (take-after! hi)
+        c (ctx) n (long (aget c 5))]
+    (aset c 5 (when (> n 1) #?(:clj (num (dec n)) :cljs (dec n))))
+    (hs/unlock! (g hi rw/W-LOCK))
+    (run-after! cs)
+    (aadd! (g (processing-world*) rw/W-AFTER) hi)))
 
 (defn- two-world-call!
   "Runs `(f)` as an item of `lo`, the world first in the gate order of a
@@ -9325,10 +9328,8 @@
                   (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
                   true)
                 false)
-              (finally
-                (release-second-gate! child)
-                ;; the child's queued work runs after the parent's gate (S4)
-                (aadd! (g parent rw/W-AFTER) child))))))))))
+              ;; the child's queued work runs after the parent's gate (S4)
+              (finally (release-second-gate! child))))))))))
 
 (defn ^:no-doc seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -9746,7 +9747,7 @@
                                      (aadd! (g lo rw/W-AFTER) new-owner)
                                      true))
                                  ;; the other world's queued work runs after lo's gate (S4)
-                                 (finally (release-second-gate! hi) (aadd! (g lo rw/W-AFTER) hi))))))
+                                 (finally (release-second-gate! hi))))))
                          true)
                         ;; a released old owner refuses the host item: nothing moved
                         (catch #?(:clj Throwable :cljs :default) e
