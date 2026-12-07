@@ -220,7 +220,7 @@
     (let [twin (under-seal (fn [w s] (core/with-world w (task (do (await (core/timer 50)) (core/write! s 1))))))]
       (is (= [[:ok true] 1] twin))
       (is (= [[:ok true] 1] (under-seal (fn [w s] (core/with-world w (task (do (await (core/timer 50))
-                                                                             (compare-and-set! s 0 1))))))))
+                                                                               (compare-and-set! s 0 1))))))))
       (is (= [[:ok 1] 1] (under-seal (fn [w s] (core/with-world w (core/swap-await! s (fn [_] (core/timer 50 1))))))))))
   (testing "a cleanup finalizer after T21: the write to its scope's open source commits"
     (is (= [true []] (after-t21 #(core/write! % 1))))
