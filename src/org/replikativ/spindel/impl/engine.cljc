@@ -8385,6 +8385,9 @@
    once if it is, or if its world is complete (a task that never runs again,
    as in an unborn instance, is abandoned with its world). Makes no row, edge
    or handle; accepted after release. Returns a fn that withdraws it.
+   A task of a completed world whose handles were let go is joined at once:
+   called inside a gate, `cb` runs after that gate; outside any gate it
+   runs synchronously on the registering thread.
    `cb` is an after-gate action: it runs on the
    thread that unlocks the gate where it became due (a drainer, or a host
    thread whose operation combined inline there, H1). It must not wait for
@@ -8395,7 +8398,13 @@
   (admit-kind! h :join)
   (if (let-go-handle? h)
     ;; its world completed (and let go of its handles): every task in it is
-    (do (cb) (fn [] nil))
+    ;; joined. Inside a gate the callback is an after-gate action of that
+    ;; gate, never run under it; outside any gate it runs now, on this thread
+    (let [live (hs/flag true)]
+      (if (holding-gate?)
+        (aadd! (g (processing-world*) rw/W-AFTER) (sub-after live cb))
+        (when (hs/flag-cas! live true false) (cb)))
+      (fn [] (hs/flag-set! live false) nil))
     (on-joined* h cb)))
 
 (defn- on-joined* [h cb]
@@ -9414,7 +9423,11 @@
 
 (defn ^:no-doc observe-close!
   "Call cb with the ordered report when the target completes. Returns a
-   withdrawal. `cb` is an after-gate action: it runs on the
+   withdrawal. Once the report is published, a later registration is
+   delivered at once: called inside a gate, `cb` runs after that gate, on
+   the thread that unlocks it (which need not have submitted to the
+   target); outside any gate it runs synchronously on the registering
+   thread. `cb` is an after-gate action: it runs on the
    thread that unlocks the gate where it became due (a drainer, or a host
    thread whose operation combined inline there, H1). It must not wait for
    any host thread to make progress, since it may be running on that

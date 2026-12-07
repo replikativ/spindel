@@ -1116,61 +1116,86 @@
                                        (when (identical? (Thread/currentThread) @c-publisher)
                                          (reset! c-publisher nil)
                                          (deliver paused true)
-                                         ;; released only after the assertion
-                                         (deref go 60000 nil))
+                                         ;; held until the test releases it
+                                         @go)
                                        r))]
-      (let [releasing (future (core/release-world! a))
-            waiter (future (let [r (core/await-complete a 30000 ::timeout)]
-                             [r (core/complete? c)]))]
-        (is (deref paused 30000 false) "C's publisher paused right after acknowledging A")
-        (is (= [true true] (deref waiter 30000 ::hung)) "A announced: C is complete")
-        (deliver go true)
-        (deref releasing 5000 nil)
-        (is (core/complete? c))))))
+      (try
+        (let [releasing (future (core/release-world! a))
+              waiter (future (let [r (core/await-complete a 30000 ::timeout)]
+                               [r (core/complete? c)]))]
+          (is (deref paused 30000 false) "C's publisher paused right after acknowledging A")
+          (is (= [true true] (deref waiter 30000 ::hung)) "A announced: C is complete")
+          (deliver go true)
+          (deref releasing 30000 nil)
+          (is (core/complete? c)))
+        (finally (deliver go true))))))
 
 (deftest a-callback-may-wait-for-engine-progress-on-a-blocked-submitter
   ;; The callback-threads contract (spec §5.0), allowed case: t1 is inside
   ;; a blocking value on A when t2's host item on A queues behind it; that
   ;; item's after-gate action runs on t1, which combined inline, and waits
   ;; there for engine progress: a host-call! reply of B, whose gate is held
-  ;; until the call is queued, and the completion of D, released only once
-  ;; the wait is registered. Both arrive, and t1's value returns.
+  ;; until t1 waits for that reply, and the completion of D, released only
+  ;; once the wait is registered. Both arrive, and t1's value returns.
   (let [a (core/world)
         b (core/world)
         d (core/world)
         s (core/with-world a (core/signal 1))
         op (closed-operation)
         b-held (promise) b-go (promise)
-        _ (future (engine/host! b (fn [] (deliver b-held true) (deref b-go 30000 nil) nil)))
-        _ (is (deref b-held 5000 false) "B's gate is held")
         orig-result @#'engine/debtor-result
         armed (atom false)
-        t1 (atom nil)
-        cb-result (promise)]
-    (with-redefs [engine/debtor-result
-                  (fn [x]
-                    (when (compare-and-set! armed true false)
-                      (future (engine/host! a (fn []
-                                                (core/observe-close!
-                                                 op (fn [_]
-                                                      (deliver cb-result
-                                                               [(identical? (Thread/currentThread) @t1)
-                                                                (core/host-call! b (fn [] :b-reply))
-                                                                (core/await-complete d 30000 ::timeout)])))
-                                                nil)))
-                      (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS))))))
-                    (orig-result x))]
-      (reset! armed true)
-      (let [v (future (reset! t1 (Thread/currentThread)) (core/value s 30000 ::timeout))]
-        (is (within-5s #(not (hs/mpsc-empty? (aget ^objects b (int rw/W-INGRESS)))))
-            "the action's host-call! waits behind B's held gate")
-        (deliver b-go true)
-        (is (within-5s #(seq @(aget ^objects d (int rw/W-COMPLETE-SUBS))))
-            "the action's await-complete of D is registered")
-        (core/release-world! d)
-        (is (= 1 (deref v 30000 ::hung)) "t1's value returned")
-        (is (= [true :b-reply true] (deref cb-result 5000 ::none))
-            "the action ran on t1 and got its engine progress")))))
+        t1 (promise)
+        cb-result (promise)
+        in-reply-wait? (fn []
+                         (let [^Thread t @t1]
+                           (and (#{Thread$State/WAITING Thread$State/TIMED_WAITING Thread$State/BLOCKED} (.getState t))
+                                (some #(re-find #"host_call_for_BANG_" (str %)) (.getStackTrace t)))))]
+    (try
+      (future (engine/host! b (fn [] (deliver b-held true) @b-go nil)))
+      (is (deref b-held 30000 false) "B's gate is held")
+      (with-redefs [engine/debtor-result
+                    (fn [x]
+                      (when (compare-and-set! armed true false)
+                        (future (engine/host! a (fn []
+                                                  (core/observe-close!
+                                                   op (fn [_]
+                                                        (deliver cb-result
+                                                                 [(identical? (Thread/currentThread) @t1)
+                                                                  (core/host-call! b (fn [] :b-reply))
+                                                                  (core/await-complete d 30000 ::timeout)])))
+                                                  nil)))
+                        (within-5s #(not (hs/mpsc-empty? (aget ^objects a (int rw/W-INGRESS))))))
+                      (orig-result x))]
+        (reset! armed true)
+        (let [v (future (deliver t1 (Thread/currentThread)) (core/value s 30000 ::timeout))]
+          (is (within-5s in-reply-wait?) "the action waits for B's reply on t1")
+          (deliver b-go true)
+          (is (within-5s #(seq @(aget ^objects d (int rw/W-COMPLETE-SUBS))))
+              "the action's await-complete of D is registered")
+          (core/release-world! d)
+          (is (= 1 (deref v 30000 ::hung)) "t1's value returned")
+          (is (= [true :b-reply true] (deref cb-result 30000 ::none))
+              "the action ran on t1 and got its engine progress")))
+      (finally (deliver b-go true)))))
+
+(deftest a-late-join-registered-in-an-item-runs-after-the-gate
+  ;; on-joined of a task whose world completed (its handles let go) joins
+  ;; at once: registered inside an item of A, cb is an after-gate action of
+  ;; A, never run under A's gate; outside any gate it runs synchronously.
+  (let [holding-gate? @#'engine/holding-gate?
+        w (core/world)
+        h (core/with-world w (task 1))
+        _ (is (true? (core/await-joined h 30000 ::timeout)))
+        _ (core/release-world! w)
+        _ (is (true? (core/await-complete w 30000 ::timeout)))
+        a (core/world)
+        in-item (promise)
+        outside (atom nil)]
+    (engine/host! a (fn [] (core/on-joined h #(deliver in-item (boolean (holding-gate?)))) nil))
+    (is (false? (deref in-item 30000 ::none)) "after A's gate")
+    (core/on-joined h #(reset! outside (Thread/currentThread)))
+    (is (identical? (Thread/currentThread) @outside) "synchronously, outside any gate")))
 
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every

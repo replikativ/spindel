@@ -1211,12 +1211,21 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     - **Callback threads (contract).** Callbacks delivered under a gate
       (H3: `observe!`, `value-async`, ...) run while the world is
       processing and must not block (B7). After-gate actions
-      (`on-complete`, `observe-close!`, `on-joined`, `on-cancel!` hooks,
-      offload and op starts, ...) run after the unlock of the gate where
-      they became due, on the thread that unlocks it. That is a drainer,
-      or any host thread whose operation combined inline there (`host!`,
-      `send-world!`, `value`, `host-call!`, the two-world calls; H1). An
-      after-gate action must not wait for any host thread to make
+      (`on-complete`, `observe-close!`, `on-joined`, ...) are dispatched
+      after the unlock of the gate where they became due, on the thread
+      that unlocks it: a drainer, or any host thread whose operation
+      combined inline there (`host!`, `value`, `host-call!`, the
+      two-world calls; H1). Code that an after-gate action submits to an
+      executor runs under the executor rule instead: `on-cancel!` hooks,
+      offload functions and `await-op` starts run on a worker of that
+      executor, and on the dispatching thread only with a direct executor
+      (the capacity contract). A registration that finds its event already
+      past is delivered at once. Inside a gate it becomes an after-gate
+      action of that gate, which runs on the thread that unlocks it,
+      whether or not that thread submitted to the observed world (a late
+      `observe-close!`; `on-joined` of a task whose world completed).
+      Outside any gate it runs synchronously on the registering thread.
+      An after-gate action must not wait for any host thread to make
       progress, since it may be running on that thread. It may wait for
       engine progress (a reply, a completion), subject to the capacity
       contract. `await-complete` and `await-joined` register without
