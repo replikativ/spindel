@@ -1698,17 +1698,22 @@
             (cond
               probe
               (let [[hid s binding] probe
-                    f (flips hid)]
+                    f (flips hid)
+                    ;; a conditional write's failed comparison (§2.5) read the validated row: its
+                    ;; binding and row are checked as an accepted write's
+                    validated? (or accepted (= :cas-stale (first item)))]
                 (or (answer! fail hid s)
                     (when (and f (< f s)) (fail {:event :commit-after-release :flip f :stamp s}))
-                    (when (or accepted binding)
+                    (when (or validated? binding)
                       (let [[_ _ _ bc brow :as b] (bound-at hid s)]
                         (cond
                           (nil? binding) (fail {:event :binding-missing})
                           (nil? b) (fail {:event :binding-unrecorded :hid hid :stamp s})
                           (not= binding [bc brow]) (fail {:event :binding :binding binding :recorded b})
-                          (and (or accepted (= :cas-stale (first item))) (not= brow (second item)))
+                          (and validated? (not= brow (second item)))
                           (fail {:event :binding-row :binding binding}))))))
+
+              (= :cas-stale (first item)) (fail {:event :stale-without-probe})
 
               (= :refused-local (first item))
               (let [[_ it reason hid s evidence] item

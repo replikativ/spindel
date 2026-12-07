@@ -874,17 +874,22 @@ changes no version, deltas, observers or watches. It is journaled as the
 projected diagnostic `[:cas-stale s v]`, the row and the version the
 comparison read, with the probe's fields: neither accepted nor refused,
 skipped by replay without re-syncing. A refusal follows the two replay
-classes below. `compare-and-set!` keeps Clojure's identity semantics and
-returns true only when it committed: a seal landing between its admission
-and its decision gives false although the expected object still matches.
+classes below. At every lifecycle boundary a conditional write decides
+the world-shut check as the unconditional write it stands in for
+(`write!`, `reset!`, `swap!`): from the host a seal landing between
+admission and decision refuses it, so `compare-and-set!` (identity
+semantics, true only when it committed) gives false although the expected
+object still matches; in a run's own slice a seal does not refuse it
+(§9), and after T21 the cleanup exception applies (Z#40).
 CLJS handles implement no `compare-and-set!`. `swap-await!` reads a
 `[value version]` snapshot of its source inline in its task's slice (no
 effect, dependency edge or reply cell), after the kind check at the call
 and `swap!`'s preflight under the gate (the probe and the open check), so
 `f` never runs on a wrong kind or a closed source. It awaits `f`, then
 writes if the version is unchanged: a stale attempt reruns `f`, a refusal
-(a close during the await: `::closed`) fails the task with its condition
-and never reruns `f`. A task copied into a fork compares against the
+(a close during the await: `::closed`; a released handle or a row outside
+the lineage) fails the task with its condition and never reruns `f`. A
+seal during the await does not refuse the write: it is the task's own. A task copied into a fork compares against the
 fork's version.
 
 *The probe.* The item examines its operand once, without side effects: no

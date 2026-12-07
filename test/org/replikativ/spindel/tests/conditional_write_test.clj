@@ -169,3 +169,59 @@
         (is (= f-calls @calls) (name label))
         (is (= 0 (core/value s)))
         (core/release-world! w)))))
+
+;; ---------------------------------------------------------------------------
+;; Lifecycle parity: a conditional write decides the world-shut check as the
+;; unconditional write it stands in for.
+
+(defn- under-seal
+  "A task resuming after a seal, from a timer it awaited, writes `s` with
+   `(write s)`: [the task's outcome, the source's value]."
+  [write]
+  (let [w (vworld)
+        s (core/signal w 0)
+        t (write w s)]
+    (core/seal! w)
+    (let [r (outcome t)
+          v (core/value s)]
+      (core/unseal! w)
+      (core/release-world! w)
+      [r v])))
+
+(defn- after-t21
+  "A finalizer waiting before the release (savepoint-test's
+   a-finalizer-waiting-before-the-release-keeps-its-scope) then writes the
+   source its scope owns with `(write s)`: [its result, the refused writes]."
+  [write]
+  (let [w (vworld)
+        child (core/fork! w)
+        ack (clojure.core/atom nil)
+        op (engine/cleanup-operation w child (fn [ok _] (reset! ack ok) nil))
+        out (clojure.core/atom ::none)
+        running (clojure.core/atom false)
+        t (core/with-world w
+            (task (core/with-scope
+                    (let [s (core/signal 0)]
+                      (try (reset! running true) (await (core/deferred))
+                           (finally
+                             (core/await-finalization op)
+                             (reset! out (write s))))))))]
+    (is (wait-until #(true? @running)))
+    (core/cancel-task! t)
+    (is (wait-until #(some? @ack)))
+    (core/release-world! w)
+    (is (wait-until #(core/released? w)))
+    (@ack nil)
+    (is (true? (core/await-complete w 2000 ::timeout)))
+    [@out (filterv #(and (= :write (first (:item %))) (false? (:accepted %))) (verify/log w))]))
+
+(deftest a-conditional-write-follows-its-unconditional-twin-at-lifecycle-boundaries
+  (testing "a seal during the await: the task's own write commits"
+    (let [twin (under-seal (fn [w s] (core/with-world w (task (do (await (core/timer 50)) (core/write! s 1))))))]
+      (is (= [[:ok true] 1] twin))
+      (is (= [[:ok true] 1] (under-seal (fn [w s] (core/with-world w (task (do (await (core/timer 50))
+                                                                             (compare-and-set! s 0 1))))))))
+      (is (= [[:ok 1] 1] (under-seal (fn [w s] (core/with-world w (core/swap-await! s (fn [_] (core/timer 50 1))))))))))
+  (testing "a cleanup finalizer after T21: the write to its scope's open source commits"
+    (is (= [true []] (after-t21 #(core/write! % 1))))
+    (is (= [true []] (after-t21 #(compare-and-set! % 0 1))))))

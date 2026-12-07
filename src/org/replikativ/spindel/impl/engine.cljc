@@ -7070,17 +7070,26 @@
       :closed (closed-ex)
       (invalid-ex reason (str (name (.-op r)) ": refused (" (name reason) ")") (assoc (.-data r) :op (.-op r))))))
 
+(defn- write-committed!
+  "T2 through `h` on the validated open operand `o`, then its watches: true."
+  [w h o ev v ds]
+  (let [x (rv w o)]
+    (notify-watches! w (g x rw/ID) h (write-row! w x v ds ev) v)
+    true))
+
+(defn- write-closed
+  "A write refused because operand `o` is closed: a Refusal."
+  [w o ev v]
+  (refused w :closed ev #(vector :write % [:opaque v]) o :write))
+
 (defn- write-decided
   "The decision of a write through `h` once its probe answered `o` (the
    validated operand, or a refusal reason): true committed, or a Refusal."
   [w h o ev v ds]
   (cond
     (keyword? o) (refused w o ev #(vector :write % [:opaque v]) h :write)
-    (closed? (peek-row w o)) (refused w :closed ev #(vector :write % [:opaque v]) o :write)
-    :else
-    (let [x (rv w o)]
-      (notify-watches! w (g x rw/ID) h (write-row! w x v ds ev) v)
-      true)))
+    (closed? (peek-row w o)) (write-closed w o ev v)
+    :else (write-committed! w h o ev v ds)))
 
 (defn- write-d*
   "T2 with the write's deltas (nil when unknown): true committed, a Refusal
@@ -7654,11 +7663,11 @@
 (defn- cas-stale!
   "A conditional write whose comparison failed: no state change. In verify
    mode the projected diagnostic `[:cas-stale s v]`, row `o`'s ID and the
-   version the comparison read, neither accepted nor refused (replay skips
+   version the comparison read in its view `x`, neither accepted nor refused (replay skips
    it without re-syncing), answering the probe with its fields."
-  [w o ev]
+  [w o x ev]
   (when-let [log (g w rw/W-LOG)]
-    (aadd! log (cond-> {:item [:cas-stale (id-of o) (gl (peek-row w o) rw/VERSION)]}
+    (aadd! log (cond-> {:item [:cas-stale (id-of o) (gl x rw/VERSION)]}
                  ev (assoc :probe [(aget ^objects ev 0) (aget ^objects ev 1) (aget ^objects ev 2)]))))
   :stale)
 
@@ -7667,16 +7676,23 @@
    holds of the source's read-only view `x`: the §4.4 probe and refusal
    order (world shut, handle, lineage, removal, kind), the open check, then
    the comparison, which acquires no alias and copies nothing, and T2 on
-   the validated operand only on success. true committed, :stale, or a
-   Refusal."
+   the validated operand only on success. The world-shut check is the
+   unconditional write's (`write!`, `reset!`, `swap!`): inside a run's own
+   slice a seal does not refuse it, and after T21 the cleanup exception
+   applies (Z#40). true committed, :stale, or a Refusal."
   [op h hit? v]
   (host-call! (doto (command-world op h) admit-change!)
               #(let [w (processing-world*)
                      ev (command-evidence w)
                      o (or (shut-reason w true) (probe w h op ev))]
-                 (if (or (keyword? o) (closed? (peek-row w o)) (hit? (peek-row w o)))
+                 (if (keyword? o)
                    (write-decided w h o ev v nil)
-                   (cas-stale! w o ev)))))
+                   ;; one read-only view for the open check, the comparison
+                   ;; and the stale entry
+                   (let [x (peek-row w o)]
+                     (cond (closed? x) (write-closed w o ev v)
+                           (hit? x) (write-committed! w h o ev v nil)
+                           :else (cas-stale! w o x ev)))))))
 
 (defn- cas-identity!
   "JVM `compareAndSet`: writes `v` when the value is `identical?` to
@@ -7696,15 +7712,16 @@
   (host-call! (command-world :swap-await h)
               #(let [w (processing-world*)
                      o (or (shut-reason w true) (probe w h :swap-await nil))]
-                 (cond (keyword? o) (throw (refusal-ex (Refusal. :swap-await o {:row (operand-id h)})))
-                       (closed? (peek-row w o)) (throw (closed-ex))
-                       :else (let [x (peek-row w o)] [(g x rw/X-VALUE) (gl x rw/VERSION)])))))
+                 (if (keyword? o)
+                   (throw (refusal-ex (Refusal. :swap-await o {:row (operand-id h)})))
+                   (let [x (peek-row w o)]
+                     (if (closed? x) (throw (closed-ex)) [(g x rw/X-VALUE) (gl x rw/VERSION)]))))))
 
 (defn ^:no-doc write-if-version!
   "`swap-await!`'s write: `v` through signal or cell `h` when its version is
    still `version` (a `source-snapshot`). :committed or :stale; a refusal
-   throws its condition (:org.replikativ.spindel.core/closed, sealed,
-   released or invalid)."
+   throws its condition (:org.replikativ.spindel.core/closed, released or
+   invalid; from the task's own slice a seal does not refuse it)."
   [h version v]
   (let [r (conditional-write! :swap-await h #(== (long version) (long (gl % rw/VERSION))) v)]
     (cond (instance? Refusal r) (throw (refusal-ex r))

@@ -164,8 +164,10 @@
    or a closed source fails it before `f` runs), awaits `f`, and writes only
    when the version is unchanged: a write landing meanwhile in its world
    reruns `f` against the new value. A refused write (the source closed
-   during the await, or the world was sealed or released) fails the task
-   with its condition and does not rerun `f`. In a fork, each copy of the
+   during the await, its handle released, or its row outside the world's
+   lineage) fails the task with its condition and does not rerun `f`. A
+   seal does not refuse it: it is the task's own write, which continues
+   after a seal, as `write!` from the task would. In a fork, each copy of the
    task compares against its own world's version."
   [sig f & args]
   (task (loop []
