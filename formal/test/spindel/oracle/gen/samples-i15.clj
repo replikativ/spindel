@@ -14,7 +14,7 @@
   (core/release-world! w)
   (assert (true? (core/await-complete w 2000 ::timeout)))
   (spit (str "formal/test/spindel/oracle/i15-" name ".edn")
-        (str "[" (str/join "\n " (map pr-str (v/log w))) "]\n")))
+        (v/recording-edn (v/log w) true)))
 
 (defn output [s x] (v/body-result (first x) [(v/body-read s x)]))
 

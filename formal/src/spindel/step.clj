@@ -273,7 +273,14 @@
   (retire-local [v Nat])                                           ; Z#77 T28: [:retire-local] (internal)
   (reject [st Nat] [x Nat])                                        ; §5.2: a rejected basis predecessor joins the adoption basis
   (rerun [c Nat])                                                  ; T27: the host writes computation c's rerun source
-  (inherit [z Nat]))                                               ; §8.1/§8.2: a derived world's first state (internal)
+  (inherit [z Nat])                                                ; §8.1/§8.2: a derived world's first state (internal)
+  (router-create [st Nat] [x Nat])                                 ; §4.3 pub in a run (R = x)
+  (router-create-top [scope Nat] [x Nat])                          ; §4.3 pub on the host
+  (router-sealed [scope Nat] [x Nat] [v Nat])                      ; §4.3 pub queued behind a seal (failed v)
+  (router-sub [st Nat] [x Nat] [d Nat] [dec Nat] [v Nat] [a Nat])  ; §4.3 sub (st 0 on the host; dec 0/1/2/3)
+  (router-serve [x Nat] [d Nat] [s Nat] [v Nat])                   ; §4.3 the worker serves reply d from stream s
+  (router-stage [x Nat] [tag Nat] [v Nat])                         ; §4.3 the worker's tagged outcome
+  (router-ev [x Nat] [as (List Nat)]))                             ; evidence: the aliases x's obligation delivers
 
 ;; ---- validity tokens (§2, V#5): one check per token kind
 
@@ -777,9 +784,17 @@
 ;; ---- T19 handle-drop (only the counter; the §3.4 consequences are Rule R's)
 ;; The handle names a computation, task, source or publication; handles = 0 refuses.
 
+;; a router's allowance (§4.3: dropping the last `Router` ends its generation)
+(a/defn router-dec-handles [x :- RouterRow] RouterRow
+  (RouterRow.mk (:id x) (:state x) (:ctl x) (:streams x) (:pending x) (:t x) (:worker x) (:scope x)
+                (:staged x) (:staged-val x) (- (:handles x) 1)))
+(a/defn drop-router-handle [w :- World, x :- Nat] Outcome
+  (match (router-find w x)
+    none (refuse w)
+    (some r) (if (Nat.blt 0 (:handles r)) (accept (router-upd w x router-dec-handles)) (refuse w))))
 (a/defn drop-pub-handle [w :- World, x :- Nat] Outcome
   (match (pub-find w x)
-    none (refuse w)
+    none (drop-router-handle w x)
     (some p) (if (Nat.blt 0 (:handles p)) (accept (pub-upd w x pub-dec-handles)) (refuse w))))
 (a/defn drop-source-handle [w :- World, x :- Nat] Outcome
   (match (source-find w x)
@@ -875,4 +890,11 @@
     (retire-local v) true
     (reject st x) (run-tok-ok w st)
     (rerun c) true
-    (inherit z) true))
+    (inherit z) true
+    (router-create st x) (run-tok-ok w st)
+    (router-create-top sc x) true
+    (router-sealed sc x v) true
+    (router-sub st x d dec v a) (if (Nat.beq st 0) true (run-tok-ok w st))
+    (router-serve x d s v) true
+    (router-stage x tag v) true
+    (router-ev x as) true))

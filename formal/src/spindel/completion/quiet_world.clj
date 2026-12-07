@@ -45,10 +45,12 @@
 
 ;; I3 as a state fact: the filter keeps every id (after every accepted step, `step-i3-total`)
 (a/defn i3 [w :- World] Bool (tbl-all (keep-fn w) (all-ids w)))
-;; C1c (question 10): and every open non-root scope lies in a run's run-scope subtree (spindel.completion.open-scopes `open-scopes-have-runs-rest`)
+;; C1c (question 10): and every open non-root scope lies in a run's run-scope subtree (spindel.completion.open-scopes `open-scopes-have-runs-rest`);
+;; GK's savepoint and router clauses (spindel.completion.quiet)
 (a/defn quiet-world-inv [w :- World] Bool
   (Bool.and (chain-to-marks-waiting w) (Bool.and (host-roots-revoked-rest w) (Bool.and (cleanup-runs-exist-rest w) (Bool.and (i3 w)
-    (Bool.and (open-scopes-have-runs-rest w) (Bool.and (savepoint-owner-alive-rest w) (savepoints-revoked-rest w))))))))
+    (Bool.and (open-scopes-have-runs-rest w) (Bool.and (savepoint-owner-alive-rest w) (Bool.and (savepoints-revoked-rest w)
+    (routers-revoked-rest w)))))))))
 
 ;; ---- uniqueness: a scope id is no other row's id
 (a/defn other-has [w :- World, x :- Nat] Bool

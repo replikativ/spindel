@@ -7,7 +7,8 @@
    clojure -M:oracle '{:fork-write? true}'
    `:pool` picks the program generator's fragment pool: :default
    (`program/fragments`), :cycle (`program/cycle-fragments`) or :savepoint
-   (`program/savepoint-fragments`, also in the default pool); `:fragments`
+   (`program/savepoint-fragments`, also in the default pool), :router
+   (`program/router-fragments`, also in the default pool); `:fragments`
    names fragments directly. `:families? true` runs every program over two
    root families whose world and row ids collide (`program/generate-families`):
    interleaved fragments, transfers, and cross-family operations that must be
@@ -92,7 +93,8 @@
                      (map-indexed vector log))))
          family)
    (let [model (binding [oracle/*legacy-absent* #{} oracle/*legacy-cut-handles* false]
-                 (oracle/replay-family family :strict? true :fail-fast? true :logged-only? true :i15? true
+                 (oracle/replay-family family :strict? true
+                                       :fail-fast? true :logged-only? true :i15? true
                                        :checked-step checked-step :close-events close-events))]
      (or
       (some (fn [[k {:keys [res]}]]
@@ -416,7 +418,8 @@
                  (case (:pool options :default)
                    :default program/fragments
                    :cycle program/cycle-fragments
-                   :savepoint program/savepoint-fragments))
+                   :savepoint program/savepoint-fragments
+                   :router program/router-fragments))
         start (System/nanoTime)
         deadline (+ start (* seconds 1000000000))
         summary (fn [done stats status]

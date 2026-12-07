@@ -452,6 +452,7 @@
           well-formed-deliver-res   i5-dep-final-deliver-res
           well-formed-append-raw    i5-dep-final-append-raw
           well-formed-t-append      i5-dep-final-t-append
+          well-formed-sub-enqueue   i5-dep-final-sub-enqueue
           well-formed-close-source-ended i5-dep-final-close-source-ended
           well-formed-detach-source i5-dep-final-detach-source
           well-formed-debtor-side   i5-dep-final-debtor-side
@@ -1378,6 +1379,20 @@
   (case [false] (simp only [open-kind hk Bool.false_and] at hg) (cases hg))
   (case [true] (simp only [t-append hf hg accept]) (exact (i5-dep-final-append-raw x5d w x v _ s hf hk h))))
 
+;; §4.3 sub: the control element is appended like C0's, to the stream the guard found
+(tree/restate! G5 '[well-formed-reply-rows well-formed-router-upd])
+(a/theorem i5-dep-final-sub-enqueue [x5d :- (List Nat), w :- World, x :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (:world (sub-enqueue w x d e))) true))
+  (intro h)
+  (cases hf (source-find w (:ctl x))) (case' [some c]) (case' [none])
+  (simp only [sub-enqueue hf refuse]) (exact h)
+  (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+  (simp only [sub-enqueue hf hg refuse]) (exact h)
+  (simp only [sub-enqueue hf hg accept])
+  (exact (i5-dep-final-router-upd x5d _ (:id x) (router-enqueue-row d)
+           (i5-dep-final-append-raw x5d _ (:ctl x) e (:tail c) c (source-find-reply-rows w (:ctl x) c (i5-dep-final-well-formed x5d w h) hf)
+             (open-kind-and-kind sk-stream c _ hg) (i5-dep-final-reply-rows x5d w h)))))
+
 (a/theorem i5-dep-final-close-source-ended [x5d :- (List Nat), w :- World, x :- Nat]
   (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (close-source-ended w x)) true))
   (intro h) (simp only [close-source-ended]) (exact (i5-dep-final-wake-final x5d w x source-close-row source-close-row-id h)))
@@ -1385,13 +1400,14 @@
   (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (detach-source w x)) true))
   (intro h) (simp only [detach-source]) (exact (i5-dep-final-wake-final x5d w x source-detach-row source-detach-row-id h)))
 
-(tree/restate! G5 '[well-formed-fire-waits-cancelled well-formed-invalidate-dependents well-formed-t10-finalize-debtor well-formed-clear-rtasks])
+(tree/restate! G5 '[well-formed-fire-waits-cancelled well-formed-invalidate-dependents well-formed-t10-finalize-debtor well-formed-clear-rtasks
+                    well-formed-oblig-worker])
 (a/theorem i5-dep-final-debtor-side [x5d :- (List Nat), w :- World, r :- RunRow]
   (=> (= (i5-dep-final x5d w) true) (= (i5-dep-final x5d (debtor-side w r)) true))
   (intro h)
   (cases hc (comp-find w (:of r))) (case' [some c]) (case' [none])
   (simp only [debtor-side hc fire-task-cancelled])
-  (exact (i5-dep-final-clear-rtasks x5d _ (:of r) (i5-dep-final-t10-finalize-debtor x5d _ (:of r) (i5-dep-final-task-fold x5d w (:of r) task-cancel-result task-cancel-result-id res-cancelled h))))
+  (exact (i5-dep-final-oblig-worker x5d _ (:of r) _ _ (i5-dep-final-clear-rtasks x5d _ (:of r) (i5-dep-final-t10-finalize-debtor x5d _ (:of r) (i5-dep-final-task-fold x5d w (:of r) task-cancel-result task-cancel-result-id res-cancelled h)))))
   (cases he (Nat.beq (:epoch r) (:epoch c)))
   (simp only [debtor-side hc he]) (exact h)
   (simp only [debtor-side hc he])

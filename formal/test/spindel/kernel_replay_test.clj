@@ -16,10 +16,17 @@
   31k on this host), and an `a/defn` of a world literal beyond about 15k characters exceeds the
   JVM's method size when ansatz compiles it. Measured 2026-12-01 (with T27 an `Item`, its replay
   goes through `checked-step`): 1,133 steps of 54 samples, 44 of the 52 `Item` kinds, including the
-  three `rerun` steps of samples 85, 86 and 87 (87's is refused after a release). Never certified, because no single-world sample has a
-  small enough world with them: `never-certified` (C0 `append` and `close`, the cross-world `fire`,
-  the owned-fork `own`, `owned-done` and `drain`, and `retire-local`); `inherit` is a derived world's first
-  state, applied before its log (`spindel.oracle/inherit`), so no recorded step is one.
+  three `rerun` steps of samples 85, 86 and 87 (87's is refused after a release). Never certified, because no sample has a
+  small enough world with them: `never-certified` (C0 `close`, the cross-world `fire`,
+  the owned-fork `own`, `owned-done` and `drain`). In a single-world sample `inherit` (a derived
+  world's first state, applied before its log, `spindel.oracle/inherit`) is no recorded step.
+
+  The router families (`log-sample-router.edn`: eof, scope, release, fork, unborn, activate) are
+  replayed the same way, every world of a family (`router-steps`); they certify `router-create`,
+  `router-create-top`, `router-sub`, `router-serve` and `router-stage`, and three kinds no
+  single-world sample reaches: C0's `append` (the worker appending to a topic stream), and the
+  instances' first commit, T28 `retire-local` and the `inherit` that follows it there. No sample has a `router-sealed` (a `pub` queued
+  behind a seal) and none journals `router-ev`, so both stay in `never-certified`.
 
   Values are encoded from the kernel signature (`enc`): a structure by its constructor's field
   types, an inductive by the constructor index the compiled code carries."
@@ -113,14 +120,28 @@
         r (o/replay (o/read-log (str "test/spindel/oracle/" f)) :checked-step cs)]
     (when (and (zero? (:n-divergences r)) (zero? (:resyncs r))) @acc)))
 
+(defn router-steps
+  "The oracle's model steps on each family of the router samples (`log-sample-router.edn`), name -> [w it out]
+  over all its worlds, when every world replays strictly (as `oracle_test`'s `router-samples-replay-strictly`)
+  with no divergence and no re-sync; nil steps otherwise."
+  []
+  (into (sorted-map)
+        (for [[nm {:keys [spec]}] (:samples (o/read-log "test/spindel/oracle/log-sample-router.edn"))]
+          (let [acc (atom [])
+                cs (fn [w it] (let [out (o/step-checked w it)] (swap! acc conj [w it out]) out))
+                fam (o/replay-family spec :strict? true :logged-only? true :checked-step cs)]
+            [nm (when (every? (fn [[_ {:keys [res]}]] (and (zero? (:n-divergences res)) (zero? (:resyncs res)))) fam)
+                  @acc)]))))
+
 (defn- small? [w] (< (count (pr-str w)) max-chars))
 
+(defn- sample-tag [f] (str/replace (subs f (count "log-sample-") (- (count f) 4)) #"[^a-z0-9]" ""))
+
 (defn certificate-forms
-  "One `a/defn` per distinct world and one `rfl` theorem per step of sample `f`, and `inv` of its
-  last kept world."
-  [f]
-  (let [tag (str/replace (subs f (count "log-sample-") (- (count f) 4)) #"[^a-z0-9]" "")
-        kept (filterv (fn [[w _ out]] (and (small? w) (small? (:world out)))) (steps f))
+  "One `a/defn` per distinct world and one `rfl` theorem per step of `all-steps` (a sample's, named `tag`),
+  and `inv` of its last kept world."
+  [tag all-steps]
+  (let [kept (filterv (fn [[w _ out]] (and (small? w) (small? (:world out)))) all-steps)
         names (atom {})
         forms (atom [])
         world (fn [w]
@@ -136,16 +157,17 @@
                              (~'rfl)))))
     (when-let [[_ _ out] (peek kept)]
       (swap! forms conj `(a/theorem ~(symbol (str "kr-" tag "-inv")) [] (~'= (~'inv ~(world (:world out))) ~'true) (~'rfl))))
-    {:sample f :steps (count kept) :items (set (map (comp first second) kept)) :forms @forms}))
+    {:sample tag :steps (count kept) :items (set (map (comp first second) kept)) :forms @forms}))
 
 (defonce ^:private summary (atom nil))
 
 (def never-certified
   "The `Item` kinds no certified step has (see the namespace docstring)."
-  #{"Item.append" "Item.close" "Item.drain" "Item.fire" "Item.inherit" "Item.own" "Item.owned-done" "Item.retire-local"})
+  #{"Item.close" "Item.drain" "Item.fire" "Item.own" "Item.owned-done" "Item.router-sealed" "Item.router-ev"})
 
 (defmacro certify-samples []
-  (let [cs (mapv certificate-forms (samples))]
+  (let [cs (into (mapv (fn [f] (certificate-forms (sample-tag f) (steps f))) (samples))
+                 (map (fn [[nm st]] (certificate-forms (str "router" (name nm)) st)) (router-steps)))]
     (reset! summary {:samples (count (filter #(pos? (:steps %)) cs))
                      :steps (reduce + (map :steps cs))
                      :items (count (reduce into #{} (map :items cs)))

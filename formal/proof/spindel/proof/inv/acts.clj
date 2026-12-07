@@ -741,7 +741,7 @@
   (simp only [complete-raw])
   (exact (acts-parked-finalize-if-final _ (:of r) (acts-parked-run-cascade _ _ (acts-parked-retire-after _ (:id r) (acts-parked-complete-body _ r res chg h0))))))
 
-(tree/restate! GA '[well-formed-complete-raw])
+(tree/restate! GA '[well-formed-complete-raw well-formed-oblig-done])
 (a/theorem acts-parked-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
   (=> (= (acts-parked w) true) (= (acts-parked (:world (t12-complete w st tag v chg))) true))
   (intro h)
@@ -749,7 +749,8 @@
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
-  (simp only [t12-complete ht hn accept]) (exact (acts-parked-complete-raw w r _ chg (acts-parked-free-of-tok w st r h ht) h)))
+  (simp only [t12-complete ht hn accept])
+  (exact (acts-parked-oblig-done _ _ _ (acts-parked-complete-raw w r _ chg (acts-parked-free-of-tok w st r h ht) h))))
 
 ;; ---- Z#77 T28: the retired run has no activation from `cancel-acts` on (the resource deletions and the
 ;; finalizer drop change no activation), so T12's override applies to its completion

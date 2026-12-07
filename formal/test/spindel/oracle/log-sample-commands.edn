@@ -5,6 +5,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 4,
       :sources
@@ -21,7 +22,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -31,6 +34,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 6,
       :sources
@@ -51,7 +55,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -65,7 +69,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -75,6 +81,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 7,
       :sources
@@ -95,7 +102,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -116,7 +123,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -126,6 +135,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 8,
       :sources
@@ -146,7 +156,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -174,7 +184,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -184,6 +196,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 9,
       :sources
@@ -204,7 +217,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -239,7 +252,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -249,6 +264,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 10,
       :sources
@@ -269,7 +285,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -311,7 +327,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -321,6 +339,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 11,
       :sources
@@ -341,7 +360,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -383,7 +402,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -393,6 +414,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 13,
       :sources
@@ -413,7 +435,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -455,7 +477,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -465,6 +489,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 13,
       :sources
@@ -485,7 +510,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 1,
@@ -527,7 +552,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -542,6 +569,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 13,
       :sources
@@ -562,7 +590,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -604,7 +632,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -627,6 +657,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 14,
       :sources
@@ -647,7 +678,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -696,7 +727,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -713,6 +746,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 14,
       :sources
@@ -733,7 +767,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -782,7 +816,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -793,6 +829,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 15,
       :sources
@@ -813,7 +850,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -869,7 +906,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -879,6 +918,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 15,
       :sources
@@ -899,7 +939,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -955,7 +995,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -969,6 +1011,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 22,
       :sources
@@ -989,7 +1032,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1052,7 +1095,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -1077,6 +1122,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 22,
       :sources
@@ -1097,7 +1143,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1160,7 +1206,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -1185,6 +1233,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 25,
       :sources
@@ -1205,7 +1254,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1268,7 +1317,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -1310,6 +1361,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 27,
       :sources
@@ -1330,7 +1382,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1400,7 +1452,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -1442,6 +1496,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 28,
       :sources
@@ -1462,7 +1517,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1539,7 +1594,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -1581,6 +1638,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 31,
       :sources
@@ -1601,7 +1659,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1678,7 +1736,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -1720,6 +1780,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 38,
       :sources
@@ -1740,7 +1801,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1817,7 +1878,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -1859,6 +1922,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 45,
       :sources
@@ -1879,7 +1943,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -1963,7 +2027,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -2005,6 +2071,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 46,
       :sources
@@ -2025,7 +2092,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 1,
@@ -2116,7 +2183,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -2153,13 +2222,15 @@
         :debtor 22}},
       :cleanup {}}}],
    :kind :root,
-   :engine-id 1},
+   :engine-id 1,
+   :proj-format 2},
   :left
   {:log
    [{:item [:create-source-top 2 :signal 3 11],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 12,
       :sources
@@ -2180,7 +2251,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 0,
@@ -2229,7 +2300,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -2238,7 +2311,8 @@
    :kind :fork-host,
    :from :root,
    :at 6,
-   :engine-id 10},
+   :engine-id 10,
+   :proj-format 2},
   :right
   {:log
    [{:item [:spawn-top 2 6 15 [7]],
@@ -2247,6 +2321,7 @@
      {:scopes
       {17 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 18,
       :sources
@@ -2267,7 +2342,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 0,
@@ -2316,7 +2391,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {16
@@ -2341,6 +2418,7 @@
      {:scopes
       {17 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 18,
       :sources
@@ -2361,7 +2439,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 0,
@@ -2410,7 +2488,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {16
@@ -2442,6 +2522,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 18,
       :sources
@@ -2462,7 +2543,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 0,
@@ -2511,7 +2592,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -2521,6 +2604,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 19,
       :sources
@@ -2541,7 +2625,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state nil,
         :next nil,
         :kind :link,
         :handles 0,
@@ -2590,7 +2674,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -2599,7 +2685,8 @@
    :kind :fork-host,
    :from :root,
    :at 7,
-   :engine-id 12},
+   :engine-id 12,
+   :proj-format 2},
   :inst
   {:log
    [{:item [:resource-fire 22 1 12],
@@ -2608,6 +2695,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 29,
       :sources
@@ -2628,7 +2716,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -2691,7 +2779,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :fired}},
       :runs
       {20
@@ -2716,6 +2806,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 29,
       :sources
@@ -2736,7 +2827,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -2799,7 +2890,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -2824,6 +2917,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 29,
       :sources
@@ -2844,7 +2938,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -2907,7 +3001,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -2934,6 +3030,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 29,
       :sources
@@ -2954,7 +3051,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3017,7 +3114,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -3027,6 +3126,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 30,
       :sources
@@ -3047,7 +3147,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3110,7 +3210,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -3119,7 +3221,8 @@
    :kind :instance,
    :from :root,
    :at 23,
-   :engine-id 28},
+   :engine-id 28,
+   :proj-format 2},
   :third
   {:log
    [{:item [:spawn-top 2 13 31 [14 15 16]],
@@ -3129,6 +3232,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 34,
       :sources
@@ -3149,7 +3253,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3233,7 +3337,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -3289,6 +3395,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 34,
       :sources
@@ -3309,7 +3416,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3393,7 +3500,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :fired}},
       :runs
       {20
@@ -3432,6 +3541,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 34,
       :sources
@@ -3452,7 +3562,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3536,7 +3646,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -3575,6 +3687,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 34,
       :sources
@@ -3595,7 +3708,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3679,7 +3792,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -3718,6 +3833,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 34,
       :sources
@@ -3738,7 +3854,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3822,7 +3938,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -3861,6 +3979,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources
@@ -3881,7 +4000,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -3965,7 +4084,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :armed}},
       :runs
       {20
@@ -4021,6 +4142,7 @@
       {21 {:parent 2, :kind :run, :open true},
        33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources
@@ -4041,7 +4163,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -4125,7 +4247,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :armed}},
       :runs
       {20
@@ -4180,6 +4304,7 @@
      {:scopes
       {33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources
@@ -4200,7 +4325,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -4284,7 +4409,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :armed}},
       :runs
       {32
@@ -4326,6 +4453,7 @@
      {:scopes
       {33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open false}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources {},
@@ -4342,7 +4470,9 @@
       :close-failures [],
       :comps {},
       :released true,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :cancelling}},
       :runs
       {32
@@ -4368,6 +4498,7 @@
      {:scopes
       {33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open false}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources {},
@@ -4384,7 +4515,9 @@
       :close-failures [],
       :comps {},
       :released true,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :cancelling}},
       :runs
       {32
@@ -4409,6 +4542,7 @@
      {:scopes
       {33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open false}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources {},
@@ -4425,7 +4559,9 @@
       :close-failures [],
       :comps {},
       :released true,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :cancelling}},
       :runs
       {32
@@ -4458,6 +4594,7 @@
      {:scopes
       {33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open false}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources {},
@@ -4474,7 +4611,9 @@
       :close-failures [],
       :comps {},
       :released true,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :cancelling}},
       :runs
       {32
@@ -4506,6 +4645,7 @@
      {:scopes
       {33 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open false}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources {},
@@ -4522,7 +4662,9 @@
       :close-failures [],
       :comps {},
       :released true,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {34 {:owner 32, :kind :timer, :at 0, :phase :cancelling}},
       :runs
       {32
@@ -4545,6 +4687,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open false}},
+      :routers {},
       :pins {},
       :next-id 37,
       :sources {},
@@ -4554,7 +4697,9 @@
       :close-failures [],
       :comps {},
       :released true,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -4563,7 +4708,8 @@
    :kind :fork-host,
    :from :root,
    :at 26,
-   :engine-id 30},
+   :engine-id 30,
+   :proj-format 2},
   :child
   {:log
    [{:item [:create-source-top 2 :deferred 0 38],
@@ -4572,6 +4718,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 39,
       :sources
@@ -4592,7 +4739,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -4676,7 +4823,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :armed}},
       :runs
       {20
@@ -4718,6 +4867,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 39,
       :sources
@@ -4738,7 +4888,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -4822,7 +4972,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {22 {:owner 20, :kind :savepoint, :at 0, :phase :fired}},
       :runs
       {20
@@ -4847,6 +4999,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 39,
       :sources
@@ -4867,7 +5020,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -4951,7 +5104,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -4976,6 +5131,7 @@
      {:scopes
       {21 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 39,
       :sources
@@ -4996,7 +5152,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5080,7 +5236,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {20
@@ -5103,6 +5261,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 39,
       :sources
@@ -5123,7 +5282,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5207,7 +5366,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -5219,6 +5380,7 @@
      {:scopes
       {41 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 42,
       :sources
@@ -5239,7 +5401,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5330,7 +5492,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {40
@@ -5355,6 +5519,7 @@
      {:scopes
       {41 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 42,
       :sources
@@ -5375,7 +5540,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5466,7 +5631,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {40
@@ -5491,6 +5658,7 @@
      {:scopes
       {41 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 44,
       :sources
@@ -5511,7 +5679,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5602,7 +5770,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {40
@@ -5644,6 +5814,7 @@
      {:scopes
       {41 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 45,
       :sources
@@ -5664,7 +5835,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5755,7 +5926,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {40
@@ -5781,6 +5954,7 @@
      {:scopes
       {41 {:parent 2, :kind :run, :open true},
        2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 45,
       :sources
@@ -5801,7 +5975,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -5892,7 +6066,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs
       {40
@@ -5915,6 +6091,7 @@
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :routers {},
       :pins {},
       :next-id 45,
       :sources
@@ -5935,7 +6112,7 @@
         :tail 5},
        5
        {:open true,
-        :state 0,
+        :state [:ok 0],
         :next nil,
         :kind :link,
         :handles 0,
@@ -6026,7 +6203,9 @@
       :close-failures [],
       :comps {},
       :released false,
+      :unborn false,
       :forks {},
+      :owed [],
       :res {},
       :runs {},
       :acts {},
@@ -6035,7 +6214,8 @@
    :kind :fork-host,
    :from :root,
    :at 27,
-   :engine-id 37}},
+   :engine-id 37,
+   :proj-format 2}},
  :handle-events
  [[:h-family 1]
   [:h-create 2]

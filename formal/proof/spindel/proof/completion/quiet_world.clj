@@ -331,11 +331,13 @@
 (a/theorem quiet-world-inv-savepoint-owner-alive [w :- World] (=> (= (quiet-world-inv w) true) (= (savepoint-owner-alive-rest w) true))
   (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right (And.right (And.right h))))))))
 (a/theorem quiet-world-inv-savepoints-revoked [w :- World] (=> (= (quiet-world-inv w) true) (= (savepoints-revoked-rest w) true))
-  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.right (And.right (And.right (And.right (And.right (And.right h))))))))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right (And.right (And.right (And.right h)))))))))
+(a/theorem quiet-world-inv-routers-revoked [w :- World] (=> (= (quiet-world-inv w) true) (= (routers-revoked-rest w) true))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.right (And.right (And.right (And.right (And.right (And.right (And.right h)))))))))
 (a/theorem quiet-world-inv-intro [w :- World]
   (=> (= (chain-to-marks-waiting w) true) (= (host-roots-revoked-rest w) true) (= (cleanup-runs-exist-rest w) true) (= (i3 w) true) (= (open-scopes-have-runs-rest w) true)
-      (= (savepoint-owner-alive-rest w) true) (= (savepoints-revoked-rest w) true) (= (quiet-world-inv w) true))
-  (intros h1 h2 h3 h4 h5 h6 h7) (simp only [quiet-world-inv h1 h2 h3 h4 h5 h6 h7 Bool.and_self]))
+      (= (savepoint-owner-alive-rest w) true) (= (savepoints-revoked-rest w) true) (= (routers-revoked-rest w) true) (= (quiet-world-inv w) true))
+  (intros h1 h2 h3 h4 h5 h6 h7 h8) (simp only [quiet-world-inv h1 h2 h3 h4 h5 h6 h7 h8 Bool.and_self]))
 (a/theorem chain-to-marks-waiting-i1-runs [w :- World] (=> (= (chain-to-marks-waiting w) true) (= (i1-runs w) true))
   (intro h)
   (exact (And.right (chain-to-i1-runs-parts _ (And.left (chain-to-i8-closed-parts _ (And.left (chain-to-comp-facts-parts _ (And.left (chain-to-i14-ordered-parts _ (And.left (chain-to-marks-waiting-parts w h))))))))))))
@@ -359,9 +361,10 @@
   (have sv := (savepoint-owner-alive-intro w wf (quiet-world-inv-savepoint-owner-alive w h)))
   (have sv2 := (step-savepoint-owner-alive w it hi sv (step-rule-r-safe w it b)))
   (have sr := (step-savepoints-revoked w it hga hi sv (savepoints-revoked-intro w wf (quiet-world-inv-savepoints-revoked w h)) (step-rule-r-safe w it b)))
+  (have rr := (step-routers-revoked w it (routers-revoked-intro w wf (quiet-world-inv-routers-revoked w h)) (step-rule-r-safe w it b)))
   (exact (quiet-world-inv-intro _ (step-chain-to-marks-waiting w it (And.left q)) (step-k w it b (And.left (And.right q)))
            (step-cleanup-runs-exist-rest w it b (And.left (And.right (And.right q)))) (step-i3-inv w it (And.right (And.right (And.right q))))
-           (open-scopes-have-runs-rest-of _ g) (savepoint-owner-alive-rest-of _ sv2) (savepoints-revoked-rest-of _ sr))))
+           (open-scopes-have-runs-rest-of _ g) (savepoint-owner-alive-rest-of _ sv2) (savepoints-revoked-rest-of _ sr) (routers-revoked-rest-of _ rr))))
 (a/theorem quiet-world-inv-empty [] (= (quiet-world-inv empty-world) true) (rfl))
 (a/theorem scope-only [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (scope-has w x) true) (= (other-has w x) false))
@@ -436,6 +439,28 @@
   (apply (False.elim (scan-prop PubRow pub-id (armed-pub w) (fn [z :- Nat] False) (:pubs w) _ y hb)))
   (intros p mp pp)
   (simp [armed-pub resource-find tbl-find (quiet-res-nil w h) opt-test] at pp))
+;; §4.3: no router is kept once released (GK's router clause: none running, no allowance; base 0), so none adds a root
+(a/theorem gather-revoked [rs :- (List RouterRow), y :- Nat]
+  (=> (= (tbl-all router-revoked rs) true) (= (reach-mem y (tbl-gather (router-kept 0) router-contrib rs)) false))
+  (induction rs)
+  (case [nil] (intro h) (simp only [tbl-gather reach-mem]))
+  (case [cons hd t ih]
+    (intro h) (simp only [tbl-all Bool.and_eq_true] at h)
+    (have q := (And.left h)) (simp only [router-revoked Bool.and_eq_true] at q)
+    (have k0 (= (router-kept 0 hd) false))
+    (simp only [router-kept held (bnot-true _ (And.left q)) (beq0-eq _ (And.right q)) Nat.blt Bool.false_or Bool.or_false])
+    (simp only [tbl-gather k0]) (exact (ih (And.right h)))))
+(a/theorem quiet-no-router-root [w :- World, y :- Nat]
+  (=> (= (qh w) true) (= (reach-mem y (router-roots w)) false))
+  (intro h)
+  (have q := (qh-parts w h))
+  (have k := (k-parts w (And.left (And.right (quiet-world-inv-parts w (And.left q)))) (And.left (And.right q))))
+  (have g := (And.right (And.right (And.right k))))
+  (simp only [hz-all Bool.and_eq_true] at g)
+  (have b := (Nat.eq_of_beq_eq_true (And.right (And.right (And.right g)))))
+  (have r := (quiet-world-inv-routers-revoked w (And.left q)))
+  (simp only [routers-revoked-rest (And.left (And.right q)) Bool.not_true Bool.false_or] at r)
+  (simp only [router-roots b]) (exact (gather-revoked _ y r)))
 (a/theorem scan-scope [w :- World, p :- (=> ScopeRow Bool), y :- Nat]
   (=> (= (reach-mem y (tbl-scan scope-id p (:scopes w))) true) (= (scope-has w y) true))
   (intro h) (have m := (scan-ids-mem ScopeRow scope-id p y (:scopes w) h)) (rw [nat-mem-ids] at m) (exact m))
@@ -451,7 +476,7 @@
   (intros e me pe)
   (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right k))) me))
   (simp only [is-observe] at pe) (simp [not-host pe] at t)
-  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne
+  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne (quiet-no-router-root w y h)
               nz Nat.beq_refl tbl-scan reach-mem Bool.or_false Bool.false_or] at hm)
   (cases hm1 (reach-mem y (tbl-scan scope-id is-root-scope (:scopes w))))
   (case [true] (exact (scan-scope w is-root-scope y hm1)))
@@ -677,7 +702,7 @@
   (intros e me pe)
   (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right k))) me))
   (simp only [is-observe] at pe) (simp [not-host pe] at t)
-  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne
+  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne (quiet-no-router-root w y h)
               nz Nat.beq_refl tbl-scan reach-mem Bool.or_false Bool.false_or] at hm)
   (have g := (chain-to-marks-waiting-root-scope-reserved w (And.left qi)))
   (simp only [root-scope-reserved-rest root-scope-reserved-keys-ok Bool.and_eq_true] at g)
@@ -787,20 +812,30 @@
 
 ;; a non-host item: transition's released guards (creations, roots, link items), a token for want of a
 ;; run, the rest for want of their row
+;; §4.3: a router is staged only while running; none is, once released (GK's router clause)
+(a/theorem t-router-stage-quiet [w :- World]
+  (=> (= (tbl-all router-revoked (:routers w)) true) (forall [x :- Nat, tag :- Nat, v :- Nat] (= (:accepted (t-router-stage w x tag v)) false)))
+  (intros hk x tag v)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-stage hf refuse])
+  (have q := (tbl-all-mem RouterRow router-revoked rx (:routers w) hk (tbl-find-mem RouterRow router-id x rx (:routers w) hf)))
+  (simp only [router-revoked Bool.and_eq_true] at q)
+  (simp only [t-router-stage hf (bnot-true _ (And.left q)) Bool.false_and refuse]))
 (a/theorem transition-quiet [w :- World, it :- Item]
   (=> (= (host-item it) false) (= (:runs w) (List.nil RunRow)) (= (:comps w) (List.nil CompRow))
       (= (:edges w) (List.nil EdgeRow)) (= (:res w) (List.nil ResRow)) (= (:sources w) (List.nil SourceRow))
-      (= (:released w) true) (= (:forks w) (List.nil ForkRow))
+      (= (:released w) true) (= (:forks w) (List.nil ForkRow)) (= (tbl-all router-revoked (:routers w)) true)
       (= (:accepted (transition w it)) false))
-  (intros hh rn cn en zn sn hr fn0)
+  (intros hh rn cn en zn sn hr fn0 hk)
   (cases it)
   (all_goals (simp only [host-item] at hh))
   (all_goals (simp only [transition create-in-scope-refused create-refused world-released hr Bool.or_true Bool.true_or refuse]))
-  (all_goals (simp [t7-track t9-fire t9-fire-ok fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t18-resource-fire t5-start t6-await t11-dispatch
+  (all_goals (simp [t7-track t9-fire t9-fire-ok fire-tok-ok t15-resource-ack ack-tok-ok t17-arm t-resource-fire act-due t18-resource-fire t5-start t6-await t11-dispatch
                     t12-complete t-schedule t-take t-finalize t-open-scope t-finally-enter t-finally-exit t-finally-leave t-slice-exit
                     t21-release-world tok-run run-find comp-find edge-find resource-find resource-has source-find rn cn en zn sn hr
                     tbl-find tbl-has refuse in-cleanup arm-refused await-refused take-refused complete-refused fins-open opt-test
-                    t-own own-ok t-owned-done t-drain t28-retire-local t-reject t27-rerun t-inherit fn0 tbl-any]))
+                    t-own own-ok t-owned-done t-drain t28-retire-local t-reject t27-rerun t-inherit fn0 tbl-any
+                    t-router-ev (t-router-stage-quiet w hk)]))
   (all_goals (cases hh)))
 
 ;; Theorem (refusal): in a quiet world with quiet-world-inv every item is refused (host items by host-item-refused: no
@@ -812,12 +847,14 @@
   (have hr := (And.left (And.right q)))
   (have rn := (And.right (And.right q)))
   (have sh (= (slice-held w) false)) (simp only [slice-held rn tbl-any])
+  (have hk := (quiet-world-inv-routers-revoked w (And.left q)))
+  (simp only [routers-revoked-rest hr Bool.not_true Bool.false_or] at hk)
   (have e0 (= (:accepted (host-guarded-transition w it)) false))
   (cases hh (host-item it))
   (simp only [host-guarded-transition host-item-refused hr sh hh Bool.and_false])
   (exact (transition-quiet w it hh rn (And.left o) (And.left (And.right (And.right (And.right (And.right o)))))
            (And.left (And.right (And.right (And.right (And.right (And.right (And.right o)))))))
-           (And.left (And.right (And.right (And.right o)))) hr (qh-forks w h)))
+           (And.left (And.right (And.right (And.right o)))) hr (qh-forks w h) hk))
   (simp only [host-guarded-transition host-item-refused hr sh hh Bool.not_false Bool.and_self refuse])
   (simp only [raw then-cancel-losers e0]))
 
@@ -835,13 +872,13 @@
   (case [true] (exact (step-released w Item.release-world chain released)))
   (case [false]
     (have wf := (acts-parked-well-formed w (And.left (chain-start-parts w chain))))
-    (have zero (= (stays-released true (zero-handles (revoke-roots w))) true))
-    (apply (stays-released-intro true _ (well-formed-zero-handles _ (well-formed-revoke-roots w wf))))
+    (have zero (= (stays-released true (zero-handles (revoke-roots (set-winding w true)))) true))
+    (apply (stays-released-intro true _ (well-formed-zero-handles _ (well-formed-revoke-roots _ (well-formed-set-winding w true wf)))))
     (simp only [stays-released-rest zero-handles-rel revoke-roots set-base set-pending-act set-pins set-released Bool.or_true])
     (have closing (= (stays-released true (release-world-raw w)) true))
     (simp only [release-world-raw])
-    (exact (stays-released-run-cascade true _ _ (stays-released-wind-close true w _
-             (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ zero))))
+    (exact (stays-released-set-winding true _ false (stays-released-oblig-sweep true _ (stays-released-run-cascade true _ _ (stays-released-wind-close true w _
+             (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ zero))))))
     (have basic := (host-guarded-transition-non-host w Item.release-world (rfl)))
     (have accepted (= (:accepted (raw w Item.release-world)) true))
     (simp only [raw basic transition t21-release-world released then-cancel-losers accept])

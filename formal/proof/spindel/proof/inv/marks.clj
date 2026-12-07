@@ -643,7 +643,8 @@
           well-formed-complete-raw        marks-waiting-complete-raw-x
           well-formed-complete-body       marks-waiting-complete-body-x
           well-formed-retire-one          marks-waiting-retire-one
-          well-formed-t28-retire-local      marks-waiting-t28-retire-local-hand}
+          well-formed-t28-retire-local      marks-waiting-t28-retire-local-hand
+          well-formed-settle-reply        marks-waiting-settle-reply}
   ;; ---- sites: a computation edit keeps a waiting row waiting (by lemma where the row function
   ;; changes the computation's keys)
   :sites (tree/row-sites 'well-formed-comp-upd (constantly true)
@@ -692,6 +693,11 @@
           well-formed-link-next-raw       {well-formed-realize-link [(Eq.trans (Eq.refl (tbl-has comp-id l (:comps (bump (source-ins w (new-link (:next-id w) root-scope-id 0)))))) hx)]}
           well-formed-append-raw          {well-formed-realize-link [(Eq.trans (Eq.refl (tbl-has comp-id old (:comps (bump (source-ins (source-upd w x (stream-set-tail (:next-id w)))
                                                                                                                        (new-link (:next-id w) root-scope-id x)))))) hx)]}
+          ;; §4.3: an obligation closes only source rows (its streams and T)
+          well-formed-oblig-close         {well-formed-close-source [(Eq.trans (hk-has-end-link w (:tail x) fl v s)
+                                                                      (hk-source-not-comp w s (base-of w h) (tbl-find-has SourceRow source-id s x (:sources w) hf)))]}
+          well-formed-sub-enqueue         {well-formed-append-raw [(Eq.trans (Eq.refl (tbl-has comp-id (:tail c) (:comps (reply-rows w))))
+                                                                    (hk-source-not-comp w (:tail c) (base-of w h) (link-pending-has w (:tail c) (bool-and-right _ _ hg))))]}
           ;; ... and from the transitions: the source (or the stream's tail link) is a source row
           well-formed-t-close             {well-formed-close-raw [(hk-source-not-comp w x (base-of w h) (tbl-find-has SourceRow source-id x s (:sources w) hf))]}
           well-formed-t-link-realize      {well-formed-link-realize-raw [(hk-source-not-comp w l (base-of w h) (tbl-find-has SourceRow source-id l s (:sources w) hf))]}
@@ -1125,6 +1131,12 @@
   (simp only [detach-source])
   (exact (Eq.trans (hk-has-t10-finalize-debtor (wake-closed (source-upd w x source-detach-row) x) x y)
                    (hk-has-wake-closed (source-upd w x source-detach-row) x y))))
+(a/theorem opt-test-source-has [w :- World, p :- (=> SourceRow Bool), x :- Nat]
+  (=> (= (opt-test p (source-find w x)) true) (= (tbl-has source-id x (:sources w)) true))
+  (intro h)
+  (cases hf (source-find w x)) (case' [some s]) (case' [none])
+  (simp only [hf opt-test] at h) (cases h)
+  (exact (tbl-find-has SourceRow source-id x s (:sources w) hf)))
 (a/theorem hk-sources-noc [w :- World, p :- (=> SourceRow Bool)]
   (=> (= (well-formed w) true) (= (tbl-all (hk-noc (:comps w)) (tbl-scan source-id p (:sources w))) true))
   (intro h)
@@ -1161,15 +1173,25 @@
                                           (marks-waiting-close-source hxm w2 x2 hx h2))
            hk-has-close-source (tbl-scan source-id (source-owned-in sub) (:sources w)) (nat-fold close-scope-id w sub) n1 h1)))
 (tree/restate! HMK '[well-formed-nat-fold])
-(tree/restate! HMK '[well-formed-task-upd well-formed-invalidate-dependents well-formed-fire-waits-cancelled well-formed-clear-rtasks well-formed-fire-task-cancelled])
+;; §4.3: a reply the obligation settles is an open source row, not a computation
+(a/theorem marks-waiting-settle-reply [hxm :- (List Nat), w :- World, d :- Nat, v :- Nat]
+  (=> (= (marks-waiting hxm w) true) (= (marks-waiting hxm (settle-reply w d v)) true))
+  (intro h)
+  (cases hr (opt-test reply-open (source-find w d)))
+  (simp only [settle-reply hr]) (exact h)
+  (simp only [settle-reply hr])
+  (exact (marks-waiting-deliver-res hxm w d v _ (hk-source-not-comp w d (marks-waiting-well-formed hxm w h) (opt-test-source-has w reply-open d hr)) h)))
+(tree/restate! HMK '[well-formed-task-upd well-formed-invalidate-dependents well-formed-fire-waits-cancelled well-formed-clear-rtasks well-formed-fire-task-cancelled
+                     well-formed-oblig-worker])
 (a/theorem marks-waiting-debtor-side [hxm :- (List Nat), w :- World, r :- RunRow]
   (=> (= (marks-waiting hxm w) true) (= (marks-waiting hxm (debtor-side w r)) true))
   (intro h)
   (cases hc (comp-find w (:of r)))
   (have hd := (tbl-find-none-has CompRow comp-id (:of r) (:comps w) hc))
   (simp only [debtor-side hc])
-  (exact (marks-waiting-clear-rtasks hxm _ (:of r) (marks-waiting-fire-task-cancelled hxm (task-upd w (:of r) task-cancel-result) (:of r) hd
-           (marks-waiting-task-upd hxm w (:of r) task-cancel-result task-cancel-result-id h))))
+  (exact (marks-waiting-oblig-worker hxm _ (:of r) rs-cancelled cancelled-code
+           (marks-waiting-clear-rtasks hxm _ (:of r) (marks-waiting-fire-task-cancelled hxm (task-upd w (:of r) task-cancel-result) (:of r) hd
+             (marks-waiting-task-upd hxm w (:of r) task-cancel-result task-cancel-result-id h)))))
   (rename_i c)
   (cases he (Nat.beq (:epoch r) (:epoch c)))
   (simp only [debtor-side hc he]) (exact h)

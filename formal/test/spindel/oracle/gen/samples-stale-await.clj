@@ -67,7 +67,7 @@
         (core/release-world! w)
         (assert (true? (core/await-complete w 2000 ::timeout)))
         (assert (empty? @issues))
-        (when file (spit file (str "[" (str/join "\n " (map pr-str (verify/log w))) "]\n")))))))
+        (when file (spit file (verify/recording-edn (verify/log w) true)))))))
 
 (defn record! [file run]
   (let [issues (atom [])
@@ -77,7 +77,7 @@
          (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 ::timeout)))
     (assert (empty? @issues))
-    (spit file (str "[" (str/join "\n " (map pr-str (verify/log w))) "]\n"))))
+    (spit file (verify/recording-edn (verify/log w) true))))
 
 (record! "formal/test/spindel/oracle/stale-await-adoption.edn"
   (fn [w]

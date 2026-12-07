@@ -3,7 +3,7 @@
 (require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
 (in-ns 'org.replikativ.spindel.tests.group-test)
 (def dir "formal/test/spindel/oracle/")
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 
 ;; 14: host fork of a world holding a signal, an observed computation, a task parked on a timer
 ;; and a task parked on an offload. The child's first turn settles the offload with err ::forked

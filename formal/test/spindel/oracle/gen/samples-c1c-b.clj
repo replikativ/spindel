@@ -17,7 +17,7 @@
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 
 (defn- f [^objects row i] (aget row (int i)))
@@ -147,7 +147,7 @@
       (reset! ws {:parent w})
       (prn :sample-35-collected
            (loop [n 0] (cond (nil? (.get probe)) true (> n 80) false
-                             :else (do (System/cleanup-runs-exist) (Thread/sleep 25) (recur (inc n))))))
+                             :else (do (System/gc) (Thread/sleep 25) (recur (inc n))))))
       (checkpoint! sc seen @ws :collected)
       (prn (dump! (str dir "log-sample-35-child.edn") @child-log))
       (finish! 35 @ws sc acc))))

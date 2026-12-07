@@ -45,6 +45,9 @@
 (a/defn host-roots-revoked-handles-rest [w :- World] Bool (Bool.or (Bool.not (:released w)) (hz-all w)))
 (a/defn host-roots-revoked-rest [w :- World] Bool (Bool.and (host-roots-revoked-pending-rest w) (host-roots-revoked-handles-rest w)))
 (a/defn host-roots-revoked [w :- World] Bool (Bool.and (well-formed w) (host-roots-revoked-rest w)))
+;; §4.3: a world not yet released (the frame GK's router rows take through a link's end)
+(a/defn unreleased-rest [w :- World] Bool (Bool.not (:released w)))
+(a/defn unreleased [w :- World] Bool (Bool.and (well-formed w) (unreleased-rest w)))
 ;; ---- T21: revoke, then zero every handle (the fold over the comp/task/source/pub ids)
 (a/defn h0-or-c [ys :- (List Nat), c :- CompRow] Bool (Bool.or (h0-c c) (nat-mem (comp-id c) ys)))
 (a/defn h0-or-t [ys :- (List Nat), t :- TaskRow] Bool (Bool.or (h0-t t) (nat-mem (task-id t) ys)))
@@ -61,3 +64,26 @@
 
 (a/defn savepoints-revoked-rest [w :- World] Bool (Bool.or (Bool.not (:released w)) (tbl-all res-unheld (:res w))))
 (a/defn savepoints-revoked [w :- World] Bool (Bool.and (well-formed w) (savepoints-revoked-rest w)))
+
+;; ===========================================================================
+;; Part D. GK's router clause (§4.3, PR 10(b)): once released, no router is running and none has a `Router`
+;; allowance, so the routers add no root (`router-roots` is empty, `router-kept` holds of none at base 0). T21's
+;; wind-down zeroes every allowance (`zero-handles`) and ends with the sweep (`oblig-sweep`): every router still
+;; running runs its obligation, :cancelled (the engine's `router-sweep!`). After T21 no step creates a router
+;; (transition's `world-released` guards) or runs an obligation's state back to running, and a handle edit only
+;; drops or zeroes one. A bundle of its own beside GK, as the savepoint clause: inside T21 the world is released
+;; while its routers still run, so the clause is carried over T21 as a whole (`routers-winding` inside it).
+;; ===========================================================================
+
+(a/defn router-revoked [x :- RouterRow] Bool (Bool.and (Bool.not (Nat.beq (:state x) rs-running)) (Nat.beq (:handles x) 0)))
+(a/defn routers-revoked-rest [w :- World] Bool (Bool.or (Bool.not (:released w)) (tbl-all router-revoked (:routers w))))
+(a/defn routers-revoked [w :- World] Bool (Bool.and (well-formed w) (routers-revoked-rest w)))
+;; inside T21, from the zeroing on: no allowance, and every router is stopped or its ID is one the sweep has yet
+;; to visit (ys)
+(a/defn router-winding [ys :- (List Nat), x :- RouterRow] Bool
+  (Bool.and (Bool.or (Bool.not (Nat.beq (:state x) rs-running)) (nat-mem (:id x) ys)) (Nat.beq (:handles x) 0)))
+(a/defn routers-winding-rest [ys :- (List Nat), w :- World] Bool (tbl-all (router-winding ys) (:routers w)))
+(a/defn routers-winding [ys :- (List Nat), w :- World] Bool (Bool.and (well-formed w) (routers-winding-rest ys w)))
+;; T21's zeroing: a router's count is 0 or its ID is one the fold has yet to zero
+(a/defn h0-r [x :- RouterRow] Bool (Nat.beq (:handles x) 0))
+(a/defn h0-or-r [ys :- (List Nat), x :- RouterRow] Bool (Bool.or (h0-r x) (nat-mem (router-id x) ys)))

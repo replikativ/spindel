@@ -5,7 +5,7 @@
 (require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
 (in-ns 'org.replikativ.spindel.tests.group-test)
 (def dir "formal/test/spindel/oracle/")
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 
 ;; 7: Z#48 track on a closed source; Z#49 slice-exit of a cancelled run unwinding its finally
 ;; (retired within the item, Z#51)

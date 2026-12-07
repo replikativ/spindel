@@ -28,7 +28,7 @@
               (assert (= [4 5] (:rows (ex-data err)))))
             (s/host-call! w (constantly nil))
             (let [entries (v/log w)]
-              (spit dest (str "[" (apply str (map #(str (pr-str %) "\n") entries)) "]\n")))
+              (spit dest (v/recording-edn entries true)))
             (finally (stop-a)))))
       (finally (s/release-world! w) (assert (= true (s/await-complete w 5000 ::timeout)))))))
 (capture "formal/test/spindel/oracle/idle-cycle.edn")

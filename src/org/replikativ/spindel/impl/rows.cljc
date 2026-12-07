@@ -188,6 +188,7 @@
 (def ^:no-doc ^:const T-EDGE 6)
 (def ^:no-doc ^:const T-ACT 7)
 (def ^:no-doc ^:const T-RES 8)
+(def ^:no-doc ^:const T-ROUTER 9)     ; a `pub` router (§4.3): its worker, streams, pending replies and terminal link
 
 (def ^:no-doc ^:const TYPE 0)
 (def ^:no-doc ^:const ID 1)
@@ -275,7 +276,13 @@
 (def ^:no-doc ^:const W-RR-SCRATCH 77) ; Rule R's reusable search memo and stack, local to the world (never inherited)
 (def ^:no-doc ^:const W-RQ-SPARE 78) ; the empty list W-RQ is swapped with at a Rule R round (never inherited)
 (def ^:no-doc ^:const W-SUBMITTING 79) ; T21 finish reservation: host submissions between their release check and their enqueue (hs/submissions)
-(def ^:no-doc ^:const W-SIZE 80)
+(def ^:no-doc ^:const W-ROUTERS 80)   ; router id -> router row (an index, not a Rule R root), forked by value
+(def ^:no-doc ^:const W-PHASE 81)     ; the close obligations' phase: :release during T21's wind-down, else nil (:live)
+(def ^:no-doc ^:const W-SUPPLY 82)    ; verify mode: the router supplies of the transition being committed, never inherited
+(def ^:no-doc ^:const W-SUPPLY-HOLD 83) ; verify mode: nesting depth of an enclosing item (T21, T28) whose own entry takes the supply
+(def ^:no-doc ^:const W-OWED 84)    ; router id -> router: the close obligations raised while unborn (E4), run at activate! (S4), never inherited
+(def ^:no-doc ^:const W-RUNNING 85)  ; the IDs of the routers still :running (their obligation not run), ascending: T21's sweep, forked by value
+(def ^:no-doc ^:const W-SIZE 86)
 
 ;; Scope
 (def ^:no-doc ^:const S-PARENT 2)
@@ -292,7 +299,8 @@
 (def ^:no-doc ^:const S-LOCAL 13)     ; Z#77: the run scope of a fork-local task or a scope below one (fixed at creation)
 (def ^:no-doc ^:const S-RUN 14)       ; a run scope's run (set when materialized): the reverse of run -> run scope
 (def ^:no-doc ^:const S-DEAD 15)      ; found outside live by Rule R's search, which then queued its parent (once)
-(def ^:no-doc ^:const S-SIZE 16)
+(def ^:no-doc ^:const S-OBLIG 16)     ; pending close obligations: router id -> router row, strong and counted (§4.3)
+(def ^:no-doc ^:const S-SIZE 17)
 
 ;; Debtor rows (computation, source, task)
 (def ^:no-doc ^:const REMOVED 2)       ; set when Rule R removes the row (every mode): handles refuse it
@@ -355,7 +363,8 @@
 (def ^:no-doc ^:const K-LOCAL 23)     ; Z#77: fork-local (fixed at creation)
 (def ^:no-doc ^:const K-CREATOR 24)  ; as C-CREATOR
 (def ^:no-doc ^:const K-BASES 25)    ; as C-BASES
-(def ^:no-doc ^:const K-SIZE 26)
+(def ^:no-doc ^:const K-ROUTER 26)   ; a router's worker: the router's id while its obligation is registered
+(def ^:no-doc ^:const K-SIZE 27)
 
 ;; Source
 (def ^:no-doc ^:const X-KIND 12)
@@ -364,12 +373,29 @@
 (def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: FIFO of waiting wait edges
 (def ^:no-doc ^:const X-MAX 16)       ; semaphore: its maximum permit count (Z#62)
 (def ^:no-doc ^:const X-DLOG 17)      ; signal/cell: [from deltas] covering versions (from, version], or nil (§4.4)
+(def ^:no-doc ^:const X-REPLY 15)     ; deferred: true for a router's reply, read-only to callers (§4.2)
 (def ^:no-doc ^:const X-SIZE 18)
 ;; Link (an async-sequence position, C0): X-VALUE is [v next-handle], nil (the
 ;; end) or a failure box once VERSION is 1. Reuses the mailbox/semaphore slots.
 (def ^:no-doc ^:const X-RTASK 15)     ; link: the running realizer task, or nil
 (def ^:no-doc ^:const X-REALIZE 16)   ; link: [f s frame stream-id index]; f nil for a push link
 (def ^:no-doc ^:const X-RETRIED 17)   ; link: the id of the world that spent its ::forked retry (B3), or nil
+
+;; Router (§4.3): a debtor-shaped row (REMOVED, REFS, HANDLES, HREF), so its
+;; `Router` values hold an allowance in its generation
+(def ^:no-doc ^:const RT-STATE 12)    ; :running :ended :failed :cancelled
+(def ^:no-doc ^:const RT-CTL 13)      ; the control stream, until the transition
+(def ^:no-doc ^:const RT-TOPICS 14)   ; topic (a host value) -> index in RT-STREAMS, until the transition
+(def ^:no-doc ^:const RT-PENDING 15)  ; FIFO (persistent queue) of pending reply rows, until the transition
+(def ^:no-doc ^:const RT-T 16)        ; the terminal push link until the router is removed: held strongly while
+                                      ; the obligation is registered, weakly once terminal (each `Router` pins it)
+(def ^:no-doc ^:const RT-WORKER 17)   ; the worker task, until the transition
+(def ^:no-doc ^:const RT-SCOPE 18)    ; the owning scope whose S-OBLIG names it, or nil (a computation's)
+(def ^:no-doc ^:const RT-STAGED 19)   ; the worker's tagged outcome [tag o], written by its tagged catch
+(def ^:no-doc ^:const RT-STREAMS 20)  ; the topic streams in creation (ascending ID) order, until the transition
+(def ^:no-doc ^:const RT-CELL 21)     ; a weak reference to the `Router` cell its creation bound: E4 revokes the
+                                      ; cell's pin on T (weak: the world never holds the allowance's carrier)
+(def ^:no-doc ^:const RT-SIZE 22)
 
 ;; Resource (§1, T15-T18)
 (def ^:no-doc ^:const Z-KIND 12)      ; :offload :timer :external

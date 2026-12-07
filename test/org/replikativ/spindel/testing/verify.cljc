@@ -3,6 +3,7 @@
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
   (:require #?(:clj [clojure.test :as ct])
+            #?(:clj [clojure.pprint :as pprint])
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.diagnostics :as diag]
@@ -66,6 +67,13 @@
 
 ;; MVCC: a reference may name another world's live row; its fields are read
 ;; through the world's own row (`canon`), never from the reference itself.
+(defn- router-t
+  "R's T reference: a row, or a weak reference to one (a terminal R)."
+  [t]
+  (if #?(:clj (instance? java.lang.ref.WeakReference t) :cljs (and (exists? js/WeakRef) (instance? js/WeakRef t)))
+    (hs/deref-weak t)
+    t))
+
 (defn- successors* [row]
   (condp == (t row)
     rw/T-COMP (when-not (f row rw/C-IDLE)
@@ -85,9 +93,21 @@
                          (filter #(identical? row (canon (f (canon %) rw/E-ACT))) (f x rw/C-INS)))
                        (filter #(and % (== rw/EK-WAIT (long (f (canon %) rw/E-KIND)))) (f row rw/A-MEMBERS))))
     rw/T-SCOPE (concat (some-> (f row rw/S-PARENT) list)
-                       (keep #(f (canon %) rw/K-RUN) (hs/mvals (f row rw/S-TASKS))))
-    rw/T-TASK (some-> (f row rw/K-RUN) list)
+                       (keep #(f (canon %) rw/K-RUN) (hs/mvals (f row rw/S-TASKS)))
+                       ;; §4.3: a pending close obligation retains its router
+                       (vals (f row rw/S-OBLIG)))
+    ;; a router's worker retains it while the obligation is registered (the
+    ;; only registration of a computation's router)
+    rw/T-TASK (concat (some-> (f row rw/K-RUN) list)
+                      (some->> (f row rw/K-ROUTER) (hs/mget *reg*) list))
     rw/T-EDGE [(f row rw/E-DEBTOR)]
+    ;; R -> its control and topic streams and pending replies (until the
+    ;; transition), and T (until R is removed)
+    rw/T-ROUTER (concat (some-> (f row rw/RT-CTL) list)
+                        (f row rw/RT-STREAMS)
+                        (f row rw/RT-PENDING)
+                        ;; a counted edge, held weakly once R is terminal
+                        (some-> (f row rw/RT-T) router-t list))
     nil))
 
 (defn- successors [row] (map canon (successors* row)))
@@ -124,7 +144,7 @@
                      (concat armed (map canon (f w rw/W-DORMANT))))
            zid))])))
 
-(declare live*)
+(declare live* held?)
 
 (defn live
   "The least set containing the roots and closed under `successors`."
@@ -138,6 +158,8 @@
                      (filter #(and (== rw/T-SCOPE (t %)) (= :explicit (f % rw/S-KIND)) (f % rw/S-OPEN)) reg)
                      (map first (vals (f w rw/W-PINS)))
                      (savepoint-roots w)
+                     ;; §4.3: a router its `Router` values hold (an allowance)
+                     (filter #(and (== rw/T-ROUTER (t %)) (held? w %)) reg)
                       ;; observe edges, and host awaits (pending host promises)
                      (filter #(and (== rw/T-EDGE (t %))
                                    (let [k (long (f % rw/E-KIND))]
@@ -327,7 +349,12 @@
                                          (pos? (acount (f w rw/W-RQ))) (conj {:queue :rq :n (acount (f w rw/W-RQ))})
                                          (pos? (acount (f w rw/W-PURPLE))) (conj {:queue :purple :n (acount (f w rw/W-PURPLE))})))
                      (check! :rule-r w (violations w))))
-         :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))})
+         :pass (fn [w] (when (checked? w) (check! :retainers w (retainer-violations w))))
+         ;; §5: T21's wind-down found a router still running (a missed
+         ;; obligation): recorded, not thrown, so the transition completes
+         :sweep (fn [w rid]
+                  (swap! failures conj {:spindel/verify :rule-r :world (f w rw/ID)
+                                        :violations [{:router rid :running-after :wind-down}]}))})
 
 (defn- inherited?
   "Fork = snapshot: `w` did not create `row` (it inherited it at a cut)."
@@ -590,6 +617,15 @@
                                       :state (cond (== kind rw/SRC-STREAM) nil
                                                    ;; a semaphore's state is its raw permit count (Z#62)
                                                    (== kind rw/SRC-SEMAPHORE) (f x rw/X-VALUE)
+                                                   ;; C0: a realized link's payload, apart from the next link's
+                                                   ;; identity (:next): [:ok v] (nil v the end) or [:err e]
+                                                   (== kind rw/SRC-LINK)
+                                                   (when (pos? (long (f x rw/VERSION)))
+                                                     (let [v (f x rw/X-VALUE)]
+                                                       (cond (vector? v) [:ok (intern! w (nth v 0))]
+                                                             (instance? #?(:clj org.replikativ.spindel.impl.engine.Failure :cljs engine/Failure) v)
+                                                             [:err (intern! w (.-err #?(:clj ^org.replikativ.spindel.impl.engine.Failure v :cljs v)))]
+                                                             :else [:ok (intern! w v)])))
                                                    :else (intern! w (f x rw/X-VALUE)))
                                       :version (f x rw/VERSION)
                                       :open (f x rw/X-OPEN) :handles (handles w x)}
@@ -628,6 +664,17 @@
                (fn [z] {:owner (id (f z rw/OWNER)) :kind (f z rw/Z-KIND) :at (f z rw/AT)
                         :phase (condp == (long (f z rw/Z-PHASE))
                                  rw/Z-ARMED :armed rw/Z-FIRED :fired rw/Z-CANCELLING :cancelling)}))
+     ;; §4.3 routers: the registered fields until the transition, then state, T and allowances
+     :routers (tbl rw/T-ROUTER
+                   (fn [x] {:state (f x rw/RT-STATE)
+                            :ctl (id (f x rw/RT-CTL))
+                            :streams (mapv id (f x rw/RT-STREAMS))
+                            :pending (mapv id (f x rw/RT-PENDING))
+                            :t (some-> (f x rw/RT-T) router-t id)
+                            :worker (id (f x rw/RT-WORKER))
+                            :scope (id (f x rw/RT-SCOPE))
+                            :staged (when-let [[tag o] (f x rw/RT-STAGED)] [tag (intern! w o)])
+                            :handles (handles w x)}))
      :cleanup (into (sorted-map)
                     (keep (fn [r] (when (== rw/ACT-DONE (long (f r rw/R-ACT))) [(id r) {:rows []}])))
                     (get by rw/T-RUN))
@@ -635,6 +682,9 @@
      :armed-pubs (first (savepoint-root-ids w))
      :pins (into (sorted-map) (map (fn [[i [_ n]]] [i n])) (f w rw/W-PINS))
      :pending-activation (second (savepoint-root-ids w))
+     ;; E4/S4: an instance before its activation, and the router obligations it owes
+     :unborn (boolean (f w rw/W-UNBORN))
+     :owed (vec (keys (f w rw/W-OWED)))
      :close-failures (mapv #(update % :error (partial intern! w)) (core/world-close-failures w))
      :released (boolean (f w rw/W-RELEASED))
      :next-id #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))
@@ -816,6 +866,13 @@
   [^objects w]
   @(:handle-events (aget w rw/W-FAMILY)))
 
+(def ^:no-doc proj-format
+  "The projection's format version, written in the data of every recorded
+   log (`recording`: a file's `:proj-format`; a recorded family's world spec
+   carries its own). 2: a realized link's `:state` is its payload ([:ok v] or
+   [:err e]) apart from the next link (`:next`), nil before its realization."
+  2)
+
 (defn log
   "The commit log (opaque payloads are interned Nats already)."
   [w]
@@ -828,6 +885,22 @@
               request-cut (assoc :request-events (subvec (close-events w) 0 request-cut))
               cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
         (f w rw/W-LOG)))
+
+(defn recording
+  "A log `l` as a file records it: {:proj-format :log}, its projection
+   format in the data, where no printer can drop it."
+  [l]
+  {:proj-format proj-format :log (vec l)})
+
+#?(:clj
+   (defn recording-edn
+     "`recording` of `l` as EDN text: pretty-printed, or one entry per line
+      (compact?)."
+     ([l] (recording-edn l false))
+     ([l compact?]
+      (if compact?
+        (str "{:proj-format " proj-format "\n :log\n [" (apply str (map #(str (pr-str %) "\n  ") l)) "]}\n")
+        (with-out-str (pprint/pprint (recording l)))))))
 
 #?(:clj
    (defn gc-settle!

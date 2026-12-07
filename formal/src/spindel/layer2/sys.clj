@@ -201,7 +201,14 @@
     (retire-local v) false
     (reject st x) false
     (rerun c) true
-    (inherit z) false))
+    (inherit z) false
+    (router-create st x) false
+    (router-create-top sc x) false
+    (router-sealed sc x v) false
+    (router-sub st x d dec v a) false
+    (router-serve x d s v) false
+    (router-stage x tag v) false
+    (router-ev x as) false))
 (a/defn seal-shut [sealed :- Bool, w :- World, it :- Item] Bool
   (Bool.and sealed (Bool.and (seal-item it) (Bool.not (slice-held w)))))
 ;; the world after item `it` in a cell sealed or not: a refused item changes nothing
@@ -324,6 +331,138 @@
 (a/defn sys-release-unborn [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (if (Bool.and (:unborn (cells k)) (Bool.not (:released (:world (cells k)))))
       (fupd cells k (release-unborn-cell (cells k))) cells))
+;; generic ingress (`SysReach.step`, `sys-item`): a host `release-world` of an unborn cell is its E4 release, never
+;; T21 (the engine's `release-world*` takes the E4 branch while W-UNBORN; a released one refuses)
+(a/defn release-item [it :- Item] Bool
+  (match it
+    (create-source st kind v fresh) false
+    (create-source-top scope kind v fresh) false
+    (write x v) false
+    (track st x k fresh) false
+    (observe d cb fresh) false
+    (unobserve e) false
+    (fire e tag val) false
+    (resource-ack z) false
+    (arm st kind k fresh) false
+    (resource-fire z tag val) false
+    (handle-drop x) false
+    (pin x) false
+    (unpin x) false
+    (create-comp st c i b) false
+    (create-comp-top sc c i b) false
+    (spawn st b fresh ins loc) false
+    (spawn-top sc b fresh ins loc) false
+    (start c fresh) false
+    (await st ds m k fresh mine) false
+    (dispatch-comp c fresh) false
+    (complete st tag val chg) false
+    (schedule r) false
+    (host-await d fresh) false
+    (host-unawait e) false
+    (handle-new x) false
+    (deliver x v) false
+    (post x v) false
+    (take st x k fresh) false
+    (release x) false
+    (finalize r) false
+    (cancel r) false
+    (release-world) true
+    (open-scope st s) false
+    (close-scope s) false
+    (detach k s) false
+    (finally-enter st) false
+    (finally-exit st) false
+    (slice-exit r) false
+    (create-link st l) false
+    (create-link-top sc l) false
+    (link-demand l k) false
+    (link-realize l tag v n) false
+    (append x v t) false
+    (close x tag v) false
+    (finally-leave st) false
+    (own s m) false
+    (owned-done s c) false
+    (drain ids) false
+    (retire-local v) false
+    (reject st x) false
+    (rerun c) false
+    (inherit z) false
+    (router-create st x) false
+    (router-create-top sc x) false
+    (router-sealed sc x v) false
+    (router-sub st x d dec v a) false
+    (router-serve x d s v) false
+    (router-stage x tag v) false
+    (router-ev x as) false))
+(a/defn unborn-release [c :- Cell, it :- Item] Bool (Bool.and (:unborn c) (release-item it)))
+;; the fire of an unborn cell's pending savepoint is `sys-activate`'s alone (the owed obligations, the unborn
+;; flag, the fire and the birth together, as the engine's `activate!` under its gate): generic ingress refuses it
+(a/defn fired-res [it :- Item] Nat
+  (match it
+    (create-source st kind v fresh) 0
+    (create-source-top scope kind v fresh) 0
+    (write x v) 0
+    (track st x k fresh) 0
+    (observe d cb fresh) 0
+    (unobserve e) 0
+    (fire e tag val) 0
+    (resource-ack z) 0
+    (arm st kind k fresh) 0
+    (resource-fire z tag val) z
+    (handle-drop x) 0
+    (pin x) 0
+    (unpin x) 0
+    (create-comp st c i b) 0
+    (create-comp-top sc c i b) 0
+    (spawn st b fresh ins loc) 0
+    (spawn-top sc b fresh ins loc) 0
+    (start c fresh) 0
+    (await st ds m k fresh mine) 0
+    (dispatch-comp c fresh) 0
+    (complete st tag val chg) 0
+    (schedule r) 0
+    (host-await d fresh) 0
+    (host-unawait e) 0
+    (handle-new x) 0
+    (deliver x v) 0
+    (post x v) 0
+    (take st x k fresh) 0
+    (release x) 0
+    (finalize r) 0
+    (cancel r) 0
+    (release-world) 0
+    (open-scope st s) 0
+    (close-scope s) 0
+    (detach k s) 0
+    (finally-enter st) 0
+    (finally-exit st) 0
+    (slice-exit r) 0
+    (create-link st l) 0
+    (create-link-top sc l) 0
+    (link-demand l k) 0
+    (link-realize l tag v n) 0
+    (append x v t) 0
+    (close x tag v) 0
+    (finally-leave st) 0
+    (own s m) 0
+    (owned-done s c) 0
+    (drain ids) 0
+    (retire-local v) 0
+    (reject st x) 0
+    (rerun c) 0
+    (inherit z) 0
+    (router-create st x) 0
+    (router-create-top sc x) 0
+    (router-sealed sc x v) 0
+    (router-sub st x d dec v a) 0
+    (router-serve x d s v) 0
+    (router-stage x tag v) 0
+    (router-ev x as) 0))
+(a/defn pending-fire [c :- Cell, it :- Item] Bool
+  (Bool.and (:unborn c) (Bool.and (Bool.not (Nat.beq (:pending c) 0)) (Nat.beq (fired-res it) (:pending c)))))
+(a/defn sys-item [cells :- (=> Nat Cell), k :- Nat, it :- Item] (=> Nat Cell)
+  (if (unborn-release (cells k) it) (sys-release-unborn cells k)
+      (if (pending-fire (cells k) it) cells (sys-step cells k it))))
 
 ;; ---------------------------------------------------------------------------
 ;; C1c stage A (spec Z#70): host joins. `on-joined(K, cb)` / `await-joined` in world k: no row, edge,
@@ -459,8 +598,9 @@
 ;; L7 (S3): instantiate. A new unborn cell m from the publication's basis; its pending
 ;; activation is the savepoint's resource.
 
-;; the instance's world: the basis, derived (`derive-world`), its pending activation the savepoint's resource (root 5)
-(a/defn inst-world [b :- Pub] World (derive-world (:basis b) (:res b)))
+;; the instance's world: the basis, unborn (E4: the engine's W-UNBORN, until the activation's fire clears it), derived
+;; (`derive-world`), its pending activation the savepoint's resource (root 5)
+(a/defn inst-world [b :- Pub] World (derive-world (set-unborn (:basis b) true) (:res b)))
 (a/defn inst-cell [b :- Pub, owner-world :- Nat] Cell
   (Cell.mk (inst-world b) true (:cell b) owner-world (res-ids (:res (:basis b))) true (:res b) (List.nil Nat) false (List.nil Join) (marker-ids (:basis b)) false (has-local (:basis b)) (inst-world b) false true))
 
@@ -470,14 +610,19 @@
 ;; ---------------------------------------------------------------------------
 ;; L8 (S4): activate. The pending savepoint fires with `ok v`; the other inherited resources are settled.
 
+;; the engine's guard (`activate!`): refused unless the world is unborn and its pending activation is armed
+;; (`sp-res`: else `:missing`, as when the run that took the savepoint was cancelled); then the fire is accepted
+;; (`act-due`: T18 accepts an armed resource) and the cell is born. A refused activation leaves it unborn, its
+;; owed obligations intact
 (a/defn act-ok [c :- Cell] Bool
   (Bool.and (:unborn c) (Bool.and (Bool.and (Bool.not (Nat.beq (:pending c) 0)) (Bool.not (:sealed c)))
-                                  (Bool.not (:released (:world c))))))
+                                  (Bool.and (Bool.not (:released (:world c))) (act-due (:world c) (:pending c))))))
 
 ;; the pending activation ends with its fire (the engine clears W-PENDING-ACT as it fires): `inherit 0` after
 ;; fire-ack, while the savepoint no longer retains its run either way; an unborn instance runs nothing, so it
 ;; has published nothing of its own (the own publications are empty since `inst-world`, or since its retirement's
-;; `inherit` when it held fork-local runs: activation waits for `rpend` to clear)
+;; `inherit` when it held fork-local runs: activation waits for `rpend` to clear). The fire of the pending savepoint
+;; clears `unborn` and runs the router obligations owed while unborn first (spindel.engine `t-resource-fire`, `act-owed`)
 (a/defn act-world [c :- Cell, v :- Nat] World (wake-all (inherit-world (fire-ack (:world c) (:pending c) res-ok v) 0) (:dormant c)))
 (a/defn act-cell [c :- Cell, v :- Nat] Cell
   (Cell.mk (act-world c v) (:live c) (:parent c) (:owner c)

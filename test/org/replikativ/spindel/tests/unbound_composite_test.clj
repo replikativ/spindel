@@ -28,8 +28,10 @@
 (def ^:private released [:threw [:released nil]])
 
 (defn- pending? [h]
-  (let [h (cond (map? h) (:ctl h) (vector? h) (peek h) :else h)]
-    (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0))))
+  (if (engine/router? h)
+    (= :pending (first (#'engine/router-cell h)))
+    (let [h (if (vector? h) (peek h) h)]
+      (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 0)))))
 (defn- creation-state
   "The registry state of a pending creation (:refused once T21 refused it)."
   [h]
@@ -120,8 +122,9 @@
    [:absolve #(sp/with-world % (spin (fn [] 7))) #(sp/absolve %2) read 7]
    [:accumulate #(sp/signal % 5) #(sp/accumulate %2 (fn [_ i] (iv/get-new i))) read 5]
    [:swap-await! #(sp/signal % 1) (fn [w h] (sp/swap-await! h (fn [v] (sp/with-world w (spin (inc v)))))) read 2]
-   [:pub link #(sp/pub %2 odd?) (fn [_ p] (map? p)) true]
-   [:sub #(hash-map :ctl (sp/stream %)) #(sp/sub %2 :t) (fn [_ d] (sp/handle? d)) true]])
+   [:pub link #(sp/pub %2 odd?) (fn [_ p] (engine/router? p)) true]
+   ;; a pending router (its source, nil, is the end)
+   [:sub #(sp/with-world % (sp/pub nil odd?)) #(sp/sub %2 :t) (fn [_ d] (sp/handle? d)) true]])
 
 (deftest constructing-composites-on-a-pending-operand
   (doseq [[op mk f rd expected] constructing]
@@ -379,24 +382,36 @@
     (sp/release-world! parent)))
 
 ;; ---------------------------------------------------------------------------
-;; Legacy pub/sub (10(b) replaces them)
+;; pub/sub (10(b)): an ordinary creation and a constructing composite
 
-(deftest legacy-pub-under-a-foreign-gate-allocates-nothing
+(deftest pub-under-a-foreign-gate-is-an-ordinary-creation
+  ;; §4.1: in B's callback with A bound, a Router of A, made by a nested
+  ;; entry or queued (at 4c96f8d1 the legacy pub's synchronous control item
+  ;; was B7)
   (let [w (sp/world) src (sp/with-world w (sp/from-coll [1]))
         b (sp/world) s (sp/signal b 0) out (promise)]
-    (sp/value-async s (fn [_ _] (let [n (next-id w)]
-                                  (deliver out [(attempt #(sp/with-world w (sp/pub src odd?))) (not= n (next-id w))]))))
-    (let [[r alloc?] (deref out 5000 :timeout)]
-      (is (= b7 r))
-      (is (false? alloc?)))))
+    (sp/value-async s (fn [_ _] (deliver out (attempt #(sp/with-world w (sp/pub src odd?))))))
+    (let [[tag p] (deref out 5000 [:timeout])]
+      (is (= :ok tag))
+      (is (engine/router? p))
+      (is (identical? w (aget ^objects (.-anchor ^org.replikativ.spindel.impl.engine.Router p) 0)) "a Router of A")
+      (is (= [] (sp/value (sp/with-world w (sp/into [] (sp/value (sp/sub p true) 5000 ::timeout))) 5000 ::timeout))
+          "served: the source ended"))
+    (sp/release-world! w)
+    (sp/release-world! b)))
 
-(deftest legacy-sub-is-same-world
+(deftest a-fork-subscribes-through-its-own-copy
+  ;; §2: a child holding a copy of R is the effective world of its sub,
+  ;; served by its copy of the worker (at 4c96f8d1 :lineage, same-world)
   (let [parent (sp/world)
-        p (sp/with-world parent (sp/pub (sp/from-coll [1]) odd?))
+        bus (sp/with-world parent (sp/stream))
+        p (sp/with-world parent (sp/pub (sp/position bus) odd?))
         child (sp/fork! parent)
-        n (next-id child)]
-    (is (= [:threw [:invalid :lineage]] (attempt #(sp/with-world child (sp/sub p true)))))
-    (is (= n (next-id child)) "no reply made")
+        d (sp/with-world child (sp/sub p true))
+        pos (sp/value d 5000 ::timeout)]
+    (is (identical? child (engine/anchor-world d)) "the reply is the child's")
+    (sp/with-world child (sp/append! (sp/in-world child bus) 1) (sp/close! (sp/in-world child bus)))
+    (is (= [1] (sp/value (sp/with-world child (sp/into [] pos)) 5000 ::timeout)))
     (sp/release-world! child)
     (sp/release-world! parent)))
 

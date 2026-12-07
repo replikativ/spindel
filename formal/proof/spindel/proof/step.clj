@@ -567,8 +567,10 @@
          (~'simp ~'only [~f ~'hc ~'hn ~'refuse])
          (~'simp [~f ~'hc ~'hn ~'accept] ~'at ~'ha)))))
 
-(defdrop-lemmas drop-pub-handle pub-find PubRow pub-upd pub-dec-handles well-formed-pub-upd [pub-dec-handles-pub-id]
+(defdrop-lemmas drop-router-handle router-find RouterRow router-upd router-dec-handles well-formed-router-upd []
   nil nil nil)
+(defdrop-lemmas drop-pub-handle pub-find PubRow pub-upd pub-dec-handles well-formed-pub-upd [pub-dec-handles-pub-id]
+  drop-router-handle well-formed-drop-router-handle drop-router-handle-refuse)
 (defdrop-lemmas drop-source-handle source-find SourceRow source-upd source-dec-handles well-formed-source-upd
   [source-dec-handles-source-id] drop-pub-handle well-formed-drop-pub-handle drop-pub-handle-refuse)
 (defdrop-lemmas drop-task-handle task-find TaskRow task-upd task-dec-handles well-formed-task-upd

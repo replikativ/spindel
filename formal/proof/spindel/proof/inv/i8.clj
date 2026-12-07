@@ -945,41 +945,164 @@
   (cases hf (edge-find w x))
   (case [none] (simp only [invalidate-id hf]))
   (case [some e] (cases hp (Nat.beq (:phase e) ph-armed)) (all_goals (simp only [invalidate-id hf hp i8-closed-view-invalidate]))))
-(a/theorem i8-closed-view-debtor-side [w :- World, r :- RunRow] (= (i8-closed-view (debtor-side w r)) (i8-closed-view w))
+;; §4.3: a cancelled task's router obligation shuts the router's streams (a source key may only close); the run,
+;; task and scope keys stay. Closing keeps i8-closed; the run keys are unchanged.
+(a/theorem i8-closed-close-source8 [x8s :- (List Nat), w :- World, s :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (close-source w s)) true))
+  (intro h)
+  (have hs := (i8-closed-well-formed x8s w h))
+  (have h1 := (i8-closed-source-close x8s _ s (i8-closed-of-view x8s w (end-stream w s) (well-formed-end-stream w s hs) (i8-closed-view-end-stream w s) h)))
+  (have e (= (i8-closed-view (close-source w s)) (i8-closed-view (source-upd (end-stream w s) s source-close-row))))
+  (exact (Eq.trans (i8-closed-view-finalize-loop (finalize-fuel (wake-closed (source-upd (end-stream w s) s source-close-row) s))
+                     (wake-closed (source-upd (end-stream w s) s source-close-row) s) (List.cons Nat s (List.nil Nat)))
+                   (i8-closed-view-wake-closed (source-upd (end-stream w s) s source-close-row) s)))
+  (exact (i8-closed-of-view x8s _ (close-source w s) (well-formed-close-source w s hs) e h1)))
+(a/theorem i8-rks-close-source [w :- World, s :- Nat] (= (run-keys (:runs (close-source w s))) (run-keys (:runs w)))
+  (exact (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-close-source w s))))
+(a/theorem i8-closed-oblig-close [x8s :- (List Nat), fl :- Bool, v :- Nat, w :- World, s :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-close fl v w s)) true))
+  (intro h)
+  (cases hf (source-find w s)) (case' [some q]) (case' [none])
+  (simp only [oblig-close hf]) (exact h)
+  (cases ho (:open q))
+  (simp only [oblig-close hf ho]) (exact h)
+  (simp only [oblig-close hf ho])
+  (exact (i8-closed-close-source8 x8s _ s (i8-closed-of-view x8s w _ (well-formed-end-link w (:tail q) fl v (i8-closed-well-formed x8s w h)) (i8-closed-view-end-link w (:tail q) fl v) h))))
+(a/theorem i8-rks-oblig-close [fl :- Bool, v :- Nat, w :- World, s :- Nat] (= (run-keys (:runs (oblig-close fl v w s))) (run-keys (:runs w)))
+  (cases hf (source-find w s)) (case' [some q]) (case' [none])
+  (simp only [oblig-close hf])
+  (cases ho (:open q))
+  (simp only [oblig-close hf ho])
+  (simp only [oblig-close hf ho])
+  (exact (Eq.trans (i8-rks-close-source (end-link w (:tail q) fl v) s) (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-end-link w (:tail q) fl v)))))
+(a/theorem i8-closed-view-oblig-reply [t :- Nat, w :- World, d :- Nat, a :- Nat] (= (i8-closed-view (oblig-reply t w d a)) (i8-closed-view w))
+  (simp only [oblig-reply])
+  (have e1 (= (i8-closed-view (settle-reply w d a)) (i8-closed-view w)))
+  (cases ho (opt-test reply-open (source-find w d)))
+  (simp only [settle-reply ho])
+  (simp only [settle-reply ho]) (exact (i8-closed-view-deliver-res w d a _))
+  (have e2 (= (i8-closed-view (alias-count (settle-reply w d a) t)) (i8-closed-view (settle-reply w d a))))
+  (cases hi (Bool.or (inherited (settle-reply w d a) t) (:released (settle-reply w d a))))
+  (simp only [alias-count hi]) (exact (i8-closed-view-source-upd-k _ t source-handle-inc (fn [q :- SourceRow] (Eq.refl (i8-closed-source-key q)))))
+  (simp only [alias-count hi])
+  (exact (Eq.trans e2 e1)))
+(a/theorem i8-closed-view-oblig-replies-of [t :- Nat, ds :- (List Nat)]
+  (forall [w :- World, as :- (List Nat)] (= (i8-closed-view (oblig-replies-of t w ds as)) (i8-closed-view w)))
+  (induction ds)
+  (case [nil] (intros w as) (simp only [oblig-replies-of]))
+  (case [cons d dt ih]
+    (intros w as)
+    (cases as)
+    (case [nil] (simp only [oblig-replies-of]) (exact (Eq.trans (ih _ _) (i8-closed-view-oblig-reply t w d 0))))
+    (case [cons a at] (simp only [oblig-replies-of]) (exact (Eq.trans (ih _ _) (i8-closed-view-oblig-reply t w d a))))))
+(a/theorem i8-closed-view-oblig-replies [w :- World, x :- RouterRow] (= (i8-closed-view (oblig-replies w x)) (i8-closed-view w))
+  (cases hw (:winding w))
+  (simp only [oblig-replies hw]) (exact (i8-closed-view-oblig-replies-of (:t x) (:pending x) w _))
+  (simp only [oblig-replies hw]))
+(a/theorem i8-closed-oblig-run [x8s :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-run w x tag v)) true))
+  (intro h)
+  (simp only [oblig-run oblig-tails])
+  (have c0 := (i8-closed-oblig-close x8s (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x) h))
+  (have c1 := (nat-fold-pres (i8-closed x8s) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v)
+                (fn [q :- World, y :- Nat, hq :- (= (i8-closed x8s q) true)] (i8-closed-oblig-close x8s (Bool.not (Nat.beq tag rs-ended)) v q y hq)) (:streams x) _ c0))
+  (have c2 := (i8-closed-of-view x8s _ _ (well-formed-end-link _ (:t x) (Bool.not (Nat.beq tag rs-ended)) v (i8-closed-well-formed x8s _ c1)) (i8-closed-view-end-link _ (:t x) (Bool.not (Nat.beq tag rs-ended)) v) c1))
+  (have c3 := (i8-closed-of-view x8s _ _ (well-formed-oblig-replies _ x (i8-closed-well-formed x8s _ c2)) (i8-closed-view-oblig-replies _ x) c2))
+  (exact (i8-closed-of-view x8s _ _ (well-formed-router-upd _ (:id x) (router-done-row tag) (i8-closed-well-formed x8s _ c3)) (rfl) c3)))
+(a/theorem i8-rks-oblig-run [w :- World, x :- RouterRow, tag :- Nat, v :- Nat] (= (run-keys (:runs (oblig-run w x tag v))) (run-keys (:runs w)))
+  (simp only [oblig-run oblig-tails])
+  (have e0 := (fold8-field (List RunKey) (fn [q :- World] (run-keys (:runs q))) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v)
+                (i8-rks-oblig-close (Bool.not (Nat.beq tag rs-ended)) v) (:streams x) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x))))
+  (have e1 := (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-end-link (nat-fold (oblig-close (Bool.not (Nat.beq tag rs-ended)) v) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x)) (:streams x)) (:t x) (Bool.not (Nat.beq tag rs-ended)) v)))
+  (have e2 := (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-oblig-replies (end-link (nat-fold (oblig-close (Bool.not (Nat.beq tag rs-ended)) v) (oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x)) (:streams x)) (:t x) (Bool.not (Nat.beq tag rs-ended)) v) x)))
+  (exact (Eq.trans e2 (Eq.trans e1 (Eq.trans e0 (i8-rks-oblig-close (Bool.not (Nat.beq tag rs-ended)) v w (:ctl x)))))))
+(a/theorem i8-closed-oblig-raise [x8s :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-raise w x tag v)) true))
+  (intro h)
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (i8-closed-oblig-run x8s w x tag v h)))
+  (case [true] (simp only [oblig-raise hu]) (exact h)))
+(a/theorem i8-rks-oblig-raise [w :- World, x :- RouterRow, tag :- Nat, v :- Nat] (= (run-keys (:runs (oblig-raise w x tag v))) (run-keys (:runs w)))
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (i8-rks-oblig-run w x tag v)))
+  (case [true] (simp only [oblig-raise hu])))
+(a/theorem i8-closed-oblig-worker [x8s :- (List Nat), w :- World, k :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-worker w k tag v)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
+  (simp only [oblig-worker hf]) (exact h)
+  (simp only [oblig-worker hf]) (exact (i8-closed-oblig-raise x8s w x tag v h)))
+;; the tree uses these hand proofs (a restated raw step reaches the obligation)
+(swap! (:renames G8) assoc 'well-formed-oblig-close 'i8-closed-oblig-close 'well-formed-oblig-run 'i8-closed-oblig-run
+       'well-formed-oblig-raise 'i8-closed-oblig-raise 'well-formed-oblig-worker 'i8-closed-oblig-worker)
+(a/theorem i8-rks-oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat] (= (run-keys (:runs (oblig-worker w k tag v))) (run-keys (:runs w)))
+  (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
+  (simp only [oblig-worker hf])
+  (simp only [oblig-worker hf]) (exact (i8-rks-oblig-raise w x tag v)))
+
+;; the debtor side before the obligation keeps the view
+(a/theorem i8-closed-view-debtor-pre [w :- World, k :- Nat]
+  (= (i8-closed-view (clear-rtasks (fire-task-cancelled (task-upd w k task-cancel-result) k) k)) (i8-closed-view w))
+  (simp only [fire-task-cancelled])
+    (rw [(i8-closed-view-clear-rtasks _ k)])
+    (simp only [t10-finalize-debtor])
+    (have e1 := (i8-closed-view-finalize-loop (finalize-fuel (nat-fold (fire-edge res-cancelled) (task-upd w k task-cancel-result)
+                                           (tbl-scan edge-id (on-task k) (:edges (task-upd w k task-cancel-result)))))
+                              (nat-fold (fire-edge res-cancelled) (task-upd w k task-cancel-result)
+                                  (tbl-scan edge-id (on-task k) (:edges (task-upd w k task-cancel-result))))
+                              (List.cons Nat k (List.nil Nat))))
+    (have e2 := (i8-closed-view-fold (fire-edge res-cancelled) (i8-closed-view-fire-edge res-cancelled)
+                          (tbl-scan edge-id (on-task k) (:edges (task-upd w k task-cancel-result)))
+                          (task-upd w k task-cancel-result)))
+    (have e3 (= (i8-closed-view (task-upd w k task-cancel-result)) (i8-closed-view w)))
+    (simp only [i8-closed-view task-upd set-tasks (toks-upd k task-cancel-result tok-cancel-result (:tasks w))])
+    (exact (Eq.trans e1 (Eq.trans e2 e3))))
+(a/theorem i8-closed-view-debtor-live [w :- World, k :- Nat]
+  (= (i8-closed-view (invalidate-dependents (fire-waits-cancelled w k) k)) (i8-closed-view w))
+  (simp only [invalidate-dependents fire-waits-cancelled])
+  (exact (Eq.trans (i8-closed-view-fold invalidate-id i8-closed-view-invalidate-id _ _)
+                   (i8-closed-view-fold (fire-edge res-cancelled) (i8-closed-view-fire-edge res-cancelled) _ w))))
+(a/theorem i8-closed-debtor-side [x8s :- (List Nat), w :- World, r :- RunRow]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (debtor-side w r)) true))
+  (intro h)
+  (have hs := (i8-closed-well-formed x8s w h))
   (cases hc (comp-find w (:of r)))
   (case [none]
-    (simp only [debtor-side hc fire-task-cancelled])
-    (rw [(i8-closed-view-clear-rtasks _ (:of r))])
-    (simp only [t10-finalize-debtor])
-    (have e1 := (i8-closed-view-finalize-loop (finalize-fuel (nat-fold (fire-edge res-cancelled) (task-upd w (:of r) task-cancel-result)
-                                           (tbl-scan edge-id (on-task (:of r)) (:edges (task-upd w (:of r) task-cancel-result)))))
-                              (nat-fold (fire-edge res-cancelled) (task-upd w (:of r) task-cancel-result)
-                                  (tbl-scan edge-id (on-task (:of r)) (:edges (task-upd w (:of r) task-cancel-result))))
-                              (List.cons Nat (:of r) (List.nil Nat))))
-    (have e2 := (i8-closed-view-fold (fire-edge res-cancelled) (i8-closed-view-fire-edge res-cancelled)
-                          (tbl-scan edge-id (on-task (:of r)) (:edges (task-upd w (:of r) task-cancel-result)))
-                          (task-upd w (:of r) task-cancel-result)))
-    (have e3 (= (i8-closed-view (task-upd w (:of r) task-cancel-result)) (i8-closed-view w)))
-    (simp only [i8-closed-view task-upd set-tasks (toks-upd (:of r) task-cancel-result tok-cancel-result (:tasks w))])
-    (exact (Eq.trans e1 (Eq.trans e2 e3))))
+    (simp only [debtor-side hc])
+    (exact (i8-closed-oblig-worker x8s _ (:of r) _ _
+             (i8-closed-of-view x8s w _ (well-formed-clear-rtasks _ (:of r) (well-formed-fire-task-cancelled _ (:of r) (well-formed-task-upd w (:of r) task-cancel-result task-cancel-result-id hs))) (i8-closed-view-debtor-pre w (:of r)) h))))
+  (case [some c]
+    (cases he (Nat.beq (:epoch r) (:epoch c)))
+    (case [false] (simp only [debtor-side hc he]) (exact h))
+    (case [true]
+      (simp only [debtor-side hc he])
+      (exact (i8-closed-of-view x8s w _ (well-formed-invalidate-dependents _ (:of r) (well-formed-fire-waits-cancelled w (:of r) hs)) (i8-closed-view-debtor-live w (:of r)) h)))))
+(a/theorem i8-rks-debtor-side [w :- World, r :- RunRow] (= (run-keys (:runs (debtor-side w r))) (run-keys (:runs w)))
+  (cases hc (comp-find w (:of r)))
+  (case [none]
+    (simp only [debtor-side hc])
+    (exact (Eq.trans (i8-rks-oblig-worker _ (:of r) _ _) (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-debtor-pre w (:of r))))))
   (case [some c]
     (cases he (Nat.beq (:epoch r) (:epoch c)))
     (case [false] (simp only [debtor-side hc he]))
     (case [true]
-      (simp only [debtor-side hc he invalidate-dependents fire-waits-cancelled])
-      (exact (Eq.trans (i8-closed-view-fold invalidate-id i8-closed-view-invalidate-id _ _)
-                       (i8-closed-view-fold (fire-edge res-cancelled) (i8-closed-view-fire-edge res-cancelled) _ w))))))
-(a/theorem i8-closed-view-cancel-debtor [rep :- Bool, w :- World, r :- RunRow] (= (i8-closed-view (cancel-debtor rep w r)) (i8-closed-view w))
+      (simp only [debtor-side hc he])
+      (exact (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-debtor-live w (:of r)))))))
+(a/theorem i8-closed-cancel-debtor [x8s :- (List Nat), rep :- Bool, w :- World, r :- RunRow]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (cancel-debtor rep w r)) true))
+  (intro h)
+  (cases hc (Bool.and rep (comp-has w (:of r))))
+  (case [true] (simp only [cancel-debtor hc]) (exact h))
+  (case [false] (simp only [cancel-debtor hc]) (exact (i8-closed-debtor-side x8s w r h))))
+(a/theorem i8-rks-cancel-debtor [rep :- Bool, w :- World, r :- RunRow] (= (run-keys (:runs (cancel-debtor rep w r))) (run-keys (:runs w)))
   (cases hc (Bool.and rep (comp-has w (:of r))))
   (case [true] (simp only [cancel-debtor hc]))
-  (case [false] (simp only [cancel-debtor hc]) (exact (i8-closed-view-debtor-side w r))))
+  (case [false] (simp only [cancel-debtor hc]) (exact (i8-rks-debtor-side w r))))
 (a/theorem i8-closed-view-drop-act [w :- World, x :- Nat] (= (i8-closed-view (drop-act w x)) (i8-closed-view w)) (rfl))
 (a/theorem i8-closed-view-res-cancel [w :- World, x :- Nat] (= (i8-closed-view (res-cancel w x)) (i8-closed-view w)) (rfl))
-(a/theorem i8-closed-view-cancel-run-local [w :- World, r :- RunRow, rep :- Bool]
-  (= (i8-closed-view (cancel-run-local w r rep))
+(a/theorem i8-closed-view-cancel-run-pre [w :- World, r :- RunRow]
+  (= (i8-closed-view (cleanup-set (cancel-res (cancel-acts (run-upd w (:id r) run-cancel-row) (:id r)) r) (:id r) (cleanup-rows-of w r)))
      (I8ClosedView.mk (tbl-upd run-key-id (:id r) run-key-down (run-keys (:runs w))) (i8-closed-task-keys (:tasks w)) (i8-closed-scope-keys (:scopes w)) (i8-closed-source-keys (:sources w))))
-  (simp only [cancel-run-local])
-  (have e1 := (i8-closed-view-cancel-debtor rep (cleanup-set (cancel-res (cancel-acts (run-upd w (:id r) run-cancel-row) (:id r)) r) (:id r) (cleanup-rows-of w r)) r))
   (have e2 (= (i8-closed-view (cleanup-set (cancel-res (cancel-acts (run-upd w (:id r) run-cancel-row) (:id r)) r) (:id r) (cleanup-rows-of w r)))
               (i8-closed-view (cancel-res (cancel-acts (run-upd w (:id r) run-cancel-row) (:id r)) r))))
   (rfl)
@@ -989,7 +1112,7 @@
   (have e5 (= (i8-closed-view (run-upd w (:id r) run-cancel-row))
               (I8ClosedView.mk (tbl-upd run-key-id (:id r) run-key-down (run-keys (:runs w))) (i8-closed-task-keys (:tasks w)) (i8-closed-scope-keys (:scopes w)) (i8-closed-source-keys (:sources w)))))
   (simp only [i8-closed-view run-upd set-runs (run-keys-upd-g (:id r) run-cancel-row run-key-down (fn [q :- RunRow] (Eq.refl (run-key-down (run-key q)))) (:runs w))])
-  (exact (Eq.trans e1 (Eq.trans e2 (Eq.trans e3 (Eq.trans e4 e5))))))
+  (exact (Eq.trans e2 (Eq.trans e3 (Eq.trans e4 e5)))))
 (a/theorem cj-append [x :- Nat, t :- (List Job), u :- (List Job)]
   (= (reach-mem x (cj (List.append Job t u))) (Bool.or (reach-mem x (cj t)) (reach-mem x (cj u))))
   (induction t)
@@ -1052,10 +1175,14 @@
   (intro h)
   (have hs := (i8-closed-well-formed _ w h))
   (have r0 := (i8-closed-rest-of _ w h)) (simp only [i8-closed-rest] at r0)
-  (have e := (i8-closed-rest-mk (List.cons Nat (:id r) xs) _ _ _ _ _ (i8-closed-view-cancel-run-local w r rep)))
-  (have h1 := (i8-closed-intro _ _ (well-formed-cancel-run-local w r rep hs) (Eq.trans e (i8-closed-keys-ok-kill _ (:id r) _ _ _ _ r0))))
+  (have e := (i8-closed-rest-mk (List.cons Nat (:id r) xs) _ _ _ _ _ (i8-closed-view-cancel-run-pre w r)))
+  (have hw (= (well-formed (cleanup-set (cancel-res (cancel-acts (run-upd w (:id r) run-cancel-row) (:id r)) r) (:id r) (cleanup-rows-of w r))) true))
+  (exact (well-formed-cleanup-set _ (:id r) (cleanup-rows-of w r) (well-formed-cancel-res _ r (well-formed-cancel-acts _ (:id r) (well-formed-run-upd w (:id r) run-cancel-row run-cancel-row-id hs)))))
+  (have h0 := (i8-closed-intro _ _ hw (Eq.trans e (i8-closed-keys-ok-kill _ (:id r) _ _ _ _ r0))))
+  (have h1 (= (i8-closed (List.cons Nat (:id r) xs) (cancel-run-local w r rep)) true))
+  (exact (i8-closed-cancel-debtor _ rep _ r h0))
   (have er (= (run-keys (:runs (cancel-run-local w r rep))) (tbl-upd run-key-id (:id r) run-key-down (run-keys (:runs w)))))
-  (exact (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-cancel-run-local w r rep)))
+  (exact (Eq.trans (i8-rks-cancel-debtor rep _ r) (congrArg (fn [k :- I8ClosedView] (:rks k)) (i8-closed-view-cancel-run-pre w r))))
   (have hd (= (tbl-all (dead-k (:id r)) (run-keys (:runs (cancel-run-local w r rep)))) true))
   (rw [er]) (exact (dead-upd-down (:id r) _))
   (exact (i8-closed-disch (:id r) xs _ h1 hd)))
@@ -1340,7 +1467,8 @@
     (case [true] (simp only [done-res-cancel hf hd cancel-res run-ids (runs-cancel-fold (:resources r) w)]))))
 (a/theorem zero-handles-run-ids [w :- World] (= (run-ids (zero-handles w)) (run-ids w))
   (simp only [zero-handles])
-  (rw [(nat-fold-frame (List Nat) run-ids pub-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
+  (rw [(nat-fold-frame (List Nat) run-ids router-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
+       (nat-fold-frame (List Nat) run-ids pub-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
        (nat-fold-frame (List Nat) run-ids source-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
        (nat-fold-frame (List Nat) run-ids task-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)
        (nat-fold-frame (List Nat) run-ids comp-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (run-ids v))) _ _)]))
@@ -1354,6 +1482,23 @@
   (=> (= (reach-mem x (List.append Nat x8s (tbl-ids run-id (:runs w)))) true)
       (= (reach-mem x (List.append Nat x8s (cj (cancel-jobs (tbl-ids run-id (:runs w)))))) true))
   (intro q) (simp only [reach-mem-append cj-cancel-jobs] at q) (simp only [reach-mem-append cj-cancel-jobs]) (exact q))
+(a/theorem i8-closed-oblig-running [x8s :- (List Nat), w :- World, x :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-running w x)) true))
+  (intro h)
+  (cases hf (router-running-of x (:routers w))) (case' [some rx]) (case' [none])
+  (simp only [oblig-running hf]) (exact h)
+  (simp only [oblig-running hf]) (exact (i8-closed-oblig-run x8s w rx _ _ h)))
+(a/theorem i8-closed-act-owed [x8s :- (List Nat), w :- World]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (act-owed w)) true))
+  (intro h) (simp only [act-owed])
+  ;; the unborn mark and the owed set are read by no part of I8
+  (have h0 (= (i8-closed x8s (set-owed (set-unborn w false) (List.nil Nat))) true)) (exact h)
+  (exact (nat-fold-pres (i8-closed x8s) oblig-running (i8-closed-oblig-running x8s) _ _ h0)))
+(swap! (:renames G8) assoc 'well-formed-oblig-running 'i8-closed-oblig-running 'well-formed-act-owed 'i8-closed-act-owed)
+(a/theorem i8-closed-oblig-sweep [x8s :- (List Nat), w :- World]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-sweep w)) true))
+  (intro h) (simp only [oblig-sweep])
+  (exact (nat-fold-pres (i8-closed x8s) oblig-running (i8-closed-oblig-running x8s) _ w h)))
 (a/theorem i8-closed-t21-release-world [x8s :- (List Nat), w :- World]
   (=> (= (acts-parked w) true) (= (i8-closed x8s w) true) (= (i8-closed x8s (:world (t21-release-world w))) true))
   (intros hga h)
@@ -1361,13 +1506,17 @@
   (case [true] (simp only [t21-release-world hr refuse]) (exact h))
   (case [false]
     (simp only [t21-release-world hr accept release-world-raw])
-    (have g1 := (i8-closed-wind-start x8s w h))
-    (have g2 := (i8-closed-esc-mono x8s (List.append Nat x8s (run-ids (wind-start w))) _ (fn [x :- Nat] (esc-left x x8s (run-ids (wind-start w)))) g1))
-    (have g3 (= (i8-closed (List.append Nat x8s (run-ids (wind-start w))) (wind-close w (wind-start w))) true))
+    ;; §4.3: the wind-down runs in phase :release (`winding`), which no key reads
+    (have h0 := (i8-closed-of-view x8s w (set-winding w true) (well-formed-set-winding w true (i8-closed-well-formed x8s w h)) (rfl) h))
+    (have ga (= (acts-parked (set-winding w true)) true)) (exact hga)
+    (have g1 := (i8-closed-wind-start x8s (set-winding w true) h0))
+    (have g2 := (i8-closed-esc-mono x8s (List.append Nat x8s (run-ids (wind-start (set-winding w true)))) _ (fn [x :- Nat] (esc-left x x8s (run-ids (wind-start (set-winding w true))))) g1))
+    (have g3 (= (i8-closed (List.append Nat x8s (run-ids (wind-start (set-winding w true)))) (wind-close w (wind-start (set-winding w true)))) true))
     (simp only [wind-close]) (exact (i8-closed-wind-fold x8s _ _ _ g2))
     (rw [wind-start-run-ids] at g3)
     (have g4 := (i8-closed-esc-mono _ _ _ (fn [x :- Nat] (esc-wind x8s w x)) g3))
-    (exact (i8-closed-run-cascade-esc x8s _ _ (acts-parked-wind-close w _ (acts-parked-wind-start w hga)) g4))))
+    (have g5 := (i8-closed-oblig-sweep x8s _ (i8-closed-run-cascade-esc x8s _ _ (acts-parked-wind-close w _ (acts-parked-wind-start (set-winding w true) ga)) g4)))
+    (exact (i8-closed-of-view x8s _ _ (well-formed-set-winding _ false (i8-closed-well-formed x8s _ g5)) (rfl) g5))))
 
 ;; ---- i8-closed's exempt form, uniform names (spindel.proof.pres.exempt): the escape list x8s holds the
 ;; deferred violations of I8; `inv` uses i8-closed [] (chain-to-i8-closed)
@@ -1628,6 +1777,22 @@
 ;; Part H. i8-closed on the generic tree (spindel.proof.pres.tree): its table, its own proofs, its restatements
 ;; ===========================================================================
 
+;; §4.3: a router's rows are made in a world with the same scopes (the facts' casts to the callee's world)
+(a/theorem root-at [w :- World, w2 :- World]
+  (=> (= (:scopes w2) (:scopes w)) (= (scope-open-at w root-scope-id) true) (= (scope-open-at w2 root-scope-id) true))
+  (intros e h)
+  (have q (= (scope-open-at w2 root-scope-id) (scope-open-at w root-scope-id))) (simp only [scope-open-at scope-find e])
+  (exact (Eq.trans q h)))
+(a/theorem sclosed-at [w :- World, w2 :- World, o :- Nat]
+  (=> (= (:scopes w2) (:scopes w)) (= (sclosed (i8-closed-scope-keys (:scopes w)) o) false) (= (sclosed (i8-closed-scope-keys (:scopes w2)) o) false))
+  (intros e h) (rw [e]) (exact h))
+;; §4.3 sub behind a seal: its reply row is made after T's realization, which keeps the scope keys
+(a/theorem sealed-root8 [w :- World, v :- Nat]
+  (=> (= (well-formed w) true) (= (scope-open-at w root-scope-id) true)
+      (= (sclosed (i8-closed-scope-keys (:scopes (end-link (terminal-link w) (:next-id w) true v))) root-scope-id) false))
+  (intros h ho)
+  (exact (Eq.trans (congrArg (fn [k :- I8ClosedView] (sclosed (:sks k) root-scope-id)) (i8-closed-view-end-link (terminal-link w) (:next-id w) true v))
+                   (open-not-closed w root-scope-id h ho))))
 (tree/part! G8
   ;; ---- the part's own proofs (content)
   :over '{well-formed-run-cascade      i8-closed-run-cascade-acts-parked     ; the cascade: break, repair, ghost escape list, exit by P4 (Part F)
@@ -1697,10 +1862,44 @@
          well-formed-retire-one       [hga (= (acts-parked w) true)]
          well-formed-t11-dispatch              [hga (= (acts-parked w) true)]
          well-formed-cancel-pred      [hga (= (acts-parked w) true)]
-         well-formed-dispatch-raw     [hga (= (acts-parked w) true) hc (= (comp-has w (:id c)) true)]}
+         well-formed-dispatch-raw     [hga (= (acts-parked w) true) hc (= (comp-has w (:id c)) true)]
+         ;; §4.3 routers: the creation's worker has an open owner (P10, as T4); its streams (owner 0, held by R),
+         ;; T and a reply are rows of the root scope, open by C0's gate
+         well-formed-t-router-create   [hcc (= (cur-closed w st) false) hc0 (= (root-open-if true w) true)]
+         well-formed-t-router-create-top [hc0 (= (root-open-if true w) true)]
+         well-formed-t-router-sealed   [hc0 (= (root-open-if true w) true)]
+         well-formed-t-router-sub      [hc0 (= (root-open-if true w) true)]
+         well-formed-t-router-serve    [hc0 (= (root-open-if true w) true)]
+         well-formed-router-rows       [hro (= (scope-open-at w root-scope-id) true) hso (= (sclosed (i8-closed-scope-keys (:scopes w)) owner) false)]
+         well-formed-router-stream-rows [hro (= (scope-open-at w root-scope-id) true)]
+         well-formed-terminal-link     [hro (= (scope-open-at w root-scope-id) true)]
+         well-formed-reply-rows        [hrs (= (sclosed (i8-closed-scope-keys (:scopes w)) root-scope-id) false)]
+         well-formed-router-sub-raw    [hro (= (scope-open-at w root-scope-id) true)]
+         well-formed-sub-enqueue       [hro (= (scope-open-at w root-scope-id) true)]
+         well-formed-sub-sealed        [hro (= (scope-open-at w root-scope-id) true)]}
   :gates '{well-formed-require-root-open hc0}                                                                 ; C0: the root scope is open
   :pass '{;; transition's guards, per item: create-in-scope-refused gives cur-closed (P10); C0's gate gives root-open-if
           well-formed-transition-spawn         {well-formed-t4-spawn [(bshut-cur w st hc)]}
+          well-formed-transition-router-create {well-formed-t-router-create [(bshut-cur w st hc) hc0]}
+          well-formed-transition-router-create-top {well-formed-t-router-create-top [hc0]}
+          well-formed-transition-router-sealed {well-formed-t-router-sealed [hc0]}
+          well-formed-transition-router-sub    {well-formed-t-router-sub [hc0]}
+          well-formed-transition-router-serve  {well-formed-t-router-serve [hc0]}
+          ;; §4.3 routers
+          well-formed-t-router-create    {well-formed-router-rows [(root-ok-true w hc0) (owner-ok8 w r (base-of w h) (cur-of-tok w st r hcc ht))]}
+          well-formed-t-router-create-top {well-formed-router-rows [(root-ok-true w hc0) (open-not-closed w scope (base-of w h) (bool-and-right _ _ hg))]}
+          well-formed-t-router-sealed    {well-formed-terminal-link [(root-at w (router-ins (bump w) (RouterRow.mk x rs-failed 0 (List.nil Nat) (List.nil Nat) (+ x 1) 0 0 0 0 1)) (rfl) (root-ok-true w hc0))]}
+          well-formed-t-router-sub       {well-formed-router-sub-raw [(root-ok-true w hc0)]}
+          well-formed-t-router-serve     {well-formed-router-stream-rows [(root-at w (router-upd w x (router-served-row s true)) (rfl) (root-ok-true w hc0))]}
+          well-formed-router-rows        {well-formed-router-stream-rows [(root-at w (router-ins (bump w) (router-new-row (:next-id w) scope)) (rfl) hro)]
+                                          well-formed-terminal-link [(root-at w (router-stream-rows (router-ins (bump w) (router-new-row (:next-id w) scope))) (rfl) hro)]
+                                          well-formed-spawn-rows [(sclosed-at w (terminal-link (router-stream-rows (router-ins (bump w) (router-new-row (:next-id w) scope)))) owner (rfl) hso)]}
+          well-formed-router-stream-rows {well-formed-stream-rows [(sclosed-zero w (base-of w h)) hro]}
+          well-formed-terminal-link      {well-formed-source-ins-fresh [(i8-closed-source-ok-root-link w _ _ (base-of w h) hro)]}
+          well-formed-reply-rows         {well-formed-source-ins-fresh [(i8-closed-source-ok-new-source w _ _ _ _ hrs)]}
+          well-formed-router-sub-raw     {well-formed-reply-rows [(open-not-closed w root-scope-id (base-of w h) hro)] well-formed-sub-enqueue [hro] well-formed-sub-sealed [hro]}
+          well-formed-sub-enqueue        {well-formed-reply-rows [(open-not-closed w root-scope-id (base-of w h) hro)] well-formed-append-raw [(root-at w (reply-rows w) (rfl) hro)]}
+          well-formed-sub-sealed         {well-formed-terminal-link [hro] well-formed-reply-rows [(sealed-root8 w v (base-of w h) hro)]}
           well-formed-transition-create-source {well-formed-t1-create-source [(bshut-cur w st hc) hc0]}
           well-formed-transition-create-source-top {well-formed-t1-create-source-top [hc0]}
           well-formed-transition-create-link   {well-formed-t-create-link [hc0]}
@@ -1813,13 +2012,26 @@
 
 (tree/restate! G8 '[well-formed-retire-one])
 
+(a/theorem i8-closed-oblig-local [x8s :- (List Nat), w :- World, x :- Nat]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-local w x)) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [oblig-local hf]) (exact h)
+  (cases hl (local-worker w rx))
+  (simp only [oblig-local hf hl]) (exact h)
+  (simp only [oblig-local hf hl]) (exact (i8-closed-oblig-raise x8s w rx _ _ h)))
+(a/theorem i8-closed-oblig-locals [x8s :- (List Nat), w :- World]
+  (=> (= (i8-closed x8s w) true) (= (i8-closed x8s (oblig-locals w)) true))
+  (intro h) (simp only [oblig-locals])
+  (exact (nat-fold-pres (i8-closed x8s) oblig-local (i8-closed-oblig-local x8s) _ w h)))
+(swap! (:renames G8) assoc 'well-formed-oblig-local 'i8-closed-oblig-local 'well-formed-oblig-locals 'i8-closed-oblig-locals)
 (a/theorem i8-closed-t28-retire-local [x8s :- (List Nat), w :- World, v :- Nat]
   (=> (= (acts-parked w) true) (= (i8-closed x8s w) true) (= (i8-closed x8s (:world (t28-retire-local w v))) true))
   (intros hga h)
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (nat-fold-pres2 acts-parked (i8-closed x8s) (retire-one v) (acts-parked-retire-one v) (i8-closed-retire-one x8s v) (local-order w) w hga h))))
+    (exact (i8-closed-oblig-locals x8s _ (nat-fold-pres2 acts-parked (i8-closed x8s) (retire-one v) (acts-parked-retire-one v) (i8-closed-retire-one x8s v) (local-order w) w hga h)))))
 
 ;; ---- the raw step
 

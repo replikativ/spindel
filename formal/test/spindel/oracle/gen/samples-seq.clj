@@ -7,7 +7,7 @@
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn walk [p] (task (loop [p p acc []] (if-let [[v nx] (await p)] (recur nx (conj acc v)) acc))))
 

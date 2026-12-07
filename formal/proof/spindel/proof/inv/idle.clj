@@ -721,6 +721,11 @@
       (= (awake (:comps (bump (source-ins w row))) x) true))
   (intro h) (exact h))
 
+(a/theorem awake-router-rows7 [w :- World, owner :- Nat, scope :- Nat, loc :- Bool, x :- Nat]
+  (=> (= (awake (:comps w) x) true)
+      (= (awake (:comps (router-rows w owner scope loc)) x) true))
+  (intro h) (exact h))
+
 (a/theorem awake-stream-rows7 [w :- World, owner :- Nat, value :- Nat, x :- Nat]
   (=> (= (awake (:comps w) x) true)
       (= (awake (:comps (stream-rows w owner value)) x) true))
@@ -752,7 +757,8 @@
           well-formed-transition-create-source i7-idle-transition-create-source
           well-formed-transition-create-comp i7-idle-transition-create-comp
           well-formed-transition-spawn i7-idle-transition-spawn
-          well-formed-transition-create-link i7-idle-transition-create-link}
+          well-formed-transition-create-link i7-idle-transition-create-link
+          well-formed-transition-router-create i7-idle-transition-router-create}
   ;; ---- sites: the row functions that change i7-idle's keys
   :sites (merge
           ;; a computation wakes, or keeps its idle state and clean shape: no-sleep and keeps-clean, by lemma
@@ -786,6 +792,7 @@
          well-formed-t-create-link [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
          well-formed-t3-create [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
          well-formed-t4-spawn [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
+         well-formed-t-router-create [haw (forall [r :- RunRow] (=> (= (tok-run w st) (Option.some RunRow r)) (= (awake (:comps w) (:of r)) true)))]
          well-formed-take-park  [hm (List.Mem r (:runs w)) hal (= (run-alive r) true)]           ; take: the run is a row, alive
          well-formed-arm-park   [hm (List.Mem r (:runs w)) hal (= (run-alive r) true)]}
   :pass '{well-formed-t1-create-source {well-formed-t1-create-nonstream [haw]
@@ -806,6 +813,9 @@
           well-formed-t4-spawn {well-formed-record-basis
                                 [(awake-spawn-rows7 w (spawn-owner w r) inputs (spawn-loc w (spawn-owner w r) flag) (:of r) (haw r ht))]
                                 well-formed-comp-upd [(haw r ht)]}
+          well-formed-t-router-create {well-formed-record-basis
+                                       [(awake-router-rows7 w (spawn-owner w r) (router-scope w r) (spawn-loc w (spawn-owner w r) false) (:of r) (haw r ht))]
+                                       well-formed-comp-upd [(haw r ht)]}
           well-formed-t3-create {well-formed-comp-upd [(awake-create-comp7 w c (source-owner w r) inputs body (:of r)
                                                         (haw r ht))]}
           well-formed-transition-track {well-formed-t7-track [hc]}                                                       ; transition's guard: not in a cleanup slice
@@ -2285,6 +2295,20 @@
              (i7-idle-t-create-link w st l
                (fn [r :- RunRow, ht :- (= (tok-run w st) (Option.some RunRow r))]
                  (tok-awake w st r h ht (create-normal7 w st hc))) h))))
+  (case [true] (simp only [transition hc refuse]) (exact h)))
+
+(tree/restate! G7 '[well-formed-t-router-create])
+(a/theorem i7-idle-transition-router-create [w :- World, st :- Nat, x :- Nat]
+  (=> (= (i7-idle w) true)
+      (= (i7-idle (:world (transition w (Item.router-create st x)))) true))
+  (intro h)
+  (cases hc (create-in-scope-refused w st))
+  (case [false]
+    (simp only [transition hc])
+    (exact (i7-idle-require-root-open w _ _ h
+             (i7-idle-t-router-create w st x
+               (fn [r :- RunRow, ht :- (= (tok-run w st) (Option.some RunRow r))]
+                 (tok-awake w st r h ht (scoped-create-normal7 w st hc))) h))))
   (case [true] (simp only [transition hc refuse]) (exact h)))
 
 (tree/restate! G7 '[well-formed-raw])

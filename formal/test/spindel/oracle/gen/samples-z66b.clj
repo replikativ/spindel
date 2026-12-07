@@ -28,5 +28,5 @@
         (with-out-str (pp/pprint (verify/close-events w))))
   (doseq [[k world] [[:root w] [:target target] [:native native] [:copy child]]]
     (spit (str "formal/test/spindel/oracle/log-sample-z66b-" (name k) ".edn")
-          (with-out-str (pp/pprint (verify/log world)))))
+          (verify/recording-edn (verify/log world))))
   (java.lang.ref.Reference/reachabilityFence held))

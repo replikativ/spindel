@@ -1356,6 +1356,7 @@
   (have h1 := (marks-waiting-run-upd hxm w (:id r) run-complete-row run-complete-row-id h))
   (simp only [complete-raw])
   (exact (marks-waiting-finalize-if-final hxm _ (:of r) (marks-waiting-run-cascade hxm _ _ (marks-waiting-retire-after hxm _ (:id r) (marks-waiting-complete-body-x hxm _ r res chg p2 h0 s0 a0 h1))))))
+(tree/restate! HMK '[well-formed-oblig-done])
 (a/theorem marks-waiting-t12-complete [hxm :- (List Nat), w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
   (=> (= (i10-current w) true) (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t12-complete w st tag v chg))) true))
   (intros hg10 hg h7 h)
@@ -1365,7 +1366,8 @@
   (simp only [t12-complete ht hn refuse]) (exact h)
   (have mr := (And.left (tok-facts w st r ht)))
   (simp only [t12-complete ht hn accept])
-  (exact (marks-waiting-complete-raw-x hxm w r _ chg (comp-facts-u1-of-i10-current w r hg10 mr) hg h7 mr (normal-alive r hn) h)))
+  (exact (marks-waiting-oblig-done hxm _ (:of r) (RunResult.mk tag v)
+           (marks-waiting-complete-raw-x hxm w r _ chg (comp-facts-u1-of-i10-current w r hg10 mr) hg h7 mr (normal-alive r hn) h))))
 
 
 ;; ---- Z#77 T28: a retired run that is not done completes (T12); its entity is a task (comp-facts-cce is false)
@@ -1390,6 +1392,7 @@
         (simp only [comp-facts-cce hnc Bool.not_false Bool.true_or])
         (exact (marks-waiting-complete-raw-x hxm _ r1 _ _ pre gp sp (retire-r1-mem w r r1 rid hf1) (bool-and-left _ _ ha) hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (marks-waiting-run-cascade hxm _ _ hp))))))
+(tree/restate! HMK '[well-formed-oblig-locals])
 (a/theorem marks-waiting-t28-retire-local-hand [hxm :- (List Nat), w :- World, v :- Nat]
   (=> (= (comp-facts w) true) (= (i7-idle w) true) (= (marks-waiting hxm w) true) (= (marks-waiting hxm (:world (t28-retire-local w v))) true))
   (intros hg h7 h)
@@ -1399,8 +1402,9 @@
     (have hq (forall [u :- World, x :- Nat] (=> (= (Bool.and (comp-facts u) (i7-idle u)) true) (= (marks-waiting hxm u) true) (= (marks-waiting hxm (retire-one v u x)) true))))
     (intros u x hu hk) (simp only [Bool.and_eq_true] at hu) (exact (marks-waiting-retire-one hxm v u x (And.left hu) (And.right hu) hk))
     (have h0 (= (Bool.and (comp-facts w) (i7-idle w)) true)) (simp only [hg h7 Bool.and_self])
-    (exact (nat-fold-pres2 (fn [u :- World] (Bool.and (comp-facts u) (i7-idle u))) (marks-waiting hxm) (retire-one v)
-             (pres-and comp-facts i7-idle (retire-one v) (comp-facts-retire-one v) (i7-idle-retire-one v)) hq (local-order w) w h0 h))))
+    (exact (marks-waiting-oblig-locals hxm _
+             (nat-fold-pres2 (fn [u :- World] (Bool.and (comp-facts u) (i7-idle u))) (marks-waiting hxm) (retire-one v)
+               (pres-and comp-facts i7-idle (retire-one v) (comp-facts-retire-one v) (i7-idle-retire-one v)) hq (local-order w) w h0 h)))))
 
 ;; ===========================================================================
 ;; Part F. Rule R: demote (the round's strays are exempt; i14's i14-validity-rule-r gives their creditors)

@@ -259,12 +259,74 @@
   (simp only [clear-rtasks])
   (exact (well-formed-nat-fold clear-rtask well-formed-clear-rtask _ w h)))
 
+;; §4.3 the close obligation (spindel.rule): the tails closed, T realized, the pending replies aliased
+(a/theorem well-formed-oblig-close [fl :- Bool, v :- Nat, w :- World, s :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-close fl v w s)) true))
+  (intro h)
+  (cases hf (source-find w s)) (case' [some x]) (case' [none])
+  (simp only [oblig-close hf]) (exact h)
+  (cases ho (:open x))
+  (simp only [oblig-close hf ho]) (exact h)
+  (simp only [oblig-close hf ho]) (exact (well-formed-close-source _ s (well-formed-end-link w (:tail x) fl v h))))
+(a/theorem source-handle-inc-id [s :- SourceRow] (= (source-id (source-handle-inc s)) (source-id s)) (rfl))
+(a/theorem well-formed-alias-count [w :- World, t :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (alias-count w t)) true))
+  (intro h)
+  (cases hi (Bool.or (inherited w t) (:released w)))
+  (simp only [alias-count hi]) (exact (well-formed-source-upd w t source-handle-inc source-handle-inc-id h))
+  (simp only [alias-count hi]) (exact h))
+(a/theorem well-formed-settle-reply [w :- World, d :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (settle-reply w d v)) true))
+  (intro h)
+  (cases hr (opt-test reply-open (source-find w d)))
+  (simp only [settle-reply hr]) (exact h)
+  (simp only [settle-reply hr]) (exact (well-formed-deliver-res w d v _ h)))
+(a/theorem well-formed-oblig-reply [t :- Nat, w :- World, d :- Nat, a :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-reply t w d a)) true))
+  (intro h) (simp only [oblig-reply]) (exact (well-formed-alias-count _ t (well-formed-settle-reply w d a h))))
+(a/theorem well-formed-oblig-replies-of [t :- Nat, ds :- (List Nat)]
+  (forall [w :- World, as :- (List Nat)] (=> (= (well-formed w) true) (= (well-formed (oblig-replies-of t w ds as)) true)))
+  (induction ds)
+  (case [nil] (intros w as h) (simp only [oblig-replies-of]) (exact h))
+  (case [cons d dt ih]
+    (intros w as h)
+    (cases as)
+    (case [nil] (simp only [oblig-replies-of]) (exact (ih _ _ (well-formed-oblig-reply t w d 0 h))))
+    (case [cons a at] (simp only [oblig-replies-of]) (exact (ih _ _ (well-formed-oblig-reply t w d a h))))))
+(a/theorem well-formed-oblig-tails [fl :- Bool, v :- Nat, w :- World, x :- RouterRow]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-tails fl v w x)) true))
+  (intro h) (simp only [oblig-tails])
+  (exact (well-formed-end-link _ (:t x) fl v
+           (well-formed-nat-fold (oblig-close fl v) (well-formed-oblig-close fl v) (:streams x) _ (well-formed-oblig-close fl v w (:ctl x) h)))))
+(a/theorem well-formed-oblig-replies [w :- World, x :- RouterRow]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-replies w x)) true))
+  (intro h)
+  (cases hw (:winding w))
+  (simp only [oblig-replies hw]) (exact (well-formed-oblig-replies-of (:t x) (:pending x) w _ h))
+  (simp only [oblig-replies hw]) (exact h))
+(a/theorem well-formed-oblig-run [w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-run w x tag v)) true))
+  (intro h) (simp only [oblig-run])
+  (exact (well-formed-router-upd _ (:id x) (router-done-row tag) (well-formed-oblig-replies _ x (well-formed-oblig-tails _ v w x h)))))
+(a/theorem well-formed-oblig-raise [w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-raise w x tag v)) true))
+  (intro h)
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (well-formed-oblig-run w x tag v h)))
+  (case [true] (simp only [oblig-raise hu]) (exact (well-formed-set-owed w _ h))))
+(a/theorem well-formed-oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-worker w k tag v)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
+  (simp only [oblig-worker hf]) (exact h)
+  (simp only [oblig-worker hf]) (exact (well-formed-oblig-raise w x tag v h)))
+
 (a/theorem well-formed-debtor-side [w :- World, r :- RunRow]
   (=> (= (well-formed w) true) (= (well-formed (debtor-side w r)) true))
   (intro h)
   (cases hc (comp-find w (:of r))) (case' [some c]) (case' [none])
   (simp only [debtor-side hc])
-  (exact (well-formed-clear-rtasks _ (:of r) (well-formed-fire-task-cancelled _ (:of r) (well-formed-task-upd w (:of r) task-cancel-result task-cancel-result-id h))))
+  (exact (well-formed-oblig-worker _ (:of r) _ _ (well-formed-clear-rtasks _ (:of r) (well-formed-fire-task-cancelled _ (:of r) (well-formed-task-upd w (:of r) task-cancel-result task-cancel-result-id h)))))
   (cases he (Nat.beq (:epoch r) (:epoch c)))
   (simp only [debtor-side hc he]) (exact h)
   (simp only [debtor-side hc he])

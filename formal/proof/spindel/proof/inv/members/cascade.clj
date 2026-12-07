@@ -1324,6 +1324,132 @@
   (have er (= (Nat.beq (:id r) (:run t)) true)) (rw [et]) (exact (Nat.beq_refl _))
   (simp only [tof-pair i10-current-run-key i10-current-task-key rp er Bool.not_true Bool.false_or] at p)
   (exact (Eq.symm (Nat.eq_of_beq_eq_true p))))
+;; ---- §4.3 the router obligation: it closes source rows (streams, ctl, T), settles open replies (deliver-res on a
+;; source row, no computation), counts aliases on T and marks the router done; marks-waiting is carried through
+(a/theorem current-members-oblig-close [xm :- (List Nat), hx :- (List Nat), fl :- Bool, v :- Nat, w :- World, s :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-close fl v w s)) true))
+  (intros hk h)
+  (cases hf (source-find w s))
+  (case [none] (simp only [oblig-close hf]) (exact h))
+  (case [some x]
+    (cases ho (:open x))
+    (case [false] (simp only [oblig-close hf ho]) (exact h))
+    (case [true]
+      (simp only [oblig-close hf ho])
+      (exact (current-members-close-source xm hx _ s
+               (Eq.trans (hk-has-end-link w (:tail x) fl v s)
+                 (hk-source-not-comp w s (current-members-well-formed xm w h) (tbl-find-has SourceRow source-id s x (:sources w) hf)))
+               (marks-waiting-end-link hx w (:tail x) fl v hk) (current-members-end-link xm hx w (:tail x) fl v hk h))))))
+(a/theorem current-members-oblig-tails [xm :- (List Nat), hx :- (List Nat), fl :- Bool, v :- Nat, w :- World, x :- RouterRow]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-tails fl v w x)) true))
+  (intros hk h)
+  (have k1 := (marks-waiting-oblig-close hx fl v w (:ctl x) hk))
+  (have h1 := (current-members-oblig-close xm hx fl v w (:ctl x) hk h))
+  (have k2 := (marks-waiting-nat-fold hx (oblig-close fl v) (marks-waiting-oblig-close hx fl v) (:streams x) _ k1))
+  (have h2 := (nat-fold-pres2 (marks-waiting hx) (current-members xm) (oblig-close fl v) (marks-waiting-oblig-close hx fl v)
+                (current-members-oblig-close xm hx fl v) (:streams x) _ k1 h1))
+  (simp only [oblig-tails])
+  (exact (current-members-end-link xm hx _ (:t x) fl v k2 h2)))
+(a/theorem current-members-settle-reply [xm :- (List Nat), hx :- (List Nat), w :- World, d :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (settle-reply w d v)) true))
+  (intros hk h)
+  (cases hr (opt-test reply-open (source-find w d)))
+  (case [false] (simp only [settle-reply hr]) (exact h))
+  (case [true]
+    (simp only [settle-reply hr])
+    (exact (current-members-deliver-res xm hx w d v _ (hk-source-not-comp w d (current-members-well-formed xm w h) (opt-test-source-has w reply-open d hr)) hk h))))
+(a/theorem current-members-alias-count [xm :- (List Nat), w :- World, t :- Nat]
+  (=> (= (current-members xm w) true) (= (current-members xm (alias-count w t)) true))
+  (intro h)
+  (cases hi (Bool.or (inherited w t) (:released w)))
+  (case [false] (simp only [alias-count hi]) (exact (current-members-source-upd xm w t source-handle-inc source-handle-inc-id h)))
+  (case [true] (simp only [alias-count hi]) (exact h)))
+(a/theorem current-members-oblig-reply [xm :- (List Nat), hx :- (List Nat), t :- Nat, w :- World, d :- Nat, a :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-reply t w d a)) true))
+  (intros hk h) (simp only [oblig-reply])
+  (exact (current-members-alias-count xm _ t (current-members-settle-reply xm hx w d a hk h))))
+(a/theorem current-members-oblig-replies-of [xm :- (List Nat), hx :- (List Nat), t :- Nat, ds :- (List Nat)]
+  (forall [w :- World, as :- (List Nat)] (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-replies-of t w ds as)) true)))
+  (induction ds)
+  (case [nil] (intros w as hk h) (simp only [oblig-replies-of]) (exact h))
+  (case [cons d dt ih]
+    (intros w as hk h)
+    (cases as)
+    (case [nil] (simp only [oblig-replies-of])
+      (exact (ih _ _ (marks-waiting-oblig-reply hx t w d 0 hk) (current-members-oblig-reply xm hx t w d 0 hk h))))
+    (case [cons a at] (simp only [oblig-replies-of])
+      (exact (ih _ _ (marks-waiting-oblig-reply hx t w d a hk) (current-members-oblig-reply xm hx t w d a hk h))))))
+(a/theorem current-members-oblig-replies [xm :- (List Nat), hx :- (List Nat), w :- World, x :- RouterRow]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-replies w x)) true))
+  (intros hk h)
+  (cases hw (:winding w))
+  (case [false] (simp only [oblig-replies hw]) (exact (current-members-oblig-replies-of xm hx (:t x) (:pending x) w _ hk h)))
+  (case [true] (simp only [oblig-replies hw]) (exact h)))
+(a/theorem current-members-oblig-run [xm :- (List Nat), hx :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-run w x tag v)) true))
+  (intros hk h) (simp only [oblig-run])
+  (exact (current-members-router-upd xm _ (:id x) (router-done-row tag)
+           (current-members-oblig-replies xm hx _ x (marks-waiting-oblig-tails hx _ v w x hk) (current-members-oblig-tails xm hx _ v w x hk h)))))
+(a/theorem current-members-oblig-raise [xm :- (List Nat), hx :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-raise w x tag v)) true))
+  (intros hk h)
+  (cases hu (:unborn w))
+  (case [false] (simp only [oblig-raise hu]) (exact (current-members-oblig-run xm hx w x tag v hk h)))
+  (case [true] (simp only [oblig-raise hu]) (exact h)))
+(a/theorem current-members-oblig-worker [xm :- (List Nat), hx :- (List Nat), w :- World, k :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-worker w k tag v)) true))
+  (intros hk h)
+  (cases hf (router-of-worker k (:routers w)))
+  (case [none] (simp only [oblig-worker hf]) (exact h))
+  (case [some x] (simp only [oblig-worker hf]) (exact (current-members-oblig-raise xm hx w x tag v hk h))))
+(a/theorem current-members-oblig-done [xm :- (List Nat), hx :- (List Nat), w :- World, k :- Nat, res :- RunResult]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-done w k res)) true))
+  (intros hk h)
+  (cases hf (router-of-worker k (:routers w)))
+  (case [none] (simp only [oblig-done hf]) (exact h))
+  (case [some x] (simp only [oblig-done hf]) (exact (current-members-oblig-raise xm hx w x _ _ hk h))))
+(a/theorem current-members-oblig-local [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-local w x)) true))
+  (intros hk h)
+  (cases hf (router-find w x))
+  (case [none] (simp only [oblig-local hf]) (exact h))
+  (case [some rx]
+    (cases hl (local-worker w rx))
+    (case [false] (simp only [oblig-local hf hl]) (exact h))
+    (case [true] (simp only [oblig-local hf hl]) (exact (current-members-oblig-raise xm hx w rx rs-cancelled cancelled-code hk h)))))
+(a/theorem current-members-oblig-locals [xm :- (List Nat), hx :- (List Nat), w :- World]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-locals w)) true))
+  (intros hk h) (simp only [oblig-locals])
+  (exact (nat-fold-pres2 (marks-waiting hx) (current-members xm) oblig-local (marks-waiting-oblig-local hx) (current-members-oblig-local xm hx)
+           (tbl-ids router-id (:routers w)) w hk h)))
+(a/theorem current-members-oblig-running [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-running w x)) true))
+  (intros hk h)
+  (cases hf (router-running-of x (:routers w)))
+  (case [none] (simp only [oblig-running hf]) (exact h))
+  (case [some rx] (simp only [oblig-running hf]) (exact (current-members-oblig-run xm hx w rx rs-cancelled cancelled-code hk h))))
+(a/theorem current-members-act-owed [xm :- (List Nat), hx :- (List Nat), w :- World]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (act-owed w)) true))
+  (intros hk h) (simp only [act-owed])
+  ;; the unborn mark and the owed set are read by neither predicate
+  (have k0 (= (marks-waiting hx (set-owed (set-unborn w false) (List.nil Nat))) true)) (exact hk)
+  (have h0 (= (current-members xm (set-owed (set-unborn w false) (List.nil Nat))) true)) (exact h)
+  (exact (nat-fold-pres2 (marks-waiting hx) (current-members xm) oblig-running (marks-waiting-oblig-running hx) (current-members-oblig-running xm hx)
+           (:owed w) _ k0 h0)))
+(a/theorem current-members-oblig-sweep [xm :- (List Nat), hx :- (List Nat), w :- World]
+  (=> (= (marks-waiting hx w) true) (= (current-members xm w) true) (= (current-members xm (oblig-sweep w)) true))
+  (intros hk h) (simp only [oblig-sweep])
+  (exact (nat-fold-pres2 (marks-waiting hx) (current-members xm) oblig-running (marks-waiting-oblig-running hx) (current-members-oblig-running xm hx)
+           (tbl-ids router-id (:routers w)) w hk h)))
+;; T14's debtor side on a task debtor (no computation) keeps marks-waiting up to its obligation
+(a/theorem marks-waiting-cancel-task-world [hx :- (List Nat), w :- World, r :- RunRow]
+  (=> (= (comp-find w (:of r)) (Option.none CompRow)) (= (marks-waiting hx w) true)
+      (= (marks-waiting hx (clear-rtasks (fire-task-cancelled (task-upd (cancel-mid w r) (:of r) task-cancel-result) (:of r)) (:of r))) true))
+  (intros hc hk)
+  (have nc (= (tbl-has comp-id (:of r) (:comps (task-upd (cancel-mid w r) (:of r) task-cancel-result))) false))
+  (exact (Eq.trans (cmid-has w r (:of r)) (tbl-find-none-has CompRow comp-id (:of r) (:comps w) hc)))
+  (exact (marks-waiting-clear-rtasks hx _ (:of r) (marks-waiting-fire-task-cancelled hx _ (:of r) nc
+           (marks-waiting-task-upd hx _ (:of r) task-cancel-result task-cancel-result-id (marks-waiting-cancel-mid hx w r hk))))))
 ;; C0: T14 on a realizer task clears its link's rtask (a source frame)
 (tree/restate! H3 '[well-formed-clear-rtasks])
 (a/theorem current-members-cancel-run-local-g [xm :- (List Nat), hx :- (List Nat), gx :- (List Nat), gk :- (List Nat), w :- World, r :- RunRow, rep :- Bool]
@@ -1373,14 +1499,17 @@
       (have z2 := (tbl-find-none-has TaskRow task-id (:of r) (:tasks w) ht))
       (have ei (= (task-id t) (:of r))) (exact (tf t mt et))
       (rw [ei z2] at z) (cases z)
-      (exact (current-members-clear-rtasks xm _ (:of r) (current-members-cancel-task xm hx w r hc htk hk h))))
+      (exact (current-members-oblig-worker xm hx _ (:of r) rs-cancelled cancelled-code (marks-waiting-cancel-task-world hx w r hc hk)
+                 (current-members-clear-rtasks xm _ (:of r) (current-members-cancel-task xm hx w r hc htk hk h)))))
     (case [some t0]
       (cases hxk (reach-mem (:of r) xm))
       (case [true]
         (have htk (forall [t :- TaskRow] (=> (List.Mem t (:tasks w)) (= (:run t) (:id r)) (= (reach-mem (:id t) xm) true))))
         (intros t mt et) (rw [(tf t mt et)]) (exact hxk)
-        (exact (current-members-clear-rtasks xm _ (:of r) (current-members-cancel-task xm hx w r hc htk hk h))))
-      (case [false] (exact (current-members-clear-rtasks xm _ (:of r) (current-members-cancel-task-x xm hx w r t0 hc ht hxk tf hk he h)))))))
+        (exact (current-members-oblig-worker xm hx _ (:of r) rs-cancelled cancelled-code (marks-waiting-cancel-task-world hx w r hc hk)
+                 (current-members-clear-rtasks xm _ (:of r) (current-members-cancel-task xm hx w r hc htk hk h)))))
+      (case [false] (exact (current-members-oblig-worker xm hx _ (:of r) rs-cancelled cancelled-code (marks-waiting-cancel-task-world hx w r hc hk)
+                             (current-members-clear-rtasks xm _ (:of r) (current-members-cancel-task-x xm hx w r t0 hc ht hxk tf hk he h))))))))
 
 ;; Retirement and scope-close use this frame lemma.
 (tree/restate! H3 '[well-formed-remove-if-empty])

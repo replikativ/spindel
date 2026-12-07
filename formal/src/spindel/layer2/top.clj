@@ -27,6 +27,9 @@
 ;; cell that is not complete. `owner-world` of a fork or instance is the owning world's cell index (`Cell.owner`),
 ;; not a scope. A fork effect takes no owner: its child is owned by the forking world `k` by construction
 ;; (`fork-effect-cell`), as the engine's `(fork)` effect calls `own-child!` in the forking world.
+;; A host item's `step` goes through `sys-item`: a `release-world` of an unborn cell is its E4 release
+;; (`sys-release-unborn`), never T21 and its sweep, as the engine takes E4 while W-UNBORN; the fire of an unborn
+;; cell's pending savepoint is refused there (only `activate` fires it, with the birth).
 (a/inductive SysReach [] :in Prop :indices [cells (=> Nat Cell) pubs (=> Nat Pub)]
   (init [cells (=> Nat Cell)] [pubs (=> Nat Pub)]
         [h0 (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (:world (cells k)) empty-world)))]
@@ -39,7 +42,7 @@
         [hroot (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (:parent (cells k)) 0)))]
         [hz0 (= (:used (cells 0)) true)] [hl0 (= (:live (cells 0)) false)] [hp0 (= (:parent (cells 0)) 0)]
         :where [cells pubs])
-  (step [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [it Item] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-step cells k it) pubs])
+  (step [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [it Item] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-item cells k it) pubs])
   (fork [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [owner-world Nat] [mergeable Bool] [r (SysReach cells pubs)] [hl (= (:live (cells k)) true)] [hf (forall [j :- Nat] (= (tbl-all (nat-ne m) (:kids (cells j))) true))] [hr0 (= (:rpend (cells k)) false)] [hnr (= (:released (:world (cells k))) false)] [hn (= (:used (cells m)) false)] :where [(sys-fork cells k m owner-world mergeable) pubs])
   (wake [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [r (SysReach cells pubs)] [hr0 (= (:rpend (cells k)) false)] :where [(sys-wake cells k) pubs])
   (accept [cells (=> Nat Cell)] [pubs (=> Nat Pub)] [k Nat] [m Nat] [r (SysReach cells pubs)]  :where [(sys-accept cells k m) pubs])
