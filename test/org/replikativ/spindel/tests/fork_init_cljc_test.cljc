@@ -2,10 +2,10 @@
   "`fork!` with `:init-state` on both platforms (spec §8.1 F): the child's
    world state starts initialized, and the child is published after the
    fork commits. CLJS: the synchronous reply (an inline world, also from a
-   host item of the forked world, H1) and the queued reply (a non-inline
-   world: `host-call!` cannot answer synchronously and throws, while the
-   fork item still runs, commits and hands the child off). The CLJS cases
-   complete from the child's first slice."
+   host item of the forked world, H1); a non-inline world refuses before
+   submission (§2.4: `host-call!` cannot answer synchronously, and the fork
+   never runs). The synchronous CLJS cases complete from the child's first
+   slice."
   (:refer-clojure :exclude [await])
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
@@ -182,18 +182,19 @@
               (is (member? w @cid))))))
 
 #?(:cljs
-   (deftest a-queued-fork-still-commits-and-hands-off
+   (deftest a-fork-of-a-non-inline-world-refuses-before-submission
+     ;; §2.4 of the 0.2 API cut: `fork!` answers through `host-call!`, which
+     ;; on a world that is not inline refuses before submission: the fork
+     ;; never runs, also after the world drained
      (async done
-            (let [finish (finisher done 2000)
-                  w (core/world {:inline? false :verify? true})
-                  ;; queued before the fork: the fork item finds the task runnable
-                  _ (core/with-world w
-                      (task (child-slice w (fn [id st]
-                                             (is (= [id] (fork-ids w)) "the queued fork item committed")
-                                             (is (member? w id) "published")
-                                             (is (= {:k :queued} st) "the child sees its initial state")
-                                             (finish)))))
+            (let [w (core/world {:inline? false :verify? true})
                   e (try (core/fork! w {:init-state (fn [s _] (assoc s :k :queued))}) nil
                          (catch :default e e))]
-              (is (re-find #"synchronously" (ex-message e)) "the reply is not synchronous")
-              (is (= [] (fork-ids w)) "nothing ran yet")))))
+              (is (= :not-synchronous (:reason (ex-data e))))
+              (core/value-async (core/signal w 0)
+                                (fn [_ _]
+                                  (js/setTimeout (fn []
+                                                   (is (= [] (fork-ids w)) "no fork item, after draining")
+                                                   (core/release-world! w)
+                                                   (done))
+                                                 0)))))))

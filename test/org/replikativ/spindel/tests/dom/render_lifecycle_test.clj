@@ -180,7 +180,7 @@
            ctl (fx/render! env root)]
        (core/deliver! d true)
        (fx/settle! env)
-       (is (= 5 @wrote) "the write ran at once")
+       (is (true? @wrote) "the write ran at once: it observed its commit")
        (is (= 2 (render/revision ctl)) "the next delivery committed after the first commit")
        (is (= [[:div {} "5"]] (dom env)))
        (fx/unmount! env ctl)

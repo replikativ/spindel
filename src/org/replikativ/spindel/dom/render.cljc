@@ -129,9 +129,9 @@
 (defn- on-rev!
   "Calls `(f :ok)` once `(kind @rev)` reaches `n`, at once when it has;
    `(f ::unmounted)` when the mount is torn down first. Every delivery
-   path claims the registration's flag first, so `f` runs at most once.
-   Returns the withdrawal: it takes the flag, so no claim succeeds after it
-   returns, and drops the waiter."
+   path, the immediate ones too, claims the registration's flag first
+   (§4.3), so `f` runs at most once. Returns the withdrawal: it takes the
+   flag, so no claim succeeds after it returns, and drops the waiter."
   [rev kind n f]
   (let [claim (atom false)
         g (fn [x] (when (compare-and-set! claim false true) (f x)))
@@ -201,12 +201,13 @@
 (defn on-revision
   "Calls `(cb :ok)` once the mount's render revision is at least `n`, or
    `(cb ::unmounted)` when it is torn down first: exactly once unless
-   withdrawn. When the revision is already reached or the mount already
-   torn down, `cb` runs at once on the calling thread, before this returns;
-   otherwise on the thread that commits the revision or the teardown,
-   under the world's gate. Returns a withdrawal, a fn of no arguments:
-   after it returns no delivery starts (one already started may finish),
-   and the mount no longer holds `cb`. Withdrawing again does nothing."
+   withdrawn (§4.3: one claim). When the revision is already reached or
+   the mount already torn down, `cb` runs at once on the calling thread,
+   before this returns; otherwise on the thread that commits the revision
+   or the teardown, under the world's gate. Returns a withdrawal, a fn of
+   no arguments: after it returns no delivery starts (one already started
+   may finish), and the mount no longer holds `cb`. Withdrawing again does
+   nothing."
   [mount n cb]
   (on-rev! (:rev @(state-of mount)) :revision n cb))
 

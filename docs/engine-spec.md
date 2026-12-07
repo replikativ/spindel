@@ -787,7 +787,7 @@ They are never dependencies. All operations are atomic commits (D0).
 | mailbox | The default queue is unbounded. `post(X, v)` appends to the queue; `take(X)` is a wait edge; FIFO, each message is delivered to exactly one waiter atomically; cancelling a waiter removes it from the queue order; on a closed, empty mailbox `take` fails at once with `err ::closed` |
 | semaphore | `semaphore(n)` starts with `n` permits and has maximum `n`. A successful `acquire(X)` consumes a permit and delivers `:acquired`. `release(X)` at maximum is refused. Otherwise it serves the first armed waiter or increments the permit count; cancelling a waiter removes it; on a closed semaphore without permits `acquire` fails at once with `err ::closed` |
 | link | A once-cell of an async sequence (C0), owned by the root scope. Final once realized: with `[v next]` (`next` the next link's handle), `end` (nil) or a memoized error. Awaited like a deferred, never tracked. Created by `create-link` (a pull head: `[:create-link R L]` in a run, `[:create-link-top root L]` on the host; in a computation run a creation in its basis, adopted on re-entry with equal captures and initial state, the item then naming the adopted link). A pull link carries a realizer `[f s]`: demand on it while unrealized and without a realizer (T6, T22) creates and starts its realizer task in the root scope in one item `[:link-demand L K]`; at most one unfinished realizer per link. The realizer's completion (its T12 item) is followed by one item `[:link-realize L tag v N]`: `tag 1` creates the next pull link `N` with `[f s']` and realizes `L` with `[v N]`, `tag 0` realizes the end, `tag 2` memoizes the error `v` (`N = 0` for both). **Bounded retry (B3, 0.2):** once per link and world, a realizer that ends with the very `::forked` instance its own world injected into its run at that world's first turn (§8.1 dormant activation, recorded on the world's image of the run) realizes nothing: the link stays unrealized, the retry is marked with the world's id on that world's copy of the link, and, if `L` is demanded, a new `link-demand` follows in the same item, else at the next demand. The decision is taken at the realizer's T12 from the completing run before it retires, on the error path only. Every other error, including a `::forked` that was wrapped, forged, fork-local, inherited from another world's injection, or that of a fresh attempt, and a second injected one in the same world, is memoized with `tag 2`. A cancelled realizer (T21) realizes nothing (no item). A link that nothing reaches any more (no handle, no edge) is not realized. A push link has no realizer and is realized by its stream. **The end of `nil` (Q7):** coercing `nil` creates a fresh link of the current world realized as the end in its creation operation: `[:create-link R L]` (or `[:create-link-top root L]`) followed by `[:link-realize L 0 nil 0]`; no realizer ever starts (no T12). |
-| stream | A producer whose state is its tail link, owned per §5.2; its creation item also creates the first tail (ID = the stream's + 1). `append(X, v)` is one item `[:append X v T]`: it creates the new tail `T` and realizes the old one with `[v T]`; on a closed stream, or once the root scope is closed (a released world's cleanup finalizers), it is refused; no root-owned link is created after release. `close(X)` / `close(X, err)` is one item `[:close X tag v]` (tag 0 end, 2 error) that realizes the tail and closes `X`. T16 (the owner's scope closes, Z#18) and, for a stream in a computation's basis, the computation's demotion (§3.3) realize the tail as `end` and close `X` inside that item. Not awaitable: readers hold positions (links). |
+| stream | A producer whose state is its tail link, owned per §5.2; its creation item also creates the first tail (ID = the stream's + 1). `append(X, v)` is one item `[:append X v T]`: it creates the new tail `T` and realizes the old one with `[v T]`; on a closed stream, or once the root scope is closed (a released world's cleanup finalizers), it is refused; no root-owned link is created after release. `close(X)` / `close(X, err)` is one item `[:close X tag v]` (tag 0 end, 2 error: any non-nil `err`, `false` included) that realizes the tail and closes `X`; on a closed stream it is refused. T16 (the owner's scope closes, Z#18) and, for a stream in a computation's basis, the computation's demotion (§3.3) realize the tail as `end` and close `X` inside that item. Not awaitable: readers hold positions (links). |
 
 **Operation by kind.** Awaiting a signal or cell
 reads its current value in T6. A computation records a dependency. A task
@@ -795,7 +795,9 @@ takes a snapshot and its transient wait member goes away on resume.
 Delivering a deferred fires its waiters and finalizes it. No computation
 could have consumed its undelivered value, so delivery starts no marking
 pass. Writing a closed signal or cell, posting to a closed mailbox, and
-releasing a permit on a closed semaphore are refused.
+releasing a permit on a closed semaphore are refused, as are a second
+delivery (`:final`), a release at the maximum (`:over-release`) and an
+append to or close of a closed stream (`:closed`).
 
 `track` applies to signals and cells only. Tracking a closed signal or cell
 in a current computation delivers its final value once and consumes its dep
@@ -809,6 +811,117 @@ An empty `await-any` has no possible winner and fails the effect. Pinning
 admits a computation, task or source. A host operation on the wrong kind
 throws at the call when the handle is bound. If the handle's creation is
 still queued, its kind is checked when the item runs.
+
+**Handle admission.** Every operation on a handle checks, in this order,
+before it reads the handle's mutable cell: the operand is a handle; then
+its family, fixed data read without the gate, against the family of the
+world the operation acts on (the running body's world; the world
+`in-world` names; for kind inspection, the current world; outside a body
+an operation acts on the handle's own world); then the cell. This holds
+for commands and invocation (`(d v)`, `(mb v)`), IAtom interop, host
+reads and callbacks, body effects (`await`, `track`, `take!`,
+`acquire!`), `world-ref`, `in-world`, `release!`, pins and watches. A
+handle of another family fails `::invalid :lineage`, live or released,
+whatever its kind. Within its family the cell decides: a released handle
+fails `::released` (a second `release!` does nothing, also after its world
+completed), then the kind of a bound row. The fork-cut relation within
+one family is decided by the operation (for a command, in its item).
+
+**Commands.** `write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`,
+`release-permit!`, `activate!` and `detach!` are commands: one host item
+each. Admission (handle admission above, a released world, a sealed world,
+the B7 domain) is checked at the call and throws; nothing was submitted.
+The decision is made under the gate, and the call returns what it
+observed of it:
+- `true`: the item committed during this call;
+- `false`: it was refused during this call, with no state change and a
+  refused journal entry carrying its reason;
+- `nil`: submitted, but this call observed no decision. Another drainer may
+  already have decided it, or the caller's bounded turn ended on older
+  work. A caller never resubmits because it saw `nil`: two racing
+  `deliver!` calls may both see `nil`, and exactly one delivery commits.
+
+A command issued while its thread holds the target world's gate runs
+inline, ahead of every queued item (including items that thread queued
+earlier), and always returns `true` or `false`. A caller that needs the
+outcome chooses confirmation at submission: it submits the command once
+from an item of the target world (`send-world!`, addressing the handle with
+`in-world`), where it decides inline. `host-call!` gives the same on a JVM
+host thread and on an inline CLJS world without a backlog. Handle interop
+keeps its contracts: `(d v)` returns `deliver!`'s status; `reset!`/`swap!`
+return the value. `reset!` does not wait for its decision: a refusal
+decided during the call throws the condition of its reason (`::released`,
+`::sealed`, `::closed`, or `::invalid` with the reason), and a queued
+`reset!` returns the value and is decided as `write!` is (journaled only).
+On the JVM `swap!` returns the new value, so its caller waits for the
+decision (as `host-call!`): it throws any refusal, decided inline or by
+another drainer while it waits, and that refusal is journaled once. On
+CLJS `swap!` needs a synchronous answer: on a world that is not inline it
+is refused before submission (`::invalid :not-synchronous`). A probe
+refusal or a closed source is decided before the updater runs; after it,
+the write is decided on the probe's operand against the world as the
+updater left it (an updater that sealed or released the world refuses the
+write). An updater that throws aborts the command: no commit, no refusal.
+`compare-and-set!` returns false on any refusal.
+
+*The probe.* The item examines its operand once, without side effects: no
+alias, no copy, no throw. It reads the cell's row pointer and released slot
+together under the cell's monitor (the monitor `release!` takes for its
+flip), then, under the gate, resolves lineage and the row through the
+world's read-only view. The snapshot is the command's linearization point
+against `release!`: a flip before it refuses the command, a flip after it
+does not. An accepted command materializes the validated row and commits;
+it never consults the handle again and acquires no alias. The first
+failing check is the reason:
+1. world shut: `:released` (T21 landed while the item was queued) or
+   `:sealed`, skipped in a run's own cleanup slice after T21 (Z#40) for
+   `write!`, `post!`, `deliver!`, `close!` and `release-permit!` only;
+2. `:released-handle`: the handle was released;
+3. `:unbound`: the handle's creation was refused or has not committed in
+   this world;
+4. `:lineage`: the row is not in this world's lineage;
+5. `:removed`: Rule R removed the row;
+6. `:kind`: a handle pending at admission bound to a row of another kind;
+7. the command's own state: `write!`/`post!` on a closed source
+   (`:closed`), `deliver!` on a final deferred (`:final`), `append!` and
+   `close!` on a closed stream (`:closed`), `release-permit!` on a closed
+   semaphore (`:closed`) or at its maximum (`:over-release`), `detach!` of
+   a done task, into a closed scope, into a cycle or against the
+   fork-local rule (`:done`, `:scope`, `:closed`, `:owner`, `:cycle`,
+   `:fork-local`), `activate!` of a world that is not unborn, was released
+   or lost its pending resource (`:born`, `:released`, `:missing`). `rerun!`
+   has no own-state refusal and commits even when an invalidation is
+   pending.
+
+Reasons 2 to 4 are handle-local: the row model would accept the operation,
+so they are journaled as diagnostics `[:refused-local item reason hid stamp
+evidence]` that replay skips without re-syncing. With verification on,
+every handle has an identity, the flip and the snapshot take a stamp from
+one per-family counter inside the cell monitor, the flip records
+`[:h-release hid stamp]`, a binding records `[:h-bind hid stamp creator
+row]`, and an accepted command carries `:probe [hid stamp [creator row]]`
+on its entry. The records belong to the handle's family, not its world,
+so one written by another thread after the world completed is kept. The
+oracle checks these in a separate pass: no commit after its handle's
+flip, a `:released-handle` refusal above a flip, an `:unbound` refusal
+before the probed handle's own binding (an alias is bound after its
+creation's handle), a `:lineage` refusal of a row the
+fork cuts do not inherit. The other reasons are ordinary refused items
+checked by the model.
+
+**Callbacks.** A registration (`value-async`, `demand!`, `observe!`,
+`on-complete`, `on-joined`, `observe-close!`, `on-revision`) has a claim
+flag. Every delivery path claims it immediately before invoking the
+callback, and the claim is the start point; withdrawal clears it at once.
+After a withdrawal returns no new claim succeeds; a claim won before it
+(the in-flight winner) may still run its callback. One-shot registrations
+deliver at most once, exactly once when never withdrawn and the outcome
+occurs; `observe!` coalesces to the newest pending value per delivery. A
+release racing a registration is decided at the calling-thread boundary:
+if the calling thread itself observes the release during the call (at
+admission, or running its own item), the call throws `::released` and no
+callback runs; otherwise the call returns normally and the callback gets
+`(cb ::released true)`. `demand!` routes it to `:on-error`.
 
 **Draining a closed source.** A current run can still take a
 remaining message or acquire a remaining permit. Once the closed source is
@@ -880,7 +993,10 @@ the counted forks of the task's scopes (§8.1 F2). Computations created by
 the task, and work those computations own, are joined at world completion.
 `on-joined` takes a task handle in its target world and invokes the callback
 once after the gate when the task completes, or when its world completes
-(including an abandoned unborn instance). The caller may withdraw.
+(including an abandoned unborn instance). The target world is read once at
+the call; its item answers a completed world before resolving the handle,
+so a join queued behind the world's release is delivered even when the
+task's creation was refused. The caller may withdraw.
 `await-joined` is the blocking JVM host form. These joins are admitted after
 release, allocate no engine row, edge, handle or id, and do not travel to
 the child at a fork.
@@ -1306,7 +1422,8 @@ the operation that submits work from the operation that performs it.
 | Operation | Where the effect becomes visible | What the caller can rely on |
 |---|---|---|
 | `send-world! W f` | Submission places an item in `W`'s ingress. Its body runs when `W` processes that item (H1). | A normal return acknowledges submission. The body may still be pending. |
-| Host `write!` on a signal | An accepted T2 updates the signal in its world. | The call returns the supplied value. Under contention the write may still be queued when the call returns. |
+| Host command (`write!`, `deliver!`, …, §4.3) | The command's item commits or is refused under the gate. Its decision is linearized at the probe's snapshot of the handle. | `true`: committed during the call; `false`: refused during the call, with no state change; `nil`: submitted, decided later or by another thread. A thread holding the target's gate decides inline. `nil` is never a reason to resubmit. |
+| `host-call! W f` | `f` runs as one item of `W`, inline when the caller holds or wins the gate. | `f`'s value, or its throw rethrown, `nil` and `false` included. On CLJS a world that is not inline, or a turn whose backlog misses the item, throws `:not-synchronous` and `f` never runs: the item is withdrawn before submission or skipped. |
 | Host `fork! W` | The fork takes one cut of the source world in its host item (§8.1). | The returned child's inherited view comes from that cut. Its later reads and writes use its own world. Ownership determines who closes it. |
 | `observe!` | T8 registers the edge in the debtor's world. H3 delivers pending results between items. | The caller receives a withdrawal function. A callback sees the newest pending result for its registration, so several commits can produce one delivery. |
 | Successful `merge!` | One parent item adopts the batch and requests the child's close while holding both gates (§9). | On `true`, every adopted write has committed. Synchronous parent watches run after the batch and the close request, even when a watch re-enters the engine. |

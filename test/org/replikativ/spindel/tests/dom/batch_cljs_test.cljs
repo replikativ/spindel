@@ -1,9 +1,9 @@
 (ns org.replikativ.spindel.tests.dom.batch-cljs-test
-  "CB2 (phase-d addendum §3.8.9): on CLJS a bare swap! on a world that is
-   not inline goes through host-call!, which enqueues the item and then
-   throws because it did not run synchronously. The operation is already
-   queued: it applies once, and a retry would apply it twice. In a `batch`
-   the nested swap! runs in the item: once, no throw. CB10 on CLJS: after
+  "CB2 (phase-d addendum §3.8.9, 0.2 API cut §2.4): on CLJS a bare swap! on
+   a world that is not inline goes through host-call!, which refuses before
+   submission (:not-synchronous): the swap never applies, so a retry in a
+   body or item is safe. In a `batch` the nested swap! runs in the item:
+   once, no throw. CB10 on CLJS: after
    an inline throw the propagation comes in a later macrotask."
   (:require [cljs.test :refer-macros [deftest is async]]
             [org.replikativ.spindel.core :as core :refer [spin track]]
@@ -24,15 +24,15 @@
          (let [done (fx/guard-done done*)
                w (core/world {:inline? false})
                s (core/signal w 0)
-               thrown (try (swap! s inc) nil (catch :default e (ex-message e)))]
-           (is (re-find #"synchronously" (str thrown)) "a bare swap! throws after enqueueing")
+               thrown (try (swap! s inc) nil (catch :default e (:reason (ex-data e))))]
+           (is (= :not-synchronous thrown) "a bare swap! refuses before submission")
            (read-later s (fn [v]
-                           (is (= 1 v) "it applied once")
+                           (is (= 0 v) "it never applied")
                            (let [thrown (core/with-world w
                                           (try (batch (swap! s inc)) nil (catch :default e e)))]
                              (is (nil? thrown) "in a batch: no throw")
                              (read-later s (fn [v]
-                                             (is (= 2 v) "once")
+                                             (is (= 1 v) "once")
                                              (core/release-world! w)
                                              (done)))))))))
 

@@ -768,6 +768,118 @@
       (is (= 1 (:root (divergences (with-pre fork-at n)))) (str "body fork with pre-counter " n)))
     (is (= 1 (:root (divergences (with-pre host-at 16)))) "host fork with pre-counter 16")))
 
+;; ---------------------------------------------------------------------------
+;; The command decision (spindel 0.2 API cut §4.4, generator oracle/gen/samples-commands.clj): refusals of both
+;; replay classes. Row and world reasons (:final, :closed, :over-release, :kind) are model-checked refused items;
+;; handle-local reasons (:released-handle, :unbound, :lineage) are stamped `[:refused-local ...]` diagnostics that
+;; replay skips without re-syncing, checked by `check-handle-evidence` against the family's handle events.
+(def ^:private commands-sample (edn/read-string (slurp (str dir "log-sample-commands.edn"))))
+
+(deftest command-refusals-replay-in-two-classes
+  (let [{:keys [spec handle-events]} commands-sample
+        fam (o/replay-family spec :strict? true :logged-only? true)
+        refused (fn [k] (keep (fn [{:keys [item accepted reason]}] (when (false? accepted) [(first item) reason]))
+                              (:log (spec k))))]
+    (doseq [[k {:keys [res]}] fam]
+      (is (= [0 0 {}] ((juxt :n-divergences :resyncs :skipped) res)) (str (name k) ": no divergence, no re-sync")))
+    (is (= {:refused-local 2} (get-in fam [:root :res :diagnostics])))
+    (is (= {:refused-local 1} (get-in fam [:right :res :diagnostics])))
+    (is (= [[:deliver :final] [:close :closed] [:append :closed] [:release :over-release] [:deliver :kind]
+            [:refused-local :released-handle] [:refused-local :unbound]]
+           (refused :root)))
+    (is (= [[:refused-local :lineage]] (refused :right)))
+    (is (= [[:refused-local :lineage]] (refused :inst)) "a resumed write of a row made after the instance's cut")
+    (is (= [[:create-source-top nil] [:refused-local :unbound]] (refused :third)))
+    (is (= [[:refused-local :unbound]] (refused :child)))
+    (is (= :refused (get-in (last (filter #(= :refused-local (first (:item %))) (:log (:third spec)))) [:item 5 1]))
+        "the finalizer's write after the refused creation")
+    (is (some #(= :h-abort (first %)) handle-events) "a swap whose updater threw answers its probe by an abort")
+    (is (some #(and (= :h-fork (first %)) (= (:engine-id (:inst spec)) (second %))) handle-events)
+        "the instance's cuts are recorded")
+    (is (some :probe (:log (:root spec))) "accepted commands carry their probe fields")
+    (is (nil? (o/check-handle-evidence spec handle-events)))))
+
+(deftest an-alias-probed-before-its-own-binding-is-pending
+  ;; :child writes through an alias of a pending ref while root's drainer has bound the creation's handle but
+  ;; not yet the alias: the probe saw an unbound cell, judged by the alias's own binding
+  (let [{:keys [spec handle-events]} commands-sample
+        i (first (keep-indexed (fn [i e] (when (= :refused-local (first (:item e))) i)) (:log (:child spec))))
+        [_ _ reason hid s [creation state]] (:item (get-in spec [:child :log i]))
+        bind? #(and (= :h-bind (first %)) (= hid (second %)))
+        bound (fn [h] (some #(when (= [:h-bind h] (take 2 %)) (nth % 2)) handle-events))]
+    (is (= [:unbound :pending] [reason state]))
+    (is (not= hid creation) "probed through an alias")
+    (is (< (bound creation) s (bound hid)) "between its creation's binding and its own")
+    (is (nil? (o/check-handle-evidence spec handle-events)))
+    (is (= :unbound-pending (:event (o/check-handle-evidence spec (map #(if (bind? %) (assoc % 2 (dec s)) %) handle-events))))
+        "the alias bound before the probe")))
+
+(deftest command-handle-evidence-is-checked
+  (let [{:keys [spec handle-events]} commands-sample
+        root (vec (:log (:root spec)))
+        right (vec (:log (:right spec)))
+        idx (fn [l pred] (first (keep-indexed (fn [i e] (when (pred e) i)) l)))
+        local (fn [l reason] (idx l #(and (= :refused-local (first (:item %))) (= reason (nth (:item %) 2)))))
+        with (fn [k l] (assoc-in spec [k :log] l))
+        event (fn ([sp] (:event (o/check-handle-evidence sp handle-events)))
+                ([sp es] (:event (o/check-handle-evidence sp es))))
+        released (local root :released-handle)
+        [_ _ _ rhid rs] (:item (root released))
+        flip? #(and (= :h-release (first %)) (= rhid (second %)))
+        committed (idx root #(and (:probe %) (= :write (first (:item %)))))
+        [phid ps] (:probe (root committed))
+        unbound (local root :unbound)
+        [_ _ _ _ us] (:item (root unbound))
+        lineage (local right :lineage)
+        third (vec (:log (:third spec)))
+        refused-unbound (local third :unbound)
+        inst-id (:engine-id (:inst spec))
+        unused (inc (reduce max 0 (keep #(when (number? (second %)) (second %)) handle-events)))]
+    (is (nil? (o/check-handle-evidence spec handle-events)) "the recorded sample agrees")
+    (is (some #(and (= :h-release (first %)) (= phid (second %)) (> (nth % 2) ps)) handle-events)
+        "the sample's write was probed before its handle's release")
+    (testing "release ordering"
+      (is (= :released-handle (event spec (remove flip? handle-events))) "a released-handle refusal needs a flip")
+      (is (= :released-handle (event spec (map #(if (flip? %) (assoc % 2 (inc rs)) %) handle-events)))
+          "... below the probe's stamp")
+      (is (= :commit-after-release
+             (event spec (map #(if (and (= :h-release (first %)) (= phid (second %))) (assoc % 2 (dec ps)) %) handle-events)))))
+    (testing "the probe fields are required and checked against the records"
+      (is (= :probe-unanswered (event (with :root (update root committed dissoc :probe)))) "a deleted probe")
+      (is (= :probe-unknown (event (with :root (assoc-in root [committed :probe 0] unused)))) "an unused hid")
+      (is (= :binding (event (with :root (update-in root [committed :probe 2 0] inc)))) "a changed creator")
+      (is (= :binding (event (with :root (update-in root [committed :probe 2 1] inc)))) "a changed row"))
+    (testing "forged :unbound evidence"
+      (is (= :unbound-creation (event (with :root (assoc-in root [unbound :item 5 0] unused)))) "an unknown creation")
+      (is (= :unbound-pending (event spec (map #(if (and (= :h-bind (first %)) (= (first (nth (:item (root unbound)) 5)) (second %)))
+                                                  (assoc % 2 (dec us)) %)
+                                               handle-events)))
+          "bound before the refusal")
+      (is (= :unbound-refused (event (with :root (assoc-in root [unbound :item 5 1] :refused)))) "a forged refused creation")
+      (is (= :unbound-pending (event (with :third (assoc-in third [refused-unbound :item 5 1] :pending))))
+          "a refused creation relabeled :pending")
+      (is (= :unbound-refused (event spec (map #(if (= :h-refused (first %)) (assoc % 2 (inc (nth (:item (third refused-unbound)) 4))) %)
+                                               handle-events)))
+          "a refusal stamped after the probe"))
+    (testing "valid traces need their records"
+      (is (= :probe-unanswered (event spec (remove #(= :h-abort (first %)) handle-events))) "an updater abort")
+      (is (= :lineage-cuts (event spec (remove #(and (= :h-fork (first %)) (= inst-id (second %))) handle-events)))
+          "an instance's cuts"))
+    (testing "the release state at the probe's stamp"
+      (let [[_ _ _ lhid ls] (:item (right lineage))]
+        (is (= :refused-after-release (event spec (cons [:h-release lhid (dec ls)] handle-events)))
+            "a :lineage refusal after the handle's flip")))
+    (testing "forged :lineage evidence"
+      (is (= :lineage-family (event (with :right (update-in right [lineage :item 5 0] inc)))) "unequal family IDs")
+      (is (= :lineage-cuts (event (with :right (assoc-in right [lineage :item 5 4] [[9 1000]])))) "altered fork cuts")
+      (is (= :lineage-cuts (event spec (map #(if (= :h-fork (first %)) (assoc % 2 [[1 1000]]) %) handle-events)))
+          "cuts that disagree with the fork record")
+      (is (= :lineage-row (event (with :right (-> right
+                                                  (assoc-in [lineage :item 1 1] 1000)
+                                                  (assoc-in [lineage :item 5 3] 1000)))))
+          "a forged row, in the item and the evidence")
+      (is (= :lineage-item (event (with :right (assoc-in right [lineage :item 1 1] 1000)))) "an item naming another row"))))
+
 (deftest refusal-sample-shapes
   (let [refused (fn [n] (mapv :item (filter #(false? (:accepted %)) (log n))))]
     (is (= [:write :spawn-top :create-comp-top :deliver :post :release :append :close :cancel :unpin :handle-drop]

@@ -95,7 +95,8 @@
 
 (deftest test-over-release-error
   (let [s (core/semaphore 2)]
-    (is (= :over-release (:reason (try (core/release-permit! s) nil (catch Exception e (ex-data e))))))))
+    (is (false? (core/release-permit! s)) "an over-release is an ordinary refusal (Q9)")
+    (is (= 2 (core/permits s)))))
 
 (deftest test-create-with-zero-permits
   ;; The runtime refuses with ex-info (the old :pre raised AssertionError)
