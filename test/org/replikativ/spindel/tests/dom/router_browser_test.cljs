@@ -75,7 +75,7 @@
             (is (= (inc initial-length) (.-length history)))
             (is (= "/about" (.-pathname (.-location win))))
             (is (= (vec (repeat 13 "/")) @calls) "caller runs first and exactly once per click")
-            (finally ((:unmount! ctl))))))
+            (finally (render/unmount! ctl)))))
       (finally
         (core/release-world! w)
         (.close win)

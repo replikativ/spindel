@@ -18,27 +18,27 @@
    (fn [env]
      (let [s (core/signal 1)
            root (spin (el/div (str (iv/get-new (track s)))))
-           {:keys [state] :as ctl} (fx/render! env root)]
-       (render/on-revision state 2 (fn [_]
-                                     ((:unmount! ctl))
-                                     (throw (ex-info "a throwing waiter" {}))))
+           ctl (fx/render! env root)]
+       (render/on-revision ctl 2 (fn [_]
+                                   (render/unmount! ctl)
+                                   (throw (ex-info "a throwing waiter" {}))))
        (fx/write! env s 2)
-       (is (= :unmounted (render/phase state)) "the held unmount ran")
-       (is (not (:busy @state)))
-       (is (empty? (fx/leftovers env state)))
+       (is (= :unmounted (render/phase ctl)) "the held unmount ran")
+       (is (not (:busy @(.-state ctl))))
+       (is (empty? (fx/leftovers env ctl)))
        (fx/violations)))))
 
 (deftest a-throwing-waiter-at-teardown
   (fx/each-world
    (fn [env]
      (let [root (spin (el/div "x"))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            seen (atom [])]
-       (render/on-revision state 10 (fn [x] (swap! seen conj [:first x]) (throw (ex-info "first" {}))))
-       (render/on-revision state 10 (fn [x] (swap! seen conj [:second x])))
+       (render/on-revision ctl 10 (fn [x] (swap! seen conj [:first x]) (throw (ex-info "first" {}))))
+       (render/on-revision ctl 10 (fn [x] (swap! seen conj [:second x])))
        (fx/unmount! env ctl)
        (is (= [[:first ::render/unmounted] [:second ::render/unmounted]] @seen))
-       (is (empty? (fx/leftovers env state)))
+       (is (empty? (fx/leftovers env ctl)))
        (fx/violations)))))
 
 (deftest a-throwing-waiter-on-a-bump-does-not-starve-the-next
@@ -46,12 +46,12 @@
    (fn [env]
      (let [s (core/signal 1)
            root (spin (el/div (str (iv/get-new (track s)))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            seen (atom [])]
-       (render/on-revision state 2 (fn [_] (swap! seen conj :first) (throw (ex-info "first" {}))))
-       (render/on-revision state 2 (fn [_] (swap! seen conj :second)))
+       (render/on-revision ctl 2 (fn [_] (swap! seen conj :first) (throw (ex-info "first" {}))))
+       (render/on-revision ctl 2 (fn [_] (swap! seen conj :second)))
        (fx/write! env s 2)
        (is (= [:first :second] @seen))
-       (is (= :mounted (render/phase state)))
+       (is (= :mounted (render/phase ctl)))
        (fx/unmount! env ctl)
        (fx/violations)))))

@@ -214,9 +214,9 @@
            root (spin (let [{:keys [name]} (iv/get-new (track (:signal r)))]
                         (el/nav (link r :about {} {:class "nav"} "About")
                                 (el/span (str name)))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            d (:discharge (:mock env))
-           a-el (get @(:elements (:mock env)) (:addr (first (:children (render/committed state)))))]
+           a-el (get @(:elements (:mock env)) (:addr (first (:children (render/committed ctl)))))]
        (is (= [[:nav {} [:a {:class "nav" :href "/about"} "About"] [:span {} ":home"]]]
               (mock/dom d :container)))
        ((get (mock/attrs-of d a-el) :on-click) #?(:clj {} :cljs #js {:preventDefault (fn [])}))
@@ -224,7 +224,7 @@
        (is (= [[:nav {} [:a {:class "nav" :href "/about"} "About"] [:span {} ":about"]]]
               (mock/dom d :container)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest percent-encoded-route-data-round-trips
   (let [routes (router/compile-routes [["/users/:id" :user] ["/files/*path" :files]

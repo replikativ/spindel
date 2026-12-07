@@ -72,17 +72,17 @@
                         (el/div {:class "columns-container"}
                                 (el/span {:class "t"} (str t))
                                 (ifor-each :id cs render-column))))
-           {:keys [state] :as ctl} (fx/render! env root)
-           r1 (class-addrs (render/committed state))
+           ctl (fx/render! env root)
+           r1 (class-addrs (render/committed ctl))
            kids (container-children d)
-           rev (render/revision state)
+           rev (render/revision ctl)
            column-before @column-runs
            root-before @root-runs]
        (is (= {"col-1" 1 "col-2" 1} column-before))
        (reset! log [])
        (fx/write! env trigger 1)
-       (let [r2 (class-addrs (render/committed state))]
-         (is (< rev (render/revision state)) "the parent's rerun is committed")
+       (let [r2 (class-addrs (render/committed ctl))]
+         (is (< rev (render/revision ctl)) "the parent's rerun is committed")
          (is (= 1 (- @root-runs root-before)) "the parent reruns once")
          (is (= {} (delta @column-runs column-before)) "the columns are readopted by key, not run")
          (doseq [cls ["columns-container" "t" "column-col-1" "column-col-2"]]
@@ -96,17 +96,17 @@
        (is (= kids (container-children d)) "the same children: nothing recreated")
        (is (empty? (filter #(= :create-element (:op %)) @log)) "no element is created")
        (testing "the columns swap places: each keeps its address and element, none runs"
-         (let [r1 (class-addrs (render/committed state))
+         (let [r1 (class-addrs (render/committed ctl))
                [t c1 c2] (container-children d)
                column-before @column-runs]
            (reset! log [])
            (fx/write! env cols (vec (reverse columns)))
-           (is (= r1 (class-addrs (render/committed state))))
+           (is (= r1 (class-addrs (render/committed ctl))))
            (is (= [t c2 c1] (container-children d)))
            (is (= {} (delta @column-runs column-before)) "the columns are readopted by key, not run")
            (is (empty? (filter #(= :create-element (:op %)) @log)) "no element is created")))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest an-item-keeps-its-address-when-a-deep-track-escalates
   (fx/each-world
@@ -131,8 +131,8 @@
            root-runs (atom 0)
            root (spin (swap! root-runs inc)
                       (el/div {:class "columns-container"} (ifor-each :id columns render-column)))
-           {:keys [state] :as ctl} (fx/render! env root)
-           r1 (class-addrs (render/committed state))
+           ctl (fx/render! env root)
+           r1 (class-addrs (render/committed ctl))
            kids (container-children d)
            inner-before @inner-runs
            column-before @column-runs
@@ -140,7 +140,7 @@
        (is (= {"col-1" 1 "col-2" 1} inner-before column-before))
        (reset! log [])
        (fx/write! env trigger 1)
-       (let [r2 (class-addrs (render/committed state))]
+       (let [r2 (class-addrs (render/committed ctl))]
          (is (= {"col-1" 1 "col-2" 1} (delta @inner-runs inner-before)) "each inner computation reruns once")
          (is (= {} (delta @column-runs column-before)) "the columns resume at their awaits")
          (is (pos? (- @root-runs root-before)) "the list restarts from its body")
@@ -154,4 +154,4 @@
        (is (= kids (container-children d)) "the same children: nothing recreated")
        (is (empty? (filter #(= :create-element (:op %)) @log)) "no element is created")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

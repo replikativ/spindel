@@ -51,7 +51,7 @@
            [a b c :as xs] [{:id "a"} {:id "b"} {:id "c"}]
            items (core/signal xs)
            root (spin (el/ul {:class "items"} (ifor-each :id (track items) render-fn)))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            uls (filterv #(and (= :create-element (:op %)) (= :ul (:tag %))) @log)
            ul (:id (first uls))
            lis (mock/children d ul)]
@@ -88,4 +88,4 @@
            (is (= {"a" 1 "b" 1 "c" 1} (delta @runs runs-before)) "the tick reruns every inner computation once")
            (is (= {} (delta @calls calls-before)) "neither the reverse nor the tick reruns an item body")))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

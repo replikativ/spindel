@@ -98,7 +98,7 @@
            items (core/signal [{:id "a"} {:id "b"}])
            region (core/signal :none)
            ys (core/signal ["x" "y"])
-           {:keys [state] :as ctl} (fx/render! env (root mid items region ys))
+           ctl (fx/render! env (root mid items region ys))
            h1 [:h1 "head"] p [:p "mid"] aside [:aside "mid"] foot [:footer "foot"]
            li (fn [id] [:li id]) em (fn [id] [:em id]) b (fn [z] [:b z])
            s0 (into {} (children d))
@@ -166,7 +166,7 @@
                        [[:insert-child 3]]
                        [h1 (li "c") (em "b") [:h2 "other"] foot])))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; move-child!: the same node lands at `to`, in both directions

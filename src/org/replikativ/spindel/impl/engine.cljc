@@ -155,7 +155,7 @@
 
 #?(:clj (def ^:no-doc ^ThreadLocal ctx-tl (ThreadLocal.))
    ;; slot 3 (CLJS): the running slice's outer values of the vars it binds
-   :cljs (def ^:no-doc ctx-cell (doto (object-array 8) (aset 2 0))))
+   :cljs (def ^:no-doc ctx-cell (doto (object-array 9) (aset 2 0) (aset 8 0))))
 
 ;; JVM: the hot leaf helpers below carry `:inline`, so their call sites
 ;; compile to the body instead of a Var deref and an IFn call (tiered C1 code
@@ -165,7 +165,7 @@
 #?(:clj (defn ^:no-doc ctx-init!
           "The thread's execution context, made on its first use."
           ^objects []
-          (let [c (object-array 8)] (aset c 2 (num 0)) (.set ctx-tl c) c)))
+          (let [c (object-array 9)] (aset c 2 (num 0)) (aset c 8 (num 0)) (.set ctx-tl c) c)))
 
 #?(:clj (defn- ctx-form []
           (let [c (gensym "c")]
@@ -177,6 +177,8 @@
 ;; slot 6: [world run] pairs for slices interrupted by a watch or entry
 ;; into another world on this thread (D0)
 ;; slot 7: the depth-first await worklist on this thread, scoped to its world
+;; slot 8: the dispatch depth: how many engine-invoked user functions this
+;; thread is inside (`dispatching`, §5.0)
 (defn- ctx #?(:clj {:inline (fn [] (ctx-form))})
   ^objects []
   #?(:clj (let [c (.get ctx-tl)]
@@ -212,6 +214,16 @@
   (let [saved [prev (aget c 6)]]
     (remember-slice! c prev)
     saved))
+
+(defn ^:no-doc dispatching
+  "Calls `(f)`, user code the engine invokes, inside engine dispatch (§5.0):
+   the thread's dispatch depth is raised for the call and restored to its
+   previous value however it ends. Code that runs synchronously inside it
+   (a direct executor's task, a synchronous host call) inherits it."
+  [f]
+  (let [c (ctx) prev (aget c 8)]
+    (aset c 8 (#?(:clj num :cljs identity) (inc (long prev))))
+    (try (f) (finally (aset c 8 prev)))))
 
 (defn- processing-world*
   ;; Engine call sites only: the public `processing-world` stays an ordinary
@@ -2879,6 +2891,13 @@
 
 (defn ^:no-doc require-body! []
   (prohibit-initializer-reentry!)
+  (when-let [refusal (finalizer-refusal)] (throw refusal)))
+
+(defn ^:no-doc refuse-in-finalizer!
+  "Throws the :finalizer refusal when this thread runs a lexical finalizer
+   (the domain check of a host operation on another world, made before
+   anything else)."
+  []
   (when-let [refusal (finalizer-refusal)] (throw refusal)))
 
 (defn ^:no-doc guard-catch!
@@ -5988,7 +6007,7 @@
           (dotimes [i (acount cs)]
             (let [x (anth cs i)]
               (when (fn? x)
-                (try (x)
+                (try (dispatching x)
                      (catch #?(:clj Throwable :cljs :default) t (report! "after-gate action" t))))))))))
 
 (defn- unlock-gate!
@@ -7433,17 +7452,27 @@
   []
   (when-let [c (processing-world*)] (hs/held? (g c rw/W-LOCK))))
 
-(defn- deliver-at-registration!
-  "Spec §5.0: a user callback or hook `f` (no arguments) that is due when
-   it is registered. On a thread holding a gate it is an after-gate action
-   of the innermost enclosing gate (an `EngineAfter` stays in the engine
-   lane), never run under that gate; otherwise it runs now, synchronously
-   on the registering thread. Every immediate delivery of a registration
-   goes through here."
+(defn ^:no-doc in-dispatch?
+  "Whether this thread is inside engine dispatch (§5.0): it holds a gate,
+   or runs user code the engine invoked (an after-gate action, a callback,
+   an op start, a cancel hook, a cleanup withdrawal, or code running
+   synchronously inside one). Such a thread is not a synchronous caller:
+   it must not wait for host progress."
+  []
+  (boolean (or (holding-gate?) (pos? (long (aget (ctx) 8))))))
+
+(defn ^:no-doc after-gate!
+  "Runs user code `f` (no arguments) outside any gate: on a thread holding
+   a gate it is an after-gate action of the innermost enclosing gate (an
+   `EngineAfter` stays in the engine lane), never run under that gate;
+   otherwise it runs now, synchronously on the calling thread, inside
+   engine dispatch (`dispatching`). Spec §5.0: every immediate delivery of
+   a registration (a user callback or hook due when it is registered) goes
+   through here."
   [f]
   (if (holding-gate?)
     (aadd! (g (processing-world*) rw/W-AFTER) f)
-    (f)))
+    (dispatching f)))
 
 (def ^:private census-row-kinds
   {rw/T-SCOPE :scope
@@ -8504,7 +8533,7 @@
   "Runs the cancel hook `f` of the op `c`: its pending count ends however
    the hook or its report ends."
   [^objects c f]
-  (try (f)
+  (try (dispatching f)
        (catch #?(:clj Throwable :cljs :default) t (report! "await-op cancel hook" t))
        (finally
          (rw/locking-row c (aset c 5 (#?(:clj num :cljs identity) (dec (long (aget c 5))))))
@@ -8537,7 +8566,7 @@
                                (do (aset c 5 (#?(:clj num :cljs identity) (inc (long (aget c 5))))) true)
                                (do (aset c 4 (conj (aget c 4) f)) false)))]
     ;; counted pending (above) until it has run, also when deferred
-    (when now? (deliver-at-registration! #(op-run-hook! c f)))
+    (when now? (after-gate! #(op-run-hook! c f)))
     nil))
 
 (defn- op-cancel!
@@ -8591,11 +8620,11 @@
                                      #?(:clj (let [prev (clojure.lang.Var/getThreadBindingFrame)]
                                                (clojure.lang.Var/resetThreadBindingFrame frame)
                                                (try (push-thread-bindings {#'*op-ctl* c #'*world* w})
-                                                    (try (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))
+                                                    (try (dispatching #(op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true))))
                                                          (finally (pop-thread-bindings)))
                                                     (finally (clojure.lang.Var/resetThreadBindingFrame prev))))
                                         :cljs (binding [*op-ctl* c *world* w]
-                                                (op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true)))))
+                                                (dispatching #(op (fn [v] (op-settle! c v false)) (fn [e] (op-settle! c e true))))))
                                      (catch #?(:clj Throwable :cljs :default) t (op-settle! c t true))
                                      (finally (rw/locking-row c (aset c 3 true)))))
                                  (finally (op-finish! c))))]
@@ -9018,7 +9047,7 @@
       ;; its world completed (and let go of its handles): every task in it
       ;; is. Delivered at registration, claimed as every delivery path is
       ;; (§4.3)
-      (do (deliver-at-registration! (sub-after live cb))
+      (do (after-gate! (sub-after live cb))
           (fn [] (hs/flag-set! live false) nil))
       (on-joined* w h live cb))))
 
@@ -10072,7 +10101,7 @@
       (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
             ;; the engine's own subscriber (a close join) is engine work
             notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
-        (deliver-at-registration! notify)))
+        (after-gate! notify)))
     (close-withdrawal state live)))
 
 (defn ^:no-doc observe-close!
@@ -10205,7 +10234,7 @@
   [register enqueue]
   (let [claim (clojure.core/atom {:registering true :enqueue enqueue})
         dispatch (fn [send result detach]
-                   (when detach (isolated! "cleanup withdrawal" detach))
+                   (when detach (isolated! "cleanup withdrawal" #(dispatching detach)))
                    (send result))
         settle (fn [result]
                  (let [[prior _] (swap-vals! claim

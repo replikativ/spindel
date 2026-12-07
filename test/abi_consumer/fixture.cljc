@@ -83,7 +83,7 @@
 
 (defn view
   "A root using the DOM macros, rendered in world `w` through the headless
-   adapter; returns `[mock signal ctl]`."
+   adapter; returns `[mock signal mount]`."
   [w]
   (core/with-world w
     (let [rows (core/signal w [{:id 1 :t "a"} {:id 2 :t "b"}])
@@ -96,8 +96,8 @@
                              (foreign-node {:tag :pre :on-mount (fn [_] nil) :on-unmount (fn [_] nil)})
                              (router/link r :about {} "About")))
           mock (setup/mock)
-          ctl (render/render! :container root (:discharge mock) {:world w})]
-      [mock rows ctl])))
+          mount (render/render! :container root (:discharge mock) {:world w})]
+      [mock rows mount])))
 
 (defn batched!
   "Two writes in one render batch of world `w`."

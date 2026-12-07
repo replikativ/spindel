@@ -115,11 +115,11 @@
          (fn []
            (let [fetches (fetches-for [1 2 3])
                  query (core/signal 1)
-                 {:keys [state] :as ctl} (fx/render! env (region query fetches per-query-timer))]
+                 ctl (fx/render! env (region query fetches per-query-timer))]
              (testing "first load: nothing, then the fallback at the delay, then the content"
-               (is (= 0 (render/revision state)) "the region waits: nothing to commit")
+               (is (= 0 (render/revision ctl)) "the region waits: nothing to commit")
                (advance! env clock (dec delay-ms))
-               (is (= 0 (render/revision state)) "not before the delay")
+               (is (= 0 (render/revision ctl)) "not before the delay")
                (advance! env clock 1)
                (is (= "loading" (region-text env)) "the fallback at the delay")
                (core/deliver! (fetches 1) "!")
@@ -146,7 +146,7 @@
                (fx/settle! env)
                (is (= "content 3!" (region-text env))))
              (fx/unmount! env ctl)
-             (is (empty? (fx/leftovers env state))))))))))
+             (is (empty? (fx/leftovers env ctl))))))))))
 
 (deftest a-timer-with-unchanged-captures-wins-every-later-wait
   (fx/each-world
@@ -157,7 +157,7 @@
          (fn []
            (let [fetches (fetches-for [1 2])
                  query (core/signal 1)
-                 {:keys [state] :as ctl} (fx/render! env (region query fetches shared-timer))]
+                 ctl (fx/render! env (region query fetches shared-timer))]
              (advance! env clock delay-ms)
              (is (= "loading" (region-text env)))
              (core/deliver! (fetches 1) "!")
@@ -171,7 +171,7 @@
              (fx/settle! env)
              (is (= "content 2!" (region-text env)))
              (fx/unmount! env ctl)
-             (is (empty? (fx/leftovers env state))))))))))
+             (is (empty? (fx/leftovers env ctl))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Integration, on the real timer: only scheduling-independent assertions
@@ -192,10 +192,10 @@
      (let [fetches (fetches-for [1])
            query (core/signal 1)
            t0 (System/nanoTime)                ; before the render arms the timer
-           {:keys [state] :as ctl} (fx/render! env (region query fetches per-query-timer))]
+           ctl (fx/render! env (region query fetches per-query-timer))]
        (is (wait-until env #(= "loading" (region-text env))))
        (is (>= (quot (- (System/nanoTime) t0) 1000000) delay-ms) "no earlier than the delay")
        (core/deliver! (fetches 1) "!")
        (is (wait-until env #(= "content 1!" (region-text env))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

@@ -72,4 +72,4 @@
                 (render/render! (.getElementById js/document "app")
                                 (make-app-spin content (atom nil))
                                 (browser/make-dom-discharge js/document)))]
-      (reset! cleanup (fn [] ((:unmount! ctl)) (core/release-world! world))))))
+      (reset! cleanup (fn [] (render/unmount! ctl) (core/release-world! world))))))

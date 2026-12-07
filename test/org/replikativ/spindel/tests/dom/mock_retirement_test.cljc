@@ -21,14 +21,14 @@
            show (core/signal true)
            root (spin (el/div (when (iv/get-new (track show))
                                 (el/button {:on-click (fn [_] nil)} (el/b "a")))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            before (mock/live-state d)]
        (fx/write! env show false)
        (let [after (mock/live-state d)]
          (is (< (:nodes after) (:nodes before)) "the button, its bold child and text are gone from the model")
          (is (zero? (:attrs after)) "no handler is held"))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest unmount-leaves-no-live-model-and-keeps-the-log
   (fx/each-world
@@ -36,11 +36,11 @@
      (let [d (:discharge (:mock env))
            root (spin (el/div (el/button {:on-click (fn [_] nil)} "a")
                               (el/input {:value "x" :on-input (fn [_] nil)})))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (fx/unmount! env ctl)
        (is (= {:nodes 0 :attrs 0 :props 0 :kids 0 :parent 0} (mock/live-state d)))
        (is (seq @(:log (:mock env))) "the operation log is history, kept")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 #?(:clj
    (deftest a-kept-control-object-holds-no-handler
@@ -60,4 +60,4 @@
            (verify/gc-settle! (:w env))
            (let [gone? (nil? (.get weak))]
              (is gone? "the handler is collectable while the control object and its mock are kept"))
-           (is (= :unmounted (render/phase (:state ctl)))))))))
+           (is (= :unmounted (render/phase ctl))))))))

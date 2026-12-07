@@ -181,5 +181,5 @@
                           (.removeEventListener controls "click" handler)
                           (remove-watch log ::panel)
                           (reset! pending? false)
-                          ((:unmount! ctl))
+                          (render/unmount! ctl)
                           (core/release-world! world)))))))

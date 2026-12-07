@@ -46,23 +46,23 @@
            runs (atom {})
            root (spin (el/ul (ifor-each :id (track items)
                                         (fn [x] (swap! runs update (:id x) (fnil inc 0)) (row x)))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (is (= [(into [:ul {}] (lis ["a" "b"]))] (dom env)))
        (is (= {1 1 2 1} @runs))
-       (let [fragment (first (:slots (render/committed state)))
-             [la lb] (:children (render/committed state))]
+       (let [fragment (first (:slots (render/committed ctl)))
+             [la lb] (:children (render/committed ctl))]
          (is (= [1 2] (:keys (:value fragment))) "the fragment carries the item keys")
          (is (some? (:addr (:value fragment))))
          (is (not= (:addr la) (:addr lb)) "each item's root has its own address"))
        (testing "reverse: no item runs, no element created, the same item addresses"
          (let [before @runs
-               addrs-before (set (map :addr (:children (render/committed state))))]
+               addrs-before (set (map :addr (:children (render/committed ctl))))]
            (clear-ops! env)
            (fx/write! env items [b a])
            (is (= [(into [:ul {}] (lis ["b" "a"]))] (dom env)))
            (is (= {} (delta @runs before)))
            (is (empty? (created env)))
-           (is (= addrs-before (set (map :addr (:children (render/committed state))))))))
+           (is (= addrs-before (set (map :addr (:children (render/committed ctl))))))))
        (testing "insert at the head: one item runs, one li is created"
          (let [before @runs]
            (clear-ops! env)
@@ -71,7 +71,7 @@
            (is (= {3 1} (delta @runs before)))
            (is (= [:li] (mapv :tag (created env))))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- error-of
   "The ex-data :type of `h`'s error result, or ::none."
@@ -104,12 +104,12 @@
    (fn [env]
      (let [items (core/signal [{:id 1 :v "a"} {:id 2 :v "b"}])
            root (spin (el/ul (ifor-each :id (track items) card)))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (is (= [[:ul {} [:li {:class "card"} "a"] [:li {:class "card"} "b"]]] (dom env)))
        (fx/write! env items [{:id 2 :v "b"} {:id 1 :v "A"}])
        (is (= [[:ul {} [:li {:class "card"} "b"] [:li {:class "card"} "A"]]] (dom env)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest a-literal-render-fn-may-await
   (fx/each-world
@@ -120,13 +120,13 @@
                                         (fn [{:keys [v]}]
                                           (let [suffix (await d)]
                                             (el/li (str v suffix)))))))
-           {:keys [state] :as ctl} (fx/render! env root)]
-       (is (= 0 (render/revision state)) "the items wait for the deferred")
+           ctl (fx/render! env root)]
+       (is (= 0 (render/revision ctl)) "the items wait for the deferred")
        (core/deliver! d "!")
        (fx/settle! env)
        (is (= [[:ul {} [:li {} "a!"] [:li {} "b!"]]] (dom env)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest an-item-that-reruns-on-its-own-is-readopted-by-key
   ;; an item that tracks a source reruns on its own; the list's await-all
@@ -143,14 +143,14 @@
                                           (swap! runs update id (fnil inc 0))
                                           (let [s (iv/get-new (track sel))]
                                             (el/li {:class (if (= s id) "sel" "")} v))))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (is (= [[:ul {} [:li {:class "sel"} "a"] [:li {:class ""} "b"]]] (dom env)))
        (let [before @runs]
          (fx/write! env sel 2)
          (is (= [[:ul {} [:li {:class ""} "a"] [:li {:class "sel"} "b"]]] (dom env)))
          (is (= {} (delta @runs before)) "each item resumes at its track, after the counter"))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Instances: one ifor-each site expanded twice in one run (through a
@@ -175,11 +175,11 @@
            runs (atom {})
            root (spin (let [xa (track as) xb (track bs)]
                         (el/div (tagged-list xa runs :a) (tagged-list xb runs :b))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (is (= {[:a 1] 1 [:a 2] 1 [:b 1] 1 [:b 2] 1} @runs))
        (let [before @runs]
          (fx/write! env as [a2])
          (is (= [[:div {} [:ul {} [:li {} ":a2"]] [:ul {} [:li {} ":b1"] [:li {} ":b2"]]]] (dom env)))
          (is (= {} (delta @runs before)) "list b's item 1 does not take list a's place"))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

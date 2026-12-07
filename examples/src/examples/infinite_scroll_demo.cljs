@@ -146,5 +146,5 @@
       (reset! cleanup (fn []
                         (.removeEventListener js/document "click" click!)
                         (.removeEventListener container "scroll" scroll!)
-                        ((:unmount! ctl))
+                        (render/unmount! ctl)
                         (core/release-world! world))))))

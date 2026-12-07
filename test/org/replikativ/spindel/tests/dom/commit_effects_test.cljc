@@ -93,14 +93,14 @@
   (mapv :kind (fx/violations)))
 
 (defn- mount
-  "Renders `(tree c opts)` and returns [c state ctl]; with a :gate, opens it
-   after storing the control map in (:ctl opts), a volatile."
+  "Renders `(tree c opts)` and returns [c mount]; with a :gate, opens it
+   after storing the mount in (:ctl opts), a volatile."
   [env opts]
   (let [c (or (:c opts) (ctx env))
-        {:keys [state] :as ctl} (fx/render! env (tree c opts))]
+        ctl (fx/render! env (tree c opts))]
     (when-let [v (:ctl opts)] (vreset! v ctl))
     (when-let [g (:gate opts)] (core/deliver! g true) (fx/settle! env))
-    [c state ctl]))
+    [c ctl]))
 
 (def ^:private initial-sync
   [[:ref :A :setup] [:ref :B0 :setup] [:ref :P :setup]
@@ -116,7 +116,7 @@
   (fx/each-world
    (fn [env]
      (let [sb (core/signal 0)
-           [c state ctl] (mount env {:sb sb})]
+           [c ctl] (mount env {:sb sb})]
        (is (= initial-sync @(:log c)) "refs, then on-commit, post-order")
        (is (= 1 (mock/deferred-count (:d c))) "one deferred flush is scheduled")
        (let [n (mark c)]
@@ -124,13 +124,13 @@
          (is (= initial-deferred (since c n))))
        (fx/unmount! env ctl)
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest ce2-a-rerun-of-b
   (fx/each-world
    (fn [env]
      (let [sb (core/signal 0)
-           [c state ctl] (mount env {:sb sb})
+           [c ctl] (mount env {:sb sb})
            _ (fx/run-deferred! env)
            n (mark c)
            m (count @(:log (:mock env)))]
@@ -144,7 +144,7 @@
          (is (= [[:def :B1 :setup]] (since c n))))
        (fx/unmount! env ctl)
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest ce3-an-unrelated-rerun-runs-no-effect
   (fx/each-world
@@ -153,13 +153,13 @@
            u (core/signal 0)
            other (spin (inc (iv/get-new (track u))))
            _ (core/observe! other (fn [_ _]))
-           [c state ctl] (mount env {:sb sb})
+           [c ctl] (mount env {:sb sb})
            _ (fx/run-deferred! env)
            n (mark c)]
        (fx/write! env u 1)
        (fx/run-deferred! env)
        (is (= [] (since c n)))
-       (is (= 1 (render/revision state)))
+       (is (= 1 (render/revision ctl)))
        (fx/unmount! env ctl)
        (is (balanced? c))))))
 
@@ -168,7 +168,7 @@
    (fn [env]
      (let [sb (core/signal 0)
            show (core/signal true)
-           [c state ctl] (mount env {:sb sb :show show})
+           [c ctl] (mount env {:sb sb :show show})
            _ (fx/run-deferred! env)
            n (mark c)]
        (fx/write! env show false)
@@ -177,7 +177,7 @@
                [:ref :P :cleanup] [:ref :B0 :cleanup] [:ref :A :cleanup]]
               (since c n)))
        (is (empty? @(:detached c)) "each cleanup ran while its element was attached")
-       (is (empty? (render/ledger state)))
+       (is (empty? (render/ledger ctl)))
        (fx/unmount! env ctl)
        (is (balanced? c))))))
 
@@ -192,12 +192,12 @@
            root (spin (let [t (iv/get-new (track tag))]
                         (let [h (hooks c t)]
                           (el/section (el/element t {:ref (:ref h) :on-commit (:on-commit h) :on-commit-deferred (:on-commit-deferred h)} "x")))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            _ (fx/run-deferred! env)
-           addr (:addr (first (:children (render/committed state))))
+           addr (:addr (first (:children (render/committed ctl))))
            n (mark c)]
        (fx/write! env tag :span)
-       (is (= addr (:addr (first (:children (render/committed state))))) "the same address")
+       (is (= addr (:addr (first (:children (render/committed ctl))))) "the same address")
        (is (= [[:def :div :cleanup] [:oc :div :cleanup] [:ref :div :cleanup]
                [:ref :span :setup] [:oc :span :setup]]
               (since c n))
@@ -219,14 +219,14 @@
                          (when sh (el/p {:ref (fn [_] (swap! seen conj [:returns v])
                                                 #(swap! seen conj [:cleanup v]))}
                                         "r")))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (fx/write! env s 2)
        (is (= [[:plain 1 true] [:returns 1]] @seen) "a surviving element's ref is not re-run")
        (fx/write! env show false)
        (is (= [[:plain 1 true] [:returns 1] [:plain 1 false] [:cleanup 1]] @seen)
            "(f nil) with the f that ran; a returned cleanup replaces it")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; CE7, CE8: requests from on-commit setups
@@ -235,33 +235,33 @@
   (fx/each-world
    (fn [env]
      (let [ctl (volatile! nil)
-           [c state] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
-                                 :extra {:A {:on-commit (fn [_] ((:unmount! @ctl)))}}})]
+           [c] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
+                           :extra {:A {:on-commit (fn [_] (render/unmount! @ctl))}}})]
        (fx/run-deferred! env)
-       (is (= :unmounted (render/phase state)))
+       (is (= :unmounted (render/phase @ctl)))
        (is (= [[:ref :A :setup] [:ref :B0 :setup] [:ref :P :setup] [:oc :A :setup]
                [:oc :A :cleanup] [:ref :P :cleanup] [:ref :B0 :cleanup] [:ref :A :cleanup]]
               @(:log c))
            "B's and P's on-commit and every deferred setup never run; the teardown claims the rest")
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env @ctl)))))))
 
 (deftest ce8-stop-from-an-on-commit-setup
   (fx/each-world
    (fn [env]
      (let [ctl (volatile! nil)
            sb (core/signal 0)
-           [c state] (mount env {:sb sb :gate (core/deferred) :ctl ctl
-                                 :extra {:A {:on-commit (fn [_] ((:stop! @ctl)))}}})]
+           [c] (mount env {:sb sb :gate (core/deferred) :ctl ctl
+                           :extra {:A {:on-commit (fn [_] (render/stop! @ctl))}}})]
        (is (= initial-sync @(:log c)) "everything runs")
-       (is (= :stopped (render/phase state)))
+       (is (= :stopped (render/phase @ctl)))
        (fx/run-deferred! env)
        (is (= (into initial-sync initial-deferred) @(:log c)) "the pending deferred flush still runs")
        (fx/write! env sb 1)
-       (is (= 1 (render/revision state)) "no later commit")
+       (is (= 1 (render/revision @ctl)) "no later commit")
        (fx/unmount! env @ctl)
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env @ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; CE9: a DOM failure in a commit that also removes a subtree
@@ -276,27 +276,27 @@
                           (el/section (when (= p 1) (el/div {:ref (:ref hx) :on-commit (:on-commit hx) :on-commit-deferred (:on-commit-deferred hx)} "x"))
                                       (el/div {:ref (:ref hq) :on-commit (:on-commit hq) :on-commit-deferred (:on-commit-deferred hq)} "q")
                                       (when (= p 2) (el/article {:ref (:ref hy) :on-commit (:on-commit hy) :on-commit-deferred (:on-commit-deferred hy)} "y"))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            _ (fx/run-deferred! env)
            n (mark c)]
        (mock/fail-when! (:d c) (fn [op] (and (= :insert-child (:op op)) (= :article (:child-tag op)))))
        (fx/write! env ph 2)
-       (is (= :failed (render/phase state)))
+       (is (= :failed (render/phase ctl)))
        (is (= [[:def :X :cleanup] [:oc :X :cleanup] [:ref :X :cleanup]
                [:def :Q :cleanup] [:oc :Q :cleanup] [:ref :Q :cleanup]]
               (since c n))
            "X's pass ran before the throw; no new setup; the failure pass claims the rest once")
-       (is (empty? (render/ledger state)))
+       (is (empty? (render/ledger ctl)))
        (fx/run-deferred! env)
        (is (not-any? #(= :Y (second %)) @(:log c)) "no setup of the failed commit ran")
        (mock/fail-when! (:d c) nil)
        (fx/write! env ph 3)
-       (is (= :mounted (render/phase state)) "the next delivery remounts")
+       (is (= :mounted (render/phase ctl)) "the next delivery remounts")
        (is (= [[:ref :Q :setup] [:oc :Q :setup]] (subvec (since c n) 6)))
        (fx/run-deferred! env)
        (fx/unmount! env ctl)
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; CE10: effects that throw
@@ -305,19 +305,19 @@
   (fx/each-world
    (fn [env]
      (let [_ (fx/violations)
-           [c state ctl] (mount env {:sb (core/signal 0)
-                                     :extra {:A {:on-commit (fn [_] (throw (ex-info "setup" {})))}
-                                             :B {[:ref :cleanup] (fn [] (throw (ex-info "cleanup" {})))}}})]
+           [c ctl] (mount env {:sb (core/signal 0)
+                               :extra {:A {:on-commit (fn [_] (throw (ex-info "setup" {})))}
+                                       :B {[:ref :cleanup] (fn [] (throw (ex-info "cleanup" {})))}}})]
        (is (= [:effect-error] (errors)) "one effect error")
        (is (= initial-sync @(:log c)) "the other setups ran")
-       (is (= :mounted (render/phase state)))
-       (is (nil? (get-in (render/ledger state) [(-> (render/committed state) :children first :children first :addr) :on-commit]))
+       (is (= :mounted (render/phase ctl)))
+       (is (nil? (get-in (render/ledger ctl) [(-> (render/committed ctl) :children first :children first :addr) :on-commit]))
            "no claim for the throwing setup")
        (fx/run-deferred! env)
        (fx/unmount! env ctl)
        (is (= [:effect-error] (errors)) "the throwing cleanup is reported")
        (is (balanced? c #{[:oc :A]}) "the rest of the pass ran")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; CE11, CE12: effects that write
@@ -341,7 +341,7 @@
                                                 (swap! nested conj (not= r (render/revision @state))))))}
                                     (str x))))
                ctl (fx/render! env root)]
-           (vreset! state (:state ctl))
+           (vreset! state ctl)
            (core/deliver! gate true)
            (fx/settle! env)
            (when (= kind :on-commit-deferred)
@@ -381,7 +381,7 @@
    (fn [env]
      (let [sb (core/signal 0)
            show (core/signal true)
-           [c state ctl] (mount env {:sb sb :show show})
+           [c ctl] (mount env {:sb sb :show show})
            _ (fx/run-deferred! env)
            n (mark c)]
        (fx/write! env sb 1)
@@ -400,18 +400,18 @@
 (deftest ce14-deferred-setups-after-unmount
   (fx/each-world
    (fn [env]
-     (let [[c state ctl] (mount env {:sb (core/signal 0)})]
+     (let [[c ctl] (mount env {:sb (core/signal 0)})]
        (fx/unmount! env ctl)
        (fx/run-deferred! env)
        (is (not-any? #(= :def (first %)) @(:log c)) "nothing runs")
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest ce14b-a-replaced-deferred-entry-moves-to-the-end
   (fx/each-world
    (fn [env]
      (let [sb (core/signal 0)
-           [c state ctl] (mount env {:sb sb})
+           [c ctl] (mount env {:sb sb})
            n (mark c)]
        (fx/write! env sb 1)
        (let [n (+ n 2)]
@@ -427,8 +427,8 @@
   (fx/each-world
    (fn [env]
      (let [ctl (volatile! nil)
-           [c state] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
-                                 :extra {:A {:on-commit-deferred (fn [_] ((:unmount! @ctl)))}}})
+           [c] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
+                           :extra {:A {:on-commit-deferred (fn [_] (render/unmount! @ctl))}}})
            n (mark c)]
        (fx/run-deferred! env)
        (is (= [[:def :A :setup]
@@ -436,18 +436,20 @@
                [:ref :P :cleanup] [:ref :B0 :cleanup] [:ref :A :cleanup]]
               (since c n))
            "its cleanup is registered and claimed by the teardown; later deferred setups do not run")
-       (is (= :unmounted (render/phase state)))
+       (is (= :unmounted (render/phase @ctl)))
        (is (balanced? c))))))
+
+(def ^:private request-fn {:stop! render/stop! :unmount! render/unmount!})
 
 (defn- deferred-requests
   "A mount whose deferred setups of A, B and P call the given requests."
   [env reqs]
   (let [ctl (volatile! nil)
-        call (fn [req] (fn [_] (doseq [r req] ((get @ctl r)))))
-        [c state] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
-                              :extra (into {} (map (fn [[tag req]] [tag {:on-commit-deferred (call req)}])) reqs)})]
+        call (fn [req] (fn [_] (doseq [r req] ((request-fn r) @ctl))))
+        [c] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
+                        :extra (into {} (map (fn [[tag req]] [tag {:on-commit-deferred (call req)}])) reqs)})]
     (fx/run-deferred! env)
-    [c state @ctl]))
+    [c @ctl]))
 
 #?(:clj
    (defn- without-mount-host
@@ -476,29 +478,29 @@
   (fx/each-world
    (fn [env]
      (testing "(a) the last deferred setup stops the mount"
-       (let [[c state ctl] (deferred-requests env {:P [:stop!]})]
-         (is (= :stopped (render/phase state)))
-         (is (nil? (:request @state)) "the slot is empty")
+       (let [[c ctl] (deferred-requests env {:P [:stop!]})]
+         (is (= :stopped (render/phase ctl)))
+         (is (nil? (:request @(.-state ctl))) "the slot is empty")
          (fx/unmount! env ctl)
          (is (balanced? c))))
      (testing "(b) a stop, then a later unmount: the unmount wins"
-       (let [[c state] (deferred-requests env {:A [:stop!] :B [:unmount!]})]
-         (is (= :unmounted (render/phase state)))
+       (let [[c ctl] (deferred-requests env {:A [:stop!] :B [:unmount!]})]
+         (is (= :unmounted (render/phase ctl)))
          (is (not-any? #(= [:def :P :setup] %) @(:log c)))
          (is (balanced? c))))
      (testing "(c) an unmount, then a stop: unmounted"
-       (let [[c state] (deferred-requests env {:A [:unmount! :stop!]})]
-         (is (= :unmounted (render/phase state)))
+       (let [[c ctl] (deferred-requests env {:A [:unmount! :stop!]})]
+         (is (= :unmounted (render/phase ctl)))
          (is (balanced? c))))
      (testing "(d) a flush whose queue was emptied by a removal"
        (let [show (core/signal true)
-             [c state ctl] (mount env {:sb (core/signal 0) :show show})
-             d0 (render/deferred-revision state)]
+             [c ctl] (mount env {:sb (core/signal 0) :show show})
+             d0 (render/deferred-revision ctl)]
          (fx/write! env show false)
          (fx/run-deferred! env)
-         (is (= (inc d0) (render/deferred-revision state)) "the flush ran and ended")
-         (is (= :mounted (render/phase state)) "the phase is unchanged")
-         (is (nil? (:request @state)))
+         (is (= (inc d0) (render/deferred-revision ctl)) "the flush ran and ended")
+         (is (= :mounted (render/phase ctl)) "the phase is unchanged")
+         (is (nil? (:request @(.-state ctl))))
          (fx/unmount! env ctl)
          (is (balanced? c))))))
   #?(:clj
@@ -508,17 +510,16 @@
                         (execute [_ _] (throw (java.util.concurrent.RejectedExecutionException. "shut down"))))]
          (with-redefs [hs/executor (constantly refusing)]
            (core/with-world w
-             (let [{:keys [state unmount!]}
-                   (render/render! :container
-                                   (spin (el/div {:on-commit-deferred (fn [_] (swap! ran inc) nil)} (str (track x))))
-                                   (without-mount-host (:discharge m)))]
+             (let [ctl (render/render! :container
+                                       (spin (el/div {:on-commit-deferred (fn [_] (swap! ran inc) nil)} (str (track x))))
+                                       (without-mount-host (:discharge m)))]
                (try
-                 (is (= :ok (render/await-deferred state 1 30000)) "the deferred flush ended")
-                 (is (= 1 (render/revision state)) "the commit bumped its revision")
+                 (is (= :ok (render/await-deferred ctl 1 30000)) "the deferred flush ended")
+                 (is (= 1 (render/revision ctl)) "the commit bumped its revision")
                  (core/write! x 1)
-                 (is (= :ok (render/await-revision state 2 30000)) "a later commit is not wedged")
-                 (is (= [1 false] [@ran (:defer-posted? @state)]))
-                 (finally (unmount!))))))))))
+                 (is (= :ok (render/await-revision ctl 2 30000)) "a later commit is not wedged")
+                 (is (= [1 false] [@ran (:defer-posted? @(.-state ctl))]))
+                 (finally (render/unmount! ctl))))))))))
 
 (deftest ce17-requests-from-cleanups-and-throwing-setups
   (fx/each-world
@@ -526,30 +527,30 @@
      (testing "a removal cleanup asks for an unmount: the commit finishes, then the teardown"
        (let [ctl (volatile! nil)
              show (core/signal true)
-             [c state] (mount env {:sb (core/signal 0) :show show :gate (core/deferred) :ctl ctl
-                                   :extra {:A {[:on-commit :cleanup] #((:unmount! @ctl))}}})]
+             [c] (mount env {:sb (core/signal 0) :show show :gate (core/deferred) :ctl ctl
+                             :extra {:A {[:on-commit :cleanup] #(render/unmount! @ctl)}}})]
          (fx/write! env show false)
-         (is (= :unmounted (render/phase state)))
-         (is (= 2 (render/revision state)) "the commit finished")
+         (is (= :unmounted (render/phase @ctl)))
+         (is (= 2 (render/revision @ctl)) "the commit finished")
          (is (balanced? c))
-         (is (empty? (fx/leftovers env state)))))
+         (is (empty? (fx/leftovers env @ctl)))))
      (testing "a teardown cleanup asks for an unmount: nothing to do"
        (let [ctl (volatile! nil)
-             [c state] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
-                                   :extra {:A {[:ref :cleanup] #((:unmount! @ctl))}}})]
+             [c] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
+                             :extra {:A {[:ref :cleanup] #(render/unmount! @ctl)}}})]
          (fx/unmount! env @ctl)
-         (is (= :unmounted (render/phase state)))
+         (is (= :unmounted (render/phase @ctl)))
          (is (balanced? c))))
      (doseq [[req ph] [[:unmount! :unmounted] [:stop! :stopped]]]
        (testing (str "the last deferred setup asks for " req " and throws")
          (let [ctl (volatile! nil)
-               [c state] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
-                                     :extra {:P {:on-commit-deferred (fn [_] ((get @ctl req))
-                                                                       (throw (ex-info "after the request" {})))}}})]
+               [c] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
+                               :extra {:P {:on-commit-deferred (fn [_] ((request-fn req) @ctl)
+                                                                 (throw (ex-info "after the request" {})))}}})]
            (fx/run-deferred! env)
-           (is (= ph (render/phase state)))
-           (is (nil? (:request @state)) "the slot is empty")
-           (is (nil? (get-in (render/ledger state) [(:addr (first (:children (render/committed state)))) :on-commit-deferred])))
+           (is (= ph (render/phase @ctl)))
+           (is (nil? (:request @(.-state @ctl))) "the slot is empty")
+           (is (nil? (get-in (render/ledger @ctl) [(:addr (first (:children (render/committed @ctl)))) :on-commit-deferred])))
            (when (= ph :stopped) (fx/unmount! env @ctl))
            (is (balanced? c #{[:def :P]}) "no claim for the throwing setup")
            (fx/violations)))))))
@@ -572,7 +573,7 @@
                         (el/section
                          (el/div {:on-commit (:on-commit hh) :on-commit-deferred (:on-commit-deferred hh)} "h")
                          (when sh (el/div {:ref (:ref hr)} "r")))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            n (mark c)]
        (fx/write! env has true)
        (fx/run-deferred! env)
@@ -614,11 +615,11 @@
            runs (atom 0)
            root (spin (let [t (iv/get-new (track s))]
                         (el/div {:on-commit (fn [_] (swap! runs inc) nil)} (str t))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            m (count @(:log (:mock env)))]
        (fx/write! env s 1)
        (is (= 2 @runs) "an equal write still resumes the suffix, so the hook re-runs")
-       (is (= 2 (render/revision state)))
+       (is (= 2 (render/revision ctl)))
        (is (= [] (subvec @(:log (:mock env)) m)) "an effect-only change writes nothing to the DOM")
        (fx/unmount! env ctl)))))
 
@@ -695,7 +696,7 @@
    (fn [env]
      (let [sb (core/signal 0)
            show (core/signal true)
-           [c state ctl] (mount env {:sb sb :show show})]
+           [c ctl] (mount env {:sb sb :show show})]
        (fx/run-deferred! env)
        (fx/write! env sb 1)
        (fx/run-deferred! env)
@@ -728,7 +729,7 @@
              (if-let [r (.poll q fx/wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)]
                (.run ^Runnable r)
                (is false "expected another handed-off turn")))
-           (is (< (render/revision (:state ctl)) (inc n)) "two turns cannot finish the chain")
+           (is (< (render/revision ctl) (inc n)) "two turns cannot finish the chain")
            (fx/settle! env)
            (is (= [[:div {} (str n)]] (mock/dom (:discharge (:mock env)) :container)) "the chain completes")
            (fx/unmount! env ctl))))))
@@ -750,7 +751,7 @@
                                 (el/div {:ref (:ref ha) :on-commit (:on-commit ha)} "a")
                                 (when (pos? s) (el/p {:ref (:ref hc) :on-commit (:on-commit hc)} "c"))
                                 (assoc (frag/keyed-fragment (mapv item ks) nil) :addr :frag-mixed :keys ks))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            n (mark c)]
        (fx/write! env step 1)
        (is (= [[:oc :P :cleanup] [:oc :K1 :cleanup] [:oc :A :cleanup]
@@ -764,7 +765,7 @@
               (mock/dom (:d c) :container)))
        (fx/unmount! env ctl)
        (is (balanced? c))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; An unexpected exception of the deferred flush itself (not of a setup)
@@ -775,15 +776,15 @@
       (fn [env]
         (let [ctl (volatile! nil)
               orig @#'render/register!
-              [c state] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
-                                    :extra {:A {:on-commit-deferred (fn [_] ((:unmount! @ctl)))}}})]
+              [c] (mount env {:sb (core/signal 0) :gate (core/deferred) :ctl ctl
+                              :extra {:A {:on-commit-deferred (fn [_] (render/unmount! @ctl))}}})]
           (with-redefs-fn {#'render/register! (fn [m addr kind cleanup]
                                                 (if (= kind :on-commit-deferred)
                                                   (throw (ex-info "an internal failure of the flush" {}))
                                                   (orig m addr kind cleanup)))}
             #(fx/run-deferred! env))
-          (is (= :unmounted (render/phase state)) "the epilogue still tears down")
-          (is (not (:busy @state)))
-          (is (nil? (:request @state)))
+          (is (= :unmounted (render/phase @ctl)) "the epilogue still tears down")
+          (is (not (:busy @(.-state @ctl))))
+          (is (nil? (:request @(.-state @ctl))))
           (is (balanced? c #{[:def :A]}))
           (fx/violations))))))

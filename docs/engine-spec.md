@@ -1392,7 +1392,13 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       dispatching thread, and fails the offload or `await-op` start. An after-gate action must
       not wait for any host thread to make progress, since it may be
       running on that thread. It may wait for engine progress (a reply, a
-      completion), subject to the capacity contract. `await-complete` and
+      completion), subject to the capacity contract. An engine-dispatched
+      callback is not a synchronous caller: a thread is in dispatch while
+      it holds a gate or runs user code the engine invoked (an after-gate
+      action, an `await-op` start, a cancellation hook, a cleanup's
+      withdrawal), including code running synchronously inside it. An
+      offload function is host code, in dispatch only when its executor
+      runs it on such a stack. `await-complete` and
       `await-joined` register without inline turns, so a thread waiting
       there runs no callbacks.
     - **Contract (completion is announced only after the terminal
