@@ -117,7 +117,10 @@
         ;; binding frame, so it must not bind *world* (engine-memory.md).
         nil (if (engine/in-run?)
               (pending-wrapper x)
-              (binding [engine/*world* (or (engine/current-world) (engine/anchor-world x))]
+              ;; the home read again: completed since `handle-kind` read it, it
+              ;; is the release error, as for a handle already let go (H2)
+              (binding [engine/*world* (or (engine/current-world) (engine/anchor-world x)
+                                           (throw (engine/released-ex)))]
                 (pending-wrapper x)))
         (refuse-kind kind)))
     (nil? x) (engine/ended-link)

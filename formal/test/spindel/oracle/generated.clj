@@ -8,7 +8,12 @@
    `:pool` picks the program generator's fragment pool: :default
    (`program/fragments`), :cycle (`program/cycle-fragments`) or :savepoint
    (`program/savepoint-fragments`, also in the default pool); `:fragments`
-   names fragments directly."
+   names fragments directly. `:families? true` runs every program over two
+   root families whose world and row ids collide (`program/generate-families`):
+   interleaved fragments, transfers, and cross-family operations that must be
+   refused; each family's journal is replayed on its own. `:within? true`
+   also interleaves the fragments of one family.
+   clojure -M:oracle '{:families? true :count 32}'"
   (:require [clojure.data :as data]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -72,7 +77,7 @@
               {:kind :model-replay :event op :world world :commit log-length :engine-pending pending? :model-pending model?})))
         pub-ops))
 
-(defn- replay-failure [family observations checked-step close-events pub-ops]
+(defn- replay-failure [family observations checked-step close-events pub-ops handle-events]
   (or
    (some (fn [[k {:keys [log from at]}]]
            (or (when (and from (not (nat-int? at)))
@@ -102,6 +107,7 @@
             model)
       (pub-op-failure model pub-ops)
       (oracle/check-close-events close-events family model)
+      (oracle/check-handle-evidence family handle-events)
       (when-let [obs (first (oracle/check-observations family model observations))]
         (assoc obs :kind :host-model :event (:field obs)))))))
 
@@ -109,14 +115,26 @@
   (or (:failure (ex-data e))
       {:kind :tooling :event event :message (ex-message e) :data (ex-data e)}))
 
-(defn check-run
-  "Check one recorded engine execution, including journals exported by Node."
-  [{:keys [family observations failures trace close-events pub-ops] :as run} checked-step]
+(defn- check-family
+  [{:keys [family observations trace close-events pub-ops handle-events]} checked-step]
   (let [allocation (allocator-trace family trace)]
-    (assoc run :failure (or (:failure allocation)
-                            (replay-failure (:family allocation) observations checked-step close-events pub-ops)
-                            (first failures))
-           :commits (log-coverage family))))
+    {:failure (or (:failure allocation)
+                  (replay-failure (:family allocation) observations checked-step close-events pub-ops handle-events))
+     :commits (log-coverage family)}))
+
+(defn check-run
+  "Check one recorded engine execution, including journals exported by Node.
+   A run of several root families (`:families`, ids colliding across them)
+   replays each family's journal on its own, strictly."
+  [{:keys [failures families] :as run} checked-step]
+  (if families
+    (let [checked (mapv (fn [[root sub]] [root (check-family sub checked-step)]) families)]
+      (assoc run
+             :failure (or (some (fn [[root {:keys [failure]}]] (when failure (assoc failure :root root))) checked)
+                          (first failures))
+             :commits (apply merge-with + (map (comp :commits second) checked))))
+    (let [{:keys [failure commits]} (check-family run checked-step)]
+      (assoc run :failure (or failure (first failures)) :commits commits))))
 
 (defn run-case
   ([p s deadline] (run-case p s deadline oracle/step-checked))
@@ -129,6 +147,13 @@
            (assoc run :failure (reported-exception :replay-exception e)))))
      (catch Exception e
        {:failure (reported-exception :harness-exception e)}))))
+
+(defn- run-logs
+  "{[root world] log} of a run, one root for a single-family run."
+  [run]
+  (into {} (for [[root {:keys [family]}] (or (:families run) {:root run})
+                 [k {:keys [log]}] family]
+             [[root k] {:log log}])))
 
 (defn- first-log-difference [a b]
   (some (fn [world]
@@ -143,18 +168,36 @@
                   (range (max (count a) (count b))))))
         (distinct (concat (keys a) (keys b)))))
 
+(defn- without-handle-evidence
+  "A run without its §4.4 handle evidence: commit entries' :probe fields, a
+   handle-local refusal's handle, stamp and evidence, and the families'
+   handle events. Their identities and stamps are taken on host threads
+   too, in an order a schedule does not fix; the evidence pass checks
+   them, determinism does not compare them."
+  [run]
+  (let [entry (fn [e] (cond-> (dissoc e :probe)
+                        (= :refused-local (first (:item e))) (update :item #(subvec % 0 3))))
+        part (fn [r] (cond-> (dissoc r :handle-events)
+                       (:family r) (update :family (fn [fam] (into (empty fam) (map (fn [[k w]] [k (update w :log #(mapv entry %))])) fam)))))]
+    (if (:families run)
+      (update run :families (fn [fs] (into (empty fs) (map (fn [[k v]] [k (part v)])) fs)))
+      (part run))))
+
 (defn run-determinism-case [p schedule deadline]
   (try
-    (let [a (driver/run-program p schedule deadline)
-          b (driver/run-program p schedule deadline)
+    (let [a0 (driver/run-program p schedule deadline)
+          b0 (driver/run-program p schedule deadline)
           ;; The controlled programs produce no host UUIDs. The verification
           ;; log already interns opaque values. All engine IDs, including
-          ;; allocator and refusal snapshots, compare as recorded.
+          ;; allocator and refusal snapshots, compare as recorded; the
+          ;; handle evidence does not (`without-handle-evidence`).
+          a (without-handle-evidence a0)
+          b (without-handle-evidence b0)
           diff (when (not= a b)
-                 (or (first-log-difference (:family a) (:family b))
+                 (or (first-log-difference (run-logs a) (run-logs b))
                      (let [[left right] (data/diff a b)]
                        {:event :run :first left :second right})))]
-      (assoc a :commits (log-coverage (:family a))
+      (assoc a0 :commits (log-coverage (run-logs a))
              :failure (or (first (:failures a))
                           (first (:failures b))
                           (when diff (assoc diff :kind :determinism)))))
@@ -321,16 +364,31 @@
             {:paths (frequencies (mapcat keys (vals paths)))}
             spans)))
 
+(defn- run-coverage
+  "fragment-coverage of a run; per family for a run of several, each with the
+   spans of its own fragments."
+  [p run]
+  (if-let [families (:families run)]
+    (reduce (fn [acc [root sub]]
+              (merge-with (partial merge-with (fn [a b] (if (map? a) (merge-with + a b) (+ a b))))
+                          acc
+                          (fragment-coverage (update p :spans (fn [spans] (filterv #(= root (nth % 3 nil)) spans))) sub)))
+            {} families)
+    (fragment-coverage p run)))
+
 (defn- coverage [stats p run]
-  (let [{:keys [paths fragment-paths requested executed]} (fragment-coverage p run)]
+  (let [{:keys [paths fragment-paths requested executed]} (run-coverage p run)]
     (-> stats
         (update :schedules inc)
+        (update :outcomes #(merge-with + % (:outcomes run)))
         (update :commit-tags #(merge-with + % (:commits run)))
         ;; S2/S7/S9 calls by kind and the engine's pending state before them; [:cancel _] commits by acceptance
-        (update :pub-ops #(merge-with + % (frequencies (map (juxt :op :pending?) (:pub-ops run)))))
-        (update :cancel-commits #(merge-with + % (frequencies (for [[_ {:keys [log]}] (:family run) e log
-                                                                   :when (= :cancel (first (:item e)))]
-                                                               (if (:accepted e) :accepted :refused)))))
+        ;; a run of several families keeps them per family
+        (update :pub-ops #(merge-with + % (frequencies (map (juxt :op :pending?)
+                                                            (or (:pub-ops run) (mapcat (comp :pub-ops val) (:families run)))))))
+        (update :cancel-commits #(merge-with + % (frequencies (for [[_ {:keys [log]}] (run-logs run) e log
+                                                                    :when (= :cancel (first (:item e)))]
+                                                                (if (:accepted e) :accepted :refused)))))
         (update :paths #(merge-with + % paths))
         (update :fragment-paths #(merge-with (partial merge-with +) % fragment-paths))
         (update :requested-schedules #(merge-with + % requested))
@@ -350,7 +408,10 @@
         (update :executor-contended-turns + (count (filter #(< 1 (first %)) (:decisions run)))))))
 
 (defn gate [options]
-  (let [{:keys [seed offset size seconds progress reducer-seconds determinism?] n :count} (merge defaults options)
+  (let [{:keys [seed offset size seconds progress reducer-seconds determinism? families?] n :count} (merge defaults options)
+        generate (if families?
+                   #(program/generate-families %1 %2 %3 %4 (:within? options))
+                   program/generate)
         pool (or (:fragments options)
                  (case (:pool options :default)
                    :default program/fragments
@@ -362,7 +423,8 @@
                   (let [t (elapsed start)]
                     (merge stats {:status status :programs done :requested n :seed seed :offset offset :size size
                                   :seconds t :programs-per-second (/ done t)}
-                           (when determinism? {:determinism? true}))))]
+                           (when determinism? {:determinism? true})
+                           (when families? {:families? true}))))]
     (when-not (and (integer? seed) (nat-int? offset) (every? pos-int? [n size seconds progress reducer-seconds]))
       (throw (ex-info "expected integer seed, nonnegative offset and positive count, size and budgets" options)))
     (loop [done 0
@@ -374,7 +436,7 @@
         (>= (System/nanoTime) deadline) (summary done stats :time-budget)
         :else
         (let [index (+ offset done)
-              p (program/generate seed index size pool)
+              p (generate seed index size pool)
               ;; Schedules often reach the same model world with the same item.
               ;; Every commit still compares its own projection and acceptance.
               checked-step (memoize oracle/step-checked)

@@ -931,8 +931,8 @@
               :other-owner (core/fork! root {:owner parent})
               :effect (core/with-world parent
                         (task (let [[side _] (core/fork)] (when (= side :parent) (core/await gate)))))
-              :instantiate (core/activate! (core/instantiate @pub {:owner parent}) nil)
-              :consume (core/activate! (first (core/consume! @pub 1 {:owner parent})) nil))
+              :instantiate (doto (core/instantiate @pub {:owner parent}) (core/activate! nil))
+              :consume (doto (first (core/consume! @pub 1 {:owner parent})) (core/activate! nil)))
             (flush!)
             (is (= [0 1] [@reads @accepts]) (name path)))
           (core/dispose! @pub)

@@ -142,7 +142,8 @@
 ;; L1: a layer-1 item in world k
 
 ;; C2 seal (spec §9, Z#74): a sealed world refuses, inside the item, the host items that change a source (T2 write, T27 rerun
-;; and swap, deliver, post, semaphore release, append, close: an {:accepted false} entry, as a closed source's), so
+;; and swap, deliver, post, semaphore release, append, close) or re-own a task (detach, §4.4 of the 0.2 cut): an
+;; {:accepted false} entry, as a closed source's), so
 ;; that its diff stays as sealed. The admissions (spawn-top, create-comp-top, observe) are refused at admission (a
 ;; throw, no item), which this layer does not see: an admission taken before the seal is processed as usual, and
 ;; the §9 guard of merge waits for its work. Propagation continues: a body's items (a slice is held, as for
@@ -183,7 +184,7 @@
     (release-world) false
     (open-scope st s) false
     (close-scope s) false
-    (detach k s) false
+    (detach k s) true
     (finally-enter st) false
     (finally-exit st) false
     (slice-exit r) false
@@ -470,7 +471,8 @@
 ;; L8 (S4): activate. The pending savepoint fires with `ok v`; the other inherited resources are settled.
 
 (a/defn act-ok [c :- Cell] Bool
-  (Bool.and (:unborn c) (Bool.and (Bool.not (Nat.beq (:pending c) 0)) (Bool.not (:released (:world c))))))
+  (Bool.and (:unborn c) (Bool.and (Bool.and (Bool.not (Nat.beq (:pending c) 0)) (Bool.not (:sealed c)))
+                                  (Bool.not (:released (:world c))))))
 
 ;; the pending activation ends with its fire (the engine clears W-PENDING-ACT as it fires): `inherit 0` after
 ;; fire-ack, while the savepoint no longer retains its run either way; an unborn instance runs nothing, so it

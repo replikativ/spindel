@@ -462,8 +462,8 @@
                                               (flush! spawned some?)
                                               @spawned)
                                :other-owner (v/fork! w {:owner owner})
-                               :instantiate (v/activate! (v/instantiate @p {:owner owner}) :instance)
-                               :consume (v/activate! (first (v/consume! @p 1 {:owner owner})) :instance)
+                               :instantiate (doto (v/instantiate @p {:owner owner}) (v/activate! :instance))
+                               :consume (doto (first (v/consume! @p 1 {:owner owner})) (v/activate! :instance))
                                :transfer (let [c (v/fork! owner)]
                                            (is (v/transfer! c w))
                                            c))]
@@ -498,3 +498,31 @@
         (v/release-world! root)
         (flush! root)
         (hs/fence! target)))))
+
+(deftest a-queued-inline-item-belongs-to-its-caller-on-every-host
+  ;; H2/Z#78 on both hosts: behind a queued item the caller's item is
+  ;; enqueued and the caller runs the turn; its own item's value and throw
+  ;; still belong to that caller. `with-turns` holds the drainer each
+  ;; `send-world!` schedules until after the assertions, and the world has
+  ;; no time slice, so the caller's turn runs the queued item, then its own
+  ;; (own-item), on either host. The call's record is compared by keyword:
+  ;; on JS two equal keywords need not be one object
+  (with-turns
+    (fn [flush!]
+      (let [w (engine/world {:slice-ms nil})
+            events (atom [])
+            outcome (fn [f] (try [:value (engine/host! w f)]
+                                 (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
+                                   [:threw (ex-message e)])))]
+        (engine/send-world! w #(swap! events conj :first))
+        (is (= [] @events) "the fixture: the first item is held")
+        (is (= [:value :value] (outcome (fn [] (swap! events conj [:second @events]) :value))) "its value")
+        (engine/send-world! w #(swap! events conj :third))
+        (is (= [:threw "same caller"]
+               (outcome (fn [] (swap! events conj [:fourth @events]) (throw (ex-info "same caller" {})))))
+            "its throw")
+        (is (= [:first [:second [:first]] :third [:fourth [:first [:second [:first]] :third]]] @events)
+            "each ran behind the queued item, on the caller's turn")
+        (flush!)
+        (engine/release-world! w)
+        (flush! w)))))

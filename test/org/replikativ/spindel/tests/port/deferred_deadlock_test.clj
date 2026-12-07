@@ -13,7 +13,7 @@
         delivery (future (deliver proceed true) (core/deliver! d 42))]
     (is (true? (deref proceed 5000 false)))
     (is (= 42 (core/value t 5000 ::timeout)))
-    (is (= 42 (deref delivery 5000 ::timeout)))))
+    (is (contains? #{true nil} (deref delivery 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-deferred-same-spin-cps-delivery
   (let [started (promise) proceed (promise)
@@ -22,7 +22,7 @@
         delivery (future (deliver proceed true) (core/deliver! d 99))]
     (is (true? (deref proceed 5000 false)))
     (is (= 99 (core/value t 5000 ::timeout)))
-    (is (= 99 (deref delivery 5000 ::timeout)))))
+    (is (contains? #{true nil} (deref delivery 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-deferred-inline-delivery-attempt
   (let [started (promise) proceed (promise)
@@ -31,7 +31,7 @@
         delivery (future (deliver proceed true) (core/deliver! d :delivered-value))]
     (is (true? (deref proceed 5000 false)))
     (is (= :delivered-value (core/value t 5000 ::timeout)))
-    (is (= :delivered-value (deref delivery 5000 ::timeout)))))
+    (is (contains? #{true nil} (deref delivery 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-deferred-synchronous-cps-delivery
   (is (= :inner-result
